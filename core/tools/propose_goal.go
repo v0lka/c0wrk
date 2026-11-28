@@ -91,17 +91,17 @@ func (t *ProposeGoalTool) Execute(ctx context.Context, input json.RawMessage) (s
 	}
 
 	if strings.TrimSpace(params.Condition) == "" {
-		return sdktools.ErrorResult("validation error: condition must not be empty"), nil
+		return sdktools.InvalidCallResult("validation error: condition must not be empty"), nil
 	}
 	if strings.TrimSpace(params.Verify) == "" {
-		return sdktools.ErrorResult("validation error: verify must not be empty"), nil
+		return sdktools.InvalidCallResult("validation error: verify must not be empty"), nil
 	}
 
 	// Normalize + reject unknown modes at the tool boundary so GoalState can
 	// never hold an invalid mode; the canonical form rides the proposal.
 	normalizedMode, verr := goal.NormalizeVerificationMode(params.VerificationMode)
 	if verr != nil {
-		return sdktools.ErrorResult("validation error: %v", verr), nil
+		return sdktools.InvalidCallResult("validation error: %v", verr), nil
 	}
 	params.VerificationMode = normalizedMode
 

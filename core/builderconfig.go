@@ -95,6 +95,7 @@ func ModelProfilesSettingsFromBuilderConfig(cfg BuilderModelProfilesConfig) Mode
 			Enabled:             cfg.EssentialTools.Enabled,
 			AlwaysPresent:       cfg.EssentialTools.AlwaysPresent,
 			CompactDescriptions: cfg.EssentialTools.CompactDescriptions,
+			WaitTools:           cfg.EssentialTools.WaitTools,
 		},
 		SystemPrompt: ModelProfilesSystemPromptSettings{
 			Lite:              cfg.SystemPrompt.Lite,
@@ -211,6 +212,15 @@ type BuilderModelProfilesEssentialConfig struct {
 	// CompactDescriptions swaps full builtin tool descriptions for one-line
 	// compact variants (model-profile essential-tools extension).
 	CompactDescriptions bool
+
+	// WaitTools keeps the three waiting tools (`wait`, `wait_for_one`,
+	// `wait_for_all`) in the advertised set while the master toggle is on.
+	// false strips them — after the narrowing, so it overrides an
+	// always_present pin. The zero value means "strip" (defense-in-depth,
+	// like Enabled); the backend resolver fills it from the profile with
+	// nil → true, so a live orchestrator only sees false when the operator
+	// explicitly disabled the tools (specs/domains/model-profiles.md).
+	WaitTools bool
 }
 
 // ---------------------------------------------------------------------------

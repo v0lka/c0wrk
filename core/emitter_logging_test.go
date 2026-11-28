@@ -10,6 +10,7 @@ import (
 
 	"github.com/v0lka/sp4rk/agent"
 	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/sp4rk/tools"
 )
 
 // spyEmitter records all method calls for assertion.
@@ -388,5 +389,78 @@ func TestLoggingEmitter_SetCurrentStepID_NoopWhenInnerNotScopable(t *testing.T) 
 
 	if len(inner.calls) != 0 {
 		t.Errorf("expected 0 calls to non-scopable inner, got %d", len(inner.calls))
+	}
+}
+
+// kindSpyEmitter is a spyEmitter whose host side implements sp4rk's optional
+// ToolResultKindEvents seam, like backend/session.EventEmitter does.
+type kindSpyEmitter struct {
+	spyEmitter
+}
+
+func (s *kindSpyEmitter) ToolResultWithKind(n, ci, l int, p string, e bool, kind tools.ToolErrorKind) {
+	s.record("ToolResultWithKind", n, ci, l, p, e, kind)
+}
+
+var _ agent.ToolResultKindEvents = (*kindSpyEmitter)(nil)
+var _ agent.ToolResultKindEvents = (*loggingEmitter)(nil)
+
+// TestLoggingEmitter_ToolResultWithKind_ForwardsToKindAwareInner pins the
+// wrapper's half of ADR-137: the executor checks the OUTERMOST emitter for
+// the kind seam, so the wrapper must both implement it and hand the class to
+// a kind-aware inner — exactly one call, through the kind-bearing method,
+// never the base call.
+func TestLoggingEmitter_ToolResultWithKind_ForwardsToKindAwareInner(t *testing.T) {
+	inner := &kindSpyEmitter{}
+	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	le := NewLoggingEmitter(inner, logger)
+
+	kindLe, ok := le.(agent.ToolResultKindEvents)
+	if !ok {
+		t.Fatal("the logging wrapper must implement agent.ToolResultKindEvents")
+	}
+	kindLe.ToolResultWithKind(3, 1, 42, "preview", true, tools.ToolErrorInvalidCall)
+
+	if len(inner.calls) != 1 {
+		t.Fatalf("expected exactly 1 call to inner, got %d (%+v)", len(inner.calls), inner.calls)
+	}
+	call := inner.calls[0]
+	if call.method != "ToolResultWithKind" {
+		t.Fatalf("inner method = %q, want ToolResultWithKind (the class must not be dropped to the base call)", call.method)
+	}
+	want := []any{3, 1, 42, "preview", true, tools.ToolErrorInvalidCall}
+	for i := range want {
+		if call.args[i] != want[i] {
+			t.Errorf("arg[%d] = %v, want %v", i, call.args[i], want[i])
+		}
+	}
+}
+
+// TestLoggingEmitter_ToolResultWithKind_DegradesToBaseCall pins the fallback:
+// a kind-less inner emitter keeps receiving the base ToolResult call with the
+// same payload (the wrapper never fabricates a method the host lacks).
+func TestLoggingEmitter_ToolResultWithKind_DegradesToBaseCall(t *testing.T) {
+	inner := &spyEmitter{}
+	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	le := NewLoggingEmitter(inner, logger)
+
+	kindLe, ok := le.(agent.ToolResultKindEvents)
+	if !ok {
+		t.Fatal("the logging wrapper must implement agent.ToolResultKindEvents")
+	}
+	kindLe.ToolResultWithKind(3, 1, 42, "preview", true, tools.ToolErrorInvalidCall)
+
+	if len(inner.calls) != 1 {
+		t.Fatalf("expected exactly 1 call to inner, got %d (%+v)", len(inner.calls), inner.calls)
+	}
+	call := inner.calls[0]
+	if call.method != "ToolResult" {
+		t.Fatalf("inner method = %q, want ToolResult", call.method)
+	}
+	want := []any{3, 1, 42, "preview", true}
+	for i := range want {
+		if call.args[i] != want[i] {
+			t.Errorf("arg[%d] = %v, want %v", i, call.args[i], want[i])
+		}
 	}
 }

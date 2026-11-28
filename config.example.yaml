@@ -2153,7 +2153,7 @@ orchestration:
 # Optimizations applied when running on a local or mid-size (roughly 10–35B-
 # parameter) LLM. Only TWO durable choices live in this section: the MANUAL-ONLY master
 # toggle (no auto-detection; normally flipped from the Settings UI) and the
-# active profile id. The 25 variant knobs
+# active profile id. The 26 variant knobs
 # (essential_tools, system_prompt, sampling, loop_hardening, context) are
 # NOT stored in this file anymore — they come from the ACTIVE PROFILE,
 # resolved at runtime:
@@ -2167,6 +2167,14 @@ orchestration:
 #   - custom profiles are created/edited in the Settings UI and persisted to
 #     ~/.c0wrk/model-profiles.yaml (create-from-base, edit values and name,
 #     delete; predefined profiles are read-only).
+#
+#   Every profile's essential_tools section carries `wait_tools` (default
+#   true): while the master toggle is on, `wait_tools: false` removes the
+#   waiting tools (wait, wait_for_one, wait_for_all) from the model's tool
+#   set — with or without the tool-subset narrowing, overriding an
+#   always_present pin — and the Settings picker stops offering them. The
+#   key is absent from an older custom profile file, which means true; only
+#   an explicit false disables the tools.
 #
 # A model_profiles.active_profile that no longer resolves (e.g. a custom profile
 # deleted by hand) falls back to "generic" with a load warning — it never

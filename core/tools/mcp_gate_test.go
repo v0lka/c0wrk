@@ -97,6 +97,11 @@ func TestExecute_GatedMCPServerRejected(t *testing.T) {
 	if !strings.Contains(res.Content, "server-x") {
 		t.Fatalf("rejection must name the gated server, got %q", res.Content)
 	}
+	// Gate 2b is a pre-execution rejection: the typed class is invalid_call
+	// (ADR-137), so the host renders the fix-your-arguments affordance.
+	if res.ErrorKind != sdktools.ToolErrorInvalidCall {
+		t.Fatalf("gated-server rejection ErrorKind = %q, want %q", res.ErrorKind, sdktools.ToolErrorInvalidCall)
+	}
 
 	// Same call WITHOUT the gated set (e.g. a task that mentioned the server,
 	// or no manual servers configured) dispatches normally.

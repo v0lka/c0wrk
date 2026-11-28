@@ -1032,6 +1032,11 @@ func TestExecute_ForceRerun_UnknownStepRejected(t *testing.T) {
 	if !strings.Contains(err.Error(), "unknown step") {
 		t.Errorf("error = %q, want it to mention 'unknown step'", err.Error())
 	}
+	// ADR-137: the error carries the sentinel so execute_plan classifies it
+	// as an invalid_call rather than an execution failure.
+	if !errors.Is(err, tools.ErrUnknownPlanStep) {
+		t.Errorf("error = %v, want it to wrap tools.ErrUnknownPlanStep", err)
+	}
 	if rec.calls != 0 {
 		t.Errorf("expected 0 dispatch calls for an unknown step, got %d", rec.calls)
 	}

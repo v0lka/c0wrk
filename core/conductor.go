@@ -760,7 +760,9 @@ func forcedRerunSet(plan *orchestration.Plan, targets []string) (map[string]bool
 	forced := make(map[string]bool, len(targets))
 	for _, id := range targets {
 		if !known[id] {
-			return nil, fmt.Errorf("unknown step %q", id)
+			// Wrap the sentinel so execute_plan can classify the refusal as an
+			// invalid_call (ADR-137); the rendered text is unchanged.
+			return nil, fmt.Errorf("%w %q", tools.ErrUnknownPlanStep, id)
 		}
 		forced[id] = true
 	}
@@ -1360,11 +1362,14 @@ func (l *conductorLauncher) runRedelegBlocking(ctx context.Context, t tools.Dele
 			return agent.SubAgentResult{}, err
 		}
 
-		// Re-add delegate/cancel_delegation with their REAL schema (resolveTaskTools
-		// strips them on every path) — registry lookup, not bare descriptors.
-		redelegTools := make([]sdktools.ToolDescriptor, 0, len(st.TaskTools)+2)
+		// Re-add delegate/cancel_delegation and the delegation-settle waits
+		// with their REAL schema (resolveTaskTools strips them on every path)
+		// — registry lookup, not bare descriptors. A redelegating child holds
+		// its own child registry in context, so wait_for_one/wait_for_all are
+		// functional for it exactly like delegate (ADR-136).
+		redelegTools := make([]sdktools.ToolDescriptor, 0, len(st.TaskTools)+4)
 		redelegTools = append(redelegTools, st.TaskTools...)
-		for _, name := range []string{"delegate", "cancel_delegation"} {
+		for _, name := range []string{"delegate", "cancel_delegation", ToolWaitForOne, ToolWaitForAll} {
 			if d, ok := l.toolDescriptorByName(name); ok {
 				redelegTools = append(redelegTools, d)
 			}
@@ -1759,12 +1764,17 @@ func dishonorableCompositeModelOverrideReason(bare string) string {
 // machinery, the Conductor's plan/reflect workflow, and the plan step
 // lifecycle (declare_step_complete would let a child terminate steps of the
 // PARENT task's plan — the StepCompleteFunc strip in subagentCtx is the
-// structural backstop, this keeps the tool out of the advertised set).
-// See specs/domains/orchestration/delegation.md and
-// specs/contracts/conductor-tools.md.
+// structural backstop, this keeps the tool out of the advertised set). The
+// delegation-settle waits (wait_for_one/wait_for_all) ride with delegate:
+// they read the same registry, so they are re-added on exactly the
+// redelegating path that re-adds delegate/cancel_delegation — plain `wait`
+// is not here, every agent may pause. See specs/domains/orchestration/delegation.md,
+// specs/contracts/conductor-tools.md and ADR-136.
 var conductorOnlyToolNames = map[string]struct{}{
 	"delegate":              {},
 	"cancel_delegation":     {},
+	ToolWaitForOne:          {},
+	ToolWaitForAll:          {},
 	"declare_plan":          {},
 	"execute_plan":          {},
 	"declare_step_complete": {},
@@ -1773,9 +1783,15 @@ var conductorOnlyToolNames = map[string]struct{}{
 
 // coreNonCacheableToolNames extend the sp4rk default non-cacheable set via
 // Executor.AddNonCacheableTools (specs/domains/orchestration/executor.md).
+// The waiting tools are here by necessity: a short-circuit cache replay of
+// "Waited 5s." would skip the wait, and a cached wait_for_* result would
+// describe a registry state that has since moved on.
 var coreNonCacheableToolNames = []string{
 	"delegate",
 	"cancel_delegation",
+	ToolWait,
+	ToolWaitForOne,
+	ToolWaitForAll,
 	"declare_plan",
 	"execute_plan",
 	"reflect",
@@ -2204,14 +2220,16 @@ func (a *activeSkillsToolExec) CacheStrategy(ctx context.Context, name string, i
 }
 
 // delegationCatalogFor computes a subagent's dispatch catalog: the advertised
-// descriptor set, extended with delegate/cancel_delegation exactly when the
+// descriptor set, extended with delegate/cancel_delegation and their
+// delegation-settle waits (wait_for_one/wait_for_all) exactly when the
 // delegation launcher is present in the context — the same signal that makes
 // those tools functional at all (the redelegating path; a subagentCtx-derived
-// context strips the launcher and keeps both names out).
+// context strips the launcher and keeps all four names out). Plain `wait`
+// needs no launcher and is never conductor-only, so it is not touched here.
 func delegationCatalogFor(ctx context.Context, taskTools []sdktools.ToolDescriptor) tools.DelegationCatalog {
 	catalog := tools.CatalogFromDescriptors(taskTools)
 	if tools.DelegationLauncherFrom(ctx) != nil {
-		catalog.Allow("delegate", "cancel_delegation")
+		catalog.Allow("delegate", "cancel_delegation", ToolWaitForOne, ToolWaitForAll)
 	}
 	return catalog
 }

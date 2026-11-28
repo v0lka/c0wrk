@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,7 +225,11 @@ func TestNewOrchestratorBuilder_CapabilitySnapshots(t *testing.T) {
 		},
 		ExpandEnvVars: func(s string) string { return s },
 	}
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil)
+	// A provider-less builder logs one expected startup WARN ("no providers
+	// configured"); inject a test-local logger so it stays out of the test
+	// output (the sibling builder tests do the same).
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, quiet)
 	if err != nil {
 		t.Fatalf("NewOrchestratorBuilder: %v", err)
 	}

@@ -1849,3 +1849,72 @@ describe('groupMessages — goal_status', () => {
   })
 })
 
+
+// ---------------------------------------------------------------------------
+// groupMessages — tool_result error_kind (ADR-137)
+// ---------------------------------------------------------------------------
+
+describe('groupMessages — tool_result error_kind (ADR-137)', () => {
+  function makeUI(overrides: Partial<ChatMessageUI>): ChatMessageUI {
+    return { id: 'msg-1', sessionId: 'sess-1', type: 'user', content: '', timestamp: Date.now(), ...overrides }
+  }
+  const toolCall = (meta: Record<string, unknown> = {}) =>
+    makeUI({ id: 'tool-1', type: 'tool_call', content: '', metadata: { step: 1, tool: 'read_file', args: '{"path":"x"}', ...meta } })
+  const toolResult = (meta: Record<string, unknown> = {}) =>
+    makeUI({ id: 'tool-result-tool-1', type: 'tool_result', content: '', metadata: { step: 1, completed: true, result: 'input for "read_file" is invalid: missing path', ...meta } })
+  const toolItems = (msgs: ChatMessageUI[]) => groupMessages(msgs).items.filter((it) => it.kind === 'tool') as Array<Extract<DisplayItem, { kind: 'tool' }>>
+
+  it('stamps errorKind=invalid_call on the paired card from a live tool_result event', () => {
+    const [item] = toolItems([
+      toolCall(),
+      toolResult({ error: true, error_kind: 'invalid_call' }),
+    ])
+    expect(item!.status).toBe('error')
+    expect(item!.errorKind).toBe('invalid_call')
+  })
+
+  it('leaves errorKind undefined for an execution-class failure (the red X)', () => {
+    const [item] = toolItems([
+      toolCall(),
+      toolResult({ error: true, error_kind: 'execution', result: 'open /missing: no such file or directory' }),
+    ])
+    expect(item!.status).toBe('error')
+    expect(item!.errorKind).toBeUndefined()
+  })
+
+  it('leaves errorKind undefined for a legacy error result without the field', () => {
+    const [item] = toolItems([
+      toolCall(),
+      toolResult({ error: true }),
+    ])
+    expect(item!.status).toBe('error')
+    expect(item!.errorKind).toBeUndefined()
+  })
+
+  it('carries errorKind through the pending path when the result precedes its call', () => {
+    const [item] = toolItems([
+      toolResult({ error: true, error_kind: 'invalid_call' }),
+      toolCall(),
+    ])
+    expect(item!.status).toBe('error')
+    expect(item!.errorKind).toBe('invalid_call')
+  })
+
+  it('reads errorKind from a persisted history row (tool_call row carrying the merged result metadata)', () => {
+    // The live handler merges the result metadata into the tool_call message;
+    // a reload groups that single row, so it must render the same glyph.
+    const [item] = toolItems([
+      toolCall({ completed: true, error: true, error_kind: 'invalid_call', result: 'input for "read_file" is invalid: missing path' }),
+    ])
+    expect(item!.status).toBe('error')
+    expect(item!.errorKind).toBe('invalid_call')
+  })
+
+  it('never stamps errorKind on a success even if a stale error_kind is present', () => {
+    const [item] = toolItems([
+      toolCall({ completed: true, error_kind: 'invalid_call', result: 'file content' }),
+    ])
+    expect(item!.status).toBe('success')
+    expect(item!.errorKind).toBeUndefined()
+  })
+})

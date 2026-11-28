@@ -172,9 +172,14 @@ func RegisterBuiltinTools(registry *ToolRegistry, cfg BuiltinToolsConfig) error 
 
 	// Conductor tools read their collaborators from the request context, so
 	// they register unconditionally and no-op outside a Conductor run
-	// (specs/contracts/conductor-tools.md).
+	// (specs/contracts/conductor-tools.md). wait_for_one/wait_for_all read
+	// the registry the same way; wait needs no collaborator at all — all
+	// three are system-group, always-allowed waiting tools (ADR-136).
 	registry.Register(NewDelegateTool())
 	registry.Register(NewCancelDelegationTool())
+	registry.Register(NewWaitTool())
+	registry.Register(NewWaitForOneTool())
+	registry.Register(NewWaitForAllTool())
 	registry.Register(NewReflectTool())
 
 	// Declare plan (approval callback optional; present mode works without it)

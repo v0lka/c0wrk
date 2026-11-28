@@ -269,7 +269,8 @@ type ModelProfilesLoopHardeningSettings struct {
 	RepeatNudgeThreshold int
 }
 
-// ModelProfilesEssentialSettings holds the always-present tool-set narrowing settings.
+// ModelProfilesEssentialSettings holds the always-present tool-set narrowing settings
+// plus the master-gated wait-tools strip.
 type ModelProfilesEssentialSettings struct {
 	Enabled bool
 	// AlwaysPresent is the user-pinned tool list exposed regardless of routing;
@@ -278,6 +279,11 @@ type ModelProfilesEssentialSettings struct {
 	// CompactDescriptions swaps full builtin descriptions for one-line compact
 	// variants while essential-tools is active; off keeps full form.
 	CompactDescriptions bool
+	// WaitTools keeps `wait` / `wait_for_one` / `wait_for_all` in the advertised
+	// set while the master toggle is on, with or without narrowing; false strips
+	// them AFTER the narrowing, so it overrides an always_present pin. Zero
+	// means strip (the backend resolver fills true unless explicitly disabled).
+	WaitTools bool
 }
 
 // ModelProfilesSystemPromptSettings holds the prompt-simplification variant; Lite
@@ -2672,18 +2678,31 @@ func modelProfilesAgentGuaranteedTools(ctx context.Context) []string {
 	return nil
 }
 
-// applyModelProfilesToolFilter narrows the conductor's available-tool set while a
-// profile with essential-tools narrowing is active; OFF (default) is a no-op
-// passthrough. Runs once per task on the Conductor path and once in the E2S branch;
-// goal mode is never narrowed (HandleMessage returns first). Rules: specs/domains/model-profiles.md.
+// applyModelProfilesToolFilter shapes the conductor's available-tool set while
+// a Model Profiles profile is active. Master toggle OFF (default) returns the
+// input slice itself — same backing array, zero behavior change. Master ON:
+// (1) essential-tools narrowing (SelectTools + compact descriptions) when the
+// variant's sub-toggle is on, THEN (2) the wait-tools strip when
+// `essential_tools.wait_tools` is false — applied last so an explicit disable
+// overrides an always_present pin, a turn-scoped guarantee, or a narrowing-off
+// passthrough alike; the knob is gated by the master toggle alone. Runs once per
+// task on the Conductor path and once in the E2S branch (both strip); goal mode
+// is never narrowed (HandleMessage returns first — and is refused while the
+// narrowing is active). Rules: specs/domains/model-profiles.md.
 func (o *Orchestrator) applyModelProfilesToolFilter(in []sdktools.ToolDescriptor, extraGuaranteed ...string) []sdktools.ToolDescriptor {
 	sc := o.modelProfilesSettings()
-	if !o.modelProfilesEssentialToolsEnabled() {
+	if !sc.Enabled {
 		return in
 	}
-
-	filtered := modelprofiles.SelectTools(in, sc.EssentialTools.AlwaysPresent, extraGuaranteed...)
-	return modelprofiles.MaybeCompactDescriptions(filtered, sc.EssentialTools.CompactDescriptions)
+	filtered := in
+	if sc.EssentialTools.Enabled {
+		filtered = modelprofiles.SelectTools(filtered, sc.EssentialTools.AlwaysPresent, extraGuaranteed...)
+		filtered = modelprofiles.MaybeCompactDescriptions(filtered, sc.EssentialTools.CompactDescriptions)
+	}
+	if !sc.EssentialTools.WaitTools {
+		filtered = modelprofiles.StripWaitTools(filtered)
+	}
+	return filtered
 }
 
 // modelProfilesEssentialToolsEnabled reports whether essential-tools narrowing is

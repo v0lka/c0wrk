@@ -79,7 +79,16 @@ type DelegationRegistry struct {
 	// generation's ledger settle lands before a fresh leg registers
 	// (delegation.md).
 	doneChans map[string]chan struct{}
-	depth     int
+	// changed is the registry-wide wake-up signal for the wait_for_one /
+	// wait_for_all tools: a broadcast channel that every waiter grabs (via
+	// StateChanged) and selects on; each settled transition closes it and
+	// installs a fresh one (notifyLocked), so every waiter wakes exactly once
+	// per transition and re-reads the state it cares about. Closing a channel
+	// (not sending) is what makes the broadcast fan out to any number of
+	// waiters without buffering or per-waiter bookkeeping. See
+	// specs/domains/orchestration/delegation.md.
+	changed chan struct{}
+	depth   int
 	// parentID stamps child registries' specs with the delegating step ID so
 	// resume orders children before parents; empty on the root.
 	parentID string
@@ -94,6 +103,7 @@ func NewDelegationRegistry() *DelegationRegistry {
 		delegations: make(map[string]*Delegation),
 		cancelFuncs: make(map[string]context.CancelFunc),
 		doneChans:   make(map[string]chan struct{}),
+		changed:     make(chan struct{}),
 		depth:       0,
 	}
 }
@@ -105,8 +115,32 @@ func NewDelegationRegistryWithDepth(depth int) *DelegationRegistry {
 		delegations: make(map[string]*Delegation),
 		cancelFuncs: make(map[string]context.CancelFunc),
 		doneChans:   make(map[string]chan struct{}),
+		changed:     make(chan struct{}),
 		depth:       depth,
 	}
+}
+
+// StateChanged returns the registry's current wake-up channel. It closes
+// exactly once — on the next Complete, CompletePaused or Cancel transition
+// (any delegation) — so a waiter selects on it, re-reads the delegations it
+// is waiting for, and then grabs the channel again for its next wait. A
+// channel that has ALREADY closed at grab time reports a transition the
+// caller may not have observed yet, which is why the wait loop always
+// re-reads state before blocking. Register and Start do not signal: neither
+// settles anything a waiter is waiting on.
+func (r *DelegationRegistry) StateChanged() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.changed
+}
+
+// notifyLocked broadcasts a state transition under the held lock: it closes
+// the current channel (waking every waiter holding it) and installs a fresh
+// open one for subsequent StateChanged callers. Called on every exit path of
+// Complete, CompletePaused and Cancel.
+func (r *DelegationRegistry) notifyLocked() {
+	close(r.changed)
+	r.changed = make(chan struct{})
 }
 
 // Depth returns the current delegation depth (0 for the Conductor's registry).
@@ -199,6 +233,9 @@ func (r *DelegationRegistry) Start(id string, cancel context.CancelFunc) {
 func (r *DelegationRegistry) Complete(id, output string, execErr error, steps []agent.Step) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Every exit path below settles (or leaves already settled) a delegation
+	// a waiter may be parked on — notify on all of them, before the unlock.
+	defer r.notifyLocked()
 	d, ok := r.delegations[id]
 	if !ok {
 		return
@@ -226,6 +263,7 @@ func (r *DelegationRegistry) Complete(id, output string, execErr error, steps []
 func (r *DelegationRegistry) CompletePaused(id, output string, steps []agent.Step) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.notifyLocked()
 	d, ok := r.delegations[id]
 	if !ok {
 		return
@@ -273,13 +311,16 @@ func (r *DelegationRegistry) closeDoneLocked(id string) {
 // unknown delegations.
 func (r *DelegationRegistry) Cancel(id string) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Cancel is a terminal transition a waiter must observe on every exit
+	// path (unknown id, already terminal, or the real cancel) — notify
+	// before the unlock, like Complete/CompletePaused.
+	defer r.notifyLocked()
 	d, ok := r.delegations[id]
 	if !ok {
-		r.mu.Unlock()
 		return
 	}
 	if d.Status == DelegationStatusCompleted || d.Status == DelegationStatusFailed || d.Status == DelegationStatusCancelled || d.Status == DelegationStatusPaused {
-		r.mu.Unlock()
 		return
 	}
 	if cancel, hasCancel := r.cancelFuncs[id]; hasCancel {
@@ -288,7 +329,6 @@ func (r *DelegationRegistry) Cancel(id string) {
 	d.Status = DelegationStatusCancelled
 	d.CompletedAt = time.Now()
 	delete(r.cancelFuncs, id)
-	r.mu.Unlock()
 }
 
 // Get returns a snapshot copy, not the internal pointer — callers read Steps

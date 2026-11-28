@@ -356,4 +356,54 @@ describe('ToolCard', () => {
     expect(fileViewerMock.openFile).toHaveBeenCalledWith('src/main.ts')
     expect(container.querySelector('span[role="button"]')).not.toBeNull()
   })
+
+  // ADR-137: the error glyph distinguishes an invalid call (rejected before
+  // the tool ran — fix the arguments) from an execution failure (the red X).
+  const statusGlyph = () => container.querySelector('.lucide-circle-alert, .lucide-x')
+
+  it('renders the AlertCircle glyph for an invalid_call error', () => {
+    render(makeItem({
+      toolName: 'read_file',
+      args: '{"path":"x"}',
+      parsedArgs: { path: 'x' },
+      result: 'input for "read_file" is invalid: missing path',
+      status: 'error',
+      errorKind: 'invalid_call',
+    }))
+    const glyph = statusGlyph()
+    expect(glyph).not.toBeNull()
+    expect(glyph!.classList.contains('lucide-circle-alert')).toBe(true)
+    expect(glyph!.getAttribute('aria-label')).toBe('Invalid tool call — fix the arguments')
+    expect(glyph!.getAttribute('class')).toContain('text-destructive')
+    expect(glyph!.classList.contains('lucide-x')).toBe(false)
+  })
+
+  it('keeps the red X for an execution-class error (no errorKind)', () => {
+    render(makeItem({
+      toolName: 'read_file',
+      args: '{"path":"/repo/missing.ts"}',
+      parsedArgs: { path: '/repo/missing.ts' },
+      result: 'open /repo/missing.ts: no such file or directory',
+      status: 'error',
+    }))
+    const glyph = statusGlyph()
+    expect(glyph).not.toBeNull()
+    expect(glyph!.classList.contains('lucide-x')).toBe(true)
+    expect(glyph!.getAttribute('class')).toContain('text-destructive')
+    expect(container.querySelector('.lucide-circle-alert')).toBeNull()
+  })
+
+  it('ignores errorKind on a non-error status (the success check wins)', () => {
+    render(makeItem({
+      toolName: 'read_file',
+      args: '{"path":"x"}',
+      parsedArgs: { path: 'x' },
+      result: 'file content',
+      status: 'success',
+      errorKind: 'invalid_call',
+    }))
+    expect(container.querySelector('.lucide-check')).not.toBeNull()
+    expect(container.querySelector('.lucide-circle-alert')).toBeNull()
+    expect(container.querySelector('.lucide-x')).toBeNull()
+  })
 })

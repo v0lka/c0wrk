@@ -75,6 +75,34 @@ export function extractDelegationId(args: Args, rawArgs: string): string {
   return str(parsed, 'id') || 'delegation'
 }
 
+// extractWaitTitle returns the requested duration for wait as "5s" (or
+// "2.5s"), falling back to a neutral label when absent.
+export function extractWaitTitle(args: Args, rawArgs: string): string {
+  const parsed = safeParseArgs(args, rawArgs)
+  const seconds = parsed.seconds
+  if (typeof seconds === 'number' && Number.isFinite(seconds)) return `${seconds}s`
+  if (typeof seconds === 'string' && seconds.trim() !== '') return `${seconds}s`
+  return 'a moment'
+}
+
+// extractDelegateIdTitle returns the delegate_id waited on by wait_for_one.
+export function extractDelegateIdTitle(args: Args, rawArgs: string): string {
+  const parsed = safeParseArgs(args, rawArgs)
+  return str(parsed, 'delegate_id') || 'delegation'
+}
+
+// extractDelegateListTitle returns the comma-joined delegation ids waited on
+// by wait_for_all (duplicates are kept as sent — the card mirrors the args).
+export function extractDelegateListTitle(args: Args, rawArgs: string): string {
+  const parsed = safeParseArgs(args, rawArgs)
+  const ids = parsed.delegates
+  if (Array.isArray(ids)) {
+    const names = ids.filter((v): v is string => typeof v === 'string' && v !== '')
+    if (names.length > 0) return names.join(', ')
+  }
+  return 'delegations'
+}
+
 // extractFactsTitle returns the searched keywords for search_facts.
 export function extractFactsTitle(args: Args, rawArgs: string): string {
   const parsed = safeParseArgs(args, rawArgs)

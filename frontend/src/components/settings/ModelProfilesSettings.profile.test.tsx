@@ -69,6 +69,7 @@ const baseValues: ModelProfileValues = {
     enabled: true,
     always_present: ['finish', 'read_file'],
     compact_descriptions: false,
+    wait_tools: true,
   },
   system_prompt: { lite: false, few_shot: false, reasoning_scaffold: false },
   sampling: {

@@ -1164,6 +1164,13 @@ export interface ModelProfilesEssentialTools {
   /** Replace builtin tool descriptions with one-line compact variants. */
   compact_descriptions: boolean
   /**
+   * Keep the waiting tools (`wait`, `wait_for_one`, `wait_for_all`) in the advertised
+   * tool set while the Model Profiles master toggle is on — with or without narrowing.
+   * false strips them, overriding an always_present pin. Resolved value (an absent YAML
+   * key means true). While false the picker omits the three tools (pinning them is inert).
+   */
+  wait_tools: boolean
+  /**
    * Read-only: protected orchestration tools the backend always keeps
    * regardless of any selection. The UI unions them into the displayed
    * always-present list and renders them as locked chips; ignored on write.
@@ -1229,7 +1236,7 @@ export interface ModelProfilesContext {
 /** Profile origin: shipped catalog entries are read-only, custom ones are user-created. */
 export type ModelProfileKind = 'predefined' | 'custom'
 
-/** One catalog profile: stable id, display name, kind, and the 25 knob values. */
+/** One catalog profile: stable id, display name, kind, and the 26 knob values. */
 export interface ModelProfile {
   id: string
   name: string
@@ -1237,7 +1244,7 @@ export interface ModelProfile {
   values: ModelProfileValues
 }
 
-/** The 25 knob values of one profile (the master enabled toggle is config.yaml's model_profiles.enabled, not a profile value). */
+/** The 26 knob values of one profile (the master enabled toggle is config.yaml's model_profiles.enabled, not a profile value). */
 export interface ModelProfileValues {
   essential_tools: ModelProfilesEssentialToolsValues
   system_prompt: ModelProfilesSystemPrompt
@@ -1251,6 +1258,8 @@ export interface ModelProfilesEssentialToolsValues {
   enabled: boolean
   always_present: string[]
   compact_descriptions: boolean
+  /** Keep `wait` / `wait_for_one` / `wait_for_all` advertised while the master toggle is on (narrowing-independent). */
+  wait_tools: boolean
 }
 
 /** Partial update for updateModelProfile: absent fields keep their stored value. */

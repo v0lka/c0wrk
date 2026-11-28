@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/v0lka/c0wrk/core/modelprofiles"
 	"github.com/v0lka/sp4rk/agent/router"
 	"github.com/v0lka/sp4rk/llm"
@@ -33,28 +35,35 @@ func modelProfilesTestTools() []sdktools.ToolDescriptor {
 
 // TestApplyModelProfilesToolFilter_OffPassthrough verifies that when the profile is
 // disabled (master toggle OR essential-tools variant), the tool set is returned
-// UNTOUCHED — zero behavior change.
+// UNTOUCHED — zero behavior change. Master OFF returns the input slice itself
+// (same backing array) regardless of the wait-tools knob.
 func TestApplyModelProfilesToolFilter_OffPassthrough(t *testing.T) {
 	in := modelProfilesTestTools()
 
-	// Master toggle off.
+	// Master toggle off — even with the wait-tools knob off and the variant
+	// on, nothing is touched (the strip is master-gated).
 	o := &Orchestrator{config: OrchestratorConfig{ModelProfiles: ModelProfilesSettings{
 		Enabled: false,
 		EssentialTools: ModelProfilesEssentialSettings{
 			Enabled:       true,
 			AlwaysPresent: []string{"read_file"},
+			WaitTools:     false,
 		},
 	}}}
 	got := o.applyModelProfilesToolFilter(in)
 	if len(got) != len(in) {
 		t.Errorf("master OFF: expected %d tools (untouched), got %d", len(in), len(got))
 	}
+	if len(in) > 0 && &got[0] != &in[0] {
+		t.Error("master OFF: must return the input slice itself (same backing array)")
+	}
 
-	// Essential-tools variant off.
+	// Essential-tools variant off (wait tools kept): full passthrough.
 	o2 := &Orchestrator{config: OrchestratorConfig{ModelProfiles: ModelProfilesSettings{
 		Enabled: true,
 		EssentialTools: ModelProfilesEssentialSettings{
-			Enabled: false,
+			Enabled:   false,
+			WaitTools: true,
 		},
 	}}}
 	got2 := o2.applyModelProfilesToolFilter(in)
@@ -86,6 +95,96 @@ func TestApplyModelProfilesToolFilter_StaticSelection(t *testing.T) {
 	want := []string{"finish", "mcp_linter", "store_fact", "web_search"}
 	if have := sortedToolNames(got); !equalNames(want, have) {
 		t.Errorf("static selection mismatch: got %v, want %v", have, want)
+	}
+}
+
+// waitToolsTestInput interleaves the three wait tools with ordinary core
+// tools and one MCP tool so the strip's order preservation and its "nothing
+// else changes" contract are both observable.
+func waitToolsTestInput() []sdktools.ToolDescriptor {
+	return []sdktools.ToolDescriptor{
+		{Name: "read_file", SourceCategory: sdktools.SourceCategoryCore},
+		{Name: "wait", SourceCategory: sdktools.SourceCategoryCore},
+		{Name: "write_file", SourceCategory: sdktools.SourceCategoryCore},
+		{Name: "wait_for_one", SourceCategory: sdktools.SourceCategoryCore},
+		{Name: "bash_exec", SourceCategory: sdktools.SourceCategoryCore},
+		{Name: "wait_for_all", SourceCategory: sdktools.SourceCategoryCore},
+		{Name: "finish", SourceCategory: sdktools.SourceCategoryCore},
+		{Name: "mcp_linter", SourceCategory: sdktools.SourceCategoryMCP},
+	}
+}
+
+func orderedToolNames(descs []sdktools.ToolDescriptor) []string {
+	names := make([]string, 0, len(descs))
+	for _, d := range descs {
+		names = append(names, d.Name)
+	}
+	return names
+}
+
+// TestApplyModelProfilesToolFilter_WaitTools pins the essential_tools.wait_tools
+// contract (specs/domains/model-profiles.md): master-gated (off → identity,
+// regardless of the knob), narrowing-independent (off + knob off → exactly the
+// three wait tools removed, every other descriptor identical in order),
+// pin-overriding (narrowing on + `wait` pinned in always_present → still
+// absent), and inert when on (tools present with narrowing on or off).
+func TestApplyModelProfilesToolFilter_WaitTools(t *testing.T) {
+	in := waitToolsTestInput()
+	inputNames := orderedToolNames(in)
+	withoutWait := []string{"read_file", "write_file", "bash_exec", "finish", "mcp_linter"}
+	orchestrator := func(enabled, narrowing, waitTools bool, pins []string) *Orchestrator {
+		return &Orchestrator{config: OrchestratorConfig{ModelProfiles: ModelProfilesSettings{
+			Enabled: enabled,
+			EssentialTools: ModelProfilesEssentialSettings{
+				Enabled:       narrowing,
+				AlwaysPresent: pins,
+				WaitTools:     waitTools,
+			},
+		}}}
+	}
+
+	// Master ON, narrowing OFF, knob OFF: exactly the wait tools are gone and
+	// the input slice itself is untouched (the strip allocates).
+	o := orchestrator(true, false, false, nil)
+	got := o.applyModelProfilesToolFilter(in)
+	if names := orderedToolNames(got); !equalNames(withoutWait, names) {
+		t.Errorf("narrowing OFF + wait_tools OFF: got %v, want %v", names, withoutWait)
+	}
+	if diff := cmp.Diff(inputNames, orderedToolNames(in)); diff != "" {
+		t.Errorf("the input slice must be left untouched:\n%s", diff)
+	}
+
+	// Master ON, narrowing ON, knob OFF, `wait` explicitly pinned: the strip
+	// runs AFTER SelectTools, so the pin cannot resurrect the tool.
+	o = orchestrator(true, true, false, []string{"wait", "wait_for_all", "bash_exec", "read_file"})
+	got = o.applyModelProfilesToolFilter(in)
+	// SelectTools keeps pins ∪ protected (finish) ∪ MCP; the strip then
+	// removes both pinned wait tools.
+	wantNarrowed := []string{"read_file", "bash_exec", "finish", "mcp_linter"}
+	if names := orderedToolNames(got); !equalNames(wantNarrowed, names) {
+		t.Errorf("narrowing ON + pinned wait tools + wait_tools OFF: got %v, want %v", names, wantNarrowed)
+	}
+
+	// Knob ON: the wait tools stay, with narrowing off (full passthrough)…
+	o = orchestrator(true, false, true, nil)
+	got = o.applyModelProfilesToolFilter(in)
+	if names := orderedToolNames(got); !equalNames(inputNames, names) {
+		t.Errorf("narrowing OFF + wait_tools ON: got %v, want the full input %v", names, inputNames)
+	}
+	// …and with narrowing on when pinned (SelectTools keeps them like any pin).
+	o = orchestrator(true, true, true, []string{"wait", "wait_for_one", "wait_for_all", "read_file"})
+	got = o.applyModelProfilesToolFilter(in)
+	wantKept := []string{"read_file", "wait", "wait_for_one", "wait_for_all", "finish", "mcp_linter"}
+	if names := orderedToolNames(got); !equalNames(wantKept, names) {
+		t.Errorf("narrowing ON + pinned wait tools + wait_tools ON: got %v, want %v", names, wantKept)
+	}
+
+	// The wait tool names are the single source in core/modelprofiles: the
+	// registry constants must stay in lockstep with it.
+	wantNames := []string{ToolWait, ToolWaitForOne, ToolWaitForAll}
+	slices.Sort(wantNames)
+	if diff := cmp.Diff(wantNames, modelprofiles.WaitToolNames()); diff != "" {
+		t.Errorf("modelprofiles.WaitToolNames() must mirror core.ToolWait*:\n%s", diff)
 	}
 }
 

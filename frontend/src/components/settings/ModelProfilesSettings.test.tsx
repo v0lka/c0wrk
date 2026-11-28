@@ -70,6 +70,7 @@ const baseValues: ModelProfileValues = {
     enabled: true,
     always_present: ['finish', 'read_file'],
     compact_descriptions: false,
+    wait_tools: true,
   },
   system_prompt: { lite: false, few_shot: false, reasoning_scaffold: false },
   sampling: {
@@ -363,6 +364,45 @@ describe('ModelProfilesSettings — essential tools static selection & locked to
     })
     const sent = updateModelProfileMock.mock.calls[updateModelProfileMock.mock.calls.length - 1]?.[1]?.config
     expect(sent.essential_tools.compact_descriptions).toBe(true)
+  })
+})
+
+describe('ModelProfilesSettings — wait tools knob', () => {
+  it('stays visible with narrowing OFF (master-gated, not narrowing-gated) and patches only itself', async () => {
+    getModelProfilesMock.mockResolvedValue(
+      respWith({
+        essential_tools: { ...baseValues.essential_tools, enabled: false, wait_tools: true },
+      }),
+    )
+    await render()
+    // The narrowing-owned controls are hidden…
+    expect(toggleFor('Curate the tool subset')?.checked).toBe(false)
+    expect(toggleFor('Compact tool descriptions')).toBeFalsy()
+    // …but the wait-tools knob renders regardless, naming the three tools.
+    const toggle = toggleFor('Wait tools')
+    expect(toggle).not.toBeNull()
+    expect(toggle?.checked).toBe(true)
+    expect(toggle?.disabled).toBe(false)
+    const text = container.textContent ?? ''
+    for (const name of ['wait', 'wait_for_one', 'wait_for_all']) expect(text).toContain(name)
+    expect(text).toContain('even when the tool subset above is off')
+
+    await act(async () => {
+      toggle?.click()
+      await Promise.resolve()
+    })
+    const sent = updateModelProfileMock.mock.calls[updateModelProfileMock.mock.calls.length - 1]?.[1]?.config
+    expect(sent.essential_tools.wait_tools).toBe(false)
+    // The narrowing sub-toggle is untouched by the flip (independent knob).
+    expect(sent.essential_tools.enabled).toBe(false)
+  })
+
+  it('is disabled for a predefined (read-only) profile', async () => {
+    getModelProfilesMock.mockResolvedValue(structuredClone({ ...baseResponse, active_id: 'generic' }))
+    await render()
+    const toggle = toggleFor('Wait tools')
+    expect(toggle).not.toBeNull()
+    expect(toggle?.disabled).toBe(true)
   })
 })
 

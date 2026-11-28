@@ -126,12 +126,17 @@ func TestStripE2SUnavailableTools(t *testing.T) {
 		{Name: "reflect"}, {Name: "read_step_output"}, {Name: "list_step_outputs"},
 		{Name: "read_final_result"}, {Name: "store_fact"}, {Name: "search_facts"},
 		{Name: "read_attachment"},
+		// Waiting tools: plain wait stays (every agent may pause); the
+		// delegation-settle waits go with delegate (ADR-136).
+		{Name: "wait"}, {Name: "wait_for_one"}, {Name: "wait_for_all"},
 	}
 	got := stripE2SUnavailableTools(in)
 	want := map[string]bool{
 		"read_file": true, "bash_exec": true, "finish": true,
 		// E2S's external memory stays available.
 		"store_fact": true, "search_facts": true, "read_attachment": true,
+		// The wall-clock pause stays available to E2S.
+		"wait": true,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("stripped list has %d entries, want exactly %d", len(got), len(want))
@@ -141,9 +146,10 @@ func TestStripE2SUnavailableTools(t *testing.T) {
 			t.Errorf("tool %q survived the E2S strip; plan/delegation tools must be removed", d.Name)
 		}
 	}
-	// The delegation pair and the blackboard step-store trio must never
-	// reach the E2S catalog — E2S is self-sufficient.
-	for _, stripped := range []string{"delegate", "cancel_delegation", "read_step_output", "list_step_outputs", "read_final_result"} {
+	// The delegation pair (with its settle waits) and the blackboard
+	// step-store trio must never reach the E2S catalog — E2S is
+	// self-sufficient.
+	for _, stripped := range []string{"delegate", "cancel_delegation", "wait_for_one", "wait_for_all", "read_step_output", "list_step_outputs", "read_final_result"} {
 		for _, d := range got {
 			if d.Name == stripped {
 				t.Errorf("tool %q must not appear in the E2S catalog", stripped)

@@ -32,9 +32,13 @@ var ErrE2SModeDisabled = errors.New("e2s: E2S mode is disabled — enable experi
 // the E2S catalog: E2S is self-sufficient (the Σ checklist replaces the plan
 // machinery and it does not delegate), so those tools — and the step-store
 // readers that only serve launched subagents — have no consumer here. The
-// blackboard memory stores (store_fact, search_facts, read_attachment) stay:
-// they are E2S's external memory. See specs/domains/e2s.md. Literal names (no
-// exported constant) — same convention as verifierExcludedToolNames.
+// delegation-settle waits (wait_for_one/wait_for_all) go with delegate: with
+// no delegation registry in an E2S context they could only error; plain
+// `wait` STAYS — E2S has no shell-sleep workaround to fall back on, and the
+// E2S watchdog exempts it by name. The blackboard memory stores (store_fact,
+// search_facts, read_attachment) stay: they are E2S's external memory. See
+// specs/domains/e2s.md and ADR-136. Literal names (no exported constant) —
+// same convention as verifierExcludedToolNames.
 var e2sStrippedToolNames = map[string]struct{}{
 	"declare_plan":          {},
 	"execute_plan":          {},
@@ -43,6 +47,8 @@ var e2sStrippedToolNames = map[string]struct{}{
 	"reflect":               {},
 	"delegate":              {},
 	"cancel_delegation":     {},
+	ToolWaitForOne:          {},
+	ToolWaitForAll:          {},
 	"read_step_output":      {},
 	"list_step_outputs":     {},
 	"read_final_result":     {},

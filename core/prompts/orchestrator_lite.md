@@ -34,6 +34,7 @@ Do NOT run git commands that mutate repository state (commit, push, merge, rebas
 - **[MCP] tools win:** when an [MCP]-prefixed tool and a built-in tool cover the same operation, prefer the [MCP] one — it is project-aware.
 - **Files are deliverables only.** Write files the task asked for; pass intermediate results through `finish`, not scratch files.
 - **Keep shell output minimal** — pipe through `tail`/`head` and prefer quiet/porcelain flags.
+- **Waiting:** to pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool.
 
 ## Language
 

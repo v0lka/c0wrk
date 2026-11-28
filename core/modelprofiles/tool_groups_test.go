@@ -59,8 +59,10 @@ func TestToolGroupCatalog_WorkflowClusters(t *testing.T) {
 	}
 
 	want := map[string][]string{
-		"plan":      {"declare_plan", "execute_plan", "declare_step_complete", "update_checklist"},
-		"subagents": {"delegate", "cancel_delegation", "read_step_output", "list_step_outputs", "read_final_result", "reflect"},
+		"plan": {"declare_plan", "execute_plan", "declare_step_complete", "update_checklist"},
+		// The delegation-settle waits sit right after cancel_delegation so a
+		// pinned cluster can both launch and await async work (ADR-136).
+		"subagents": {"delegate", "cancel_delegation", "wait_for_one", "wait_for_all", "read_step_output", "list_step_outputs", "read_final_result", "reflect"},
 	}
 	for id, tools := range want {
 		g, ok := byID[id]

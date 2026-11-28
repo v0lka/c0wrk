@@ -122,6 +122,16 @@ export function EssentialToolsSection({ slice, patch, open, onOpenChange, disabl
           />
         </>
       )}
+      {/* Deliberately OUTSIDE the narrowing conditional: this knob is gated by the
+          Model Profiles master toggle alone, so it applies with "Curate the tool
+          subset" off too — and it overrides an always_present pin. */}
+      <Toggle
+        checked={slice.wait_tools}
+        onChange={(wait_tools) => patch({ wait_tools })}
+        disabled={disabled}
+        label="Wait tools"
+        description="Keep the waiting tools (wait, wait_for_one, wait_for_all) in the model's tool set. Off removes them to save schema budget — even when the tool subset above is off, and even if they are pinned as always-present."
+      />
     </VariantSection>
   )
 }

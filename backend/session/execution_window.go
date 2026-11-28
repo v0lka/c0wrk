@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/v0lka/sp4rk/strutil"
+	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // executionWindowMaxEntries bounds the recent-execution ring. The window is a
@@ -97,13 +98,17 @@ func (w *executionWindow) recordToolCall(step int, tool, args string) {
 	})
 }
 
-func (w *executionWindow) recordToolResult(step int, result string, isError bool) {
+// recordToolResult appends a tool-result entry and advances the quality
+// counters: every error result counts as a tool error, and an invalid tool
+// call is classified typed-first (classifyInvalidToolCall — the engine's
+// ErrorKind when present, the string heuristic only for a zero kind).
+func (w *executionWindow) recordToolResult(step int, result string, isError bool, kind sdktools.ToolErrorKind) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if isError {
 		w.counters.ToolErrors++
 	}
-	if isInvalidToolCall(result) {
+	if classifyInvalidToolCall(kind, result) {
 		w.counters.InvalidToolCalls++
 	}
 	w.pushLocked(ExecutionWindowEntry{

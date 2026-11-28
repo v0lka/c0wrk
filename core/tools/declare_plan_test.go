@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // stubPlanPublisher records Publish calls without touching the filesystem.
@@ -555,6 +557,10 @@ func TestDeclarePlan_Validation_MissingDependsOn(t *testing.T) {
 	}
 	if publisher.publishCalls != 0 {
 		t.Errorf("invalid plan must not be published, got %d publishes", publisher.publishCalls)
+	}
+	// ADR-137: the contract violation carries the typed invalid_call class.
+	if res.ErrorKind != sdktools.ToolErrorInvalidCall {
+		t.Errorf("missing depends_on ErrorKind = %q, want %q", res.ErrorKind, sdktools.ToolErrorInvalidCall)
 	}
 }
 

@@ -498,7 +498,7 @@ type ModelProfilesResponse struct {
 }
 
 // ModelProfileDTO is one catalog entry: stable id, display name, kind
-// ("predefined"|"custom") and the profile's 25 knob values.
+// ("predefined"|"custom") and the profile's 26 knob values.
 type ModelProfileDTO struct {
 	ID     string             `json:"id"`
 	Name   string             `json:"name"`
@@ -518,10 +518,17 @@ type ModelProfileValues struct {
 
 // ModelProfilesEssentialToolsValues is the value part of the always-present
 // tool-subset variant (the picker universe lives on ModelProfilesResponse).
+// Every field is always serialized (zero values included) — the frontend's
+// strict guard rejects a payload missing any key.
 type ModelProfilesEssentialToolsValues struct {
 	Enabled             bool     `json:"enabled"`
 	AlwaysPresent       []string `json:"always_present"`
 	CompactDescriptions bool     `json:"compact_descriptions"`
+	// WaitTools keeps `wait` / `wait_for_one` / `wait_for_all` in the advertised
+	// tool set while the Model Profiles master toggle is on, with or without
+	// narrowing; false strips them (overriding an always_present pin). The
+	// resolved value is reported (an absent YAML key means true).
+	WaitTools bool `json:"wait_tools"`
 }
 
 // ModelProfileUpdateRequest: nil Name/Config keep the stored values; a

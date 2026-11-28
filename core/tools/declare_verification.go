@@ -106,14 +106,11 @@ func (t *DeclareVerificationTool) Execute(ctx context.Context, input json.RawMes
 	// [{}]) are rejected here.
 	if params.Confirmed {
 		if len(params.Evidence) == 0 {
-			return sdktools.ToolResult{
-				Content: "validation error: declaring confirmed=true requires concrete evidence. Cite at least one artifact — a changed file path, test output, or command result — as evidence. A bare \"done\" without evidence fails verification. Call declare_verification again with evidence, or use confirmed=false if the condition could not be verified.",
-				IsError: true,
-			}, nil
+			return sdktools.InvalidCallResult("validation error: declaring confirmed=true requires concrete evidence. Cite at least one artifact — a changed file path, test output, or command result — as evidence. A bare \"done\" without evidence fails verification. Call declare_verification again with evidence, or use confirmed=false if the condition could not be verified."), nil
 		}
 		for i, ev := range params.Evidence {
 			if strings.TrimSpace(ev.Type) == "" || strings.TrimSpace(ev.Ref) == "" || strings.TrimSpace(ev.Summary) == "" {
-				return sdktools.ErrorResult(
+				return sdktools.InvalidCallResult(
 					"validation error: evidence[%d] is incomplete — each evidence entry needs non-empty type, ref, and summary. A confirmed verdict must cite a concrete, inspectable artifact (e.g. {\"type\":\"file\",\"ref\":\"path/to/file\",\"summary\":\"...\"}).",
 					i,
 				), nil

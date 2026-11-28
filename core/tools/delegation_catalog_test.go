@@ -59,6 +59,11 @@ func TestRegistryDelegationCatalogGate_BlocksOutsideCatalog(t *testing.T) {
 	if !strings.Contains(res.Content, "not part of this delegated subagent's tool catalog") {
 		t.Errorf("blocked content = %q, want the catalog refusal", res.Content)
 	}
+	// Gate 2c is a pre-execution rejection: the typed class is invalid_call
+	// (ADR-137).
+	if res.ErrorKind != sdktools.ToolErrorInvalidCall {
+		t.Errorf("catalog rejection ErrorKind = %q, want %q", res.ErrorKind, sdktools.ToolErrorInvalidCall)
+	}
 
 	logText := logs.String()
 	for _, field := range []string{

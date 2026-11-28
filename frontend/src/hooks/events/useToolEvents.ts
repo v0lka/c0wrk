@@ -60,7 +60,7 @@ export function useToolEvents(sessionId: string | null): void {
         const sessionIndex = store.messages[sessionId]
         const exists = sessionIndex ? toolMsgId in sessionIndex : false
 
-        const resultMeta = {
+        const resultMeta: Record<string, unknown> = {
           step: data.step, completed: true,
           result: data.result ?? data.result_preview,
           result_preview: data.result_preview, result_len: data.result_len,
@@ -70,6 +70,12 @@ export function useToolEvents(sessionId: string | null): void {
           // errors in the live view, matching the reloaded-history view.
           error: data.error === true,
         }
+        // Typed error class (ADR-137): only the two guarded values reach
+        // here; the grouping handlers read it as a discriminant for the
+        // card's status glyph. Persisted in the message metadata so a
+        // reloaded history row groups to the same glyph as the live event;
+        // omitted (not undefined-valued) on success, like the wire.
+        if (data.error_kind !== undefined) resultMeta.error_kind = data.error_kind
 
         if (exists) {
           store.updateMessage(sessionId, toolMsgId, { metadata: resultMeta })

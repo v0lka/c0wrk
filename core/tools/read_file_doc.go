@@ -121,13 +121,13 @@ func (t *ReadFileDocTool) Execute(ctx context.Context, input json.RawMessage) (s
 	// Inverted ranges are rejected up front or the window slicing below
 	// panics on an out-of-range slice.
 	if params.StartLine < 0 {
-		return sdktools.ToolResult{Content: fmt.Sprintf("validation error: start_line must be >= 1, got %d", params.StartLine), IsError: true}, nil
+		return sdktools.InvalidCallResult("validation error: start_line must be >= 1, got %d", params.StartLine), nil
 	}
 	if params.EndLine < 0 {
-		return sdktools.ToolResult{Content: fmt.Sprintf("validation error: end_line must be >= 1, got %d", params.EndLine), IsError: true}, nil
+		return sdktools.InvalidCallResult("validation error: end_line must be >= 1, got %d", params.EndLine), nil
 	}
 	if params.StartLine > 0 && params.EndLine > 0 && params.StartLine > params.EndLine {
-		return sdktools.ToolResult{Content: fmt.Sprintf("validation error: start_line (%d) must not exceed end_line (%d)", params.StartLine, params.EndLine), IsError: true}, nil
+		return sdktools.InvalidCallResult("validation error: start_line (%d) must not exceed end_line (%d)", params.StartLine, params.EndLine), nil
 	}
 
 	// Resolve via the SDK resolver, identical to the inner read_file including

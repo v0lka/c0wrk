@@ -1282,15 +1282,20 @@ func responseToGroupPolicies(groups map[string]GroupPolicyResponse) (map[string]
 }
 
 // GetModelProfiles returns the model-profile catalog (predefined ∪ custom)
-// for the settings picker: every profile's 25 knob values, the stored active
+// for the settings picker: every profile's 26 knob values, the stored active
 // id, the suggested id, the read-only picker universe from the live tool
-// registry, and warnings (store, resolver, one-shot notices). Returned even
-// before config is initialized. See specs/domains/model-profiles.md.
+// registry (minus the wait tools while the effective profile strips them —
+// see modelProfilesStripsWaitTools), and warnings (store, resolver, one-shot
+// notices). Returned even before config is initialized. See
+// specs/domains/model-profiles.md.
 func (f *FrontendAPI) GetModelProfiles() ModelProfilesResponse {
 	f.seedAcquire()
 	// The picker universe comes from the live tool registry and the catalog
 	// load below does I/O — both run BEFORE the config lock (like
 	// modelProfilesGoalBlocked), which then guards only the field copies.
+	// The universe is built whole; the wait-tools omission depends on the
+	// EFFECTIVE profile (a catalog read), so it is applied below as a pure
+	// filter once the profile is resolved.
 	builtinTools, toolGroups := f.modelProfilesPickerData()
 
 	resp := ModelProfilesResponse{
@@ -1326,11 +1331,20 @@ func (f *FrontendAPI) GetModelProfiles() ModelProfilesResponse {
 	// Stored view, verbatim: a dangling id stays visible while the resolver
 	// warning explains the generic fallback.
 	resp.ActiveID = f.config.ModelProfiles.ActiveProfile
-	_, resolveWarnings := config.ResolveModelProfilesConfig(f.config.ModelProfiles, catalog)
+	profile, resolveWarnings := config.ResolveModelProfilesConfig(f.config.ModelProfiles, catalog)
 	for _, w := range resolveWarnings {
 		f.log().Warn("model-profile profile warning", "warning", w)
 	}
 	resp.Warnings = append(resp.Warnings, resolveWarnings...)
+
+	// Picker rule: while the effective profile strips the wait tools from the
+	// advertised set, pinning one would be an inert control — exactly like
+	// the goal-mode-only tools, they are not offered, and the clusters are
+	// re-restricted so wait_for_one/wait_for_all drop out of Subagents too.
+	if modelProfilesStripsWaitTools(profile) {
+		resp.BuiltinTools = omitModelProfilesWaitTools(resp.BuiltinTools)
+		resp.ToolGroups = modelProfilesToolGroups(resp.BuiltinTools)
+	}
 
 	// One-shot notices (e.g. delete of the active profile) appear exactly in
 	// the next Get.
@@ -1491,6 +1505,31 @@ func (f *FrontendAPI) modelProfilesPickerData() ([]ModelProfilesBuiltinTool, []M
 	}
 	tools := builtinToolInfos(f.app.ListTools())
 	return tools, modelProfilesToolGroups(tools)
+}
+
+// modelProfilesStripsWaitTools reports whether the EFFECTIVE profile strips
+// the three wait tools from the advertised set: the master toggle is on and
+// essential_tools.wait_tools is off — with or without narrowing. It is the
+// picker-side twin of applyModelProfilesToolFilter's strip predicate
+// (specs/domains/model-profiles.md).
+func modelProfilesStripsWaitTools(profile config.ModelProfilesConfig) bool {
+	return profile.Enabled && !profile.EssentialTools.WaitTools
+}
+
+// omitModelProfilesWaitTools removes the wait tools from the picker universe
+// while the effective profile strips them: a pin the strip overrides anyway
+// would be an inert control, so — like the goal-mode-only tools — they are
+// not offered. Freshly allocated and non-nil; callers re-restrict the
+// clusters to the result (modelProfilesToolGroups).
+func omitModelProfilesWaitTools(tools []ModelProfilesBuiltinTool) []ModelProfilesBuiltinTool {
+	out := make([]ModelProfilesBuiltinTool, 0, len(tools))
+	for _, t := range tools {
+		if modelprofiles.IsWaitTool(t.Name) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // builtinToolInfos extracts the picker universe from a descriptor list, sorted
@@ -1795,7 +1834,7 @@ func modelProfileToDTO(p config.ModelProfile) ModelProfileDTO {
 	}
 }
 
-// modelProfileConfigToValues converts the 25-knob struct into the values DTO;
+// modelProfileConfigToValues converts the 26-knob struct into the values DTO;
 // AlwaysPresent is normalized to a non-nil slice so JSON yields [].
 func modelProfileConfigToValues(c config.ModelProfileConfig) ModelProfileValues {
 	return ModelProfileValues{
@@ -1803,6 +1842,9 @@ func modelProfileConfigToValues(c config.ModelProfileConfig) ModelProfileValues 
 			Enabled:             c.EssentialTools.Enabled,
 			AlwaysPresent:       nonNilStringSlice(c.EssentialTools.AlwaysPresent),
 			CompactDescriptions: c.EssentialTools.CompactDescriptions,
+			// The resolved knob: an absent YAML key (nil) reads as true, so
+			// the UI shows the effective value and writes it back explicitly.
+			WaitTools: c.EssentialTools.WaitToolsEnabled(),
 		},
 		SystemPrompt: ModelProfilesSystemPromptResp{
 			Lite:              c.SystemPrompt.Lite,
@@ -1839,7 +1881,11 @@ func modelProfileConfigToValues(c config.ModelProfileConfig) ModelProfileValues 
 	}
 }
 
-// modelProfilesValuesToProfileConfig converts the values DTO into the 25-knob
+// modelProfilesBoolPtr builds the pointer-valued profile knobs the write path
+// stores explicitly (essential_tools.wait_tools; nil means true at load).
+func modelProfilesBoolPtr(v bool) *bool { return &v }
+
+// modelProfilesValuesToProfileConfig converts the values DTO into the 26-knob
 // struct for validation/persistence via config.NewModelProfile.
 func modelProfilesValuesToProfileConfig(r ModelProfileValues) config.ModelProfileConfig {
 	return config.ModelProfileConfig{
@@ -1847,6 +1893,9 @@ func modelProfilesValuesToProfileConfig(r ModelProfileValues) config.ModelProfil
 			Enabled:             r.EssentialTools.Enabled,
 			AlwaysPresent:       r.EssentialTools.AlwaysPresent,
 			CompactDescriptions: r.EssentialTools.CompactDescriptions,
+			// Always stored explicitly: the DTO carries the resolved bool, so a
+			// saved custom profile never depends on the nil-means-true default.
+			WaitTools: modelProfilesBoolPtr(r.EssentialTools.WaitTools),
 		},
 		SystemPrompt: config.SystemPromptConfig{
 			Lite:              r.SystemPrompt.Lite,

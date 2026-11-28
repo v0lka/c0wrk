@@ -8,6 +8,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core"
+	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // metricsState accumulates per-session agent quality counters, shared by an
@@ -75,9 +76,11 @@ func (m *metricsState) observeStep() {
 // observeToolResult counts "invalid tool call" errors — model-produced calls
 // the executor rejected as malformed or structurally invalid, distinct from
 // runtime failures and policy refusals
-// (specs/contracts/event-catalog.md, agent_metrics).
-func (m *metricsState) observeToolResult(isError bool, content string) {
-	if !isError || !isInvalidToolCall(content) {
+// (specs/contracts/event-catalog.md, agent_metrics). Classification is typed
+// first (classifyInvalidToolCall): the engine's ErrorKind decides when it
+// carries one, the string heuristic only for an unclassified result.
+func (m *metricsState) observeToolResult(isError bool, content string, kind sdktools.ToolErrorKind) {
+	if !isError || !classifyInvalidToolCall(kind, content) {
 		return
 	}
 	m.mu.Lock()

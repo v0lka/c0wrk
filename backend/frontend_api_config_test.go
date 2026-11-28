@@ -742,6 +742,13 @@ func TestUpdateLLMConfig_ReplacesServiceModels(t *testing.T) {
 	})
 
 	t.Run("drops invalid entries fail-soft and keeps valid ones", func(t *testing.T) {
+		// The two drop warnings ARE the fail-soft behavior under test:
+		// intercept them at their source (severity, message, payload, count)
+		// instead of letting them leak to the test output.
+		var logBuf bytes.Buffer
+		f.logger = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		t.Cleanup(func() { f.logger = nil })
+
 		req := persistedDefault()
 		req.ServiceModels = map[string]string{
 			config.ServiceModelTitle: "openai/gpt-4o",            // valid
@@ -754,6 +761,18 @@ func TestUpdateLLMConfig_ReplacesServiceModels(t *testing.T) {
 		got := readPins()
 		if len(got) != 1 || got[config.ServiceModelTitle] != "openai/gpt-4o" {
 			t.Errorf("service_models = %v, want only the valid title entry", got)
+		}
+		logs := logBuf.String()
+		if n := strings.Count(logs, "level=WARN"); n != 2 {
+			t.Fatalf("got %d WARN records, want exactly 2 (one per dropped entry):\n%s", n, logs)
+		}
+		if n := strings.Count(logs, "service-model override dropped"); n != 2 {
+			t.Errorf("got %d drop records, want 2:\n%s", n, logs)
+		}
+		for _, want := range []string{"future_thing", "no-slash"} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("the drop records must name the dropped entry %s, got:\n%s", want, logs)
+			}
 		}
 	})
 
@@ -2875,6 +2894,88 @@ func TestBuiltinToolInfos_ExcludesNonNarrowable(t *testing.T) {
 	}
 }
 
+// TestModelProfilesPicker_OmitsWaitToolsWhileStripped pins the picker rule that
+// GetModelProfiles applies to `builtin_tools`/`tool_groups` (the
+// registry-backed path needs a live app, so the projection is exercised on a
+// descriptor list exactly as GetModelProfiles tail does): while the EFFECTIVE
+// profile strips the wait tools — master on AND wait_tools off, with or
+// without narrowing — the three wait tools are omitted and the Subagents
+// cluster loses wait_for_one/wait_for_all; in every other state they are
+// offered like any other built-in.
+func TestModelProfilesPicker_OmitsWaitToolsWhileStripped(t *testing.T) {
+	// The predicate: master-gated, narrowing-independent.
+	predicates := []struct {
+		name      string
+		profile   config.ModelProfilesConfig
+		wantStrip bool
+	}{
+		{"master off, knob off, narrowing on", config.ModelProfilesConfig{EssentialTools: config.ModelProfilesEssentialToolsConfig{Enabled: true, WaitTools: false}}, false},
+		{"master off, knob off, narrowing off", config.ModelProfilesConfig{EssentialTools: config.ModelProfilesEssentialToolsConfig{WaitTools: false}}, false},
+		{"master on, knob on, narrowing on", config.ModelProfilesConfig{Enabled: true, EssentialTools: config.ModelProfilesEssentialToolsConfig{Enabled: true, WaitTools: true}}, false},
+		{"master on, knob on, narrowing off", config.ModelProfilesConfig{Enabled: true, EssentialTools: config.ModelProfilesEssentialToolsConfig{WaitTools: true}}, false},
+		{"master on, knob off, narrowing on", config.ModelProfilesConfig{Enabled: true, EssentialTools: config.ModelProfilesEssentialToolsConfig{Enabled: true, WaitTools: false}}, true},
+		{"master on, knob off, narrowing off", config.ModelProfilesConfig{Enabled: true, EssentialTools: config.ModelProfilesEssentialToolsConfig{WaitTools: false}}, true},
+	}
+	for _, tc := range predicates {
+		if got := modelProfilesStripsWaitTools(tc.profile); got != tc.wantStrip {
+			t.Errorf("%s: modelProfilesStripsWaitTools() = %v, want %v", tc.name, got, tc.wantStrip)
+		}
+	}
+
+	// The projection GetModelProfiles applies, on a registry slice carrying
+	// the wait tools, the rest of the Subagents cluster and a goal tool.
+	descriptors := []sdktools.ToolDescriptor{
+		{Name: "read_file", SourceCategory: sdktools.SourceCategoryCore, Description: "read"},
+		{Name: "wait", SourceCategory: sdktools.SourceCategoryCore, Description: "sleep"},
+		{Name: "delegate", SourceCategory: sdktools.SourceCategoryCore, Description: "delegate"},
+		{Name: "cancel_delegation", SourceCategory: sdktools.SourceCategoryCore, Description: "cancel"},
+		{Name: "wait_for_one", SourceCategory: sdktools.SourceCategoryCore, Description: "await one"},
+		{Name: "wait_for_all", SourceCategory: sdktools.SourceCategoryCore, Description: "await all"},
+		{Name: "read_step_output", SourceCategory: sdktools.SourceCategoryCore, Description: "read step"},
+		{Name: "reflect", SourceCategory: sdktools.SourceCategoryCore, Description: "reflect"},
+		{Name: "propose_goal", SourceCategory: sdktools.SourceCategoryCore, Description: "goal"},
+	}
+	projectTools := func(strip bool) ([]string, map[string][]string) {
+		tools := builtinToolInfos(descriptors)
+		if strip {
+			tools = omitModelProfilesWaitTools(tools)
+		}
+		names := make([]string, 0, len(tools))
+		for _, tool := range tools {
+			names = append(names, tool.Name)
+		}
+		groups := map[string][]string{}
+		for _, g := range modelProfilesToolGroups(tools) {
+			groups[g.ID] = g.Tools
+		}
+		return names, groups
+	}
+
+	// Offered while the knob is on (or the master is off).
+	names, groups := projectTools(false)
+	wantNames := []string{"cancel_delegation", "delegate", "read_file", "read_step_output", "reflect", "wait", "wait_for_all", "wait_for_one"}
+	if !slices.Equal(names, wantNames) {
+		t.Errorf("knob on: builtin_tools = %v, want %v", names, wantNames)
+	}
+	if want := []string{"delegate", "cancel_delegation", "wait_for_one", "wait_for_all", "read_step_output", "reflect"}; !slices.Equal(groups["subagents"], want) {
+		t.Errorf("knob on: subagents cluster = %v, want %v", groups["subagents"], want)
+	}
+
+	// Omitted while stripped — and the cluster is re-restricted with them.
+	names, groups = projectTools(true)
+	wantNames = []string{"cancel_delegation", "delegate", "read_file", "read_step_output", "reflect"}
+	if !slices.Equal(names, wantNames) {
+		t.Errorf("stripped: builtin_tools = %v, want %v", names, wantNames)
+	}
+	if want := []string{"delegate", "cancel_delegation", "read_step_output", "reflect"}; !slices.Equal(groups["subagents"], want) {
+		t.Errorf("stripped: subagents cluster = %v, want %v", groups["subagents"], want)
+	}
+	// Non-nil even when everything is omitted (JSON [] not null).
+	if all := omitModelProfilesWaitTools(nil); all == nil || len(all) != 0 {
+		t.Errorf("omitModelProfilesWaitTools(nil) = %v, want empty non-nil", all)
+	}
+}
+
 // TestModelProfilesToolGroups_FilteredToRegistered verifies the cluster projection:
 // member names absent from the picker universe are dropped, a cluster left with
 // no surviving member is omitted, and the surviving members keep catalog order.
@@ -3753,6 +3854,9 @@ func TestModelProfileValues_RoundTrip_FullProfileLossless(t *testing.T) {
 		EssentialTools: ModelProfilesEssentialToolsValues{
 			Enabled:       true,
 			AlwaysPresent: []string{"read_file", "edit_file", "bash_exec", "semantic_search"},
+			// Both non-default: the lossless claim covers the wait-tools knob too.
+			CompactDescriptions: true,
+			WaitTools:           false,
 		},
 		SystemPrompt: ModelProfilesSystemPromptResp{
 			Lite:              true,
@@ -3794,13 +3898,18 @@ func TestModelProfileValues_RoundTrip_FullProfileLossless(t *testing.T) {
 
 	got := modelProfilesFindProfile(t, f.GetModelProfiles(), active.ID).Values
 
-	if !reflect.DeepEqual(got.EssentialTools.Enabled, want.EssentialTools.Enabled) ||
-		!slices.Equal(got.EssentialTools.AlwaysPresent, want.EssentialTools.AlwaysPresent) ||
-		got.EssentialTools.CompactDescriptions != want.EssentialTools.CompactDescriptions {
+	if !reflect.DeepEqual(got.EssentialTools, want.EssentialTools) {
 		t.Errorf("EssentialTools round-trip mismatch:\n got %+v\nwant %+v", got.EssentialTools, want.EssentialTools)
 	}
 	if got.EssentialTools.AlwaysPresent == nil {
 		t.Error("AlwaysPresent is nil, want non-nil (normalized to [])")
+	}
+	// The write path stores wait_tools EXPLICITLY (never nil): the DTO carries
+	// the resolved bool, so a saved custom profile never depends on the
+	// nil-means-true load default.
+	stored := modelProfilesStoredProfile(t, f, active.ID)
+	if stored.Config.EssentialTools.WaitTools == nil || *stored.Config.EssentialTools.WaitTools {
+		t.Errorf("stored wait_tools = %v, want an explicit false pointer", stored.Config.EssentialTools.WaitTools)
 	}
 	if got.SystemPrompt != want.SystemPrompt {
 		t.Errorf("SystemPrompt round-trip mismatch:\n got %+v\nwant %+v", got.SystemPrompt, want.SystemPrompt)

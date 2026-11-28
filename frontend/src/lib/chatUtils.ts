@@ -10,7 +10,7 @@ import {
   handleSubAgentLaunch, handleSubAgentComplete, handleSubAgentPaused,
   handleReflection, handleStepTodoUpdate, resumePausedStep,
   handleToolCall, handleToolResult, handleActionMessage,
-  type ToolLike, type StepLikeItem, type ActionDisplayItem,
+  type ToolLike, type StepLikeItem, type ActionDisplayItem, type PendingToolResult,
 } from './chatGroupingHandlers'
 
 export { collapseThoughts } from './chatUtilsHelpers'
@@ -203,7 +203,7 @@ export function groupMessages(messages: ChatMessageUI[], workUnitStatus?: Record
   // anchor a resolved tool_confirm directly beneath the tool call that
   // triggered it (linked via tool_msg_id).
   const toolItemById = new Map<string, { item: ToolLike; container: DisplayItem[] }>()
-  const pendingResults = new Map<string, { result?: string; resultLen?: number; error?: boolean }>()
+  const pendingResults = new Map<string, PendingToolResult>()
   // Track the latest checklist per key (stepId || '' for standalone) so
   // earlier superseded updates can be removed from their container, and
   // active (incomplete) checklists can be sunk to the end of their container.

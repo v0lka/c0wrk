@@ -466,6 +466,12 @@ func TestConfirmFunc_Deny(t *testing.T) {
 	if !strings.Contains(result.Content, "Reason for confirmation request:") {
 		t.Errorf("expected denial to include the confirmation reason, got %q", result.Content)
 	}
+	// ADR-137: a user denial is an execution-class refusal (the call was
+	// well-formed; a human declined it) — it keeps the zero kind, never the
+	// fix-your-arguments class.
+	if result.ErrorKind != "" {
+		t.Errorf("user denial ErrorKind = %q, want the zero kind", result.ErrorKind)
+	}
 }
 
 func TestConfirmFunc_DenyAndStop(t *testing.T) {
@@ -581,6 +587,11 @@ func TestConfirmFunc_ConfirmationOutlastingCeilingIsCleanDenial(t *testing.T) {
 	}
 	if !result.IsError {
 		t.Fatalf("result.IsError = false, want true (the tool must be reported as denied)")
+	}
+	// ADR-137: a confirmation timeout is an execution-class refusal (the call
+	// was well-formed; nobody answered) — it keeps the zero kind.
+	if result.ErrorKind != "" {
+		t.Errorf("confirmation timeout ErrorKind = %q, want the zero kind", result.ErrorKind)
 	}
 }
 
@@ -1939,6 +1950,11 @@ func TestSystemToolDisabledInNoProjectStillBlocked(t *testing.T) {
 	if !strings.Contains(result.Content, "No Project mode") {
 		t.Errorf("expected the No Project block message, got %q", result.Content)
 	}
+	// Gate 2 is a pre-execution rejection: the typed class is invalid_call
+	// (ADR-137).
+	if result.ErrorKind != sdktools.ToolErrorInvalidCall {
+		t.Errorf("disabled-tool rejection ErrorKind = %q, want %q", result.ErrorKind, sdktools.ToolErrorInvalidCall)
+	}
 }
 
 // TestToolsAvailableInNoProject verifies the tools kept available in No
@@ -3121,6 +3137,11 @@ func TestGateOrder_DenyBeforeJudgeAndSymlink(t *testing.T) {
 	if confirmCalled {
 		t.Error("deny must block before any confirmation path is reached")
 	}
+	// ADR-137: a policy denial is an execution-class refusal (the call was
+	// well-formed; the environment refused it) — it keeps the zero kind.
+	if result.ErrorKind != "" {
+		t.Errorf("policy deny ErrorKind = %q, want the zero kind", result.ErrorKind)
+	}
 }
 
 // gateProbePlanSchema mirrors declare_plan's schema shape (the incident that
@@ -3210,6 +3231,46 @@ func TestExecute_Gate1_NestedInvalidInputRejectedBeforeDispatch(t *testing.T) {
 	}
 	if probe.execCalls != 0 {
 		t.Errorf("Gate 1 must reject BEFORE tool.Execute; tool body ran %d time(s)", probe.execCalls)
+	}
+	// ADR-137: a schema rejection is an invalid_call — the typed class lets
+	// the host render the fix-your-arguments affordance without parsing prose.
+	if result.ErrorKind != sdktools.ToolErrorInvalidCall {
+		t.Errorf("Gate 1 rejection ErrorKind = %q, want %q", result.ErrorKind, sdktools.ToolErrorInvalidCall)
+	}
+}
+
+// TestExecute_Gate1_ReadFileMissingPathIsInvalidCall pins the acceptance
+// scenario on the real read_file tool: a schema-invalid call (no `path`) is
+// rejected at Gate 1 with the invalid_call class, while a well-formed call
+// that fails inside the tool keeps the unspecified zero kind (ADR-137).
+func TestExecute_Gate1_ReadFileMissingPathIsInvalidCall(t *testing.T) {
+	registry := NewToolRegistry()
+	setDefaultGroupPolicies(registry)
+	registry.Register(builtins.NewReadFileTool())
+	ws := t.TempDir()
+	ctx := sdktools.WithWorkspacePath(context.Background(), ws)
+
+	rejected, err := registry.Execute(ctx, "read_file", json.RawMessage(`{"timeout":"30s"}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !rejected.IsError || !strings.Contains(rejected.Content, "path") {
+		t.Fatalf("expected a schema rejection naming path, got %+v", rejected)
+	}
+	if rejected.ErrorKind != sdktools.ToolErrorInvalidCall {
+		t.Errorf("schema-invalid read_file ErrorKind = %q, want %q", rejected.ErrorKind, sdktools.ToolErrorInvalidCall)
+	}
+
+	// Well-formed call, missing file: the tool RAN and failed — zero kind.
+	missing, err := registry.Execute(ctx, "read_file", json.RawMessage(`{"path":"`+filepath.Join(ws, "missing.txt")+`"}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !missing.IsError {
+		t.Fatalf("expected the missing-path read to fail, got %+v", missing)
+	}
+	if missing.ErrorKind != "" {
+		t.Errorf("missing-path read_file ErrorKind = %q, want the zero (execution) kind", missing.ErrorKind)
 	}
 }
 

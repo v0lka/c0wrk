@@ -27,6 +27,9 @@ func builtinTools(t *testing.T) []sdktools.Tool {
 		NewReflectTool(),
 		NewDelegateTool(),
 		NewCancelDelegationTool(),
+		NewWaitTool(),
+		NewWaitForOneTool(),
+		NewWaitForAllTool(),
 		NewDeclarePlanTool(nil),
 		NewDeclareStepCompleteTool(),
 		NewDeclareVerificationTool(),
@@ -38,8 +41,8 @@ func builtinTools(t *testing.T) []sdktools.Tool {
 	for _, tool := range tools {
 		names[tool.Name()] = struct{}{}
 	}
-	if len(names) != 11 {
-		t.Fatalf("expected exactly 11 c0wrk builtin tools, got %d — registration drift?", len(names))
+	if len(names) != 14 {
+		t.Fatalf("expected exactly 14 c0wrk builtin tools, got %d — registration drift?", len(names))
 	}
 	return tools
 }

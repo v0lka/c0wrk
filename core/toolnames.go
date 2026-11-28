@@ -36,6 +36,13 @@ const (
 	ToolPoshExec = "posh_exec"
 	ToolSubAgent = "subagent"
 
+	// Waiting tools (ADR-136): wall-clock pause and delegation-settle waits
+	// replace `bash_exec("sleep N")`. wait is available to every agent;
+	// wait_for_one/wait_for_all are Conductor-only (delegation registry).
+	ToolWait       = "wait"
+	ToolWaitForOne = "wait_for_one"
+	ToolWaitForAll = "wait_for_all"
+
 	// Web tools.
 	ToolWebSearch = "web_search"
 	ToolWebFetch  = "web_fetch"

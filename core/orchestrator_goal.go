@@ -1046,14 +1046,17 @@ var verifierMutatingToolNames = map[string]struct{}{
 // verifierExcludedToolNames are the goal-control / coordination tools stripped
 // even though their group (system) is included — the verifier's ONLY output
 // channel is declare_verification, and execute_plan would let it mutate state
-// by proxy (plan-step subagents carry full toolsets). See specs/domains/goal-mode.md
-// (read-only mandate). Names without a core constant are sp4rk builtins the
-// SDK does not export constants for.
+// by proxy (plan-step subagents carry full toolsets). The delegation-settle
+// waits go with delegate: a verifier never launches async work, so a wait on
+// the registry would either error or park on nothing. See specs/domains/goal-mode.md
+// (read-only mandate) and ADR-136. Names without a core constant are sp4rk
+// builtins the SDK does not export constants for.
 var verifierExcludedToolNames = map[string]struct{}{
 	// Goal-control / coordination tools.
 	"declare_goal_status": {}, ToolDeclareStepComplete: {},
 	"declare_plan": {}, "execute_plan": {}, "delegate": {}, ToolSubAgent: {},
 	"propose_goal": {}, "reflect": {}, "cancel_delegation": {},
+	ToolWaitForOne: {}, ToolWaitForAll: {},
 }
 
 // verifierReDerivationExcludedToolNames is verifierExcludedToolNames MINUS
@@ -1064,6 +1067,7 @@ var verifierReDerivationExcludedToolNames = map[string]struct{}{
 	"declare_goal_status": {}, ToolDeclareStepComplete: {},
 	"declare_plan": {}, "execute_plan": {}, ToolSubAgent: {},
 	"propose_goal": {}, "reflect": {}, "cancel_delegation": {},
+	ToolWaitForOne: {}, ToolWaitForAll: {},
 }
 
 // buildVerifierToolset is the shared core of the two verification-mode tool

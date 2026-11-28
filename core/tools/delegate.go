@@ -179,7 +179,7 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 		return sdktools.ParseInputError(err)
 	}
 	if len(params.Tasks) == 0 {
-		return sdktools.ErrorResult("validation error: tasks array must not be empty"), nil
+		return sdktools.InvalidCallResult("validation error: tasks array must not be empty"), nil
 	}
 
 	registry := DelegationRegistryFrom(ctx)
@@ -193,9 +193,10 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 
 	// Orthogonality: once a plan is declared, execute_plan is the only
 	// execution path (specs/contracts/conductor-tools.md). The checker is nil
-	// in subagent contexts, so redelegation is unaffected.
+	// in subagent contexts, so redelegation is unaffected. A contract refusal
+	// on the call itself — invalid_call (ADR-137): the model must switch tools.
 	if pc := PlanCheckerFrom(ctx); pc != nil && pc.HasDeclaredPlan() {
-		return sdktools.ErrorResult("delegate is disabled while a plan is declared — use execute_plan to execute plan steps. delegate is for plan-less task optimization only."), nil
+		return sdktools.InvalidCallResult("delegate is disabled while a plan is declared — use execute_plan to execute plan steps. delegate is for plan-less task optimization only."), nil
 	}
 
 	// Resolve the profile resolver first so existence is checked up front.
@@ -204,8 +205,10 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 	// validation wired (the router's per-request provider miss remains the
 	// backstop).
 	modelValidator := ModelOverrideValidatorFrom(ctx)
+	// Every validation failure here is an argument-contract violation reported
+	// BEFORE any launch, so it carries the invalid_call class (ADR-137).
 	if err := validateDelegationTasks(params.Tasks, registry, agentResolver, modelValidator); err != nil {
-		return sdktools.ErrorResult("delegate validation failed: %v", err), nil
+		return sdktools.InvalidCallResult("delegate validation failed: %v", err), nil
 	}
 
 	// Duplicate guard, BEFORE registration so a refusal never re-fires the
@@ -279,7 +282,7 @@ func buildDelegateToolResult(results []DelegationResult) sdktools.ToolResult {
 	if len(asyncIDs) > 0 {
 		sb.WriteString("## Async delegations launched\n\n")
 		for _, id := range asyncIDs {
-			fmt.Fprintf(&sb, "- %s (running in background; read results via read_step_output(id=%q))\n", id, id)
+			fmt.Fprintf(&sb, "- %s (running in background; wait for it via wait_for_one(delegate_id=%q) / wait_for_all, or read results via read_step_output(id=%q))\n", id, id, id)
 		}
 		sb.WriteString("\n")
 	}

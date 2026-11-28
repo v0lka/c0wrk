@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,9 +35,9 @@ import (
 // backend's TrustGitRepo pipeline does: bound to the semantic fingerprint of
 // the repository's current config (scan + include resolution), so the spawn
 // layer's identity check passes.
-func trustFingerprinted(t *testing.T, root string) {
+func trustFingerprinted(t *testing.T, root string, loggers ...*slog.Logger) {
 	t.Helper()
-	info, err := ScanGitConfig(root)
+	info, err := ScanGitConfig(root, loggers...)
 	if err != nil {
 		t.Fatalf("ScanGitConfig for trust registration: %v", err)
 	}
@@ -685,10 +686,17 @@ func TestGitCmdInRepoTrustedIncludeTargetDriftEvicts(t *testing.T) {
 		t.Fatalf("writing include target: %v", err)
 	}
 	f.repo.AppendConfig(t, "[include]\n\tpath = trusted-git.conf")
-	trustFingerprinted(t, root)
+	// Every config scan of this repository — the trust registration and each
+	// GitCmdInRepo call — reports the planted include as an ignored directive:
+	// three expected WARNs, intercepted at their source (severity, message,
+	// attrs, count) instead of leaking into the test log.
+	includeWarn := plantedIncludeDiagnostic(t, root, "trusted-git.conf")
+	logger := expectedDiagnostics(t, includeWarn, includeWarn, includeWarn)
+	trustFingerprinted(t, root, logger)
+	ctx := gitDiagnosticContext(f.ctx, logger)
 
 	// Trust bound to the resolved include content: raw spawn works.
-	cmd, err := GitCmdInRepo(f.ctx, root, "status", "--porcelain")
+	cmd, err := GitCmdInRepo(ctx, root, "status", "--porcelain")
 	if err != nil {
 		t.Fatalf("GitCmdInRepo (trusted): %v", err)
 	}
@@ -705,7 +713,7 @@ func TestGitCmdInRepoTrustedIncludeTargetDriftEvicts(t *testing.T) {
 	var drifted []string
 	gittrust.SetDriftHandler(func(r string) { drifted = append(drifted, r) })
 
-	cmd, err = GitCmdInRepo(f.ctx, root, "status", "--porcelain")
+	cmd, err = GitCmdInRepo(ctx, root, "status", "--porcelain")
 	if err != nil {
 		t.Fatalf("GitCmdInRepo (drifted include target): %v", err)
 	}

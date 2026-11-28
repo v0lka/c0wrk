@@ -5,14 +5,14 @@ import {
   Search, FolderOpen, ClipboardCheck, StickyNote,
   Globe, Puzzle, Wrench,
   Brain, Layers, History, ListTree,
-  BookOpen, Ban,
+  BookOpen, Ban, Clock, Hourglass,
   Users, RotateCcw, ClipboardList, PlayCircle, Target,
 } from 'lucide-react'
 import {
   extractBashTitle, extractFileTitle, extractDirTitle,
   extractSearchTitle, extractUrlTitle, extractMemoTitle,
   extractStepOutputTitle, extractFactsTitle, extractAttachmentTitle,
-  extractDelegationId,
+  extractDelegationId, extractWaitTitle, extractDelegateIdTitle, extractDelegateListTitle,
   extractFileHint, extractBashHint, extractSearchHint, extractMcpHint,
   extractDelegateTitle, extractReflectTitle, extractDeclarePlanTitle,
   extractExecutePlanTitle, extractProposeGoalTitle,
@@ -156,6 +156,31 @@ const CANCEL_DELEGATION_CONFIG: CardConfig = {
   Body: null,
 }
 
+// --- Waiting tools (ADR-136) ---
+// wait / wait_for_one / wait_for_all are body-less markers like
+// cancel_delegation: the verb plus the waited-for target (a duration, or the
+// delegation ids) is all the header needs. The result text ("Waited 5s." or
+// the settled "### id" blocks) stays readable through the generic result
+// path when the user expands the card.
+
+const WAIT_CONFIG: CardConfig = {
+  icon: Clock, verb: 'Waited',
+  extractTitle: extractWaitTitle,
+  Body: null,
+}
+
+const WAIT_FOR_ONE_CONFIG: CardConfig = {
+  icon: Hourglass, verb: 'Waiting for',
+  extractTitle: extractDelegateIdTitle,
+  Body: null,
+}
+
+const WAIT_FOR_ALL_CONFIG: CardConfig = {
+  icon: Hourglass, verb: 'Waiting for',
+  extractTitle: extractDelegateListTitle,
+  Body: null,
+}
+
 // --- Orchestration primitives ---
 // These coordination tools (delegate, reflect, declare_plan, execute_plan,
 // propose_goal) carry large JSON arg blobs whose dump adds noise. They render
@@ -239,6 +264,10 @@ const TOOL_CONFIGS: Record<string, CardConfig> = {
   search_facts: MEMORY_SEARCH_CONFIG,
   read_attachment: READ_ATTACHMENT_CONFIG,
   cancel_delegation: CANCEL_DELEGATION_CONFIG,
+  // Waiting tools
+  wait: WAIT_CONFIG,
+  wait_for_one: WAIT_FOR_ONE_CONFIG,
+  wait_for_all: WAIT_FOR_ALL_CONFIG,
   // Orchestration primitives
   delegate: DELEGATE_CONFIG,
   reflect: REFLECT_CONFIG,

@@ -25,7 +25,16 @@ export interface ToolResultData {
   call_idx?: number; retry_attempt?: number
   /** True when the tool call finished with an error (backend emitter flag). */
   error?: boolean
+  /** Typed error class of an error result (ADR-137), present only when
+   *  `error` is true: `invalid_call` = rejected before the tool ran (fix the
+   *  arguments — the card renders the exclamation glyph), `execution` = the
+   *  tool ran and failed (the red X). Absent on success; an unknown wire value
+   *  is dropped by the guard rather than trusted. */
+  error_kind?: ToolErrorKind
 }
+
+/** The two documented tool-result error classes (backend emitter, ADR-137). */
+export type ToolErrorKind = 'invalid_call' | 'execution'
 
 export interface ThoughtData { step_num: number; content: string; reasoning?: string; plan_step_id?: string }
 export interface StepData { step_num: number }
@@ -1234,6 +1243,14 @@ export function isToolResultData(d: unknown): d is ToolResultData {
   if (d.call_idx !== undefined && typeof d.call_idx !== 'number') return false
   if (d.retry_attempt !== undefined && typeof d.retry_attempt !== 'number') return false
   if (d.error !== undefined && typeof d.error !== 'boolean') return false
+  // error_kind is read as a discriminant by the grouping handlers; the two
+  // documented values pass through, anything else (a future class, a typo on
+  // an older backend, a stray non-string) is dropped in place so the payload
+  // stays acceptable and the card falls back to the generic error glyph —
+  // never a throw, never a trusted unknown.
+  if (d.error_kind !== undefined && d.error_kind !== 'invalid_call' && d.error_kind !== 'execution') {
+    delete d.error_kind
+  }
   return true
 }
 export function isToolConfirmData(d: unknown): d is ToolConfirmData {

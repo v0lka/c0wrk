@@ -85,6 +85,42 @@ type StateEmitter interface {
 	E2SState(data map[string]any)
 }
 
+// ToolResultKindEmitter is an optional Emitter capability: when implemented,
+// the loop emits the result's typed error class (sdktools.ToolErrorKind)
+// alongside the base ToolResult payload — invalid_call for a call rejected
+// before the tool ran (the loop's own pre-dispatch schema rejection, the
+// registry's gates/schema validator, a tool's argument contract), the tool's
+// own class for a result it produced, execution for a loop-synthesised
+// failure — so the host can sort failures by stage without parsing the
+// preview prose; a kind-less emitter keeps receiving the base ToolResult call
+// exactly as before. Mirrors sp4rk's agent.ToolResultKindEvents, declared
+// locally to avoid the core import cycle (ADR-137).
+type ToolResultKindEmitter interface {
+	ToolResultWithKind(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind)
+}
+
+// joinBatchErrorKind folds a sub-result's class into the one class of the
+// joined batch action (ADR-137): invalid_call only while every failing
+// sub-result was itself an invalid call (nothing ran and failed), execution
+// as soon as any failing sub-result ran (or carries the unspecified zero
+// kind, which the host reads as execution). A non-error sub-result never
+// changes the aggregate; a batch with no failing sub-result carries no class.
+func joinBatchErrorKind(aggregate, sub sdktools.ToolErrorKind, subIsError bool) sdktools.ToolErrorKind {
+	if !subIsError {
+		return aggregate
+	}
+	if sub == "" {
+		sub = sdktools.ToolErrorExecution
+	}
+	if aggregate == "" {
+		return sub
+	}
+	if aggregate == sdktools.ToolErrorInvalidCall && sub == sdktools.ToolErrorInvalidCall {
+		return sdktools.ToolErrorInvalidCall
+	}
+	return sdktools.ToolErrorExecution
+}
+
 // Registry is the tool surface the E2S loop requires: the dispatch target
 // for actions (inheriting every security gate) and the descriptor catalog
 // for the Available Tools section. ToolSource mirrors the executor's
@@ -309,6 +345,18 @@ type Loop struct {
 
 // New creates an E2S loop. caller must be non-nil; a nil registry allows
 // only finish-only runs; a nil emitter is a no-op.
+// emitToolResult routes one tool-result emission through the optional kind
+// seam, degrading to the base ToolResult call for a kind-less emitter.
+func (l *Loop) emitToolResult(turn, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind) {
+	l.emit(func(e Emitter) {
+		if withKind, ok := e.(ToolResultKindEmitter); ok {
+			withKind.ToolResultWithKind(turn, 0, resultLen, preview, isError, kind)
+			return
+		}
+		e.ToolResult(turn, 0, resultLen, preview, isError)
+	})
+}
+
 func New(caller llm.Caller, registry Registry, emitter Emitter, cfg Config) *Loop {
 	cfg = cfg.withDefaults()
 	stepTool := NewStepTool()
@@ -677,6 +725,12 @@ func (l *Loop) dispatch(ctx context.Context, turn int, thought string, call Step
 
 	observation := ""
 	isError := false
+	// kind is the action's typed error class (ADR-137): invalid_call for the
+	// loop's own pre-dispatch schema rejection, the registry/tool's class for
+	// a dispatched result (joined across a batch), execution for a
+	// loop-synthesised failure. It rides the tool_result emission and
+	// Step.ErrorKind alike; a success carries none.
+	var kind sdktools.ToolErrorKind
 	// rawPreview mirrors the pre-wrap result for the UI ToolResult event.
 	rawPreview := ""
 	// editSucceeded arms the verify-on-edit run below: any successful
@@ -685,32 +739,36 @@ func (l *Loop) dispatch(ctx context.Context, turn int, thought string, call Step
 	if l.registry == nil {
 		observation = "no tool registry configured for the E2S loop"
 		isError = true
+		kind = sdktools.ToolErrorExecution
 	} else {
 		// Pre-dispatch structural validation: the provider never schema-checks
 		// the envelope's free-form action.args, so a wrong parameter name would
 		// be silently ignored by the target tool's json.Unmarshal. A violation
 		// is an ACTION error observation — the patch stays applied and no
-		// patch-retry budget is consumed.
+		// patch-retry budget is consumed. It is a malformed call, so it carries
+		// the invalid_call class (the same class the registry stamps for its
+		// own Gate 1).
 		if schema, known := l.schemas[call.Action.Tool]; known {
 			if verr := sdktools.ValidateToolInput(call.Action.Tool, schema, call.Action.Args); verr != nil {
 				observation = "action arguments rejected: " + verr.Error()
 				isError = true
+				kind = sdktools.ToolErrorInvalidCall
 			}
 		}
 		if !isError {
 			if call.Action.Tool == sdktools.ToolBatch {
 				// The batch meta-tool is intercepted by the loop (its registry
 				// form always errors); each sub-call takes the same gated path.
-				var rawJoined string
-				var dispatchErr error
-				observation, isError, rawJoined, editSucceeded, dispatchErr = l.dispatchBatch(ctx, call.Action.Args)
+				outcome, dispatchErr := l.dispatchBatch(ctx, call.Action.Args)
 				if dispatchErr != nil {
 					return agent.Step{}, dispatchErr
 				}
-				rawPreview = rawJoined
+				observation, isError, kind = outcome.observation, outcome.anyError, outcome.kind
+				rawPreview = outcome.rawJoined
+				editSucceeded = outcome.editSucceeded
 			} else {
 				var dispatchErr error
-				observation, isError, dispatchErr = l.executeSingle(ctx, call.Action.Tool, call.Action.Args)
+				observation, isError, kind, dispatchErr = l.executeSingle(ctx, call.Action.Tool, call.Action.Args)
 				if dispatchErr != nil {
 					return agent.Step{}, dispatchErr
 				}
@@ -759,13 +817,14 @@ func (l *Loop) dispatch(ctx context.Context, turn int, thought string, call Step
 	if rawPreview == "" {
 		rawPreview = observation
 	}
-	l.emit(func(e Emitter) { e.ToolResult(turn, 0, len(observation), rawPreview, isError) })
+	l.emitToolResult(turn, len(observation), rawPreview, isError, kind)
 
 	return agent.Step{
 		Thought:     thought,
 		Action:      llm.ToolCall{ID: call.ID, Name: call.Action.Tool, Input: call.Action.Args},
 		Observation: truncated,
 		IsError:     isError,
+		ErrorKind:   kind,
 	}, nil
 }
 
@@ -783,29 +842,43 @@ func (l *Loop) toolSource(name string) string {
 }
 
 // executeSingle runs one tool call through the bounded dispatch watchdog and
-// returns the raw observation plus its error flag (registry errors and
-// IsError results both surface as error observations); untrusted wrapping is
-// the caller's decision. A non-nil third return is a watchdog/context signal
-// (ErrPaused, ErrToolTimeout, ctx cancellation), not a tool failure — the
-// observation/flag are meaningless on that path.
-func (l *Loop) executeSingle(ctx context.Context, tool string, args json.RawMessage) (observation string, isError bool, dispatchErr error) {
+// returns the raw observation, its error flag and its typed error class (a
+// registry error and an IsError result both surface as error observations;
+// the class is the result's own, or execution for a loop-synthesised
+// failure); untrusted wrapping is the caller's decision. A non-nil fourth
+// return is a watchdog/context signal (ErrPaused, ErrToolTimeout, ctx
+// cancellation), not a tool failure — the observation/flag/kind are
+// meaningless on that path.
+func (l *Loop) executeSingle(ctx context.Context, tool string, args json.RawMessage) (observation string, isError bool, kind sdktools.ToolErrorKind, dispatchErr error) {
 	result, err := l.executeToolCall(ctx, tool, args)
 	switch {
 	case errors.Is(err, ErrPaused):
-		return "", true, ErrPaused
+		return "", true, "", ErrPaused
 	case errors.Is(err, ErrToolTimeout):
-		return "", true, fmt.Errorf("tool %q: %w", tool, ErrToolTimeout)
+		return "", true, "", fmt.Errorf("tool %q: %w", tool, ErrToolTimeout)
 	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 		// Propagate as dispatchErr so the run checkpoints as canceled instead
 		// of appending a fabricated failure step for a merely interrupted call.
-		return "", true, err
+		return "", true, "", err
 	case err != nil:
-		return fmt.Sprintf("tool execution error: %v", err), true, nil
+		return fmt.Sprintf("tool execution error: %v", err), true, sdktools.ToolErrorExecution, nil
 	case result.IsError:
-		return result.Content, true, nil
+		return result.Content, true, result.ErrorKind, nil
 	default:
-		return result.Content, false, nil
+		return result.Content, false, "", nil
 	}
+}
+
+// batchOutcome is dispatchBatch's result bundle: the joined observation, its
+// error flag and typed class (ADR-137), the pre-wrap join for the UI preview,
+// and whether any sub-call was a successful content-changing edit. A watchdog
+// signal is reported separately as the error return (the action unwinds).
+type batchOutcome struct {
+	observation   string
+	anyError      bool
+	kind          sdktools.ToolErrorKind
+	rawJoined     string
+	editSucceeded bool
 }
 
 // dispatchBatch executes the batch meta-tool's sub-calls sequentially, each
@@ -815,8 +888,11 @@ func (l *Loop) executeSingle(ctx context.Context, tool string, args json.RawMess
 // nested batch and the envelope targets (e2s_step, finish) are rejected
 // fail-closed — finish must stay top-level or the loop's interception could
 // be bypassed. The watchdog error unwinds the whole action (the batch is one
-// E2S action). See specs/domains/e2s.md.
-func (l *Loop) dispatchBatch(ctx context.Context, args json.RawMessage) (observation string, anyError bool, rawJoined string, editSucceeded bool, dispatchErr error) {
+// E2S action). kind is the joined action's typed error class (ADR-137): the
+// loop's own envelope rejections (parse, empty, nested, envelope target,
+// schema) are invalid_call; a dispatched sub-result contributes its own class
+// through joinBatchErrorKind. See specs/domains/e2s.md.
+func (l *Loop) dispatchBatch(ctx context.Context, args json.RawMessage) (batchOutcome, error) {
 	var input struct {
 		Calls []struct {
 			Tool  string          `json:"tool"`
@@ -824,10 +900,10 @@ func (l *Loop) dispatchBatch(ctx context.Context, args json.RawMessage) (observa
 		} `json:"calls"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
-		return "batch parse error: " + err.Error(), true, "", false, nil //nolint:nilerr // a malformed batch envelope becomes an error observation, not a run-terminating error
+		return batchOutcome{observation: "batch parse error: " + err.Error(), anyError: true, kind: sdktools.ToolErrorInvalidCall}, nil //nolint:nilerr // a malformed batch envelope becomes an error observation, not a run-terminating error
 	}
 	if len(input.Calls) == 0 {
-		return "batch: no calls provided (empty calls array)", true, "", false, nil
+		return batchOutcome{observation: "batch: no calls provided (empty calls array)", anyError: true, kind: sdktools.ToolErrorInvalidCall}, nil
 	}
 
 	// The same effective observation cap a single action sees: each
@@ -839,7 +915,11 @@ func (l *Loop) dispatchBatch(ctx context.Context, args json.RawMessage) (observa
 	// raw carries the pre-wrap join for the UI preview.
 	var sb strings.Builder
 	var raw strings.Builder
-	anyError = false
+	var (
+		anyError      bool
+		kind          sdktools.ToolErrorKind
+		editSucceeded bool
+	)
 	for i, sub := range input.Calls {
 		fmt.Fprintf(&sb, "[batch result %d/%d — %s]\n", i+1, len(input.Calls), sub.Tool)
 		fmt.Fprintf(&raw, "[batch result %d/%d — %s]\n", i+1, len(input.Calls), sub.Tool)
@@ -848,12 +928,14 @@ func (l *Loop) dispatchBatch(ctx context.Context, args json.RawMessage) (observa
 			sb.WriteString("error: batch cannot be nested inside another batch call\n\n")
 			raw.WriteString("error: batch cannot be nested inside another batch call\n\n")
 			anyError = true
+			kind = joinBatchErrorKind(kind, sdktools.ToolErrorInvalidCall, true)
 			continue
 		case StepToolName, FinishActionName:
 			msg := fmt.Sprintf("error: %q cannot be used inside a batch; it must be the top-level action\n\n", sub.Tool)
 			sb.WriteString(msg)
 			raw.WriteString(msg)
 			anyError = true
+			kind = joinBatchErrorKind(kind, sdktools.ToolErrorInvalidCall, true)
 			continue
 		}
 		if schema, known := l.schemas[sub.Tool]; known {
@@ -862,17 +944,19 @@ func (l *Loop) dispatchBatch(ctx context.Context, args json.RawMessage) (observa
 				sb.WriteString(msg)
 				raw.WriteString(msg)
 				anyError = true
+				kind = joinBatchErrorKind(kind, sdktools.ToolErrorInvalidCall, true)
 				continue
 			}
 		}
-		content, subErr, execErr := l.executeSingle(ctx, sub.Tool, sub.Input)
+		content, subErr, subKind, execErr := l.executeSingle(ctx, sub.Tool, sub.Input)
 		if execErr != nil {
 			// Watchdog signal (pause/timeout) mid-batch: unwind the whole
 			// action. A per-call tool FAILURE (subErr) does not abort the batch.
-			return "", true, "", false, execErr
+			return batchOutcome{anyError: true}, execErr
 		}
 		if subErr {
 			anyError = true
+			kind = joinBatchErrorKind(kind, subKind, true)
 		} else if agent.IsFileEditTool(sub.Tool) {
 			editSucceeded = true
 		}
@@ -897,7 +981,13 @@ func (l *Loop) dispatchBatch(ctx context.Context, args json.RawMessage) (observa
 		raw.WriteString(content)
 		raw.WriteString("\n\n")
 	}
-	return strings.TrimRight(sb.String(), "\n"), anyError, strings.TrimRight(raw.String(), "\n"), editSucceeded, nil
+	return batchOutcome{
+		observation:   strings.TrimRight(sb.String(), "\n"),
+		anyError:      anyError,
+		kind:          kind,
+		rawJoined:     strings.TrimRight(raw.String(), "\n"),
+		editSucceeded: editSucceeded,
+	}, nil
 }
 
 // emitState publishes the full Σ + turn snapshot via the optional

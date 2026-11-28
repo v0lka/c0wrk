@@ -49,6 +49,10 @@ Always use flags that produce minimal, structured output to avoid flooding the c
 - `pytest` → `pytest --tb=short -q`
 - `cargo test` → `cargo test 2>&1 | tail -30`
 
+## Waiting
+
+To pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool.
+
 ## Search Efficiency
 
 Consecutive empty or minimal results are a signal to stop, not to try harder. When exploring a codebase or topic, apply a mental budget: after 5 searches with minimal results on the same topic, switch strategy or call finish with your partial findings. It is better to conclude with an incomplete but honest answer than to waste iterations on fruitless searches.

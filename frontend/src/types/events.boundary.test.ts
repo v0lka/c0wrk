@@ -71,6 +71,25 @@ describe('isToolResultData (#126 result / result_preview)', () => {
   it('accepts a well-formed result_preview and error flag', () => {
     expect(isToolResultData({ ...base, result_preview: 'ab', error: true })).toBe(true)
   })
+
+  // ADR-137: error_kind is a tolerated discriminant — absent, or one of the
+  // two documented values; anything else is dropped in place, never a throw
+  // and never a trusted unknown.
+  it('accepts an absent error_kind', () => {
+    expect(isToolResultData({ ...base, error: true })).toBe(true)
+  })
+  it('accepts error_kind invalid_call and execution', () => {
+    expect(isToolResultData({ ...base, error: true, error_kind: 'invalid_call' })).toBe(true)
+    expect(isToolResultData({ ...base, error: true, error_kind: 'execution' })).toBe(true)
+  })
+  it('drops an unknown error_kind value without throwing (payload stays acceptable)', () => {
+    for (const bad of ['bogus', 'INVALID_CALL', '', 42, null, { k: 'v' }, ['invalid_call']]) {
+      const payload: Record<string, unknown> = { ...base, error: true, error_kind: bad }
+      expect(() => isToolResultData(payload)).not.toThrow()
+      expect(isToolResultData(payload)).toBe(true)
+      expect('error_kind' in payload).toBe(false)
+    }
+  })
 })
 
 describe('isThoughtData (#123 content, #183 reasoning)', () => {

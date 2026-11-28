@@ -2,7 +2,7 @@
 
 ## Boundary Rule
 
-Conductor tools (`delegate`, `declare_plan`, `execute_plan`, `declare_step_complete`, `reflect`, `cancel_delegation`) are `system`-group tools (`sdktools.GroupSystem`, ADR-024) registered on the shared registry in `core/tools/builtin_registration.go`; the Conductor's available-tool list is that registry's `ListFiltered` output, assembled in `core/orchestrator.go`. They are always allowed (bypass policy and judge) and are never available to regular plan-step executors — `conductorOnlyToolNames` in `core/conductor.go` strips them from every subagent toolset, and only a blocking subagent with `allow_redelegate: true` gets `delegate` + `cancel_delegation` added back (async delegations always take the non-redelegating path). `declare_step_complete` joins the conductor-only set because the StepCompleteFunc it drives survives context inheritance: a delegated child calling it would terminate steps of the PARENT task's plan. `subagentCtx` additionally strips the StepCompleteFunc value itself, so even a smuggled call lands in the tool's documented no-Conductor error (dispatch-level enforcement rides the subagent dispatch catalog — see below).
+Conductor tools (`delegate`, `cancel_delegation`, `wait_for_one`, `wait_for_all`, `declare_plan`, `execute_plan`, `declare_step_complete`, `reflect`) are `system`-group tools (`sdktools.GroupSystem`, ADR-024) registered on the shared registry in `core/tools/builtin_registration.go`; the Conductor's available-tool list is that registry's `ListFiltered` output, assembled in `core/orchestrator.go`. They are always allowed (bypass policy and judge) and are never available to regular plan-step executors — `conductorOnlyToolNames` in `core/conductor.go` strips them from every subagent toolset, and only a blocking subagent with `allow_redelegate: true` gets `delegate` + `cancel_delegation` + `wait_for_one` + `wait_for_all` added back (async delegations always take the non-redelegating path). The plain `wait` tool is NOT conductor-only: it needs no collaborator and every agent (subagents, plan-step executors, E2S) keeps it. `declare_step_complete` joins the conductor-only set because the StepCompleteFunc it drives survives context inheritance: a delegated child calling it would terminate steps of the PARENT task's plan. `subagentCtx` additionally strips the StepCompleteFunc value itself, so even a smuggled call lands in the tool's documented no-Conductor error (dispatch-level enforcement rides the subagent dispatch catalog — see below).
 
 Planning and delegation are **orthogonal** mechanisms:
 - **Planning** (`declare_plan` + `execute_plan`) manages task complexity and gets user sign-off. `execute_plan` runs all plan steps in DAG order with parallelism, emitting `plan_step_start`/`plan_step_complete` events.
@@ -15,11 +15,14 @@ Planning and delegation are **orthogonal** mechanisms:
 | --------- | ------- | ----------- | ------- |
 | `delegate` tool | `core/tools` | Conductor | Launch subagents with DAG + async (plan-less tasks only) |
 | `cancel_delegation` tool | `core/tools` | Conductor, subagent (redelegate) | Cancel a pending/running async delegation |
+| `wait_for_one` tool | `core/tools` | Conductor, subagent (redelegate) | Block until one async delegation settles; return its `Status:`/`Output:` (or `Error:`) block, or a non-error still-running listing on timeout (default 120 s, cap 600 s) |
+| `wait_for_all` tool | `core/tools` | Conductor, subagent (redelegate) | Block until every listed async delegation settles (duplicates collapse, all unknown ids named in one error); same settled/timeout shapes as `wait_for_one` |
+| `wait` tool | `core/tools` | Conductor, every subagent, plan-step executors, E2S | Wall-clock pause for `seconds` (≤600, over-cap clamped and reported); `invalid_call` for `seconds <= 0`; `ctx.Err()` on a cancelled run |
 | `declare_plan` tool | `core/tools` | Conductor | Publish a roadmap to the blackboard and UI; optionally block for user approval |
 | `execute_plan` tool | `core/tools` | Conductor | Execute all steps of the declared plan in DAG order with parallelism; emits plan-step events via emitter adapter |
 | `declare_step_complete` tool | `core/tools` | Conductor | Terminate one inline plan step (`PlanStepComplete` via `inlineStepLifecycle.completeStep`); conductor-only — a delegated child must never drive the parent plan's lifecycle |
 | `reflect` tool | `core/tools` | Conductor | Invoke the Reflector on the current trajectory or a sub-task trajectory |
-| `DelegationRegistry` | `core/tools` | `delegate`, `cancel_delegation` (via context); the `finish` join guard reads it through `orchestration.PendingDelegations` | Track active/completed delegations for one Conductor run |
+| `DelegationRegistry` | `core/tools` | `delegate`, `cancel_delegation`, `wait_for_one`, `wait_for_all` (via context); the `finish` join guard reads it through `orchestration.PendingDelegations` | Track active/completed delegations for one Conductor run; `StateChanged()` broadcasts every settle to the wait tools |
 | `DelegationLauncher` | `core/tools` | `delegate` tool (via context; implemented by `conductorLauncher`) | Builds and runs the subagents of a delegate call |
 | `RunSubAgent` / `RunSubAgentsParallel` | `github.com/v0lka/sp4rk/agent` | `core/conductor.go` (`conductorLauncher`) | Execute an isolated `Executor.Run` in a goroutine |
 | `PlanStepExecutor` | `core/tools` | `execute_plan` tool (via context; implemented by `conductorLauncher`) | Execute the declared plan's steps in DAG order |
@@ -45,14 +48,17 @@ return &DelegateTool{
         Policy:          sdktools.PolicyAlwaysAllow,
     },
 }
-// system-group c0wrk tools: delegate, cancel_delegation, declare_plan,
-// execute_plan, reflect, propose_goal, declare_goal_status,
-// declare_verification, ask_user, declare_step_complete (see builtins.md catalog)
+// system-group c0wrk tools: delegate, cancel_delegation, wait, wait_for_one,
+// wait_for_all, declare_plan, execute_plan, reflect, propose_goal,
+// declare_goal_status, declare_verification, ask_user, declare_step_complete
+// (see builtins.md catalog)
 ```
 
-The Conductor tool set is the shared registry's descriptor list: `core/orchestrator.go` calls `ListFiltered(disabledToolNames())`, then `stripGatedMCPTools`, and — on the non-goal path — `tools.StripGoalModeTools`. The conductor-only tools are present because `RegisterBuiltinTools` put them on the shared registry; `core/conductor.go` only ever *removes* them, from subagent toolsets: `conductorOnlyToolNames` names them (`delegate`, `cancel_delegation`, `declare_plan`, `execute_plan`, `declare_step_complete`, `reflect`), `stripConductorOnlyTools` drops them from a descriptor list, and `stripSubagentTools` additionally drops the goal-loop actor tools.
+The Conductor tool set is the shared registry's descriptor list: `core/orchestrator.go` calls `ListFiltered(disabledToolNames())`, then `stripGatedMCPTools`, and — on the non-goal path — `tools.StripGoalModeTools`. The conductor-only tools are present because `RegisterBuiltinTools` put them on the shared registry; `core/conductor.go` only ever *removes* them, from subagent toolsets: `conductorOnlyToolNames` names them (`delegate`, `cancel_delegation`, `wait_for_one`, `wait_for_all`, `declare_plan`, `execute_plan`, `declare_step_complete`, `reflect`), `stripConductorOnlyTools` drops them from a descriptor list, and `stripSubagentTools` additionally drops the goal-loop actor tools. `wait` is deliberately absent from that set — it is a system tool every agent keeps.
 
-Subagent tool sets are assembled by `conductorLauncher.resolveTaskTools` in `core/conductor.go` — the launcher the `delegate` tool reaches through `DelegationLauncher` — from the `tools` field of each task (group tokens; the `system` group always included). Every branch ends in `stripSubagentTools`, so `delegate` and `cancel_delegation` are absent from a subagent's resolved set; `runRedelegBlocking` adds exactly those two back, by registry lookup, for a task whose `allow_redelegate` is true.
+Subagent tool sets are assembled by `conductorLauncher.resolveTaskTools` in `core/conductor.go` — the launcher the `delegate` tool reaches through `DelegationLauncher` — from the `tools` field of each task (group tokens; the `system` group always included). Every branch ends in `stripSubagentTools`, so `delegate`, `cancel_delegation`, `wait_for_one` and `wait_for_all` are absent from a subagent's resolved set; `runRedelegBlocking` adds exactly those four back, by registry lookup, for a task whose `allow_redelegate` is true (the redelegating child carries its own child registry in context, so the waits are functional for it exactly like `delegate`). The same four names are what `delegationCatalogFor` allows when `DelegationLauncherFrom(ctx) != nil`, so the dispatch catalog (Gate 2c) and the advertised set stay in lockstep on both paths.
+
+**Verifier and E2S.** Both verifier exclusion sets (`verifierExcludedToolNames`, `verifierReDerivationExcludedToolNames` in `core/orchestrator_goal.go`) contain `wait_for_one`/`wait_for_all`: the verifier never launches async work, so a registry wait could only error or park. `wait` stays available to the verifier (it is a system tool, not a coordination tool). The E2S catalog (`e2sStrippedToolNames` in `core/orchestrator_e2s.go`) strips the two waits with `delegate` and keeps `wait` — E2S has no shell-sleep workaround, and the E2S watchdog exempts `wait` from the per-call ceiling.
 
 ## Data Flow Across Boundary
 
@@ -87,7 +93,7 @@ delegate.Execute(ctx, input)                     [core/tools/delegate.go]
   │    │    └─ RunSubAgentsParallel → one result channel per task
   │    ├─ blocking, allow_redelegate: runRedelegBlocking
   │    │    ├─ child DelegationRegistry at depth+1 via redelegTaskCtx
-  │    │    └─ RunSubAgent with delegate + cancel_delegation added back
+  │    │    └─ RunSubAgent with delegate + cancel_delegation + wait_for_one + wait_for_all added back
   │    └─ For each result:
   │         ├─ persistUnitOutcome → blackboard SetStepResult (+ unit ledger)
   │         ├─ Registry.Complete, or CompletePaused on agent.ErrPaused
@@ -276,24 +282,39 @@ All three bypass policy and judge (they are internal). They are NOT in `conducto
 
 | Failure | Propagation |
 | ------- | ----------- |
-| `delegate` validation error (duplicate ID, cycle, unsatisfiable or async `depends_on`, unknown agent, invalid model override) | Tool result `isError: true`; no subagents launch. Conductor continues its loop. |
+| `delegate` validation error (duplicate ID, cycle, unsatisfiable or async `depends_on`, unknown agent, invalid model override) | Tool result `isError: true` with `ErrorKind: invalid_call` (ADR-137); no subagents launch. Conductor continues its loop. |
+| `delegate` while a plan is declared | Tool result `isError: true` with `ErrorKind: invalid_call` — the model must switch to `execute_plan`; nothing launches. |
 | `allow_redelegate` depth cap reached | That ONE task fails at dispatch (`Status: failed` with the cap error, reported as text); the rest of the batch still runs. |
 | Subagent `Finished: false` | The delegation settles `failed` and is reported as TEXT in the tool result (`Status: failed` + `Error: <reason>`, `isError: false`). Conductor decides retry/reflect/finish. |
 | Subagent runtime error | Same as above. |
 | Paused subagent checkpoint cannot seed its ContextManager | That task's build fails before dispatch, so nothing launches for it; the failure is reported as TEXT (`Status: failed`) and the checkpoint remains on the blackboard, never replaced by a fresh restart. |
 | Subagent cancelled (via `cancel_delegation` or parent cancel) | Registry status "cancelled"; no error to the Conductor (intentional). |
-| `declare_plan` approval callback error | Tool result `isError: true`; Conductor may retry or proceed without approval. |
-| `declare_plan` write failure (SessionPlansDir) | Tool result `isError: true` with the filesystem error. |
-| `reflect` LLM call failure | Tool result `isError: true`; Conductor may proceed without reflection. |
-| `cancel_delegation` on unknown ID | Tool result `isError: true` (no-op otherwise). |
+| `declare_plan` contract violation (missing `id`/`summary`/`description`/`depends_on`, unknown dependency, duplicate id, cycle, empty `tasks`, unknown `mode`) | Tool result `isError: true` with `ErrorKind: invalid_call`; nothing is published and no approval flow is reached. |
+| `declare_plan` approval callback error | Tool result `isError: true` (zero `ErrorKind`); Conductor may retry or proceed without approval. |
+| `declare_plan` write failure (SessionPlansDir) | Tool result `isError: true` with the filesystem error (zero `ErrorKind`). |
+| `declare_plan` abandoned by the user | Tool result `isError: true` (zero `ErrorKind` — a user decision, not a malformed call). |
+| `execute_plan` with an unknown step id / malformed envelope | Tool result `isError: true` with `ErrorKind: invalid_call` (the Conductor wraps `tools.ErrUnknownPlanStep`; the tool classifies it with `errors.Is`). |
+| `execute_plan` with no continuable plan / a malformed restored plan / a launch failure | Tool result `isError: true` (zero `ErrorKind`). |
+| `reflect` scope/`delegation_id` contract violation | Tool result `isError: true` with `ErrorKind: invalid_call`. |
+| `reflect` LLM call failure | Tool result `isError: true` (zero `ErrorKind`); Conductor may proceed without reflection. |
+| `declare_step_complete` without `step_id` | Tool result `isError: true` with `ErrorKind: invalid_call`; the callback is not reached. |
+| `cancel_delegation` with an empty `id` | Tool result `isError: true` with `ErrorKind: invalid_call`. |
+| `cancel_delegation` on unknown ID | Tool result `isError: true` (zero `ErrorKind`; no-op otherwise). |
+| `wait_for_one` / `wait_for_all` on an unknown id (or several) | Tool result `isError: true`, **zero** `ErrorKind` (execution class), naming EVERY unknown id in one message; nothing waits. |
+| `wait_for_one` / `wait_for_all` with no `DelegationRegistry` in context | Tool result `isError: true` ("no delegation registry in context"); zero `ErrorKind`. |
+| `wait_for_one` / `wait_for_all` timeout expiry | Tool result `isError: false` — `Still running after Ns: id (status), …` plus the hint to call again or `cancel_delegation`; the delegations keep running. |
+| `wait_for_one` / `wait_for_all` on a failed delegation | Tool result `isError: false` carrying `Status: failed` + `Error: <reason>` for that id (the subagent failed, the wait did not). |
+| `wait(seconds <= 0)` / `wait_for_*(timeout <= 0)` / empty `delegates` / malformed input | Tool result `isError: true` with `ErrorKind: invalid_call`; nothing blocks. |
+| `wait` / `wait_for_*` on a cancelled run | Go error (`ctx.Err()`) from `Execute`, empty result — never a "Waited" or still-running text for a wait that was interrupted. |
+| `wait(seconds > 600)` / `wait_for_*(timeout > 600)` | Clamped to 600 s; `wait` names the clamp in its result text, `wait_for_*` simply uses the cap. |
 | `finish` with pending async delegations | Not a tool error — `finish` is handled inline by the sp4rk Executor and never reaches `tools.Execute`. The `FinishGuard` the sp4rk Conductor installs (`agent.Executor.SetFinishGuard`, reading the registry from context as `orchestration.PendingDelegations`) rejects the finish and injects the pending IDs as a nudge step (`agent.Step.UserNudge`); the loop continues and the Conductor cancels or waits. |
 
-Every row above except the `finish` join guard is tool-level, not a Go error returned from `Execute`: a contract violation (`delegate` validation, `cancel_delegation` on an unknown id, `declare_plan` publish/approval failure, `reflect` failure) returns `sdktools.ErrorResult` (`IsError: true`), while a subagent that failed, could not be built, or paused returns a normal result whose content carries the per-task `Status: failed`/`Error:` block (`IsError: false`). The Conductor sees those as observations in its ReAct loop and decides how to react. This preserves the ReAct contract: tool failures are observations, not control-flow interruptions. The `finish` guard is an executor-level gate, so it reaches the model as a nudge step instead of an observation.
+Every row above except the `finish` join guard is tool-level, not a Go error returned from `Execute`. The class follows *who* failed (ADR-137 — the typed `ToolResult.ErrorKind`, see [tool-system/builtins.md](../domains/tool-system/builtins.md) *Error Classes*): a **contract violation on the call** — `delegate` validation or the plan-declared refusal, `declare_plan` validation, `cancel_delegation` with an empty id, `reflect`'s scope contract, `declare_step_complete` without a step id, `execute_plan` naming an unknown step, the waiting tools' malformed input — returns `sdktools.InvalidCallResult` (`IsError: true`, `ErrorKind: invalid_call`) so the executor's breakers read it as the model's own request error rather than a flaky tool and the tool card renders the fix-the-arguments glyph; an **environment or post-launch failure** — a publish/approval/proposer/reflect failure, `cancel_delegation` or `wait_for_*` on an unknown id, a missing registry — returns `sdktools.ErrorResult` (`IsError: true`, zero `ErrorKind`); a **user decision** (`declare_plan` abandoned, `propose_goal` cancelled) is the zero kind too; while a subagent that failed, could not be built, or paused returns a normal result whose content carries the per-task `Status: failed`/`Error:` block (`IsError: false`) — `wait_for_*` reuses exactly that shape for the delegations it awaited. The Conductor sees those as observations in its ReAct loop and decides how to react. This preserves the ReAct contract: tool failures are observations, not control-flow interruptions. The `finish` guard is an executor-level gate, so it reaches the model as a nudge step instead of an observation.
 
 ## Breaking Change Checklist
 
 - If you change the `delegate` input schema, update `core/tools/delegate.go`, the Conductor system-prompt guidance in `core/systemprompt.go`, and [../domains/orchestration/delegation.md](../domains/orchestration/delegation.md).
-- If you change the `DelegationRegistry` API, update `delegate`, `cancel_delegation`, every `conductorLauncher` call site in `core/conductor.go`, and the `ListPending` method the sp4rk Conductor's `finish` join guard calls through `orchestration.PendingDelegations`.
+- If you change the `DelegationRegistry` API, update `delegate`, `cancel_delegation`, `wait_for_one`, `wait_for_all`, every `conductorLauncher` call site in `core/conductor.go`, and the `ListPending` method the sp4rk Conductor's `finish` join guard calls through `orchestration.PendingDelegations`. If you add or remove a settling transition, it must call `notifyLocked()` — the wait tools park on `StateChanged()`, and a transition that does not broadcast leaves a waiter parked until its timeout.
 - If you change paused-subagent checkpoint encoding or resume seeding, update `conductorLauncher.pausedCheckpoint` / `buildSubAgentTask`, the blackboard `StepResult` persistence, and [../domains/orchestration/delegation.md](../domains/orchestration/delegation.md).
 - If you add a new Conductor tool, tag it `ToolGroup: sdktools.GroupSystem` on its `BaseTool` (requires security review — it bypasses policy) and register it in `core/tools/builtin_registration.go`; registration alone puts it in the Conductor's tool set. Add its name to `conductorOnlyToolNames` in `core/conductor.go` when a subagent must not receive it, or to `goalModeTools` in `core/tools/registry.go` when it belongs to the goal loop only, then document it in this contract.
 - If you change the `declare_plan` event payload, the frontend plan panel ([../domains/frontend/events.md](../domains/frontend/events.md)) must be updated to match.

@@ -576,7 +576,7 @@ func TestPredefinedBonsaiIDCannotCollideWithLegacyCustom(t *testing.T) {
 	if len(resolveWarnings) != 0 {
 		t.Fatalf("resolution produced warnings: %v", resolveWarnings)
 	}
-	if !reflect.DeepEqual(resolved.EssentialTools, legacy.Config.EssentialTools) ||
+	if !reflect.DeepEqual(resolved.EssentialTools, legacy.Config.EssentialTools.Runtime()) ||
 		!reflect.DeepEqual(resolved.SystemPrompt, legacy.Config.SystemPrompt) ||
 		!reflect.DeepEqual(resolved.Sampling, legacy.Config.Sampling) ||
 		!reflect.DeepEqual(resolved.LoopHardening, legacy.Config.LoopHardening) ||

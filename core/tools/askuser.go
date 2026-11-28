@@ -91,65 +91,38 @@ func (t *AskUserTool) Execute(ctx context.Context, input json.RawMessage) (sdkto
 	}
 
 	if len(params.Questions) == 0 {
-		return sdktools.ToolResult{
-			Content: "validation error: questions array must not be empty",
-			IsError: true,
-		}, nil
+		return sdktools.InvalidCallResult("validation error: questions array must not be empty"), nil
 	}
 
 	seenIDs := make(map[string]struct{}, len(params.Questions))
 	for _, q := range params.Questions {
 		if strings.TrimSpace(q.ID) == "" {
-			return sdktools.ToolResult{
-				Content: "validation error: question has empty id",
-				IsError: true,
-			}, nil
+			return sdktools.InvalidCallResult("validation error: question has empty id"), nil
 		}
 		if _, dup := seenIDs[q.ID]; dup {
-			return sdktools.ToolResult{
-				Content: fmt.Sprintf("validation error: duplicate question id %q", q.ID),
-				IsError: true,
-			}, nil
+			return sdktools.InvalidCallResult("validation error: duplicate question id %q", q.ID), nil
 		}
 		seenIDs[q.ID] = struct{}{}
 
 		if strings.TrimSpace(q.Question) == "" {
-			return sdktools.ToolResult{
-				Content: fmt.Sprintf("validation error: question %q has empty text", q.ID),
-				IsError: true,
-			}, nil
+			return sdktools.InvalidCallResult("validation error: question %q has empty text", q.ID), nil
 		}
 		if len(q.Options) == 0 {
-			return sdktools.ToolResult{
-				Content: fmt.Sprintf("validation error: question %q must have at least one option", q.ID),
-				IsError: true,
-			}, nil
+			return sdktools.InvalidCallResult("validation error: question %q must have at least one option", q.ID), nil
 		}
 		seenValues := make(map[string]struct{}, len(q.Options))
 		for _, opt := range q.Options {
 			if opt.Recommended != nil {
-				return sdktools.ToolResult{
-					Content: fmt.Sprintf("validation error: question %q has an option with \"recommended\" — recommended is not accepted inside an option; put recommended at the question level", q.ID),
-					IsError: true,
-				}, nil
+				return sdktools.InvalidCallResult("validation error: question %q has an option with \"recommended\" — recommended is not accepted inside an option; put recommended at the question level", q.ID), nil
 			}
 			if strings.TrimSpace(opt.Label) == "" {
-				return sdktools.ToolResult{
-					Content: fmt.Sprintf("validation error: question %q has an option with empty label", q.ID),
-					IsError: true,
-				}, nil
+				return sdktools.InvalidCallResult("validation error: question %q has an option with empty label", q.ID), nil
 			}
 			if strings.TrimSpace(opt.Value) == "" {
-				return sdktools.ToolResult{
-					Content: fmt.Sprintf("validation error: question %q option %q has empty value", q.ID, opt.Label),
-					IsError: true,
-				}, nil
+				return sdktools.InvalidCallResult("validation error: question %q option %q has empty value", q.ID, opt.Label), nil
 			}
 			if _, dup := seenValues[opt.Value]; dup {
-				return sdktools.ToolResult{
-					Content: fmt.Sprintf("validation error: question %q has duplicate option value %q", q.ID, opt.Value),
-					IsError: true,
-				}, nil
+				return sdktools.InvalidCallResult("validation error: question %q has duplicate option value %q", q.ID, opt.Value), nil
 			}
 			seenValues[opt.Value] = struct{}{}
 		}

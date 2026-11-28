@@ -13,6 +13,7 @@ import (
 	"github.com/v0lka/c0wrk/core"
 	"github.com/v0lka/sp4rk/agent"
 	"github.com/v0lka/sp4rk/orchestration"
+	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // Event represents a structured event emitted during agent execution.
@@ -672,8 +673,34 @@ func readAttachmentID(data map[string]any) string {
 
 // ToolResult emits a tool result event.
 func (e *EventEmitter) ToolResult(stepNum, callIdx, resultLen int, preview string, isError bool) {
-	e.metrics.observeToolResult(isError, preview)
-	e.log().Debug("emitter: tool result", "sessionID", e.sessionID, "step", stepNum, "callIdx", callIdx, "resultLen", resultLen, "isError", isError)
+	e.emitToolResult(stepNum, callIdx, resultLen, preview, isError, "")
+}
+
+// ToolResultWithKind emits a tool result event carrying the result's typed
+// error class. It implements sp4rk's optional agent.ToolResultKindEvents
+// seam: the executor routes EVERY result through it when the emitter has it
+// (and then never calls the base ToolResult for that result), so the live
+// event, the quality metrics and the persisted tool-card metadata all see
+// the engine's own classification instead of parsing the preview prose
+// (ADR-137). kind is "" on success and for an unclassified ErrorResult.
+func (e *EventEmitter) ToolResultWithKind(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind) {
+	e.emitToolResult(stepNum, callIdx, resultLen, preview, isError, kind)
+}
+
+// compile-time proof that the session emitter satisfies the executor's
+// optional kind seam (otherwise the executor would silently fall back to the
+// base ToolResult call and the class would never reach the wire).
+var _ agent.ToolResultKindEvents = (*EventEmitter)(nil)
+
+// emitToolResult is the single funnel behind ToolResult and
+// ToolResultWithKind. On an error result the event data carries
+// `error_kind` — the engine's typed class, with the unspecified zero kind
+// rendered as "execution" so the wire never carries an empty class — and
+// never on success. The kind also drives the metrics/window classification
+// (typed first, string heuristic only for an unclassified result).
+func (e *EventEmitter) emitToolResult(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind) {
+	e.metrics.observeToolResult(isError, preview, kind)
+	e.log().Debug("emitter: tool result", "sessionID", e.sessionID, "step", stepNum, "callIdx", callIdx, "resultLen", resultLen, "isError", isError, "errorKind", string(kind))
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -688,15 +715,30 @@ func (e *EventEmitter) ToolResult(stepNum, callIdx, resultLen int, preview strin
 		"result":     preview,
 		"error":      isError,
 	}
+	if isError {
+		data["error_kind"] = string(wireErrorKind(kind))
+	}
 	if toolCallID != "" {
 		data["tool_call_id"] = toolCallID
 	}
-	e.window.recordToolResult(stepNum, preview, isError)
+	e.window.recordToolResult(stepNum, preview, isError, kind)
 	e.emitEvent(Event{
 		SessionID: e.sessionID,
 		Type:      "tool_result",
 		Data:      data,
 	})
+}
+
+// wireErrorKind renders the class carried on the wire for an error result:
+// the engine's typed class, or "execution" for the unspecified zero kind
+// (ErrorResult keeps it by design, and a legacy emitter predating the seam
+// never set one). Only the two documented values ever reach the frontend
+// guard, which drops anything else.
+func wireErrorKind(kind sdktools.ToolErrorKind) sdktools.ToolErrorKind {
+	if kind == "" {
+		return sdktools.ToolErrorExecution
+	}
+	return kind
 }
 
 // StepComplete emits a step completion event.

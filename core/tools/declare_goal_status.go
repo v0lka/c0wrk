@@ -91,7 +91,7 @@ func (t *DeclareGoalStatusTool) Execute(ctx context.Context, input json.RawMessa
 	switch status {
 	case "met", "not_met", "blocked":
 	default:
-		return sdktools.ErrorResult("validation error: status must be \"met\", \"not_met\", or \"blocked\", got %q", status), nil
+		return sdktools.InvalidCallResult("validation error: status must be \"met\", \"not_met\", or \"blocked\", got %q", status), nil
 	}
 
 	// Evidence mandate: a "met" verdict requires complete evidence entries;
@@ -99,14 +99,11 @@ func (t *DeclareGoalStatusTool) Execute(ctx context.Context, input json.RawMessa
 	// and present-but-empty entries fail alike — see specs/domains/goal-mode.md.
 	if status == "met" {
 		if len(params.Evidence) == 0 {
-			return sdktools.ToolResult{
-				Content: "validation error: declaring status \"met\" requires concrete evidence. Cite at least one artifact — a changed file path, test output, or command result — as evidence. A bare \"done\" without evidence fails evaluation. Call declare_goal_status again with evidence, or use \"not_met\"/\"blocked\" if the goal is not actually satisfied.",
-				IsError: true,
-			}, nil
+			return sdktools.InvalidCallResult("validation error: declaring status \"met\" requires concrete evidence. Cite at least one artifact — a changed file path, test output, or command result — as evidence. A bare \"done\" without evidence fails evaluation. Call declare_goal_status again with evidence, or use \"not_met\"/\"blocked\" if the goal is not actually satisfied."), nil
 		}
 		for i, ev := range params.Evidence {
 			if strings.TrimSpace(ev.Type) == "" || strings.TrimSpace(ev.Ref) == "" || strings.TrimSpace(ev.Summary) == "" {
-				return sdktools.ErrorResult(
+				return sdktools.InvalidCallResult(
 					"validation error: evidence[%d] is incomplete — each evidence entry needs non-empty type, ref, and summary. A met verdict must cite a concrete, inspectable artifact (e.g. {\"type\":\"file\",\"ref\":\"path/to/file\",\"summary\":\"...\"}).",
 					i,
 				), nil

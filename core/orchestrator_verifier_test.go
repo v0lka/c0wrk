@@ -285,6 +285,8 @@ func TestVerifierExclusions_ContainRequiredControlToolsAndMutatingGroups(t *test
 		// Goal-control
 		"declare_goal_status", "declare_plan", "execute_plan", "delegate", "subagent",
 		"propose_goal", "reflect", "declare_step_complete", "cancel_delegation",
+		// Delegation-settle waits ride with delegate (ADR-136)
+		"wait_for_one", "wait_for_all",
 	}
 	for _, name := range requiredNames {
 		if _, ok := verifierExcludedToolNames[name]; !ok {
@@ -432,7 +434,7 @@ func TestVerifierReDerivationExcludedToolNames_OmitsDelegateOnly(t *testing.T) {
 		t.Error("re_derivation exclusion set must NOT contain delegate (it is granted in that mode)")
 	}
 	// Every OTHER goal-control tool excluded (the full executable set minus delegate).
-	for _, name := range []string{"declare_goal_status", "declare_plan", "execute_plan", "subagent", "propose_goal", "reflect", "cancel_delegation", "declare_step_complete"} {
+	for _, name := range []string{"declare_goal_status", "declare_plan", "execute_plan", "subagent", "propose_goal", "reflect", "cancel_delegation", "declare_step_complete", "wait_for_one", "wait_for_all"} {
 		if _, ok := verifierReDerivationExcludedToolNames[name]; !ok {
 			t.Errorf("re_derivation exclusion set missing goal-control tool %q", name)
 		}
