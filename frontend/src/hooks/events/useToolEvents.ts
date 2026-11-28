@@ -3,7 +3,7 @@
 
 import { useEffect } from 'react'
 import { onSessionEvent, reportDroppedEvent } from '@/api/runtime'
-import { isToolCallData, isToolResultData, isToolConfirmData, isToolJudgePhaseData, isAutonomyDecisionData } from '@/types/events'
+import { isToolCallData, isToolResultData, isToolConfirmData, isToolJudgePhaseData, isAutonomyDecisionData, toolResultErrorKind } from '@/types/events'
 import { useChatStore } from '@/stores/chatStore'
 import { handleToolConfirmEvent, handleToolJudgeStartedEvent, handleToolJudgeFinishedEvent, handleAutonomyDecisionEvent, resolveConfirmForToolResult } from './hitlHandlers'
 
@@ -70,12 +70,16 @@ export function useToolEvents(sessionId: string | null): void {
           // errors in the live view, matching the reloaded-history view.
           error: data.error === true,
         }
-        // Typed error class (ADR-137): only the two guarded values reach
-        // here; the grouping handlers read it as a discriminant for the
-        // card's status glyph. Persisted in the message metadata so a
-        // reloaded history row groups to the same glyph as the live event;
-        // omitted (not undefined-valued) on success, like the wire.
-        if (data.error_kind !== undefined) resultMeta.error_kind = data.error_kind
+        // Typed error class (ADR-137) — the single sanitization site: the
+        // documented value on an error result, omitted in every other case
+        // (success, an unknown future class, a typo from an older backend, a
+        // non-string), so the grouping handlers only ever see a discriminant
+        // they understand and the card falls back to the generic error glyph.
+        // Persisted in the message metadata so a reloaded history row groups
+        // to the same glyph as the live event; omitted (not undefined-valued)
+        // on success, like the wire.
+        const errorKind = toolResultErrorKind(data)
+        if (errorKind !== undefined) resultMeta.error_kind = errorKind
 
         if (exists) {
           store.updateMessage(sessionId, toolMsgId, { metadata: resultMeta })

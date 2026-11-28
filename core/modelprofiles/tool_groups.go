@@ -34,7 +34,8 @@ var toolGroupCatalog = []ToolGroupDef{
 		Description: "Delegate work to isolated subagents, wait for async ones " +
 			"to settle, cancel a running delegation, read delegated step outputs " +
 			"and final results, and reflect on the trajectory. Selected as a " +
-			"unit so delegated work can always be awaited and read back.",
+			"unit so delegated work can be awaited and read back (unless the Wait tools " +
+			"switch strips the waits from the advertised set).",
 		Tools: []string{"delegate", "cancel_delegation", "wait_for_one", "wait_for_all", "read_step_output", "list_step_outputs", "read_final_result", "reflect"},
 	},
 }

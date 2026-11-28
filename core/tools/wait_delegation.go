@@ -18,7 +18,7 @@ const (
 	defaultDelegationWaitSeconds = 120
 	// maxDelegationWaitSeconds caps the wait_for_* timeout, mirroring the
 	// wait tool's maxWaitSeconds so no waiting tool can block a run longer.
-	maxDelegationWaitSeconds = 600
+	maxDelegationWaitSeconds = maxWaitSeconds
 )
 
 const toolWaitForOneDescription = `Purpose: block until one async delegation (launched with delegate mode=async) settles, then return its status and output inline.
@@ -40,7 +40,9 @@ type WaitForOneTool struct {
 	*sdktools.BaseTool
 }
 
-// NewWaitForOneTool creates the wait_for_one tool.
+// NewWaitForOneTool creates the wait_for_one tool. Untrusted (ASI07): the
+// settled result embeds a subagent's output verbatim, exactly like the
+// blocking delegate result, so it gets the same indirect-injection marking.
 func NewWaitForOneTool() *WaitForOneTool {
 	return &WaitForOneTool{
 		BaseTool: &sdktools.BaseTool{
@@ -55,7 +57,8 @@ func NewWaitForOneTool() *WaitForOneTool {
 	},
 	"required": ["delegate_id"]
 }`),
-			Policy: sdktools.PolicyAlwaysAllow,
+			Policy:    sdktools.PolicyAlwaysAllow,
+			Untrusted: true,
 		},
 	}
 }
@@ -66,7 +69,9 @@ type WaitForAllTool struct {
 	*sdktools.BaseTool
 }
 
-// NewWaitForAllTool creates the wait_for_all tool.
+// NewWaitForAllTool creates the wait_for_all tool. Untrusted (ASI07): the
+// settled result embeds subagent output verbatim, exactly like the blocking
+// delegate result, so it gets the same indirect-injection marking.
 func NewWaitForAllTool() *WaitForAllTool {
 	return &WaitForAllTool{
 		BaseTool: &sdktools.BaseTool{
@@ -86,7 +91,8 @@ func NewWaitForAllTool() *WaitForAllTool {
 	},
 	"required": ["delegates"]
 }`),
-			Policy: sdktools.PolicyAlwaysAllow,
+			Policy:    sdktools.PolicyAlwaysAllow,
+			Untrusted: true,
 		},
 	}
 }
@@ -106,7 +112,8 @@ func (t *WaitForOneTool) Execute(ctx context.Context, input json.RawMessage) (sd
 	if err := json.Unmarshal(input, &params); err != nil {
 		return sdktools.ParseInputError(err)
 	}
-	if strings.TrimSpace(params.DelegateID) == "" {
+	params.DelegateID = strings.TrimSpace(params.DelegateID)
+	if params.DelegateID == "" {
 		return sdktools.InvalidCallResult("wait_for_one: delegate_id is required"), nil
 	}
 	timeout, err := resolveDelegationWaitTimeout("wait_for_one", params.Timeout)
@@ -168,6 +175,7 @@ func waitDelegations(ctx context.Context, registry *DelegationRegistry, toolName
 	unique := make([]string, 0, len(ids))
 	var unknown []string
 	for _, id := range ids {
+		id = strings.TrimSpace(id)
 		if _, dup := seen[id]; dup {
 			continue
 		}
@@ -201,6 +209,13 @@ func waitDelegations(ctx context.Context, registry *DelegationRegistry, toolName
 		select {
 		case <-changed:
 		case <-timer.C:
+			// A settle transition can land in the same window the timer fires
+			// (select picks randomly among ready cases): re-check, so a list
+			// that just settled reports its results instead of an empty
+			// "Still running after Ns: ." listing.
+			if allDelegationsTerminal(registry, unique) {
+				return settledDelegationsResult(registry, unique), nil
+			}
 			return stillRunningResult(toolName, registry, unique, timeout), nil
 		case <-ctx.Done():
 			return sdktools.ToolResult{}, ctx.Err()
@@ -259,8 +274,13 @@ func settledDelegationsResult(registry *DelegationRegistry, ids []string) sdktoo
 			sb.WriteString("Status: cancelled\n\n")
 		case DelegationStatusPaused:
 			fmt.Fprintf(&sb, "Status: paused\nOutput:\n%s\n\n", d.Output)
-		default:
+		case DelegationStatusCompleted:
 			fmt.Fprintf(&sb, "Status: completed\nOutput:\n%s\n\n", d.Output)
+		default:
+			// Unreachable from the wait loop (callers render only after
+			// allDelegationsTerminal); a future non-terminal status must
+			// fail loud here instead of being reported as a completion.
+			fmt.Fprintf(&sb, "Status: %s\nOutput:\n%s\n\n", d.Status, d.Output)
 		}
 	}
 	if sb.Len() == 0 {
@@ -272,7 +292,10 @@ func settledDelegationsResult(registry *DelegationRegistry, ids []string) sdktoo
 // stillRunningResult is the non-error timeout outcome: it names every
 // not-yet-terminal delegation with its live status and tells the model how
 // to continue (wait again) or stop (cancel) — never an IsError, because
-// nothing failed: the delegations are simply still running.
+// nothing failed: the delegations are simply still running. When nothing is
+// left to name (every id turned terminal between the caller's check and this
+// render), it degrades to the settled listing rather than printing an empty
+// "Still running after Ns: ." line.
 func stillRunningResult(toolName string, registry *DelegationRegistry, ids []string, timeout time.Duration) sdktools.ToolResult {
 	parts := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -281,6 +304,9 @@ func stillRunningResult(toolName string, registry *DelegationRegistry, ids []str
 			continue
 		}
 		parts = append(parts, fmt.Sprintf("%s (%s)", id, d.Status))
+	}
+	if len(parts) == 0 {
+		return settledDelegationsResult(registry, ids)
 	}
 	return sdktools.ToolResult{Content: fmt.Sprintf(
 		"Still running after %ss: %s. Call %s again to keep waiting, or cancel_delegation to stop a delegation that is no longer wanted.",

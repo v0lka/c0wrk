@@ -312,10 +312,15 @@ func (o *Orchestrator) runGoalLoopRouted(
 		pbb.SetRouting(routing)
 	}
 
-	// The model-profile essential-tools filter is NOT applied in goal mode —
+	// The model-profile essential-tools NARROWING is not applied in goal mode —
 	// narrowing a goal run would drop the goal-loop tooling (see
-	// specs/domains/goal-mode.md). The Lite prompt profile IS honored: ctx
-	// carries it into the derivation and verification passes, fresh or resumed.
+	// specs/domains/goal-mode.md). The wait-tools strip IS applied (it is gated by
+	// the master toggle alone, independent of the narrowing): an operator who
+	// disabled `essential_tools.wait_tools` must not see a goal turn advertise
+	// `wait`/`wait_for_*` — the verifier toolsets derive from this same list.
+	// The Lite prompt profile is honored too: ctx carries it into the derivation
+	// and verification passes, fresh or resumed.
+	availableTools = o.applyModelProfilesWaitStrip(availableTools)
 
 	deriveDeps := o.buildConductorDeps(nil, nil)
 	deriveDeps.contentBlocks = contentBlocks
@@ -406,6 +411,10 @@ func (o *Orchestrator) resumeGoalLoop(
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	// Same wait-tools strip as the fresh entry (runGoalLoopRouted): the knob is
+	// narrowing-independent and must bind a resumed goal run exactly like the
+	// first one.
+	availableTools = o.applyModelProfilesWaitStrip(availableTools)
 
 	// A paused goal was left active; re-activation also covers the blocked_idle
 	// path so the turn loop's `for gs.Status == active` guard enters. Terminal

@@ -90,7 +90,7 @@ func (t *WaitTool) Execute(ctx context.Context, input json.RawMessage) (sdktools
 }
 
 // formatWaitSeconds renders a duration in seconds without a trailing
-// ".0" for whole values (5, not 5) while keeping fractions (2.5).
+// ".0" for whole values (5, not 5.0) while keeping fractions (2.5).
 func formatWaitSeconds(seconds float64) string {
 	return strconv.FormatFloat(seconds, 'f', -1, 64)
 }

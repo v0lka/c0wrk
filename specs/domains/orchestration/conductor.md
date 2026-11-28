@@ -54,9 +54,12 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     ├─ Internal tools (always present):
 │     │    ask_user, finish, store_fact, search_facts,
 │     │    update_checklist, declare_step_complete, read_step_output,
-│     │    list_step_outputs, read_final_result, semantic_search (CODE only)
+│     │    list_step_outputs, read_final_result, semantic_search (CODE only),
+│     │    wait (fixed pause — not conductor-only, every agent keeps it,
+│     │    [ADR-136](../../decisions/136-wait-tools.md))
 │     └─ Conductor tools (always present):
-│          delegate, declare_plan, execute_plan, reflect, cancel_delegation
+│          delegate, declare_plan, execute_plan, reflect, cancel_delegation,
+│          wait_for_one, wait_for_all (delegation-settle waits, ADR-136)
 │
 ├─ 3. Hand the ContextManager factory to the sp4rk Conductor
 │     (ConductorConfig.ContextFactory via adaptContextFactory; the engine
@@ -80,6 +83,8 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     │  - calls declare_plan → publishes roadmap, optionally blocks for approval
 │     │  - calls execute_plan → runs all plan steps in DAG order with parallelism
 │     │  - calls delegate → launches subagent(s), awaits results
+│     │  - calls wait_for_one / wait_for_all → awaits async delegations
+│     │    explicitly (no implicit join; ADR-136) or polls read_step_output
 │     │  - calls reflect → invokes Reflector on current trajectory
 │     │  - calls finish → ends the task with a final answer
 │     │
@@ -89,7 +94,8 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     by the sp4rk Conductor) rejects finish while async delegations are
 │     pending; the executor injects a nudge and retries — finish is accepted
 │     only once each pending delegation completes or is cancelled via
-│     cancel_delegation (no join/wait exists)
+│     cancel_delegation (no implicit join: the model waits explicitly via
+│     wait_for_one / wait_for_all, ADR-136, or polls read_step_output)
 │
 └─ 7. Return orchestration.ExecutionResult { Output, Summary, Steps, Plan,
       Blackboard, AttemptCount, Reflections, Status, FailedSteps }
@@ -231,7 +237,7 @@ The guard is consulted in `UpdateChecklistTool.Execute` after parsing succeeds a
 ## Invariants
 
 - Exactly one Conductor `Executor.Run` instance is active per task at any time.
-- The Conductor tool set always includes `delegate`, `declare_plan`, `execute_plan`, `reflect`, `cancel_delegation`, `ask_user`, `finish`, `update_checklist`, `declare_step_complete`, `read_step_output`, `list_step_outputs`, `read_final_result`, and `search_facts`, regardless of routing domain or No Project mode. These are `system`-group tools (`sdktools.GroupSystem`, ADR-024) and bypass policy.
+- The Conductor tool set always includes `delegate`, `declare_plan`, `execute_plan`, `reflect`, `cancel_delegation`, `wait_for_one`, `wait_for_all`, `wait`, `ask_user`, `finish`, `update_checklist`, `declare_step_complete`, `read_step_output`, `list_step_outputs`, `read_final_result`, and `search_facts`, regardless of routing domain or No Project mode. These are `system`-group tools (`sdktools.GroupSystem`, ADR-024) and bypass policy.
 - The Conductor installs a `ChecklistGuardFunc` that rejects **starting** a standalone (empty `step_id`) `update_checklist` once a plan is active **in the current run**, but keeps accepting a standalone checklist emitted *earlier in the same run* — the monotone `planRunState.standaloneChecklist` flag, which can only be set while the plan is inactive (before a declare, or after an abandon) — so a plan-less checklist is never retroactively rejected when the work is later refined into plan steps. A restored plan from a previous (completed) task does NOT count as declared — the guard consults a per-run `planRunState`, not the raw blackboard plan.
 - When a plan is declared **in the current run**, `delegate` is disabled (PlanChecker guard via `launcher.HasDeclaredPlan()`); `execute_plan` is the only execution path for plan steps. A restored plan does not disable `delegate`.
 - A user **abandon** decision in `declare_plan`'s `await_approval` mode deactivates the plan workflow for the remainder of the run: `declare_plan` calls the optional `planAbandoner` capability (`conductorPublisher.AbandonPlan()`), which (1) clears the `planRunState.declared` flag — only `declared`, since `continuable` is a run-start seed abandon can never reach (a continuable resume returns the soft "already approved" hint before the approval prompt) — and (2) settles the abandoned plan's steps by emitting one terminal `PlanStepComplete(success=false, "plan abandoned")` per step. The run therefore regains plan-less behavior: `HasDeclaredPlan()` goes false so `delegate` is re-enabled and a standalone checklist is accepted again, while `execute_plan` refuses the now-inactive plan ("not declared in this run ... abandoned at the approval prompt"). The explicit settlement is required precisely *because* the run is no longer plan-active: the finish-fallback `completeAll` is gated on `planDeclaredInRun()`, so it will no longer sweep the abandoned plan's steps, and without this they would hang "pending" in the plan panel forever. No step was started (approval precedes any execution), so no `PlanStepStart` is emitted. The abandoned plan is NOT cleared from the blackboard — it remains a historical artifact. `approve`, `present`, and **`request_changes`** all leave the workflow active: `request_changes` deliberately keeps it so the model must revise and re-declare within the same workflow (delegate stays disabled).
@@ -239,7 +245,7 @@ The guard is consulted in `UpdateChecklistTool.Execute` after parsing succeeds a
 - The Model Profiles Lite swap only replaces the core directive; the injection-defense section is injected separately and UNCHANGED in both modes (strict constraint). The swap is gated on the Model Profiles master toggle (`model_profiles.enabled`) AND the active profile's `system_prompt.lite`, and never applies to specialized runs (e.g. goal derivation). See [../model-profiles.md](../model-profiles.md).
 - The Conductor context is isolated from subagent contexts: subagents carry their own `ContextManager`, and only their summaries return to the Conductor as tool results.
 - The Delegation Registry is scoped to a single Conductor run; it is injected into the context at launch and does not outlive the run.
-- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, set by the sp4rk Conductor) errors while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once each pending delegation completes or is cancelled via `cancel_delegation`; there is no implicit join — nothing waits.
+- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, set by the sp4rk Conductor) errors while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once each pending delegation completes or is cancelled via `cancel_delegation`; there is no implicit join — waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
 - The Conductor never receives a fully-specified plan step as a task message (unlike the prior executor). Its task message is the user's original message plus routing context; decomposition is the Conductor's own decision via `delegate`.
 
 ## Related Specs

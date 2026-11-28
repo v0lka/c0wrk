@@ -157,28 +157,32 @@ const CANCEL_DELEGATION_CONFIG: CardConfig = {
 }
 
 // --- Waiting tools (ADR-136) ---
-// wait / wait_for_one / wait_for_all are body-less markers like
-// cancel_delegation: the verb plus the waited-for target (a duration, or the
-// delegation ids) is all the header needs. The result text ("Waited 5s." or
-// the settled "### id" blocks) stays readable through the generic result
-// path when the user expands the card.
+// wait / wait_for_one / wait_for_all: the header carries the verb plus the
+// waited-for target (a duration, or the delegation ids), and the body is the
+// generic collapsible result block — collapsed by default like every other
+// body card, so the chat stays compact while the outcome the model acted on
+// stays one click away. The result text is load-bearing: a still-running
+// listing after a timeout ("Still running after 120s: del_2 (running)") is a
+// NON-error that would otherwise render indistinguishable from a wait where
+// everything settled, and `wait`'s clamp note ("clamped to 600s") lives only
+// in the result.
 
 const WAIT_CONFIG: CardConfig = {
-  icon: Clock, verb: 'Waited',
+  icon: Clock, verb: 'Waiting',
   extractTitle: extractWaitTitle,
-  Body: null,
+  Body: GenericBody,
 }
 
 const WAIT_FOR_ONE_CONFIG: CardConfig = {
   icon: Hourglass, verb: 'Waiting for',
   extractTitle: extractDelegateIdTitle,
-  Body: null,
+  Body: GenericBody,
 }
 
 const WAIT_FOR_ALL_CONFIG: CardConfig = {
   icon: Hourglass, verb: 'Waiting for',
   extractTitle: extractDelegateListTitle,
-  Body: null,
+  Body: GenericBody,
 }
 
 // --- Orchestration primitives ---

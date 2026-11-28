@@ -28,11 +28,31 @@ type SkillSection struct {
 // directives, the workspace sections, the Available Tools catalog, and the
 // active-skill sections. Deterministic per config + descriptors, so
 // provider-side prefix caching holds across the loop's fresh one-shot
-// dialogs (specs/domains/e2s.md).
+// dialogs (specs/domains/e2s.md). The core directive's waiting placeholder
+// resolves against the FILTERED catalog: the default preset admits `wait`,
+// `e2s.tools.deny: [wait]` or a Model Profiles strip does not — and the
+// prompt must never tell the model to call a tool the catalog rejects.
 func BuildSystemPrompt(cfg Config, descriptors []sdktools.ToolDescriptor) string {
 	core := cfg.SystemPrompt
 	if core == "" {
 		core = prompts.E2SSystem
+	}
+	var waitAdvertised bool
+	for _, d := range descriptors {
+		// Plain `wait` only — the E2S catalog never carries the settle waits
+		// (e2sStrippedToolNames), so modelprofiles.IsWaitTool's three-name
+		// match would be broader than the sentence this renders. Name-keyed
+		// on purpose, exactly like the Conductor's advertised-set read
+		// (waitToolsAdvertised): an MCP-sourced tool literally named `wait`
+		// is never stripped and would keep the guidance — harmless, the
+		// builtin is the one the sentence means.
+		if d.Name == "wait" {
+			waitAdvertised = true
+			break
+		}
+	}
+	if prompts.HasWaitingPlaceholder(core) {
+		core = prompts.SubstituteWaitingDirective(core, waitAdvertised, false)
 	}
 	var sb strings.Builder
 	sb.WriteString(strings.TrimSpace(core))

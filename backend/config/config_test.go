@@ -540,7 +540,7 @@ llm:
 
 // TestModelProfilesLegacyInlineSectionIgnoredAndDropped pins the sanctioned reset
 // migration: a pre-profiles config.yaml with an inline `small_llm:` section
-// (full 25-knob set + master toggle) must load WITHOUT errors — decoding is
+// (full 26-knob set + master toggle) must load WITHOUT errors — decoding is
 // non-strict, so the unknown legacy key is silently ignored — and the next
 // save must drop it entirely, persisting only the new slim `model_profiles:` section
 // (enabled + active_profile).

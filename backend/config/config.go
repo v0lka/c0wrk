@@ -89,7 +89,7 @@ type Config struct {
 	Specs    SidebarPackConfig `yaml:"specs"`
 
 	// ModelProfiles persists only the two durable operator choices — the
-	// manual-only master toggle and the active profile id; the 25 variant
+	// manual-only master toggle and the active profile id; the 26 variant
 	// knobs resolve at runtime from the profile catalog. A legacy inline
 	// small_llm: section is ignored and dropped at the next save. See
 	// specs/domains/model-profiles.md.

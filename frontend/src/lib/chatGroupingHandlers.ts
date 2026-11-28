@@ -4,7 +4,7 @@
  */
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
 import type { TodoItem } from '@/types/models'
-import { isTodoItemData } from '@/types/events'
+import { isTodoItemData, type InvalidCallErrorKind } from '@/types/events'
 import { resolveToolKey } from './chatUtilsHelpers'
 
 export type ToolLike = DisplayItem & { kind: 'tool' }
@@ -332,13 +332,13 @@ export function handleReflection(
  *  reorder), held until the card is grouped. `errorKind` is the typed class
  *  of an error result (ADR-137) — only the `invalid_call` discriminant is
  *  carried, since that is the one the card renders differently. */
-export type PendingToolResult = { result?: string; resultLen?: number; error?: boolean; errorKind?: 'invalid_call' }
+export type PendingToolResult = { result?: string; resultLen?: number; error?: boolean; errorKind?: InvalidCallErrorKind }
 
 /** Read the typed error class off raw (persisted or live) tool metadata:
  *  only the `invalid_call` discriminant is surfaced; everything else —
  *  `execution`, a legacy row without the field, a malformed value — yields
  *  undefined and the card keeps the generic red X. */
-function toolErrorKind(meta: Record<string, unknown> | undefined): 'invalid_call' | undefined {
+function toolErrorKind(meta: Record<string, unknown> | undefined): InvalidCallErrorKind | undefined {
   return meta?.error_kind === 'invalid_call' ? 'invalid_call' : undefined
 }
 

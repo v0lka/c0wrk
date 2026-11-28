@@ -81,7 +81,10 @@ export function extractWaitTitle(args: Args, rawArgs: string): string {
   const parsed = safeParseArgs(args, rawArgs)
   const seconds = parsed.seconds
   if (typeof seconds === 'number' && Number.isFinite(seconds)) return `${seconds}s`
-  if (typeof seconds === 'string' && seconds.trim() !== '') return `${seconds}s`
+  // Only a numeric string titles the card; anything else (a malformed or
+  // non-numeric seconds value, already rejected by the tool) falls back to
+  // the neutral label instead of rendering "abcs".
+  if (typeof seconds === 'string' && /^\d+(\.\d+)?$/.test(seconds.trim())) return `${seconds.trim()}s`
   return 'a moment'
 }
 

@@ -592,6 +592,7 @@ func TestEssentialToolsConfigWaitToolsEnabled(t *testing.T) {
 		want bool
 	}{
 		{"key absent", "enabled: true\nalways_present: [read_file]\n", true},
+		{"key null", "wait_tools: null\n", true},
 		{"explicit true", "wait_tools: true\n", true},
 		{"explicit false", "wait_tools: false\n", false},
 	}
@@ -608,5 +609,40 @@ func TestEssentialToolsConfigWaitToolsEnabled(t *testing.T) {
 				t.Errorf("Runtime().WaitTools = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestNewModelProfile_NormalizesWaitToolsNilToExplicit pins the store
+// round-trip the write-path comment promises: a custom store entry that
+// predates the knob (absent key or an explicit `null` from an older save)
+// loads with a nil pointer; the constructor — the one path every catalog and
+// custom build takes — resolves it to an explicit pointer, so a duplicate
+// created from it (and any later save) serializes `wait_tools: true`, never
+// `wait_tools: null`.
+func TestNewModelProfile_NormalizesWaitToolsNilToExplicit(t *testing.T) {
+	for _, raw := range []string{"enabled: true\nalways_present: [read_file]\n", "wait_tools: null\n"} {
+		var stored EssentialToolsConfig
+		if err := yaml.Unmarshal([]byte(raw), &stored); err != nil {
+			t.Fatalf("unmarshal %q: %v", raw, err)
+		}
+		if stored.WaitTools != nil {
+			t.Fatalf("precondition: %q must load a nil pointer, got %v", raw, stored.WaitTools)
+		}
+		cfg := ModelProfileConfig{EssentialTools: stored}
+		cfg.Sampling.ReasoningEffort = "medium"
+		p, err := NewModelProfile("legacy-copy", "Legacy copy", ModelProfileKindCustom, cfg)
+		if err != nil {
+			t.Fatalf("NewModelProfile: %v", err)
+		}
+		if p.Config.EssentialTools.WaitTools == nil || !*p.Config.EssentialTools.WaitTools {
+			t.Fatalf("NewModelProfile left wait_tools nil/hidden: %v", p.Config.EssentialTools.WaitTools)
+		}
+		out, err := yaml.Marshal(p)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if strings.Contains(string(out), "null") || !strings.Contains(string(out), "wait_tools: true\n") {
+			t.Errorf("round-trip must serialize an explicit true, got:\n%s", out)
+		}
 	}
 }

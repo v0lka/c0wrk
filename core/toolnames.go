@@ -42,6 +42,8 @@ const (
 	ToolWait       = "wait"
 	ToolWaitForOne = "wait_for_one"
 	ToolWaitForAll = "wait_for_all"
+	// ToolCancelDelegation stops a running async delegation (Conductor-only).
+	ToolCancelDelegation = "cancel_delegation"
 
 	// Web tools.
 	ToolWebSearch = "web_search"

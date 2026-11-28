@@ -96,6 +96,14 @@ func NewModelProfile(id, name string, kind ModelProfileKind, cfg ModelProfileCon
 	if err := ValidateModelProfileConfig(cfg); err != nil {
 		return ModelProfile{}, fmt.Errorf("model profile %q: %w", id, err)
 	}
+	// Normalize the one pointer knob to its RESOLVED value: a nil (absent or
+	// `null`) entry — a custom store written before the knob existed, a
+	// catalog entry that never spelled it — would otherwise round-trip as
+	// `wait_tools: null` on the next save of a duplicate. Every build goes
+	// through this constructor, so "always stored explicitly" holds for the
+	// create path too, not only the RPC update path (specs/domains/
+	// model-profiles.md). A fresh pointer per profile — never shared.
+	cfg.EssentialTools.WaitTools = modelProfilesBoolPtr(cfg.EssentialTools.WaitToolsEnabled())
 	return ModelProfile{ID: id, Name: name, Kind: kind, Config: cloneModelProfileConfig(cfg)}, nil
 }
 

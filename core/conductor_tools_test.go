@@ -108,7 +108,8 @@ func assertAbsent(t *testing.T, names map[string]struct{}, unwanted []string) {
 }
 
 // TestResolveTaskTools_DefaultGrantsAll verifies nil (the default) grants the
-// full toolset minus Conductor-only tools.
+// full toolset minus Conductor-only tools — including the delegation-settle
+// waits, while plain `wait` reaches every subagent (ADR-136).
 func TestResolveTaskTools_DefaultGrantsAll(t *testing.T) {
 	l := &conductorLauncher{deps: conductorDeps{toolRegistry: newSubagentTestRegistry(subagentToolSet())}}
 	got, err := l.resolveTaskTools(context.Background(), tools.DelegationTask{Tools: nil})
@@ -116,8 +117,8 @@ func TestResolveTaskTools_DefaultGrantsAll(t *testing.T) {
 		t.Fatalf("resolveTaskTools: unexpected error: %v", err)
 	}
 	names := descriptorNames(got)
-	assertPresent(t, names, []string{"read_file", "web_search", "finish", "bash_exec", "edit_file", "search_graph", "mcp_write", "untagged_tool"})
-	assertAbsent(t, names, []string{"delegate", "cancel_delegation", "declare_plan", "execute_plan", "reflect"})
+	assertPresent(t, names, []string{"read_file", "web_search", "finish", "bash_exec", "edit_file", "search_graph", "mcp_write", "untagged_tool", "wait"})
+	assertAbsent(t, names, []string{"delegate", "cancel_delegation", "declare_plan", "execute_plan", "reflect", "wait_for_one", "wait_for_all"})
 }
 
 // TestResolveTaskTools_AllStringMatchesDefault verifies the explicit "all"

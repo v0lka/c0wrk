@@ -25,9 +25,9 @@ function StatusIcon({ status, errorKind }: { status: ToolItem['status']; errorKi
   // the red X that means "the tool ran and failed". Same destructive tint,
   // same header, same body — only the glyph and its label differ.
   if (status === 'error' && errorKind === 'invalid_call') {
-    return <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive" aria-label="Invalid tool call — fix the arguments" />
+    return <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive" role="img" aria-label="Invalid tool call — fix the arguments" />
   }
-  if (status === 'error') return <X className="h-3.5 w-3.5 shrink-0 text-destructive" />
+  if (status === 'error') return <X className="h-3.5 w-3.5 shrink-0 text-destructive" role="img" aria-label="Tool call failed" />
   if (status === 'awaiting_confirmation') return <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
   return <Loader2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground animate-spin" />
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/v0lka/sp4rk/agent"
 	"github.com/v0lka/sp4rk/llm"
 	"github.com/v0lka/sp4rk/orchestration"
+	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // --- planStepEventTranslator tests ---
@@ -27,6 +28,123 @@ func (m *scopableMockEmitter) WithPlanStepID(id string) Emitter {
 	cp := &scopableMockEmitter{}
 	m.scopedCopies = append(m.scopedCopies, cp)
 	return cp
+}
+
+// kindScopableMockEmitter is a scopableMockEmitter whose host side implements
+// sp4rk's optional ToolResultKindEvents seam, like backend/session.EventEmitter
+// does; it records the kind-bearing calls and the base calls separately so a
+// test can tell a forwarded class from a degraded base call.
+type kindScopableMockEmitter struct {
+	scopableMockEmitter
+	kindCalls []struct {
+		stepNum, callIdx, resultLen int
+		preview                     string
+		isError                     bool
+		kind                        sdktools.ToolErrorKind
+	}
+	baseCalls int
+}
+
+func (m *kindScopableMockEmitter) WithPlanStepID(id string) Emitter {
+	cp := &kindScopableMockEmitter{}
+	m.scopedCopies = append(m.scopedCopies, &cp.scopableMockEmitter)
+	return cp
+}
+
+func (m *kindScopableMockEmitter) ToolResultWithKind(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind) {
+	m.kindCalls = append(m.kindCalls, struct {
+		stepNum, callIdx, resultLen int
+		preview                     string
+		isError                     bool
+		kind                        sdktools.ToolErrorKind
+	}{stepNum, callIdx, resultLen, preview, isError, kind})
+}
+
+func (m *kindScopableMockEmitter) ToolResult(stepNum, callIdx, resultLen int, preview string, isError bool) {
+	m.baseCalls++
+}
+
+var _ agent.ToolResultKindEvents = (*kindScopableMockEmitter)(nil)
+var _ agent.ToolResultKindEvents = (*planStepEventTranslator)(nil)
+
+// TestPlanStepEventTranslator_ToolResultWithKind_ForwardsToKindAwareScopedEmitter
+// pins the translator's half of ADR-137: the executor checks the OUTERMOST
+// emitter (the translator, handed to the plan-step executor via
+// agent.WithEvents) for the kind seam, so the translator must both implement
+// it and hand the class to the kind-aware scoped copy — exactly one kind
+// call on the scoped emitter, never the base call, nothing on the root
+// (plan-step lifecycle events go to the root; tool results do not).
+func TestPlanStepEventTranslator_ToolResultWithKind_ForwardsToKindAwareScopedEmitter(t *testing.T) {
+	root := &kindScopableMockEmitter{}
+	scoped, ok := root.WithPlanStepID("step_1").(*kindScopableMockEmitter)
+	if !ok {
+		t.Fatal("expected *kindScopableMockEmitter from WithPlanStepID")
+	}
+	translator := &planStepEventTranslator{Emitter: scoped, root: root, summary: "s"}
+
+	kindTranslator, ok := agent.Events(translator).(agent.ToolResultKindEvents)
+	if !ok {
+		t.Fatal("the plan-step translator must implement agent.ToolResultKindEvents")
+	}
+	kindTranslator.ToolResultWithKind(2, 0, 17, "preview", true, sdktools.ToolErrorInvalidCall)
+
+	if len(scoped.kindCalls) != 1 {
+		t.Fatalf("expected exactly 1 kind call on the scoped emitter, got %d", len(scoped.kindCalls))
+	}
+	got := scoped.kindCalls[0]
+	if got.stepNum != 2 || got.callIdx != 0 || got.resultLen != 17 || got.preview != "preview" || !got.isError || got.kind != sdktools.ToolErrorInvalidCall {
+		t.Errorf("forwarded call = %+v, want {2 0 17 preview true invalid_call}", got)
+	}
+	if scoped.baseCalls != 0 {
+		t.Errorf("scoped emitter received %d base ToolResult calls — the class was dropped to the base call", scoped.baseCalls)
+	}
+	if root.baseCalls != 0 || len(root.kindCalls) != 0 {
+		t.Errorf("tool results must stay on the scoped emitter, not the root: root base=%d kind=%d", root.baseCalls, len(root.kindCalls))
+	}
+}
+
+// TestPlanStepEventTranslator_ToolResultWithKind_DegradesToBaseCall pins the
+// fallback: a kind-less scoped emitter keeps receiving the base ToolResult
+// call with the same payload (the translator never fabricates a method the
+// host lacks).
+func TestPlanStepEventTranslator_ToolResultWithKind_DegradesToBaseCall(t *testing.T) {
+	scoped := &baseCountingScopableEmitter{}
+	translator := &planStepEventTranslator{Emitter: scoped, root: scoped, summary: "s"}
+
+	kindTranslator, ok := agent.Events(translator).(agent.ToolResultKindEvents)
+	if !ok {
+		t.Fatal("the plan-step translator must implement agent.ToolResultKindEvents")
+	}
+	kindTranslator.ToolResultWithKind(2, 0, 17, "preview", true, sdktools.ToolErrorInvalidCall)
+
+	if len(scoped.baseCalls) != 1 {
+		t.Fatalf("expected exactly 1 base ToolResult call on the kind-less scoped emitter, got %d", len(scoped.baseCalls))
+	}
+	got := scoped.baseCalls[0]
+	if got.stepNum != 2 || got.callIdx != 0 || got.resultLen != 17 || got.preview != "preview" || !got.isError {
+		t.Errorf("base call = %+v, want {2 0 17 preview true}", got)
+	}
+}
+
+// baseCountingScopableEmitter is a kind-less scoped emitter that records the
+// base ToolResult calls (the production kind-less inner shape).
+type baseCountingScopableEmitter struct {
+	mockEmitter
+	baseCalls []struct {
+		stepNum, callIdx, resultLen int
+		preview                     string
+		isError                     bool
+	}
+}
+
+func (m *baseCountingScopableEmitter) WithPlanStepID(string) Emitter { return m }
+
+func (m *baseCountingScopableEmitter) ToolResult(stepNum, callIdx, resultLen int, preview string, isError bool) {
+	m.baseCalls = append(m.baseCalls, struct {
+		stepNum, callIdx, resultLen int
+		preview                     string
+		isError                     bool
+	}{stepNum, callIdx, resultLen, preview, isError})
 }
 
 func TestPlanStepEventTranslator_SubAgentLaunch_EmitsPlanStepStartOnRoot(t *testing.T) {

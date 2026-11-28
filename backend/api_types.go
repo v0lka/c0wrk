@@ -526,8 +526,9 @@ type ModelProfilesEssentialToolsValues struct {
 	CompactDescriptions bool     `json:"compact_descriptions"`
 	// WaitTools keeps `wait` / `wait_for_one` / `wait_for_all` in the advertised
 	// tool set while the Model Profiles master toggle is on, with or without
-	// narrowing; false strips them (overriding an always_present pin). The
-	// resolved value is reported (an absent YAML key means true).
+	// narrowing — true keeps them through the narrowing even unpinned, false
+	// strips them (overriding an always_present pin): the knob alone governs
+	// them. The resolved value is reported (an absent YAML key means true).
 	WaitTools bool `json:"wait_tools"`
 }
 

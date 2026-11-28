@@ -17,6 +17,8 @@ import (
 	"github.com/v0lka/sp4rk/llm"
 	"github.com/v0lka/sp4rk/strutil"
 	sdktools "github.com/v0lka/sp4rk/tools"
+
+	"github.com/v0lka/c0wrk/core/modelprofiles"
 )
 
 // ErrPaused — a cooperative pause tripped at a step boundary: a recoverable
@@ -343,8 +345,6 @@ type Loop struct {
 	watchdogInterval time.Duration
 }
 
-// New creates an E2S loop. caller must be non-nil; a nil registry allows
-// only finish-only runs; a nil emitter is a no-op.
 // emitToolResult routes one tool-result emission through the optional kind
 // seam, degrading to the base ToolResult call for a kind-less emitter.
 func (l *Loop) emitToolResult(turn, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind) {
@@ -357,6 +357,8 @@ func (l *Loop) emitToolResult(turn, resultLen int, preview string, isError bool,
 	})
 }
 
+// New creates an E2S loop. caller must be non-nil; a nil registry allows
+// only finish-only runs; a nil emitter is a no-op.
 func New(caller llm.Caller, registry Registry, emitter Emitter, cfg Config) *Loop {
 	cfg = cfg.withDefaults()
 	stepTool := NewStepTool()
@@ -498,13 +500,22 @@ func (l *Loop) Run(ctx context.Context) (*Result, error) {
 		}
 
 		// Anti-spin: semantic action fingerprint; identical consecutive
-		// actions are nudged, then abort the loop.
-		fp := ActionFingerprint(res.call.Action.Tool, res.call.Action.Args)
-		if fp == spinFingerprint {
-			spinCount++
+		// actions are nudged, then abort the loop. The wait tools are exempt
+		// exactly like the executor's identical-repeat detector (ADR-136):
+		// re-issuing the SAME wait is how a model polls a slow delegation or a
+		// dev server — legitimate, not a spin — and the tracker is RESET on an
+		// exempt call so a following non-exempt identical action starts from a
+		// fresh count instead of inheriting the poll's.
+		if modelprofiles.IsWaitTool(res.call.Action.Tool) {
+			spinFingerprint, spinCount = "", 0
 		} else {
-			spinCount = 1
-			spinFingerprint = fp
+			fp := ActionFingerprint(res.call.Action.Tool, res.call.Action.Args)
+			if fp == spinFingerprint {
+				spinCount++
+			} else {
+				spinCount = 1
+				spinFingerprint = fp
+			}
 		}
 		if spinCount >= l.cfg.SpinAbortThreshold {
 			l.emit(func(e Emitter) {

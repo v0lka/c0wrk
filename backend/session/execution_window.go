@@ -101,15 +101,23 @@ func (w *executionWindow) recordToolCall(step int, tool, args string) {
 // recordToolResult appends a tool-result entry and advances the quality
 // counters: every error result counts as a tool error, and an invalid tool
 // call is classified typed-first (classifyInvalidToolCall — the engine's
-// ErrorKind when present, the string heuristic only for a zero kind).
+// ErrorKind when present, the string heuristic only for a zero kind). The
+// invalid-call counter is guarded by isError exactly like
+// agent_metrics.invalid_tool_calls (agent_metrics.go): the two consumers are
+// documented as equivalent (ADR-137 §4, event-catalog.md), and a SUCCESS
+// payload whose preview merely begins with a heuristic prefix (a log file
+// whose first line reads "tool not found: …") must not make the silent-mode
+// judge's evidence disagree with the finish report. The typed path is
+// unreachable for a success (InvalidCallResult always sets IsError), so this
+// bounds the zero-kind heuristic path only.
 func (w *executionWindow) recordToolResult(step int, result string, isError bool, kind sdktools.ToolErrorKind) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if isError {
 		w.counters.ToolErrors++
-	}
-	if classifyInvalidToolCall(kind, result) {
-		w.counters.InvalidToolCalls++
+		if classifyInvalidToolCall(kind, result) {
+			w.counters.InvalidToolCalls++
+		}
 	}
 	w.pushLocked(ExecutionWindowEntry{
 		Step:    step,

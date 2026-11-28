@@ -25,7 +25,7 @@ func (r *ToolRegistry) ExecuteUnattended(ctx context.Context, name string, input
 	// unmodeled constructs (empty schemas, $ref subtrees); a level with a
 	// declared property set is closed.
 	if verr := sdktools.ValidateToolInput(name, tool.InputSchema(), input); verr != nil {
-		return sdktools.ErrorResult("%s", verr), nil
+		return sdktools.InvalidCallResult("%s", verr), nil
 	}
 
 	// Gate 2: disabled tools (No Project mode).

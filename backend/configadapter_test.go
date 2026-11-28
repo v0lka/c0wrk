@@ -229,7 +229,7 @@ func TestToBuilderConfig_ModelProfilesNotGatedByExperimental(t *testing.T) {
 // both gate application in the orchestrator, not the copied value), while the
 // predefined catalog and an absent key resolve to true.
 func TestToBuilderConfig_ModelProfilesWaitTools(t *testing.T) {
-	noWait := config.ModelProfileConfig{EssentialTools: config.EssentialToolsConfig{WaitTools: modelProfilesTestBoolPtr(false)}}
+	noWait := config.ModelProfileConfig{EssentialTools: config.EssentialToolsConfig{WaitTools: modelProfilesBoolPtr(false)}}
 	noWaitProfile, err := config.NewModelProfile("no-wait", "No Wait", config.ModelProfileKindCustom, noWait)
 	if err != nil {
 		t.Fatalf("NewModelProfile: %v", err)
@@ -268,8 +268,6 @@ func TestToBuilderConfig_ModelProfilesWaitTools(t *testing.T) {
 		})
 	}
 }
-
-func modelProfilesTestBoolPtr(v bool) *bool { return &v }
 
 // TestToBuilderConfig_ProviderOutputTokenReserve verifies the per-provider
 // output_token_reserve plumbing (D4): provider-level values flow into

@@ -1061,6 +1061,14 @@ func (o *Orchestrator) Resume(ctx context.Context, bb orchestration.Blackboard, 
 		}
 	}
 
+	// Model Profiles essential-tools narrowing, mirroring HandleMessage (once per
+	// task, before the ReAct loop): a resumed run must see the same narrowed,
+	// wait-stripped surface its first run saw — the Lite prompt profile is already
+	// honored above, the tool filter was not. No turn-scoped subagent guarantee
+	// here: /agent mentions are applied per message in HandleMessage and are not
+	// re-applied on resume. See specs/domains/model-profiles.md.
+	availableTools = o.applyModelProfilesToolFilter(availableTools)
+
 	// Continuable resume: paused/interrupted with unreached plan steps — seed the run
 	// so the plan workflow stays active (execute_plan without re-declare, delegate
 	// disabled, declare_plan soft-hints). Fully-done/plan-less tasks resume without it.
@@ -2668,12 +2676,25 @@ func (o *Orchestrator) disabledToolNames() map[string]bool {
 // delegateToolName is the conductor-only delegation channel.
 const delegateToolName = "delegate"
 
+// delegationLifecycleToolNames is the turn-scoped guarantee set for an explicit
+// subagent request: the launch tool plus every tool its own result and the
+// sp4rk finish guard name — cancel_delegation, the two delegation-settle waits
+// and the step-store reader (the fallback the guard names when the waits are
+// stripped by `wait_tools: false`, which the strip still overrides). A
+// `## Requested Subagents` directive must never reference a tool the narrowed
+// model cannot call (specs/domains/model-profiles.md, specs/contracts/
+// conductor-tools.md).
+var delegationLifecycleToolNames = []string{
+	delegateToolName, ToolCancelDelegation, ToolWaitForOne, ToolWaitForAll, ToolReadStepOutput,
+}
+
 // modelProfilesAgentGuaranteedTools returns the turn-scoped guaranteed tool names
-// for THIS request: delegate when the user explicitly requested subagents (the
-// narrowing must keep them callable); nil otherwise. See specs/domains/model-profiles.md.
+// for THIS request: the delegation lifecycle when the user explicitly requested
+// subagents (the narrowing must keep the whole launch→await→read→cancel path
+// callable); nil otherwise. See specs/domains/model-profiles.md.
 func modelProfilesAgentGuaranteedTools(ctx context.Context) []string {
 	if len(UserAgentsFromContext(ctx)) > 0 {
-		return []string{delegateToolName}
+		return delegationLifecycleToolNames
 	}
 	return nil
 }
@@ -2682,13 +2703,19 @@ func modelProfilesAgentGuaranteedTools(ctx context.Context) []string {
 // a Model Profiles profile is active. Master toggle OFF (default) returns the
 // input slice itself — same backing array, zero behavior change. Master ON:
 // (1) essential-tools narrowing (SelectTools + compact descriptions) when the
-// variant's sub-toggle is on, THEN (2) the wait-tools strip when
-// `essential_tools.wait_tools` is false — applied last so an explicit disable
-// overrides an always_present pin, a turn-scoped guarantee, or a narrowing-off
-// passthrough alike; the knob is gated by the master toggle alone. Runs once per
-// task on the Conductor path and once in the E2S branch (both strip); goal mode
-// is never narrowed (HandleMessage returns first — and is refused while the
-// narrowing is active). Rules: specs/domains/model-profiles.md.
+// variant's sub-toggle is on — with `essential_tools.wait_tools` on, the three
+// wait tools ride into SelectTools as guaranteed names, because the knob ALONE
+// governs them (it applies independently of the narrowing): the small-model
+// profiles the narrowing targets are exactly the ones that fall back to shell
+// sleeps when `wait` is dropped, so an unpinned wait must survive it like a
+// pin; THEN (2) the wait-tools strip when `essential_tools.wait_tools` is
+// false — applied last so an explicit disable overrides an always_present pin
+// or a turn-scoped guarantee alike; the knob is gated by the master toggle
+// alone (see applyModelProfilesWaitStrip). Runs once per task on the
+// Conductor path (HandleMessage and Resume) and once in the E2S branch (both
+// directions); goal mode is never narrowed (HandleMessage returns first — and
+// is refused while the narrowing is active) but applies the wait strip on its
+// own two entry points. Rules: specs/domains/model-profiles.md.
 func (o *Orchestrator) applyModelProfilesToolFilter(in []sdktools.ToolDescriptor, extraGuaranteed ...string) []sdktools.ToolDescriptor {
 	sc := o.modelProfilesSettings()
 	if !sc.Enabled {
@@ -2696,13 +2723,34 @@ func (o *Orchestrator) applyModelProfilesToolFilter(in []sdktools.ToolDescriptor
 	}
 	filtered := in
 	if sc.EssentialTools.Enabled {
-		filtered = modelprofiles.SelectTools(filtered, sc.EssentialTools.AlwaysPresent, extraGuaranteed...)
+		guaranteed := extraGuaranteed
+		if sc.EssentialTools.WaitTools {
+			guaranteed = append(slices.Clone(extraGuaranteed), modelprofiles.WaitToolNames()...)
+		}
+		filtered = modelprofiles.SelectTools(filtered, sc.EssentialTools.AlwaysPresent, guaranteed...)
 		filtered = modelprofiles.MaybeCompactDescriptions(filtered, sc.EssentialTools.CompactDescriptions)
 	}
 	if !sc.EssentialTools.WaitTools {
 		filtered = modelprofiles.StripWaitTools(filtered)
 	}
 	return filtered
+}
+
+// applyModelProfilesWaitStrip removes the wait tools when the active profile
+// disables them (`essential_tools.wait_tools: false`), gated by the master
+// toggle ALONE — independent of the tool-subset narrowing, so the operator's
+// explicit disable also binds the paths that are deliberately never narrowed:
+// the goal loop (both the fresh/routed and the resumed entry — goal-loop
+// tooling must stay intact, so SelectTools is never applied there) and, through
+// the goal list, the verifier toolsets (which keep plain `wait` by design and
+// must keep honouring the knob). Master off or knob on returns the input
+// itself. See specs/domains/model-profiles.md (wait-tools knob).
+func (o *Orchestrator) applyModelProfilesWaitStrip(in []sdktools.ToolDescriptor) []sdktools.ToolDescriptor {
+	sc := o.modelProfilesSettings()
+	if !sc.Enabled || sc.EssentialTools.WaitTools {
+		return in
+	}
+	return modelprofiles.StripWaitTools(in)
 }
 
 // modelProfilesEssentialToolsEnabled reports whether essential-tools narrowing is

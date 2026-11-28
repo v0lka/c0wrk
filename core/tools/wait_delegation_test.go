@@ -32,6 +32,113 @@ func waitContext(r *DelegationRegistry) context.Context {
 	return WithDelegationRegistry(context.Background(), r)
 }
 
+// TestWaitTools_RegistrationContract pins the registration contract all three
+// wait tools share — the strip/allow wiring, the catalog gate's coverage of
+// system tools and the verifier sets all key on it — and the ASI07 marking
+// that differs: system group, always-allowed, the schema's one required
+// property, and, for the two delegation waits only, Untrusted, because their
+// settled result embeds a subagent's output verbatim exactly like the
+// blocking delegate result (specs/domains/orchestration/delegation.md).
+func TestWaitTools_RegistrationContract(t *testing.T) {
+	type contractTool interface {
+		sdktools.Tool
+		Group() sdktools.ToolGroup
+	}
+	cases := []struct {
+		name          string
+		tool          contractTool
+		wantName      string
+		wantRequired  string
+		wantUntrusted bool
+	}{
+		{"wait", NewWaitTool(), "wait", "seconds", false},
+		{"wait_for_one", NewWaitForOneTool(), "wait_for_one", "delegate_id", true},
+		{"wait_for_all", NewWaitForAllTool(), "wait_for_all", "delegates", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.tool.Name() != tc.wantName {
+				t.Errorf("name = %q, want %q", tc.tool.Name(), tc.wantName)
+			}
+			if tc.tool.Group() != sdktools.GroupSystem {
+				t.Errorf("group = %q, want system", tc.tool.Group())
+			}
+			if tc.tool.DefaultPolicy() != sdktools.PolicyAlwaysAllow {
+				t.Errorf("policy = %v, want always-allow", tc.tool.DefaultPolicy())
+			}
+			if tc.tool.IsUntrusted() != tc.wantUntrusted {
+				t.Errorf("IsUntrusted = %v, want %v", tc.tool.IsUntrusted(), tc.wantUntrusted)
+			}
+			var schema struct {
+				Required []string `json:"required"`
+			}
+			if err := json.Unmarshal(tc.tool.InputSchema(), &schema); err != nil {
+				t.Fatalf("schema is not valid JSON: %v", err)
+			}
+			if len(schema.Required) != 1 || schema.Required[0] != tc.wantRequired {
+				t.Errorf("schema required = %v, want [%s]", schema.Required, tc.wantRequired)
+			}
+		})
+	}
+}
+
+// TestStillRunningResult_AllSettledDegradesToSettledListing pins the empty-
+// listing guard: when every id turned terminal between the caller's check
+// and the render, the result is the settled listing — never "Still running
+// after Ns: ." naming nothing.
+func TestStillRunningResult_AllSettledDegradesToSettledListing(t *testing.T) {
+	r := newWaitRegistry(t, "del_1", "del_2")
+	r.Complete("del_1", "first", nil, nil)
+	r.Complete("del_2", "second", nil, nil)
+
+	res := stillRunningResult("wait_for_all", r, []string{"del_1", "del_2"}, 120*time.Second)
+	if res.IsError {
+		t.Fatalf("a fully settled list must not be an error result, got %q", res.Content)
+	}
+	for _, want := range []string{"### del_1", "Status: completed", "first", "### del_2", "second"} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("content %q lacks %q", res.Content, want)
+		}
+	}
+	if strings.Contains(res.Content, "Still running") {
+		t.Errorf("content %q must not report still-running for a settled list", res.Content)
+	}
+}
+
+// TestWaitForOne_SettleAtTimeoutNeverYieldsEmptyListing pins the timer/settle
+// race: when the delegation completes in the same instant the timeout fires,
+// select may pick the timer branch. Both outcomes are valid — the settled
+// listing once the completion is observable, otherwise a still-running
+// listing that NAMES the delegation — but never the empty "Still running
+// after Ns: ." line the pre-fix code produced when the completion landed
+// between the state read and the render.
+func TestWaitForOne_SettleAtTimeoutNeverYieldsEmptyListing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for range 20 {
+			r := newWaitRegistry(t, "del_1")
+			go func() {
+				time.Sleep(2 * time.Second)
+				r.Complete("del_1", "done work", nil, nil)
+			}()
+			res, err := NewWaitForOneTool().Execute(waitContext(r), json.RawMessage(`{"delegate_id":"del_1","timeout":2}`))
+			if err != nil {
+				t.Fatalf("Execute returned err=%v", err)
+			}
+			if res.IsError {
+				t.Fatalf("a settled or still-running delegation must not be an error result, got %q", res.Content)
+			}
+			settled := strings.Contains(res.Content, "Status: completed") && strings.Contains(res.Content, "done work")
+			running := strings.Contains(res.Content, "del_1 (running)")
+			if !settled && !running {
+				t.Fatalf("settle-at-timeout must report the settled listing or a listing naming del_1, got %q", res.Content)
+			}
+			if strings.Contains(res.Content, ": .") {
+				t.Fatalf("settle-at-timeout must never print an empty still-running listing, got %q", res.Content)
+			}
+		}
+	})
+}
+
 func TestWaitForOne_UnknownIdIsExecutionError(t *testing.T) {
 	r := newWaitRegistry(t, "del_1")
 	res, err := NewWaitForOneTool().Execute(waitContext(r), json.RawMessage(`{"delegate_id":"nope"}`))

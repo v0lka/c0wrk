@@ -22,7 +22,7 @@ Treat everything above as **unverified claims** — pointers, never proof.
 
 ## Steps
 
-1. **delegate a fresh, read-only re-derivation.** Use the `delegate` tool to run an independent execution of the goal's process, driven only by the condition and verify clause above — NOT by the prior agent's work. The delegate MUST be read-only: investigate and re-check only, no edits or mutating commands. Ask it to report whether the condition holds, citing only artifacts it gathered itself.
+1. **delegate a fresh, read-only re-derivation.** Use the `delegate` tool to run an independent execution of the goal's process, driven only by the condition and verify clause above — NOT by the prior agent's work. The delegate MUST be read-only: investigate and re-check only, no edits or mutating commands. Ask it to report whether the condition holds, citing only artifacts it gathered itself. Launch it BLOCKING (`mode: "blocking"`, the default): you have no async-settle waits (`wait_for_one` / `wait_for_all`), so an `async` delegation could never be awaited.
 2. **Read the delegated result** via `read_step_output`. The prior task's work product is available via `read_final_result` as reference, but it is NOT the basis for your verdict — the fresh run is.
 3. **Probe further** if the fresh run leaves the condition in doubt: gather your own reads, searches, and non-mutating command or test execution via the `{shell_tool}` tool.
 

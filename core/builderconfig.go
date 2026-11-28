@@ -215,11 +215,13 @@ type BuilderModelProfilesEssentialConfig struct {
 
 	// WaitTools keeps the three waiting tools (`wait`, `wait_for_one`,
 	// `wait_for_all`) in the advertised set while the master toggle is on.
-	// false strips them — after the narrowing, so it overrides an
-	// always_present pin. The zero value means "strip" (defense-in-depth,
-	// like Enabled); the backend resolver fills it from the profile with
-	// nil → true, so a live orchestrator only sees false when the operator
-	// explicitly disabled the tools (specs/domains/model-profiles.md).
+	// true keeps them through the narrowing even unpinned and false strips
+	// them — after the narrowing, so it overrides an always_present pin: the
+	// knob alone governs them. The zero value means "strip"
+	// (defense-in-depth, like Enabled); the backend resolver fills it from
+	// the profile with nil → true, so a live orchestrator only sees false
+	// when the operator explicitly disabled the tools
+	// (specs/domains/model-profiles.md).
 	WaitTools bool
 }
 

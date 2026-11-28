@@ -49,9 +49,7 @@ Always use flags that produce minimal, structured output to avoid flooding the c
 - `pytest` → `pytest --tb=short -q`
 - `cargo test` → `cargo test 2>&1 | tail -30`
 
-## Waiting
-
-To pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool.
+{waiting_section}
 
 ## Search Efficiency
 

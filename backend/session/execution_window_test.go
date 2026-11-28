@@ -65,18 +65,23 @@ func TestExecutionWindow_CountersFromResultsStepsAndDiagnostics(t *testing.T) {
 
 	e.ToolCall(1, 0, "bash", "{}", "core")                        // counts one tool call
 	e.ToolResult(1, 0, 4, "boom", true)                           // counts one tool error
-	e.ToolResult(1, 1, 20, "validation error: bad arg", false)    // counts one invalid tool call
+	e.ToolResult(1, 1, 20, "validation error: bad arg", true)     // counts one tool error and one invalid tool call
 	e.ToolResult(1, 2, 0, obsBatchGlobMissingPatternReject, true) // batch aggregate: second invalid tool call
-	e.StepComplete(1, 0)                                          // counts one step
-	e.ExecutorDiagnostic(2, "fruitless_abort", nil)               // counts one abort
-	e.ExecutorDiagnostic(2, "repeated_tool_call_nudge", nil)      // counts one nudge
-	e.ExecutorDiagnostic(3, "parse_error_abort", nil)             // counts one abort and one parse error
-	e.ExecutorDiagnostic(4, "validation_error_nudge", nil)        // counts one nudge
-	e.ExecutorDiagnostic(4, "validation_error_abort", nil)        // counts one abort
-	e.ExecutorDiagnostic(3, "checklist_stale_nudge", nil)         // informational, ignored
+	// A SUCCESS payload whose preview merely begins with the heuristic prefix
+	// is not an invalid call: the counter is guarded by isError exactly like
+	// agent_metrics.invalid_tool_calls (ADR-137 §4 parity), so the judge's
+	// evidence and the finish report never disagree. The entry is still recorded.
+	e.ToolResult(1, 3, 20, "validation error: echoed inside a success payload", false)
+	e.StepComplete(1, 0)                                     // counts one step
+	e.ExecutorDiagnostic(2, "fruitless_abort", nil)          // counts one abort
+	e.ExecutorDiagnostic(2, "repeated_tool_call_nudge", nil) // counts one nudge
+	e.ExecutorDiagnostic(3, "parse_error_abort", nil)        // counts one abort and one parse error
+	e.ExecutorDiagnostic(4, "validation_error_nudge", nil)   // counts one nudge
+	e.ExecutorDiagnostic(4, "validation_error_abort", nil)   // counts one abort
+	e.ExecutorDiagnostic(3, "checklist_stale_nudge", nil)    // informational, ignored
 
 	c := e.ExecutionWindowSnapshot().Counters
-	if c.ToolCalls != 1 || c.ToolErrors != 2 || c.InvalidToolCalls != 2 {
+	if c.ToolCalls != 1 || c.ToolErrors != 3 || c.InvalidToolCalls != 2 {
 		t.Errorf("tool counters = %+v", c)
 	}
 	if c.Steps != 1 {

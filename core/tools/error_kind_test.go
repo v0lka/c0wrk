@@ -250,11 +250,20 @@ func TestGoalTools_ContractRefusalsAreInvalidCall(t *testing.T) {
 }
 
 // TestNoValidationErrorOnPlainErrorResult is the ADR-137 migration guard: no
-// c0wrk tool may report a "validation error:" argument-contract refusal
-// through a plain sdktools.ErrorResult or a bare ToolResult{IsError: true} —
-// those constructors keep the zero kind, so the typed class would never reach
-// the emitter and the tool card. The scan is AST-based (comments and string
-// literals that merely mention the pattern are ignored).
+// c0wrk tool may report an argument-contract refusal through a plain
+// sdktools.ErrorResult or a bare ToolResult{IsError: true} — those
+// constructors keep the zero kind, so the typed class would never reach the
+// emitter and the tool card. Scope, exactly: (1) any string literal (or a
+// fmt.Sprintf over one) starting with the SDK's "validation error" prefix,
+// in every file of the package; (2) in the wait tools (wait*.go), whose
+// refusals use their own `wait` / `wait_for_one` / `wait_for_all` prefixes, a
+// literal with one of those prefixes that also carries a contract phrase
+// ("must be" / "is required") — so the wait tools' EXECUTION failures under
+// the same prefixes (no registry, unknown id) are not flagged. It is not a
+// general class guard: a refusal phrased differently, or a Go error returned
+// as a value, is pinned only by the per-tool ErrorKind tests. The scan is
+// AST-based (comments and string literals that merely mention the pattern are
+// ignored).
 func TestNoValidationErrorOnPlainErrorResult(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
@@ -284,15 +293,15 @@ func TestNoValidationErrorOnPlainErrorResult(t *testing.T) {
 				if !isSel {
 					return true
 				}
-				if sel.Sel.Name == "ErrorResult" && len(node.Args) > 0 && isValidationErrorLiteral(node.Args[0]) {
-					t.Errorf("%s: plain ErrorResult carries a \"validation error\" text (use sdktools.InvalidCallResult): %s",
+				if sel.Sel.Name == "ErrorResult" && len(node.Args) > 0 && isArgumentContractLiteral(node.Args[0], name) {
+					t.Errorf("%s: plain ErrorResult carries an argument-contract refusal (use sdktools.InvalidCallResult): %s",
 						fset.Position(node.Pos()), renderNode(fset, node))
 				}
 			case *ast.CompositeLit:
 				if !isToolResultType(node.Type) {
 					return true
 				}
-				var contentIsValidation, isErrorTrue bool
+				var contentIsContract, isErrorTrue bool
 				for _, elt := range node.Elts {
 					kv, isKV := elt.(*ast.KeyValueExpr)
 					if !isKV {
@@ -304,13 +313,13 @@ func TestNoValidationErrorOnPlainErrorResult(t *testing.T) {
 					}
 					switch key.Name {
 					case "Content":
-						contentIsValidation = isValidationErrorLiteral(kv.Value)
+						contentIsContract = isArgumentContractLiteral(kv.Value, name)
 					case "IsError":
 						isErrorTrue = isIdent(kv.Value, "true")
 					}
 				}
-				if contentIsValidation && isErrorTrue {
-					t.Errorf("%s: bare ToolResult{IsError: true} carries a \"validation error\" text (use sdktools.InvalidCallResult): %s",
+				if contentIsContract && isErrorTrue {
+					t.Errorf("%s: bare ToolResult{IsError: true} carries an argument-contract refusal (use sdktools.InvalidCallResult): %s",
 						fset.Position(node.Pos()), renderNode(fset, node))
 				}
 			}
@@ -333,32 +342,60 @@ func isToolResultType(expr ast.Expr) bool {
 	return false
 }
 
-// isValidationErrorLiteral reports whether expr is a string literal (or a
-// fmt.Sprintf whose format is a string literal) starting with the
-// "validation error" contract prefix.
-func isValidationErrorLiteral(expr ast.Expr) bool {
-	switch e := expr.(type) {
-	case *ast.BasicLit:
-		return e.Kind == token.STRING && isValidationErrorMessage(e.Value)
-	case *ast.CallExpr:
-		// fmt.Sprintf("validation error: …", …) — a bare Sprintf is accepted
-		// too so the guard does not depend on the import alias.
-		if len(e.Args) == 0 {
-			return false
+// waitToolSourcePrefixes are the wait tools' own refusal prefixes (their
+// unit tests pin the ErrorKind of each); matched only in wait*.go files.
+var waitToolSourcePrefixes = []string{"wait:", "wait_for_one:", "wait_for_all:"}
+
+// isWaitToolSource reports whether a package file name is one of the wait
+// tools' implementation files.
+func isWaitToolSource(file string) bool {
+	return strings.HasPrefix(file, "wait") && strings.HasSuffix(file, ".go")
+}
+
+// isArgumentContractLiteral reports whether expr is a string literal (or a
+// fmt.Sprintf whose format is a string literal) that carries an
+// argument-contract refusal — see TestNoValidationErrorOnPlainErrorResult
+// for the exact scope.
+func isArgumentContractLiteral(expr ast.Expr, file string) bool {
+	msg, ok := literalString(expr)
+	if !ok {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if strings.HasPrefix(lower, "validation error") {
+		return true
+	}
+	if !isWaitToolSource(file) {
+		return false
+	}
+	for _, prefix := range waitToolSourcePrefixes {
+		if strings.HasPrefix(lower, prefix) && (strings.Contains(lower, "must") || strings.Contains(lower, "required")) {
+			return true
 		}
-		return isValidationErrorLiteral(e.Args[0])
-	case *ast.ParenExpr:
-		return isValidationErrorLiteral(e.X)
 	}
 	return false
 }
 
-func isValidationErrorMessage(quoted string) bool {
-	unquoted, err := strconv.Unquote(quoted)
-	if err != nil {
-		return false
+// literalString extracts the unquoted string from a string literal, a
+// fmt.Sprintf whose first argument is a string literal, or a parenthesized
+// form of either; false when the expression is not a plain literal.
+func literalString(expr ast.Expr) (string, bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind != token.STRING {
+			return "", false
+		}
+		unquoted, err := strconv.Unquote(e.Value)
+		return unquoted, err == nil
+	case *ast.CallExpr:
+		if len(e.Args) == 0 {
+			return "", false
+		}
+		return literalString(e.Args[0])
+	case *ast.ParenExpr:
+		return literalString(e.X)
 	}
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(unquoted)), "validation error")
+	return "", false
 }
 
 func isIdent(expr ast.Expr, name string) bool {
@@ -372,4 +409,47 @@ func renderNode(fset *token.FileSet, n ast.Node) string {
 		return "<unprintable>"
 	}
 	return sb.String()
+}
+
+// TestArgumentContractGuard_Scope pins the guard's own classifier so its
+// scope cannot drift silently: the SDK prefix anywhere, the wait tools'
+// prefix+phrase form only in their files, and neither the wait tools'
+// execution failures nor unrelated prose.
+func TestArgumentContractGuard_Scope(t *testing.T) {
+	lit := func(s string) ast.Expr {
+		expr, err := parser.ParseExpr(strconv.Quote(s))
+		if err != nil {
+			t.Fatalf("parse %q: %v", s, err)
+		}
+		return expr
+	}
+	cases := []struct {
+		file string
+		msg  string
+		want bool
+	}{
+		{"delegate.go", "validation error: tasks is required", true},
+		{"wait.go", "Validation error: x", true},
+		{"wait.go", "wait: seconds must be a positive number", true},
+		{"wait_delegation.go", "wait_for_one: delegate_id is required", true},
+		{"wait_delegation.go", "wait_for_all: delegates must list at least one delegation id", true},
+		// The wait tools' execution failures share the prefixes but carry no
+		// contract phrase — never flagged.
+		{"wait_delegation.go", "wait_for_one: no delegation registry in context", false},
+		{"wait_delegation.go", "wait_for_all: unknown delegation id(s): del_9", false},
+		// The wait prefixes outside the wait tools' files are not in scope.
+		{"delegate.go", "wait_for_one: delegate_id is required", false},
+		// Non-literal / unrelated prose.
+		{"wait.go", "something else entirely", false},
+	}
+	for _, tc := range cases {
+		if got := isArgumentContractLiteral(lit(tc.msg), tc.file); got != tc.want {
+			t.Errorf("isArgumentContractLiteral(%q, %s) = %v, want %v", tc.msg, tc.file, got, tc.want)
+		}
+	}
+	// A fmt.Sprintf whose format is a literal is seen through, like before.
+	call := &ast.CallExpr{Args: []ast.Expr{lit("validation error: %s is required"), ast.NewIdent("name")}}
+	if !isArgumentContractLiteral(call, "delegate.go") {
+		t.Error("fmt.Sprintf over a literal validation-error format must be recognized")
+	}
 }

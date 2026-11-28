@@ -42,14 +42,14 @@ func e2sTestMCPDesc(name, server string, group sdktools.ToolGroup) sdktools.Tool
 }
 
 // e2sToolsReferenceCatalog is the reference descriptor set (the canonical
-// fixture for the catalog-budget tests): 85
+// fixture for the catalog-budget tests): 88
 // tools mirroring a real session's registry — the built-in local work core,
 // the system-group plumbing and orchestration surface (including every
 // plan/delegation/goal tool the E2S stripping removes), and a dominant MCP
 // block (a GitHub server's PR/issue/commit endpoints plus remote MCP
 // servers).
 func e2sToolsReferenceCatalog() []sdktools.ToolDescriptor {
-	descs := make([]sdktools.ToolDescriptor, 0, 85)
+	descs := make([]sdktools.ToolDescriptor, 0, 88)
 
 	// Capability-group builtins (13).
 	for _, n := range []string{"read_file", "list_directory", "glob", "ripgrep"} {
@@ -65,8 +65,9 @@ func e2sToolsReferenceCatalog() []sdktools.ToolDescriptor {
 		descs = append(descs, e2sTestCoreDesc(n, sdktools.GroupRemoteRead))
 	}
 
-	// System plumbing the E2S protocol depends on (6).
-	for _, n := range []string{"batch", "tool_result_read", "ask_user", "store_fact", "search_facts", "read_attachment"} {
+	// System plumbing the E2S protocol depends on (7: the memory trio,
+	// batch/tool_result_read, ask_user, and the wall-clock wait).
+	for _, n := range []string{"batch", "tool_result_read", "ask_user", "store_fact", "search_facts", "read_attachment", "wait"} {
 		descs = append(descs, e2sTestCoreDesc(n, sdktools.GroupSystem))
 	}
 
@@ -75,12 +76,14 @@ func e2sToolsReferenceCatalog() []sdktools.ToolDescriptor {
 		descs = append(descs, e2sTestCoreDesc(n, sdktools.GroupSystem))
 	}
 
-	// Plan/delegation/goal tools — always stripped from the E2S catalog (13).
+	// Plan/delegation/goal tools — always stripped from the E2S catalog (15,
+	// including the two delegation-settle waits that go with delegate).
 	for _, n := range []string{
 		"declare_plan", "execute_plan", "declare_step_complete", "update_checklist",
 		"reflect", "delegate", "cancel_delegation", "read_step_output",
 		"list_step_outputs", "read_final_result", "propose_goal",
 		"declare_goal_status", "declare_verification",
+		"wait_for_one", "wait_for_all",
 	} {
 		descs = append(descs, e2sTestCoreDesc(n, sdktools.GroupSystem))
 	}
@@ -139,8 +142,8 @@ func e2sCatalogNames(catalog []sdktools.ToolDescriptor) map[string]struct{} {
 // stay in.
 func TestE2SCatalog_DefaultCorePreset_BoundedAndMCPFree(t *testing.T) {
 	reference := e2sToolsReferenceCatalog()
-	if len(reference) != 85 {
-		t.Fatalf("reference catalog = %d descriptors, want 85 (the realistic full surface)", len(reference))
+	if len(reference) != 88 {
+		t.Fatalf("reference catalog = %d descriptors, want 88 (the realistic full surface)", len(reference))
 	}
 
 	o := &Orchestrator{}
@@ -177,14 +180,17 @@ func TestE2SCatalog_DefaultCorePreset_BoundedAndMCPFree(t *testing.T) {
 			t.Errorf("default E2S catalog lost core tool %q", want)
 		}
 	}
-	// The system plumbing.
-	for _, want := range []string{"batch", "tool_result_read", "ask_user", "store_fact", "search_facts", "read_attachment"} {
+	// The system plumbing — including the wall-clock wait the E2S prompts
+	// instruct the model to use instead of a shell sleep (ADR-136): the
+	// default preset must admit it or the prompt names an unusable tool.
+	for _, want := range []string{"batch", "tool_result_read", "ask_user", "store_fact", "search_facts", "read_attachment", "wait"} {
 		if _, ok := names[want]; !ok {
 			t.Errorf("default E2S catalog lost plumbing tool %q", want)
 		}
 	}
-	// Plan/delegation/goal stripping still applies on top of the preset.
-	for _, banned := range []string{"declare_plan", "delegate", "propose_goal", "reflect", "update_checklist"} {
+	// Plan/delegation/goal stripping still applies on top of the preset —
+	// including the delegation-settle waits, which go with delegate.
+	for _, banned := range []string{"declare_plan", "delegate", "propose_goal", "reflect", "update_checklist", "wait_for_one", "wait_for_all"} {
 		if _, ok := names[banned]; ok {
 			t.Errorf("default E2S catalog contains stripped tool %q", banned)
 		}

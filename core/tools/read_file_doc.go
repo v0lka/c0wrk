@@ -156,7 +156,10 @@ func (t *ReadFileDocTool) Execute(ctx context.Context, input json.RawMessage) (s
 			return rawResult, rawErr
 		}
 		warning := fmt.Sprintf("[Warning: document conversion failed (%v); showing raw file content.]\n\n", err)
-		return sdktools.ToolResult{Content: warning + rawResult.Content, IsError: rawResult.IsError}, nil
+		// ErrorKind rides along: the inner read_file owns the class of its own
+		// result, and a wrapper that dropped it would silently downgrade a
+		// future invalid_call to execution on the wire (ADR-137).
+		return sdktools.ToolResult{Content: warning + rawResult.Content, IsError: rawResult.IsError, ErrorKind: rawResult.ErrorKind}, nil
 	}
 
 	// Apply the requested line range to the converted markdown.

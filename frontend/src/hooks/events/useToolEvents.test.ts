@@ -102,4 +102,29 @@ describe('useToolEvents — tool_result error_kind (ADR-137)', () => {
     expect(meta.error).toBe(false)
     expect('error_kind' in meta).toBe(false)
   })
+
+  // The hook is the single sanitization site (the guard is pure): an unknown
+  // value never reaches the store, and the result itself is kept.
+  it('drops an unknown error_kind value and keeps the error result', () => {
+    emit('tool_call', { tool_call_id: 'c5', step: 1, call_idx: 0, tool: 'read_file', args: '{"path":"x"}' })
+    emit('tool_result', {
+      tool_call_id: 'c5', step: 1, call_idx: 0, result_len: 2, result: 'boom', error: true, error_kind: 'bogus',
+    })
+
+    const msg = storedMessage('tool-c5')
+    expect(msg).toBeDefined()
+    const meta = msg!.metadata as Record<string, unknown>
+    expect(meta.error).toBe(true)
+    expect(meta.result).toBe('boom')
+    expect('error_kind' in meta).toBe(false)
+  })
+
+  it('ignores an error_kind riding on a non-error result (the wire contract says it never does)', () => {
+    emit('tool_call', { tool_call_id: 'c6', step: 1, call_idx: 0, tool: 'read_file', args: '{"path":"x"}' })
+    emit('tool_result', { tool_call_id: 'c6', step: 1, call_idx: 0, result_len: 2, result: 'ok', error: false, error_kind: 'invalid_call' })
+
+    const meta = storedMessage('tool-c6')!.metadata as Record<string, unknown>
+    expect(meta.error).toBe(false)
+    expect('error_kind' in meta).toBe(false)
+  })
 })

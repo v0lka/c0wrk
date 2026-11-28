@@ -578,6 +578,16 @@ func buildSystemPromptWith(ctx context.Context, userMessage string, modelMeta ll
 		}
 	}
 
+	// Waiting guidance follows the ADVERTISED tool set (ADR-136): the
+	// placeholder line resolves to the directive for the wait tools this run
+	// can actually call, or is removed when it can call none — a Model
+	// Profiles narrowing without a wait pin, or `essential_tools.wait_tools:
+	// false`. Specialized directives carry no placeholder and pass through.
+	if prompts.HasWaitingPlaceholder(coreDirective) {
+		wait, waitForDelegations := waitToolsAdvertised(ctx)
+		coreDirective = prompts.SubstituteWaitingDirective(coreDirective, wait, waitForDelegations)
+	}
+
 	// Stable prefix: core directive + family overlay + verification + injection
 	// defense + workspace + (mode + goal) + env + AGENTS.md + skills — all
 	// session-invariant and cache-friendly, identical across run types.
