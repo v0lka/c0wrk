@@ -312,10 +312,15 @@ func (o *Orchestrator) runGoalLoopRouted(
 		pbb.SetRouting(routing)
 	}
 
-	// The model-profile essential-tools filter is NOT applied in goal mode —
+	// The model-profile essential-tools NARROWING is not applied in goal mode —
 	// narrowing a goal run would drop the goal-loop tooling (see
-	// specs/domains/goal-mode.md). The Lite prompt profile IS honored: ctx
-	// carries it into the derivation and verification passes, fresh or resumed.
+	// specs/domains/goal-mode.md). The wait-tools strip IS applied (it is gated by
+	// the master toggle alone, independent of the narrowing): an operator who
+	// disabled `essential_tools.wait_tools` must not see a goal turn advertise
+	// `wait`/`wait_for_*` — the verifier toolsets derive from this same list.
+	// The Lite prompt profile is honored too: ctx carries it into the derivation
+	// and verification passes, fresh or resumed.
+	availableTools = o.applyModelProfilesWaitStrip(availableTools)
 
 	deriveDeps := o.buildConductorDeps(nil, nil)
 	deriveDeps.contentBlocks = contentBlocks
@@ -406,6 +411,10 @@ func (o *Orchestrator) resumeGoalLoop(
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	// Same wait-tools strip as the fresh entry (runGoalLoopRouted): the knob is
+	// narrowing-independent and must bind a resumed goal run exactly like the
+	// first one.
+	availableTools = o.applyModelProfilesWaitStrip(availableTools)
 
 	// A paused goal was left active; re-activation also covers the blocked_idle
 	// path so the turn loop's `for gs.Status == active` guard enters. Terminal
@@ -1046,14 +1055,17 @@ var verifierMutatingToolNames = map[string]struct{}{
 // verifierExcludedToolNames are the goal-control / coordination tools stripped
 // even though their group (system) is included — the verifier's ONLY output
 // channel is declare_verification, and execute_plan would let it mutate state
-// by proxy (plan-step subagents carry full toolsets). See specs/domains/goal-mode.md
-// (read-only mandate). Names without a core constant are sp4rk builtins the
-// SDK does not export constants for.
+// by proxy (plan-step subagents carry full toolsets). The delegation-settle
+// waits go with delegate: a verifier never launches async work, so a wait on
+// the registry would either error or park on nothing. See specs/domains/goal-mode.md
+// (read-only mandate) and ADR-136. Names without a core constant are sp4rk
+// builtins the SDK does not export constants for.
 var verifierExcludedToolNames = map[string]struct{}{
 	// Goal-control / coordination tools.
 	"declare_goal_status": {}, ToolDeclareStepComplete: {},
 	"declare_plan": {}, "execute_plan": {}, "delegate": {}, ToolSubAgent: {},
 	"propose_goal": {}, "reflect": {}, "cancel_delegation": {},
+	ToolWaitForOne: {}, ToolWaitForAll: {},
 }
 
 // verifierReDerivationExcludedToolNames is verifierExcludedToolNames MINUS
@@ -1064,6 +1076,7 @@ var verifierReDerivationExcludedToolNames = map[string]struct{}{
 	"declare_goal_status": {}, ToolDeclareStepComplete: {},
 	"declare_plan": {}, "execute_plan": {}, ToolSubAgent: {},
 	"propose_goal": {}, "reflect": {}, "cancel_delegation": {},
+	ToolWaitForOne: {}, ToolWaitForAll: {},
 }
 
 // buildVerifierToolset is the shared core of the two verification-mode tool

@@ -346,7 +346,7 @@ export function isModelProfileKind(v: unknown): v is ModelProfileKind {
 }
 
 /**
- * Validates the 25 knob values of one profile. The backend always serializes
+ * Validates the 26 knob values of one profile. The backend always serializes
  * every field (zero values included), so a missing key is schema drift and
  * must be rejected — the settings form writes whole sections back and would
  * otherwise corrupt the profile with undefined fields.
@@ -363,6 +363,7 @@ export function isModelProfileValues(v: unknown): v is ModelProfileValues {
     return typeof et.enabled === 'boolean'
         && isArrayOf(et.always_present, isString)
         && typeof et.compact_descriptions === 'boolean'
+        && typeof et.wait_tools === 'boolean'
         && typeof sp.lite === 'boolean'
         && typeof sp.few_shot === 'boolean'
         && typeof sp.reasoning_scaffold === 'boolean'

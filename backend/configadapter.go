@@ -373,6 +373,7 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 				Enabled:             modelProfiles.EssentialTools.Enabled,
 				AlwaysPresent:       modelProfiles.EssentialTools.AlwaysPresent,
 				CompactDescriptions: modelProfiles.EssentialTools.CompactDescriptions,
+				WaitTools:           modelProfiles.EssentialTools.WaitTools,
 			},
 			Sampling: core.BuilderModelProfilesSampling{
 				Enabled:           modelProfiles.Sampling.Enabled,

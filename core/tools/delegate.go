@@ -44,13 +44,13 @@ const delegateSchemaTemplate = `{
 					"task": {"type": "string", "description": "Full task description with What/How/Where/Acceptance Criteria"},
 					"acceptance_criteria": {"type": "array", "items": {"type": "string"}, "description": "Optional explicit criteria the subagent verifies before finishing"},
 					"tools": {
-						"description": "Capability groups granted to the subagent, on top of the always-included system group (finish, facts, checklist, meta tools — but NOT the goal-loop tools, which never reach a subagent): \"all\" (default — full toolset minus Conductor-only tools), \"read-only\" (read-only exploration: local-read + remote-read, no MCP), or a non-empty array of group names to grant selectively (e.g. [\"local-read\",\"execute\"]); [\"system\"] alone grants only the system group. Kebab-case (\"local-read\") is the canonical spelling; the underscore spelling of the same tokens (\"local_read\") is also accepted, mirroring Subagent Profile AGENT.md tool lists. \"all\" and \"read-only\" are bare-string presets only — never valid inside the array ([\"read-only\"] is rejected); the array form carries group tokens only.",
+						"description": "Capability groups granted to the subagent, on top of the always-included system group (finish, facts, checklist, meta tools, the plain wait tool — but NOT the goal-loop tools, which never reach a subagent): \"all\" (default — full toolset minus Conductor-only tools), \"read-only\" (read-only exploration: local-read + remote-read, no MCP), or a non-empty array of group names to grant selectively (e.g. [\"local-read\",\"execute\"]); [\"system\"] alone grants only the system group. Kebab-case (\"local-read\") is the canonical spelling; the underscore spelling of the same tokens (\"local_read\") is also accepted, mirroring Subagent Profile AGENT.md tool lists. \"all\" and \"read-only\" are bare-string presets only — never valid inside the array ([\"read-only\"] is rejected); the array form carries group tokens only.",
 						"anyOf": [
 							{"type": "string", "enum": ["all", "read-only"]},
 							{"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["__GROUP_TOKENS__"]}}
 						]
 					},
-					"depends_on": {"type": "array", "items": {"type": "string"}, "description": "IDs of BLOCKING delegations that must complete before this one starts — from this batch or an earlier delegate call in the same Conductor run. Async delegations cannot be depended upon (rejected at validation); read their results via read_step_output instead. A task cannot depend on itself, and the combined dependency graph must be acyclic."},
+					"depends_on": {"type": "array", "items": {"type": "string"}, "description": "IDs of BLOCKING delegations that must complete before this one starts — from this batch or an earlier delegate call in the same Conductor run. Async delegations cannot be depended upon (rejected at validation); wait for them with wait_for_one / wait_for_all (or read their results via read_step_output when your toolset lacks the waits) instead. A task cannot depend on itself, and the combined dependency graph must be acyclic."},
 					"mode": {"type": "string", "enum": ["blocking", "async"], "description": "blocking (default) returns output in result; async returns delegation_id immediately"},
 					"max_steps": {"type": "integer", "description": "Per-subagent ReAct iteration cap; 0 = config default"},
 					"allow_redelegate": {"type": "boolean", "description": "Grant the subagent the delegate tool (capped by config maxRedelegationDepth); default false"},
@@ -179,7 +179,7 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 		return sdktools.ParseInputError(err)
 	}
 	if len(params.Tasks) == 0 {
-		return sdktools.ErrorResult("validation error: tasks array must not be empty"), nil
+		return sdktools.InvalidCallResult("validation error: tasks array must not be empty"), nil
 	}
 
 	registry := DelegationRegistryFrom(ctx)
@@ -193,9 +193,10 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 
 	// Orthogonality: once a plan is declared, execute_plan is the only
 	// execution path (specs/contracts/conductor-tools.md). The checker is nil
-	// in subagent contexts, so redelegation is unaffected.
+	// in subagent contexts, so redelegation is unaffected. A contract refusal
+	// on the call itself — invalid_call (ADR-137): the model must switch tools.
 	if pc := PlanCheckerFrom(ctx); pc != nil && pc.HasDeclaredPlan() {
-		return sdktools.ErrorResult("delegate is disabled while a plan is declared — use execute_plan to execute plan steps. delegate is for plan-less task optimization only."), nil
+		return sdktools.InvalidCallResult("delegate is disabled while a plan is declared — use execute_plan to execute plan steps. delegate is for plan-less task optimization only."), nil
 	}
 
 	// Resolve the profile resolver first so existence is checked up front.
@@ -204,8 +205,10 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 	// validation wired (the router's per-request provider miss remains the
 	// backstop).
 	modelValidator := ModelOverrideValidatorFrom(ctx)
+	// Every validation failure here is an argument-contract violation reported
+	// BEFORE any launch, so it carries the invalid_call class (ADR-137).
 	if err := validateDelegationTasks(params.Tasks, registry, agentResolver, modelValidator); err != nil {
-		return sdktools.ErrorResult("delegate validation failed: %v", err), nil
+		return sdktools.InvalidCallResult("delegate validation failed: %v", err), nil
 	}
 
 	// Duplicate guard, BEFORE registration so a refusal never re-fires the
@@ -279,7 +282,7 @@ func buildDelegateToolResult(results []DelegationResult) sdktools.ToolResult {
 	if len(asyncIDs) > 0 {
 		sb.WriteString("## Async delegations launched\n\n")
 		for _, id := range asyncIDs {
-			fmt.Fprintf(&sb, "- %s (running in background; read results via read_step_output(id=%q))\n", id, id)
+			fmt.Fprintf(&sb, "- %s (running in background; wait for it via wait_for_one(delegate_id=%q) / wait_for_all when your toolset includes them — a Model Profile may have removed the waits — or read results via read_step_output(id=%q))\n", id, id, id)
 		}
 		sb.WriteString("\n")
 	}
@@ -447,7 +450,7 @@ func validateDelegationTasks(tasks []DelegationTask, registry *DelegationRegistr
 					depMode = "blocking"
 				}
 				if depMode == "async" {
-					return fmt.Errorf("task %q: depends_on references async task %q — async delegations cannot be depended upon; read their results via read_step_output instead", task.ID, dep)
+					return fmt.Errorf("task %q: depends_on references async task %q — async delegations cannot be depended upon; wait for them with wait_for_one / wait_for_all (or read their results via read_step_output when your toolset lacks the waits)", task.ID, dep)
 				}
 			} else if regDep := registry.Get(dep); regDep != nil {
 				depMode := regDep.Mode
@@ -455,7 +458,7 @@ func validateDelegationTasks(tasks []DelegationTask, registry *DelegationRegistr
 					depMode = "blocking"
 				}
 				if depMode == "async" {
-					return fmt.Errorf("task %q: depends_on references async task %q — async delegations cannot be depended upon; read their results via read_step_output instead", task.ID, dep)
+					return fmt.Errorf("task %q: depends_on references async task %q — async delegations cannot be depended upon; wait for them with wait_for_one / wait_for_all (or read their results via read_step_output when your toolset lacks the waits)", task.ID, dep)
 				}
 			}
 		}

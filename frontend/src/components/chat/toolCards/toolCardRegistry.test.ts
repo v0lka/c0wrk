@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { resolveCardConfig } from './toolCardRegistry'
-import { Terminal, FilePen, Search, Puzzle, Wrench, Globe, Layers, History, ListTree, Brain, StickyNote, BookOpen, Ban, Users, RotateCcw, ClipboardList, PlayCircle, Target } from 'lucide-react'
+import { GenericBody } from './bodies/GenericBody'
+import { Terminal, FilePen, Search, Puzzle, Wrench, Globe, Layers, History, ListTree, Brain, StickyNote, BookOpen, Ban, Users, RotateCcw, ClipboardList, PlayCircle, Target, Clock, Hourglass } from 'lucide-react'
 
 describe('resolveCardConfig', () => {
   it('returns exec config for bash_exec', () => {
@@ -111,6 +112,49 @@ describe('resolveCardConfig', () => {
       expect(config.extractTitle({ id: 'del_1' }, '')).toBe('del_1')
       expect(config.extractTitle(undefined, '{}')).toBe('delegation')
       expect(config.Body).toBeNull()
+    })
+  })
+
+  describe('waiting tools', () => {
+    // The body is the generic collapsible result block for all three: the
+    // outcome the model acted on (a still-running listing after a timeout is
+    // a NON-error; `wait`'s clamp note) lives only in the result text, so a
+    // body-less card would render a timed-out wait exactly like a settled one.
+    it('renders wait as a Waiting marker titled by the requested seconds, with the result body', () => {
+      const config = resolveCardConfig('wait')
+      expect(config.icon).toBe(Clock)
+      expect(config.verb).toBe('Waiting')
+      expect(config.extractTitle({ seconds: 5 }, '')).toBe('5s')
+      expect(config.extractTitle({ seconds: 2.5 }, '')).toBe('2.5s')
+      expect(config.extractTitle(undefined, '{"seconds":3}')).toBe('3s')
+      expect(config.extractTitle(undefined, '{}')).toBe('a moment')
+      expect(config.Body).toBe(GenericBody)
+    })
+
+    it('renders wait_for_one as a Waiting-for marker titled by delegate_id, with the result body', () => {
+      const config = resolveCardConfig('wait_for_one')
+      expect(config.icon).toBe(Hourglass)
+      expect(config.verb).toBe('Waiting for')
+      expect(config.extractTitle({ delegate_id: 'del_1' }, '')).toBe('del_1')
+      expect(config.extractTitle(undefined, '{"delegate_id":"del_2"}')).toBe('del_2')
+      expect(config.extractTitle(undefined, '{}')).toBe('delegation')
+      expect(config.Body).toBe(GenericBody)
+    })
+
+    it('renders wait_for_all as a Waiting-for marker titled by the comma-joined ids, with the result body', () => {
+      const config = resolveCardConfig('wait_for_all')
+      expect(config.icon).toBe(Hourglass)
+      expect(config.verb).toBe('Waiting for')
+      expect(config.extractTitle({ delegates: ['del_1', 'del_2'] }, '')).toBe('del_1, del_2')
+      expect(config.extractTitle(undefined, '{"delegates":["a","b","c"]}')).toBe('a, b, c')
+      expect(config.extractTitle({ delegates: [] }, '')).toBe('delegations')
+      expect(config.extractTitle(undefined, '{}')).toBe('delegations')
+      expect(config.Body).toBe(GenericBody)
+    })
+
+    it('keeps the waiting tools out of the cached/batched suffix fallbacks', () => {
+      expect(resolveCardConfig('wait (cached)').verb).toBe('Waiting')
+      expect(resolveCardConfig('wait_for_one (batched)').verb).toBe('Waiting for')
     })
   })
 

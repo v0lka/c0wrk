@@ -139,7 +139,10 @@ export function areDisplayItemsEqual(a: DisplayItem, b: DisplayItem): boolean {
         ia.resultLen === ib.resultLen &&
         ia.status === ib.status &&
         ia.source === ib.source &&
-        ia.attachmentName === ib.attachmentName
+        ia.attachmentName === ib.attachmentName &&
+        // errorKind selects the card's error glyph (`!` vs `x`), so two
+        // items differing only here would render differently.
+        ia.errorKind === ib.errorKind
       )
     }
     case 'service': {

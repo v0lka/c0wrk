@@ -12,9 +12,11 @@ import (
 )
 
 // reportedCommand is the exact command a user reported as being needlessly
-// escalated: an approved command substitution (the "PKGS=…" package list) must
-// not smear a safety reason onto the whole call. It is included verbatim so the
-// regression this guards is reproducible from the report alone.
+// escalated: a c0wrk-side binding bug must not smear a safety reason onto the
+// whole call. It is included verbatim so the regression this guards is
+// reproducible from the report alone. (Under the flowsh ≥ 0.8.1 contract the
+// unresolvable $PKGS expansions land the call on the intended non-canonical
+// C6 ⊤ — see the first table row.)
 const reportedCommand = `cd /Users/vkochetkov/Repositories/c0wrk && PKGS=$(go list ./... | grep -v node_modules) && echo "$PKGS" | wc -l && time go test -race -run=^$ -count=1 $PKGS 2>&1 | tail -40`
 
 // reportedCommandWorkspace is the repository root the reported command cds
@@ -26,14 +28,19 @@ const reportedCommand = `cd /Users/vkochetkov/Repositories/c0wrk && PKGS=$(go li
 const reportedCommandWorkspace = "/Users/vkochetkov/Repositories/c0wrk"
 
 // TestShellJudgeAndSymlinkGate_ReportedCommandStaysClean is the user-visible
-// guard for the binding fix: the reported command must produce NO safety reason
-// at either gate that could force a confirmation under SmartApprove=false —
-// neither the REAL sp4rk bash judge (builtins.NewBashExecTool, driven with the
-// flowsh analysis attached exactly as the registry's Execute path does — see
-// AttachShellAnalysis) nor the host registry's symlink gate
-// (ToolRegistry.symlinkHardReason). Its inner command substitutions must stay
-// genuinely assessed, so the negative controls below still escalate: an
-// approved binding must lower nothing that was ever dangerous.
+// guard for the binding fix, updated to the flowsh ≥ 0.8.1 contract (adopted
+// via the sp4rk v0.18.0 bump): the reported command's $PKGS package-list
+// substitutions are statically unresolvable effect targets, so the REAL sp4rk
+// bash judge (builtins.NewBashExecTool, driven with the flowsh analysis
+// attached exactly as the registry's Execute path does — see
+// AttachShellAnalysis) now lands the whole call on the hard NON-canonical C6 ⊤
+// — the analyzer's intended unbounded-target verdict, not a c0wrk binding
+// regression. What the guard still pins: the escalation must be exactly that
+// intended C6 (never a smeared canonical reason such as blacklist or a scope
+// violation, which would mean the binding machinery itself broke), and the
+// host registry's symlink gate (ToolRegistry.symlinkHardReason) must stay
+// silent. The negative controls below still escalate: an approved binding
+// must lower nothing that was ever dangerous.
 //
 // Table-driven and driven against the real builtins (not prose copies in
 // mocks), mirroring registry_canonical_reasons_unix_test.go and the bash-judge
@@ -73,10 +80,20 @@ func TestShellJudgeAndSymlinkGate_ReportedCommandStaysClean(t *testing.T) {
 		wantSymlinkCode sdktools.JudgeReasonCode
 	}{
 		{
-			name:            "reported package-test command: judge and symlink gate both stay clean",
+			// flowsh ≥ 0.8.1: the $PKGS/"$PKGS" package-list expansions are
+			// statically unresolvable effect targets, so the substitution no
+			// longer bounds the call and the judge attaches the hard
+			// NON-canonical C6 ⊤ by contract — the intended analyzer verdict,
+			// not a c0wrk binding bug (the rows below still prove the
+			// machinery lowers nothing dangerous). Under SmartApprove=false
+			// this re-introduces the confirmation prompt the original report
+			// complained about, now owned by flowsh's unbounded-target
+			// doctrine (see the silent-corpus baseline_snapshot.json comment
+			// regenerated in the same change).
+			name:            "reported package-test command: judge lands C6 on the flowsh ≥0.8.1 unbounded-target contract, symlink gate stays silent",
 			command:         reportedCommand,
-			wantReasonCode:  "",
-			wantSeverity:    sdktools.JudgeSeverityHard, // zero value; unused for allow rows
+			wantReasonCode:  sdktools.ReasonCodeCommandUnboundedAnalysis,
+			wantSeverity:    sdktools.JudgeSeverityHard,
 			wantSymlinkCode: "",
 		},
 		{

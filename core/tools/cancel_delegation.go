@@ -49,7 +49,7 @@ func (t *CancelDelegationTool) Execute(ctx context.Context, input json.RawMessag
 		return sdktools.ParseInputError(err)
 	}
 	if params.ID == "" {
-		return sdktools.ErrorResult("validation error: id is required"), nil
+		return sdktools.InvalidCallResult("validation error: id is required"), nil
 	}
 
 	registry := DelegationRegistryFrom(ctx)

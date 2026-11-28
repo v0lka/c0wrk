@@ -101,12 +101,18 @@ func TestProposeGoal_Execute_ValidationErrors(t *testing.T) {
 		if !res.IsError || !strings.Contains(res.Content, "condition must not be empty") {
 			t.Errorf("expected condition validation error, got %q", res.Content)
 		}
+		if res.ErrorKind != sdktools.ToolErrorInvalidCall {
+			t.Errorf("empty condition ErrorKind = %q, want %q (ADR-137)", res.ErrorKind, sdktools.ToolErrorInvalidCall)
+		}
 	})
 	t.Run("empty verify", func(t *testing.T) {
 		input, _ := json.Marshal(GoalProposal{Condition: "c", Verify: ""})
 		res, _ := tool.Execute(ctx, input)
 		if !res.IsError || !strings.Contains(res.Content, "verify must not be empty") {
 			t.Errorf("expected verify validation error, got %q", res.Content)
+		}
+		if res.ErrorKind != sdktools.ToolErrorInvalidCall {
+			t.Errorf("empty verify ErrorKind = %q, want %q (ADR-137)", res.ErrorKind, sdktools.ToolErrorInvalidCall)
 		}
 	})
 }

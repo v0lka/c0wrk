@@ -1164,6 +1164,15 @@ export interface ModelProfilesEssentialTools {
   /** Replace builtin tool descriptions with one-line compact variants. */
   compact_descriptions: boolean
   /**
+   * Keep the waiting tools (`wait`, `wait_for_one`, `wait_for_all`) in the advertised
+   * tool set while the Model Profiles master toggle is on — with or without narrowing:
+   * true keeps them through the narrowing even unpinned, false strips them (overriding
+   * an always_present pin); the knob alone governs them. Resolved value (an absent YAML
+   * key means true). The picker never offers the three tools (a pin would be inert in
+   * either state).
+   */
+  wait_tools: boolean
+  /**
    * Read-only: protected orchestration tools the backend always keeps
    * regardless of any selection. The UI unions them into the displayed
    * always-present list and renders them as locked chips; ignored on write.
@@ -1171,8 +1180,11 @@ export interface ModelProfilesEssentialTools {
   protected_tools: string[]
   /**
    * Read-only picker universe: every registered built-in tool that is neither
-   * MCP-sourced nor goal-mode-only (both are "pin-free" — MCP tools are always
-   * kept and goal-mode tools are stripped before any selection runs), sorted by
+   * MCP-sourced, goal-mode-only nor one of the three knob-governed wait tools
+   * (`wait_tools` alone decides whether they are advertised, so a pin would be
+   * inert in every state). Like the first two they are "pin-free": MCP tools
+   * are always kept, goal-mode tools are stripped before any selection runs,
+   * the wait tools follow the knob. Sorted by
    * name, each with its registry description. It still contains the
    * always-protected tools (protected_tools), which the selection always keeps,
    * so the picker must subtract the already-allowed set (always_present, into
@@ -1229,7 +1241,7 @@ export interface ModelProfilesContext {
 /** Profile origin: shipped catalog entries are read-only, custom ones are user-created. */
 export type ModelProfileKind = 'predefined' | 'custom'
 
-/** One catalog profile: stable id, display name, kind, and the 25 knob values. */
+/** One catalog profile: stable id, display name, kind, and the 26 knob values. */
 export interface ModelProfile {
   id: string
   name: string
@@ -1237,7 +1249,7 @@ export interface ModelProfile {
   values: ModelProfileValues
 }
 
-/** The 25 knob values of one profile (the master enabled toggle is config.yaml's model_profiles.enabled, not a profile value). */
+/** The 26 knob values of one profile (the master enabled toggle is config.yaml's model_profiles.enabled, not a profile value). */
 export interface ModelProfileValues {
   essential_tools: ModelProfilesEssentialToolsValues
   system_prompt: ModelProfilesSystemPrompt
@@ -1251,6 +1263,8 @@ export interface ModelProfilesEssentialToolsValues {
   enabled: boolean
   always_present: string[]
   compact_descriptions: boolean
+  /** Keep `wait` / `wait_for_one` / `wait_for_all` advertised while the master toggle is on (narrowing-independent). */
+  wait_tools: boolean
 }
 
 /** Partial update for updateModelProfile: absent fields keep their stored value. */
@@ -1269,7 +1283,7 @@ export interface ModelProfilesResponse {
   active_id: string
   /** Normalized default-model match against the predefined slugs; null when nothing matches. */
   suggested_profile_id: string | null
-  /** Read-only picker universe (every registered built-in that is neither MCP-sourced nor goal-mode-only), sorted by name. */
+  /** Read-only picker universe (every registered built-in that is neither MCP-sourced, goal-mode-only nor one of the three knob-governed wait tools — `wait_tools` alone governs them), sorted by name. */
   builtin_tools: ModelProfilesBuiltinTool[]
   /** Workflow clusters offered as atomic picker entries. */
   tool_groups: ModelProfilesToolGroup[]

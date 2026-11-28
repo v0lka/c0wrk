@@ -272,20 +272,28 @@ func TestSymlinkGate_BashExecWithInRootsSymlink(t *testing.T) {
 // default.
 //
 // The command is dialect-specific (the shell tool is bash_exec on Unix and
-// posh_exec on Windows), but both variants carry the same two dynamic forms —
-// a variable binding and a command substitution — and flowsh's static binding
-// fully resolves both, so no criterion fires and the call executes without a
-// confirmation. That is what makes the escalation attributable to the symlink
-// gate alone: a bash-shaped command fed to the PowerShell analyzer would
-// instead trip flowsh's own C6 unbounded-analysis criterion, which is exactly
-// the flowsh-domain escalation this test does NOT assert against.
+// posh_exec on Windows). Under flowsh ≥ 0.8.1 the two dialects diverge: the
+// bash binding/substitution shapes stay fully statically bound (no criterion
+// fires), while the PowerShell shapes — "$x\no-such-file" and
+// "$(Get-Date)\also-missing" — are statically unresolvable effect targets and
+// land on the hard non-canonical C6 ⊤ beside the analysis (sp4rk v0.18.0's
+// own posh corpus rows encode exactly this). The escalation that matters here
+// is ATTRIBUTION: whatever escalates must be the flowsh analysis (its
+// unbounded-analysis prose), never the symlink gate (any "symlink" reasoning
+// fails the test). On Unix the call must still execute with no confirmation
+// at all; on Windows a flowsh-domain confirmation is accepted and denied.
 func TestSymlinkGate_ShellExpansionsNoLongerEscalate(t *testing.T) {
 	r := newRegistryForSymlinkTest(t)
 	r.SetGroupPolicies(map[sdktools.ToolGroup]sdktools.ToolPolicy{
 		sdktools.GroupExecute: sdktools.PolicyAlwaysAllow,
 	})
+	confirmed := make(chan string, 1)
 	r.SetConfirmFunc(func(ctx context.Context, req sdktools.ConfirmationRequest) (sdktools.ConfirmationResponse, error) {
-		t.Fatalf("confirmFunc should NOT be called: shell expansions are flowsh's domain, not the symlink gate's (reason=%q)", req.JudgeReasoning)
+		if strings.Contains(strings.ToLower(req.JudgeReasoning), "symlink") {
+			t.Errorf("expansion escalation must carry flowsh's analysis reasoning, never symlink reasoning, got: %q", req.JudgeReasoning)
+			return sdktools.ConfirmDeny, nil
+		}
+		confirmed <- req.JudgeReasoning
 		return sdktools.ConfirmDeny, nil
 	})
 
@@ -303,6 +311,27 @@ func TestSymlinkGate_ShellExpansionsNoLongerEscalate(t *testing.T) {
 	}
 	if result.IsError && strings.Contains(result.Content, "symlink") {
 		t.Fatalf("symlink gate should not have intercepted a command with expansions, got: %s", result.Content)
+	}
+	if runtime.GOOS == "windows" {
+		// flowsh ≥ 0.8.1: the PowerShell shapes land on the analysis's C6 ⊤,
+		// so the allow-policy call may confirm — but the escalation must be
+		// flowsh's (checked inside the callback and by the absence of
+		// "symlink" above), never the symlink gate's. Whether the current
+		// flowsh binds the shapes or escalates them, both outcomes pass.
+		select {
+		case reasoning := <-confirmed:
+			if reasoning == "" {
+				t.Fatal("expected the flowsh unbounded-analysis reasoning on the windows confirmation")
+			}
+		default:
+			// No escalation: flowsh fully bound the shapes — acceptable.
+		}
+		return
+	}
+	select {
+	case reasoning := <-confirmed:
+		t.Fatalf("unix binding/substitution shapes must stay fully bound under flowsh ≥ 0.8.1; unexpected confirmation: %q", reasoning)
+	default:
 	}
 	// The call reached execution: cat reports the missing files (an error
 	// result), but through the tool, not through a symlink confirmation.

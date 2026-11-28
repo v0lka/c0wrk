@@ -25,7 +25,22 @@ export interface ToolResultData {
   call_idx?: number; retry_attempt?: number
   /** True when the tool call finished with an error (backend emitter flag). */
   error?: boolean
+  /** Typed error class of an error result (ADR-137), present only when
+   *  `error` is true: `invalid_call` = rejected before the tool ran (fix the
+   *  arguments — the card renders the exclamation glyph), `execution` = the
+   *  tool ran and failed (the red X). Absent on success; on an error result an
+   *  unknown wire value is dropped by `toolResultErrorKind` (the single
+   *  sanctioned read — the guard below stays a pure predicate) rather than
+   *  trusted. */
+  error_kind?: ToolErrorKind
 }
+
+/** The two documented tool-result error classes (backend emitter, ADR-137). */
+export type ToolErrorKind = 'invalid_call' | 'execution'
+
+/** The one class the tool card renders differently (`!` instead of the red
+ *  X) — derived from ToolErrorKind so the two can never drift apart. */
+export type InvalidCallErrorKind = Extract<ToolErrorKind, 'invalid_call'>
 
 export interface ThoughtData { step_num: number; content: string; reasoning?: string; plan_step_id?: string }
 export interface StepData { step_num: number }
@@ -1234,7 +1249,25 @@ export function isToolResultData(d: unknown): d is ToolResultData {
   if (d.call_idx !== undefined && typeof d.call_idx !== 'number') return false
   if (d.retry_attempt !== undefined && typeof d.retry_attempt !== 'number') return false
   if (d.error !== undefined && typeof d.error !== 'boolean') return false
+  // error_kind is a PURE predicate here — the guard never mutates the payload
+  // (it is a fresh JSON.parse object today, but a diagnostics path may share
+  // it tomorrow) and does not reject an unknown value: a stray class, a typo
+  // from an older backend or a non-string must not discard an otherwise valid
+  // result. The declared type still says ToolErrorKind; the one sanctioned
+  // read is toolResultErrorKind below, which drops anything but the two
+  // documented values on an error result — consumers must go through it.
   return true
+}
+
+// toolResultErrorKind is the single read of the optional error_kind
+// discriminant (ADR-137): a documented value on an error result, undefined
+// otherwise — the wire contract says the key rides only with `error: true`,
+// and the write site (useToolEvents) persists exactly this, so no unknown
+// value is ever trusted or stored.
+export function toolResultErrorKind(d: ToolResultData): ToolErrorKind | undefined {
+  if (d.error !== true) return undefined
+  if (d.error_kind === 'invalid_call' || d.error_kind === 'execution') return d.error_kind
+  return undefined
 }
 export function isToolConfirmData(d: unknown): d is ToolConfirmData {
   return isObj(d) && typeof d.confirm_id === 'string' && typeof d.tool === 'string' && typeof d.args === 'string'

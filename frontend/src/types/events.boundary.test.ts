@@ -23,6 +23,8 @@ import {
   isToolResultData,
   isVectorIndexPayload,
   isWorkUnitSettledData,
+  toolResultErrorKind,
+  type ToolResultData,
 } from './events'
 
 describe('isToolCallData (#167 tool, #168 args, #180 source)', () => {
@@ -70,6 +72,38 @@ describe('isToolResultData (#126 result / result_preview)', () => {
 
   it('accepts a well-formed result_preview and error flag', () => {
     expect(isToolResultData({ ...base, result_preview: 'ab', error: true })).toBe(true)
+  })
+
+  // ADR-137: error_kind is a tolerated discriminant. The guard is a PURE
+  // predicate — it accepts an unknown value (a stray class, a typo from an
+  // older backend, a non-string must not discard an otherwise valid result)
+  // and never mutates the payload; toolResultErrorKind is the one sanctioned
+  // read and drops anything but the two documented values on an error result.
+  it('accepts an absent error_kind', () => {
+    expect(isToolResultData({ ...base, error: true })).toBe(true)
+  })
+  it('accepts error_kind invalid_call and execution', () => {
+    expect(isToolResultData({ ...base, error: true, error_kind: 'invalid_call' })).toBe(true)
+    expect(isToolResultData({ ...base, error: true, error_kind: 'execution' })).toBe(true)
+  })
+  it('tolerates an unknown error_kind value without throwing or mutating the payload', () => {
+    for (const bad of ['bogus', 'INVALID_CALL', '', 42, null, { k: 'v' }, ['invalid_call']]) {
+      const payload: Record<string, unknown> = { ...base, error: true, error_kind: bad }
+      const snapshot = JSON.stringify(payload)
+      expect(() => isToolResultData(payload)).not.toThrow()
+      expect(isToolResultData(payload)).toBe(true)
+      expect(JSON.stringify(payload)).toBe(snapshot)
+    }
+  })
+  it('toolResultErrorKind returns only a documented value on an error result', () => {
+    expect(toolResultErrorKind({ ...base, error: true, error_kind: 'invalid_call' })).toBe('invalid_call')
+    expect(toolResultErrorKind({ ...base, error: true, error_kind: 'execution' })).toBe('execution')
+    for (const bad of ['bogus', '', 42, null, undefined, { k: 'v' }]) {
+      expect(toolResultErrorKind({ ...base, error: true, error_kind: bad } as unknown as ToolResultData)).toBeUndefined()
+    }
+    // The key rides only with `error: true` — a kind on a success is ignored.
+    expect(toolResultErrorKind({ ...base, error: false, error_kind: 'invalid_call' })).toBeUndefined()
+    expect(toolResultErrorKind({ ...base, error_kind: 'invalid_call' })).toBeUndefined()
   })
 })
 

@@ -310,19 +310,20 @@ func (t *DeclarePlanTool) Execute(ctx context.Context, input json.RawMessage) (s
 		return sdktools.ParseInputError(err)
 	}
 	if len(params.Tasks) == 0 {
-		return sdktools.ErrorResult("validation error: tasks array must not be empty"), nil
+		return sdktools.InvalidCallResult("validation error: tasks array must not be empty"), nil
 	}
 	mode := params.Mode
 	if mode == "" {
 		mode = "present"
 	}
 	if mode != "present" && mode != "await_approval" {
-		return sdktools.ErrorResult("validation error: mode must be \"present\" or \"await_approval\", got %q", mode), nil
+		return sdktools.InvalidCallResult("validation error: mode must be \"present\" or \"await_approval\", got %q", mode), nil
 	}
 	// Validate before the continuation guard and Publish: a malformed plan
-	// reaches no filesystem, blackboard, or approval flow.
+	// reaches no filesystem, blackboard, or approval flow. A contract
+	// violation is an invalid_call (ADR-137) — the model must fix the plan.
 	if err := validatePlanTasks(params.Tasks); err != nil {
-		return sdktools.ErrorResult("%s", err), nil
+		return sdktools.InvalidCallResult("%s", err), nil
 	}
 
 	publisher := PlanPublisherFrom(ctx)

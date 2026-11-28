@@ -9,6 +9,7 @@ import (
 	"github.com/v0lka/sp4rk/llm"
 	sdkmemory "github.com/v0lka/sp4rk/memory"
 	"github.com/v0lka/sp4rk/orchestration"
+	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // domainKey is the context key for the routing domain.
@@ -123,6 +124,81 @@ func UserMCPServersFromContext(ctx context.Context) []string {
 		return v
 	}
 	return nil
+}
+
+// advertisedToolsKey is the context key for the NAMES of the tools a run
+// advertises to the model — the post-narrowing, post-strip descriptor set
+// handed to the executor. The system prompt renders tool-dependent guidance
+// (the Waiting directive, ADR-136) only for tools the model can actually
+// call; a key that is absent means nothing is advertised, so a prompt path
+// that forgets to set it fails closed (no guidance) rather than naming an
+// unavailable tool. Set by RunConductor and buildSubAgentTask from the exact
+// list the executor receives; cleared for subagent contexts (subagentCtx).
+type advertisedToolsKey struct{}
+
+// WithAdvertisedTools attaches the advertised tool names to ctx.
+func WithAdvertisedTools(ctx context.Context, names []string) context.Context {
+	return context.WithValue(ctx, advertisedToolsKey{}, names)
+}
+
+// AdvertisedToolsFromContext extracts the advertised tool names. Returns nil
+// if not present.
+func AdvertisedToolsFromContext(ctx context.Context) []string {
+	if v, ok := ctx.Value(advertisedToolsKey{}).([]string); ok {
+		return v
+	}
+	return nil
+}
+
+// advertisedToolNames projects a descriptor list onto the name slice
+// WithAdvertisedTools carries.
+func advertisedToolNames(descs []sdktools.ToolDescriptor) []string {
+	names := make([]string, 0, len(descs))
+	for _, d := range descs {
+		names = append(names, d.Name)
+	}
+	return names
+}
+
+// appendAdvertised unions a resolved descriptor list with descriptors a
+// caller re-adds after the task was built (the redelegating leg's
+// delegate/cancel_delegation/wait_for_* set), preserving order and dropping
+// a re-added name the base list already carries. It feeds ONLY the advertised
+// set — the executor's TaskTools are assembled by the caller — so the system
+// prompt names exactly the tools the executor receives.
+func appendAdvertised(base, extra []sdktools.ToolDescriptor) []sdktools.ToolDescriptor {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	out := make([]sdktools.ToolDescriptor, 0, len(base)+len(extra))
+	for _, d := range base {
+		seen[d.Name] = struct{}{}
+		out = append(out, d)
+	}
+	for _, d := range extra {
+		if _, dup := seen[d.Name]; dup {
+			continue
+		}
+		seen[d.Name] = struct{}{}
+		out = append(out, d)
+	}
+	return out
+}
+
+// waitToolsAdvertised reports, from the advertised set on ctx, whether the
+// plain `wait` and the delegation-settle waits (`wait_for_one` /
+// `wait_for_all`) are callable — the input to the Waiting directive.
+func waitToolsAdvertised(ctx context.Context) (wait, waitForDelegations bool) {
+	for _, name := range AdvertisedToolsFromContext(ctx) {
+		switch name {
+		case ToolWait:
+			wait = true
+		case ToolWaitForOne, ToolWaitForAll:
+			waitForDelegations = true
+		}
+	}
+	return wait, waitForDelegations
 }
 
 // CoreContextManager wraps github.com/v0lka/sp4rk/memory.ContextWindow to satisfy core's

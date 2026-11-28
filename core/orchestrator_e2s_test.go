@@ -1,10 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -126,12 +128,17 @@ func TestStripE2SUnavailableTools(t *testing.T) {
 		{Name: "reflect"}, {Name: "read_step_output"}, {Name: "list_step_outputs"},
 		{Name: "read_final_result"}, {Name: "store_fact"}, {Name: "search_facts"},
 		{Name: "read_attachment"},
+		// Waiting tools: plain wait stays (every agent may pause); the
+		// delegation-settle waits go with delegate (ADR-136).
+		{Name: "wait"}, {Name: "wait_for_one"}, {Name: "wait_for_all"},
 	}
 	got := stripE2SUnavailableTools(in)
 	want := map[string]bool{
 		"read_file": true, "bash_exec": true, "finish": true,
 		// E2S's external memory stays available.
 		"store_fact": true, "search_facts": true, "read_attachment": true,
+		// The wall-clock pause stays available to E2S.
+		"wait": true,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("stripped list has %d entries, want exactly %d", len(got), len(want))
@@ -141,9 +148,10 @@ func TestStripE2SUnavailableTools(t *testing.T) {
 			t.Errorf("tool %q survived the E2S strip; plan/delegation tools must be removed", d.Name)
 		}
 	}
-	// The delegation pair and the blackboard step-store trio must never
-	// reach the E2S catalog — E2S is self-sufficient.
-	for _, stripped := range []string{"delegate", "cancel_delegation", "read_step_output", "list_step_outputs", "read_final_result"} {
+	// The delegation pair (with its settle waits) and the blackboard
+	// step-store trio must never reach the E2S catalog — E2S is
+	// self-sufficient.
+	for _, stripped := range []string{"delegate", "cancel_delegation", "wait_for_one", "wait_for_all", "read_step_output", "list_step_outputs", "read_final_result"} {
 		for _, d := range got {
 			if d.Name == stripped {
 				t.Errorf("tool %q must not appear in the E2S catalog", stripped)
@@ -244,6 +252,23 @@ func TestE2SRegistryAdapter_DelegationFailsClosed(t *testing.T) {
 		if !strings.Contains(res.Content, "not available in E2S mode") {
 			t.Errorf("Execute(%q) error text %q does not name the E2S unavailability", name, res.Content)
 		}
+		// A name outside the filtered catalog is a model misuse of the tool
+		// surface, not a runtime failure of a tool that ran: the typed class
+		// must be invalid_call so the card renders the red `!` and the
+		// typed-first metric counts it (ADR-137). The loop pre-validates only
+		// KNOWN schemas, so this branch is the one a hallucinated or stripped
+		// name actually reaches.
+		if res.ErrorKind != sdktools.ToolErrorInvalidCall {
+			t.Errorf("Execute(%q) ErrorKind = %q, want %q", name, res.ErrorKind, sdktools.ToolErrorInvalidCall)
+		}
+	}
+	// A missing registry is an ENVIRONMENT failure, not a call-shape problem:
+	// no argument change can fix it, so it is the execution class — the same
+	// classification the loop's own nil-registry branch uses (core/e2s/loop.go;
+	// ADR-137 decides the class by the remedy).
+	nilAdapter := newE2SRegistryAdapter(nil, descs)
+	if res, _ := nilAdapter.Execute(context.Background(), "bash_exec", json.RawMessage(`{}`)); !res.IsError || res.ErrorKind != sdktools.ToolErrorExecution {
+		t.Errorf("nil-inner Execute: IsError=%v ErrorKind=%q, want true/%q", res.IsError, res.ErrorKind, sdktools.ToolErrorExecution)
 	}
 	// None of the rejected dispatches may have reached the real executor.
 	if len(inner.calls) != 0 {
@@ -326,6 +351,77 @@ func TestHandleMessage_E2S_SkipsRoutingAndConductor(t *testing.T) {
 			t.Errorf("HandleResult.Output = %q, want the finish answer", result.Output)
 		}
 	})
+}
+
+// strictReadFileTool is a registry tool with a strict input schema (no
+// unknown keys), so the E2S loop's OWN pre-dispatch validation rejects a
+// mis-argumented action as invalid_call without any dispatch — the
+// production shape of a model contract violation.
+type strictReadFileTool struct{}
+
+func (strictReadFileTool) Name() string        { return "read_file" }
+func (strictReadFileTool) Description() string { return "reads a file" }
+func (strictReadFileTool) InputSchema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`)
+}
+func (strictReadFileTool) DefaultPolicy() sdktools.ToolPolicy { return sdktools.PolicyAlwaysAllow }
+func (strictReadFileTool) IsUntrusted() bool                  { return false }
+func (strictReadFileTool) Group() sdktools.ToolGroup          { return sdktools.GroupLocalRead }
+func (strictReadFileTool) Execute(context.Context, json.RawMessage) (sdktools.ToolResult, error) {
+	return sdktools.ToolResult{Content: "file body"}, nil
+}
+
+var _ sdktools.Tool = strictReadFileTool{}
+
+// TestHandleMessage_E2S_ErrorKindReachesHostEmitter drives the PRODUCTION
+// emitter chain: e2s.New receives e2sStatePersistingEmitter wrapping the
+// logging wrapper around the host emitter, and the loop type-asserts the
+// kind seam on that OUTERMOST wrapper. core.Emitter embeds only
+// agent.Events, so the seam is not promoted through the embedded interface —
+// the wrapper must forward it explicitly, or every E2S error reaches the host
+// as the class-less base call and renders as `execution` while the persisted
+// trajectory step says invalid_call (ADR-137).
+func TestHandleMessage_E2S_ErrorKindReachesHostEmitter(t *testing.T) {
+	registry := sdktools.NewToolRegistry()
+	registry.Register(strictReadFileTool{})
+	mockLLM := &mockLLMCaller{responses: []*llm.ChatResponse{
+		// `offset` is not in read_file's strict schema → the loop's
+		// pre-dispatch rejection (invalid_call); nothing is dispatched.
+		e2sStepResponse("e2s-kind-1", `{}`, "read_file", `{"path":"a.txt","offset":1}`),
+		e2sFinishResponse("e2s-kind-2", "done"),
+	}}
+	host := &kindSpyEmitter{}
+	o := newE2STestOrchestrator(mockLLM, registry,
+		NewLoggingEmitter(host, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))), nil)
+
+	result, err := o.HandleMessage(context.Background(), "mis-call read_file in e2s mode", "session-e2s-kind", HandleOptions{E2S: true})
+	if err != nil {
+		t.Fatalf("HandleMessage failed: %v", err)
+	}
+	if result.Status != orchestration.ExecutionStatusSuccess {
+		t.Fatalf("HandleResult.Status = %+v, want success (the rejected action is an observation, not a run failure)", result)
+	}
+
+	var kindCalls, baseCalls int
+	var gotKind sdktools.ToolErrorKind
+	for _, c := range host.calls {
+		switch c.method {
+		case "ToolResultWithKind":
+			kindCalls++
+			gotKind, _ = c.args[5].(sdktools.ToolErrorKind)
+		case "ToolResult":
+			baseCalls++
+		}
+	}
+	if kindCalls != 1 {
+		t.Fatalf("host kind-bearing emissions = %d, want 1 (the class must cross the E2S wrapper)", kindCalls)
+	}
+	if baseCalls != 0 {
+		t.Fatalf("host base ToolResult calls = %d, want 0 — a kind-aware host must never receive the class-less fallback", baseCalls)
+	}
+	if gotKind != sdktools.ToolErrorInvalidCall {
+		t.Fatalf("emitted error kind = %q, want %q", gotKind, sdktools.ToolErrorInvalidCall)
+	}
 }
 
 // ----------------------------------------------------------------------------

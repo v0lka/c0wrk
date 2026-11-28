@@ -760,7 +760,9 @@ func forcedRerunSet(plan *orchestration.Plan, targets []string) (map[string]bool
 	forced := make(map[string]bool, len(targets))
 	for _, id := range targets {
 		if !known[id] {
-			return nil, fmt.Errorf("unknown step %q", id)
+			// Wrap the sentinel so execute_plan can classify the refusal as an
+			// invalid_call (ADR-137); the rendered text is unchanged.
+			return nil, fmt.Errorf("%w %q", tools.ErrUnknownPlanStep, id)
 		}
 		forced[id] = true
 	}
@@ -1103,7 +1105,9 @@ func (l *conductorLauncher) resolveAgentAllowRedelegate(ctx context.Context, age
 }
 
 // subagentCtx strips Conductor-only context values — required for any
-// non-redelegating subagent (five cleared classes + trajectory detach). The
+// non-redelegating subagent (the cleared context classes below + trajectory
+// detach; the advertised set among them, re-set per child by
+// buildSubAgentTask). The
 // PlanStepExecutor handoff is deliberate: execute_plan is GroupSystem +
 // PolicyAlwaysAllow, so the registry's gates never stop a subagent's call —
 // without the strip a delegated child could drive the PARENT task's plan
@@ -1142,6 +1146,11 @@ func subagentCtx(ctx context.Context) context.Context {
 	ctx = WithGoalState(ctx, nil)
 	ctx = WithAvailableAgents(ctx, nil)
 	ctx = WithUserAgents(ctx, nil)
+	// The parent's advertised set is not the child's: buildSubAgentTask sets
+	// the child's own from its resolved toolset. Cleared here so a path that
+	// skips that write cannot inherit the parent's Waiting guidance for tools
+	// the child may lack.
+	ctx = WithAdvertisedTools(ctx, nil)
 	// Detach the trajectory store: a foreign executor must never sync into the
 	// parent task checkpoint.
 	ctx = agent.WithTrajectoryStore(ctx, &trajectoryHolder{})
@@ -1352,23 +1361,33 @@ func (l *conductorLauncher) runRedelegBlocking(ctx context.Context, t tools.Dele
 		}
 		taskCtx := l.redelegTaskCtx(ctx, childReg)
 
+		// Re-add delegate/cancel_delegation and the delegation-settle waits
+		// with their REAL schema (resolveTaskTools strips them on every path)
+		// — registry lookup, not bare descriptors. A redelegating child holds
+		// its own child registry in context, so wait_for_one/wait_for_all are
+		// functional for it exactly like delegate (ADR-136). Resolved BEFORE
+		// the task is built and handed to buildSubAgentTask as the advertised
+		// extra, so the child's system prompt Waiting guidance names the
+		// settle waits its executor will actually receive (the "exact list the
+		// executor receives" invariant, context_wrapper.go).
+		redelegExtra := make([]sdktools.ToolDescriptor, 0, 4)
+		for _, name := range []string{"delegate", "cancel_delegation", ToolWaitForOne, ToolWaitForAll} {
+			if d, ok := l.toolDescriptorByName(name); ok {
+				redelegExtra = append(redelegExtra, d)
+			}
+		}
+
 		// Build the subagent task. The finish guard in the sp4rk Conductor
 		// (SetFinishGuard) rejects finish with a nudge while pending async
 		// sub-delegations exist, since the child registry is in the context.
-		st, err := l.buildSubAgentTask(taskCtx, t, registry, l.scopeEvents(t.ID))
+		st, err := l.buildSubAgentTask(taskCtx, t, registry, l.scopeEvents(t.ID), redelegExtra...)
 		if err != nil {
 			return agent.SubAgentResult{}, err
 		}
 
-		// Re-add delegate/cancel_delegation with their REAL schema (resolveTaskTools
-		// strips them on every path) — registry lookup, not bare descriptors.
-		redelegTools := make([]sdktools.ToolDescriptor, 0, len(st.TaskTools)+2)
+		redelegTools := make([]sdktools.ToolDescriptor, 0, len(st.TaskTools)+len(redelegExtra))
 		redelegTools = append(redelegTools, st.TaskTools...)
-		for _, name := range []string{"delegate", "cancel_delegation"} {
-			if d, ok := l.toolDescriptorByName(name); ok {
-				redelegTools = append(redelegTools, d)
-			}
-		}
+		redelegTools = append(redelegTools, redelegExtra...)
 
 		if first {
 			registry.Start(t.ID, nil)
@@ -1496,7 +1515,7 @@ func (l *conductorLauncher) launchAsync(ctx context.Context, t tools.DelegationT
 	return tools.DelegationResult{ID: t.ID, Status: tools.DelegationStatusRunning}
 }
 
-func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.DelegationTask, registry *tools.DelegationRegistry, scopedEvents agent.Events) (agent.SubAgentTask, error) {
+func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.DelegationTask, registry *tools.DelegationRegistry, scopedEvents agent.Events, extraAdvertised ...sdktools.ToolDescriptor) (agent.SubAgentTask, error) {
 	// Resolve the requested agent profile again at launch (validation checked
 	// existence earlier): a profile removed mid-run surfaces a clear error
 	// instead of a profile-less subagent.
@@ -1649,7 +1668,16 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	}
 
 	// A profile's body REPLACES the orchestrator core directive, preserving
-	// the shared project-context prefix (buildSpecializedSystemPrompt).
+	// the shared project-context prefix (buildSpecializedSystemPrompt). The
+	// advertised set is the task's RESOLVED toolset, so the standard prompt's
+	// Waiting guidance names only the wait tools this subagent holds.
+	// extraAdvertised carries descriptors a caller re-adds AFTER this call
+	// (the redelegating leg's delegate/cancel_delegation/wait_for_* union): the
+	// executor receives them, so the prompt must see them too — otherwise the
+	// "exact list the executor receives" invariant (context_wrapper.go) is
+	// false on that path and the Waiting guidance omits settle waits the child
+	// can call.
+	ctx = WithAdvertisedTools(ctx, advertisedToolNames(appendAdvertised(taskTools, extraAdvertised)))
 	systemPrompt := buildSystemPrompt(ctx, t.Task, modelMeta)
 	if profile != nil && profile.Body != "" {
 		systemPrompt = buildSpecializedSystemPrompt(ctx, t.Task, modelMeta, profile.Body)
@@ -1759,12 +1787,17 @@ func dishonorableCompositeModelOverrideReason(bare string) string {
 // machinery, the Conductor's plan/reflect workflow, and the plan step
 // lifecycle (declare_step_complete would let a child terminate steps of the
 // PARENT task's plan — the StepCompleteFunc strip in subagentCtx is the
-// structural backstop, this keeps the tool out of the advertised set).
-// See specs/domains/orchestration/delegation.md and
-// specs/contracts/conductor-tools.md.
+// structural backstop, this keeps the tool out of the advertised set). The
+// delegation-settle waits (wait_for_one/wait_for_all) ride with delegate:
+// they read the same registry, so they are re-added on exactly the
+// redelegating path that re-adds delegate/cancel_delegation — plain `wait`
+// is not here, every agent may pause. See specs/domains/orchestration/delegation.md,
+// specs/contracts/conductor-tools.md and ADR-136.
 var conductorOnlyToolNames = map[string]struct{}{
 	"delegate":              {},
 	"cancel_delegation":     {},
+	ToolWaitForOne:          {},
+	ToolWaitForAll:          {},
 	"declare_plan":          {},
 	"execute_plan":          {},
 	"declare_step_complete": {},
@@ -1773,9 +1806,17 @@ var conductorOnlyToolNames = map[string]struct{}{
 
 // coreNonCacheableToolNames extend the sp4rk default non-cacheable set via
 // Executor.AddNonCacheableTools (specs/domains/orchestration/executor.md).
+// The waiting tools are here by necessity: this set gates the eager
+// tool-result store behind `tool_result_read`, and a stored "Waited 5s." or a
+// wait_for_* listing would describe a registry state that has since moved on.
+// (The sp4rk short-circuit replay is a separate whitelist the waits are not
+// on, so a replayed call can never skip the wait itself.)
 var coreNonCacheableToolNames = []string{
 	"delegate",
 	"cancel_delegation",
+	ToolWait,
+	ToolWaitForOne,
+	ToolWaitForAll,
 	"declare_plan",
 	"execute_plan",
 	"reflect",
@@ -2084,6 +2125,25 @@ func (t *planStepEventTranslator) SubAgentPaused(stepID string, duration time.Du
 	t.root.PlanStepPaused(stepID, duration, "")
 }
 
+// ToolResultWithKind forwards the result's typed error class when the scoped
+// emitter implements sp4rk's optional kind seam, and degrades to the base
+// ToolResult call otherwise. The translator itself must implement the seam:
+// the executor checks the OUTERMOST emitter, so a class-less translator would
+// make every plan-step result fall back to the base call and the class would
+// never reach the host's event, metrics or persisted tool-card metadata
+// (ADR-137). Mirrors loggingEmitter's forwarding.
+func (t *planStepEventTranslator) ToolResultWithKind(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind) {
+	if withKind, ok := t.Emitter.(agent.ToolResultKindEvents); ok {
+		withKind.ToolResultWithKind(stepNum, callIdx, resultLen, preview, isError, kind)
+		return
+	}
+	t.ToolResult(stepNum, callIdx, resultLen, preview, isError)
+}
+
+// The plan-step translator must itself satisfy the executor's kind seam — see
+// ToolResultWithKind.
+var _ agent.ToolResultKindEvents = (*planStepEventTranslator)(nil)
+
 // scopePlanStepEvents: a planStepEventTranslator over the WithPlanStepID-scoped
 // emitter + root; NoopEvents when the emitter cannot scope.
 func (l *conductorLauncher) scopePlanStepEvents(stepID, summary string) agent.Events {
@@ -2204,14 +2264,16 @@ func (a *activeSkillsToolExec) CacheStrategy(ctx context.Context, name string, i
 }
 
 // delegationCatalogFor computes a subagent's dispatch catalog: the advertised
-// descriptor set, extended with delegate/cancel_delegation exactly when the
+// descriptor set, extended with delegate/cancel_delegation and their
+// delegation-settle waits (wait_for_one/wait_for_all) exactly when the
 // delegation launcher is present in the context — the same signal that makes
 // those tools functional at all (the redelegating path; a subagentCtx-derived
-// context strips the launcher and keeps both names out).
+// context strips the launcher and keeps all four names out). Plain `wait`
+// needs no launcher and is never conductor-only, so it is not touched here.
 func delegationCatalogFor(ctx context.Context, taskTools []sdktools.ToolDescriptor) tools.DelegationCatalog {
 	catalog := tools.CatalogFromDescriptors(taskTools)
 	if tools.DelegationLauncherFrom(ctx) != nil {
-		catalog.Allow("delegate", "cancel_delegation")
+		catalog.Allow("delegate", "cancel_delegation", ToolWaitForOne, ToolWaitForAll)
 	}
 	return catalog
 }
@@ -2559,6 +2621,11 @@ func RunConductor(
 	// THIS run, unless one was emitted earlier in the run (conductor.md,
 	// "Checklist Guard" — the monotone-flag exception).
 	ctx = agent.WithChecklistGuard(ctx, newChecklistGuard(planState))
+
+	// The advertised set for the system prompt: the exact (narrowed,
+	// wait-stripped) list this run hands the executor, so tool-dependent
+	// guidance — the Waiting directive — names only tools the model can call.
+	ctx = WithAdvertisedTools(ctx, advertisedToolNames(availableTools))
 
 	// Build the system prompt with complexity-based Conductor Guidance.
 	systemPromptFactory := func(ctx context.Context, msg string, modelMeta llm.ModelMetadata) string {

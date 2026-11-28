@@ -89,7 +89,7 @@ type Config struct {
 	Specs    SidebarPackConfig `yaml:"specs"`
 
 	// ModelProfiles persists only the two durable operator choices — the
-	// manual-only master toggle and the active profile id; the 25 variant
+	// manual-only master toggle and the active profile id; the 26 variant
 	// knobs resolve at runtime from the profile catalog. A legacy inline
 	// small_llm: section is ignored and dropped at the next save. See
 	// specs/domains/model-profiles.md.
@@ -2311,7 +2311,7 @@ type ExperimentalConfig struct {
 }
 
 // ModelProfilesPersistConfig is the persisted `model_profiles:` section: the
-// two durable operator choices — the 25 variant knobs live in the profile
+// two durable operator choices — the 26 variant knobs live in the profile
 // catalog. Legacy inline small_llm.* keys are ignored and disappear at the
 // next save. See specs/domains/model-profiles.md.
 type ModelProfilesPersistConfig struct {
@@ -2341,7 +2341,9 @@ func FindModelProfile(profiles []ModelProfile, id string) (ModelProfile, bool) {
 // from the persisted section against the catalog (predefined ∪ custom):
 // known id → that profile; retired predefined id → its replacement + warning;
 // empty/unknown → soft "generic" fallback + warning. Enabled carries over
-// verbatim; the result owns its slices (the catalog is never exposed).
+// verbatim; the result owns its slices (the catalog is never exposed). The
+// pointer-valued essential_tools.wait_tools knob collapses to a plain bool
+// with nil → true (EssentialToolsConfig.Runtime).
 func ResolveModelProfilesConfig(persist ModelProfilesPersistConfig, catalog []ModelProfile) (resolved ModelProfilesConfig, warnings []string) {
 	var profile ModelProfile
 	if id := persist.ActiveProfile; id != "" {
@@ -2365,7 +2367,7 @@ func ResolveModelProfilesConfig(persist ModelProfilesPersistConfig, catalog []Mo
 	values := cloneModelProfileConfig(profile.Config)
 	resolved = ModelProfilesConfig{
 		Enabled:        persist.Enabled,
-		EssentialTools: values.EssentialTools,
+		EssentialTools: values.EssentialTools.Runtime(),
 		SystemPrompt:   values.SystemPrompt,
 		Sampling:       values.Sampling,
 		LoopHardening:  values.LoopHardening,
@@ -2384,7 +2386,7 @@ func LoadModelProfilesCatalog(agentDir string) (catalog []ModelProfile, warnings
 }
 
 // ModelProfilesConfig is the RESOLVED runtime view: the master toggle plus
-// the active profile's 25 variant knobs. Not persisted (only
+// the active profile's 26 variant knobs. Not persisted (only
 // enabled/active_profile are); each variant carries its own sub-toggle. See
 // specs/domains/model-profiles.md.
 type ModelProfilesConfig struct {
@@ -2393,8 +2395,9 @@ type ModelProfilesConfig struct {
 	Enabled bool `yaml:"enabled"`
 
 	// EssentialTools narrows the visible tool set to a curated subset to
-	// reduce the schema/token overhead injected into every prompt.
-	EssentialTools EssentialToolsConfig `yaml:"essential_tools"`
+	// reduce the schema/token overhead injected into every prompt, and
+	// carries the master-gated wait-tools strip (independent of narrowing).
+	EssentialTools ModelProfilesEssentialToolsConfig `yaml:"essential_tools"`
 
 	// SystemPrompt applies prompt-simplification variants (lite, few-shot,
 	// reasoning scaffold) to shrink the system prompt size.
@@ -2415,9 +2418,10 @@ type ModelProfilesConfig struct {
 }
 
 // EssentialToolsConfig narrows the tool set visible to a smaller model,
-// reducing per-prompt schema overhead.
+// reducing per-prompt schema overhead. It is the PROFILE (catalog/YAML) shape;
+// the resolved runtime view is ModelProfilesEssentialToolsConfig.
 type EssentialToolsConfig struct {
-	Enabled bool `yaml:"enabled"` // gates the variant; false exposes the full tool set
+	Enabled bool `yaml:"enabled"` // gates the narrowing variant; false exposes the full tool set
 	// AlwaysPresent is the allow-list always exposed when the variant is
 	// active; protected orchestration tools and all MCP tools are preserved
 	// regardless, and the selection is never trimmed.
@@ -2426,6 +2430,51 @@ type EssentialToolsConfig struct {
 	// for a one-line compact variant; off by default (byte-identical
 	// descriptions when off).
 	CompactDescriptions bool `yaml:"compact_descriptions"`
+	// WaitTools keeps the three waiting tools (`wait`, `wait_for_one`,
+	// `wait_for_all`) in the advertised tool set while the Model Profiles
+	// master toggle is on — with or without narrowing. nil means TRUE.
+	//
+	// It is a POINTER on purpose (the YAML zero-value trap): a plain bool
+	// would decode as false for every profile that does not spell the key
+	// out — the whole predefined catalog shape, every pre-existing custom
+	// store and every older UI payload — silently stripping the wait tools
+	// from profiles that never expressed an opinion. Only an explicit
+	// `wait_tools: false` disables them; the resolver collapses nil → true
+	// (Runtime), and the RPC write path always stores an explicit value.
+	WaitTools *bool `yaml:"wait_tools"`
+}
+
+// WaitToolsEnabled reports the effective wait-tools knob: an absent (nil)
+// value means true, so a profile that never spelled the key out keeps the
+// tools. See EssentialToolsConfig.WaitTools.
+func (c EssentialToolsConfig) WaitToolsEnabled() bool {
+	return c.WaitTools == nil || *c.WaitTools
+}
+
+// Runtime projects the profile values onto the resolved runtime view: the
+// pointer-valued wait-tools knob collapses to a plain bool with nil → true,
+// so downstream consumers never re-implement the absence rule. The slice is
+// shared, not cloned (ResolveModelProfilesConfig clones the whole profile
+// config before projecting).
+func (c EssentialToolsConfig) Runtime() ModelProfilesEssentialToolsConfig {
+	return ModelProfilesEssentialToolsConfig{
+		Enabled:             c.Enabled,
+		AlwaysPresent:       c.AlwaysPresent,
+		CompactDescriptions: c.CompactDescriptions,
+		WaitTools:           c.WaitToolsEnabled(),
+	}
+}
+
+// ModelProfilesEssentialToolsConfig is the RESOLVED runtime shape of the
+// essential-tools variant: every knob is a concrete value (no absence
+// sentinel). WaitTools is true unless the active profile explicitly disabled
+// the wait tools; the strip is gated by the master toggle alone, not by the
+// narrowing sub-toggle (specs/domains/model-profiles.md).
+type ModelProfilesEssentialToolsConfig struct {
+	Enabled             bool     `yaml:"enabled"`
+	AlwaysPresent       []string `yaml:"always_present"`
+	CompactDescriptions bool     `yaml:"compact_descriptions"`
+	WaitTools           bool     `yaml:"wait_tools"`
 }
 
 // SystemPromptConfig applies prompt-simplification variants to shrink the

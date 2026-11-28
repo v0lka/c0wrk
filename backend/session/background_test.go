@@ -1,7 +1,9 @@
 package session
 
 import (
+	"bytes"
 	"io"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -297,6 +299,12 @@ func TestManager_StopBackground_SharesOneBudgetAcrossBlackboards(t *testing.T) {
 	m := NewManager(nil, func(Event) {}, runtimeTempDir(t))
 	m.stopTimeout = budget
 
+	// Intercept the shutdown records at the source: the drain path is the
+	// behavior under test, so its WARN/INFO output is asserted below instead
+	// of leaking into the test log.
+	var logBuf bytes.Buffer
+	m.SetLogger(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+
 	block := make(chan struct{})
 	defer close(block) // let the stuck workers drain once the test is done
 
@@ -321,6 +329,24 @@ func TestManager_StopBackground_SharesOneBudgetAcrossBlackboards(t *testing.T) {
 	// plus scheduling slack (a per-blackboard budget would need 2×budget).
 	if limit := 2 * budget; elapsed >= limit {
 		t.Fatalf("stopBackground took %v with two stuck workers; want < %v (one shared budget)", elapsed, limit)
+	}
+
+	// The first worker's join burns the whole budget (one slow-stop WARN);
+	// the second inherits a spent deadline and returns at once, so it must
+	// NOT add a second slow-stop record; then the single drain pass gives up
+	// with one deadline WARN that accounts for both blackboards.
+	logs := logBuf.String()
+	if got := strings.Count(logs, "slow blackboard persistence worker stop"); got != 1 {
+		t.Errorf("slow blackboard persistence worker stop records = %d; want exactly 1 (the first join burned the shared budget):\n%s", got, logs)
+	}
+	if got := strings.Count(logs, "blackboard drain deadline exceeded"); got != 1 {
+		t.Errorf("drain deadline exceeded records = %d; want exactly 1:\n%s", got, logs)
+	}
+	if !strings.Contains(logs, "blackboard persistence workers stopped") || !strings.Contains(logs, "blackboards=2") {
+		t.Errorf("the per-pass INFO record must account for both blackboards:\n%s", logs)
+	}
+	if n := strings.Count(logs, "level=WARN"); n != 2 {
+		t.Errorf("got %d WARN records, want exactly 2 (slow stop + deadline exceeded):\n%s", n, logs)
 	}
 }
 

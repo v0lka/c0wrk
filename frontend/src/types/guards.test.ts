@@ -17,6 +17,7 @@ const baseResponse: ModelProfilesResponse = {
           enabled: false,
           always_present: ['read_file'],
           compact_descriptions: false,
+          wait_tools: true,
         },
         system_prompt: { lite: false, few_shot: false, reasoning_scaffold: false },
         sampling: {
@@ -53,6 +54,7 @@ const baseResponse: ModelProfilesResponse = {
           enabled: true,
           always_present: ['read_file', 'write_file'],
           compact_descriptions: true,
+          wait_tools: false,
         },
         system_prompt: { lite: true, few_shot: false, reasoning_scaffold: true },
         sampling: {
@@ -188,6 +190,14 @@ describe('isModelProfilesResponse', () => {
       (r) =>
         delete (at(r.profiles, 0).values.essential_tools as { compact_descriptions?: unknown })
           .compact_descriptions,
+    ],
+    [
+      'essential_tools missing wait_tools',
+      (r) => delete (at(r.profiles, 0).values.essential_tools as { wait_tools?: unknown }).wait_tools,
+    ],
+    [
+      'essential_tools wait_tools not a boolean',
+      (r) => ((at(r.profiles, 0).values.essential_tools as { wait_tools?: unknown }).wait_tools = 'yes'),
     ],
     [
       'system_prompt missing reasoning_scaffold',

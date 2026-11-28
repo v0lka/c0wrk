@@ -303,3 +303,97 @@ func TestSelectTools_ExtraGuaranteedDedupsWithPinned(t *testing.T) {
 		t.Errorf("unregistered extra-guaranteed name must not invent a tool; got %v", names)
 	}
 }
+
+// waitToolSet is a registry slice carrying the three wait tools between
+// ordinary tools, in a deliberate order.
+func waitToolSet() []sdktools.ToolDescriptor {
+	return []sdktools.ToolDescriptor{
+		{Name: "read_file", SourceCategory: sdktools.SourceCategoryCore, Description: "first"},
+		{Name: "wait", SourceCategory: sdktools.SourceCategoryCore, Description: "sleep"},
+		{Name: "write_file", SourceCategory: sdktools.SourceCategoryCore, Description: "second"},
+		{Name: "wait_for_one", SourceCategory: sdktools.SourceCategoryCore, Description: "await one"},
+		{Name: "wait_for_all", SourceCategory: sdktools.SourceCategoryCore, Description: "await all"},
+		{Name: "finish", SourceCategory: sdktools.SourceCategoryCore, Description: "last"},
+		{Name: "mcp_wait", SourceCategory: sdktools.SourceCategoryMCP, Description: "not a wait tool"},
+	}
+}
+
+func TestWaitToolNames_SortedAndFresh(t *testing.T) {
+	want := []string{"wait", "wait_for_all", "wait_for_one"}
+	if diff := cmp.Diff(want, WaitToolNames()); diff != "" {
+		t.Errorf("WaitToolNames must be the sorted three names:\n%s", diff)
+	}
+	// A fresh slice every call: a caller's mutation never leaks into the catalog.
+	first := WaitToolNames()
+	first[0] = "tampered"
+	if again := WaitToolNames(); again[0] == "tampered" {
+		t.Error("WaitToolNames must return a freshly allocated slice")
+	}
+	for _, n := range want {
+		if !IsWaitTool(n) {
+			t.Errorf("IsWaitTool(%q) = false, want true", n)
+		}
+	}
+	for _, n := range []string{"waiting", "await", "wait_for", "", "read_file"} {
+		if IsWaitTool(n) {
+			t.Errorf("IsWaitTool(%q) = true, want false", n)
+		}
+	}
+}
+
+func TestStripWaitTools_RemovesExactlyTheWaitTools(t *testing.T) {
+	in := waitToolSet()
+	before := append([]sdktools.ToolDescriptor(nil), in...)
+
+	got := StripWaitTools(in)
+
+	want := []string{"read_file", "write_file", "finish", "mcp_wait"}
+	names := make([]string, 0, len(got))
+	for _, d := range got {
+		names = append(names, d.Name)
+	}
+	if diff := cmp.Diff(want, names); diff != "" {
+		t.Errorf("StripWaitTools must remove exactly the three wait tools, order preserved:\n%s", diff)
+	}
+	// Descriptors pass through untouched (same description bytes).
+	for _, d := range got {
+		if d.Description == "" {
+			t.Errorf("tool %q lost its description", d.Name)
+		}
+	}
+	// MCP-sourced tools are never stripped — even one named like a wait tool.
+	mcp := waitToolSet()
+	mcp = append(mcp, sdktools.ToolDescriptor{Name: "wait", SourceCategory: sdktools.SourceCategoryMCP, Description: "an MCP tool called wait"})
+	got = StripWaitTools(mcp)
+	names = names[:0]
+	for _, d := range got {
+		names = append(names, d.Name)
+	}
+	if diff := cmp.Diff([]string{"read_file", "write_file", "finish", "mcp_wait", "wait"}, names); diff != "" {
+		t.Errorf("an MCP-sourced wait tool must be kept whole:\n%s", diff)
+	}
+	// The input slice is left untouched (the registry's list may be shared).
+	if diff := cmp.Diff(before, in); diff != "" {
+		t.Errorf("StripWaitTools must not mutate its input:\n%s", diff)
+	}
+	if diff := cmp.Diff(descriptorNames(before), descriptorNames(in)); diff != "" {
+		t.Errorf("input names changed:\n%s", diff)
+	}
+}
+
+func TestStripWaitTools_NoWaitToolsAndEmpty(t *testing.T) {
+	in := []sdktools.ToolDescriptor{
+		{Name: "read_file", SourceCategory: sdktools.SourceCategoryCore},
+		{Name: "finish", SourceCategory: sdktools.SourceCategoryCore},
+	}
+	got := StripWaitTools(in)
+	if diff := cmp.Diff(in, got); diff != "" {
+		t.Errorf("a set without wait tools must come back equal:\n%s", diff)
+	}
+	if len(got) == 0 || &got[0] == &in[0] {
+		t.Error("StripWaitTools must return a freshly allocated copy, not the input backing array")
+	}
+	if got := StripWaitTools(nil); len(got) != 0 {
+		t.Errorf("nil input must yield an empty (non-nil) result; got %v", got)
+	}
+}

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Named ModelProfiles profiles: fixed presets over the 25 model-profile
+// Named ModelProfiles profiles: fixed presets over the 26 model-profile
 // variant knobs (the five variants, never the master enabled toggle).
 // Catalog semantics, the predefined/custom split, and per-entry values:
 // specs/domains/model-profiles.md; value provenance per entry below.
@@ -31,7 +31,7 @@ const (
 // active_profile (specs/domains/model-profiles.md).
 const ModelProfilesGenericProfileID = "generic"
 
-// ModelProfileConfig carries the 25 knob values of the five model-profile
+// ModelProfileConfig carries the 26 knob values of the five model-profile
 // variants — ModelProfilesConfig minus the master Enabled toggle. Values are
 // always concrete regardless of the variant gates (gate state controls
 // application, not value presence): specs/domains/model-profiles.md.
@@ -51,9 +51,13 @@ type ModelProfile struct {
 	Name string `yaml:"name"`
 	// Kind distinguishes predefined catalog entries from custom ones.
 	Kind ModelProfileKind `yaml:"kind"`
-	// Config holds the 25 variant knob values.
+	// Config holds the 26 variant knob values.
 	Config ModelProfileConfig `yaml:"config"`
 }
+
+// modelProfilesBoolPtr builds the pointer-valued profile knobs (the
+// essential_tools.wait_tools absence sentinel).
+func modelProfilesBoolPtr(v bool) *bool { return &v }
 
 // modelProfileIDPattern constrains profile ids to lowercase slugs built of
 // [a-z0-9] segments joined by '.' or '-' (model-shaped ids such as
@@ -92,14 +96,23 @@ func NewModelProfile(id, name string, kind ModelProfileKind, cfg ModelProfileCon
 	if err := ValidateModelProfileConfig(cfg); err != nil {
 		return ModelProfile{}, fmt.Errorf("model profile %q: %w", id, err)
 	}
+	// Normalize the one pointer knob to its RESOLVED value: a nil (absent or
+	// `null`) entry — a custom store written before the knob existed, a
+	// catalog entry that never spelled it — would otherwise round-trip as
+	// `wait_tools: null` on the next save of a duplicate. Every build goes
+	// through this constructor, so "always stored explicitly" holds for the
+	// create path too, not only the RPC update path (specs/domains/
+	// model-profiles.md). A fresh pointer per profile — never shared.
+	cfg.EssentialTools.WaitTools = modelProfilesBoolPtr(cfg.EssentialTools.WaitToolsEnabled())
 	return ModelProfile{ID: id, Name: name, Kind: kind, Config: cloneModelProfileConfig(cfg)}, nil
 }
 
-// ValidateModelProfileConfig is the pure value validator for the 25 profile
+// ValidateModelProfileConfig is the pure value validator for the 26 profile
 // knobs. It runs at every write boundary regardless of the variant toggles,
 // so a stored out-of-range value cannot go live the moment a gate flips on;
 // sampling uses 0 as the "inherit the vendor preset" sentinel
-// (specs/domains/model-profiles.md).
+// (specs/domains/model-profiles.md). essential_tools.wait_tools is a bool
+// (pointer for absence only) — every value is valid, so it needs no check.
 func ValidateModelProfileConfig(cfg ModelProfileConfig) error {
 	// Essential tools: always_present may be empty — protected orchestration
 	// tools (finish, fact memory, ask_user) and every MCP tool are always
@@ -266,11 +279,15 @@ func mustBuildPredefinedModelProfiles() []ModelProfile {
 func buildPredefinedModelProfiles() ([]ModelProfile, error) {
 	// Shared value sets (docs/development/model-profiles-defaults-research.md):
 	// loop-breaker shape 2/3/3/5/4 and the default always-present tool list.
+	// wait_tools is spelled out as true on every entry: the knob defaults to
+	// true through absence, but the predefined catalog is the documented
+	// reference shape and the golden test pins it explicitly.
 	tools := func(enabled, compact bool) EssentialToolsConfig {
 		return EssentialToolsConfig{
 			Enabled:             enabled,
 			AlwaysPresent:       slices.Clone(defaultModelProfilesAlwaysPresent),
 			CompactDescriptions: compact,
+			WaitTools:           modelProfilesBoolPtr(true),
 		}
 	}
 	loopHardening := LoopHardeningConfig{
@@ -436,5 +453,11 @@ func cloneModelProfile(p ModelProfile) ModelProfile {
 
 func cloneModelProfileConfig(cfg ModelProfileConfig) ModelProfileConfig {
 	cfg.EssentialTools.AlwaysPresent = slices.Clone(cfg.EssentialTools.AlwaysPresent)
+	// The pointer knob is deep-copied too, so a defensive copy never shares
+	// the bool with the catalog entry it came from.
+	if cfg.EssentialTools.WaitTools != nil {
+		waitTools := *cfg.EssentialTools.WaitTools
+		cfg.EssentialTools.WaitTools = &waitTools
+	}
 	return cfg
 }

@@ -56,7 +56,7 @@ ChatMessageRenderer: renders each DisplayItem by type
 | `assistant`          | Assistant response        | Left-aligned, markdown rendered; local file links clickable (open File Viewer)|
 | `thought`            | Single reasoning block    | Collapsed by default, muted                                                   |
 | `thought_group`      | Multiple thoughts grouped | Collapsible container                                                         |
-| `tool`               | Tool call + result pair   | Specialized card per tool (icon + verb + title + type-specific body). Batched sub-calls arrive with `" (batched)"` suffix — `ToolCard.tsx` strips the suffix, renders a "batched" badge, and looks up the original tool's card config. Cached tool reads arrive with `" (cached)"` suffix and follow the same pattern. Cards that carry a body are collapsible and **collapsed by default** — a failed (`error`) card does **not** auto-expand, so its red status icon is the only error affordance until the user opens it. |
+| `tool`               | Tool call + result pair   | Specialized card per tool (icon + verb + title + type-specific body). Batched sub-calls arrive with `" (batched)"` suffix — `ToolCard.tsx` strips the suffix, renders a "batched" badge, and looks up the original tool's card config. Cached tool reads arrive with `" (cached)"` suffix and follow the same pattern. Cards that carry a body are collapsible and **collapsed by default** — a failed (`error`) card does **not** auto-expand, so its red status icon is the only error affordance until the user opens it. **Error glyph distinction (ADR-137):** the `error` status icon is chosen by the typed class `errorKind` (read from the `tool_result` event's / the persisted row's `error_kind`): `invalid_call` — the call violated its contract (schema/argument contract, a gated tool), a fix-the-arguments problem — renders lucide `AlertCircle` (`text-destructive`, `aria-label` "Invalid tool call — fix the arguments"); every other error (`execution`, a legacy row without the field, an unknown wire value dropped by `toolResultErrorKind`) keeps the red `X`. Header tint, collapse behavior and bodies are unchanged — only the glyph and its label differ. |
 | `tool_confirm`       | Pending confirmation      | Checklist-style card (warning accent); Allow/Deny/Ask-Agent buttons. **Sinks** to the bottom of the chat while unresolved; settles at stream position when resolved (success/destructive accent). Always rendered in the root stream, never nested in a plan step or subagent. |
 | `ask_user`           | Agent question to user    | Checklist-style card (info accent); option list + custom-text input + Submit. Sinks while unresolved; settles at stream position when answered. |
 | `step_limit`         | Budget decision           | Checklist-style card (warning accent); Allow Once/Always/Deny buttons. Sinks while unresolved; settles at stream position when decided. |
@@ -226,6 +226,32 @@ directory, no root) degrades the link **stuck to plain text** — no
 consumers (goal-proposal panels, card bodies) pass no resolver and keep
 the historical workspace-root behavior. See
 [ADR-095](../../decisions/095-chat-file-reference-path-semantics.md).
+
+### Waiting-Tool Cards
+
+The three waiting tools ([ADR-136](../../decisions/136-wait-tools.md)) are
+marker cards whose header carries icon, verb, and a title extracted from the
+call's args (`extractors.ts`), plus the generic collapsible result body
+(`Body: GenericBody`, collapsed by default like every other body card). They are
+NOT launcher cards: a `wait_for_*` call does
+not open a step/subagent hierarchy, so it never cuts a work segment and
+renders inside its collapsible like any other tool call.
+
+| Tool | Icon | Verb | Title |
+| ---- | ---- | ---- | ----- |
+| `wait` | `Clock` | `Waiting` | the requested duration as `Ns` (`5s`, `2.5s`; `a moment` when absent) |
+| `wait_for_one` | `Hourglass` | `Waiting for` | `delegate_id` (`delegation` when absent) |
+| `wait_for_all` | `Hourglass` | `Waiting for` | the `delegates` array comma-joined (`del_1, del_2`; `delegations` when absent or empty) |
+
+The verbs are state-neutral on purpose: the same card renders the running
+call ("Waiting for: del_1") and the settled one — the outcome the model acted
+on lives only in the result text (`Waited 5s.` with its clamp note, the settled
+`### id` blocks, the still-running listing), one click away in the body: a
+timed-out `wait_for_all` returns a NON-error still-running listing that would
+otherwise render exactly like a wait where every delegation settled.
+The `(cached)` / `(batched)` suffix stripping in `resolveCardConfig`
+applies unchanged (pinned by test), even though a cached `wait` result can
+never occur — the tool is non-cacheable.
 
 ### Mermaid Diagrams
 

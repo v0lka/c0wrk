@@ -10,6 +10,7 @@ import (
 	"github.com/v0lka/sp4rk/agent"
 	"github.com/v0lka/sp4rk/orchestration"
 	"github.com/v0lka/sp4rk/strutil"
+	"github.com/v0lka/sp4rk/tools"
 )
 
 // loggingEmitter wraps an Emitter to log all events via a session-specific
@@ -34,6 +35,7 @@ var (
 	_ CurrentStepScopable        = (*loggingEmitter)(nil)
 	_ DisplayContextWindowSetter = (*loggingEmitter)(nil)
 	_ LastModelSetter            = (*loggingEmitter)(nil)
+	_ agent.ToolResultKindEvents = (*loggingEmitter)(nil)
 )
 
 // NewLoggingEmitter wraps an Emitter to log all events via the given logger.
@@ -126,6 +128,21 @@ func (l *loggingEmitter) ToolCall(stepNum, callIdx int, toolName, argsPreview, s
 
 func (l *loggingEmitter) ToolResult(stepNum, callIdx, resultLen int, preview string, isError bool) {
 	l.logger.Debug("executor: tool result", "stepNum", stepNum, "callIdx", callIdx, "resultLen", resultLen, "isError", isError)
+	l.inner.ToolResult(stepNum, callIdx, resultLen, preview, isError)
+}
+
+// ToolResultWithKind forwards the result's typed error class when the inner
+// emitter implements sp4rk's optional kind seam, and degrades to the base
+// ToolResult call otherwise. The wrapper itself must implement the seam: the
+// executor checks the OUTERMOST emitter, so a class-less wrapper would make
+// every result fall back to the base call and the class would never reach the
+// host's event, metrics or persisted tool-card metadata (ADR-137).
+func (l *loggingEmitter) ToolResultWithKind(stepNum, callIdx, resultLen int, preview string, isError bool, kind tools.ToolErrorKind) {
+	l.logger.Debug("executor: tool result", "stepNum", stepNum, "callIdx", callIdx, "resultLen", resultLen, "isError", isError, "errorKind", string(kind))
+	if withKind, ok := l.inner.(agent.ToolResultKindEvents); ok {
+		withKind.ToolResultWithKind(stepNum, callIdx, resultLen, preview, isError, kind)
+		return
+	}
 	l.inner.ToolResult(stepNum, callIdx, resultLen, preview, isError)
 }
 

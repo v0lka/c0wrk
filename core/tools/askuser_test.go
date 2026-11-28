@@ -337,6 +337,11 @@ func TestAskUserTool_Execute_EmptyQuestionsArray(t *testing.T) {
 	if !strings.Contains(result.Content, "questions array must not be empty") {
 		t.Errorf("expected validation error about empty questions array, got %q", result.Content)
 	}
+	// ADR-137: the argument-contract refusal carries the typed invalid_call
+	// class so the tool card renders the fix-the-arguments affordance.
+	if result.ErrorKind != sdktools.ToolErrorInvalidCall {
+		t.Errorf("empty questions ErrorKind = %q, want %q", result.ErrorKind, sdktools.ToolErrorInvalidCall)
+	}
 }
 
 func TestAskUserTool_Execute_MultipleQuestions(t *testing.T) {

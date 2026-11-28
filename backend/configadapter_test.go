@@ -222,6 +222,53 @@ func TestToBuilderConfig_ModelProfilesNotGatedByExperimental(t *testing.T) {
 	}
 }
 
+// TestToBuilderConfig_ModelProfilesWaitTools verifies the wait-tools knob flows
+// through the config→builder mirror: an active custom profile with an explicit
+// `wait_tools: false` reaches BuilderModelProfilesEssentialConfig.WaitTools as
+// false (independent of the narrowing sub-toggle and of the master toggle —
+// both gate application in the orchestrator, not the copied value), while the
+// predefined catalog and an absent key resolve to true.
+func TestToBuilderConfig_ModelProfilesWaitTools(t *testing.T) {
+	noWait := config.ModelProfileConfig{EssentialTools: config.EssentialToolsConfig{WaitTools: modelProfilesBoolPtr(false)}}
+	noWaitProfile, err := config.NewModelProfile("no-wait", "No Wait", config.ModelProfileKindCustom, noWait)
+	if err != nil {
+		t.Fatalf("NewModelProfile: %v", err)
+	}
+	legacy := config.ModelProfileConfig{EssentialTools: config.EssentialToolsConfig{Enabled: true}} // wait_tools absent
+	legacyProfile, err := config.NewModelProfile("legacy", "Legacy", config.ModelProfileKindCustom, legacy)
+	if err != nil {
+		t.Fatalf("NewModelProfile: %v", err)
+	}
+	catalog := append(config.PredefinedModelProfiles(), noWaitProfile, legacyProfile)
+
+	cases := []struct {
+		name       string
+		master     bool
+		active     string
+		wantWait   bool
+		wantNarrow bool
+	}{
+		{"explicit false, master on, narrowing off", true, "no-wait", false, false},
+		{"explicit false, master off", false, "no-wait", false, false},
+		{"absent key → true, narrowing on", true, "legacy", true, true},
+		{"predefined → true", true, "qwen3.8-27b", true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.ModelProfiles.Enabled = tc.master
+			cfg.ModelProfiles.ActiveProfile = tc.active
+			essential := ToBuilderConfig(cfg, catalog).ModelProfiles.EssentialTools
+			if essential.WaitTools != tc.wantWait {
+				t.Errorf("BuilderModelProfilesEssentialConfig.WaitTools = %v, want %v", essential.WaitTools, tc.wantWait)
+			}
+			if essential.Enabled != tc.wantNarrow {
+				t.Errorf("BuilderModelProfilesEssentialConfig.Enabled = %v, want %v", essential.Enabled, tc.wantNarrow)
+			}
+		})
+	}
+}
+
 // TestToBuilderConfig_ProviderOutputTokenReserve verifies the per-provider
 // output_token_reserve plumbing (D4): provider-level values flow into
 // BuilderProviderConfig.

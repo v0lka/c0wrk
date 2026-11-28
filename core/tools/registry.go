@@ -608,9 +608,11 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, input json.RawM
 	}
 
 	// Gate 1: structural input validation (ASI02-R2); fail-open only on
-	// unmodeled constructs (specs/domains/tool-system/README.md).
+	// unmodeled constructs (specs/domains/tool-system/README.md). A schema
+	// rejection is an invalid_call (ADR-137): the call was malformed before
+	// the tool's own logic ran, so the fix is on the caller's side.
 	if verr := sdktools.ValidateToolInput(name, tool.InputSchema(), input); verr != nil {
-		return sdktools.ErrorResult("%s", verr), nil
+		return sdktools.InvalidCallResult("%s", verr), nil
 	}
 
 	// Gate 2: disabled tools (No Project mode) — MUST precede the system-group
@@ -620,10 +622,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, input json.RawM
 	r.mu.RUnlock()
 	if disabled != nil && disabled[name] {
 		r.log().Warn("security: tool blocked in No Project mode", "tool", name, "reason", "disabled_in_no_project")
-		return sdktools.ToolResult{
-			Content: fmt.Sprintf("tool %q is not available in No Project mode", name),
-			IsError: true,
-		}, nil
+		return sdktools.InvalidCallResult("tool %q is not available in No Project mode", name), nil
 	}
 
 	// Gate 2b: per-server MCP mode gating (defense-in-depth) — descriptor filters
@@ -636,10 +635,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, input json.RawM
 			}
 			if descriptor.SourceCategory == sdktools.SourceCategoryMCP && gated[descriptor.Source] {
 				r.log().Warn("security: tool blocked by MCP server mode gating", "tool", name, "server", descriptor.Source)
-				return sdktools.ToolResult{
-					Content: fmt.Sprintf("tool %q is unavailable: MCP server %q is not enabled for this task (manual mode without a mention, or disabled)", name, descriptor.Source),
-					IsError: true,
-				}, nil
+				return sdktools.InvalidCallResult("tool %q is unavailable: MCP server %q is not enabled for this task (manual mode without a mention, or disabled)", name, descriptor.Source), nil
 			}
 			break
 		}
@@ -655,10 +651,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, input json.RawM
 	// Fail-closed: a carried-but-empty catalog blocks everything.
 	if catalog, ok := DelegationCatalogFromContext(ctx); ok && !catalog.Allows(name) {
 		r.log().Warn("security: tool blocked outside the delegated subagent's catalog", "tool", name, "reason", "not_in_delegation_catalog")
-		return sdktools.ToolResult{
-			Content: fmt.Sprintf("tool %q is not part of this delegated subagent's tool catalog — it was not granted for this delegation", name),
-			IsError: true,
-		}, nil
+		return sdktools.InvalidCallResult("tool %q is not part of this delegated subagent's tool catalog — it was not granted for this delegation", name), nil
 	}
 
 	// Gate 3: system group bypasses the remaining policy and judge checks.

@@ -58,6 +58,22 @@ describe('areDisplayItemsEqual', () => {
     expect(areDisplayItemsEqual(running, done)).toBe(false)
   })
 
+  it('compares the tool card errorKind (the glyph selector: `!` vs `x` breaks equality)', () => {
+    const base = {
+      kind: 'tool' as const,
+      id: 't2',
+      toolName: 'read_file',
+      args: '{"path":"a"}',
+      status: 'error' as const,
+      result: 'boom',
+    }
+    const invalidCall: DisplayItem = { ...base, errorKind: 'invalid_call' }
+    const sameClass: DisplayItem = { ...base, errorKind: 'invalid_call' }
+    const execution: DisplayItem = { ...base }
+    expect(areDisplayItemsEqual(invalidCall, sameClass)).toBe(true)
+    expect(areDisplayItemsEqual(invalidCall, execution)).toBe(false)
+  })
+
   it('recurses into plan-step children (a changed child breaks equality)', () => {
     const childMessage = msg('c1', 'child output')
     const plan = (child: DisplayItem): DisplayItem => ({

@@ -1282,10 +1282,12 @@ func responseToGroupPolicies(groups map[string]GroupPolicyResponse) (map[string]
 }
 
 // GetModelProfiles returns the model-profile catalog (predefined ∪ custom)
-// for the settings picker: every profile's 25 knob values, the stored active
+// for the settings picker: every profile's 26 knob values, the stored active
 // id, the suggested id, the read-only picker universe from the live tool
-// registry, and warnings (store, resolver, one-shot notices). Returned even
-// before config is initialized. See specs/domains/model-profiles.md.
+// registry (minus the three wait tools — the `wait_tools` knob alone governs
+// them, so a pin would be an inert control; see builtinToolInfos), and
+// warnings (store, resolver, one-shot notices). Returned even before config
+// is initialized. See specs/domains/model-profiles.md.
 func (f *FrontendAPI) GetModelProfiles() ModelProfilesResponse {
 	f.seedAcquire()
 	// The picker universe comes from the live tool registry and the catalog
@@ -1482,10 +1484,17 @@ func (f *FrontendAPI) modelProfilesGoalBlocked() bool {
 }
 
 // modelProfilesPickerData returns the read-only picker universe (every
-// registered built-in that is neither MCP-sourced nor goal-mode-only, plus
-// the workflow clusters restricted to it); non-nil so JSON serializes [].
-// See specs/domains/model-profiles.md.
+// registered built-in that is neither MCP-sourced, goal-mode-only nor one of
+// the knob-governed wait tools, plus the workflow clusters restricted to it);
+// non-nil so JSON serializes []. See specs/domains/model-profiles.md.
 func (f *FrontendAPI) modelProfilesPickerData() ([]ModelProfilesBuiltinTool, []ModelProfilesToolGroup) {
+	// Test seam first: a descriptor source injected by a test replaces the
+	// live app registry so GetModelProfiles' picker projection can be
+	// exercised end to end without a Wails-bound app (nil in production).
+	if f.modelProfilesPickerDescriptors != nil {
+		tools := builtinToolInfos(f.modelProfilesPickerDescriptors())
+		return tools, modelProfilesToolGroups(tools)
+	}
 	if f.appCell() == nil {
 		return []ModelProfilesBuiltinTool{}, []ModelProfilesToolGroup{}
 	}
@@ -1495,14 +1504,18 @@ func (f *FrontendAPI) modelProfilesPickerData() ([]ModelProfilesBuiltinTool, []M
 
 // builtinToolInfos extracts the picker universe from a descriptor list, sorted
 // by name. MCP tools and goal-mode-only tools are excluded (pinning them is
-// inert — specs/domains/model-profiles.md); everything else is returned,
-// including the reserved system group and the protected tools (the selection's
-// un-narrowable members). Freshly allocated; descriptions are the registry
-// text verbatim (the UI reformats them into markdown tooltips).
+// inert — specs/domains/model-profiles.md), and so are the three wait tools:
+// `essential_tools.wait_tools` alone decides whether they are advertised —
+// with the knob on the narrowing keeps them unpinned, with it off the strip
+// removes them pinned or not — so a pin would be an inert control in every
+// state. Everything else is returned, including the reserved system group and
+// the protected tools (the selection's un-narrowable members; the frontend
+// subtracts those as already allowed). Freshly allocated; descriptions are
+// the registry text verbatim (the UI reformats them into markdown tooltips).
 func builtinToolInfos(descriptors []sdktools.ToolDescriptor) []ModelProfilesBuiltinTool {
 	out := make([]ModelProfilesBuiltinTool, 0, len(descriptors))
 	for _, d := range descriptors {
-		if d.SourceCategory == sdktools.SourceCategoryMCP || coretools.IsGoalModeTool(d.Name) {
+		if d.SourceCategory == sdktools.SourceCategoryMCP || coretools.IsGoalModeTool(d.Name) || modelprofiles.IsWaitTool(d.Name) {
 			continue
 		}
 		out = append(out, ModelProfilesBuiltinTool{Name: d.Name, Description: d.Description})
@@ -1616,7 +1629,7 @@ func (f *FrontendAPI) CreateModelProfile(baseID, name string) (string, error) {
 }
 
 // UpdateModelProfile updates the CUSTOM profile id: nil Name/Config keep the
-// stored values; a supplied Config is a whole-value replacement of all 25
+// stored values; a supplied Config is a whole-value replacement of all 26
 // knobs. Predefined profiles are read-only; validation runs before the atomic
 // write. See specs/domains/model-profiles.md.
 func (f *FrontendAPI) UpdateModelProfile(id string, req ModelProfileUpdateRequest) error {
@@ -1795,7 +1808,7 @@ func modelProfileToDTO(p config.ModelProfile) ModelProfileDTO {
 	}
 }
 
-// modelProfileConfigToValues converts the 25-knob struct into the values DTO;
+// modelProfileConfigToValues converts the 26-knob struct into the values DTO;
 // AlwaysPresent is normalized to a non-nil slice so JSON yields [].
 func modelProfileConfigToValues(c config.ModelProfileConfig) ModelProfileValues {
 	return ModelProfileValues{
@@ -1803,6 +1816,9 @@ func modelProfileConfigToValues(c config.ModelProfileConfig) ModelProfileValues 
 			Enabled:             c.EssentialTools.Enabled,
 			AlwaysPresent:       nonNilStringSlice(c.EssentialTools.AlwaysPresent),
 			CompactDescriptions: c.EssentialTools.CompactDescriptions,
+			// The resolved knob: an absent YAML key (nil) reads as true, so
+			// the UI shows the effective value and writes it back explicitly.
+			WaitTools: c.EssentialTools.WaitToolsEnabled(),
 		},
 		SystemPrompt: ModelProfilesSystemPromptResp{
 			Lite:              c.SystemPrompt.Lite,
@@ -1839,7 +1855,11 @@ func modelProfileConfigToValues(c config.ModelProfileConfig) ModelProfileValues 
 	}
 }
 
-// modelProfilesValuesToProfileConfig converts the values DTO into the 25-knob
+// modelProfilesBoolPtr builds the pointer-valued profile knobs the write path
+// stores explicitly (essential_tools.wait_tools; nil means true at load).
+func modelProfilesBoolPtr(v bool) *bool { return &v }
+
+// modelProfilesValuesToProfileConfig converts the values DTO into the 26-knob
 // struct for validation/persistence via config.NewModelProfile.
 func modelProfilesValuesToProfileConfig(r ModelProfileValues) config.ModelProfileConfig {
 	return config.ModelProfileConfig{
@@ -1847,6 +1867,13 @@ func modelProfilesValuesToProfileConfig(r ModelProfileValues) config.ModelProfil
 			Enabled:             r.EssentialTools.Enabled,
 			AlwaysPresent:       r.EssentialTools.AlwaysPresent,
 			CompactDescriptions: r.EssentialTools.CompactDescriptions,
+			// Always stored explicitly: the DTO carries the resolved bool, so a
+			// saved custom profile never depends on the nil-means-true default.
+			// The DTO field is a plain bool — an absent JSON key decodes as
+			// `false` — so this path REQUIRES the key (the shipped frontend
+			// types and guards always send it); the nil⇒true rule protects the
+			// YAML store path only (specs/domains/model-profiles.md).
+			WaitTools: modelProfilesBoolPtr(r.EssentialTools.WaitTools),
 		},
 		SystemPrompt: config.SystemPromptConfig{
 			Lite:              r.SystemPrompt.Lite,

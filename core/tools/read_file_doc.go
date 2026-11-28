@@ -121,13 +121,13 @@ func (t *ReadFileDocTool) Execute(ctx context.Context, input json.RawMessage) (s
 	// Inverted ranges are rejected up front or the window slicing below
 	// panics on an out-of-range slice.
 	if params.StartLine < 0 {
-		return sdktools.ToolResult{Content: fmt.Sprintf("validation error: start_line must be >= 1, got %d", params.StartLine), IsError: true}, nil
+		return sdktools.InvalidCallResult("validation error: start_line must be >= 1, got %d", params.StartLine), nil
 	}
 	if params.EndLine < 0 {
-		return sdktools.ToolResult{Content: fmt.Sprintf("validation error: end_line must be >= 1, got %d", params.EndLine), IsError: true}, nil
+		return sdktools.InvalidCallResult("validation error: end_line must be >= 1, got %d", params.EndLine), nil
 	}
 	if params.StartLine > 0 && params.EndLine > 0 && params.StartLine > params.EndLine {
-		return sdktools.ToolResult{Content: fmt.Sprintf("validation error: start_line (%d) must not exceed end_line (%d)", params.StartLine, params.EndLine), IsError: true}, nil
+		return sdktools.InvalidCallResult("validation error: start_line (%d) must not exceed end_line (%d)", params.StartLine, params.EndLine), nil
 	}
 
 	// Resolve via the SDK resolver, identical to the inner read_file including
@@ -156,7 +156,10 @@ func (t *ReadFileDocTool) Execute(ctx context.Context, input json.RawMessage) (s
 			return rawResult, rawErr
 		}
 		warning := fmt.Sprintf("[Warning: document conversion failed (%v); showing raw file content.]\n\n", err)
-		return sdktools.ToolResult{Content: warning + rawResult.Content, IsError: rawResult.IsError}, nil
+		// ErrorKind rides along: the inner read_file owns the class of its own
+		// result, and a wrapper that dropped it would silently downgrade a
+		// future invalid_call to execution on the wire (ADR-137).
+		return sdktools.ToolResult{Content: warning + rawResult.Content, IsError: rawResult.IsError, ErrorKind: rawResult.ErrorKind}, nil
 	}
 
 	// Apply the requested line range to the converted markdown.

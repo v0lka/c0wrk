@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -83,6 +85,86 @@ func TestResolveModelProfilesConfig_GenericProfileDefaults(t *testing.T) {
 	}
 	if !slices.Equal(resolved.EssentialTools.AlwaysPresent, defaultModelProfilesAlwaysPresent) {
 		t.Errorf("resolved always_present = %v, want the shipped default list", resolved.EssentialTools.AlwaysPresent)
+	}
+}
+
+// TestResolveModelProfilesConfig_WaitToolsNilResolvesTrue pins the YAML
+// zero-value rule end to end through the resolver: a custom profile loaded
+// from a store that predates the knob (no `wait_tools` key) resolves to
+// WaitTools=true (tools kept), an explicit `wait_tools: false` survives as
+// false, and every predefined profile resolves to true — independent of the
+// narrowing sub-toggle and of the master toggle (both gate application, not
+// the resolved value).
+func TestResolveModelProfilesConfig_WaitToolsNilResolvesTrue(t *testing.T) {
+	store := `
+version: 1
+profiles:
+  - id: legacy-custom
+    name: Legacy Custom
+    kind: custom
+    config:
+      essential_tools:
+        enabled: true
+        always_present: [read_file]
+      sampling: {enabled: false}
+      loop_hardening: {enabled: false}
+      context: {enabled: false}
+  - id: no-wait
+    name: No Wait
+    kind: custom
+    config:
+      essential_tools:
+        enabled: false
+        wait_tools: false
+        always_present: [read_file]
+      sampling: {enabled: false}
+      loop_hardening: {enabled: false}
+      context: {enabled: false}
+`
+	storePath := filepath.Join(t.TempDir(), "model-profiles.yaml")
+	if err := os.WriteFile(storePath, []byte(store), 0o600); err != nil {
+		t.Fatalf("write store fixture: %v", err)
+	}
+	// The REAL load path (the same one LoadModelProfilesCatalog uses): the
+	// fixture is a hand-written, pre-knob store file.
+	parsed, warnings := LoadCustomModelProfiles(storePath)
+	if len(warnings) != 0 {
+		t.Fatalf("store load produced warnings: %v", warnings)
+	}
+	catalog := append(PredefinedModelProfiles(), parsed...)
+	if len(catalog) != len(PredefinedModelProfiles())+2 {
+		t.Fatalf("catalog = %d entries, want %d", len(catalog), len(PredefinedModelProfiles())+2)
+	}
+
+	cases := []struct {
+		id           string
+		master       bool
+		wantWait     bool
+		wantNarrowed bool
+	}{
+		{"legacy-custom", true, true, true},
+		{"legacy-custom", false, true, true},
+		{"no-wait", true, false, false},
+		{"qwen3.8-27b", true, true, false},
+		{"generic", true, true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.id+"/"+map[bool]string{true: "master-on", false: "master-off"}[tc.master], func(t *testing.T) {
+			resolved, warnings := ResolveModelProfilesConfig(
+				ModelProfilesPersistConfig{Enabled: tc.master, ActiveProfile: tc.id}, catalog)
+			if len(warnings) != 0 {
+				t.Fatalf("resolution produced warnings: %v", warnings)
+			}
+			if resolved.Enabled != tc.master {
+				t.Errorf("Enabled = %v, want %v", resolved.Enabled, tc.master)
+			}
+			if resolved.EssentialTools.WaitTools != tc.wantWait {
+				t.Errorf("EssentialTools.WaitTools = %v, want %v", resolved.EssentialTools.WaitTools, tc.wantWait)
+			}
+			if resolved.EssentialTools.Enabled != tc.wantNarrowed {
+				t.Errorf("EssentialTools.Enabled = %v, want %v", resolved.EssentialTools.Enabled, tc.wantNarrowed)
+			}
+		})
 	}
 }
 

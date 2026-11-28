@@ -24,6 +24,7 @@ import (
 	"github.com/v0lka/c0wrk/core/updater"
 	"github.com/v0lka/c0wrk/core/vectorindex"
 	"github.com/v0lka/c0wrk/core/workspace"
+	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // FrontendAPI holds state and methods that are exposed to the Wails frontend.
@@ -53,6 +54,13 @@ type FrontendAPI struct {
 	// (e.g. "the active profile was deleted; switched to generic") for the
 	// NEXT GetModelProfiles call. Guarded by configMu; drained on read.
 	modelProfilesNotices []string
+	// modelProfilesPickerDescriptors, when non-nil, is the descriptor source
+	// the Model Profiles picker universe is built from instead of the live
+	// app registry (f.app.ListTools) — a test seam that lets GetModelProfiles'
+	// picker projection (the MCP / goal-mode / wait-tools exclusions and the
+	// cluster re-restriction) be exercised end to end without a Wails-bound app.
+	// Nil in production; set once before the first Get, never mutated after.
+	modelProfilesPickerDescriptors func() []sdktools.ToolDescriptor
 	// saveMu serializes full config-save sequences for writers that must not
 	// hold configMu across slow work (persist → No-Project provisioning →
 	// judge/router rebuild, currently UpdateLLMConfig). It guards save ORDER

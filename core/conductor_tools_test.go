@@ -35,9 +35,13 @@ func subagentToolSet() []sdktools.ToolDescriptor {
 		{Name: "semantic_search", Group: sdktools.GroupSystem},
 		{Name: "read_skill_resource", Group: sdktools.GroupSystem},
 		{Name: "ask_user", Group: sdktools.GroupSystem},
+		// system, waiting tools: plain wait reaches every agent (ADR-136)
+		{Name: "wait", Group: sdktools.GroupSystem},
 		// system, Conductor-only (stripped for every regular subagent)
 		{Name: "delegate", Group: sdktools.GroupSystem},
 		{Name: "cancel_delegation", Group: sdktools.GroupSystem},
+		{Name: "wait_for_one", Group: sdktools.GroupSystem},
+		{Name: "wait_for_all", Group: sdktools.GroupSystem},
 		{Name: "declare_plan", Group: sdktools.GroupSystem},
 		{Name: "execute_plan", Group: sdktools.GroupSystem},
 		{Name: "declare_step_complete", Group: sdktools.GroupSystem},
@@ -71,6 +75,8 @@ var systemOnlyNames = []string{
 	"finish", "store_fact", "search_facts", "read_step_output",
 	"tool_result_read", "semantic_search", "read_skill_resource",
 	"ask_user",
+	// plain wait reaches every subagent (ADR-136)
+	"wait",
 }
 
 func descriptorNames(descs []sdktools.ToolDescriptor) map[string]struct{} {
@@ -102,7 +108,8 @@ func assertAbsent(t *testing.T, names map[string]struct{}, unwanted []string) {
 }
 
 // TestResolveTaskTools_DefaultGrantsAll verifies nil (the default) grants the
-// full toolset minus Conductor-only tools.
+// full toolset minus Conductor-only tools — including the delegation-settle
+// waits, while plain `wait` reaches every subagent (ADR-136).
 func TestResolveTaskTools_DefaultGrantsAll(t *testing.T) {
 	l := &conductorLauncher{deps: conductorDeps{toolRegistry: newSubagentTestRegistry(subagentToolSet())}}
 	got, err := l.resolveTaskTools(context.Background(), tools.DelegationTask{Tools: nil})
@@ -110,8 +117,8 @@ func TestResolveTaskTools_DefaultGrantsAll(t *testing.T) {
 		t.Fatalf("resolveTaskTools: unexpected error: %v", err)
 	}
 	names := descriptorNames(got)
-	assertPresent(t, names, []string{"read_file", "web_search", "finish", "bash_exec", "edit_file", "search_graph", "mcp_write", "untagged_tool"})
-	assertAbsent(t, names, []string{"delegate", "cancel_delegation", "declare_plan", "execute_plan", "reflect"})
+	assertPresent(t, names, []string{"read_file", "web_search", "finish", "bash_exec", "edit_file", "search_graph", "mcp_write", "untagged_tool", "wait"})
+	assertAbsent(t, names, []string{"delegate", "cancel_delegation", "declare_plan", "execute_plan", "reflect", "wait_for_one", "wait_for_all"})
 }
 
 // TestResolveTaskTools_AllStringMatchesDefault verifies the explicit "all"
@@ -177,7 +184,7 @@ func TestResolveTaskTools_ExplicitGroupsExactGrant(t *testing.T) {
 		// untagged tools match no grant
 		"untagged_tool",
 		// conductor-only system tools stay stripped
-		"delegate", "cancel_delegation", "declare_plan", "execute_plan", "reflect",
+		"delegate", "cancel_delegation", "wait_for_one", "wait_for_all", "declare_plan", "execute_plan", "reflect",
 	}
 	assertAbsent(t, names, unwanted)
 
@@ -213,7 +220,7 @@ func TestResolveTaskTools_ProfileLocalReadExecute(t *testing.T) {
 	names := descriptorNames(got)
 	want := append([]string{"read_file", "list_directory", "glob", "ripgrep", "bash_exec"}, systemOnlyNames...)
 	assertPresent(t, names, want)
-	assertAbsent(t, names, []string{"web_search", "edit_file", "search_graph", "mcp_write", "untagged_tool", "delegate", "declare_plan"})
+	assertAbsent(t, names, []string{"web_search", "edit_file", "search_graph", "mcp_write", "untagged_tool", "delegate", "declare_plan", "wait_for_one", "wait_for_all"})
 	if len(got) != len(want) {
 		t.Errorf("profile grant must be exact: got %d tools, want %d", len(got), len(want))
 	}
@@ -240,7 +247,7 @@ func TestResolveTaskTools_ReadOnlyExcludesMCP(t *testing.T) {
 		// Untagged excluded.
 		"untagged_tool",
 		// Conductor-only excluded.
-		"delegate", "declare_plan", "execute_plan", "reflect", "cancel_delegation",
+		"delegate", "declare_plan", "execute_plan", "reflect", "cancel_delegation", "wait_for_one", "wait_for_all",
 	})
 	if len(got) != len(want) {
 		t.Errorf("read-only preset must be exact: got %d tools, want %d", len(got), len(want))
@@ -471,7 +478,12 @@ func TestDelegationCatalogFor_MatchesAdvertisedSet(t *testing.T) {
 			t.Errorf("catalog must allow advertised tool %q", d.Name)
 		}
 	}
-	for _, name := range []string{"delegate", "cancel_delegation", "declare_plan", "execute_plan", "declare_step_complete", "reflect", "propose_goal", "declare_goal_status", "declare_verification"} {
+	// Plain wait is a system tool every subagent keeps; the delegation-settle
+	// waits are conductor-only and stay undispatchable without a launcher.
+	if !catalog.Allows("wait") {
+		t.Error("catalog must allow the plain wait tool for a regular subagent")
+	}
+	for _, name := range []string{"delegate", "cancel_delegation", "wait_for_one", "wait_for_all", "declare_plan", "execute_plan", "declare_step_complete", "reflect", "propose_goal", "declare_goal_status", "declare_verification"} {
 		if catalog.Allows(name) {
 			t.Errorf("catalog must not allow stripped conductor-only/goal tool %q", name)
 		}
@@ -481,15 +493,19 @@ func TestDelegationCatalogFor_MatchesAdvertisedSet(t *testing.T) {
 // TestDelegationCatalogFor_RedelegatingLauncherExtendsCatalog pins the
 // redelegation extension: the delegation launcher in the task context — the
 // same signal that makes delegate/cancel_delegation functional at all, and
-// the exact pair the redeleg path re-adds to the advertised set — extends the
-// dispatch catalog by exactly those two names.
+// the exact names the redeleg path re-adds to the advertised set — extends
+// the dispatch catalog by delegate, cancel_delegation and the two
+// delegation-settle waits (which read the child registry the redelegating
+// context carries).
 func TestDelegationCatalogFor_RedelegatingLauncherExtendsCatalog(t *testing.T) {
 	taskTools := stripSubagentTools(subagentToolSet())
 	ctx := tools.WithDelegationLauncher(context.Background(), &conductorLauncher{})
 	catalog := delegationCatalogFor(ctx, taskTools)
 
-	if !catalog.Allows("delegate") || !catalog.Allows("cancel_delegation") {
-		t.Error("a redelegating context must keep delegate/cancel_delegation dispatchable")
+	for _, name := range []string{"delegate", "cancel_delegation", "wait_for_one", "wait_for_all"} {
+		if !catalog.Allows(name) {
+			t.Errorf("a redelegating context must keep %s dispatchable", name)
+		}
 	}
 	if catalog.Allows("declare_plan") || catalog.Allows("execute_plan") || catalog.Allows("reflect") {
 		t.Error("the launcher extension must not re-admit the other conductor-only tools")

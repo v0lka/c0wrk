@@ -1,7 +1,7 @@
 // All message and display item types for the chat system
 
 import { isObj } from '@/types/guards'
-import type { AskUserOption, AskUserQuestion } from '@/types/events'
+import type { AskUserOption, AskUserQuestion, InvalidCallErrorKind } from '@/types/events'
 export type { AskUserOption, AskUserQuestion }
 
 export type MessageType =
@@ -49,7 +49,7 @@ export type DisplayItem =
   | { kind: 'assistant'; message: ChatMessageUI }
   | { kind: 'thought'; id: string; stepNum: number; content: string; reasoning?: string }
   | { kind: 'thought_group'; id: string; thoughts: Array<{ content: string; reasoning?: string }> }
-  | { kind: 'tool'; id: string; toolName: string; args: string; parsedArgs?: Record<string, unknown>; result?: string; resultLen?: number; status: 'running' | 'success' | 'error' | 'awaiting_confirmation'; source?: string; attachmentName?: string }
+  | { kind: 'tool'; id: string; toolName: string; args: string; parsedArgs?: Record<string, unknown>; result?: string; resultLen?: number; status: 'running' | 'success' | 'error' | 'awaiting_confirmation'; source?: string; attachmentName?: string; errorKind?: InvalidCallErrorKind }
   | { kind: 'tool_confirm'; message: ChatMessageUI }
   | { kind: 'ask_user'; message: ChatMessageUI }
   | { kind: 'step_limit'; message: ChatMessageUI }

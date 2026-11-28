@@ -41,6 +41,52 @@ func ProtectedToolNames() []string {
 	return out
 }
 
+// waitToolNames are the three waiting tools the Model Profiles
+// `essential_tools.wait_tools` knob removes from the advertised set — the
+// single source of the names (core.ToolWait* mirror them; a guard test in
+// core pins the two lists together). The strip is master-gated and runs
+// AFTER the narrowing, so it overrides an always_present pin
+// (specs/domains/model-profiles.md, ADR-136).
+var waitToolNames = map[string]struct{}{
+	"wait":         {},
+	"wait_for_one": {},
+	"wait_for_all": {},
+}
+
+// WaitToolNames returns the sorted, freshly allocated wait-tool names.
+func WaitToolNames() []string {
+	out := make([]string, 0, len(waitToolNames))
+	for n := range waitToolNames {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// IsWaitTool reports whether name is one of the wait tools.
+func IsWaitTool(name string) bool {
+	_, ok := waitToolNames[name]
+	return ok
+}
+
+// StripWaitTools returns a freshly allocated copy of in without the wait
+// tools, preserving order. MCP-sourced descriptors are never stripped: a
+// server's tools are always kept whole, even one that happens to be named
+// `wait`. The input is left untouched (the registry's own list may be
+// shared). See specs/domains/model-profiles.md.
+func StripWaitTools(in []sdktools.ToolDescriptor) []sdktools.ToolDescriptor {
+	out := make([]sdktools.ToolDescriptor, 0, len(in))
+	for _, d := range in {
+		if d.SourceCategory != sdktools.SourceCategoryMCP {
+			if _, strip := waitToolNames[d.Name]; strip {
+				continue
+			}
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
 // SelectTools assembles the tool set as a static union of the user's
 // always-present pins, the protected tools, every MCP-sourced tool, and the
 // caller's turn-scoped extraGuaranteed names — emitted in registry order,

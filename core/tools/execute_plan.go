@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -22,6 +23,12 @@ Anti-example: do not call to delegate a single task (delegate does that); not be
 type PlanStepExecutor interface {
 	Execute(ctx context.Context, stepIDs []string) ([]PlanStepResult, error)
 }
+
+// ErrUnknownPlanStep reports an execute_plan step id that the declared plan
+// does not contain. The Conductor's plan executor wraps it (errors.Is) and
+// execute_plan classifies it as an invalid_call (ADR-137): the call named a
+// step the model cannot have meant, so the fix is on the caller's side.
+var ErrUnknownPlanStep = errors.New("unknown step")
 
 // PlanStepResult is the outcome of a single plan-step execution.
 type PlanStepResult struct {
@@ -70,12 +77,18 @@ func (t *ExecutePlanTool) Execute(ctx context.Context, raw json.RawMessage) (sdk
 	var input executePlanInput
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &input); err != nil {
-			return sdktools.ErrorResult("execute_plan: invalid input: %v", err), nil
+			return sdktools.InvalidCallResult("execute_plan: invalid input: %v", err), nil
 		}
 	}
 
 	results, err := executor.Execute(ctx, input.Steps)
 	if err != nil {
+		// An unknown step id is a malformed call the model must correct;
+		// every other executor error (a plan not declared in this run, a
+		// malformed restored plan, a launch failure) is an execution error.
+		if errors.Is(err, ErrUnknownPlanStep) {
+			return sdktools.InvalidCallResult("execute_plan: %v", err), nil
+		}
 		return sdktools.ErrorResult("execute_plan: %v", err), nil
 	}
 

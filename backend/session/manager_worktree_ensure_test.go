@@ -8,11 +8,37 @@ package session
 // backend lifecycle tests against the real worktrees.Owner.
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 )
+
+// captureRestoreLog routes the manager's log into a buffer so a test can
+// assert the WARN a refused restore emits (severity, message, session_id,
+// count) instead of letting it leak to the test output. The refused-restore
+// WARN is part of the contract under test, not noise.
+func captureRestoreLog(t *testing.T, mgr *Manager) *bytes.Buffer {
+	t.Helper()
+	var logBuf bytes.Buffer
+	mgr.SetLogger(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	return &logBuf
+}
+
+// assertSingleRestoreWarn checks that exactly one WARN was recorded, that it
+// is the refused-restore record for id, and that nothing else was logged.
+func assertSingleRestoreWarn(t *testing.T, logBuf *bytes.Buffer, id string) {
+	t.Helper()
+	logs := logBuf.String()
+	if n := strings.Count(logs, "level=WARN"); n != 1 {
+		t.Fatalf("got %d WARN records, want exactly 1:\n%s", n, logs)
+	}
+	if !strings.Contains(logs, "failed to restore session") || !strings.Contains(logs, "session_id="+id) {
+		t.Errorf("the WARN must be the refused-restore record for %q, got:\n%s", id, logs)
+	}
+}
 
 func TestGetOrRestore_ManagedSessionRequiresEnsurer(t *testing.T) {
 	s, cleanup := setupTestStore(t)
@@ -28,6 +54,7 @@ func TestGetOrRestore_ManagedSessionRequiresEnsurer(t *testing.T) {
 	mgr.SetSessionStore(s)
 	mgr.SetProjectResolver(func(string) (string, error) { return root, nil })
 	// Deliberately NO SetWorkspaceEnsurer.
+	logBuf := captureRestoreLog(t, mgr)
 
 	if sess, ok := mgr.GetSession(info.ID); ok {
 		t.Fatalf("managed session must not restore without an ensurer, got %+v", sess)
@@ -35,6 +62,7 @@ func TestGetOrRestore_ManagedSessionRequiresEnsurer(t *testing.T) {
 	if mgr.HasSession(info.ID) {
 		t.Fatal("failed restore must not leave an in-memory session behind")
 	}
+	assertSingleRestoreWarn(t, logBuf, info.ID)
 }
 
 func TestGetOrRestore_ManagedSessionEnsurerFailureAbortsRestore(t *testing.T) {
@@ -53,6 +81,7 @@ func TestGetOrRestore_ManagedSessionEnsurerFailureAbortsRestore(t *testing.T) {
 	mgr.SetWorkspaceEnsurer(func(context.Context, string, *WorkspaceBinding) (bool, error) {
 		return false, errors.New("branch gone")
 	})
+	logBuf := captureRestoreLog(t, mgr)
 
 	if sess, ok := mgr.GetSession(info.ID); ok {
 		t.Fatalf("ensurer failure must abort the restore, got %+v", sess)
@@ -60,6 +89,7 @@ func TestGetOrRestore_ManagedSessionEnsurerFailureAbortsRestore(t *testing.T) {
 	if mgr.HasSession(info.ID) {
 		t.Fatal("aborted restore must not leave an in-memory session behind")
 	}
+	assertSingleRestoreWarn(t, logBuf, info.ID)
 }
 
 func TestGetOrRestore_EnsurerReceivesDerivedManagedBinding(t *testing.T) {

@@ -618,3 +618,45 @@ func assertSettlementSequence(t *testing.T, bb *retryLedgerBB, id string, want [
 		}
 	}
 }
+
+// TestRunRedelegBlocking_ChildWaitingGuidanceNamesRe-addedWaits pins the
+// advertised-set invariant on the ONE launch path that re-adds tools after
+// the task is built: the redelegating leg hands the child executor
+// delegate/cancel_delegation/wait_for_one/wait_for_all on top of the resolved
+// set (resolveTaskTools strips them everywhere), so the child's system prompt
+// must advertise exactly that union. Before the fix the prompt was built from
+// the pre-re-add set, so a redelegating child's Waiting guidance named only
+// `wait(seconds)` and never the settle waits it could call (ADR-136).
+func TestRunRedelegBlocking_ChildWaitingGuidanceNamesReaddedWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var promptMu sync.Mutex
+		var childPrompt string
+		l := newRetryTestLauncher(newRetryLedgerBB("task-redeleg-prompt", "d0"), &mockLLMCaller{
+			responses: []*llm.ChatResponse{executorFinishResponse("done")},
+		}, &launchRecorder{})
+		l.deps.maxRedelegDepth = 1
+		l.deps.contextFactory = func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+			promptMu.Lock()
+			childPrompt = systemPrompt
+			promptMu.Unlock()
+			return &mockContextManager{systemPrompt: systemPrompt}
+		}
+
+		registry := tools.NewDelegationRegistry()
+		if err := registry.Register("d0", "s", nil, "blocking"); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		result := l.runRedelegBlocking(limitTestCtx(), tools.DelegationTask{ID: "d0", Summary: "s", Task: "t", AllowRedelegate: true}, registry)
+		if result.Status != tools.DelegationStatusCompleted || result.Error != nil {
+			t.Fatalf("result = %v/%v, want completed with no error", result.Status, result.Error)
+		}
+
+		promptMu.Lock()
+		got := childPrompt
+		promptMu.Unlock()
+		want := "To pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all`"
+		if !strings.Contains(got, want) {
+			t.Errorf("redelegating child's system prompt lacks the settle-wait guidance %q — the advertised set was built before the wait re-add", want)
+		}
+	})
+}

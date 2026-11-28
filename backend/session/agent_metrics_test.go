@@ -146,7 +146,7 @@ func TestAgentMetrics_CollectedWithoutModelProfile(t *testing.T) {
 // toggle — which profile is active is independent of variant activation.
 func TestModelProfileFromConfig(t *testing.T) {
 	enabled := config.ModelProfilesConfig{
-		EssentialTools: config.EssentialToolsConfig{Enabled: true},
+		EssentialTools: config.ModelProfilesEssentialToolsConfig{Enabled: true},
 		SystemPrompt:   config.SystemPromptConfig{Lite: true, FewShot: true},
 		Sampling:       config.ModelProfilesSamplingConfig{Enabled: true},
 	}
@@ -213,7 +213,7 @@ func TestManager_SetModelProfile_AnnotatesAgentMetrics(t *testing.T) {
 	}
 	resolved := config.ModelProfilesConfig{
 		Enabled:        true,
-		EssentialTools: config.EssentialToolsConfig{Enabled: true},
+		EssentialTools: config.ModelProfilesEssentialToolsConfig{Enabled: true},
 	}
 	manager.SetModelProfile(resolved, entry)
 

@@ -4,7 +4,7 @@
  */
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
 import type { TodoItem } from '@/types/models'
-import { isTodoItemData } from '@/types/events'
+import { isTodoItemData, type InvalidCallErrorKind } from '@/types/events'
 import { resolveToolKey } from './chatUtilsHelpers'
 
 export type ToolLike = DisplayItem & { kind: 'tool' }
@@ -328,10 +328,24 @@ export function handleReflection(
   if (openEntries.length > 0) { openEntries[openEntries.length - 1]!.children.push(item) } else { items.push(item) }
 }
 
+/** A tool_result that arrived before its tool_call card (or after a reload
+ *  reorder), held until the card is grouped. `errorKind` is the typed class
+ *  of an error result (ADR-137) — only the `invalid_call` discriminant is
+ *  carried, since that is the one the card renders differently. */
+export type PendingToolResult = { result?: string; resultLen?: number; error?: boolean; errorKind?: InvalidCallErrorKind }
+
+/** Read the typed error class off raw (persisted or live) tool metadata:
+ *  only the `invalid_call` discriminant is surfaced; everything else —
+ *  `execution`, a legacy row without the field, a malformed value — yields
+ *  undefined and the card keeps the generic red X. */
+function toolErrorKind(meta: Record<string, unknown> | undefined): InvalidCallErrorKind | undefined {
+  return meta?.error_kind === 'invalid_call' ? 'invalid_call' : undefined
+}
+
 function applyPending(
   item: ToolLike, key: string | undefined,
   toolItemsByKey: Map<string, ToolLike>,
-  pendingResults: Map<string, { result?: string; resultLen?: number; error?: boolean }>,
+  pendingResults: Map<string, PendingToolResult>,
 ) {
   if (!key) return
   toolItemsByKey.set(key, item)
@@ -340,6 +354,7 @@ function applyPending(
   item.result = pending.result
   item.resultLen = pending.resultLen
   item.status = pending.error ? 'error' : 'success'
+  item.errorKind = pending.errorKind
   pendingResults.delete(key)
 }
 
@@ -347,7 +362,7 @@ export function handleToolCall(
   msg: ChatMessageUI, meta: Record<string, unknown> | undefined, planStepId: string | undefined,
   stepIndexMap: Map<string, { num: number; title: string; description: string }>,
   toolItemsByKey: Map<string, ToolLike>,
-  pendingResults: Map<string, { result?: string; resultLen?: number; error?: boolean }>,
+  pendingResults: Map<string, PendingToolResult>,
   pushItem: (item: DisplayItem, psId?: string) => DisplayItem[],
   toolItemById: Map<string, { item: ToolLike; container: DisplayItem[] }>,
 ) {
@@ -381,6 +396,9 @@ export function handleToolCall(
     status: hasResult ? (isError ? 'error' : 'success') : (isAwaiting ? 'awaiting_confirmation' : 'running'),
     source: metaString(meta, 'source'),
     attachmentName: metaString(meta, 'attachment_name'),
+    // A reloaded history row carries the same error_kind the live event
+    // wrote, so it groups to the same glyph (ADR-137).
+    errorKind: hasResult && isError ? toolErrorKind(meta) : undefined,
   }
   applyPending(toolItem, key, toolItemsByKey, pendingResults)
   // Record the tool card by its message id and the container it landed in,
@@ -392,7 +410,7 @@ export function handleToolCall(
 export function handleToolResult(
   meta: Record<string, unknown> | undefined,
   toolItemsByKey: Map<string, ToolLike>,
-  pendingResults: Map<string, { result?: string; resultLen?: number; error?: boolean }>,
+  pendingResults: Map<string, PendingToolResult>,
 ) {
   if (!meta) return
   const resultPlanStepId = meta.plan_step_id as string | undefined
@@ -402,14 +420,17 @@ export function handleToolResult(
   // non-string would throw inside the tool-card bodies (.match/.split).
   const result = metaString(meta, 'result') ?? metaString(meta, 'result_preview')
   const resultLen = typeof meta.result_len === 'number' ? meta.result_len : undefined
+  const isError = meta.error === true
+  const errorKind = isError ? toolErrorKind(meta) : undefined
   const toolItem = toolItemsByKey.get(key)
   if (toolItem) {
     toolItem.result = result
     toolItem.resultLen = resultLen
-    toolItem.status = (meta.error === true) ? 'error' : 'success'
+    toolItem.status = isError ? 'error' : 'success'
+    toolItem.errorKind = errorKind
   } else {
     pendingResults.set(key, {
-      result, resultLen, error: meta.error === true,
+      result, resultLen, error: isError, errorKind,
     })
   }
 }

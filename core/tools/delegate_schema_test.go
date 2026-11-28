@@ -314,3 +314,47 @@ func TestValidateDelegationTasks_RejectsOversizedBatch(t *testing.T) {
 		t.Errorf("schema tasks.minItems = %v, want 1", got)
 	}
 }
+
+// TestDelegateSchema_AsyncGuidanceIsWaitFirst pins the three places the
+// delegate tool teaches async-delegation handling (the `tasks[].depends_on`
+// description, the `tasks[].tools` description's always-included system group,
+// and the depends_on→async validation error) to the wait-first wording the
+// async result line and the sp4rk finish guard already use (ADR-136): the
+// settle waits are named first, read_step_output is the fallback for a toolset
+// the Model Profiles strip left without them, and plain `wait` is listed among
+// the system tools every subagent holds. The schema is in the model's context
+// on every request, so a drift back to "read_step_output only" would steer
+// small models to poll at the exact moment they learn async work exists.
+func TestDelegateSchema_AsyncGuidanceIsWaitFirst(t *testing.T) {
+	raw := NewDelegateTool().InputSchema()
+	schema := string(raw)
+	for _, want := range []string{
+		"wait for them with wait_for_one / wait_for_all (or read their results via read_step_output when your toolset lacks the waits)",
+		"the plain wait tool",
+	} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("delegate schema lacks wait-first async guidance %q", want)
+		}
+	}
+	if strings.Contains(schema, "read their results via read_step_output instead") {
+		t.Errorf("delegate schema still carries the read_step_output-only async wording")
+	}
+
+	// The validation error a model actually receives for the same mistake.
+	// `dep` was launched in an EARLIER delegate call of the same run, so only
+	// the dependent task is in this batch.
+	tasks := []DelegationTask{
+		{ID: "child", Summary: "s", Task: "t", DependsOn: []string{"dep"}},
+	}
+	registry := NewDelegationRegistry()
+	if err := registry.Register("dep", "s", nil, "async"); err != nil {
+		t.Fatalf("register async dep: %v", err)
+	}
+	err := validateDelegationTasks(tasks, registry, nil, nil)
+	if err == nil {
+		t.Fatal("expected a validation error for depending on an async task")
+	}
+	if !strings.Contains(err.Error(), "wait_for_one / wait_for_all") || !strings.Contains(err.Error(), "read_step_output") {
+		t.Errorf("depends_on→async error must name the waits first and read_step_output as the fallback, got %q", err.Error())
+	}
+}

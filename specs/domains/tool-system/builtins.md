@@ -14,7 +14,9 @@ c0wrk registers sp4rk's built-in tools plus the c0wrk-specific `ask_user` tool a
 
 Engine files (`github.com/v0lka/sp4rk/tools/builtins/*.go`, including `file_reader.go`, `ripgrep.go`, `tool_result_read.go`, `websearch/`, `batch.go`, `checklist.go`, `coherence_format.go`) are documented in [the sp4rk builtins spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/builtins.md).
 
-## Tool Catalog
+## Behavior
+
+### Tool Catalog
 
 c0wrk's registered tools, their capability group (ADR-024 — drives policy and tool budgets; default policies: read-only groups `allow`, mutating groups `user_confirm`, `system` unconfigurable), and trust classification. The catalog is what `RegisterBuiltinTools` puts on the shared registry plus two registrations outside it: `read_skill_resource`, registered by `NewOrchestratorBuilder` immediately after the built-in set (it resolves over the skills activated on the current request — see Registration Order below), and the E2S loop's own `e2s_step` meta-tool (`core/e2s.StepToolName`, `core/e2s/steptool.go`, `system` group), registered by that loop and documented in [../e2s.md](../e2s.md):
 
@@ -51,6 +53,9 @@ c0wrk's registered tools, their capability group (ADR-024 — drives policy and 
 | `tool_result_read`    | Agent     | `system` | yes       | Read cached tool result fragments by hash          |
 | `delegate`            | Agent     | `system` | yes       | Launch a subagent for a delegated task (`core/tools/delegate.go`) |
 | `cancel_delegation`   | Agent     | `system` | no        | Cancel a running delegation (`core/tools/cancel_delegation.go`) |
+| `wait`                | Agent     | `system` | no        | Pause the loop for a fixed number of seconds (≤600) — the sanctioned wall-clock wait instead of shell `sleep` (`core/tools/wait.go`, [Waiting Tools](#waiting-tools-wait-wait_for_one-wait_for_all)) |
+| `wait_for_one`        | Agent     | `system` | yes       | Block until one async delegation settles and return its `Status:`/`Output:` block (`core/tools/wait_delegation.go`) |
+| `wait_for_all`        | Agent     | `system` | yes       | Block until every listed async delegation settles; one block per id (`core/tools/wait_delegation.go`) |
 | `reflect`             | Agent     | `system` | no        | Trigger a reflection pass over the task (`core/tools/reflect.go`) |
 | `declare_plan`        | Agent     | `system` | no        | Publish a plan for user sign-off (`core/tools/declare_plan.go`) |
 | `execute_plan`        | Agent     | `system` | no        | Execute a declared plan inline (`core/tools/execute_plan.go`) |
@@ -102,7 +107,7 @@ RegisterBuiltinTools(registry, cfg):
   12. read_attachment (reads user-attached files via the context-injected `AttachmentStore`; attachment IDs are surfaced by `Orchestrator.augmentWithAttachments`)
   13. semantic_search (optional: needs vector search func)
   14. ask_user (optional: needs ask_user func)
-  15. delegate, cancel_delegation, reflect — delegation/reflection coordination primitives (always registered; no-ops without a `DelegationRegistry`/`ReflectionRunner`)
+  15. delegate, cancel_delegation, wait, wait_for_one, wait_for_all, reflect — delegation/reflection coordination primitives and the waiting tools (always registered; delegation waits return an execution-class error without a `DelegationRegistry`; `wait` needs no collaborator)
   16. declare_plan — plan declaration coordination primitive (always registered; `declare_plan`'s `await_approval` mode needs a `PlanApprovalFunc`)
   17. propose_goal — goal-mode derivation coordination primitive (always registered; a no-op outside a derivation Conductor run)
   18. declare_goal_status — goal-mode self-evaluation verdict writer (always registered; a no-op outside a goal-loop turn; `met` requires non-empty evidence)
@@ -117,6 +122,39 @@ Note: `read_skill_resource` is registered separately in `NewOrchestratorBuilder`
 The `ask_user` tool and its UI types (`AskUserFunc`, `AskUserRequest`, `AskUserResponse`, `AskUserQuestion`, `AskUserAnswer`, `AskUserOption`) live in `core/tools/` — they were moved out of sp4rk per ADR-011 because they are host-application UI concerns. The tool is registered only when an `ask_user` func is provided.
 
 Each option has a `label`, a `value`, and an optional display-only `description`. The question-level `recommended` array contains the values of recommended options. The closed option schema rejects misplaced `recommended` keys during pre-dispatch validation. See [ADR-133](../../decisions/133-ask-user-option-descriptions.md) and [ADR-135](../../decisions/135-ask-user-responses-schema.md).
+
+## Error Handling
+
+### Error Classes (c0wrk tools, ADR-137)
+
+The c0wrk-specific tools follow the sp4rk [tools contract](https://github.com/v0lka/sp4rk/blob/main/specs/contracts/tools.md) for the typed `ToolResult.ErrorKind` — the class says *which stage* failed so the executor's emitters, `Step.ErrorKind`, the `tool_result` event, the quality metrics and the tool card can tell a fix-your-arguments failure from an execution failure without parsing the prose:
+
+- **`invalid_call` — `sdktools.InvalidCallResult("…")`, the argument contract.** Every check a tool runs on its OWN input before doing any work: `ask_user` (empty `questions`, empty/duplicate question id, empty text, no options, option-level `recommended`, empty/duplicate option value/label), `declare_plan` (`validatePlanTasks` — missing id/summary/description/`depends_on`, unknown or empty dependency, duplicate id, cycle; empty `tasks`; unknown `mode`), `delegate` (empty `tasks`; every `validateDelegationTasks` failure — missing fields, duplicate/existing id, unknown agent, bad model override, unknown tool group, self/unknown/async `depends_on`, cycle — and the plan-declared refusal, all BEFORE any launch), `cancel_delegation` (empty `id`), `declare_step_complete` (empty `step_id`), `reflect` (unknown `scope`, missing `delegation_id` for `scope=delegation`), `propose_goal` (empty `condition`/`verify`, unknown verification mode), `declare_goal_status` (unknown `status`, `met` without complete evidence), `declare_verification` (`confirmed` without complete evidence), `execute_plan` (a malformed envelope; an unknown `step` id — the Conductor wraps `tools.ErrUnknownPlanStep` and the tool classifies it with `errors.Is`), the `read_file` document wrapper's inverted/invalid line ranges, and the waiting tools' malformed input (above). A JSON decode failure is `sdktools.ParseInputError` — the same class.
+- **Zero kind — `sdktools.ErrorResult`, the execution class.** Everything where the request was well-formed and the environment could not serve it or the work failed: a missing registry/launcher/publisher/sink/proposer/executor in context ("not running inside a Conductor"), a publish/approval/proposer/reflect failure, `delegate` registration failure, `cancel_delegation`/`wait_for_*` on an unknown id, a `read_file` whose path does not exist. A **user** decision (`declare_plan` abandoned, `propose_goal` cancelled) is also the zero kind — it is not the model's call that was wrong.
+- **Registry-level classes** (not the tools' own): the registry's schema validation, disabled-tool, MCP-gating and delegation-catalog gates are `invalid_call`; its policy deny, judge block, user/silent/assisted denial, confirmation unavailable/timeout and pre-execute-hook failure keep the zero kind — see [README.md](README.md) (*Result classes at the pipeline's exits*).
+- **Guard:** a `go/parser` test in `core/tools` (`TestNoValidationErrorOnPlainErrorResult`) fails the build if any tool in the package reports a `validation error:` text through a plain `ErrorResult` or a bare `ToolResult{IsError: true}`.
+
+## Waiting Tools (`wait`, `wait_for_one`, `wait_for_all`)
+
+Three `system`-group tools give an agent a sanctioned way to pause or await a delegation. The table describes their baseline availability; the run's catalog and [Model Profiles](../model-profiles.md) determine which tools are advertised. An advertised wait bypasses group policy as a system tool. All three are registered in `RegisterBuiltinTools` right after `delegate`/`cancel_delegation` (item 15 above). See [ADR-136](../../decisions/136-wait-tools.md).
+
+| Tool | Input | Availability | Behaviour |
+| ---- | ----- | ------------ | --------- |
+| `wait` | `{seconds: number}` (required) | Every agent — Conductor, every subagent (plain and redelegating), plan-step executors and E2S | Blocks for `seconds` on a `time.Timer`, racing `ctx.Done()`. `seconds <= 0` (or missing) → `invalid_call` ("wait: seconds must be a positive number"). `seconds > 600` → clamped to **600** and the result names the clamp. Success → `Waited Ns.` (`Waited 2.5s.` for fractions) plus the clamp note ` (clamped from 1000s to the 600s maximum)`. A cancelled context returns `ctx.Err()` from `Execute` — never a "Waited" result. |
+| `wait_for_one` | `{delegate_id: string}` (required), `{timeout: number}` (seconds, optional) | Conductor and redelegating subagents (conductor-only set — see [conductor-tools.md](../../contracts/conductor-tools.md)) | Resolves the registry from context (nil → `ErrorResult` "wait_for_one: no delegation registry in context"). Unknown id → `ErrorResult` naming it (execution class). Then parks on the registry's `StateChanged()` broadcast until the delegation is terminal, the timeout expires, or the context is cancelled. |
+| `wait_for_all` | `{delegates: string[]}` (required, `minItems: 1`), `{timeout: number}` (optional) | same as `wait_for_one` | Same loop over every id: duplicates collapse, **every** unknown id is named in one `ErrorResult` before any waiting, and the call returns only when ALL ids are terminal. |
+
+**Timeout semantics (`wait_for_*`).** Default **120 s**; `timeout <= 0` → `invalid_call`; `timeout > 600` → clamped to **600** (mirrors `wait`'s cap so no waiting tool can park a run longer). Expiry is **not an error**: the result is `Still running after Ns: id (status), …` plus the hint to call the tool again or `cancel_delegation` — the delegations keep running and a second call picks them up where the first left off.
+
+**Terminal states.** A wait treats `completed`, `failed`, `cancelled` and `paused` as settled (`paused` is a recoverable checkpoint the Conductor must see, not something to wait through). The settled result carries one `### <id>` block per delegation with `Status:` and either `Output:` (completed / paused) or `Error:` (failed); `cancelled` renders `Status: cancelled` only. `IsError` is **false** for every settled outcome — a failed delegation is an observation about the subagent, not a failure of the wait.
+
+**Error classes** (the typed `ToolResult.ErrorKind`, [sp4rk `specs/contracts/tools.md`](https://github.com/v0lka/sp4rk/blob/main/specs/contracts/tools.md)): malformed input, non-positive `seconds`/`timeout` and an empty `delegates` array are `invalid_call` (the model's own request is unusable); a missing registry and unknown ids are plain `ErrorResult` with the **zero** kind (execution class — the request was well-formed, the environment could not serve it). A cancelled context is a Go error from `Execute`, not a tool result.
+
+**Wake-up signal.** `DelegationRegistry.StateChanged()` returns a broadcast channel that the registry closes on every `Complete`, `CompletePaused` and `Cancel` exit path (and on no other transition — `Register`/`Start` never signal). The wait loop takes the channel **before** reading state, so a transition can never land between the state read and the channel grab ([delegation.md](../orchestration/delegation.md) § Registry wake-up signal).
+
+**Breaker and timeout exemptions.** Blocking is the tools' job, so all three names are exempt by name from the executor's circuit breaker and repeat-identical-call breaker (`circuitBreakerExemptTools` / `repeatExemptTools`) and from the per-call tool timeout (`defaultToolCallTimeoutExemptTools`) in sp4rk, from the E2S tool-call ceiling (`core/e2s/tool_watchdog.go` — `wait` only, the other two never reach E2S), and all three are in `coreNonCacheableToolNames` (the eager tool-result cache behind `tool_result_read`) so a later read can never hand back a stale "Waited 5s." or a `wait_for_*` listing describing a registry state that has moved on; the sp4rk short-circuit replay is a whitelist the waits are not on, so a replay can never skip the wait itself. The `batch` pre-flight treats them like any other tool.
+
+**Prompt guidance.** `orchestrator_system.md` / `orchestrator_lite.md` and `e2s.md` / `e2s-lite.md` carry placeholders rendered by `prompts.SubstituteWaitingDirective` from the advertised tool set. The guidance names only the available waiting tools and is omitted when none are available (see [Model Profiles](../model-profiles.md)). The `delegate` tool's async result names `wait_for_one(delegate_id=…)` / `wait_for_all` ahead of `read_step_output`, and the sp4rk finish guard's pending-delegations nudge names them ahead of `read_step_output` too.
 
 ## Goal-Mode Tools (`propose_goal`, `declare_goal_status`, `declare_verification`)
 
@@ -236,6 +274,13 @@ The following are sp4rk engine primitives, documented in [the sp4rk builtins spe
 6. If the tool reads data from external sources (filesystem, web, subprocess), set `Untrusted: true` on `BaseTool` so output is wrapped before entering the LLM context
 7. Declare the tool's **capability group** — set `ToolGroup` on `BaseTool` (sp4rk builtins: pick from `tools/group.go`; c0wrk orchestration/infra tools: `sdktools.GroupSystem`, which requires security review). The group drives the tool's policy (`security.groups`), subagent budgets, and verifier sets; an undeclared group fails closed everywhere (ADR-024)
 8. If the tool is mutating (writes files, runs commands), it belongs to a mutating group (`local_write`, `execute`, `local_mcp`, `remote_mcp`, `remote_write`) whose default policy is `user_confirm`
+9. **Classify every error result** (ADR-137, see *Error Classes* above): an argument-contract check the tool runs on its own input returns `sdktools.InvalidCallResult("validation error: …")` (`invalid_call`); a decode failure returns `sdktools.ParseInputError(err)`; only a tool that ran and failed — or an environment that could not serve a well-formed request — uses `sdktools.ErrorResult` (zero kind). Never report a malformed call through a plain `ErrorResult` (the package's `go/parser` guard test rejects it)
+
+## Invariants
+
+- Registration places `wait`, `wait_for_one`, and `wait_for_all` immediately after `cancel_delegation`; the advertised set is selected separately by the run's catalog and [Model Profiles](../model-profiles.md).
+- Delegation waits mark subagent output untrusted, and missing registries and unknown IDs return execution-class errors.
+- Waiting guidance names only tools advertised for the run. Wait timeouts report the remaining work as a successful observation.
 
 ## Related Specs
 

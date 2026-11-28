@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react'
-import { Check, X, Loader2, AlertTriangle } from 'lucide-react'
+import { Check, X, Loader2, AlertTriangle, AlertCircle } from 'lucide-react'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { bookmarkKey } from '@/lib/bookmarks'
 import type { DisplayItem } from '@/types/messages'
@@ -13,13 +13,21 @@ import { EllipsisHint } from './shared/EllipsisHint'
 
 type ToolItem = Extract<DisplayItem, { kind: 'tool' }>
 
-function StatusIcon({ status }: { status: ToolItem['status'] }) {
+function StatusIcon({ status, errorKind }: { status: ToolItem['status']; errorKind?: ToolItem['errorKind'] }) {
   // `shrink-0` is required: inside a width-capped flex header the SVG is a flex
   // item, and for SVGs `min-width: auto` resolves to 0 (SVG has overflow:hidden),
   // so without `flex-shrink:0` the status glyph shrinks toward 0 the more the
   // title overflows — verified in headless Chromium (14px -> 7.77px without it).
   if (status === 'success') return <Check className="h-3.5 w-3.5 shrink-0 text-success" />
-  if (status === 'error') return <X className="h-3.5 w-3.5 shrink-0 text-destructive" />
+  // Error glyph distinction (ADR-137): a call rejected BEFORE the tool ran
+  // (`error_kind: invalid_call` — schema/argument contract, gated tool) is a
+  // fix-the-arguments problem, so it renders an exclamation circle instead of
+  // the red X that means "the tool ran and failed". Same destructive tint,
+  // same header, same body — only the glyph and its label differ.
+  if (status === 'error' && errorKind === 'invalid_call') {
+    return <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive" role="img" aria-label="Invalid tool call — fix the arguments" />
+  }
+  if (status === 'error') return <X className="h-3.5 w-3.5 shrink-0 text-destructive" role="img" aria-label="Tool call failed" />
   if (status === 'awaiting_confirmation') return <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
   return <Loader2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground animate-spin" />
 }
@@ -177,7 +185,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   if (!Body) {
     return (
       <div className="flex items-center gap-1.5 text-muted-foreground min-w-0">
-        <StatusIcon status={item.status} />
+        <StatusIcon status={item.status} errorKind={item.errorKind} />
         <Icon className={`h-3.5 w-3.5 shrink-0 ${item.status === 'error' ? 'text-destructive' : ''}`} />
         {titleNode}
         {cachedBadge}
@@ -193,7 +201,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
     <CollapsibleBlock
       icon={<Icon className={`h-3.5 w-3.5 shrink-0 ${item.status === 'error' ? 'text-destructive' : ''}`} />}
       label={titleNode}
-      statusIcon={<StatusIcon status={item.status} />}
+      statusIcon={<StatusIcon status={item.status} errorKind={item.errorKind} />}
       badge={<>{cachedBadge}{batchedBadge}{mcpBadge}</>}
       headerExtra={cacheRangeNode}
       revealId={bookmarkKey(item)}

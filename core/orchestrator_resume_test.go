@@ -11,6 +11,7 @@ import (
 	"github.com/v0lka/sp4rk/agent/router"
 	"github.com/v0lka/sp4rk/llm"
 	"github.com/v0lka/sp4rk/orchestration"
+	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // seedableRecordingCM embeds mockContextManager and additionally implements
@@ -379,5 +380,83 @@ func TestRequestResumeReroute_OneShotSemantics(t *testing.T) {
 	orch.ClearResumeReroute()
 	if orch.consumeResumeReroute() {
 		t.Fatal("consume after clear-nothing = true, want false")
+	}
+}
+
+// TestResume_AppliesModelProfilesToolFilter pins that the Resume path applies
+// the same Model Profiles tool filter as HandleMessage (specs/domains/
+// model-profiles.md: once per task, before the ReAct loop). The resumed
+// Conductor's first LLM request is the observable: with the narrowing on and
+// the wait knob off it carries only the pinned tool — neither the unpinned
+// write_file nor any wait tool — while with the master toggle off the full
+// registry surface (wait tools included) reaches the Conductor as before.
+func TestResume_AppliesModelProfilesToolFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		profile     ModelProfilesSettings
+		wantPresent []string
+		wantAbsent  []string
+	}{
+		{
+			name: "narrowing on + knob off: narrowed and wait-stripped",
+			profile: ModelProfilesSettings{Enabled: true, EssentialTools: ModelProfilesEssentialSettings{
+				Enabled: true, AlwaysPresent: []string{"bash_exec"}, WaitTools: false,
+			}},
+			wantPresent: []string{"bash_exec"},
+			wantAbsent:  []string{"write_file", ToolWait, ToolWaitForOne, ToolWaitForAll},
+		},
+		{
+			name:        "master off: untouched surface",
+			profile:     ModelProfilesSettings{},
+			wantPresent: []string{"bash_exec", "write_file", ToolWait, ToolWaitForOne, ToolWaitForAll},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry := sdktools.NewToolRegistry()
+			registry.Register(&mockTool{name: "bash_exec", description: "shell", group: sdktools.GroupExecute, result: sdktools.ToolResult{Content: "ok"}})
+			registry.Register(&mockTool{name: "write_file", description: "write", group: sdktools.GroupLocalWrite, result: sdktools.ToolResult{Content: "ok"}})
+			for _, wait := range []string{ToolWait, ToolWaitForOne, ToolWaitForAll} {
+				registry.Register(&mockTool{name: wait, description: "wait " + wait, group: sdktools.GroupSystem, result: sdktools.ToolResult{Content: "ok"}})
+			}
+			mockLLM := &mockLLMCaller{responses: []*llm.ChatResponse{executorFinishResponse("resumed")}}
+			o := NewOrchestrator(OrchestratorConfig{ModelProfiles: tc.profile}, OrchestratorDeps{
+				Router:         newCoreRouter(mockLLM, 5),
+				LLM:            mockLLM,
+				ToolExec:       registry,
+				ToolRegistry:   registry,
+				TokenCounter:   llm.NewSimpleTokenCounter(),
+				ContextFactory: testContextFactory,
+				Emitter:        &spyEmitter{},
+				CircuitBreaker: defaultCircuitBreakerConfig,
+			})
+			bb := orchestration.NewMapBlackboard()
+			bb.SetOriginalRequest("resume under a profile")
+			if _, err := o.Resume(context.Background(), bb, nil, "", nil, nil, ""); err != nil {
+				t.Fatalf("Resume failed: %v", err)
+			}
+
+			mockLLM.mu.Lock()
+			var advertised map[string]bool
+			if len(mockLLM.calls) > 0 {
+				advertised = make(map[string]bool, len(mockLLM.calls[0].Tools))
+				for _, td := range mockLLM.calls[0].Tools {
+					advertised[td.Name] = true
+				}
+			}
+			mockLLM.mu.Unlock()
+			if advertised == nil {
+				t.Fatal("the resumed Conductor never issued an LLM request")
+			}
+			for _, want := range tc.wantPresent {
+				if !advertised[want] {
+					t.Errorf("resumed Conductor tool set lacks %q; got %v", want, advertised)
+				}
+			}
+			for _, absent := range tc.wantAbsent {
+				if advertised[absent] {
+					t.Errorf("resumed Conductor tool set must not advertise %q; got %v", absent, advertised)
+				}
+			}
+		})
 	}
 }

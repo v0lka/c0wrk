@@ -12,6 +12,7 @@ Delegation is an **execution** mechanism, not a planning one. It has its own UI 
 
 - `core/tools/delegate.go` — `delegate` tool implementation
 - `core/tools/cancel_delegation.go` — `cancel_delegation` tool (async cancellation)
+- `core/tools/wait_delegation.go` — `wait_for_one` / `wait_for_all` tools (block on the registry's `StateChanged()` broadcast until async delegations settle; ADR-136)
 - `core/tools/delegation_registry.go` — Delegation Registry (active/completed delegations per Conductor run; the per-run in-memory view, not the durable record)
 - `core/units/units.go` — the durable per-unit record + `Ledger`/`Store` contract (`UnitRecord`, `UnitKind`, `UnitStatus`, `units.NewLedger`) — see [ADR-048](../../decisions/048-unified-recovery-ledger.md)
 - `core/persistent_blackboard.go` — `NewBlackboardLedger`, the mainline ledger constructor over a `PersistableBlackboard` (task from `TaskID()`, store from the optional `UnitStoreProvider`, cached ledger preferred)
@@ -51,15 +52,15 @@ Delegation is an **execution** mechanism, not a planning one. It has its own UI 
 | Field | Required | Description |
 | ----- | -------- | ----------- |
 | `tasks` | yes | Array of 1–16 delegation tasks (`maxDelegationBatchSize`; the schema's `maxItems` mirrors the constant). Multiple tasks with no `depends_on` between them form one wave and run concurrently under the shared `agents.max_parallel_subagents` limiter. |
-| `tasks[].id` | yes | Unique within this Conductor run. Used by `depends_on`, `read_step_output`, `cancel_delegation`. |
+| `tasks[].id` | yes | Unique within this Conductor run. Used by `depends_on`, `read_step_output`, `wait_for_one`, `wait_for_all`, `cancel_delegation`. |
 | `tasks[].summary` | yes | Short label emitted to the UI plan panel. |
 | `tasks[].task` | yes | Full task description. Convention: What/How/Where/Acceptance Criteria (same format as the prior plan-step description, so existing UI rendering works unchanged). |
 | `tasks[].acceptance_criteria` | no | Optional explicit list; if present, the subagent verifies before calling `finish`. |
 | `tasks[].tools` | no | Tool subset for the subagent, resolved by **capability group** (ADR-024). `"all"` (default) = full tool set minus Conductor-only tools; `"read-only"` = the `system ∪ local_read ∪ remote_read` groups, no MCP; array = group tokens (kebab-case: `execute`, `local-read`, `local-write`, `remote-read`, `remote-write`, `local-mcp`, `remote-mcp`, `system`) granted on top of the ALWAYS-included `system` group (finish, facts, checklist, meta tools). Unknown tokens fail closed — the delegation never launches. |
 | `tasks[].depends_on` | no | IDs of blocking delegations that must complete before this one starts. Used to express a DAG across multiple `delegate` calls within one Conductor run. `depends_on` can only reference **blocking** tasks — async tasks run in the background and cannot be depended upon. |
-| `tasks[].mode` | no | `"blocking"` (default): the tool result contains the subagent output. `"async"`: the tool result returns immediately with `delegation_id`; the Conductor reads results later via `read_step_output(id)`. |
+| `tasks[].mode` | no | `"blocking"` (default): the tool result contains the subagent output. `"async"`: the tool result returns immediately with `delegation_id`; the Conductor waits for the result with `wait_for_one` / `wait_for_all` (or reads it later via `read_step_output(id)`). |
 | `tasks[].max_steps` | no | Per-subagent ReAct iteration cap. 0 or absent = derived from routing complexity (`complexity × 30`, same formula as the Conductor via `stepsPerComplexity`). A Subagent Profile's `max-steps` (when > 0) overrides this field and the default. |
-| `tasks[].allow_redelegate` | no | `true` grants the subagent the `delegate` and `cancel_delegation` tools (depth-capped by `OrchestratorConfig.MaxRedelegationDepth`, default 2). A Subagent Profile with `allow-redelegate: true` overrides this field to `true` (upgrade-only). Default `false` (flat). The grant reaches **blocking** tasks only: an async task always takes the `launchAsync` path, which runs under `subagentCtx` with no child registry, so `allow_redelegate` on an async task grants nothing. |
+| `tasks[].allow_redelegate` | no | `true` grants the subagent the `delegate`, `cancel_delegation`, `wait_for_one` and `wait_for_all` tools (depth-capped by `OrchestratorConfig.MaxRedelegationDepth`, default 2). A Subagent Profile with `allow-redelegate: true` overrides this field to `true` (upgrade-only). Default `false` (flat). The grant reaches **blocking** tasks only: an async task always takes the `launchAsync` path, which runs under `subagentCtx` with no child registry, so `allow_redelegate` on an async task grants nothing. |
 | `tasks[].model` | no | Optional per-delegation model override ([ADR-123](../../decisions/123-per-task-model-override.md)): a full composite `provider/model` id (splits on the FIRST `/`, so HF-style model names stay expressible) routing THIS subagent to another provider. A bare name — or a composite with an empty bare part (`"provider/"`) — is rejected and fails the whole delegate call (ADR-122's mandatory-composite grammar). Precedence: an explicit task `model` wins over the resolved profile's `model:` pin, which wins over the session's active model (see [Model Override Resolution](#model-override-resolution)). Omit = the profile's pin, else the session's active model (unchanged legacy behavior). |
 | `tasks[].agent` | no | Name of a Subagent Profile (`<workspace>/.agents/agents/<name>/AGENT.md`). When set, the launcher resolves the profile and applies it: the profile body replaces the orchestrator core directive (the shared project-context prefix is preserved via `buildSpecializedSystemPrompt`), the profile's tool preference / `max-steps` / `allow-redelegate` override the task fields (an explicit task-level `model` wins over the profile's pin instead — see `tasks[].model`), and the profile's `skills:` frontmatter (when present) is activated for the subagent (see [Profile Required Skills](#profile-required-skills), [ADR-037](../../decisions/037-agent-profile-skills.md)). The profile's `model` (when set) additionally wraps the subagent caller per [ADR-122](../../decisions/122-subagent-model-provider-override.md) — applying only when the task carries no explicit `model` (ADR-123 precedence): the value MUST be a full composite `provider/model` id — it routes cross-provider via `agent.NewModelProviderOverrideCaller` after fail-closed delegate-time validation (the provider must be configured — `ModelOverrideValidator` — and a bare name, an empty bare part, or an empty provider name, is rejected outright; the subagent's compaction is sized to the honored override model). A dishonorable value reaching launch anyway (nil validator / direct test construction) is ignored with a WARN and the next link in the resolution chain takes over. Unknown name fails fast (delegate validation rejects it before any subagent launches, and `buildSubAgentTask` re-resolves it at launch). A profile whose `capabilities.agents` snapshot is `disabled` is refused at launch (`agentDelegationBlocked`, fail-closed) — see [../capabilities.md](../capabilities.md). Empty = no profile (the legacy behavior). |
 
@@ -126,7 +127,8 @@ delegate.Execute(ctx, input)
 │     ├─ Scoped emitter (subagent events flow to UI under the delegation ID)
 │     └─ (blocking + allow_redelegate only) runRedelegBlocking wraps the built
 │         task: a child Delegation Registry in a per-task context, and
-│         delegate/cancel_delegation re-added to the tool set (depth-capped)
+│         delegate/cancel_delegation/wait_for_one/wait_for_all re-added to
+│         the tool set (depth-capped)
 │
 ├─ 6. Dispatch (runWave):
 │     ├─ async tasks → launchAsync: one goroutine each, based on the
@@ -160,7 +162,8 @@ delegate.Execute(ctx, input)
        ├─ "## Delegation results" — per blocking task: its id with the
        │   completed output, or the failed status + error
        ├─ "## Async delegations launched" — each running id with a
-       │   read_step_output pointer
+       │   wait_for_one(delegate_id=…)/wait_for_all pointer first and a
+       │   read_step_output pointer as the pull alternative
        ├─ "## Delegations paused" — each cooperatively paused id (its partial
        │   trajectory is checkpointed and resumes with the task)
        └─ a trailing note naming the failed ids alongside a results section
@@ -320,6 +323,7 @@ type DelegationRegistry struct {
     order       []string // registration order; All() replays it, entries are never removed
     cancelFuncs map[string]context.CancelFunc
     doneChans   map[string]chan struct{} // goroutine SETTLEMENT signals (distinct from the status flip): Start stores one, every Complete/CompletePaused exit closes it exactly once; the auto-retry abandonment seam waits on it
+    changed     chan struct{}           // registry-wide wake-up broadcast for wait_for_one/wait_for_all: closed by notifyLocked on every Complete/CompletePaused/Cancel exit and replaced with a fresh open channel
     depth       int
     parentID    string               // stamps child-registry specs with the delegating step ID
     specSink    func(DelegationSpec) // durable unit-ledger writer, fired per RegisterTask
@@ -347,10 +351,11 @@ Operations:
 | `RegisterTask(t)` / `RegisterTaskKind(kind, t)` | Add a delegation — or a `plan_step` unit — as "pending" AND fire the spec sink; the registration path used by the delegate tool and the plan wave |
 | `Register(id, summary, dependsOn, mode)` | Add a new delegation as "pending" with NO spec sink (errors on duplicate ID) — the delegate duplicate-guard replay path |
 | `Start(id, cancelFunc)` | Mark "running", store the cancellation handle |
-| `Complete(id, output, err, steps)` | Mark "completed" or "failed", store output/error/steps |
-| `CompletePaused(id, output, steps)` | Mark "paused" (a cooperative-pause checkpoint distinct from `Complete`), store the partial trajectory/steps |
+| `Complete(id, output, err, steps)` | Mark "completed" or "failed", store output/error/steps. Every exit path (unknown id, terminal-precedence early return, real completion) notifies the wake-up broadcast first |
+| `CompletePaused(id, output, steps)` | Mark "paused" (a cooperative-pause checkpoint distinct from `Complete`), store the partial trajectory/steps. Notifies the wake-up broadcast on every exit path |
 | `Done(id)` | Return the goroutine-settlement channel for a delegation (`Start` stores it; every `Complete`/`CompletePaused` exit closes it once) — what the auto-retry abandonment seam waits on |
-| `Cancel(id)` | Cancel via the stored CancelFunc, mark "cancelled" |
+| `StateChanged() <-chan struct{}` | Return the current wake-up broadcast channel — it closes on the next exit from `Complete`, `CompletePaused`, or `Cancel`, even if state did not change; `wait_for_one` and `wait_for_all` park on it |
+| `Cancel(id)` | Cancel via the stored CancelFunc, mark "cancelled". Notifies the wake-up broadcast on every exit path (it is one of the three settling transitions a waiter must observe) |
 | `Get(id)` | Read a delegation (used by `read_step_output`) |
 | `ListPending()` | Return IDs of all pending/running delegations (used by `finish` join check) |
 | `Has(id)` | Report whether a delegation ID is registered |
@@ -360,23 +365,43 @@ Operations:
 
 Child registries (for `allow_redelegate`) are created at an incremented depth via `NewDelegationRegistryWithDepth(depth)`; the launcher checks `registry.Depth() >= OrchestratorConfig.MaxRedelegationDepth` before building a redelegating subagent.
 
+#### Registry wake-up signal (`StateChanged()`)
+
+The registry owns one broadcast channel, `changed`, created open by both constructors. `StateChanged()` returns it under the lock; `notifyLocked()` — called on **every exit path** of `Complete`, `CompletePaused` and `Cancel` (unknown id and already-terminal early returns included, via `defer` ahead of the unlock) — closes it and installs a fresh open channel. Closing (rather than sending) is what makes it a broadcast: any number of waiters holding the same channel wake on one transition, with no per-waiter registration and no buffering. `Register` and `Start` never signal — neither settles anything a waiter is waiting on.
+
+`wait_for_one`/`wait_for_all` (`core/tools/wait_delegation.go`) consume it with this ordering:
+
+```
+for {
+    changed := registry.StateChanged()      // take the channel FIRST
+    if every awaited id is terminal { break }
+    select {
+    case <-changed:                          // a transition — loop and re-read
+    case <-timer.C:                          // timeout → non-error still-running listing
+    case <-ctx.Done():                       // run cancelled → return ctx.Err()
+    }
+}
+```
+
+Taking the channel **before** reading state is the lost-wakeup guard: a transition that lands between a state read (not terminal yet) and a channel grab would close the *previous* channel and leave the waiter parked on the fresh, open one until the next transition or its timeout. With the channel first, the transition either closes the channel the waiter already holds or happened before it was taken — and the state read sees it. A waiter therefore wakes at most once per transition and always re-reads state before blocking again; a spurious wake-up (a transition on an unrelated delegation) is harmless and costs one `Get` per awaited id.
+
 ### Finish Guard Semantics
 
 When the Conductor calls `finish`:
 
 1. Before accepting finish, the executor consults its finish guard (`Executor.SetFinishGuard`, installed by the sp4rk Conductor), which checks the Delegation Registry for pending async delegations.
 2. If any exist and none have been cancelled via `cancel_delegation`:
-   - The guard rejects finish with an error: "you have N pending async delegation(s): <ids>. Call cancel_delegation for each if you no longer need them, or wait for them to complete via read_step_output before calling finish"
+   - The guard rejects finish with an error naming the pending ids and the two ways out: wait for them with `wait_for_all(ids)` / `wait_for_one(id)` (or read a settled result via `read_step_output`), or call `cancel_delegation` for each one that is no longer wanted.
    - The executor injects a nudge carrying that error and continues the loop — finish is not accepted, and nothing joins or waits.
 3. If all async delegations are completed, failed, or cancelled: `finish` proceeds normally.
 
-This prevents the Conductor from abandoning background work silently. The gate is a guard-level rejection (the executor nudges and retries), not a join/wait and not a pipeline-level structural gate.
+This prevents the Conductor from abandoning background work silently. The gate is a guard-level rejection (the executor nudges and retries), not a join/wait and not a pipeline-level structural gate — the *waiting* itself is the model's explicit `wait_for_*` call, never something the guard does on its behalf.
 
 ### Recursive Delegation
 
 When `allow_redelegate: true`:
 
-- The subagent receives `delegate` and `cancel_delegation` in its tool set.
+- The subagent receives `delegate`, `cancel_delegation`, `wait_for_one` and `wait_for_all` in its tool set (re-added by `runRedelegBlocking`, with their real registry descriptors, exactly like `delegate`) AND in its advertised set (the leg hands the same descriptors to `buildSubAgentTask` as the advertised extra), so the child's Waiting guidance names the settle waits it can call.
 - A child Delegation Registry is injected into the subagent context with `depth = parent_depth + 1`.
 - The launcher checks `registry.Depth() >= OrchestratorConfig.MaxRedelegationDepth` (default 2) before building the subagent. At the cap, the delegation fails with a descriptive error.
 - Redelegating subagents are launched individually (not through `RunSubAgentsParallel`) because each needs its own per-task context with the child registry.
@@ -394,7 +419,7 @@ Every non-redelegating launch path runs under `subagentCtx` (`core/conductor.go`
 
 ### Subagent Dispatch Catalog
 
-The descriptor strip shapes what the model SEES; the **dispatch catalog** (`core/tools/delegation_catalog.go`, Gate 2c in `ToolRegistry.Execute`) shapes what actually DISPATCHES. Each subagent's tool executor is wrapped in `delegationCatalogToolExec`, which labels every call context with `tools.WithDelegationCatalog` carrying exactly the advertised descriptor set (`resolveTaskTools` output; the redelegating path extends it by `delegate`/`cancel_delegation`, keyed on the delegation launcher's presence in the context — the same signal that makes them functional). The registry refuses any name outside the catalog ahead of the system-group bypass, fail-closed (a carried-but-empty catalog blocks everything), so the smuggled channels — a `batch` sub-call, a conductor-only tool called by bare name, a hallucinated tool — all die at dispatch instead of executing under the session's policy gates. Contexts without a catalog stay unrestricted: the Conductor itself and the E2S loop are self-consistent (the set the prompt advertises IS the registry they dispatch into), each with its own grant/validation mechanism. The goal verifier's own pass is the third labeled conduit: `defaultGoalVerifier` wraps the shared `deps.toolExec` with the same decorator, cataloging the verifier's filtered descriptor set (`verifierToolFilter`/`verifierReDerivationToolFilter` output), so a smuggled mutating call — a hidden `write_file`, or `delegate` in executable mode — is refused at dispatch, not merely absent from the prompt. The verifier's delegations re-wrap per child in `buildSubAgentTask`, and TWO mechanisms keep each child's own grant authoritative at any depth: the launcher's context builders strip an INHERITED label (`subagentCtx`/`redelegTaskCtx` call `tools.ClearDelegationCatalog` — the catalog the verifier's decorator wrote onto its own `delegate` tool call otherwise rides Launch downward into the child's tool-call contexts and would be enforced by Gate 2c as if it were the child's grant), and the decorator is first-writer-wins (it writes only when no catalog is present, so the nested verifier wrap never overwrites the label the child's own wrap already wrote). A verifier-delegated child therefore dispatches under its own grant in both directions: never able to fire verifier-only names, never gated by the narrower verifier set.
+The descriptor strip shapes what the model SEES; the **dispatch catalog** (`core/tools/delegation_catalog.go`, Gate 2c in `ToolRegistry.Execute`) shapes what actually DISPATCHES. Each subagent's tool executor is wrapped in `delegationCatalogToolExec`, which labels every call context with `tools.WithDelegationCatalog` carrying exactly the advertised descriptor set (`resolveTaskTools` output; the redelegating path extends it by `delegate`/`cancel_delegation`/`wait_for_one`/`wait_for_all` — the same four names the leg re-adds to the executor's tool list and passes as the advertised extra to `buildSubAgentTask`, keyed on the delegation launcher's presence in the context — the same signal that makes them functional). The registry refuses any name outside the catalog ahead of the system-group bypass, fail-closed (a carried-but-empty catalog blocks everything), so the smuggled channels — a `batch` sub-call, a conductor-only tool called by bare name, a hallucinated tool — all die at dispatch instead of executing under the session's policy gates. Contexts without a catalog stay unrestricted: the Conductor itself and the E2S loop are self-consistent (the set the prompt advertises IS the registry they dispatch into), each with its own grant/validation mechanism. The goal verifier's own pass is the third labeled conduit: `defaultGoalVerifier` wraps the shared `deps.toolExec` with the same decorator, cataloging the verifier's filtered descriptor set (`verifierToolFilter`/`verifierReDerivationToolFilter` output), so a smuggled mutating call — a hidden `write_file`, or `delegate` in executable mode — is refused at dispatch, not merely absent from the prompt. The verifier's delegations re-wrap per child in `buildSubAgentTask`, and TWO mechanisms keep each child's own grant authoritative at any depth: the launcher's context builders strip an INHERITED label (`subagentCtx`/`redelegTaskCtx` call `tools.ClearDelegationCatalog` — the catalog the verifier's decorator wrote onto its own `delegate` tool call otherwise rides Launch downward into the child's tool-call contexts and would be enforced by Gate 2c as if it were the child's grant), and the decorator is first-writer-wins (it writes only when no catalog is present, so the nested verifier wrap never overwrites the label the child's own wrap already wrote). A verifier-delegated child therefore dispatches under its own grant in both directions: never able to fire verifier-only names, never gated by the narrower verifier set.
 
 `subagentCtx` also detaches the trajectory store: the parent holder backs the task checkpoint and its sync guard is length-monotonic, so a longer foreign sync would REPLACE the parent trajectory and suppress the parent's later syncs — corrupting the checkpoint. Every subagent executor therefore gets a fresh in-memory holder; subagent steps are transient and never enter the parent task checkpoint (see [session-lifecycle.md](../session-lifecycle.md#task-trajectory-persistence)).
 
@@ -405,6 +430,12 @@ The redelegating path bypasses `subagentCtx` (it must keep the delegation machin
 An async delegation is based on the RUN-scoped context (`conductorLauncher.asyncBaseCtx`), not the transient tool-call context it was dispatched under: the executor's per-tool watchdog cancels the tool-call context the moment `delegate` returns, which would tear the just-launched background subagent down before it does any work. The run context outlives the call yet is still cancelled with the task, so the delegation survives the `delegate` call and a cooperative pause, and dies with a task cancel or the run.
 
 Every dispatch path — the plan wave, the blocking fan-out (`runSubAgentsParallel`) and the per-task async launches (`launchAsync`) — acquires a slot from the SAME launcher-wide limiter (`subagentSlots`, capacity `agents.max_parallel_subagents`; config load resolves <= 0 to 4, while a negative value reaching the launcher directly leaves the limiter unlimited), so the cap holds across paths running concurrently, not once per call. No slot-holder can itself delegate (plan waves run under `subagentCtx`; blocking dispatch splits redelegating tasks out to the ungated path), so an active slot never waits on a nested launch for a slot it is itself holding — the shared limiter cannot deadlock on nested delegation.
+
+#### Waiting for async delegations (`wait_for_one` / `wait_for_all`) instead of polling
+
+The Conductor's sanctioned way to obtain an async delegation's result is a **blocking wait**, not a poll: `wait_for_one(delegate_id)` parks on the registry's wake-up broadcast until that delegation is terminal and returns its `### id` block (`Status:` + `Output:`/`Error:`); `wait_for_all(delegates)` does the same for every listed id and returns once the LAST one settles. Both are Conductor-only system tools (re-added on the redelegating path together with `delegate`), share a default timeout of 120 s (cap 600 s), and treat a timeout as a **non-error** `Still running after Ns: id (status), …` listing with the hint to call again or `cancel_delegation` — so a long-running delegation costs the Conductor one cheap re-wait, never a failure. Unknown ids are an error that names every one of them before any waiting. Both waits carry `Untrusted: true` exactly like the blocking `delegate` result (ASI07): the settled output is a subagent's verbatim text and gets the same `<untrusted-content>` wrapping, so moving the async lifecycle from `delegate` to `wait_for_*` opened no injection gap. A settle transition that races the timeout reports the settled listing — never an empty `Still running after Ns: .` line naming nothing.
+
+What this replaces: `bash_exec("sleep N")` followed by `read_step_output` in a loop — a shell call per probe, blind to the actual settle time, and a cached/partial read when the probe lands early. `read_step_output` remains the *pull* path for a delegation the Conductor already knows has settled (a resumed task, an auto-resume wave) and is what the `delegate` result names as the alternative. A `wait(seconds)` is the wall-clock pause for processes outside the delegation registry (a dev server warming up) and must never be used to wait for a delegation — the delegation may settle early or late, and only `wait_for_*` observes the settle. Bounds, status semantics and error classes: [builtins.md](../tool-system/builtins.md#waiting-tools-wait-wait_for_one-wait_for_all).
 
 ### Dependency Context Injection
 
@@ -434,7 +465,7 @@ Dependencies with an empty output contribute nothing. The **combined** context i
 - **Subagent returns error**: same as above.
 - **Subagent context cancelled** (via `cancel_delegation` or parent cancellation): stored as `Status: "cancelled"`; no error propagated to the Conductor (cancellation is intentional).
 - **Paused checkpoint cannot seed the ContextManager**: `buildSubAgentTask` returns a descriptive error before launch; the checkpoint remains intact and is not replaced by a fresh run.
-- **Validation failure** (duplicate ID, cycle, unsatisfiable `depends_on`, unknown agent, malformed `tools`, an invalid model override — a bare/unknown-provider task `model` or profile pin, or a half-empty composite): the `delegate` tool call returns `sdktools.ErrorResult` (`IsError: true`) with a descriptive message; no subagents launch. The `allow_redelegate` DEPTH cap is enforced later, at dispatch: `runRedelegBlocking` fails that one task (`Status: "failed"` with the cap error, reported as text) while the rest of the batch still runs.
+- **Validation failure** (duplicate ID, cycle, unsatisfiable `depends_on`, unknown agent, malformed `tools`, an invalid model override — a bare/unknown-provider task `model` or profile pin, or a half-empty composite): the `delegate` tool call returns `sdktools.InvalidCallResult` (`IsError: true`, `ErrorKind: invalid_call` — the model mis-called the tool, [ADR-137](../../decisions/137-tool-error-classes.md)) with a descriptive message; no subagents launch. The `allow_redelegate` DEPTH cap is enforced later, at dispatch: `runRedelegBlocking` fails that one task (`Status: "failed"` with the cap error, reported as text) while the rest of the batch still runs.
 - **Dependency failed**: a task whose `depends_on` includes a failed or cancelled delegation fails immediately within the same `delegate` call (Launch) with reason "delegation del_X: dependencies could not be satisfied"; it is marked "failed" and does not run. There is no later-trigger path — unsatisfiable pending tasks do not linger awaiting a future `delegate` call or `read_step_output`.
 
 ## Invariants
@@ -449,10 +480,13 @@ Dependencies with an empty output contribute nothing. The **combined** context i
 - The durable **unit ledger** is the recovery source of truth. The `conductorLauncher` is its single writer; `Resume` enumerates it and settles every non-terminal **mainline** unit uniformly (paused → relaunch seeded, pending/running/**interrupted** → relaunch fresh, terminal → replay), reconciling each ledger status against the blackboard outcome and any stored checkpoint first. An ISOLATED context's units (the goal verifier's namespace) are never relaunched by that funnel — the loop that owns them re-derives the pass — so an isolated outcome can never land on the live task blackboard. An `interrupted` unit is never marked failed without a relaunch attempt, and a cancellation is recorded as `interrupted` (not `failed`) so abandoned work is recovered on either kind of exit (see [Durable Unit Ledger and Resume Relaunch](#durable-unit-ledger-and-resume-relaunch)).
 - A transient delegation failure settles the unit at most once, after at most one automatic re-launch, and the ledger never observes failed→running: the first attempt's own outcome is persisted nowhere, while its child delegations are cancelled and settle terminal (`interrupted`) before the re-launch (see [Transient Auto-Retry of Blocking Delegations](#transient-auto-retry-of-blocking-delegations)).
 - The `system` group (agent-infrastructure/meta tools) is always included in a subagent's toolset regardless of the `tools` field; toolsets resolve from capability groups via `resolveTaskTools` (`core/conductor.go`) — see [ADR-024](../../decisions/024-group-policies.md).
-- `delegate`, `cancel_delegation` are available to a subagent only when `allow_redelegate` is true; every launch path strips the Conductor-only tools AND the goal-loop actor tools (`stripSubagentTools` = `StripGoalModeTools(stripConductorOnlyTools(...))`), so `declare_plan`, `execute_plan`, `reflect`, `propose_goal`, `declare_goal_status` and `declare_verification` never reach a subagent.
+- `delegate`, `cancel_delegation`, `wait_for_one`, `wait_for_all` are available to a subagent only when `allow_redelegate` is true; every launch path strips the Conductor-only tools AND the goal-loop actor tools (`stripSubagentTools` = `StripGoalModeTools(stripConductorOnlyTools(...))`), so `declare_plan`, `execute_plan`, `reflect`, `propose_goal`, `declare_goal_status` and `declare_verification` never reach a subagent. Plain `wait` is not conductor-only and reaches every agent.
+- Every settling registry transition (`Complete`, `CompletePaused`, `Cancel`) closes the `StateChanged()` broadcast on every exit path, and only those three do: a `wait_for_*` call parked on the channel therefore wakes exactly once per transition and always observes the settle of an id it awaits (it takes the channel before reading state). A transition added to the registry without `notifyLocked()` is a defect — it would park a waiter until its timeout.
+- `wait_for_*` report every settled delegation as a non-error: completed, failed, cancelled and paused all return `IsError: false` with the delegation's own `Status:` line; only a malformed request (`invalid_call`) or an unknown id / missing registry (zero kind) is an error result. A timeout is a non-error still-running listing, and a cancelled run is `ctx.Err()` from `Execute`.
+- The plain `wait` tool reports success only for a wait that happened: `seconds <= 0` is `invalid_call`, a cancelled context returns `ctx.Err()`, and it is never replayed from cache — not on sp4rk's short-circuit whitelist, and in `coreNonCacheableToolNames` so the eager `tool_result_read` store never hands back "Waited Ns." without the wait.
 - Recursive delegation depth never exceeds `OrchestratorConfig.MaxRedelegationDepth`.
 - The Delegation Registry is scoped to a single Conductor run (or a single subagent run for child registries); it does not persist across sessions.
-- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, installed by the sp4rk Conductor) errors while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once each pending delegation has been cancelled or completed; there is no implicit join/wait.
+- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, installed by the sp4rk Conductor) errors while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once each pending delegation has been cancelled or completed; there is no implicit join — waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
 - Subagent success requires `result.Finished` with NEITHER `result.Output` NOR `result.Summary` matching `DetectToolCallSyntaxInContent` (a stop-tool termination carries the model's prose in `Summary` while `Output` holds only the tool's confirmation) — defense-in-depth inside sp4rk's `RunSubAgent`.
 
 ## Related Specs
@@ -462,6 +496,7 @@ Dependencies with an empty output contribute nothing. The **combined** context i
 - [executor.md](executor.md) — the ReAct loop primitive shared by Conductor and subagents
 - [README.md](README.md) — orchestration overview
 - [../../contracts/conductor-tools.md](../../contracts/conductor-tools.md) — Conductor tool surface contract
+- [../../decisions/136-wait-tools.md](../../decisions/136-wait-tools.md) — the waiting tools (`wait`, `wait_for_one`, `wait_for_all`), the registry's `StateChanged()` wake-up broadcast and why async results are awaited rather than polled
 - [../../decisions/128-auto-resend-network-errors.md](../../decisions/128-auto-resend-network-errors.md) — the transient provider class this domain's auto-retry consumes (`core.IsTransientProviderError`, defined once in `core/delegation_retry.go` and consumed by both this auto-retry and the task-level resend in `backend/session/manager_auto_retry.go`); [../../domains/llm-providers.md](../llm-providers.md) § Automatic Resend is the provider-side domain view
 - [../../decisions/122-subagent-model-provider-override.md](../../decisions/122-subagent-model-provider-override.md) — the profile `model:` override (composite `provider/model`, delegate-time fail-closed validation, CM calibration) applied by this tool
 - [../../decisions/123-per-task-model-override.md](../../decisions/123-per-task-model-override.md) — the per-task `model` override (precedence task > profile > session, the same source-labeled validator, resume-safe defensive re-check, badge visibility rule) resolving on top of the ADR-122 pin — see [Model Override Resolution](#model-override-resolution)

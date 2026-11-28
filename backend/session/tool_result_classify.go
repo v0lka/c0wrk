@@ -1,6 +1,10 @@
 package session
 
-import "strings"
+import (
+	"strings"
+
+	sdktools "github.com/v0lka/sp4rk/tools"
+)
 
 // invalidToolCallPrefixes classify a tool result as an "invalid tool call"
 // (malformation or argument-validation rejection, never runtime/policy
@@ -48,4 +52,23 @@ func isInvalidToolCall(content string) bool {
 		}
 	}
 	return false
+}
+
+// classifyInvalidToolCall decides whether a tool result counts as an
+// "invalid tool call" for the quality metrics (agent_metrics.invalid_tool_calls
+// and the execution window's counter). The engine's typed class wins when it
+// stamped one (ADR-137): invalid_call counts and execution does not — the
+// text is never consulted, so a typed execution failure whose prose happens
+// to match the heuristic is NOT counted and a typed invalid_call whose prose
+// does not match it IS counted. Only an unclassified (zero-kind) result —
+// ErrorResult, a legacy emitter, a host that predates the kind seam — falls
+// back to the string heuristic above.
+func classifyInvalidToolCall(kind sdktools.ToolErrorKind, content string) bool {
+	switch kind {
+	case sdktools.ToolErrorInvalidCall:
+		return true
+	case sdktools.ToolErrorExecution:
+		return false
+	}
+	return isInvalidToolCall(content)
 }

@@ -32,9 +32,13 @@ var ErrE2SModeDisabled = errors.New("e2s: E2S mode is disabled — enable experi
 // the E2S catalog: E2S is self-sufficient (the Σ checklist replaces the plan
 // machinery and it does not delegate), so those tools — and the step-store
 // readers that only serve launched subagents — have no consumer here. The
-// blackboard memory stores (store_fact, search_facts, read_attachment) stay:
-// they are E2S's external memory. See specs/domains/e2s.md. Literal names (no
-// exported constant) — same convention as verifierExcludedToolNames.
+// delegation-settle waits (wait_for_one/wait_for_all) go with delegate: with
+// no delegation registry in an E2S context they could only error; plain
+// `wait` STAYS — E2S has no shell-sleep workaround to fall back on, and the
+// E2S watchdog exempts it by name. The blackboard memory stores (store_fact,
+// search_facts, read_attachment) stay: they are E2S's external memory. See
+// specs/domains/e2s.md and ADR-136. Same convention as
+// verifierExcludedToolNames.
 var e2sStrippedToolNames = map[string]struct{}{
 	"declare_plan":          {},
 	"execute_plan":          {},
@@ -43,6 +47,8 @@ var e2sStrippedToolNames = map[string]struct{}{
 	"reflect":               {},
 	"delegate":              {},
 	"cancel_delegation":     {},
+	ToolWaitForOne:          {},
+	ToolWaitForAll:          {},
 	"read_step_output":      {},
 	"list_step_outputs":     {},
 	"read_final_result":     {},
@@ -75,8 +81,11 @@ var e2sCorePresetGroups = map[sdktools.ToolGroup]struct{}{
 }
 
 // e2sCorePresetTools are the system-group plumbing the E2S protocol depends on
-// (memory trio, batch/tool_result_read, ask_user); the rest of the system
-// group stays out unless re-included via e2s.tools.allow. See specs/domains/e2s.md.
+// (memory trio, batch/tool_result_read, ask_user, and the wall-clock `wait`:
+// both E2S prompts tell the model to pause with `wait(seconds)` and never
+// with a shell sleep, so the default preset must admit it — ADR-136); the
+// rest of the system group stays out unless re-included via e2s.tools.allow.
+// See specs/domains/e2s.md.
 var e2sCorePresetTools = map[string]struct{}{
 	"batch":            {},
 	"tool_result_read": {},
@@ -84,6 +93,7 @@ var e2sCorePresetTools = map[string]struct{}{
 	"store_fact":       {},
 	"search_facts":     {},
 	"read_attachment":  {},
+	"wait":             {},
 }
 
 // filterE2SToolsByConfig applies the e2s.tools narrowing to the raw
@@ -165,10 +175,21 @@ func (a *e2sRegistryAdapter) List() []sdktools.ToolDescriptor {
 
 func (a *e2sRegistryAdapter) Execute(ctx context.Context, name string, input json.RawMessage) (sdktools.ToolResult, error) {
 	if _, ok := a.allowed[name]; !ok {
-		return sdktools.ErrorResult("e2s: tool %q is not available in E2S mode (plan, delegation, and goal-loop tools are disabled; the state Σ and its checklist replace them)", name), nil
+		// A name outside the filtered catalog is a model misuse of the tool
+		// surface — the same class as the registry's unknown-tool refusal
+		// (ADR-137: "a name that resolved to no tool" is invalid_call). The
+		// loop pre-validates only KNOWN schemas, so a hallucinated or stripped
+		// name reaches this branch and must carry the typed class, or the
+		// tool card shows the legacy red X and the typed-first metric never
+		// counts it.
+		return sdktools.InvalidCallResult("e2s: tool %q is not available in E2S mode (plan, delegation, and goal-loop tools are disabled; the state Σ and its checklist replace them)", name), nil
 	}
 	if a.inner == nil {
-		return sdktools.ErrorResult("e2s: no tool registry configured"), nil
+		// An environment failure (the orchestrator was built without an
+		// executor): no argument change can fix it, so it is the execution
+		// class — stamped explicitly, the same classification the loop's own
+		// nil-registry branch uses (core/e2s/loop.go).
+		return sdktools.ToolResult{Content: "e2s: no tool registry configured", IsError: true, ErrorKind: sdktools.ToolErrorExecution}, nil
 	}
 	return a.inner.Execute(ctx, name, input)
 }
@@ -205,6 +226,27 @@ func (e *e2sStatePersistingEmitter) E2SState(data map[string]any) {
 		e.onState(data)
 	}
 }
+
+// ToolResultWithKind forwards the result's typed error class when the wrapped
+// emitter implements the optional kind seam, and degrades to the base
+// ToolResult call otherwise. The E2S loop type-asserts the seam on the
+// OUTERMOST emitter (the one e2s.New received), and neither core.Emitter nor
+// the embedded agent.Events carries the method — it is not promoted through
+// the embedded interface — so a wrapper without this method would make every
+// E2S result fall back to the class-less base call: the persisted trajectory
+// would say invalid_call while the live event, agent_metrics and the tool
+// card all say `execution` (ADR-137). Mirrors loggingEmitter's forwarding.
+func (e *e2sStatePersistingEmitter) ToolResultWithKind(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind) {
+	if withKind, ok := e.Emitter.(e2s.ToolResultKindEmitter); ok {
+		withKind.ToolResultWithKind(stepNum, callIdx, resultLen, preview, isError, kind)
+		return
+	}
+	e.ToolResult(stepNum, callIdx, resultLen, preview, isError)
+}
+
+// The E2S wrapper must itself satisfy the loop's kind seam — see
+// ToolResultWithKind.
+var _ e2s.ToolResultKindEmitter = (*e2sStatePersistingEmitter)(nil)
 
 // e2sStatePersister is the optional TaskPersistence capability behind E2S
 // state checkpointing, implemented by the backend task adapter; core stays

@@ -394,7 +394,7 @@ export async function createModelProfile(baseId: string, name: string): Promise<
   }
 }
 
-/** Partially update a CUSTOM profile (name and/or the 25 knob values). */
+/** Partially update a CUSTOM profile (name and/or the 26 knob values). */
 export async function updateModelProfile(id: string, req: ModelProfileUpdateRequest): Promise<void> {
   try {
     const app = getApp()

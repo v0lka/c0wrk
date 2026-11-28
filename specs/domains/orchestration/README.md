@@ -229,12 +229,15 @@ HandleMessage(ctx, message, sessionID, opts)
 │     ├─ System prompt = orchestrator core + family overlay + verification
 │     │   mandate + workspace + env + active skills (verbatim) +
 │     │   Conductor tool guidance (delegate, declare_plan, execute_plan,
-│     │   reflect, ask_user)
+│     │   reflect, ask_user) + the waiting guidance for wait /
+│     │   wait_for_one / wait_for_all, rendered from the ADVERTISED set
+│     │   (ADR-136 — never a static line naming a stripped tool)
 │     ├─ Tool set = file ops + search + system-group tools (ask_user, finish,
 │     │   store_fact, search_facts, update_checklist, declare_step_complete,
 │     │   read_step_output, list_step_outputs, read_final_result,
-│     │   semantic_search) + Conductor tools (delegate,
-│     │   declare_plan, execute_plan, reflect, cancel_delegation)
+│     │   semantic_search, wait) + Conductor tools (delegate,
+│     │   declare_plan, execute_plan, reflect, cancel_delegation,
+│     │   wait_for_one, wait_for_all)
 │     │   (semantic_search is the ONLY tool NoProjectDisabledTools excludes
 │     │   in No-Project (CHAT) mode, applied by ListFiltered — ripgrep and
 │     │   glob stay available under the normal security.groups policies)
@@ -278,8 +281,8 @@ There is no `executionMode` toggle. The Conductor chooses its own granularity ba
 - Exactly one Conductor `Executor.Run` instance owns a given task from start to finish.
 - **Goal mode is a turn-of-Conductors, not one long-lived executor.** When `opts.Goal`, `runGoalLoop` iterates: each turn launches a fresh `Executor.Run` via `RunConductor`, reusing the normal continuation-trajectory mechanism so dialogue context persists across the turn boundary. Goal mode runs on BOTH a fresh task (`opts.TaskID == ""`) and a continuation (`opts.TaskID != ""`); on a continuation the prior task's blackboard is restored and the agent derives a fresh goal against the inherited facts/history. Routing is decided once at the top of `runGoalLoop` (before derivation) and inherited unchanged by every turn; no turn re-routes. The loop holds the single-flight guard for its whole run; `PauseSession` releases it by stopping the in-flight conductor at the next step boundary (the task is persisted as paused; the goal stays `active`). See [../goal-mode.md](../goal-mode.md).
 - **E2S mode owns its loop and never mixes with the Conductor.** When `opts.E2S`, `runE2SLoop` runs on raw sp4rk primitives — no `Executor`, no Conductor, no router — with the `e2s_step` meta-tool as the model's only protocol surface. `opts.E2S` + `opts.Goal` together are rejected with `ErrE2SGoalConflict` (the E2S branch is checked first, so a conflict can never be silently swallowed by the goal branch). Plan-workflow, delegation and goal-only tools are stripped from the E2S catalog (`e2sStrippedToolNames` + `tools.StripGoalModeTools`); step-limit exhaustion maps to `ExecutionStatusPartial` (a resumable checkpoint, not a failure). See [../e2s.md](../e2s.md).
-- The Conductor has `ask_user`, `declare_plan`, `execute_plan`, `reflect`, `delegate`, `cancel_delegation`, `finish` available in the desktop wiring (they are `system`-group tools — bypass policy; ADR-024). `ask_user` is registered only when `core/tools.BuiltinToolsConfig.AskUserFunc` is non-nil; every other tool in that set is unconditional.
-- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, set by the sp4rk Conductor) returns an error while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once every pending delegation completes or is cancelled via `cancel_delegation` — there is no implicit join, nothing waits.
+- The Conductor has `ask_user`, `declare_plan`, `execute_plan`, `reflect`, `delegate`, `cancel_delegation`, `wait`, `wait_for_one`, `wait_for_all`, `finish` available in the desktop wiring (they are `system`-group tools — bypass policy; ADR-024; the three waiting tools are ADR-136 — `wait` for every agent, the two settle waits conductor-only). `ask_user` is registered only when `core/tools.BuiltinToolsConfig.AskUserFunc` is non-nil; every other tool in that set is unconditional.
+- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, set by the sp4rk Conductor) returns an error while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once every pending delegation completes or is cancelled via `cancel_delegation` — there is no implicit join; waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
 - `ExecutionResult.Status` is the typed success contract: success | partial | failed | aborted | cancelled | paused. Callers consult it instead of parsing Output.
 - MCP selections are durable, monotonic task-owned server names; both HandleMessage and Resume prepare names and one current mode snapshot before execution (Resume before its plan/delegate wave), sharing the gate with E2S, subagents, verifier and registry dispatch. Persistence failures preserve the task for retry, without fresh fallback. See [../tool-system/mcp-gateway.md](../tool-system/mcp-gateway.md#mention-gating-manual-mode).
 - Blackboard is created once per first message and restored for continuations.

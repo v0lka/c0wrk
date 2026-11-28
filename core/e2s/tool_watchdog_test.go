@@ -355,3 +355,35 @@ func TestRun_ExemptToolNotBoundedByTimeout(t *testing.T) {
 		t.Fatalf("status = %v, want finished", res)
 	}
 }
+
+// TestRun_WaitToolNotBoundedByTimeout pins the wait tool's place in the E2S
+// exempt set (ADR-136): wait blocks on a wall-clock timer by design, so a
+// ToolCallTimeout ceiling shorter than the requested pause must NOT kill it.
+// Same choreography as the ask_user case — the blocking registry stands in
+// for the tool's timer and releases after the ceiling would have fired.
+func TestRun_WaitToolNotBoundedByTimeout(t *testing.T) {
+	caller := &scriptedCaller{responses: []*llm.ChatResponse{
+		stepResponse(`{}`, "wait", `{"seconds":5}`),
+		stepResponse(`{}`, "finish", `{"answer":"done"}`),
+	}}
+	reg := &blockingRegistry{released: make(chan struct{})}
+	cfg := testConfig()
+	cfg.ToolCallTimeout = 20 * time.Millisecond
+	loop := New(caller, reg, nil, cfg)
+
+	go func() {
+		select {
+		case <-time.After(80 * time.Millisecond):
+			close(reg.released)
+		case <-t.Context().Done():
+		}
+	}()
+
+	res, err := runWithWatchdog(t, loop)
+	if err != nil {
+		t.Fatalf("wait must not be bounded by the tool-call ceiling, got err=%v", err)
+	}
+	if res == nil || res.Status != RunStatusFinished {
+		t.Fatalf("status = %v, want finished", res)
+	}
+}

@@ -50,6 +50,8 @@ Tools tagged `ToolGroup: sdktools.GroupSystem` bypass ALL policy checks, judge e
 - `store_fact` — stores a fact for later retrieval
 - `delegate` — launches subagents for a plan step
 - `cancel_delegation` — cancels an active delegation
+- `wait` — pauses for a fixed number of seconds (every agent; ADR-136)
+- `wait_for_one` / `wait_for_all` — wait for async delegations to settle and return their results inline (conductor-only; ADR-136)
 - `declare_plan` — publishes an execution plan
 - `execute_plan` — begins executing a declared plan
 - `propose_goal` — proposes a goal for user sign-off
@@ -63,7 +65,7 @@ Source: `sdktools.GroupSystem` tags on the tool constructors (sp4rk `tools/built
 
 Rationale: these tools are agent-infrastructure, not user-facing operations. Blocking them would break the execution loop.
 
-Because the bypass leaves nothing between a conductor-only tool and its execution, the conductor-only members (`delegate`, `cancel_delegation`, `declare_plan`, `execute_plan`, `declare_step_complete`, `reflect`) are contained by two structural layers: the descriptor strip (`conductorOnlyToolNames` — what a subagent's prompt advertises) and the **dispatch catalog** (`delegationCatalogToolExec` labels every subagent and goal-verifier call context with the advertised descriptor set; the registry's Gate 2c refuses any name outside it ahead of the bypass, fail-closed — see [../domains/orchestration/delegation.md](../domains/orchestration/delegation.md#subagent-dispatch-catalog)), plus the context-strip backstop in `subagentCtx` / `redelegTaskCtx` for the handles those tools drive and for an inherited dispatch catalog (`ClearDelegationCatalog` — a delegating conduit's label must never survive into a child that carries its own grant). The Conductor's own pass and the E2S loop are deliberately unlabeled: each is self-consistent — the set the prompt advertises is the registry it dispatches into.
+Because the bypass leaves nothing between a conductor-only tool and its execution, the conductor-only members (`delegate`, `cancel_delegation`, `declare_plan`, `execute_plan`, `declare_step_complete`, `reflect`, `wait_for_one`, `wait_for_all`) are contained by two structural layers: the descriptor strip (`conductorOnlyToolNames` — what a subagent's prompt advertises) and the **dispatch catalog** (`delegationCatalogToolExec` labels every subagent and goal-verifier call context with the advertised descriptor set; the registry's Gate 2c refuses any name outside it ahead of the bypass, fail-closed — see [../domains/orchestration/delegation.md](../domains/orchestration/delegation.md#subagent-dispatch-catalog)), plus the context-strip backstop in `subagentCtx` / `redelegTaskCtx` for the handles those tools drive and for an inherited dispatch catalog (`ClearDelegationCatalog` — a delegating conduit's label must never survive into a child that carries its own grant). The Conductor's own pass and the E2S loop are deliberately unlabeled: each is self-consistent — the set the prompt advertises is the registry it dispatches into.
 
 ## Session Roots: Workspace, Temp Directory, and Auxiliary Directories
 

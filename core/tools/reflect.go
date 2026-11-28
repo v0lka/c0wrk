@@ -68,10 +68,10 @@ func (t *ReflectTool) Execute(ctx context.Context, input json.RawMessage) (sdkto
 		scope = "trajectory"
 	}
 	if scope != "trajectory" && scope != "delegation" {
-		return sdktools.ErrorResult("validation error: scope must be \"trajectory\" or \"delegation\", got %q", scope), nil
+		return sdktools.InvalidCallResult("validation error: scope must be \"trajectory\" or \"delegation\", got %q", scope), nil
 	}
 	if scope == "delegation" && params.DelegationID == "" {
-		return sdktools.ErrorResult("validation error: delegation_id is required when scope=delegation"), nil
+		return sdktools.InvalidCallResult("validation error: delegation_id is required when scope=delegation"), nil
 	}
 
 	runner := ReflectionRunnerFrom(ctx)

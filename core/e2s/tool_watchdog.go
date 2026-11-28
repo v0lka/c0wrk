@@ -23,12 +23,14 @@ const defaultToolWatchdogInterval = 250 * time.Millisecond
 
 // toolCallTimeoutExemptTools names the E2S-available tools exempt from
 // Config.ToolCallTimeout — they block inside Execute by design (on a human,
-// or on blocking delegate sub-work), so a wall clock would fail a healthy
-// run. Deliberately NOT operator-configurable: the timeouts knob covers
-// only the Conductor/executor loops.
+// on blocking delegate sub-work, or — for wait — on a wall-clock timer the
+// caller asked for), so a wall clock would fail a healthy run. Deliberately
+// NOT operator-configurable: the timeouts knob covers only the
+// Conductor/executor loops.
 var toolCallTimeoutExemptTools = map[string]struct{}{
 	"ask_user": {},
 	"delegate": {},
+	"wait":     {},
 }
 
 // toolCallOutcome carries the detached Registry.Execute result back to

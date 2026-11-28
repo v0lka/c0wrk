@@ -742,6 +742,13 @@ func TestUpdateLLMConfig_ReplacesServiceModels(t *testing.T) {
 	})
 
 	t.Run("drops invalid entries fail-soft and keeps valid ones", func(t *testing.T) {
+		// The two drop warnings ARE the fail-soft behavior under test:
+		// intercept them at their source (severity, message, payload, count)
+		// instead of letting them leak to the test output.
+		var logBuf bytes.Buffer
+		f.logger = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		t.Cleanup(func() { f.logger = nil })
+
 		req := persistedDefault()
 		req.ServiceModels = map[string]string{
 			config.ServiceModelTitle: "openai/gpt-4o",            // valid
@@ -754,6 +761,18 @@ func TestUpdateLLMConfig_ReplacesServiceModels(t *testing.T) {
 		got := readPins()
 		if len(got) != 1 || got[config.ServiceModelTitle] != "openai/gpt-4o" {
 			t.Errorf("service_models = %v, want only the valid title entry", got)
+		}
+		logs := logBuf.String()
+		if n := strings.Count(logs, "level=WARN"); n != 2 {
+			t.Fatalf("got %d WARN records, want exactly 2 (one per dropped entry):\n%s", n, logs)
+		}
+		if n := strings.Count(logs, "service-model override dropped"); n != 2 {
+			t.Errorf("got %d drop records, want 2:\n%s", n, logs)
+		}
+		for _, want := range []string{"future_thing", "no-slash"} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("the drop records must name the dropped entry %s, got:\n%s", want, logs)
+			}
 		}
 	})
 
@@ -2875,6 +2894,53 @@ func TestBuiltinToolInfos_ExcludesNonNarrowable(t *testing.T) {
 	}
 }
 
+// TestModelProfilesPicker_NeverOffersWaitTools pins the picker rule that
+// GetModelProfiles applies to `builtin_tools`/`tool_groups` (the
+// registry-backed path needs a live app, so the projection is exercised on a
+// descriptor list exactly as GetModelProfiles does): the three wait tools are
+// knob-governed, never pin-governed — `essential_tools.wait_tools` alone
+// decides whether they are advertised (with the knob on the narrowing keeps
+// them unpinned; with it off the strip removes them pinned or not), so
+// offering them would be an inert control in every master/knob/narrowing
+// state. They are omitted like the MCP and goal-mode-only tools, and the
+// Subagents cluster loses wait_for_one/wait_for_all with them.
+func TestModelProfilesPicker_NeverOffersWaitTools(t *testing.T) {
+	// The projection on a registry slice carrying the wait tools, the rest
+	// of the Subagents cluster and a goal tool.
+	descriptors := []sdktools.ToolDescriptor{
+		{Name: "read_file", SourceCategory: sdktools.SourceCategoryCore, Description: "read"},
+		{Name: "wait", SourceCategory: sdktools.SourceCategoryCore, Description: "sleep"},
+		{Name: "delegate", SourceCategory: sdktools.SourceCategoryCore, Description: "delegate"},
+		{Name: "cancel_delegation", SourceCategory: sdktools.SourceCategoryCore, Description: "cancel"},
+		{Name: "wait_for_one", SourceCategory: sdktools.SourceCategoryCore, Description: "await one"},
+		{Name: "wait_for_all", SourceCategory: sdktools.SourceCategoryCore, Description: "await all"},
+		{Name: "read_step_output", SourceCategory: sdktools.SourceCategoryCore, Description: "read step"},
+		{Name: "reflect", SourceCategory: sdktools.SourceCategoryCore, Description: "reflect"},
+		{Name: "propose_goal", SourceCategory: sdktools.SourceCategoryCore, Description: "goal"},
+		{Name: "mcp_linter", SourceCategory: sdktools.SourceCategoryMCP, Description: "mcp"},
+	}
+	tools := builtinToolInfos(descriptors)
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	wantNames := []string{"cancel_delegation", "delegate", "read_file", "read_step_output", "reflect"}
+	if !slices.Equal(names, wantNames) {
+		t.Errorf("builtin_tools = %v, want %v (no wait tools, no MCP, no goal tools)", names, wantNames)
+	}
+	groups := map[string][]string{}
+	for _, g := range modelProfilesToolGroups(tools) {
+		groups[g.ID] = g.Tools
+	}
+	if want := []string{"delegate", "cancel_delegation", "read_step_output", "reflect"}; !slices.Equal(groups["subagents"], want) {
+		t.Errorf("subagents cluster = %v, want %v", groups["subagents"], want)
+	}
+	// Freshly allocated and non-nil for an empty registry (JSON [] not null).
+	if empty := builtinToolInfos(nil); empty == nil || len(empty) != 0 {
+		t.Errorf("builtinToolInfos(nil) = %v, want empty non-nil", empty)
+	}
+}
+
 // TestModelProfilesToolGroups_FilteredToRegistered verifies the cluster projection:
 // member names absent from the picker universe are dropped, a cluster left with
 // no surviving member is omitted, and the surviving members keep catalog order.
@@ -3753,6 +3819,9 @@ func TestModelProfileValues_RoundTrip_FullProfileLossless(t *testing.T) {
 		EssentialTools: ModelProfilesEssentialToolsValues{
 			Enabled:       true,
 			AlwaysPresent: []string{"read_file", "edit_file", "bash_exec", "semantic_search"},
+			// Both non-default: the lossless claim covers the wait-tools knob too.
+			CompactDescriptions: true,
+			WaitTools:           false,
 		},
 		SystemPrompt: ModelProfilesSystemPromptResp{
 			Lite:              true,
@@ -3794,13 +3863,18 @@ func TestModelProfileValues_RoundTrip_FullProfileLossless(t *testing.T) {
 
 	got := modelProfilesFindProfile(t, f.GetModelProfiles(), active.ID).Values
 
-	if !reflect.DeepEqual(got.EssentialTools.Enabled, want.EssentialTools.Enabled) ||
-		!slices.Equal(got.EssentialTools.AlwaysPresent, want.EssentialTools.AlwaysPresent) ||
-		got.EssentialTools.CompactDescriptions != want.EssentialTools.CompactDescriptions {
+	if !reflect.DeepEqual(got.EssentialTools, want.EssentialTools) {
 		t.Errorf("EssentialTools round-trip mismatch:\n got %+v\nwant %+v", got.EssentialTools, want.EssentialTools)
 	}
 	if got.EssentialTools.AlwaysPresent == nil {
 		t.Error("AlwaysPresent is nil, want non-nil (normalized to [])")
+	}
+	// The write path stores wait_tools EXPLICITLY (never nil): the DTO carries
+	// the resolved bool, so a saved custom profile never depends on the
+	// nil-means-true load default.
+	stored := modelProfilesStoredProfile(t, f, active.ID)
+	if stored.Config.EssentialTools.WaitTools == nil || *stored.Config.EssentialTools.WaitTools {
+		t.Errorf("stored wait_tools = %v, want an explicit false pointer", stored.Config.EssentialTools.WaitTools)
 	}
 	if got.SystemPrompt != want.SystemPrompt {
 		t.Errorf("SystemPrompt round-trip mismatch:\n got %+v\nwant %+v", got.SystemPrompt, want.SystemPrompt)
@@ -6215,4 +6289,69 @@ func TestUpdateLLMConfig_EmbeddedInstallKeepsModelProfilesUntouched(t *testing.T
 		t.Errorf("GetModelProfiles = {enabled:%v active:%q}, want {enabled:%v active:%q}",
 			got.Enabled, got.ActiveID, wantEnabled, wantActive)
 	}
+}
+
+// TestGetModelProfiles_NeverOffersWaitTools exercises the RPC WIRING the
+// helper-level test above cannot reach (the live picker reads
+// f.app.ListTools): with a descriptor source injected through the test seam,
+// GetModelProfiles itself omits the wait tools from builtin_tools and the
+// Subagents cluster in EVERY state — master off, master on with the knob off,
+// master on with the knob on — because the knob alone governs them and a pin
+// would be an inert control. Removing the wait-tools exclusion from
+// builtinToolInfos must fail this test.
+func TestGetModelProfiles_NeverOffersWaitTools(t *testing.T) {
+	descriptors := []sdktools.ToolDescriptor{
+		{Name: "read_file", SourceCategory: sdktools.SourceCategoryCore, Description: "read"},
+		{Name: "wait", SourceCategory: sdktools.SourceCategoryCore, Description: "sleep"},
+		{Name: "delegate", SourceCategory: sdktools.SourceCategoryCore, Description: "delegate"},
+		{Name: "cancel_delegation", SourceCategory: sdktools.SourceCategoryCore, Description: "cancel"},
+		{Name: "wait_for_one", SourceCategory: sdktools.SourceCategoryCore, Description: "await one"},
+		{Name: "wait_for_all", SourceCategory: sdktools.SourceCategoryCore, Description: "await all"},
+		{Name: "read_step_output", SourceCategory: sdktools.SourceCategoryCore, Description: "read step"},
+		{Name: "reflect", SourceCategory: sdktools.SourceCategoryCore, Description: "reflect"},
+	}
+	f, _, _ := newTestAPI(t)
+	f.modelProfilesPickerDescriptors = func() []sdktools.ToolDescriptor { return descriptors }
+	pick := func() (tools, subagents []string) {
+		got := f.GetModelProfiles()
+		for _, tool := range got.BuiltinTools {
+			tools = append(tools, tool.Name)
+		}
+		for _, g := range got.ToolGroups {
+			if g.ID == "subagents" {
+				subagents = g.Tools
+			}
+		}
+		return tools, subagents
+	}
+	wantTools := []string{"cancel_delegation", "delegate", "read_file", "read_step_output", "reflect"}
+	wantSubagents := []string{"delegate", "cancel_delegation", "read_step_output", "reflect"}
+	assertOmitted := func(state string) {
+		t.Helper()
+		if tools, subagents := pick(); !slices.Equal(tools, wantTools) || !slices.Equal(subagents, wantSubagents) {
+			t.Errorf("%s: builtin_tools = %v subagents = %v, want %v / %v", state, tools, subagents, wantTools, wantSubagents)
+		}
+	}
+
+	// Master off (default).
+	assertOmitted("master off")
+
+	// Master on with a custom profile whose knob is off (narrowing off).
+	active := activateCustomModelProfile(t, f)
+	want := validModelProfilesValues()
+	want.EssentialTools.Enabled = false
+	want.EssentialTools.WaitTools = false
+	if err := f.UpdateModelProfile(active.ID, modelProfilesConfigReq(want)); err != nil {
+		t.Fatalf("UpdateModelProfile: %v", err)
+	}
+	f.config.ModelProfiles.Enabled = true
+	assertOmitted("knob off")
+
+	// Knob on, narrowing on: still knob-governed, never offered.
+	want.EssentialTools.WaitTools = true
+	want.EssentialTools.Enabled = true
+	if err := f.UpdateModelProfile(active.ID, modelProfilesConfigReq(want)); err != nil {
+		t.Fatalf("UpdateModelProfile: %v", err)
+	}
+	assertOmitted("knob on, narrowing on")
 }

@@ -5,14 +5,14 @@ import {
   Search, FolderOpen, ClipboardCheck, StickyNote,
   Globe, Puzzle, Wrench,
   Brain, Layers, History, ListTree,
-  BookOpen, Ban,
+  BookOpen, Ban, Clock, Hourglass,
   Users, RotateCcw, ClipboardList, PlayCircle, Target,
 } from 'lucide-react'
 import {
   extractBashTitle, extractFileTitle, extractDirTitle,
   extractSearchTitle, extractUrlTitle, extractMemoTitle,
   extractStepOutputTitle, extractFactsTitle, extractAttachmentTitle,
-  extractDelegationId,
+  extractDelegationId, extractWaitTitle, extractDelegateIdTitle, extractDelegateListTitle,
   extractFileHint, extractBashHint, extractSearchHint, extractMcpHint,
   extractDelegateTitle, extractReflectTitle, extractDeclarePlanTitle,
   extractExecutePlanTitle, extractProposeGoalTitle,
@@ -156,6 +156,35 @@ const CANCEL_DELEGATION_CONFIG: CardConfig = {
   Body: null,
 }
 
+// --- Waiting tools (ADR-136) ---
+// wait / wait_for_one / wait_for_all: the header carries the verb plus the
+// waited-for target (a duration, or the delegation ids), and the body is the
+// generic collapsible result block — collapsed by default like every other
+// body card, so the chat stays compact while the outcome the model acted on
+// stays one click away. The result text is load-bearing: a still-running
+// listing after a timeout ("Still running after 120s: del_2 (running)") is a
+// NON-error that would otherwise render indistinguishable from a wait where
+// everything settled, and `wait`'s clamp note ("clamped to 600s") lives only
+// in the result.
+
+const WAIT_CONFIG: CardConfig = {
+  icon: Clock, verb: 'Waiting',
+  extractTitle: extractWaitTitle,
+  Body: GenericBody,
+}
+
+const WAIT_FOR_ONE_CONFIG: CardConfig = {
+  icon: Hourglass, verb: 'Waiting for',
+  extractTitle: extractDelegateIdTitle,
+  Body: GenericBody,
+}
+
+const WAIT_FOR_ALL_CONFIG: CardConfig = {
+  icon: Hourglass, verb: 'Waiting for',
+  extractTitle: extractDelegateListTitle,
+  Body: GenericBody,
+}
+
 // --- Orchestration primitives ---
 // These coordination tools (delegate, reflect, declare_plan, execute_plan,
 // propose_goal) carry large JSON arg blobs whose dump adds noise. They render
@@ -239,6 +268,10 @@ const TOOL_CONFIGS: Record<string, CardConfig> = {
   search_facts: MEMORY_SEARCH_CONFIG,
   read_attachment: READ_ATTACHMENT_CONFIG,
   cancel_delegation: CANCEL_DELEGATION_CONFIG,
+  // Waiting tools
+  wait: WAIT_CONFIG,
+  wait_for_one: WAIT_FOR_ONE_CONFIG,
+  wait_for_all: WAIT_FOR_ALL_CONFIG,
   // Orchestration primitives
   delegate: DELEGATE_CONFIG,
   reflect: REFLECT_CONFIG,

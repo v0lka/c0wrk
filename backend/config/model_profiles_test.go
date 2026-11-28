@@ -3,7 +3,10 @@ package config
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // goldenModelProfilesTools is the literal always-present tool list. The golden test
@@ -30,7 +33,7 @@ var goldenModelProfilesTools = []string{
 }
 
 // goldenModelProfiles fixes the exact catalog: 6 profiles, fixed ids, names,
-// kinds, and all 25 knob values each. Sources: four-model study (2026-09-11),
+// kinds, and all 26 knob values each. Sources: four-model study (2026-09-11),
 // the embedded-local-model prefill/token cost measurements (bonsai.2-27b), and
 // the docs/development/model-profiles-defaults-research.md addendum (generic).
 func goldenModelProfiles() []ModelProfile {
@@ -44,6 +47,7 @@ func goldenModelProfiles() []ModelProfile {
 					Enabled:             false,
 					AlwaysPresent:       goldenModelProfilesTools,
 					CompactDescriptions: false,
+					WaitTools:           modelProfilesBoolPtr(true),
 				},
 				SystemPrompt: SystemPromptConfig{
 					Lite:              false,
@@ -88,6 +92,7 @@ func goldenModelProfiles() []ModelProfile {
 					Enabled:             true,
 					AlwaysPresent:       goldenModelProfilesTools,
 					CompactDescriptions: true,
+					WaitTools:           modelProfilesBoolPtr(true),
 				},
 				SystemPrompt: SystemPromptConfig{
 					Lite:              true,
@@ -132,6 +137,7 @@ func goldenModelProfiles() []ModelProfile {
 					Enabled:             true,
 					AlwaysPresent:       goldenModelProfilesTools,
 					CompactDescriptions: true,
+					WaitTools:           modelProfilesBoolPtr(true),
 				},
 				SystemPrompt: SystemPromptConfig{
 					Lite:              true,
@@ -176,6 +182,7 @@ func goldenModelProfiles() []ModelProfile {
 					Enabled:             true,
 					AlwaysPresent:       goldenModelProfilesTools,
 					CompactDescriptions: false,
+					WaitTools:           modelProfilesBoolPtr(true),
 				},
 				SystemPrompt: SystemPromptConfig{
 					Lite:              false,
@@ -220,6 +227,7 @@ func goldenModelProfiles() []ModelProfile {
 					Enabled:             true,
 					AlwaysPresent:       goldenModelProfilesTools,
 					CompactDescriptions: true,
+					WaitTools:           modelProfilesBoolPtr(true),
 				},
 				SystemPrompt: SystemPromptConfig{
 					Lite:              true,
@@ -264,6 +272,7 @@ func goldenModelProfiles() []ModelProfile {
 					Enabled:             true,
 					AlwaysPresent:       goldenModelProfilesTools,
 					CompactDescriptions: true,
+					WaitTools:           modelProfilesBoolPtr(true),
 				},
 				SystemPrompt: SystemPromptConfig{
 					Lite:              true,
@@ -532,10 +541,10 @@ func TestPredefinedModelProfilesDefensiveCopies(t *testing.T) {
 	}
 }
 
-// TestModelProfileConfigExposes25Knobs guards the profile contract: exactly
-// 25 leaf knobs. Adding or removing a knob changes the contract and must
+// TestModelProfileConfigExposes26Knobs guards the profile contract: exactly
+// 26 leaf knobs. Adding or removing a knob changes the contract and must
 // consciously update the golden test and the research addendum.
-func TestModelProfileConfigExposes25Knobs(t *testing.T) {
+func TestModelProfileConfigExposes26Knobs(t *testing.T) {
 	var countLeafFields func(v reflect.Value) int
 	countLeafFields = func(v reflect.Value) int {
 		if v.Kind() == reflect.Struct {
@@ -548,7 +557,92 @@ func TestModelProfileConfigExposes25Knobs(t *testing.T) {
 		return 1
 	}
 	got := countLeafFields(reflect.ValueOf(ModelProfileConfig{}))
-	if got != 25 {
-		t.Fatalf("ModelProfileConfig exposes %d leaf knobs, want exactly 25", got)
+	if got != 26 {
+		t.Fatalf("ModelProfileConfig exposes %d leaf knobs, want exactly 26", got)
+	}
+}
+
+// TestPredefinedModelProfilesSerializeWaitToolsTrue pins the predefined
+// catalog as the documented reference shape: every entry spells
+// `wait_tools: true` out (the knob also defaults to true through absence, but
+// an explicit value is what a duplicated custom profile inherits).
+func TestPredefinedModelProfilesSerializeWaitToolsTrue(t *testing.T) {
+	for _, p := range PredefinedModelProfiles() {
+		if p.Config.EssentialTools.WaitTools == nil || !*p.Config.EssentialTools.WaitTools {
+			t.Errorf("predefined profile %q: essential_tools.wait_tools = %v, want an explicit true", p.ID, p.Config.EssentialTools.WaitTools)
+		}
+		raw, err := yaml.Marshal(p.Config.EssentialTools)
+		if err != nil {
+			t.Fatalf("profile %q: marshal essential_tools: %v", p.ID, err)
+		}
+		if !strings.Contains(string(raw), "wait_tools: true\n") {
+			t.Errorf("profile %q: essential_tools YAML lacks `wait_tools: true`:\n%s", p.ID, raw)
+		}
+	}
+}
+
+// TestEssentialToolsConfigWaitToolsEnabled pins the YAML zero-value rule: an
+// absent key (nil) is TRUE — the wait tools are kept — and only an explicit
+// false disables them. A profile YAML without the key, as every pre-existing
+// custom store and older UI payload, must resolve to true.
+func TestEssentialToolsConfigWaitToolsEnabled(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+		want bool
+	}{
+		{"key absent", "enabled: true\nalways_present: [read_file]\n", true},
+		{"key null", "wait_tools: null\n", true},
+		{"explicit true", "wait_tools: true\n", true},
+		{"explicit false", "wait_tools: false\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg EssentialToolsConfig
+			if err := yaml.Unmarshal([]byte(tc.yaml), &cfg); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if got := cfg.WaitToolsEnabled(); got != tc.want {
+				t.Errorf("WaitToolsEnabled() = %v, want %v (raw pointer %v)", got, tc.want, cfg.WaitTools)
+			}
+			if got := cfg.Runtime().WaitTools; got != tc.want {
+				t.Errorf("Runtime().WaitTools = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestNewModelProfile_NormalizesWaitToolsNilToExplicit pins the store
+// round-trip the write-path comment promises: a custom store entry that
+// predates the knob (absent key or an explicit `null` from an older save)
+// loads with a nil pointer; the constructor — the one path every catalog and
+// custom build takes — resolves it to an explicit pointer, so a duplicate
+// created from it (and any later save) serializes `wait_tools: true`, never
+// `wait_tools: null`.
+func TestNewModelProfile_NormalizesWaitToolsNilToExplicit(t *testing.T) {
+	for _, raw := range []string{"enabled: true\nalways_present: [read_file]\n", "wait_tools: null\n"} {
+		var stored EssentialToolsConfig
+		if err := yaml.Unmarshal([]byte(raw), &stored); err != nil {
+			t.Fatalf("unmarshal %q: %v", raw, err)
+		}
+		if stored.WaitTools != nil {
+			t.Fatalf("precondition: %q must load a nil pointer, got %v", raw, stored.WaitTools)
+		}
+		cfg := ModelProfileConfig{EssentialTools: stored}
+		cfg.Sampling.ReasoningEffort = "medium"
+		p, err := NewModelProfile("legacy-copy", "Legacy copy", ModelProfileKindCustom, cfg)
+		if err != nil {
+			t.Fatalf("NewModelProfile: %v", err)
+		}
+		if p.Config.EssentialTools.WaitTools == nil || !*p.Config.EssentialTools.WaitTools {
+			t.Fatalf("NewModelProfile left wait_tools nil/hidden: %v", p.Config.EssentialTools.WaitTools)
+		}
+		out, err := yaml.Marshal(p)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if strings.Contains(string(out), "null") || !strings.Contains(string(out), "wait_tools: true\n") {
+			t.Errorf("round-trip must serialize an explicit true, got:\n%s", out)
+		}
 	}
 }

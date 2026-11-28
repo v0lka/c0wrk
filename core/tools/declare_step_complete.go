@@ -65,7 +65,7 @@ func (t *DeclareStepCompleteTool) Execute(ctx context.Context, input json.RawMes
 		return sdktools.ParseInputError(err)
 	}
 	if params.StepID == "" {
-		return sdktools.ErrorResult("validation error: step_id is required"), nil
+		return sdktools.InvalidCallResult("validation error: step_id is required"), nil
 	}
 
 	success := true

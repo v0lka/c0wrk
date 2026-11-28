@@ -356,4 +356,78 @@ describe('ToolCard', () => {
     expect(fileViewerMock.openFile).toHaveBeenCalledWith('src/main.ts')
     expect(container.querySelector('span[role="button"]')).not.toBeNull()
   })
+
+  // ADR-137: the error glyph distinguishes an invalid call (rejected before
+  // the tool ran — fix the arguments) from an execution failure (the red X).
+  const statusGlyph = () => container.querySelector('.lucide-circle-alert, .lucide-x')
+
+  it('renders the AlertCircle glyph for an invalid_call error', () => {
+    render(makeItem({
+      toolName: 'read_file',
+      args: '{"path":"x"}',
+      parsedArgs: { path: 'x' },
+      result: 'input for "read_file" is invalid: missing path',
+      status: 'error',
+      errorKind: 'invalid_call',
+    }))
+    const glyph = statusGlyph()
+    expect(glyph).not.toBeNull()
+    expect(glyph!.classList.contains('lucide-circle-alert')).toBe(true)
+    expect(glyph!.getAttribute('aria-label')).toBe('Invalid tool call — fix the arguments')
+    expect(glyph!.getAttribute('class')).toContain('text-destructive')
+    expect(glyph!.classList.contains('lucide-x')).toBe(false)
+  })
+
+  it('keeps the red X for an execution-class error (no errorKind)', () => {
+    render(makeItem({
+      toolName: 'read_file',
+      args: '{"path":"/repo/missing.ts"}',
+      parsedArgs: { path: '/repo/missing.ts' },
+      result: 'open /repo/missing.ts: no such file or directory',
+      status: 'error',
+    }))
+    const glyph = statusGlyph()
+    expect(glyph).not.toBeNull()
+    expect(glyph!.classList.contains('lucide-x')).toBe(true)
+    expect(glyph!.getAttribute('class')).toContain('text-destructive')
+    expect(container.querySelector('.lucide-circle-alert')).toBeNull()
+  })
+
+  it('ignores errorKind on a non-error status (the success check wins)', () => {
+    render(makeItem({
+      toolName: 'read_file',
+      args: '{"path":"x"}',
+      parsedArgs: { path: 'x' },
+      result: 'file content',
+      status: 'success',
+      errorKind: 'invalid_call',
+    }))
+    expect(container.querySelector('.lucide-check')).not.toBeNull()
+    expect(container.querySelector('.lucide-circle-alert')).toBeNull()
+    expect(container.querySelector('.lucide-x')).toBeNull()
+  })
+
+  // ADR-136: the wait tools carry a collapsible result body. The still-running
+  // listing a timed-out wait_for_all returns is a NON-error, so without the
+  // body it would render exactly like a wait where every delegation settled.
+  it('gives wait_for_all a collapsed result body that expands to the still-running listing', () => {
+    const stillRunning = 'Still running after 120s: del_2 (running). Call wait_for_all again to keep waiting, or cancel_delegation to stop a delegation that is no longer wanted.'
+    render(makeItem({
+      toolName: 'wait_for_all',
+      args: '{"delegates":["del_1","del_2"]}',
+      parsedArgs: { delegates: ['del_1', 'del_2'] },
+      result: stillRunning,
+      status: 'success',
+    }))
+    expect(container.textContent).toContain('Waiting for: del_1, del_2')
+    const state = () =>
+      container.querySelector('[data-slot="collapsible-content"]')?.getAttribute('data-state')
+    expect(state()).toBe('closed')
+    const trigger = container.querySelector('[data-slot="collapsible-trigger"]') as HTMLElement
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(state()).toBe('open')
+    expect(container.textContent).toContain('Still running after 120s: del_2 (running)')
+  })
 })

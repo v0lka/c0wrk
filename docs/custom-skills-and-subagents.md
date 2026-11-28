@@ -572,9 +572,10 @@ and [ADR-123](../specs/decisions/123-per-task-model-override.md).
 ### 3.9 Redelegation
 
 By default a subagent **cannot** delegate further (flat). Setting
-`allow-redelegate: true` grants the subagent the `delegate` and
-`cancel_delegation` tools, letting it spawn its own subagents up to
-`maxRedelegationDepth`. The interaction between the task flag and the profile
+`allow-redelegate: true` grants the subagent the `delegate`,
+`cancel_delegation`, `wait_for_one` and `wait_for_all` tools, letting it spawn
+its own subagents up to `maxRedelegationDepth` and wait for their completion.
+The interaction between the task flag and the profile
 field is **upgrade-only**: a profile with `allow-redelegate: true` wins over a
 task that did not request it, but a profile with `false` never downgrades an
 explicitly-granted task flag. (`declare_plan` and `reflect` remain

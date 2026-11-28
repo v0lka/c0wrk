@@ -1770,6 +1770,7 @@ export namespace backend {
 	    enabled: boolean;
 	    always_present: string[];
 	    compact_descriptions: boolean;
+	    wait_tools: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ModelProfilesEssentialToolsValues(source);
@@ -1780,6 +1781,7 @@ export namespace backend {
 	        this.enabled = source["enabled"];
 	        this.always_present = source["always_present"];
 	        this.compact_descriptions = source["compact_descriptions"];
+	        this.wait_tools = source["wait_tools"];
 	    }
 	}
 	export class ModelProfileValues {
