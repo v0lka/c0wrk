@@ -3262,7 +3262,15 @@ func TestExecute_Gate1_ReadFileMissingPathIsInvalidCall(t *testing.T) {
 	}
 
 	// Well-formed call, missing file: the tool RAN and failed — zero kind.
-	missing, err := registry.Execute(ctx, "read_file", json.RawMessage(`{"path":"`+filepath.Join(ws, "missing.txt")+`"}`))
+	// The input is assembled with json.Marshal: on Windows the backslashed
+	// path would smuggle invalid JSON escape sequences (\U, \A, …) past a
+	// string concatenation, and Gate 1 would classify the call as an
+	// invalid_call before the tool ever ran.
+	missingInput, mErr := json.Marshal(map[string]string{"path": filepath.Join(ws, "missing.txt")})
+	if mErr != nil {
+		t.Fatalf("json.Marshal() error = %v", mErr)
+	}
+	missing, err := registry.Execute(ctx, "read_file", missingInput)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
