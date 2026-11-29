@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
@@ -21,10 +23,75 @@ import (
 // core types at the boundary. See specs/contracts/backend-core.md.
 type TaskStoreAdapter struct {
 	store TaskStore
+	// imagesDir resolves the owning session's images directory for step-image
+	// externalization at the persistence boundary (SetImagesDir); nil keeps
+	// the legacy inline-base64 marshal, and restore skips externalized refs
+	// at Debug (an unwired lookup has no dir to resolve against — the file is
+	// not known to be missing; only a WIRED adapter whose file is gone
+	// substitutes the text placeholder). Set once during session build,
+	// before the adapter serves any task — read without a lock.
+	imagesDir func() string
+	// imagesDirRoot is the containment boundary the images dir must stay
+	// within when externalization creates it (the owning manager's agent
+	// dir, mirroring the attachment path's MkdirAllRealWithin contract).
+	// Set once alongside SetImagesDir — read without a lock.
+	imagesDirRoot string
+	loggerMu      sync.Mutex
+	logger        *slog.Logger
 }
 
 func NewTaskStoreAdapter(store TaskStore) *TaskStoreAdapter {
 	return &TaskStoreAdapter{store: store}
+}
+
+// SetImagesDir wires the resolver for the owning session's images directory,
+// enabling step-image externalization (marshalStepsExternalized) and disk
+// re-encoding on restore (unmarshalStepsReified).
+func (a *TaskStoreAdapter) SetImagesDir(fn func() string) {
+	a.imagesDir = fn
+}
+
+// SetImagesDirRoot wires the containment boundary for the images dir's
+// creation (the agent dir). Set once during session build, alongside
+// SetImagesDir.
+func (a *TaskStoreAdapter) SetImagesDirRoot(root string) {
+	a.imagesDirRoot = root
+}
+
+// SetLogger sets the adapter's logger (missing-file warnings on restore).
+func (a *TaskStoreAdapter) SetLogger(l *slog.Logger) {
+	a.loggerMu.Lock()
+	defer a.loggerMu.Unlock()
+	a.logger = l
+}
+
+func (a *TaskStoreAdapter) log() *slog.Logger {
+	a.loggerMu.Lock()
+	defer a.loggerMu.Unlock()
+	if a.logger != nil {
+		return a.logger
+	}
+	return slog.Default()
+}
+
+// marshalSteps is the single step-JSON marshal for SQLite, externalizing
+// image bytes to the session images dir when the resolver is wired.
+func (a *TaskStoreAdapter) marshalSteps(steps []agent.Step) ([]byte, error) {
+	dir := ""
+	if a.imagesDir != nil {
+		dir = a.imagesDir()
+	}
+	return marshalStepsExternalized(steps, a.imagesDirRoot, dir, a.log())
+}
+
+// unmarshalSteps is the single step-JSON unmarshal from SQLite, re-encoding
+// externalized images from disk (missing files become placeholders).
+func (a *TaskStoreAdapter) unmarshalSteps(data []byte) ([]agent.Step, error) {
+	dir := ""
+	if a.imagesDir != nil {
+		dir = a.imagesDir()
+	}
+	return unmarshalStepsReified(data, dir, a.log())
 }
 
 // compile-time check
@@ -95,7 +162,7 @@ func (a *TaskStoreAdapter) PersistRouting(taskID string, routing *router.Routing
 }
 
 func (a *TaskStoreAdapter) PersistStepResult(taskID, stepID, summary, fullOutput, errorText string, steps []agent.Step) error {
-	stepsData, err := json.Marshal(steps)
+	stepsData, err := a.marshalSteps(steps)
 	if err != nil {
 		return fmt.Errorf("marshal steps: %w", err)
 	}
@@ -175,7 +242,7 @@ func (a *TaskStoreAdapter) PersistAttachments(taskID string, attachments []orche
 }
 
 func (a *TaskStoreAdapter) SaveTrajectory(taskID string, steps []agent.Step) error {
-	data, err := json.Marshal(steps)
+	data, err := a.marshalSteps(steps)
 	if err != nil {
 		return fmt.Errorf("marshal trajectory steps: %w", err)
 	}
@@ -195,8 +262,8 @@ func (a *TaskStoreAdapter) LoadTrajectory(taskID string) ([]agent.Step, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
-	var steps []agent.Step
-	if err := json.Unmarshal(data, &steps); err != nil {
+	steps, err := a.unmarshalSteps(data)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshal trajectory steps: %w", err)
 	}
 	return steps, nil
@@ -365,9 +432,11 @@ func (a *TaskStoreAdapter) LoadTaskState(taskID string) (*core.TaskState, error)
 		}
 
 		if len(sr.Steps) > 0 && string(sr.Steps) != "[]" {
-			if err := json.Unmarshal(sr.Steps, &result.Steps); err != nil {
+			steps, err := a.unmarshalSteps(sr.Steps)
+			if err != nil {
 				return nil, fmt.Errorf("unmarshal steps for %s: %w", sr.StepID, err)
 			}
+			result.Steps = steps
 		}
 
 		state.StepResults[sr.StepID] = result

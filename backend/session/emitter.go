@@ -2,8 +2,12 @@
 package session
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"log/slog"
 	"strings"
 	"sync"
@@ -12,6 +16,7 @@ import (
 
 	"github.com/v0lka/c0wrk/core"
 	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/sp4rk/llm"
 	"github.com/v0lka/sp4rk/orchestration"
 	sdktools "github.com/v0lka/sp4rk/tools"
 )
@@ -673,7 +678,7 @@ func readAttachmentID(data map[string]any) string {
 
 // ToolResult emits a tool result event.
 func (e *EventEmitter) ToolResult(stepNum, callIdx, resultLen int, preview string, isError bool) {
-	e.emitToolResult(stepNum, callIdx, resultLen, preview, isError, "")
+	e.emitToolResult(stepNum, callIdx, resultLen, preview, isError, "", nil)
 }
 
 // ToolResultWithKind emits a tool result event carrying the result's typed
@@ -684,21 +689,91 @@ func (e *EventEmitter) ToolResult(stepNum, callIdx, resultLen int, preview strin
 // the engine's own classification instead of parsing the preview prose
 // (ADR-137). kind is "" on success and for an unclassified ErrorResult.
 func (e *EventEmitter) ToolResultWithKind(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind) {
-	e.emitToolResult(stepNum, callIdx, resultLen, preview, isError, kind)
+	e.emitToolResult(stepNum, callIdx, resultLen, preview, isError, kind, nil)
+}
+
+// ToolResultWithImages emits a tool result event carrying the typed error
+// class AND per-image UI payloads (64px JPEG data-URI thumbnails + media
+// type + dimensions — never the full image bytes). It implements sp4rk's
+// optional agent.ToolResultImagesEvents seam, which supersedes
+// ToolResultKindEvents when implemented: the executor routes EVERY result
+// through exactly one of the three seams (Images > Kind > base), so this
+// emitter keeps receiving the kind on the same call it receives images.
+func (e *EventEmitter) ToolResultWithImages(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind, images []llm.ContentBlock) {
+	e.emitToolResult(stepNum, callIdx, resultLen, preview, isError, kind, toolResultImageThumbs(images))
 }
 
 // compile-time proof that the session emitter satisfies the executor's
-// optional kind seam (otherwise the executor would silently fall back to the
-// base ToolResult call and the class would never reach the wire).
-var _ agent.ToolResultKindEvents = (*EventEmitter)(nil)
+// richest result seam (otherwise the executor would silently fall back to
+// the kind-only seam and thumbnails would never reach the wire).
+var (
+	_ agent.ToolResultKindEvents   = (*EventEmitter)(nil)
+	_ agent.ToolResultImagesEvents = (*EventEmitter)(nil)
+)
 
-// emitToolResult is the single funnel behind ToolResult and
-// ToolResultWithKind. On an error result the event data carries
+// toolResultImageInfo is the per-image payload entry on the tool_result
+// event — the StoredImageMetadata pattern: media type, dimensions and a
+// 64px JPEG data-URI thumbnail, never the full image bytes.
+type toolResultImageInfo struct {
+	MediaType string `json:"media_type"`
+	Width     int    `json:"width,omitempty"`
+	Height    int    `json:"height,omitempty"`
+	Thumbnail string `json:"thumbnail"`
+}
+
+// toolResultImageThumbs renders each image block's UI payload. A block that
+// cannot be decoded still carries its media type with an empty thumbnail —
+// one bad block never drops the payload. Non-image blocks are skipped.
+func toolResultImageThumbs(blocks []llm.ContentBlock) []toolResultImageInfo {
+	if len(blocks) == 0 {
+		return nil
+	}
+	out := make([]toolResultImageInfo, 0, len(blocks))
+	for _, block := range blocks {
+		if block.Type != "image" {
+			continue
+		}
+		info := toolResultImageInfo{MediaType: block.MediaType}
+		if info.MediaType == "" {
+			info.MediaType = "image/jpeg"
+		}
+		if raw, err := base64.StdEncoding.DecodeString(block.ImageB64); err == nil {
+			if width, height := imageDimensions(raw); width > 0 && height > 0 {
+				info.Width, info.Height = width, height
+				// Pre-decode guard mirroring image_processor.go: image.Decode
+				// allocates the full W×H pixel buffer from the header alone,
+				// so an untrusted (e.g. MCP-provided) block declaring an
+				// oversized image must never reach the full decode. Beyond-cap
+				// blocks keep their dimensions and an empty thumbnail — the
+				// same degrade path as an undecodable block.
+				if uint64(width)*uint64(height) <= uint64(maxDecodedPixels) {
+					if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+						thumb := resizeToLongEdge(img, thumbnailSize)
+						var buf bytes.Buffer
+						if encErr := jpeg.Encode(&buf, thumb, &jpeg.Options{Quality: thumbnailQuality}); encErr == nil {
+							info.Thumbnail = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+						}
+					}
+				}
+			}
+		}
+		out = append(out, info)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// emitToolResult is the single funnel behind ToolResult, ToolResultWithKind
+// and ToolResultWithImages. On an error result the event data carries
 // `error_kind` — the engine's typed class, with the unspecified zero kind
 // rendered as "execution" so the wire never carries an empty class — and
-// never on success. The kind also drives the metrics/window classification
-// (typed first, string heuristic only for an unclassified result).
-func (e *EventEmitter) emitToolResult(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind) {
+// never on success. images carries the per-image UI payloads when the tool
+// returned image blocks; the kind also drives the metrics/window
+// classification (typed first, string heuristic only for an unclassified
+// result).
+func (e *EventEmitter) emitToolResult(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind, images []toolResultImageInfo) {
 	e.metrics.observeToolResult(isError, preview, kind)
 	e.log().Debug("emitter: tool result", "sessionID", e.sessionID, "step", stepNum, "callIdx", callIdx, "resultLen", resultLen, "isError", isError, "errorKind", string(kind))
 	e.mu.Lock()
@@ -717,6 +792,9 @@ func (e *EventEmitter) emitToolResult(stepNum, callIdx, resultLen int, preview s
 	}
 	if isError {
 		data["error_kind"] = string(wireErrorKind(kind))
+	}
+	if len(images) > 0 {
+		data["images"] = images
 	}
 	if toolCallID != "" {
 		data["tool_call_id"] = toolCallID

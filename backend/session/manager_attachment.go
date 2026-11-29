@@ -755,3 +755,65 @@ func (m *Manager) PendingImageAttachments(sessionID string) ([]ImageAttachment, 
 	copy(out, session.pendingImageAttachments)
 	return out, nil
 }
+
+// ForkSessionImages copies the source session's externalized step images
+// (tool-*.*) into the fork's images dir. Persisted step references are
+// basenames resolved against the OWNING session's dir, so without this copy
+// every forked step image would degrade to a placeholder the moment the
+// source session (and its dir) is deleted. Attachment images are NOT copied:
+// user-message metadata stores their absolute source paths — pre-existing
+// fork behavior, unchanged. A symlinked source entry is never followed: the
+// DirEntry check skips it with a warning, and the copy itself reads
+// kernel-side no-follow (safeio.ReadFileNoFollow) — the Lstat-then-read
+// pattern would leave a window where a link swapped in after the listing is
+// dereferenced — so its target's bytes never enter the fork's store as a
+// regular file the restore would re-encode; a skipped entry's forked
+// reference degrades to a placeholder. Called by the FrontendAPI fork flows
+// right after the store fork committed; a returned error degrades to
+// per-image placeholders on restore (restore never fails), so callers log
+// it, they do not roll the fork back.
+func (m *Manager) ForkSessionImages(projectID, srcSessionID, dstSessionID string) error {
+	srcDir := config.SessionImagesDir(m.agentDir, projectID, srcSessionID)
+	dstDir := config.SessionImagesDir(m.agentDir, projectID, dstSessionID)
+
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil // source never externalized an image — nothing to copy
+		}
+		return fmt.Errorf("read source images dir: %w", err)
+	}
+
+	copied := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "tool-") {
+			continue
+		}
+		// Never follow a symlink: its TARGET's bytes would land in the
+		// fork's store as a regular file the restore happily re-encodes
+		// into the model context. The DirEntry check (ReadDir reports
+		// Lstat-typed info) gives the skip-with-Warn semantics; the read
+		// itself is kernel-side no-follow (ReadFileNoFollow), so a link
+		// swapped in after the listing is refused too, not dereferenced.
+		if entry.Type()&os.ModeSymlink != 0 {
+			m.log().Warn("fork: source step image is a symlink; not followed",
+				"source_session", srcSessionID, "name", entry.Name())
+			continue
+		}
+		data, err := safeio.ReadFileNoFollow(filepath.Join(srcDir, entry.Name()))
+		if err != nil {
+			return fmt.Errorf("read source image %s: %w", entry.Name(), err)
+		}
+		if err := safeio.MkdirAllRealWithin(m.agentDir, dstDir, 0o755); err != nil {
+			return fmt.Errorf("create fork images dir: %w", err)
+		}
+		if err := safeio.WriteFile(filepath.Join(dstDir, entry.Name()), data, 0o644); err != nil {
+			return fmt.Errorf("write fork image %s: %w", entry.Name(), err)
+		}
+		copied++
+	}
+	if copied > 0 {
+		m.log().Debug("fork: copied step images", "source", srcSessionID, "fork", dstSessionID, "count", copied)
+	}
+	return nil
+}

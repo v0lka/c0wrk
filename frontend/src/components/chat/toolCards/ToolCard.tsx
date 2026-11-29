@@ -9,6 +9,7 @@ import { resolveCardConfig } from './toolCardRegistry'
 import { shellCommandMarkdown } from './shared/shellCommand'
 import { extractAttachmentId, extractFileLine, extractSkillName } from './extractors'
 import { FileLink } from './shared/FileLink'
+import { ImageThumbnail } from './shared/ImageThumbnail'
 import { makeWorkspacePathResolver } from './shared/workspacePathResolver'
 import { EllipsisHint } from './shared/EllipsisHint'
 
@@ -203,6 +204,32 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   ) : null
   , [cacheRange])
 
+  // Image thumbnails: when the paired tool_result carried per-image payloads
+  // (an image read_file on a vision-capable model, an MCP image content), the
+  // header renders one small chip per image from the backend-extracted 64px
+  // data-URI thumbnail — never the full bytes. Over a file tool's path the
+  // chip is clickable and opens the file in the viewer through the SAME
+  // resolution contract as the title link (linkResolve); without a path
+  // (MCP content, hash-only legacy cached args) it renders static. Old
+  // payloads without the field — every session recorded before thumbnails
+  // existed — leave this null and render exactly as before.
+  const thumbNode = useMemo(() => {
+    const images = item.images
+    if (!images || images.length === 0) return null
+    return (
+      <span className="flex items-center gap-1 shrink-0" data-testid="tool-image-thumbnails">
+        {images.map((img, i) => (
+          <ImageThumbnail
+            key={i}
+            image={img}
+            path={filePath}
+            resolve={filePath ? linkResolve : undefined}
+          />
+        ))}
+      </span>
+    )
+  }, [item.images, filePath, linkResolve])
+
   // Body-less cards: single-line flat display
   if (!Body) {
     return (
@@ -214,6 +241,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
         {batchedBadge}
         {mcpBadge}
         {cacheRangeNode}
+        {thumbNode}
       </div>
     )
   }
@@ -225,7 +253,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
       label={titleNode}
       statusIcon={<StatusIcon status={item.status} errorKind={item.errorKind} />}
       badge={<>{cachedBadge}{batchedBadge}{mcpBadge}</>}
-      headerExtra={cacheRangeNode}
+      headerExtra={<>{cacheRangeNode}{thumbNode}</>}
       revealId={bookmarkKey(item)}
     >
       <Body

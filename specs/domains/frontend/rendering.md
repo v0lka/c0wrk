@@ -15,7 +15,8 @@ Transforms flat message arrays into a structured display tree, rendering each it
 - `frontend/src/components/chat/turnWorkOwners.ts` — module-level registry mapping an anchor key (a bookmark's key, or a plan-step id) to the `revealId` of the TurnWorkBlock that currently owns the collapsed DOM anchor for it; semantics mirror `collapsibleRegistry` (overwrite on re-register, guarded unregister)
 - `frontend/src/components/chat/toolCards/` — specialized tool card system (registry-driven per-tool rendering)
 - `frontend/src/components/chat/toolCards/toolCardRegistry.ts` — per-tool card config lookup, `(cached)` / `(batched)` suffix stripping
-- `frontend/src/components/chat/toolCards/ToolCard.tsx` — tool card component (renders cached/batched badges, suffix-aware title extraction; supplies `FileLink` with a per-tool `resolve` callback — the skill-resource RPC for `read_skill_resource`, the workspace root for the other file tools). Shell cards (`bash_exec` / `posh_exec`, cached/batched variants included) reveal the FULL command through the custom ToolTip instead of a native title: a markdown fenced code block in the tool's dialect (bash / powershell), syntax-highlighted by the shared pipeline (rehype-highlight's lowlight register = `common` + `powershell`) and formatted one top-level command per line (`&&`, `||`, `|`, `;` split — pure helpers in `toolCards/shared/shellCommand.ts`), gated on horizontal overflow by the same `EllipsisHint` measurement the title span already carries
+- `frontend/src/components/chat/toolCards/ToolCard.tsx` — tool card component (renders cached/batched badges, suffix-aware title extraction; supplies `FileLink` with a per-tool `resolve` callback — the skill-resource RPC for `read_skill_resource`, the workspace root for the other file tools; renders the header's image-thumbnail chips from the paired `tool_result` payload — see § Tool-Card Image Thumbnails). Shell cards (`bash_exec` / `posh_exec`, cached/batched variants included) reveal the FULL command through the custom ToolTip instead of a native title: a markdown fenced code block in the tool's dialect (bash / powershell), syntax-highlighted by the shared pipeline (rehype-highlight's lowlight register = `common` + `powershell`) and formatted one top-level command per line (`&&`, `||`, `|`, `;` split — pure helpers in `toolCards/shared/shellCommand.ts`), gated on horizontal overflow by the same `EllipsisHint` measurement the title span already carries
+- `frontend/src/components/chat/toolCards/shared/ImageThumbnail.tsx` — one image-thumbnail chip on a tool card header: renders the 64px JPEG data-URI thumbnail the backend extracted into the `tool_result` payload (never the full bytes); over a file tool's path it is clickable into the File Viewer through the same per-tool resolution contract as `FileLink` (sticky downgrade on a failed resolution, but the chip keeps rendering the visual), without a path it is static
 - `frontend/src/components/chat/ChecklistCard.tsx` — checklist card (the visual reference style for pending-action cards)
 - `frontend/src/components/chat/UserMessage.tsx` — user message component with an optional sticky ("floating") mode: the message collapses to a single truncated line by default and expands to the full bubble on click (collapse again with another click); the collapsed line shows compact goal/attachment/image icons so the metadata is visible at a glance without expanding; an opaque background row plus a gradient fade strip below it erase chat content that scrolls underneath
 - `frontend/src/components/chat/UserMessageContent.tsx` — renders user message content with skill chips and clickable file links (falls back to Markdown for messages without references)
@@ -56,7 +57,7 @@ ChatMessageRenderer: renders each DisplayItem by type
 | `assistant`          | Assistant response        | Left-aligned, markdown rendered; local file links clickable (open File Viewer)|
 | `thought`            | Single reasoning block    | Collapsed by default, muted                                                   |
 | `thought_group`      | Multiple thoughts grouped | Collapsible container                                                         |
-| `tool`               | Tool call + result pair   | Specialized card per tool (icon + verb + title + type-specific body). Batched sub-calls arrive with `" (batched)"` suffix — `ToolCard.tsx` strips the suffix, renders a "batched" badge, and looks up the original tool's card config. Cached tool reads arrive with `" (cached)"` suffix and follow the same pattern. Cards that carry a body are collapsible and **collapsed by default** — a failed (`error`) card does **not** auto-expand, so its red status icon is the only error affordance until the user opens it. **Error glyph distinction (ADR-137):** the `error` status icon is chosen by the typed class `errorKind` (read from the `tool_result` event's / the persisted row's `error_kind`): `invalid_call` — the call violated its contract (schema/argument contract, a gated tool), a fix-the-arguments problem — renders lucide `AlertCircle` (`text-destructive`, `aria-label` "Invalid tool call — fix the arguments"); every other error (`execution`, a legacy row without the field, an unknown wire value dropped by `toolResultErrorKind`) keeps the red `X`. Header tint, collapse behavior and bodies are unchanged — only the glyph and its label differ. |
+| `tool`               | Tool call + result pair   | Specialized card per tool (icon + verb + title + type-specific body). Batched sub-calls arrive with `" (batched)"` suffix — `ToolCard.tsx` strips the suffix, renders a "batched" badge, and looks up the original tool's card config. Cached tool reads arrive with `" (cached)"` suffix and follow the same pattern. Cards that carry a body are collapsible and **collapsed by default** — a failed (`error`) card does **not** auto-expand, so its red status icon is the only error affordance until the user opens it. **Error glyph distinction (ADR-137):** the `error` status icon is chosen by the typed class `errorKind` (read from the `tool_result` event's / the persisted row's `error_kind`): `invalid_call` — the call violated its contract (schema/argument contract, a gated tool), a fix-the-arguments problem — renders lucide `AlertCircle` (`text-destructive`, `aria-label` "Invalid tool call — fix the arguments"); every other error (`execution`, a legacy row without the field, an unknown wire value dropped by `toolResultErrorKind`) keeps the red `X`. Header tint, collapse behavior and bodies are unchanged — only the glyph and its label differ. When the paired result carries an `images` payload (image reads, MCP image content), the header renders one clickable thumbnail chip per image (see § Tool-Card Image Thumbnails); payloads without the field render as before. |
 | `tool_confirm`       | Pending confirmation      | Checklist-style card (warning accent); Allow/Deny/Ask-Agent buttons. **Sinks** to the bottom of the chat while unresolved; settles at stream position when resolved (success/destructive accent). Always rendered in the root stream, never nested in a plan step or subagent. |
 | `ask_user`           | Agent question to user    | Checklist-style card (info accent); option list + custom-text input + Submit. Sinks while unresolved; settles at stream position when answered. |
 | `step_limit`         | Budget decision           | Checklist-style card (warning accent); Allow Once/Always/Deny buttons. Sinks while unresolved; settles at stream position when decided. |
@@ -228,6 +229,42 @@ directory, no root) degrades the link **stuck to plain text** — no
 consumers (goal-proposal panels, card bodies) pass no resolver and keep
 the historical workspace-root behavior. See
 [ADR-095](../../decisions/095-chat-file-reference-path-semantics.md).
+
+### Tool-Card Image Thumbnails
+
+When the `tool_result` event carries an `images` array — one entry per image
+block the tool returned (an image `read_file` on a vision-capable model, an
+MCP image content; `{media_type, width?, height?, thumbnail}` with a 64px
+JPEG data-URI thumbnail, never the full bytes, see the `tool_result` row in
+[event-catalog.md](../../contracts/event-catalog.md)) — the tool card header
+renders one small thumbnail chip per entry (`ImageThumbnail.tsx`, collected
+under `data-testid="tool-image-thumbnails"`), next to the cached/batched
+badges on both collapsible and body-less cards.
+
+- **Data path.** The array is sanitized once per ingestion point by
+  `normalizeToolResultImages` (`types/events.ts`): a missing or malformed
+  array degrades to `undefined`, entries without a usable thumbnail are
+  dropped. The live handler (`useToolEvents`) persists exactly the sanitized
+  array into the tool message metadata (omitted — not `undefined`-valued — on
+  every text-only result, mirroring `error_kind`), so a reloaded history row
+  re-renders the same chips; the grouping handlers (`handleToolCall` /
+  `handleToolResult` / the pending-result path) carry it onto the `tool`
+  DisplayItem, and `areDisplayItemsEqual` compares it field-by-field so a
+  result that gains thumbnails mid-flight re-renders the memoized card.
+- **Click affordance.** Over a file tool's path argument the chip is a
+  keyboard-accessible `role="button"` that opens the file in the File Viewer
+  through the SAME per-tool resolution contract as the title's `FileLink`
+  (skill catalog RPC for `read_skill_resource`, chat workspace root
+  otherwise); `stopPropagation` keeps the click from toggling the card. A
+  failed resolution degrades the chip **stuck to static** — no retry, no
+  navigation — but unlike `FileLink` the visual STAYS: the thumbnail is the
+  content, only the affordance is lost.
+- **No path, no button.** Image payloads without a path (MCP content,
+  hash-only legacy cached args) render a static chip; the tooltip names the
+  dimensions and media type instead of a path.
+- **Fallback.** Old sessions whose payloads predate the field (and any
+  malformed array) leave `images` undefined: no chip node is rendered at all
+  and the card keeps its historical text-only rendering, byte for byte.
 
 ### Waiting-Tool Cards
 

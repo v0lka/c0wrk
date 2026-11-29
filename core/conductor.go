@@ -2140,9 +2140,32 @@ func (t *planStepEventTranslator) ToolResultWithKind(stepNum, callIdx, resultLen
 	t.ToolResult(stepNum, callIdx, resultLen, preview, isError)
 }
 
-// The plan-step translator must itself satisfy the executor's kind seam — see
-// ToolResultWithKind.
-var _ agent.ToolResultKindEvents = (*planStepEventTranslator)(nil)
+// ToolResultWithImages forwards the result's typed class AND per-image UI
+// payloads when the scoped emitter implements sp4rk's richest result seam,
+// degrading to the kind seam and then the base call. The translator itself
+// must implement the richest seam — the executor checks the OUTERMOST
+// emitter, so a translator carrying only the kind seam silently starves the
+// host's `tool_result` event of the `images` payload and no thumbnail ever
+// renders for a plan-step result (ADR-138). Mirrors loggingEmitter's
+// forwarding.
+func (t *planStepEventTranslator) ToolResultWithImages(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind, images []llm.ContentBlock) {
+	if withImages, ok := t.Emitter.(agent.ToolResultImagesEvents); ok {
+		withImages.ToolResultWithImages(stepNum, callIdx, resultLen, preview, isError, kind, images)
+		return
+	}
+	if withKind, ok := t.Emitter.(agent.ToolResultKindEvents); ok {
+		withKind.ToolResultWithKind(stepNum, callIdx, resultLen, preview, isError, kind)
+		return
+	}
+	t.ToolResult(stepNum, callIdx, resultLen, preview, isError)
+}
+
+// The plan-step translator must itself satisfy the executor's richest result
+// seam — see ToolResultWithImages (it also carries the kind seam below).
+var (
+	_ agent.ToolResultKindEvents   = (*planStepEventTranslator)(nil)
+	_ agent.ToolResultImagesEvents = (*planStepEventTranslator)(nil)
+)
 
 // scopePlanStepEvents: a planStepEventTranslator over the WithPlanStepID-scoped
 // emitter + root; NoopEvents when the emitter cannot scope.

@@ -39,11 +39,12 @@ var docExts = map[string]struct{}{
 }
 
 // docFileDescription augments the sp4rk read_file description with explicit
-// mention of supported document formats.
-const docFileDescription = `Purpose: read a file's contents by path, optionally a line range; document formats (pdf, docx, pptx, xlsx, odt, html, htm) are transparently converted to markdown for readability.
-Use when: you already know the exact path — discover paths first with list_directory, glob or ripgrep, then open the file here.
-Inputs: path (absolute or workspace-relative); optional start_line / end_line (1-based, inclusive) to read a portion of a large file or converted document.
-Outputs: content with a metadata header (file name, returned range, total line count); when content remains beyond the range, a continuation hint names the next start_line — continue with another read_file call; an over-long single line is truncated with a hash marker — recover it via tool_result_read(line=N).
+// mention of supported document and image formats (kept within the
+// description guard limit — see descriptions_guard_test.go).
+const docFileDescription = `Purpose: read a file's contents by path, optionally a line range; document formats (pdf, docx, pptx, xlsx, odt, html, htm) are transparently converted to markdown; image files (png, jpg, jpeg, gif, webp) return a vision image block (normalized JPEG, stored in the session image store) for vision-capable models.
+Use when: you know the exact path — discover paths first with list_directory, glob or ripgrep.
+Inputs: path (absolute or workspace-relative); optional start_line / end_line (1-based, inclusive) to read a portion of a large file; ignored for images — returned whole.
+Outputs: content with a metadata header (file name, returned range, total line count); a continuation hint names the next start_line when content remains; an over-long line is truncated with a hash marker (recover via tool_result_read line=N); an image read adds a caption (source, dimensions, media type, stored path).
 Example: start_line 100, end_line 250 reads the second chunk of a long file.
 Anti-example: not for pattern search (ripgrep), meaning search (semantic_search) or name search (glob); there is no limit or count parameter — paginate with start_line/end_line instead; do not read huge files whole.`
 
@@ -91,8 +92,10 @@ func (t *ReadFileDocTool) Description() string {
 	return docFileDescription
 }
 
-// IsContentBacked is true only for document extensions — converted markdown
-// caches in memory; plain text stays file-backed.
+// IsContentBacked is true only for document and image extensions — converted
+// markdown and image captions cache in memory (the image bytes themselves are
+// never cached; replay reproduces the caption text); plain text stays
+// file-backed.
 func (t *ReadFileDocTool) IsContentBacked(_ context.Context, input json.RawMessage) bool {
 	var params struct {
 		Path string `json:"path"`
@@ -100,16 +103,23 @@ func (t *ReadFileDocTool) IsContentBacked(_ context.Context, input json.RawMessa
 	if err := json.Unmarshal(input, &params); err != nil || params.Path == "" {
 		return false
 	}
-	return isDocExt(params.Path)
+	return isDocExt(params.Path) || isImageExt(params.Path)
 }
 
-// Execute converts document formats to markdown (session-cached) and returns
-// the requested window; plain text and conversion failures delegate to the
-// inner ReadFileTool, the latter with a warning prepended.
+// Execute routes by extension: image files go through the image branch
+// (vision block + session image store, see read_file_image.go), document
+// formats are converted to markdown (session-cached), everything else
+// delegates to the inner ReadFileTool unchanged.
 func (t *ReadFileDocTool) Execute(ctx context.Context, input json.RawMessage) (sdktools.ToolResult, error) {
 	var params builtins.ReadFileInput
 	if err := json.Unmarshal(input, &params); err != nil {
 		return sdktools.ParseInputError(err)
+	}
+
+	// Image files return a normalized vision block stored in the session
+	// image store (specs/domains/tool-system/builtins.md, Image Read).
+	if isImageExt(params.Path) {
+		return t.executeImageRead(ctx, params, input)
 	}
 
 	// Non-document files delegate to the inner read_file unchanged (it performs
