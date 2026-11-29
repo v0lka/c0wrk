@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+// Radix Presence needs requestAnimationFrame; jsdom lacks it. Also stubs
+// ResizeObserver for the same reason (see the bookmarks tests).
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { PlanStepBlock } from './PlanStepBlock'
+import { TooltipProvider, TOOLTIP_DELAY_MS } from '@/components/ui/tooltip'
 import { BookmarkableContext } from './BookmarkableContext'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -31,6 +34,16 @@ describe('PlanStepBlock', () => {
   let root: Root
 
   beforeEach(() => {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
+      cb(0)
+      return 0
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
     container = document.createElement('div')
     document.body.replaceChildren(container)
     root = createRoot(container)
@@ -42,6 +55,8 @@ describe('PlanStepBlock', () => {
     act(() => {
       root.unmount()
     })
+    frameQueue = []
+    vi.unstubAllGlobals()
     container.remove()
     document.body.replaceChildren()
   })
@@ -50,9 +65,11 @@ describe('PlanStepBlock', () => {
     act(() => {
       // bookmarkable=false keeps the test free of the hover/bookmark stores.
       root.render(
-        <BookmarkableContext.Provider value={false}>
-          <PlanStepBlock item={item} />
-        </BookmarkableContext.Provider>,
+        <TooltipProvider>
+          <BookmarkableContext.Provider value={false}>
+            <PlanStepBlock item={item} />
+          </BookmarkableContext.Provider>
+        </TooltipProvider>,
       )
     })
 
@@ -234,12 +251,123 @@ describe('PlanStepBlock', () => {
     const updated = makeStep({ status: 'running', children: [CHILD, checklist([true, true])] })
     act(() => {
       root.render(
-        <BookmarkableContext.Provider value={false}>
-          <PlanStepBlock item={updated} />
-        </BookmarkableContext.Provider>,
+        <TooltipProvider>
+          <BookmarkableContext.Provider value={false}>
+            <PlanStepBlock item={updated} />
+          </BookmarkableContext.Provider>
+        </TooltipProvider>,
       )
     })
     expect(header().querySelector('[title="Checklist: 1 of 2"]')).toBeNull()
     expect(header().querySelector('[title="Checklist: 2 of 2"]')).not.toBeNull()
+  })
+
+  // --- summary hint: overflow-gated custom ToolTip (rendered markdown) ---
+
+  // Floating-ui's updatePositionStrategy="always" (StepTooltip) drives a
+  // requestAnimationFrame LOOP while a tooltip is open. The file-wide
+  // synchronous rAF stub (above, for Radix Presence) would recurse into that
+  // loop forever — these tests swap in a bounded frame queue: frames are
+  // collected and flushed a few rounds per hover instead of looping.
+  let frameQueue: Array<FrameRequestCallback> = []
+  const queueFramesStub = (cb: FrameRequestCallback): number => {
+    frameQueue.push(cb)
+    return frameQueue.length
+  }
+  const flushFrames = (rounds: number): void => {
+    for (let i = 0; i < rounds; i++) {
+      const pending = frameQueue
+      frameQueue = []
+      for (const cb of pending) cb(0)
+      if (frameQueue.length === 0) break
+    }
+  }
+
+  /** jsdom has no layout — force every element to report horizontal overflow
+   * so the mount measurement arms the EllipsisHint gate. Returns the restore
+   * function (descriptor hygiene). */
+  const forceOverflow = (): (() => void) => {
+    const scrollDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollWidth')!
+    const clientDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!
+    Object.defineProperty(Element.prototype, 'scrollWidth', { configurable: true, get: () => 400 })
+    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 100 })
+    return () => {
+      Object.defineProperty(Element.prototype, 'scrollWidth', scrollDesc)
+      Object.defineProperty(Element.prototype, 'clientWidth', clientDesc)
+    }
+  }
+
+  /** Hover a span long enough for its Radix tooltip to open (real delay).
+   * Swaps the file-wide synchronous rAF stub for the bounded frame queue for
+   * the duration of the call (afterEach's unstubAllGlobals restores). */
+  const hover = (el: HTMLElement) => {
+    vi.stubGlobal('requestAnimationFrame', queueFramesStub)
+    return act(async () => {
+      el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, pointerType: 'mouse' }))
+      el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+      await new Promise((r) => setTimeout(r, TOOLTIP_DELAY_MS + 50))
+      flushFrames(4)
+    })
+  }
+
+  /** The header's summary-hint span, keyed by its exact visible text. */
+  const hintSpan = (text: string): HTMLElement | undefined =>
+    Array.from(trigger().querySelectorAll<HTMLElement>('span[data-slot="tooltip-trigger"]'))
+      .find((s) => s.textContent === text)
+
+  it('wires no hint at all without a description (even when the line overflows)', async () => {
+    const restore = forceOverflow()
+    try {
+      render(makeStep({ status: 'running', description: '' }))
+      const label = trigger().querySelector('span.text-sm') as HTMLElement | null
+      expect(label?.textContent).toBe('Step 1: Do the thing')
+      // No native title (R4) and no Radix trigger wired.
+      expect(trigger().hasAttribute('title')).toBe(false)
+      expect(label?.hasAttribute('title')).toBe(false)
+      expect(label?.getAttribute('data-slot')).not.toBe('tooltip-trigger')
+      await hover(label!)
+      expect(document.body.querySelector('[data-slot="tooltip-content"]')).toBeNull()
+    } finally {
+      restore()
+    }
+  })
+
+  it('wires no hint while the summary line fits', async () => {
+    // jsdom lays out nothing: a plain render reports no overflow, so the
+    // description-bearing label carries no tooltip trigger at all.
+    render(makeStep({ status: 'running', description: 'A description' }))
+    const label = trigger().querySelector('span.text-sm') as HTMLElement | null
+    expect(label?.textContent).toBe('Step 1: Do the thing')
+    expect(trigger().hasAttribute('title')).toBe(false)
+    expect(label?.getAttribute('data-slot')).not.toBe('tooltip-trigger')
+    await hover(label!)
+    expect(document.body.querySelector('[data-slot="tooltip-content"]')).toBeNull()
+  })
+
+  it('reveals the description through the custom ToolTip only when the line overflows', async () => {
+    const restore = forceOverflow()
+    try {
+      // Fresh mount under forced overflow: the gate is measured on mount (the
+      // fullText-keyed effect would not re-run on a same-text re-render).
+      act(() => { root.unmount() })
+      container.replaceChildren()
+      root = createRoot(container)
+      render(makeStep({ status: 'running', description: 'Runs **vitest** twice' }))
+      const label = hintSpan('Step 1: Do the thing')
+      expect(label).not.toBeUndefined()
+      // No native title anywhere — the Radix tooltip is the only channel (R4).
+      expect(trigger().hasAttribute('title')).toBe(false)
+      expect(label!.hasAttribute('title')).toBe(false)
+      await hover(label!)
+      const tip = document.body.querySelector('[data-slot="tooltip-content"]')
+      expect(tip).not.toBeNull()
+      expect(tip!.textContent).toContain('Runs vitest twice')
+      // Markdown-RENDERED, not a raw string: the bold span became real markup
+      // inside the markdown wrapper div.
+      expect(tip!.querySelector('div')).not.toBeNull()
+      expect(tip!.querySelector('strong')?.textContent).toBe('vitest')
+    } finally {
+      restore()
+    }
   })
 })

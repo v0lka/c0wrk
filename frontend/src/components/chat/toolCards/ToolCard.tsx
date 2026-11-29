@@ -6,6 +6,7 @@ import type { DisplayItem } from '@/types/messages'
 import { useAttachmentName } from '@/stores/attachmentsStore'
 import { resolveSkillResourcePath } from '@/api/skills'
 import { resolveCardConfig } from './toolCardRegistry'
+import { shellCommandMarkdown } from './shared/shellCommand'
 import { extractAttachmentId, extractFileLine, extractSkillName } from './extractors'
 import { FileLink } from './shared/FileLink'
 import { makeWorkspacePathResolver } from './shared/workspacePathResolver'
@@ -156,8 +157,29 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
       : title
         ? `${config.verb}: ${title}`
         : config.verb
+  // Shell cards (bash_exec / posh_exec, incl. their cached/batched variants —
+  // config resolution strips the suffixes) reveal the FULL command through the
+  // project's custom ToolTip instead of a native title: a syntax-highlighted
+  // code block in the tool's dialect, one top-level command per line (&&, ||,
+  // |, ; split — see shared/shellCommand.ts). EllipsisHint arms it only when
+  // the visible title actually overflows the header, and the portaled,
+  // collision-aware, height-capped tooltip never truncates what it reveals.
+  // `[&_pre]` classes: a long unbroken token (a hashed flag, a base64 blob)
+  // must wrap instead of clipping at the tooltip's max width.
+  const shellTooltip = useMemo(
+    () => (config.shellDialect && title
+      ? shellCommandMarkdown(title, config.shellDialect)
+      : undefined),
+    [config.shellDialect, title],
+  )
   const titleNode = useMemo(() => (
-    <EllipsisHint fullText={fullText} alwaysShow={Boolean(filePath)} className="text-sm truncate">
+    <EllipsisHint
+      fullText={fullText}
+      alwaysShow={Boolean(filePath)}
+      tooltip={shellTooltip}
+      tooltipClassName="[&_pre]:whitespace-pre-wrap [&_pre]:break-words"
+      className="text-sm truncate"
+    >
       {filePath ? (
         <>
           <span className="text-muted-foreground">{config.verb}: </span>
@@ -172,7 +194,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
         <span className="text-muted-foreground">{config.verb}</span>
       )}
     </EllipsisHint>
-  ), [config.verb, filePath, fileLine, title, fullText, linkResolve])
+  ), [config.verb, filePath, fileLine, title, fullText, linkResolve, shellTooltip])
 
   const cacheRangeNode = useMemo(() => cacheRange ? (
     <span className="text-xs text-hljs-comment shrink-0 whitespace-nowrap">

@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { EllipsisHint } from './EllipsisHint'
+import { TOOLTIP_DELAY_MS, TooltipProvider } from '@/components/ui/tooltip'
 
 describe('EllipsisHint', () => {
   let container: HTMLElement
@@ -22,6 +23,14 @@ describe('EllipsisHint', () => {
   })
 
   afterEach(() => {
+    // Unmount explicitly so a test's open portaled Radix tooltip is torn down
+    // before the next test replaces document.body — a stale root attached to
+    // swapped-out DOM makes React throw "the node to be removed is not a
+    // child of this node".
+    act(() => {
+      root.unmount()
+    })
+    document.body.innerHTML = ''
     vi.unstubAllGlobals()
   })
 
@@ -102,5 +111,98 @@ describe('EllipsisHint', () => {
       Object.defineProperty(Element.prototype, 'scrollWidth', scrollDesc)
       Object.defineProperty(Element.prototype, 'clientWidth', clientDesc)
     }
+  })
+
+  // --- custom-tooltip mode (tooltip prop) ---
+
+  const forceOverflow = (): (() => void) => {
+    const scrollDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollWidth')!
+    const clientDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!
+    Object.defineProperty(Element.prototype, 'scrollWidth', { configurable: true, get: () => 400 })
+    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 100 })
+    return () => {
+      Object.defineProperty(Element.prototype, 'scrollWidth', scrollDesc)
+      Object.defineProperty(Element.prototype, 'clientWidth', clientDesc)
+    }
+  }
+
+  const hover = (el: HTMLElement) =>
+    act(async () => {
+      el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, pointerType: 'mouse' }))
+      el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+      await new Promise((r) => setTimeout(r, TOOLTIP_DELAY_MS + 50))
+    })
+
+  it('tooltip mode: never sets a native title, even when overflowing (R4)', () => {
+    const restore = forceOverflow()
+    try {
+      render(
+        <TooltipProvider>
+          <EllipsisHint fullText="the full value" tooltip="**bold** reveal" className="truncate">
+            short
+          </EllipsisHint>
+        </TooltipProvider>,
+      )
+      const span = container.querySelector('span')!
+      expect(span.hasAttribute('title')).toBe(false)
+      // The gate is armed: the span is a live Radix tooltip trigger.
+      expect(span.getAttribute('data-slot')).toBe('tooltip-trigger')
+    } finally {
+      restore()
+    }
+  })
+
+  it('tooltip mode: wires no tooltip at all while the content fits', async () => {
+    // jsdom reports no overflow → the gate stays off → the span is a plain
+    // truncating span with neither channel (no title, no Radix trigger), and
+    // hovering it opens nothing.
+    render(
+      <TooltipProvider>
+        <EllipsisHint fullText="the full value" tooltip="**bold** reveal" className="truncate">
+          short
+        </EllipsisHint>
+      </TooltipProvider>,
+    )
+    const span = container.querySelector('span')!
+    expect(span.hasAttribute('title')).toBe(false)
+    expect(span.getAttribute('data-slot')).toBeNull()
+    await hover(span)
+    expect(document.body.querySelector('[data-slot="tooltip-content"]')).toBeNull()
+  })
+
+  it('tooltip mode: hover opens the custom tooltip with rendered markdown', async () => {
+    const restore = forceOverflow()
+    try {
+      render(
+        <TooltipProvider>
+          <EllipsisHint fullText="the full value" tooltip="**bold** reveal" className="truncate">
+            short
+          </EllipsisHint>
+        </TooltipProvider>,
+      )
+      const span = container.querySelector('span')!
+      await hover(span)
+      const tip = document.body.querySelector('[data-slot="tooltip-content"]')
+      expect(tip).not.toBeNull()
+      expect(tip!.textContent).toContain('bold reveal')
+      // Markdown-rendered, not raw text: the **…** became a real <strong>.
+      expect(tip!.querySelector('strong')).not.toBeNull()
+    } finally {
+      restore()
+    }
+  })
+
+  it('tooltip mode: alwaysShow opens the tooltip even when the content fits', async () => {
+    render(
+      <TooltipProvider>
+        <EllipsisHint fullText="the full value" tooltip="**bold** reveal" alwaysShow className="truncate">
+          short
+        </EllipsisHint>
+      </TooltipProvider>,
+    )
+    const span = container.querySelector('span')!
+    expect(span.getAttribute('data-slot')).toBe('tooltip-trigger')
+    await hover(span)
+    expect(document.body.querySelector('[data-slot="tooltip-content"]')).not.toBeNull()
   })
 })

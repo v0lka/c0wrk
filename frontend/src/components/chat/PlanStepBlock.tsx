@@ -9,7 +9,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { ContextFillStatus } from '@/components/layout/ContextFillStatus'
 import { DelegateModelBadge } from './DelegateModelBadge'
-import { StepTooltip } from './StepTooltip'
+import { EllipsisHint } from './toolCards/shared/EllipsisHint'
 import { ChatMessageRenderer } from './ChatMessageRenderer'
 import { BookmarkableContext } from './BookmarkableContext'
 import { StepChecklistProgress } from './StepChecklistProgress'
@@ -119,13 +119,26 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
     <StatusIcon className={cn('h-3.5 w-3.5 shrink-0', iconClass)} />
   ), [StatusIcon, iconClass])
 
-  const label = useMemo(() => (
-    <StepTooltip description={fullDesc} enabled={!!description}>
-      <span className='text-sm min-w-0 truncate'>
-        Step {stepNum}: {title}
-      </span>
-    </StepTooltip>
-  ), [fullDesc, description, stepNum, title])
+  // Hint contract (the TurnWorkBlock header hints): the summary hint arms
+  // ONLY when the visible "Step N: title" line actually overflows its
+  // truncated span horizontally (EllipsisHint's scrollWidth gate +
+  // ResizeObserver/hover re-measure) — a fitting title carries no hint at
+  // all. The reveal is the step's full description markdown-rendered through
+  // the project's custom ToolTip (StepTooltip → TooltipMarkdown) — portaled
+  // to document.body, collision-aware, height-capped: nothing it reveals is
+  // clipped by the chat column. No description → no hint at all (the bare
+  // truncating span, unchanged from the always-gated-off StepTooltip).
+  const label = useMemo(() => {
+    const text = `Step ${stepNum}: ${title}`
+    if (!description) {
+      return <span className="text-sm min-w-0 truncate">{text}</span>
+    }
+    return (
+      <EllipsisHint fullText={text} tooltip={fullDesc} className="text-sm truncate">
+        {text}
+      </EllipsisHint>
+    )
+  }, [fullDesc, description, stepNum, title])
 
   return (
     <div data-step-id={stepId}>
