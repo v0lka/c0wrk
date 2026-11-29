@@ -33,7 +33,7 @@ func TestDeclareVerification_NameAndSchema(t *testing.T) {
 	}
 	// Schema must require confirmed + reason and describe an evidence array.
 	s := string(tool.InputSchema())
-	for _, want := range []string{`"confirmed"`, `"reason"`, `"evidence"`, `"required"`} {
+	for _, want := range []string{`"confirmed"`, `"blocked"`, `"reason"`, `"evidence"`, `"required"`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("schema missing %q", want)
 		}
@@ -77,12 +77,173 @@ func TestDeclareVerification_NotConfirmed(t *testing.T) {
 	if sink.Last() == nil || sink.Last().Confirmed {
 		t.Errorf("sink outcome = %+v, want not confirmed", sink.Last())
 	}
+	if sink.Last().Blocked {
+		t.Errorf("sink outcome = %+v, a plain reject must not carry blocked", sink.Last())
+	}
 	if !strings.Contains(res.Content, "NOT CONFIRMED") {
 		t.Errorf("expected NOT CONFIRMED confirmation, got %q", res.Content)
 	}
 }
 
-// --- evidence mandate (mirrors declare_goal_status "met" enforcement) ---
+// --- blocked verdict (unachievable as formulated) ---
+
+// TestDeclareVerification_BlockedWithReason pins the blocked happy path: the
+// verdict is recorded with Blocked=true (and Confirmed=false), the transcript
+// echo names it, and optional evidence rides the outcome.
+func TestDeclareVerification_BlockedWithReason(t *testing.T) {
+	tool := NewDeclareVerificationTool()
+	sink := &verifSink{}
+	ctx := WithVerificationSink(context.Background(), sink)
+	input, _ := json.Marshal(declareVerificationInput{
+		Blocked: true,
+		Reason:  "the condition requires the 'production' and 'no-changes' states simultaneously — contradictory criteria",
+		Evidence: []goal.GoalEvidence{
+			{Type: goal.EvidenceTypeQualitative, Ref: "goal condition", Summary: "criteria 1 and 2 are mutually exclusive"},
+		},
+	})
+
+	res, err := tool.Execute(ctx, input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out := sink.Last()
+	if out == nil || !out.Blocked || out.Confirmed {
+		t.Errorf("sink outcome = %+v, want blocked (and not confirmed)", out)
+	}
+	if !strings.Contains(res.Content, "BLOCKED") {
+		t.Errorf("expected BLOCKED confirmation, got %q", res.Content)
+	}
+	if !strings.Contains(res.Content, "contradictory criteria") {
+		t.Errorf("expected the reason to ride the echo, got %q", res.Content)
+	}
+}
+
+// TestDeclareVerification_BlockedWithoutEvidenceAllowed pins that a blocked
+// verdict does NOT carry the confirmed-verdict evidence mandate: the
+// unachievability finding lives in the reason; evidence is optional.
+func TestDeclareVerification_BlockedWithoutEvidenceAllowed(t *testing.T) {
+	tool := NewDeclareVerificationTool()
+	sink := &verifSink{}
+	ctx := WithVerificationSink(context.Background(), sink)
+	input, _ := json.Marshal(declareVerificationInput{
+		Blocked: true,
+		Reason:  "meeting the condition requires deploying to an external cluster the workspace cannot reach",
+	})
+
+	res, err := tool.Execute(ctx, input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.IsError {
+		t.Errorf("blocked without evidence must be accepted (the reason carries the finding), got %q", res.Content)
+	}
+	if sink.Last() == nil || !sink.Last().Blocked {
+		t.Errorf("sink outcome = %+v, want blocked", sink.Last())
+	}
+}
+
+// TestDeclareVerification_BlockedWithoutReasonRejected pins the reason
+// mandate: a blocked verdict without a reason is INVALID — the reason is what
+// the verdict message (chat row, trajectory, user) is built from, and "the
+// goal is blocked" with no unachievability named is not actionable.
+func TestDeclareVerification_BlockedWithoutReasonRejected(t *testing.T) {
+	tool := NewDeclareVerificationTool()
+	sink := &verifSink{}
+	ctx := WithVerificationSink(context.Background(), sink)
+	for _, reason := range []string{"", "   "} {
+		input, _ := json.Marshal(declareVerificationInput{Blocked: true, Reason: reason})
+
+		res, err := tool.Execute(ctx, input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.IsError || !strings.Contains(res.Content, "blocked=true requires a non-empty reason") {
+			t.Errorf("expected blocked-without-reason rejection, got %q (IsError=%v)", res.Content, res.IsError)
+		}
+	}
+	if sink.Last() != nil {
+		t.Errorf("rejected verdict must not be recorded in the sink, got %+v", sink.Last())
+	}
+}
+
+// TestDeclareVerification_BlockedWithIncompleteEvidenceRejected pins that any
+// evidence a blocked verdict DOES cite must be complete — the entries ride the
+// verdict message, so an empty ref/summary would render a dead reference.
+func TestDeclareVerification_BlockedWithIncompleteEvidenceRejected(t *testing.T) {
+	tool := NewDeclareVerificationTool()
+	sink := &verifSink{}
+	ctx := WithVerificationSink(context.Background(), sink)
+
+	input, _ := json.Marshal(declareVerificationInput{
+		Blocked:  true,
+		Reason:   "contradictory criteria",
+		Evidence: []goal.GoalEvidence{{Type: "file", Ref: " ", Summary: "criteria"}},
+	})
+	res, _ := tool.Execute(ctx, input)
+	if !res.IsError || !strings.Contains(res.Content, "incomplete") {
+		t.Errorf("expected incomplete-evidence rejection, got %q (IsError=%v)", res.Content, res.IsError)
+	}
+	if sink.Last() != nil {
+		t.Errorf("no verdict should have been recorded in the sink, got %+v", sink.Last())
+	}
+}
+
+// TestDeclareVerification_ConfirmedAndBlockedMutuallyExclusive pins the
+// fail-closed mutual exclusion: the two fields assert opposite verdicts about
+// the same claim, and an input carrying both is rejected before any state
+// changes.
+func TestDeclareVerification_ConfirmedAndBlockedMutuallyExclusive(t *testing.T) {
+	tool := NewDeclareVerificationTool()
+	sink := &verifSink{}
+	ctx := WithVerificationSink(context.Background(), sink)
+	input, _ := json.Marshal(declareVerificationInput{
+		Confirmed: true,
+		Blocked:   true,
+		Reason:    "both at once",
+		Evidence:  []goal.GoalEvidence{{Type: goal.EvidenceTypeFile, Ref: "x", Summary: "y"}},
+	})
+
+	res, err := tool.Execute(ctx, input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.IsError || !strings.Contains(res.Content, "mutually exclusive") {
+		t.Errorf("expected mutual-exclusion rejection, got %q (IsError=%v)", res.Content, res.IsError)
+	}
+	if sink.Last() != nil {
+		t.Errorf("rejected verdict must not be recorded in the sink, got %+v", sink.Last())
+	}
+}
+
+// TestDeclareVerification_BlockedUnknownValueFailsClosed pins the fail-closed
+// input parse: a non-boolean value for blocked (or confirmed) is a parse
+// error, never a silently-defaulted one — an unrecognized verdict value can
+// never reach the sink.
+func TestDeclareVerification_BlockedUnknownValueFailsClosed(t *testing.T) {
+	tool := NewDeclareVerificationTool()
+	sink := &verifSink{}
+	ctx := WithVerificationSink(context.Background(), sink)
+
+	for _, raw := range []string{
+		`{"blocked": "yes", "reason": "x"}`,
+		`{"blocked": "maybe", "reason": "x"}`,
+		`{"blocked": 1, "reason": "x"}`,
+		`{"confirmed": "true", "blocked": "false", "reason": "x"}`,
+	} {
+		res, err := tool.Execute(ctx, json.RawMessage(raw))
+		if err != nil {
+			t.Fatalf("raw %s: unexpected Go error: %v", raw, err)
+		}
+		if !res.IsError || !strings.Contains(res.Content, "parse") {
+			t.Errorf("raw %s: expected parse-error ToolResult (fail-closed), got %q (IsError=%v)", raw, res.Content, res.IsError)
+		}
+	}
+	if sink.Last() != nil {
+		t.Errorf("no verdict should have been recorded in the sink, got %+v", sink.Last())
+	}
+}
+
+// --- evidence mandate (confirmed requires concrete evidence) ---
 
 func TestDeclareVerification_ConfirmedWithoutEvidenceRejected(t *testing.T) {
 	tool := NewDeclareVerificationTool()

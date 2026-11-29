@@ -88,6 +88,46 @@ function childrenEqual(a: readonly DisplayItem[], b: readonly DisplayItem[]): bo
   return true
 }
 
+/** Structural equality for a goal-verdict evidence list: a fresh parse
+ *  allocates a new array per groupMessages run, so reference equality would
+ *  defeat the comparator's memoization — compare per-entry fields instead. */
+function goalEvidenceEqual(
+  a: ReadonlyArray<{ type: string; ref: string; summary: string }> | undefined,
+  b: ReadonlyArray<{ type: string; ref: string; summary: string }> | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (x.type !== y.type || x.ref !== y.ref || x.summary !== y.summary) return false
+  }
+  return true
+}
+
+/**
+ * Whether two tool items' image-thumbnail arrays render identical output.
+ * Field-by-field (not reference) — every groupMessages rebuild re-sanitizes
+ * the persisted metadata into a fresh array, so identity never holds even for
+ * unchanged content. `width`/`height` compare exactly (`undefined` vs a
+ * number must differ: the tooltip names the dimensions).
+ */
+function toolImagesEqual(
+  a: ToolItem['images'],
+  b: ToolItem['images'],
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (x.media_type !== y.media_type || x.thumbnail !== y.thumbnail) return false
+    if (x.width !== y.width || x.height !== y.height) return false
+  }
+  return true
+}
+
 /**
  * Whether two display items would render identical output. Compares by kind,
  * stable key, and rendered payload — never by object identity — so a fresh
@@ -127,6 +167,17 @@ export function areDisplayItemsEqual(a: DisplayItem, b: DisplayItem): boolean {
       const ib = b as typeof ia
       return ia.message === ib.message && ia.reason === ib.reason
     }
+    case 'goal_verdict': {
+      const ia = a as Extract<DisplayItem, { kind: 'goal_verdict' }>
+      const ib = b as typeof ia
+      return (
+        ia.message === ib.message &&
+        ia.verdict === ib.verdict &&
+        ia.attempt === ib.attempt &&
+        ia.reason === ib.reason &&
+        goalEvidenceEqual(ia.evidence, ib.evidence)
+      )
+    }
     case 'tool': {
       const ia = a as ToolItem
       const ib = b as ToolItem
@@ -142,7 +193,10 @@ export function areDisplayItemsEqual(a: DisplayItem, b: DisplayItem): boolean {
         ia.attachmentName === ib.attachmentName &&
         // errorKind selects the card's error glyph (`!` vs `x`), so two
         // items differing only here would render differently.
-        ia.errorKind === ib.errorKind
+        ia.errorKind === ib.errorKind &&
+        // images select the header's thumbnail chips — a result that gains
+        // them mid-flight (the live tool_result merge) must re-render.
+        toolImagesEqual(ia.images, ib.images)
       )
     }
     case 'service': {

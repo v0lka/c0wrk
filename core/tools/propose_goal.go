@@ -15,7 +15,7 @@ Use when: at the start of a substantial task whose desired end state can be phra
 Inputs: condition (one precise sentence, verifiable after implementation); verify (how you will prove it — a runnable check); verification_mode (optional: "executable" | "re_derivation", default executable).
 Outputs: a pending goal proposal confirmed or declined by the user; once confirmed it drives the loop.
 Example: condition "go test ./... passes for package core", verify "run go test ./core and check exit 0", before a bug-fix task.
-Anti-example: no vague conditions ("improve the code") — unverifiable; do not re-propose mid-task (declare_goal_status is the update path); not for read-only questions.`
+Anti-example: no vague conditions ("improve the code") — unverifiable; do not re-propose mid-task; not for read-only questions.`
 
 // GoalProposal is the {condition, verify} pair the agent submits for sign-off;
 // an omitted VerificationMode defaults to goal.VerificationModeExecutable and

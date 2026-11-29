@@ -641,6 +641,18 @@ Clipboard paste is resolved by `PasteFromClipboard(sessionID, supportsVision)` i
 
 Native file drop is the sole path-delivery mechanism for drag-and-drop. Wails emits the global `files:dropped {paths, x, y}` event while webview-native file navigation is disabled. In chat input mode, `useFileDrop` validates the event and sends its paths through `useStageAttachments`, the same staging/vision-filtering pipeline used by the picker. Document files stage regardless of model capability; image paths are rejected before backend staging when the effective model lacks vision. HTML5 drag events only drive the overlay and call `preventDefault`; their `dataTransfer` is never trusted as the filesystem-path source.
 
+### Agent-Read Images
+
+The session images directory (`config.SessionImagesDir` → `<session-dir>/images`) serves two producers. User attachments (above) write their processed image there via `AttachFiles`; the agent's `read_file` image branch (ADR-138, [Image Read](../tool-system/builtins.md#image-read-read_file-wrapper)) writes its normalized JPEG there too. Unlike user attachments, agent reads have no staging phase and no thumbnail: the tool writes the normalized bytes directly and returns the store path in the result caption, with the image block passed to the LLM on the `Images` channel of the tool result.
+
+Wiring contract: the backend computes the store path per session and injects it into every task context (`core/tools.WithImagesDir`, on both the fresh-send and resume paths in `backend/session/manager_execution.go`, mirroring the session temp dir injection) — core never imports backend/config, so the path travels through the tool context. The context carrier flows through subagent delegations like every other task-context value, so delegated reads store into the same session store. The directory itself is created on demand by the tool (`safeio.MkdirAllRealWithin` with the agent dir as the containment boundary — the attachment path's contract: only real directories are created and a pre-existing link resolving outside the boundary is refused — and atomic writes); nothing is created eagerly at session start.
+
+Vision gating follows the active model per call through the same resolver that drives vision-assisted document conversion (see [Vision-assisted Document Conversion — Data Egress](#vision-assisted-document-conversion--data-egress)); the same egress implication applies — reading an image with a vision-capable model sends that image's normalized bytes to the active LLM provider's endpoint — and there is no separate config toggle: a non-vision model simply refuses image reads with an actionable error.
+
+**Persistence: externalized at the boundary.** Step image blocks (`agent.Step.Images`) carry inline base64 only in memory — base64 NEVER reaches SQLite. When the task adapter marshals steps for the store (`backend/session/task_adapter.go` → `task_adapter_images.go`), each inline image block's bytes are written to the owning session's images dir as `tool-<uuid>.<ext>` (next to attachment images; the UUID is content-derived — `uuid.NewSHA1` over the bytes — so re-persisting the same step or trajectory overwrites its file instead of accumulating orphans) and the stored JSON carries the reference only: path (a basename inside the session images dir), media type, decoded dimensions, byte size. A failed write fails the persist (the blackboard's `persistSafe` logs it) rather than letting base64 slip into the row or silently dropping the image. On restore (`LoadTaskState` / `LoadTrajectory`) the adapter re-encodes the blocks from disk; legacy rows written before externalization (inline `image_b64`, no path) load unchanged, and a missing or unreadable file — a WIRED adapter whose file is gone — or a file whose byte count contradicts the persisted reference (a truncated store file would otherwise silently re-encode into a corrupt image block riding into the LLM context) degrades to a `[image unavailable — image file missing: <name>]` / `[image unavailable — stored image file is corrupt: <name>]` placeholder appended to the step's observation; restore never fails because one image went bad. Externalization engages only on adapters wired with the session's images dir (`SetImagesDir` at both session-build sites in `backend/session/manager.go`, plus the resume-plane adapters in `ResumeTask` / `tryContinueInterruptedTask`, whose restored trajectory, task state and blackboard both READ and WRITE steps); the wired adapters also carry the containment root (`SetImagesDirRoot` with the agent dir) that bounds the store's creation, so a planted link resolving outside `~/.c0wrk` fails the persist instead of diverting tool images out of the operator tree. Unwired adapters keep the legacy inline marshal byte-for-byte, and on restore they skip externalized refs at Debug — a lookup-only adapter (status polls, blackboard-state reads) has no dir to resolve the basename against, so the file is not known to be missing and neither a placeholder nor a warning is fabricated.
+
+**Live thumbnails.** The `tool_result` event carries an optional `images` payload — one entry per returned image block with media type, decoded width/height and a 64px JPEG data-URI thumbnail (the same shape as the persisted user-attachment metadata; never the full image bytes). The emitter implements sp4rk's optional `ToolResultImagesEvents` seam, which supersedes the kind-only seam when implemented (exactly one of Images → Kind → base per result), so the typed error class rides the same event (see `specs/contracts/event-catalog.md`, `tool_result`). Thumbnails are generated behind the same pre-decode bound as `image_processor.go`: the header-only `DecodeConfig` dimensions gate the full `image.Decode` at `maxDecodedPixels` (8000×8000), because tool-result image blocks — MCP-provided ones included — are untrusted and a crafted header declaring huge dimensions would otherwise allocate the full pixel buffer inside the emitter. A beyond-cap block keeps its declared dimensions and degrades to an empty thumbnail, exactly like an undecodable block; one bad block never drops the payload.
+
 ### Plan Review
 
 Plan review is **not** a pipeline stage — under ADR-012 (Conductor pipeline) it is a tool call (`declare_plan`, `core/tools/declare_plan.go`) invoked by the Conductor at a point of its own choosing. The tool has two modes:
@@ -1283,6 +1295,24 @@ Forking is rejected when the source session has an unfinished
 half-completed execution state. The guard runs on the backend (authoritative); the frontend
 also disables the fork button preemptively from the row's derived status (any
 non-idle status — active, paused, failed, or pending — is busy).
+
+After the fork commits, both fork paths (`FrontendAPI.ForkSession` and
+`forkManagedSession`) call `Manager.ForkSessionImages(src, fork)`, which copies
+the source session's externalized step images (`tool-*.png/jpg/gif/webp`, see
+[Agent-Read Images](#agent-read-images)) into the fork's images dir. Persisted
+step references are basenames resolved against the OWNING session's dir, so
+without this copy every forked step image would degrade to a placeholder the
+moment the source session (and its images dir) is deleted. The copy is
+best-effort: a failure is logged Warn and the fork still works (the affected
+images render placeholders on restore) — never a fork error. A symlinked
+source entry is never followed: the entry check skips it with a Warn, and the
+copy itself reads kernel-side no-follow (`safeio.ReadFileNoFollow`) — the
+Lstat-then-read pattern would leave a window where a link swapped in after
+the listing is dereferenced — so a planted or swapped link's target bytes
+never enter the fork's store as a regular file the restore would re-encode;
+the skipped entry's forked reference degrades to a placeholder. Attachment
+images are NOT copied: user-message metadata stores their absolute source
+paths, unchanged pre-existing behavior.
 
 ### Session Promotion (CHAT → CODE project)
 

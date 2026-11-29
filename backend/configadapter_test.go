@@ -538,7 +538,8 @@ func TestToBuilderConfig_GlobLimitsAndToolCallTimeout(t *testing.T) {
 // config.yaml on the first save and freeze it against sp4rk updates), an
 // explicit list threads through verbatim, and an explicit empty list survives
 // as "no exemptions" (a non-nil empty slice) instead of collapsing into the
-// default.
+// default. The threading is value-level: sp4rk's alwaysExemptWaitTools keeps
+// the wait tools exempt at execution time regardless of the threaded slice.
 func TestToBuilderConfig_ToolCallTimeoutExemptTools(t *testing.T) {
 	cfg := &config.Config{}
 	config.ApplyDefaults(cfg)

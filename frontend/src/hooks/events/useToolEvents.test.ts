@@ -128,3 +128,40 @@ describe('useToolEvents — tool_result error_kind (ADR-137)', () => {
     expect('error_kind' in meta).toBe(false)
   })
 })
+
+describe('useToolEvents — tool_result images (thumbnails)', () => {
+  const THUMB = 'data:image/jpeg;base64,AAEC'
+  const images = [{ media_type: 'image/png', width: 64, height: 32, thumbnail: THUMB }]
+
+  it('persists the sanitized images array into the merged tool_call metadata so a reload renders the chips', () => {
+    emit('tool_call', { tool_call_id: 'i1', step: 1, call_idx: 0, tool: 'read_file', args: '{"path":"shot.png"}' })
+    emit('tool_result', {
+      tool_call_id: 'i1', step: 1, call_idx: 0, result_len: 7, result: 'caption',
+      images,
+    })
+
+    expect(storedMessage('tool-i1')!.metadata).toMatchObject({
+      completed: true, result: 'caption', images,
+    })
+  })
+
+  it('omits images on a text-only result (old payloads keep their shape)', () => {
+    emit('tool_call', { tool_call_id: 'i2', step: 1, call_idx: 0, tool: 'read_file', args: '{"path":"main.go"}' })
+    emit('tool_result', { tool_call_id: 'i2', step: 1, call_idx: 0, result_len: 12, result: 'package main' })
+
+    const meta = storedMessage('tool-i2')!.metadata as Record<string, unknown>
+    expect('images' in meta).toBe(false)
+  })
+
+  it('drops a malformed images array and keeps the result (the single sanitization site)', () => {
+    emit('tool_call', { tool_call_id: 'i3', step: 1, call_idx: 0, tool: 'screenshot', args: '{}' })
+    emit('tool_result', {
+      tool_call_id: 'i3', step: 1, call_idx: 0, result_len: 4, result: 'shot',
+      images: [{ media_type: 'image/png' }, 'bogus', null] as unknown[],
+    })
+
+    const meta = storedMessage('tool-i3')!.metadata as Record<string, unknown>
+    expect(meta.result).toBe('shot')
+    expect('images' in meta).toBe(false)
+  })
+})

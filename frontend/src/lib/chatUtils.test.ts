@@ -602,6 +602,68 @@ describe('buildHistoryId (via chatMessageToUI)', () => {
     expect(result.id).toMatch(/^history-/)
   })
 
+  it('goal_verdict with attempt → "goal-verdict-{attempt}" (stable across reload)', () => {
+    // The live handler (handleGoalVerdictEvent) adds the card with id
+    // `goal-verdict-${attempt}` when the payload predates the goal-run
+    // stamp. The reloaded history row must produce the SAME id, and the
+    // content must be the verdict message text (the persister stores the
+    // payload's `text` as the row content; the metadata copy is preferred
+    // defensively).
+    const text = 'The independent verifier rejected attempt 2: the build is red.'
+    const result = chatMessageToUI(makeMsg({
+      role: 'goal_verdict',
+      content: text,
+      metadata: JSON.stringify({ kind: 'goal_verdict', attempt: 2, turn: 2, text }),
+    }))
+    expect(result.id).toBe('goal-verdict-2')
+    expect(result.type).toBe('goal_verdict')
+    expect(result.content).toBe(text)
+  })
+
+  it('goal_verdict with the goal-run stamp → "goal-verdict-{created_at}-{attempt}"', () => {
+    // Attempt numbers reset per goal run, so the deterministic id keys on the
+    // goal run's created_at stamp TOO: two goal runs' same-attempt verdict
+    // rows in one session must produce two distinct ids (never overwrite
+    // each other on a reload's id-indexed merge).
+    const text = 'The independent verifier rejected attempt 1: the build is red.'
+    const result = chatMessageToUI(makeMsg({
+      role: 'goal_verdict',
+      content: text,
+      metadata: JSON.stringify({ kind: 'goal_verdict', attempt: 1, turn: 1, created_at: 1724073600000, text }),
+    }))
+    expect(result.id).toBe('goal-verdict-1724073600000-1')
+    const otherRun = chatMessageToUI(makeMsg({
+      role: 'goal_verdict',
+      content: text,
+      metadata: JSON.stringify({ kind: 'goal_verdict', attempt: 1, turn: 1, created_at: 1724073700000, text }),
+    }))
+    expect(otherRun.id).toBe('goal-verdict-1724073700000-1')
+    expect(otherRun.id).not.toBe(result.id)
+  })
+
+  it('goal_verdict with raw-JSON legacy content reconstructs the text from metadata', () => {
+    // Older rows whose content fell back to the raw metadata JSON must still
+    // render the message, not the serialized payload.
+    const text = 'The independent verifier rejected attempt 1: nope.'
+    const raw = JSON.stringify({ kind: 'goal_verdict', attempt: 1, reason: 'nope', text })
+    const result = chatMessageToUI(makeMsg({
+      role: 'goal_verdict',
+      content: raw,
+      metadata: raw,
+    }))
+    expect(result.content).toBe(text)
+    expect(result.id).toBe('goal-verdict-1')
+  })
+
+  it('goal_verdict without attempt → "history-{dbId}"', () => {
+    const result = chatMessageToUI(makeMsg({
+      role: 'goal_verdict',
+      content: 'x',
+      metadata: JSON.stringify({ kind: 'goal_verdict' }),
+    }))
+    expect(result.id).toMatch(/^history-/)
+  })
+
   it('no metadata → id starts with "history-"', () => {
     const result = chatMessageToUI(makeMsg({
       role: 'tool_call',
@@ -836,6 +898,83 @@ describe('groupMessages — pause checkpoints', () => {
       ...overrides,
     }
   }
+
+  it('renders a persisted goal_verdict row as a dedicated verdict card (badge, attempt, reason, evidence)', () => {
+    // After a restart the verdict renders from the persisted row (the same
+    // path the live card takes): a dedicated goal_verdict DisplayItem —
+    // NOT a generic service card — carrying the verdict outcome, the
+    // adjudicated attempt number, the reason and the evidence links.
+    const result = groupMessages([
+      makeUI({
+        id: 'goal-verdict-2',
+        type: 'goal_verdict',
+        content: 'The independent verifier rejected attempt 2: the build is red.',
+        metadata: {
+          kind: 'goal_verdict',
+          verdict: 'not_met',
+          attempt: 2,
+          turn: 2,
+          reason: 'the build is red',
+          evidence: [{ type: 'file', ref: 'core/x.go', summary: 'changed' }],
+        },
+      }),
+    ])
+    const verdict = result.items.find((it) => it.kind === 'goal_verdict')
+    expect(verdict).toBeDefined()
+    expect((verdict as { verdict: string }).verdict).toBe('not_met')
+    expect((verdict as { attempt: number }).attempt).toBe(2)
+    expect((verdict as { reason: string }).reason).toBe('the build is red')
+    expect((verdict as { evidence?: Array<{ ref: string }> }).evidence?.[0]?.ref).toBe('core/x.go')
+    // The generic service card is gone — the verdict is its own card kind.
+    expect(result.items.some((it) => it.kind === 'service')).toBe(false)
+  })
+
+  it('renders a persisted goal_verdict row with blocked verdict and malformed-evidence narrowing', () => {
+    // A blocked verdict (unachievable as formulated) keeps its outcome; a
+    // malformed evidence entry drops out of the parsed list instead of
+    // reaching the card.
+    const result = groupMessages([
+      makeUI({
+        id: 'goal-verdict-3',
+        type: 'goal_verdict',
+        content: 'BLOCKED — the goal is unachievable as formulated.',
+        metadata: {
+          kind: 'goal_verdict',
+          verdict: 'blocked',
+          attempt: 3,
+          reason: 'contradictory criteria',
+          evidence: [{ type: 'file', ref: 'core/x.go' }, 'garbage'],
+        },
+      }),
+    ])
+    const verdict = result.items.find((it) => it.kind === 'goal_verdict') as
+      | { verdict: string; attempt: number; evidence?: unknown[] }
+      | undefined
+    expect(verdict).toBeDefined()
+    expect(verdict?.verdict).toBe('blocked')
+    expect(verdict?.attempt).toBe(3)
+    expect(verdict?.evidence).toBeUndefined()
+  })
+
+  it('falls a goal_verdict row without metadata back to the not_met defaults', () => {
+    // A legacy row with no metadata at all still renders the card: verdict
+    // defaults to not_met, attempt to 0, reason empty (the body falls back
+    // to the row content).
+    const result = groupMessages([
+      makeUI({
+        id: 'goal-verdict-legacy',
+        type: 'goal_verdict',
+        content: 'The independent verifier rejected the claim.',
+      }),
+    ])
+    const verdict = result.items.find((it) => it.kind === 'goal_verdict') as
+      | { verdict: string; attempt: number; reason: string }
+      | undefined
+    expect(verdict).toBeDefined()
+    expect(verdict?.verdict).toBe('not_met')
+    expect(verdict?.attempt).toBe(0)
+    expect(verdict?.reason).toBe('')
+  })
 
   it('flips an open plan_step block to paused on plan_step_paused', () => {
     const result = groupMessages([

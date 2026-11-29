@@ -44,7 +44,6 @@ func goalBadgeTestFactory(caller agent.LLMCaller) session.OrchestratorFactory {
 	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
 		registry.Register(coretools.NewProposeGoalTool())
-		registry.Register(coretools.NewDeclareGoalStatusTool())
 		registry.Register(coretools.NewDeclareVerificationTool())
 		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
@@ -89,22 +88,6 @@ func proposeGoalTestResponse(condition, verify string) *llm.ChatResponse {
 	}
 }
 
-// declareGoalMetTestResponse builds a goal-turn response declaring the goal
-// met.
-func declareGoalMetTestResponse() *llm.ChatResponse {
-	return &llm.ChatResponse{
-		Message: llm.Message{
-			Role: "assistant",
-			ToolCalls: []llm.ToolCall{{
-				ID:    "dgs1",
-				Name:  "declare_goal_status",
-				Input: json.RawMessage(`{"status":"met","reason":"done","evidence":[{"type":"qualitative","ref":"probe","summary":"verified"}]}`),
-			}},
-		},
-		StopReason: "tool_use",
-	}
-}
-
 // declareVerificationConfirmedTestResponse builds the verifier pass's
 // response confirming the "met" verdict.
 func declareVerificationConfirmedTestResponse() *llm.ChatResponse {
@@ -121,14 +104,14 @@ func declareVerificationConfirmedTestResponse() *llm.ChatResponse {
 	}
 }
 
-// armGoalLoopScript arms the derivation → activation → met → verified script
+// armGoalLoopScript arms the derivation → activation → finish → verified script
 // (the same shape the session-level budget tests use).
 func armGoalLoopScript(h *nudgeStampHarness) {
 	h.caller.setScript(
 		routingTestJSONResponse("general", 1),
 		proposeGoalTestResponse("review all code", "no issues found"),
 		finishTestResponse("derivation complete"),
-		declareGoalMetTestResponse(),
+		finishTestResponse("goal work complete"),
 		declareVerificationConfirmedTestResponse(),
 	)
 }

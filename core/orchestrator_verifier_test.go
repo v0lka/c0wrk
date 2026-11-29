@@ -58,7 +58,6 @@ func TestVerifierToolFilter(t *testing.T) {
 		{Name: "deploy_hook", Group: sdktools.GroupRemoteWrite},
 		// Goal-control / coordination tools — EXCLUDED by name even though
 		// their group (system) is included.
-		{Name: "declare_goal_status", Group: sdktools.GroupSystem},
 		{Name: "declare_plan", Group: sdktools.GroupSystem},
 		{Name: "execute_plan", Group: sdktools.GroupSystem},
 		{Name: "delegate", Group: sdktools.GroupSystem},
@@ -88,7 +87,7 @@ func TestVerifierToolFilter(t *testing.T) {
 		// Mutating groups.
 		"write_file", "edit_file", "delete_file", "delete_directory", "create_directory", "deploy_hook",
 		// Goal-control / coordination tools.
-		"declare_goal_status", "declare_plan", "execute_plan", "delegate", "subagent",
+		"declare_plan", "execute_plan", "delegate", "subagent",
 		"propose_goal", "reflect", "cancel_delegation", "declare_step_complete",
 		// Untagged.
 		"untagged_tool",
@@ -283,7 +282,7 @@ func TestResolveGoalVerifier_Injectable(t *testing.T) {
 func TestVerifierExclusions_ContainRequiredControlToolsAndMutatingGroups(t *testing.T) {
 	requiredNames := []string{
 		// Goal-control
-		"declare_goal_status", "declare_plan", "execute_plan", "delegate", "subagent",
+		"declare_plan", "execute_plan", "delegate", "subagent",
 		"propose_goal", "reflect", "declare_step_complete", "cancel_delegation",
 		// Delegation-settle waits ride with delegate (ADR-136)
 		"wait_for_one", "wait_for_all",
@@ -341,7 +340,6 @@ func verifierFixtureDescriptors() []sdktools.ToolDescriptor {
 		{Name: "delete_directory", Group: sdktools.GroupLocalWrite},
 		{Name: "create_directory", Group: sdktools.GroupLocalWrite},
 		// Goal-control / coordination tools (other than delegate) — excluded in both.
-		{Name: "declare_goal_status", Group: sdktools.GroupSystem},
 		{Name: "declare_plan", Group: sdktools.GroupSystem},
 		{Name: "execute_plan", Group: sdktools.GroupSystem},
 		{Name: "subagent", Group: sdktools.GroupSystem},
@@ -384,7 +382,7 @@ func TestVerifierReDerivationToolFilter_AddsDelegate(t *testing.T) {
 	}
 	// Every OTHER goal-control tool excluded — only delegate is granted.
 	for _, unwanted := range []string{
-		"declare_goal_status", "declare_plan", "execute_plan", "subagent", "propose_goal",
+		"declare_plan", "execute_plan", "subagent", "propose_goal",
 		"reflect", "cancel_delegation", "declare_step_complete",
 	} {
 		if set[unwanted] {
@@ -434,7 +432,7 @@ func TestVerifierReDerivationExcludedToolNames_OmitsDelegateOnly(t *testing.T) {
 		t.Error("re_derivation exclusion set must NOT contain delegate (it is granted in that mode)")
 	}
 	// Every OTHER goal-control tool excluded (the full executable set minus delegate).
-	for _, name := range []string{"declare_goal_status", "declare_plan", "execute_plan", "subagent", "propose_goal", "reflect", "cancel_delegation", "declare_step_complete", "wait_for_one", "wait_for_all"} {
+	for _, name := range []string{"declare_plan", "execute_plan", "subagent", "propose_goal", "reflect", "cancel_delegation", "declare_step_complete", "wait_for_one", "wait_for_all"} {
 		if _, ok := verifierReDerivationExcludedToolNames[name]; !ok {
 			t.Errorf("re_derivation exclusion set missing goal-control tool %q", name)
 		}

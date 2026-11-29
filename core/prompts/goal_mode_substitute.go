@@ -3,7 +3,7 @@ package prompts
 import "strings"
 
 // Goal-mode prompt template placeholders: stable markers in goal_mode.md that
-// renderGoalModeSection (core/systemprompt.go) substitutes from the active
+// renderGoalModeStatic (core/systemprompt.go) substitutes from the active
 // GoalState at prompt-assembly time. They stay recoverable placeholders (no
 // init-time baking), mirroring SubstituteShellTool.
 const (

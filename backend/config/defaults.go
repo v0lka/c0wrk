@@ -402,8 +402,11 @@ func ApplyDefaults(cfg *Config) {
 	// The ceiling's exempt tool-name set is left nil when absent: nil
 	// threads nil-guarded to sp4rk, which applies its OWN built-in exempt
 	// set at execution time (agent/tool_watchdog.go) — no drift, and never
-	// frozen into config.yaml on a first save. An explicit list survives
-	// verbatim (an explicit empty list = no exemptions).
+	// frozen into config.yaml on a first save. An explicit list is passed
+	// through verbatim ("no exemptions" = explicit empty) — but the three
+	// wait tools stay exempt unconditionally regardless (sp4rk's
+	// alwaysExemptWaitTools): a replacement can only add exemptions, never
+	// remove the waits'.
 	if cfg.Timeouts.WebFetchTimeout == 0 {
 		cfg.Timeouts.WebFetchTimeout = 30
 	}

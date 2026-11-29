@@ -74,6 +74,45 @@ describe('areDisplayItemsEqual', () => {
     expect(areDisplayItemsEqual(invalidCall, execution)).toBe(false)
   })
 
+  it('compares the tool card images (a live-arriving thumbnail payload breaks equality)', () => {
+    const thumb = 'data:image/jpeg;base64,AAEC'
+    const base = {
+      kind: 'tool' as const,
+      id: 't3',
+      toolName: 'read_file',
+      args: '{"path":"shot.png"}',
+      status: 'success' as const,
+      result: 'caption',
+    }
+    const bare: DisplayItem = { ...base }
+    const withImages: DisplayItem = {
+      ...base,
+      images: [{ media_type: 'image/png', width: 64, height: 32, thumbnail: thumb }],
+    }
+    // Every rebuild re-sanitizes the payload into a FRESH array — equal
+    // content in a new wrapper must stay equal (no identity shortcuts).
+    const withImagesCopy: DisplayItem = {
+      ...base,
+      images: [{ media_type: 'image/png', width: 64, height: 32, thumbnail: thumb }],
+    }
+    expect(areDisplayItemsEqual(bare, bare)).toBe(true)
+    expect(areDisplayItemsEqual(withImages, withImagesCopy)).toBe(true)
+    // Gaining thumbnails mid-flight (the live tool_result merge) must
+    // re-render the memoized card.
+    expect(areDisplayItemsEqual(bare, withImages)).toBe(false)
+    const otherThumb: DisplayItem = {
+      ...base,
+      images: [{ media_type: 'image/png', width: 64, height: 32, thumbnail: 'data:image/jpeg;base64,OTHER' }],
+    }
+    expect(areDisplayItemsEqual(withImages, otherThumb)).toBe(false)
+    const noDims: DisplayItem = {
+      ...base,
+      images: [{ media_type: 'image/png', thumbnail: thumb }],
+    }
+    // Absent vs present dimensions render different tooltips — unequal.
+    expect(areDisplayItemsEqual(withImages, noDims)).toBe(false)
+  })
+
   it('recurses into plan-step children (a changed child breaks equality)', () => {
     const childMessage = msg('c1', 'child output')
     const plan = (child: DisplayItem): DisplayItem => ({

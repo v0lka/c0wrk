@@ -34,7 +34,6 @@ func callStartFrom(ctx context.Context) time.Time {
 // runs. See specs/domains/tool-system/builtins.md (Goal-Mode Tools).
 var goalModeTools = map[string]struct{}{
 	"propose_goal":         {},
-	"declare_goal_status":  {},
 	"declare_verification": {},
 }
 

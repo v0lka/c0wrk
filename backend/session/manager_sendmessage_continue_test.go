@@ -1017,7 +1017,7 @@ func TestSendMessage_GoalIntoPausedSession_AbandonsAndRunsFreshGoal(t *testing.T
 				routingJSONResponse("general", 1),
 				proposeGoalResponse(goalCondition, goalVerify),
 				finishResponse("derivation complete"),
-				declareGoalMetResponse(),
+				finishResponse("goal work complete"),
 				declareVerificationConfirmedResponse(),
 			}}
 
@@ -1112,13 +1112,12 @@ func TestSendMessage_GoalIntoPausedSession_AbandonsAndRunsFreshGoal(t *testing.T
 
 // goalBudgetTestFactory is routingFunctionalFactory with the goal-loop tools
 // registered: a scripted derivation must actually EXECUTE propose_goal (and a
-// turn declare_goal_status) — the empty default registry fails those calls
+// turn finish) — the empty default registry fails those calls
 // and the loop exits before activation, emitting no goal_status at all.
 func goalBudgetTestFactory(caller agent.LLMCaller) OrchestratorFactory {
 	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
 		registry.Register(coretools.NewProposeGoalTool())
-		registry.Register(coretools.NewDeclareGoalStatusTool())
 		registry.Register(coretools.NewDeclareVerificationTool())
 		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
@@ -1145,21 +1144,6 @@ func goalBudgetTestFactory(caller agent.LLMCaller) OrchestratorFactory {
 	}
 }
 
-// declareGoalMetResponse builds a goal-turn response declaring the goal met.
-func declareGoalMetResponse() *llm.ChatResponse {
-	return &llm.ChatResponse{
-		Message: llm.Message{
-			Role: "assistant",
-			ToolCalls: []llm.ToolCall{{
-				ID:    "dgs1",
-				Name:  "declare_goal_status",
-				Input: json.RawMessage(`{"status":"met","reason":"done","evidence":[{"type":"qualitative","ref":"probe","summary":"verified"}]}`),
-			}},
-		},
-		StopReason: "tool_use",
-	}
-}
-
 // declareVerificationConfirmedResponse builds the verifier pass's response
 // confirming the "met" verdict.
 func declareVerificationConfirmedResponse() *llm.ChatResponse {
@@ -1180,14 +1164,14 @@ func declareVerificationConfirmedResponse() *llm.ChatResponse {
 // the max_turns value its goal_status events carried (the resolved budget;
 // every event must agree). Script: routing → propose_goal (derivation) →
 // finish (derivation ends; the auto-approving proposer activates the goal) →
-// declare_goal_status met (turn 1) → declare_verification confirmed.
+// finish (turn 1 claims met) → declare_verification confirmed.
 func goalStatusBudget(t *testing.T, text, toggleBudget string, goalFlag bool) int {
 	t.Helper()
 	caller := &scriptedLLM{scripted: []*llm.ChatResponse{
 		routingJSONResponse("general", 1),
 		proposeGoalResponse("review all code", "no issues found"),
 		finishResponse("derivation complete"),
-		declareGoalMetResponse(),
+		finishResponse("goal work complete"),
 		declareVerificationConfirmedResponse(),
 	}}
 

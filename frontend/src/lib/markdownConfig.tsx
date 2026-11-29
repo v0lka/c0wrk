@@ -5,6 +5,8 @@ import remarkEmoji from 'remark-emoji'
 import remarkBreaks from 'remark-breaks'
 import rehypeSlug from 'rehype-slug'
 import rehypeHighlight from 'rehype-highlight'
+import { common as lowlightCommon } from 'lowlight'
+import powershell from 'highlight.js/lib/languages/powershell'
 import rehypeExternalLinks from 'rehype-external-links'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import { ImageOff } from 'lucide-react'
@@ -55,7 +57,12 @@ const rehypePlugins: PluggableList = [
   // and a hover underline, but clicking did nothing (the anchor target is
   // the heading itself) — a dead affordance with no URL bar to copy from.
   rehypeSlug,
-  rehypeHighlight,
+  // The lowlight `common` register plus `powershell`: the chat's shell-card
+  // tooltips (bash_exec / posh_exec) fence the command in its own dialect,
+  // and rehype-highlight REPLACES the whole register map when the `languages`
+  // option is given — so common must be spread in or every other language
+  // silently stops highlighting.
+  [rehypeHighlight, { languages: { ...lowlightCommon, powershell } }],
   [rehypeExternalLinks, { target: '_blank', rel: ['noopener', 'noreferrer'] }],
   [rehypeSanitize, customSanitizeSchema],
 ]

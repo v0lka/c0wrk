@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import { ToolCard } from './ToolCard'
 import type { DisplayItem } from '@/types/messages'
-import { TooltipProvider } from '@/components/ui/tooltip'
+import { TooltipProvider, TOOLTIP_DELAY_MS } from '@/components/ui/tooltip'
 
 // The two resolvers ToolCard wires into FileLink, plus the viewer store, are
 // mocked so click tests assert which path reaches the viewer without a Wails
@@ -49,6 +49,10 @@ describe('ToolCard', () => {
   let root: Root
 
   beforeEach(() => {
+    // The Radix tooltip opens on its real delayDuration timer — drive it with
+    // vitest virtual time: a real promise-delay wait is forbidden timing debt
+    // (internal/testtiming TestNoNewTimingDebt).
+    vi.useFakeTimers()
     // Radix tooltip positioning uses ResizeObserver, which jsdom lacks.
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
@@ -74,6 +78,10 @@ describe('ToolCard', () => {
     act(() => {
       root.unmount()
     })
+    // Restore real timers only after unmount: the unmount cleanup cleared any
+    // pending Radix timer, so nothing fires into a dead tree.
+    vi.useRealTimers()
+    frameQueue = []
     vi.unstubAllGlobals()
     container.remove()
     document.body.replaceChildren()
@@ -429,5 +437,113 @@ describe('ToolCard', () => {
     })
     expect(state()).toBe('open')
     expect(container.textContent).toContain('Still running after 120s: del_2 (running)')
+  })
+
+  // --- shell cards (bash_exec / posh_exec): overflow-gated command tooltip ---
+
+  // Floating-ui's updatePositionStrategy="always" (the card tooltip) drives a
+  // requestAnimationFrame LOOP while a tooltip is open; the file-wide
+  // synchronous rAF stub above would recurse into it forever. The tooltip
+  // tests swap in a bounded frame queue and flush a few rounds per hover.
+  let frameQueue: Array<FrameRequestCallback> = []
+  const queueFramesStub = (cb: FrameRequestCallback): number => {
+    frameQueue.push(cb)
+    return frameQueue.length
+  }
+  const flushFrames = (rounds: number): void => {
+    for (let i = 0; i < rounds; i++) {
+      const pending = frameQueue
+      frameQueue = []
+      for (const cb of pending) cb(0)
+      if (frameQueue.length === 0) break
+    }
+  }
+
+  /** jsdom has no layout — force every element to report horizontal overflow
+   * so the mount measurement arms the title's tooltip gate. */
+  const forceOverflow = (): (() => void) => {
+    const scrollDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollWidth')!
+    const clientDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!
+    Object.defineProperty(Element.prototype, 'scrollWidth', { configurable: true, get: () => 400 })
+    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 100 })
+    return () => {
+      Object.defineProperty(Element.prototype, 'scrollWidth', scrollDesc)
+      Object.defineProperty(Element.prototype, 'clientWidth', clientDesc)
+    }
+  }
+
+  /** Hover the card's title span long enough for its Radix tooltip to open
+   * (real delay), then flush a bounded number of floating-ui frames. The
+   * overflow gate is measured on mount, so the card is freshly mounted (the
+   * fullText-keyed effect would not re-arm on a same-text re-render); the
+   * unmount/re-mount runs OUTSIDE any async act — nesting them defers the
+   * commit and leaves the container empty. */
+  const hoverTitle = async (item: ToolItem) => {
+    vi.stubGlobal('requestAnimationFrame', queueFramesStub)
+    act(() => { root.unmount() })
+    container.replaceChildren()
+    root = createRoot(container)
+    render(item)
+    const title = container.querySelector('span[data-slot="tooltip-trigger"]') as HTMLElement
+    if (!title) throw new Error('title span is not a tooltip trigger')
+    await act(async () => {
+      title.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, pointerType: 'mouse' }))
+      title.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+      // Virtual time: fire the Radix open timer without a real wait.
+      await vi.advanceTimersByTimeAsync(TOOLTIP_DELAY_MS + 50)
+      flushFrames(4)
+    })
+  }
+
+  it('bash_exec: reveals the command via the custom ToolTip (highlighted bash) only on overflow', async () => {
+    // Gate off (jsdom reports no overflow): plain span — no title, no trigger,
+    // hovering opens nothing.
+    const cmd = 'cd /tmp && ls | grep foo'
+    render(makeItem({ toolName: 'bash_exec', args: JSON.stringify({ command: cmd }), parsedArgs: { command: cmd } }))
+    const span = container.querySelector('span[data-slot="tooltip-trigger"]')
+    expect(span).toBeNull()
+    expect(container.querySelector('span[title]')).toBeNull()
+
+    const restore = forceOverflow()
+    try {
+      await hoverTitle(makeItem({ toolName: 'bash_exec', args: JSON.stringify({ command: cmd }), parsedArgs: { command: cmd } }))
+      const tip = document.body.querySelector('[data-slot="tooltip-content"]')
+      expect(tip).not.toBeNull()
+      // The command renders as a markdown fenced code block, highlighted in
+      // the tool's dialect (the shared Markdown pipeline's lowlight register
+      // — `common` + `powershell`, see markdownConfig).
+      const code = tip!.querySelector('code.language-bash')
+      expect(code).not.toBeNull()
+      expect(code!.textContent).toContain('cd /tmp &&')
+      expect(code!.textContent).toContain('ls |')
+      expect(code!.textContent).toContain('grep foo')
+      // Formatted: one top-level command per line (&& split).
+      expect(code!.textContent).toContain('\n')
+      // Syntax-highlighted by hljs (token spans carry hljs-* classes).
+      expect(tip!.querySelector('.hljs-keyword, .hljs-string, .hljs-built_in')).not.toBeNull()
+    } finally {
+      restore()
+    }
+  })
+
+  it('posh_exec renders as a shell card and highlights the command as powershell', async () => {
+    const restore = forceOverflow()
+    try {
+      // The command deliberately carries tokenizable PowerShell grammar
+      // (keyword / built-in cmdlet / string literal) so the assertion proves
+      // real highlighting, not just an unhighlighted code block.
+      const cmd = "if ($x -gt 1) { Write-Host 'hello' }"
+      render(makeItem({ toolName: 'posh_exec', args: JSON.stringify({ command: cmd }), parsedArgs: { command: cmd } }))
+      // The registry entry gives posh_exec the shell card shape ("Executed: …")
+      // instead of the generic fallback ("Used: posh_exec").
+      expect(container.textContent).toContain(`Executed: ${cmd}`)
+      await hoverTitle(makeItem({ toolName: 'posh_exec', args: JSON.stringify({ command: cmd }), parsedArgs: { command: cmd } }))
+      const tip = document.body.querySelector('[data-slot="tooltip-content"]')
+      expect(tip).not.toBeNull()
+      expect(tip!.querySelector('code.language-powershell')).not.toBeNull()
+      expect(tip!.querySelector('.hljs-keyword, .hljs-built_in, .hljs-string')).not.toBeNull()
+    } finally {
+      restore()
+    }
   })
 })

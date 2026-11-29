@@ -142,14 +142,8 @@ func TestTrajectoryHolder_RejectsShorterSync(t *testing.T) {
 }
 
 // --- #149: a re-delegating subagent's context must not carry the goal-turn
-// protocol (buildSystemPrompt would name declare_goal_status — a tool stripped
-// from its toolset) ---
-
-// stubGoalStatusSink is a minimal GoalStatusSink for context-presence tests.
-type stubGoalStatusSink struct{}
-
-func (stubGoalStatusSink) Declare(v goal.Verdict) {}
-func (stubGoalStatusSink) Last() *goal.Verdict    { return nil }
+// protocol (the goal loop's executor state belongs to its own turns, not this
+// subagent's toolset) ---
 
 // stubVerificationSink is a minimal VerificationSink for context-presence tests.
 type stubVerificationSink struct{}
@@ -169,7 +163,6 @@ func TestRedelegTaskCtx_ClearsGoalStateAndRoster(t *testing.T) {
 	ctx := WithGoalState(context.Background(), &goal.GoalState{Condition: "ship it"})
 	ctx = WithAvailableAgents(ctx, []agents.AgentDescriptor{{Name: "a"}})
 	ctx = WithUserAgents(ctx, []string{"a"})
-	ctx = coretools.WithGoalStatusSink(ctx, stubGoalStatusSink{})
 	ctx = coretools.WithVerificationSink(ctx, stubVerificationSink{})
 	ctx = agent.WithTrajectoryStore(ctx, parent)
 
@@ -177,16 +170,13 @@ func TestRedelegTaskCtx_ClearsGoalStateAndRoster(t *testing.T) {
 	taskCtx := l.redelegTaskCtx(ctx, childReg)
 
 	if gs := goalStateFromCtx(taskCtx); gs != nil {
-		t.Errorf("expected goal state cleared, got condition %q — the redelegating subagent's prompt would carry the goal-turn protocol naming declare_goal_status", gs.Condition)
+		t.Errorf("expected goal state cleared, got condition %q — the redelegating subagent's prompt would carry the goal-turn protocol", gs.Condition)
 	}
 	if ags := AvailableAgentsFromContext(taskCtx); len(ags) != 0 {
 		t.Errorf("expected the subagent roster cleared, got %d entries", len(ags))
 	}
 	if uas := UserAgentsFromContext(taskCtx); len(uas) != 0 {
 		t.Errorf("expected the requested-agents roster cleared, got %d entries", len(uas))
-	}
-	if sink := coretools.GoalStatusSinkFrom(taskCtx); sink != nil {
-		t.Error("expected the goal-status sink cleared")
 	}
 	if sink := coretools.VerificationSinkFrom(taskCtx); sink != nil {
 		t.Error("expected the verification sink cleared")

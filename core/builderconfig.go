@@ -716,7 +716,9 @@ type BuilderTimeoutsConfig struct {
 	// ToolCallTimeoutExemptTools replaces the per-tool-call ceiling's exempt
 	// set (tool NAMES threaded to the main and every subagent executor):
 	// nil keeps sp4rk's built-in default; an explicit list — possibly empty —
-	// replaces it wholesale.
+	// replaces it wholesale. The three wait tools are exempt unconditionally
+	// regardless (sp4rk's alwaysExemptWaitTools): a replacement can only add
+	// exemptions, never remove the waits'.
 	ToolCallTimeoutExemptTools []string
 	WebFetchTimeout            int
 	WebFetchProxyTimeout       int // seconds; per-attempt web fetch timeout when the proxy is enabled

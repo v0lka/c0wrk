@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/sp4rk/agent/router"
 	"github.com/v0lka/sp4rk/llm"
 )
@@ -35,8 +36,11 @@ func goalSuggestJSON(body string) *llm.ChatResponse {
 // TestParseGoalSuggestion covers the verdict parsing contract: valid JSON in
 // both verdicts, reason trimming, the reason reset on suggest=false, the
 // explicit_criteria pass-through (a missing field decodes to false so the
-// gate fail-closes), and the fail-closed zero value for a model that answers
-// garbage around the JSON.
+// gate fail-closes), the verification_shape pass-through and its fail-closed
+// handling (an unknown or missing shape on a suggest=true verdict closes to
+// no-offer — the gate must never propose on a shape it cannot interpret),
+// and the fail-closed zero value for a model that answers garbage around the
+// JSON.
 func TestParseGoalSuggestion(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -44,45 +48,80 @@ func TestParseGoalSuggestion(t *testing.T) {
 		wantOK       bool
 		wantSugg     bool
 		wantExplicit bool
+		wantShape    string
 		wantReason   string
 	}{
 		{
-			name:         "suggest true with explicit criteria and reason",
-			body:         `{"suggest": true, "explicit_criteria": true, "reason": "Запрос описывает задачу с проверяемым критерием"}`,
+			name:         "suggest true with explicit criteria, re_derivation shape and reason",
+			body:         `{"suggest": true, "explicit_criteria": true, "verification_shape": "re_derivation", "reason": "Запрос описывает задачу с проверяемым критерием"}`,
 			wantOK:       true,
 			wantSugg:     true,
 			wantExplicit: true,
+			wantShape:    goal.VerificationModeReDerivation,
 			wantReason:   "Запрос описывает задачу с проверяемым критерием",
 		},
 		{
-			name:       "suggest false resets reason",
-			body:       `{"suggest": false, "reason": "should be dropped"}`,
+			name:       "suggest false resets reason and passes the shape through",
+			body:       `{"suggest": false, "verification_shape": "executable", "reason": "should be dropped"}`,
 			wantOK:     true,
 			wantSugg:   false,
+			wantShape:  goal.VerificationModeExecutable,
 			wantReason: "",
 		},
 		{
-			name:         "suggest true but explicit_criteria false parses raw (the gate drops it)",
-			body:         `{"suggest": true, "explicit_criteria": false, "reason": "implicit goal"}`,
-			wantOK:       true,
-			wantSugg:     true,
-			wantExplicit: false,
-			wantReason:   "implicit goal",
-		},
-		{
-			name:         "suggest true without explicit_criteria fails closed to not-explicit",
-			body:         `{"suggest": true, "reason": "multi-step objective"}`,
-			wantOK:       true,
-			wantSugg:     true,
-			wantExplicit: false,
-			wantReason:   "multi-step objective",
-		},
-		{
-			name:         "suggest true reason is trimmed",
-			body:         `{"suggest":true,"explicit_criteria":true,"reason":"  padded  "}`,
+			name:         "executable shape parses raw (the gate drops the offer)",
+			body:         `{"suggest": true, "explicit_criteria": true, "verification_shape": "executable", "reason": "runnable"}`,
 			wantOK:       true,
 			wantSugg:     true,
 			wantExplicit: true,
+			wantShape:    goal.VerificationModeExecutable,
+			wantReason:   "runnable",
+		},
+		{
+			name:         "suggest true but explicit_criteria false parses raw (the gate drops it)",
+			body:         `{"suggest": true, "explicit_criteria": false, "verification_shape": "re_derivation", "reason": "implicit goal"}`,
+			wantOK:       true,
+			wantSugg:     true,
+			wantExplicit: false,
+			wantShape:    goal.VerificationModeReDerivation,
+			wantReason:   "implicit goal",
+		},
+		{
+			// Fail-closed: the offer is withdrawn (Suggest=false, Reason="");
+			// the raw fields still pass through — shape and criteria carry no
+			// meaning once nothing is offered.
+			name:         "suggest true without verification_shape fails closed to no-offer",
+			body:         `{"suggest": true, "explicit_criteria": true, "reason": "multi-step objective"}`,
+			wantOK:       true,
+			wantSugg:     false,
+			wantExplicit: true,
+			wantReason:   "",
+		},
+		{
+			name:         "unknown verification_shape fails closed to no-offer",
+			body:         `{"suggest": true, "explicit_criteria": true, "verification_shape": "bogus", "reason": "weird verdict"}`,
+			wantOK:       true,
+			wantSugg:     false,
+			wantExplicit: true,
+			wantShape:    "bogus",
+			wantReason:   "",
+		},
+		{
+			name:         "case-variant verification_shape is unknown and fails closed",
+			body:         `{"suggest": true, "explicit_criteria": true, "verification_shape": "Re-Derivation", "reason": "weird case"}`,
+			wantOK:       true,
+			wantSugg:     false,
+			wantExplicit: true,
+			wantShape:    "Re-Derivation",
+			wantReason:   "",
+		},
+		{
+			name:         "suggest true reason is trimmed",
+			body:         `{"suggest":true,"explicit_criteria":true,"verification_shape":"re_derivation","reason":"  padded  "}`,
+			wantOK:       true,
+			wantSugg:     true,
+			wantExplicit: true,
+			wantShape:    goal.VerificationModeReDerivation,
 			wantReason:   "padded",
 		},
 		{
@@ -110,6 +149,9 @@ func TestParseGoalSuggestion(t *testing.T) {
 				if got.ExplicitCriteria != tt.wantExplicit {
 					t.Errorf("ExplicitCriteria = %v, want %v", got.ExplicitCriteria, tt.wantExplicit)
 				}
+				if got.VerificationShape != tt.wantShape {
+					t.Errorf("VerificationShape = %q, want %q", got.VerificationShape, tt.wantShape)
+				}
 				if got.Reason != tt.wantReason {
 					t.Errorf("Reason = %q, want %q", got.Reason, tt.wantReason)
 				}
@@ -127,7 +169,7 @@ func TestParseGoalSuggestion(t *testing.T) {
 // pass-through of the production classifier pass.
 func TestSuggestGoalModeWithCaller(t *testing.T) {
 	caller := &goalSuggestStubCaller{
-		resp: goalSuggestJSON(`{"suggest": true, "explicit_criteria": true, "reason": "multi-step objective"}`),
+		resp: goalSuggestJSON(`{"suggest": true, "explicit_criteria": true, "verification_shape": "re_derivation", "reason": "multi-step objective"}`),
 	}
 	routing := &router.RoutingDecision{Domain: router.DomainCode, Complexity: 4}
 
@@ -142,6 +184,9 @@ func TestSuggestGoalModeWithCaller(t *testing.T) {
 	if !got.Suggest || !got.ExplicitCriteria || got.Reason != "multi-step objective" {
 		t.Errorf("verdict = %+v, want suggest=true explicit_criteria=true reason=multi-step objective", got)
 	}
+	if got.VerificationShape != goal.VerificationModeReDerivation {
+		t.Errorf("VerificationShape = %q, want %q (pass-through)", got.VerificationShape, goal.VerificationModeReDerivation)
+	}
 	if len(caller.gotRequests) != 1 {
 		t.Fatalf("got %d LLM calls, want 1", len(caller.gotRequests))
 	}
@@ -151,6 +196,13 @@ func TestSuggestGoalModeWithCaller(t *testing.T) {
 	}
 	if !strings.Contains(req.Messages[0].Content, "OBVIOUSLY better suited to goal mode") {
 		t.Errorf("system prompt does not carry the goal_suggest prompt")
+	}
+	// The classifier contract must instruct the model to classify
+	// verification_shape and to gate suggest on its re_derivation value.
+	for _, want := range []string{"verification_shape", "executable", "re_derivation"} {
+		if !strings.Contains(req.Messages[0].Content, want) {
+			t.Errorf("system prompt does not carry the verification_shape contract (missing %q)", want)
+		}
 	}
 	if !strings.Contains(req.Messages[1].Content, "fix the failing tests") {
 		t.Errorf("user message does not carry the request")

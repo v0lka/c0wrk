@@ -360,12 +360,13 @@ func newGoalTestOrchestrator() *Orchestrator {
 
 // mockGoalTurnRunner is a configurable stand-in for the Conductor turn. It
 // simulates the agent's behaviour per turn: optionally making tool calls
-// (reported as toolCallCount) and/or declaring a verdict via the context sink.
-// The turnVerds/turnCalls slices are indexed by turn (1-based), defaulting to a
-// no-op idle turn when exhausted.
+// (reported as toolCallCount) and/or ending the turn via `finish` (reported
+// as an ExecutionStatusSuccess result carrying the finish report as Output).
+// The turnFinishes/turnCalls slices are indexed by turn (1-based), defaulting
+// to a no-op idle turn when exhausted.
 type mockGoalTurnRunner struct {
-	turnVerds []*goal.Verdict // verdict to declare on turn N (1-based)
-	turnCalls []int           // tool-call count to report on turn N (1-based)
+	turnFinishes []string // finish report for turn N (1-based); empty/absent = the turn ran out of steps without finishing
+	turnCalls    []int    // tool-call count to report on turn N (1-based)
 	// turnErrs, when a non-nil entry exists for a turn (1-based), makes that
 	// turn return the error — simulating an LLM/provider/transport or execution
 	// failure. errAllTurns, when true, makes EVERY turn return a generic error.
@@ -401,12 +402,6 @@ func (m *mockGoalTurnRunner) run(
 	if m.onTurn != nil {
 		defer m.onTurn(turn)
 	}
-	// Declare the configured verdict into the sink, if any.
-	if turn-1 < len(m.turnVerds) && m.turnVerds[turn-1] != nil {
-		if sink := tools.GoalStatusSinkFrom(ctx); sink != nil {
-			sink.Declare(*m.turnVerds[turn-1])
-		}
-	}
 	// Simulate a turn error (an LLM/provider/transport or execution failure).
 	if m.errAllTurns {
 		return toolCalls, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusFailed}, errors.New("turn failed: provider unavailable")
@@ -418,27 +413,23 @@ func (m *mockGoalTurnRunner) run(
 	if m.pauseAtTurn > 0 && turn == m.pauseAtTurn {
 		return toolCalls, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusPaused}, nil
 	}
+	// A configured report ends the turn via `finish` (the executor terminal);
+	// absent/empty = the turn ran out of its step budget without finishing.
+	if turn-1 < len(m.turnFinishes) && m.turnFinishes[turn-1] != "" {
+		return toolCalls, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: m.turnFinishes[turn-1]}, nil
+	}
 	return toolCalls, &orchestration.ExecutionResult{}, nil
 }
 
-// metVerdict builds a valid "met" verdict with one piece of evidence.
-func metVerdict(reason string) *goal.Verdict {
-	return &goal.Verdict{
-		Status:     "met",
-		Reason:     reason,
-		DeclaredAt: time.Now(),
-		Evidence:   []goal.GoalEvidence{{Type: goal.EvidenceTypeFile, Ref: "main.go", Summary: "implemented"}},
-	}
-}
-
-// TestRunGoalTurns_MetVerdictExitsAfterTurn1 verifies the core acceptance
-// criterion: when a mock turn returns a "met" verdict (with evidence), the loop
-// exits after turn 1 with Status == met.
-func TestRunGoalTurns_MetVerdictExitsAfterTurn1(t *testing.T) {
+// TestRunGoalTurns_FinishExitsAfterTurn1 verifies the core acceptance
+// criterion: when a mock turn ends via `finish` (its report as the run
+// output), the loop exits after turn 1 with Status == met — verification off
+// means the claim is taken on its word.
+func TestRunGoalTurns_FinishExitsAfterTurn1(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done")},
-		turnCalls: []int{2},
+		turnFinishes: []string{"done"},
+		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
 	bb := orchestration.NewMapBlackboard()
@@ -459,10 +450,13 @@ func TestRunGoalTurns_MetVerdictExitsAfterTurn1(t *testing.T) {
 	if result.LastVerdict == nil || result.LastVerdict.Status != "met" {
 		t.Errorf("LastVerdict = %+v, want met", result.LastVerdict)
 	}
+	if result.LastVerdict == nil || result.LastVerdict.Reason != "done" {
+		t.Errorf("LastVerdict.Reason = %+v, want the finish report \"done\"", result.LastVerdict)
+	}
 }
 
 // TestRunGoalTurns_ZeroToolTurnBlockedIdle verifies the anti-spin criterion:
-// a turn that makes ZERO tool calls AND declares no verdict transitions to
+// a turn that makes ZERO tool calls WITHOUT finishing transitions to
 // blocked_idle.
 func TestRunGoalTurns_ZeroToolTurnBlockedIdle(t *testing.T) {
 	o := newGoalTestOrchestrator()
@@ -484,17 +478,14 @@ func TestRunGoalTurns_ZeroToolTurnBlockedIdle(t *testing.T) {
 	}
 }
 
-// TestRunGoalTurns_NotMetThenMet verifies the loop continues across turns: a
-// "not_met" verdict (with tool calls) does not terminate, and a subsequent
-// "met" verdict does.
-func TestRunGoalTurns_NotMetThenMet(t *testing.T) {
+// TestRunGoalTurns_WorkingTurnThenFinish verifies the loop continues across
+// turns: a step-limited iteration WITH working tool calls and no finish does
+// not terminate (and is not idle), and a subsequent turn that finishes does.
+func TestRunGoalTurns_WorkingTurnThenFinish(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{
-			{Status: "not_met", Reason: "still working", DeclaredAt: time.Now()},
-			metVerdict("now done"),
-		},
-		turnCalls: []int{3, 2},
+		turnFinishes: []string{"", "now done"},
+		turnCalls:    []int{3, 2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "iterate"}
 	bb := orchestration.NewMapBlackboard()
@@ -515,15 +506,11 @@ func TestRunGoalTurns_NotMetThenMet(t *testing.T) {
 }
 
 // TestRunGoalTurns_TurnBudgetExhausted verifies the budget criterion: when the
-// turn count reaches MaxTurns without a met verdict, the loop halts exhausted.
+// turn count reaches MaxTurns without a finished claim, the loop halts exhausted.
 func TestRunGoalTurns_TurnBudgetExhausted(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{
-			{Status: "not_met", DeclaredAt: time.Now()},
-			{Status: "not_met", DeclaredAt: time.Now()},
-		},
-		turnCalls: []int{1, 1},
+		turnCalls: []int{1, 1}, // working but never finishing
 	}
 	gs := &goal.GoalState{
 		Status: goal.StatusActive,
@@ -577,27 +564,96 @@ func TestRunGoalTurns_PausedMidTurnBreaks(t *testing.T) {
 	}
 }
 
-// TestRunGoalTurns_AgentBlockedVerdict verifies that an explicit "blocked"
-// verdict transitions to blocked_idle immediately (distinct from the anti-spin
-// idle path).
-func TestRunGoalTurns_AgentBlockedVerdict(t *testing.T) {
-	o := newGoalTestOrchestrator()
-	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{{Status: "blocked", Reason: "need user input", DeclaredAt: time.Now()}},
-		turnCalls: []int{2},
+// TestRunGoalTurns_FinishWithoutWorkAfterRejectIsBlockedIdle verifies the
+// anti-spin v2 rule: a finish with ZERO working tool calls immediately after
+// a REJECTED claim halts as blocked_idle instead of burning the remaining
+// turns re-submitting the same no-work report. Turn 1 finishes with work and
+// is rejected; turn 2 re-finishes without doing anything in between.
+func TestRunGoalTurns_FinishWithoutWorkAfterRejectIsBlockedIdle(t *testing.T) {
+	o := newVerificationTestOrchestrator()
+	verifier := &recordingVerifier{
+		outcome: &tools.VerificationOutcome{Confirmed: false, Reason: "condition does not hold", DeclaredAt: time.Now()},
 	}
-	gs := &goal.GoalState{Status: goal.StatusActive}
+	o.goalVerifier = verifier.fn
+
+	runner := &mockGoalTurnRunner{
+		turnFinishes: []string{"claimed done", "claimed done again"},
+		turnCalls:    []int{2, 0}, // turn 2 re-finishes with NO work between
+	}
+	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
 	bb := orchestration.NewMapBlackboard()
 
-	result, _ := o.runGoalTurns(
-		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
-	)
+	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
 	if result.Status != goal.StatusBlockedIdle {
-		t.Fatalf("Status = %q, want %q", result.Status, goal.StatusBlockedIdle)
+		t.Fatalf("Status = %q, want %q (a no-work re-finish after a reject is a spin loop)", result.Status, goal.StatusBlockedIdle)
 	}
-	if result.LastVerdict == nil || result.LastVerdict.Status != "blocked" {
-		t.Errorf("LastVerdict = %+v, want blocked", result.LastVerdict)
+	if runner.calls != 2 {
+		t.Errorf("expected 2 agent turns (claim, then the spin re-finish), got %d", runner.calls)
+	}
+}
+
+// TestRunGoalTurns_FinishWithWorkAfterRejectRetriesVerification pins the
+// contrast: the anti-spin v2 rule is scoped to a NO-WORK re-finish. A finish
+// with real work between the reject and the re-finish goes back through the
+// verification gate (the verifier runs again), not to blocked_idle.
+func TestRunGoalTurns_FinishWithWorkAfterRejectRetriesVerification(t *testing.T) {
+	o := newVerificationTestOrchestrator()
+	verifierCalls := 0
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+		verifierCalls++
+		if verifierCalls == 1 {
+			return &tools.VerificationOutcome{Confirmed: false, Reason: "condition does not hold yet", DeclaredAt: time.Now()}, nil
+		}
+		return &tools.VerificationOutcome{Confirmed: true, Reason: "condition now holds", DeclaredAt: time.Now()}, nil
+	}
+
+	runner := &mockGoalTurnRunner{
+		turnFinishes: []string{"claimed done", "fixed and re-checked"},
+		turnCalls:    []int{2, 3}, // turn 2 does real work before re-finishing
+	}
+	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
+	bb := orchestration.NewMapBlackboard()
+
+	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
+
+	if result.Status != goal.StatusMet {
+		t.Fatalf("Status = %q, want %q (a worked re-finish passes the verification gate)", result.Status, goal.StatusMet)
+	}
+	if verifierCalls != 2 {
+		t.Errorf("verifier called %d times, want 2 (one per finish report)", verifierCalls)
+	}
+	if runner.calls != 2 {
+		t.Errorf("expected 2 agent turns, got %d", runner.calls)
+	}
+}
+
+// TestRunGoalTurns_FinishWithoutWorkNoPriorRejectStillVerified pins that the
+// anti-spin v2 rule is REJECT-scoped: a first-turn finish with zero tool
+// calls (no prior rejection) still goes to the verification gate — an
+// independent verifier may legitimately confirm work done before the turn
+// was counted.
+func TestRunGoalTurns_FinishWithoutWorkNoPriorRejectStillVerified(t *testing.T) {
+	o := newVerificationTestOrchestrator()
+	verifier := &recordingVerifier{
+		outcome: &tools.VerificationOutcome{Confirmed: true, Reason: "condition already holds", DeclaredAt: time.Now()},
+	}
+	o.goalVerifier = verifier.fn
+
+	runner := &mockGoalTurnRunner{
+		turnFinishes: []string{"already done before this turn"},
+		turnCalls:    []int{0},
+	}
+	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
+	bb := orchestration.NewMapBlackboard()
+
+	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
+
+	if result.Status != goal.StatusMet {
+		t.Fatalf("Status = %q, want %q (a no-work finish without a prior reject still reaches the verifier)", result.Status, goal.StatusMet)
+	}
+	if !verifier.called {
+		t.Error("expected the verifier to be invoked for the finish report")
 	}
 }
 
@@ -642,10 +698,10 @@ func TestRunGoalTurns_TurnErrorHaltsAsResumableFailure(t *testing.T) {
 func TestRunGoalTurns_TurnErrorRetriesThenRecovers(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	runner := &mockGoalTurnRunner{
-		// Turn 1 errors; turn 2 declares "met".
-		turnErrs:  []error{errors.New("transient provider error")},
-		turnVerds: []*goal.Verdict{nil, metVerdict("recovered")},
-		turnCalls: []int{0, 2},
+		// Turn 1 errors; turn 2 finishes.
+		turnErrs:     []error{errors.New("transient provider error")},
+		turnFinishes: []string{"", "recovered"},
+		turnCalls:    []int{0, 2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
 	bb := orchestration.NewMapBlackboard()
@@ -658,24 +714,24 @@ func TestRunGoalTurns_TurnErrorRetriesThenRecovers(t *testing.T) {
 		t.Fatalf("Status = %q, want %q (the retry must let the loop recover)", result.Status, goal.StatusMet)
 	}
 	if runner.calls != 2 {
-		t.Errorf("turn attempts = %d, want 2 (one error retried, then a met turn)", runner.calls)
+		t.Errorf("turn attempts = %d, want 2 (one error retried, then a finished turn)", runner.calls)
 	}
 	if result.LastError != "" {
 		t.Errorf("LastError = %q, want empty after a clean turn", result.LastError)
 	}
 }
 
-// TestRunGoalTurns_ErroredTurnVerdictNotHonored verifies the error branch runs
-// BEFORE the verdict/anti-spin logic: a turn that both declares a verdict AND
-// errors is treated as an error (retried, then halted active), so its verdict
-// cannot terminate the goal as met NOR flip it to blocked_idle.
-func TestRunGoalTurns_ErroredTurnVerdictNotHonored(t *testing.T) {
+// TestRunGoalTurns_ErroredTurnIsNotAFinish verifies the error branch runs
+// BEFORE the finish logic: a turn that errors is retried and halted active —
+// its would-be finish report can never terminate the goal as met, and the
+// goal never flips to blocked_idle.
+func TestRunGoalTurns_ErroredTurnIsNotAFinish(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	runner := &mockGoalTurnRunner{
-		// Every turn declares "blocked" and errors — the error must win.
-		errAllTurns: true,
-		turnVerds:   []*goal.Verdict{{Status: "blocked", Reason: "need user input", DeclaredAt: time.Now()}},
-		turnCalls:   []int{2},
+		// Every turn would finish — but every turn errors, and the error wins.
+		errAllTurns:  true,
+		turnFinishes: []string{"done"},
+		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive}
 	bb := orchestration.NewMapBlackboard()
@@ -685,18 +741,21 @@ func TestRunGoalTurns_ErroredTurnVerdictNotHonored(t *testing.T) {
 	)
 
 	if result.Status != goal.StatusActive {
-		t.Fatalf("Status = %q, want %q (an errored turn's verdict must not win)", result.Status, goal.StatusActive)
+		t.Fatalf("Status = %q, want %q (an errored turn's finish report must not win)", result.Status, goal.StatusActive)
 	}
 	if result.Status == goal.StatusBlockedIdle {
-		t.Fatal("an errored turn declaring \"blocked\" must never become blocked_idle")
+		t.Fatal("an errored turn must never become blocked_idle")
+	}
+	if result.Status == goal.StatusMet {
+		t.Fatal("an errored turn must never terminate the goal as met")
 	}
 	if result.LastVerdict != nil {
-		t.Errorf("LastVerdict = %+v, want nil (an errored turn's verdict is not honored)", result.LastVerdict)
+		t.Errorf("LastVerdict = %+v, want nil (an errored turn produces no finish claim)", result.LastVerdict)
 	}
 }
 
 // TestRunGoalTurns_IdleTurnWithoutErrorIsBlockedIdle pins the contrast with the
-// turn-error cases: a genuinely idle turn (0 tool calls, no verdict, NO error)
+// turn-error cases: a genuinely idle turn (0 tool calls, no finish, NO error)
 // still halts as blocked_idle.
 func TestRunGoalTurns_IdleTurnWithoutErrorIsBlockedIdle(t *testing.T) {
 	o := newGoalTestOrchestrator()
@@ -724,14 +783,14 @@ func TestRunGoalTurns_IdleTurnWithoutErrorIsBlockedIdle(t *testing.T) {
 // ----------------------------------------------------------------------------
 
 // TestRunGoalTurns_ResumeToleratesIdleFirstTurn is the Issue #94 AC1 regression:
-// a resumed loop whose FIRST turn looks idle (zero tool calls, no verdict — the
+// a resumed loop whose FIRST turn looks idle (zero tool calls, no finish — the
 // resume-artifact shape) must NOT halt as blocked_idle. It continues, and the
 // goal is reached on the next turn.
 func TestRunGoalTurns_ResumeToleratesIdleFirstTurn(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	runner := &mockGoalTurnRunner{
-		turnCalls: []int{0, 3},                            // turn 1: idle; turn 2: works
-		turnVerds: []*goal.Verdict{nil, metVerdict("ok")}, // turn 2 declares met
+		turnCalls:    []int{0, 3},            // turn 1: idle; turn 2: works
+		turnFinishes: []string{"", "ok now"}, // turn 2 finishes
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "x", TurnCount: 1, Budget: goal.GoalBudget{MaxTurns: 5}}
 	bb := orchestration.NewMapBlackboard()
@@ -756,7 +815,7 @@ func TestRunGoalTurns_ResumeToleratesIdleFirstTurn(t *testing.T) {
 // Issue #94 tolerance is scoped to a resume re-entry only.
 func TestRunGoalTurns_FreshIdleFirstTurnStillBlockedIdle(t *testing.T) {
 	o := newGoalTestOrchestrator()
-	runner := &mockGoalTurnRunner{turnCalls: []int{0}, turnVerds: []*goal.Verdict{nil}}
+	runner := &mockGoalTurnRunner{turnCalls: []int{0}}
 	gs := &goal.GoalState{Status: goal.StatusActive, TurnCount: 1, Budget: goal.GoalBudget{MaxTurns: 5}}
 	bb := orchestration.NewMapBlackboard()
 
@@ -778,11 +837,11 @@ func TestRunGoalTurns_ResumeContinuesInterruptedTurnWithoutRecharge(t *testing.T
 	var seen []int
 	runner := &mockGoalTurnRunner{
 		turnCalls: []int{1, 1, 1, 1},
-		turnVerds: []*goal.Verdict{
-			nil,
-			nil,
-			{Status: "not_met", Reason: "still going", DeclaredAt: time.Now()},
-			metVerdict("done"),
+		turnFinishes: []string{
+			"",
+			"",
+			"", // step-limited iterations keep working
+			"done",
 		},
 		onTurn: func(turn int) { seen = append(seen, turn) },
 	}
@@ -807,7 +866,7 @@ func TestRunGoalTurns_ResumeContinuesInterruptedTurnWithoutRecharge(t *testing.T
 // repeated resumes spin).
 func TestRunGoalTurns_ResumeIdleWithNoBudgetHeadroomExhausts(t *testing.T) {
 	o := newGoalTestOrchestrator()
-	runner := &mockGoalTurnRunner{turnCalls: []int{0}, turnVerds: []*goal.Verdict{nil}}
+	runner := &mockGoalTurnRunner{turnCalls: []int{0}}
 	gs := &goal.GoalState{Status: goal.StatusActive, TurnCount: 2, Budget: goal.GoalBudget{MaxTurns: 2}}
 	bb := orchestration.NewMapBlackboard()
 
@@ -937,21 +996,6 @@ func (n *noopToolExec) CacheStrategy(_ context.Context, _ string, _ json.RawMess
 	return sdktools.CacheModeDefault
 }
 
-// TestMemGoalStatusSink verifies the verdict sink round-trips a verdict and
-// reports nil before the first declaration.
-func TestMemGoalStatusSink(t *testing.T) {
-	s := &memGoalStatusSink{}
-	if s.Last() != nil {
-		t.Fatal("expected nil before any declaration")
-	}
-	v := goal.Verdict{Status: "met", Reason: "r", DeclaredAt: time.Now()}
-	s.Declare(v)
-	got := s.Last()
-	if got == nil || got.Status != "met" {
-		t.Errorf("Last() = %+v, want met", got)
-	}
-}
-
 // ----------------------------------------------------------------------------
 // resumeGoalLoop unit tests (acceptance criterion #3: a paused goal resumes
 // into the goal loop with executor steps re-seeded)
@@ -959,7 +1003,7 @@ func TestMemGoalStatusSink(t *testing.T) {
 
 // goalSeedRecorder is a turn runner that captures the deps it receives so the
 // test can assert the resumed trajectory was seeded into the executor on turn 1.
-// It declares a "met" verdict on turn 1 so the loop exits after one turn.
+// It finishes on turn 1 so the loop exits after one turn.
 type goalSeedRecorder struct {
 	mu        sync.Mutex
 	turns     int
@@ -967,7 +1011,7 @@ type goalSeedRecorder struct {
 }
 
 func (r *goalSeedRecorder) run(
-	ctx context.Context,
+	_ context.Context,
 	turn int,
 	_ string,
 	_ orchestration.Blackboard,
@@ -985,11 +1029,8 @@ func (r *goalSeedRecorder) run(
 		r.turn1Deps = deps
 	}
 	r.mu.Unlock()
-	// Declare a "met" verdict so the loop exits after this turn.
-	if sink := tools.GoalStatusSinkFrom(ctx); sink != nil {
-		sink.Declare(*metVerdict("resumed goal met"))
-	}
-	return 2, &orchestration.ExecutionResult{}, nil
+	// End the turn via finish so the loop exits after this turn.
+	return 2, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "resumed goal met"}, nil
 }
 
 // TestResumeGoalLoop_PausedResumesAndSeedsSteps is the acceptance test: a
@@ -1290,7 +1331,7 @@ func TestRunGoalTurns_LoopReadsPostRunCount(t *testing.T) {
 	// it performs work that increments the shared counter DURING the run, then
 	// reads deps.toolExec.counter AFTER. The loop reads the returned count.
 	countingRunner := func(
-		ctx context.Context,
+		_ context.Context,
 		_ int,
 		_ string,
 		_ orchestration.Blackboard,
@@ -1304,16 +1345,13 @@ func TestRunGoalTurns_LoopReadsPostRunCount(t *testing.T) {
 		if ce, ok := deps.toolExec.(*countingToolExec); ok {
 			ce.counter.toolCalls.Add(2)
 		}
-		// Declare a "met" verdict so the loop exits after this turn.
-		if sink := tools.GoalStatusSinkFrom(ctx); sink != nil {
-			sink.Declare(*metVerdict("done with tool calls"))
-		}
 		// Read AFTER the simulated run — mirroring the fixed defaultGoalTurnRunner.
 		toolCalls := 0
 		if ce, ok := deps.toolExec.(*countingToolExec); ok {
 			toolCalls = int(ce.counter.toolCalls.Load())
 		}
-		return toolCalls, &orchestration.ExecutionResult{}, nil
+		// End the turn via finish so the loop exits after this turn.
+		return toolCalls, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "done with tool calls"}, nil
 	}
 
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
@@ -1323,10 +1361,10 @@ func TestRunGoalTurns_LoopReadsPostRunCount(t *testing.T) {
 		context.Background(), "msg", bb, nil, "", nil, gs, countingRunner,
 	)
 
-	// The productive turn must be classified as MET (via the verdict), NOT
+	// The productive turn must be classified as MET (via the finish), NOT
 	// blocked_idle. Before the fix, a pre-run read would have seen 0 tool
-	// calls; combined with no verdict read yet, the anti-spin path could have
-	// fired. Here the verdict IS declared, so the primary assertion is that
+	// calls; combined with no finish, the anti-spin path could have
+	// fired. Here the turn DOES finish, so the primary assertion is that
 	// the loop reached the met path at all.
 	if result.Status != goal.StatusMet {
 		t.Fatalf("Status = %q, want %q (productive turn must not be misclassified)", result.Status, goal.StatusMet)
@@ -1415,22 +1453,21 @@ func TestNewPauseChecker_ReflectsActiveSignal(t *testing.T) {
 // TestRunGoalTurns_UnlimitedBudgetNotCapped verifies that an unlimited goal
 // (Budget.MaxTurns == 0) is NOT subject to any internal turn ceiling: it
 // iterates past the former 50-turn hard ceiling and terminates only via a
-// verdict. The user controls an unlimited goal via pause/stop, not a hidden cap.
+// finish. The user controls an unlimited goal via pause/stop, not a hidden cap.
 func TestRunGoalTurns_UnlimitedBudgetNotCapped(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	// More turns than the former goalLoopMaxTurns (50) hard ceiling.
-	const notMetTurns = 60
-	verds := make([]*goal.Verdict, notMetTurns+1)
-	calls := make([]int, notMetTurns+1)
-	for i := range notMetTurns {
-		verds[i] = &goal.Verdict{Status: "not_met", DeclaredAt: time.Now()}
-		calls[i] = 1
+	const workingTurns = 60
+	finishes := make([]string, workingTurns+1)
+	calls := make([]int, workingTurns+1)
+	for i := range workingTurns {
+		calls[i] = 1 // working, step-limited iterations — no finish yet
 	}
-	// Final turn declares "met" with evidence — the loop must reach it, not
-	// halt earlier at a hidden cap.
-	verds[notMetTurns] = metVerdict("done")
-	calls[notMetTurns] = 1
-	runner := &mockGoalTurnRunner{turnVerds: verds, turnCalls: calls}
+	// Final turn finishes — the loop must reach it, not halt earlier at a
+	// hidden cap.
+	finishes[workingTurns] = "done"
+	calls[workingTurns] = 1
+	runner := &mockGoalTurnRunner{turnFinishes: finishes, turnCalls: calls}
 	gs := &goal.GoalState{Status: goal.StatusActive} // unlimited budget
 	bb := orchestration.NewMapBlackboard()
 
@@ -1438,10 +1475,10 @@ func TestRunGoalTurns_UnlimitedBudgetNotCapped(t *testing.T) {
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
 	)
 	if result.Status != goal.StatusMet {
-		t.Fatalf("Status = %q, want %q (unlimited budget must not be capped before a met verdict)", result.Status, goal.StatusMet)
+		t.Fatalf("Status = %q, want %q (unlimited budget must not be capped before a finished turn)", result.Status, goal.StatusMet)
 	}
-	if result.TurnCount != notMetTurns+1 {
-		t.Errorf("TurnCount = %d, want %d (ran past the former ceiling)", result.TurnCount, notMetTurns+1)
+	if result.TurnCount != workingTurns+1 {
+		t.Errorf("TurnCount = %d, want %d (ran past the former ceiling)", result.TurnCount, workingTurns+1)
 	}
 }
 
@@ -1539,7 +1576,7 @@ func TestEmitGoalStatus_AllFields(t *testing.T) {
 		Budget:      goal.GoalBudget{MaxTurns: 10},
 		LastVerdict: &goal.Verdict{Status: "not_met", Reason: "wip", Evidence: verdictEvidence},
 	}
-	o.emitGoalStatus(context.Background(), gs)
+	o.emitGoalStatus(context.Background(), gs, nil)
 	if len(emitter.calls) != 1 {
 		t.Fatalf("expected 1 emission, got %d", len(emitter.calls))
 	}
@@ -1566,6 +1603,91 @@ func TestEmitGoalStatus_AllFields(t *testing.T) {
 	}
 }
 
+// TestEmitGoalStatus_RejectionJournalAndAttempt verifies the goal_status wire
+// contract carries the rejection journal and the adjudication counter: the
+// journal (one entry per rejected "met" claim, oldest first, with the
+// per-attempt findings) and the attempt count (the journal's length — the
+// "rejected K" progress line's K). A goal without rejections carries attempt 0
+// and omits the journal key entirely.
+func TestEmitGoalStatus_RejectionJournalAndAttempt(t *testing.T) {
+	emitter := &spyEmitter{}
+	o := &Orchestrator{emitter: emitter}
+	at := time.Unix(1724073600, 0)
+	gs := &goal.GoalState{
+		Status:    goal.StatusActive,
+		TurnCount: 3,
+		Condition: "ship it",
+		Budget:    goal.GoalBudget{MaxTurns: 10},
+		Rejections: []goal.GoalRejection{
+			{
+				Attempt: 1,
+				Reason:  "build is red",
+				Evidence: []goal.GoalEvidence{
+					{Type: goal.EvidenceTypeCommand, Ref: "go build ./...", Summary: "fails"},
+				},
+				At: at,
+			},
+			{Attempt: 2, Reason: "tests fail", At: at.Add(time.Minute)},
+		},
+	}
+	o.emitGoalStatus(context.Background(), gs, nil)
+	if len(emitter.calls) != 1 {
+		t.Fatalf("expected 1 emission, got %d", len(emitter.calls))
+	}
+	meta, ok := emitter.calls[0].args[0].(map[string]any)
+	if !ok {
+		t.Fatalf("args[0] is %T, want map[string]any", emitter.calls[0].args[0])
+	}
+	if got := meta["attempt"]; got != 2 {
+		t.Errorf("meta[attempt] = %v, want 2 (the journal length)", got)
+	}
+	journal, ok := meta["rejections"].([]map[string]any)
+	if !ok {
+		t.Fatalf("meta[rejections] is %T, want []map[string]any", meta["rejections"])
+	}
+	if len(journal) != 2 {
+		t.Fatalf("len(journal) = %d, want 2", len(journal))
+	}
+	if journal[0]["attempt"] != 1 || journal[0]["reason"] != "build is red" {
+		t.Errorf("journal[0] = %v, want attempt 1 / build is red", journal[0])
+	}
+	if journal[0]["at"] != at.UnixMilli() {
+		t.Errorf("journal[0][at] = %v, want %d", journal[0]["at"], at.UnixMilli())
+	}
+	entryEvidence, ok := journal[0]["evidence"].([]goal.GoalEvidence)
+	if !ok {
+		t.Fatalf("journal[0][evidence] is %T, want []goal.GoalEvidence", journal[0]["evidence"])
+	}
+	if len(entryEvidence) != 1 || entryEvidence[0].Ref != "go build ./..." {
+		t.Errorf("journal[0][evidence] = %+v, want one entry ref=go build ./...", entryEvidence)
+	}
+	// An entry without evidence omits the key (not a null placeholder).
+	if _, present := journal[1]["evidence"]; present {
+		t.Errorf("journal[1][evidence] should be omitted for an empty evidence slice, got %v", journal[1]["evidence"])
+	}
+
+	// No rejections: the counter is 0 and the journal key is absent (older
+	// consumers treat absent/null identically — "no evidence").
+	emitter2 := &spyEmitter{}
+	o2 := &Orchestrator{emitter: emitter2}
+	o2.emitGoalStatus(context.Background(), &goal.GoalState{
+		Status:    goal.StatusActive,
+		TurnCount: 1,
+		Condition: "ship it",
+		Budget:    goal.GoalBudget{MaxTurns: 5},
+	}, nil)
+	meta2, ok := emitter2.calls[0].args[0].(map[string]any)
+	if !ok {
+		t.Fatalf("emission args[0] is %T, want map[string]any", emitter2.calls[0].args[0])
+	}
+	if got := meta2["attempt"]; got != 0 {
+		t.Errorf("meta[attempt] = %v, want 0 for a fresh goal", got)
+	}
+	if _, present := meta2["rejections"]; present {
+		t.Errorf("meta[rejections] should be omitted when the journal is empty, got %v", meta2["rejections"])
+	}
+}
+
 // TestEmitGoalStatus_CreatedAtIdentity verifies the goal_status wire contract
 // carries the per-run identity (created_at) the frontend uses to order
 // snapshots across consecutive goal runs — turn counts reset per run, so a turn
@@ -1583,7 +1705,7 @@ func TestEmitGoalStatus_CreatedAtIdentity(t *testing.T) {
 		Budget:    goal.GoalBudget{MaxTurns: 5},
 		CreatedAt: createdAt,
 	}
-	o.emitGoalStatus(context.Background(), gs)
+	o.emitGoalStatus(context.Background(), gs, nil)
 	if len(emitter.calls) != 1 {
 		t.Fatalf("expected 1 emission, got %d", len(emitter.calls))
 	}
@@ -1604,7 +1726,7 @@ func TestEmitGoalStatus_CreatedAtIdentity(t *testing.T) {
 		TurnCount: 1,
 		Condition: "ship it",
 		Budget:    goal.GoalBudget{MaxTurns: 5},
-	})
+	}, nil)
 	meta2, ok := emitter2.calls[0].args[0].(map[string]any)
 	if !ok {
 		t.Fatalf("emission args[0] is %T, want map[string]any", emitter2.calls[0].args[0])
@@ -1624,16 +1746,17 @@ func TestEmitGoalStatus_VerificationConfirmed(t *testing.T) {
 		{Type: goal.EvidenceTypeCommand, Ref: "go test ./...", Summary: "all pass"},
 	}
 	gs := &goal.GoalState{
-		Status:                   goal.StatusMet,
-		TurnCount:                2,
-		Condition:                "ship it",
-		Budget:                   goal.GoalBudget{MaxTurns: 10},
-		LastVerdict:              &goal.Verdict{Status: "met", Reason: "done"},
-		LastVerification:         "confirmed",
-		LastVerificationReason:   "independent verifier: tests green",
-		LastVerificationEvidence: verifierEvidence,
+		Status:      goal.StatusMet,
+		TurnCount:   2,
+		Condition:   "ship it",
+		Budget:      goal.GoalBudget{MaxTurns: 10},
+		LastVerdict: &goal.Verdict{Status: "met", Reason: "done"},
 	}
-	o.emitGoalStatus(context.Background(), gs)
+	o.emitGoalStatus(context.Background(), gs, &goalVerification{
+		marker:   "confirmed",
+		reason:   "independent verifier: tests green",
+		evidence: verifierEvidence,
+	})
 	if len(emitter.calls) != 1 {
 		t.Fatalf("expected 1 emission, got %d", len(emitter.calls))
 	}
@@ -1670,16 +1793,17 @@ func TestEmitGoalStatus_VerificationEvidenceJSONShape(t *testing.T) {
 		{Type: goal.EvidenceTypeCommand, Ref: "go test ./...", Summary: "all pass"},
 	}
 	gs := &goal.GoalState{
-		Status:                   goal.StatusMet,
-		TurnCount:                2,
-		Condition:                "ship it",
-		Budget:                   goal.GoalBudget{MaxTurns: 10},
-		LastVerdict:              &goal.Verdict{Status: "met", Reason: "done"},
-		LastVerification:         "confirmed",
-		LastVerificationReason:   "independent verifier: tests green",
-		LastVerificationEvidence: verifierEvidence,
+		Status:      goal.StatusMet,
+		TurnCount:   2,
+		Condition:   "ship it",
+		Budget:      goal.GoalBudget{MaxTurns: 10},
+		LastVerdict: &goal.Verdict{Status: "met", Reason: "done"},
 	}
-	o.emitGoalStatus(context.Background(), gs)
+	o.emitGoalStatus(context.Background(), gs, &goalVerification{
+		marker:   "confirmed",
+		reason:   "independent verifier: tests green",
+		evidence: verifierEvidence,
+	})
 	if len(emitter.calls) != 1 {
 		t.Fatalf("expected 1 emission, got %d", len(emitter.calls))
 	}
@@ -1737,7 +1861,7 @@ const (
 
 // goalRoutingSpyTurnRunner is a spy for the goal turn runner. It captures the
 // ctx it receives (so the test can assert routing reached the turn loop) and
-// declares a "met" verdict on turn 1 so runGoalTurns terminates immediately.
+// finishes on turn 1 so runGoalTurns terminates immediately.
 type goalRoutingSpyTurnRunner struct {
 	mu     sync.Mutex
 	calls  int
@@ -1758,22 +1882,13 @@ func (s *goalRoutingSpyTurnRunner) run(
 	s.calls++
 	s.gotCtx = ctx
 	s.mu.Unlock()
-	if sink := tools.GoalStatusSinkFrom(ctx); sink != nil {
-		sink.Declare(goal.Verdict{
-			Status:     "met",
-			Reason:     "routing-before-derivation wiring verified end-to-end",
-			DeclaredAt: time.Now(),
-			Evidence: []goal.GoalEvidence{{
-				Type:    goal.EvidenceTypeFile,
-				Ref:     "core/orchestrator_goal.go",
-				Summary: "routing precedes derivation and reaches the turn loop",
-			}},
-		})
-	}
 	// Report a non-zero tool-call count so the anti-spin guard sees a
-	// productive turn (the verdict already terminates the loop, but this keeps
+	// productive turn (the finish already terminates the loop, but this keeps
 	// the assertion faithful to a real turn).
-	return 2, &orchestration.ExecutionResult{}, nil
+	return 2, &orchestration.ExecutionResult{
+		Status: orchestration.ExecutionStatusSuccess,
+		Output: "routing-before-derivation wiring verified end-to-end",
+	}, nil
 }
 
 // TestRunGoalLoop_RoutingBeforeDerivation is the headline integration
@@ -2090,7 +2205,7 @@ const (
 
 // goalContinuationSpyTurnRunner captures the blackboard it receives so the
 // test can assert the inherited facts reached the goal loop's turn runner. It
-// declares a "met" verdict on turn 1 so runGoalTurns terminates immediately.
+// finishes on turn 1 so runGoalTurns terminates immediately.
 type goalContinuationSpyTurnRunner struct {
 	mu    sync.Mutex
 	calls int
@@ -2098,7 +2213,7 @@ type goalContinuationSpyTurnRunner struct {
 }
 
 func (s *goalContinuationSpyTurnRunner) run(
-	ctx context.Context,
+	_ context.Context,
 	_ int,
 	_ string,
 	bb orchestration.Blackboard,
@@ -2111,21 +2226,12 @@ func (s *goalContinuationSpyTurnRunner) run(
 	s.calls++
 	s.gotBB = bb
 	s.mu.Unlock()
-	if sink := tools.GoalStatusSinkFrom(ctx); sink != nil {
-		sink.Declare(goal.Verdict{
-			Status:     "met",
-			Reason:     "continuation goal loop saw the inherited blackboard",
-			DeclaredAt: time.Now(),
-			Evidence: []goal.GoalEvidence{{
-				Type:    goal.EvidenceTypeFile,
-				Ref:     "core/orchestrator_goal_test.go",
-				Summary: "turn runner received the restored blackboard with inherited facts",
-			}},
-		})
-	}
 	// Report a non-zero tool-call count so the anti-spin guard sees a
-	// productive turn (the verdict already terminates the loop).
-	return 2, &orchestration.ExecutionResult{}, nil
+	// productive turn (the finish already terminates the loop).
+	return 2, &orchestration.ExecutionResult{
+		Status: orchestration.ExecutionStatusSuccess,
+		Output: "continuation goal loop saw the inherited blackboard",
+	}, nil
 }
 
 // TestRunGoalLoop_ContinuationInheritsRestoredBlackboard verifies that goal
@@ -2298,78 +2404,14 @@ func TestRunGoalLoop_ContinuationInheritsRestoredBlackboard(t *testing.T) {
 	})
 }
 
-// stopToolSpyTurnRunner records the deps.stopTools handed to each goal turn and
-// declares the configured verdict (shaped like mockGoalTurnRunner, but capturing
-// deps so a test can assert the per-turn wiring).
-type stopToolSpyTurnRunner struct {
-	verdicts      []*goal.Verdict
-	seenStopTools [][]string
-}
-
-func (s *stopToolSpyTurnRunner) run(
-	ctx context.Context,
-	turn int,
-	_ string,
-	_ orchestration.Blackboard,
-	_ []sdktools.ToolDescriptor,
-	_ string,
-	_ []llm.Message,
-	deps conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
-	s.seenStopTools = append(s.seenStopTools, append([]string(nil), deps.stopTools...))
-	if turn-1 < len(s.verdicts) && s.verdicts[turn-1] != nil {
-		if sink := tools.GoalStatusSinkFrom(ctx); sink != nil {
-			sink.Declare(*s.verdicts[turn-1])
-		}
-	}
-	return 2, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess}, nil
-}
-
-// TestRunGoalTurns_TurnRunnerReceivesStopTool verifies the loop wires
-// declare_goal_status as a turn-terminating (stop) tool into EVERY goal turn's
-// deps. Without it a real turn keeps running until the model stops calling
-// tools or hits the step limit, so the agent packs the whole goal — including
-// its own verification loop — into one unbounded turn and neither TurnCount nor
-// the turn budget advances.
-func TestRunGoalTurns_TurnRunnerReceivesStopTool(t *testing.T) {
-	o := newGoalTestOrchestrator()
-	runner := &stopToolSpyTurnRunner{verdicts: []*goal.Verdict{
-		{Status: "not_met", Reason: "one more pass", DeclaredAt: time.Now()},
-		metVerdict("done"),
-	}}
-	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "iterate"}
-	bb := orchestration.NewMapBlackboard()
-
-	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
-
-	if result.Status != goal.StatusMet {
-		t.Fatalf("Status = %q, want %q", result.Status, goal.StatusMet)
-	}
-	if len(runner.seenStopTools) != 2 {
-		t.Fatalf("turn runner called %d times, want 2", len(runner.seenStopTools))
-	}
-	for i, got := range runner.seenStopTools {
-		if len(got) != 1 || got[0] != "declare_goal_status" {
-			t.Errorf("turn %d deps.stopTools = %v, want [declare_goal_status]", i+1, got)
-		}
-	}
-	// The turn counter must reflect the CURRENT turn inside the run (not the
-	// previous one): the prompt's budget line reads gs.TurnCount, so an off-by-one
-	// here renders "turn 0" for the whole first turn.
-	if result.TurnCount != 2 {
-		t.Errorf("TurnCount = %d, want 2", result.TurnCount)
-	}
-}
-
-// TestRunConductor_StopToolEndsTurn proves the executor-level turn boundary:
-// when declare_goal_status is registered as a stop tool (as every goal turn
-// does), the run ENDS the moment the agent declares its verdict — the model is
-// never called again and no later tool call is executed — even though the
-// (mock) model would happily keep working. This is what makes a goal turn one
-// bounded attempt instead of an unbounded run that ignores the turn budget.
-func TestRunConductor_StopToolEndsTurn(t *testing.T) {
+// TestRunConductor_FinishEndsGoalTurn proves the executor-level turn boundary
+// under the finish protocol: the run ENDS the moment the agent calls `finish`
+// — the model is never called again and no later tool call is executed — even
+// though the (mock) model would happily keep working. This is what makes a
+// goal turn one bounded attempt: finish is the turn's terminal, and the goal
+// loop's verification branch fires on the returned Success result.
+func TestRunConductor_FinishEndsGoalTurn(t *testing.T) {
 	registry := createTestRegistry()
-	registry.Register(tools.NewDeclareGoalStatusTool())
 
 	llmCalls := 0
 	mockLLM := &mockLLMCaller{
@@ -2380,9 +2422,9 @@ func TestRunConductor_StopToolEndsTurn(t *testing.T) {
 					Message: llm.Message{
 						Role: "assistant",
 						ToolCalls: []llm.ToolCall{{
-							ID:    "dgs1",
-							Name:  "declare_goal_status",
-							Input: json.RawMessage(`{"status":"not_met","reason":"one more pass"}`),
+							ID:    "f1",
+							Name:  "finish",
+							Input: json.RawMessage(`{"answer":"the goal work is done"}`),
 						}},
 					},
 					StopReason: "tool_use",
@@ -2415,12 +2457,10 @@ func TestRunConductor_StopToolEndsTurn(t *testing.T) {
 	})
 
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "the turn boundary holds"}
-	sink := &memGoalStatusSink{}
 	ctx := WithComplexity(WithDomain(sdktools.WithWorkspacePath(context.Background(), t.TempDir()), "general"), 3)
-	ctx = tools.WithGoalStatusSink(WithGoalState(ctx, gs), sink)
+	ctx = WithGoalState(ctx, gs)
 
 	deps := o.buildConductorDeps(nil, nil)
-	deps.stopTools = []string{"declare_goal_status"}
 
 	bb := orchestration.NewMapBlackboard()
 	result, err := RunConductor(ctx, "work the goal", bb, registry.ListFiltered(nil), deps, "")
@@ -2428,38 +2468,40 @@ func TestRunConductor_StopToolEndsTurn(t *testing.T) {
 		t.Fatalf("RunConductor: %v", err)
 	}
 	if llmCalls != 1 {
-		t.Errorf("LLM called %d times, want 1 — the run must end on declare_goal_status, not continue to another step", llmCalls)
+		t.Errorf("LLM called %d times, want 1 — the run must end on finish, not continue to another step", llmCalls)
 	}
 	if result == nil || result.Status != orchestration.ExecutionStatusSuccess {
-		t.Fatalf("result = %+v, want Status=%q (a successful stop-tool call terminates the run as a success)", result, orchestration.ExecutionStatusSuccess)
+		t.Fatalf("result = %+v, want Status=%q (a finish call terminates the run as a success)", result, orchestration.ExecutionStatusSuccess)
 	}
-	if !strings.Contains(result.Output, "Verdict recorded") {
-		t.Errorf("result.Output = %q, want it to carry the stop tool's observation", result.Output)
-	}
-	if v := sink.Last(); v == nil || v.Status != "not_met" {
-		t.Errorf("sink verdict = %+v, want not_met (the declared verdict was captured before the run ended)", v)
+	if !strings.Contains(result.Output, "the goal work is done") {
+		t.Errorf("result.Output = %q, want it to carry the finish answer", result.Output)
 	}
 }
 
 // TestExecResultOutput_PrefersSummary verifies the independent verifier's seed
-// (lastTurnOutput) is the met turn's modeled output, not the stop tool's short
-// confirmation: a goal turn ends on the declare_goal_status STOP TOOL, so
-// ExecutionResult.Output holds only the confirmation string while the model's
-// final text is preserved in Summary. The seed must prefer Summary so the
-// verifier's read_final_result returns the real work, falling back to Output
-// only for a run that ended on `finish` (or without a stop tool).
-func TestExecResultOutput_PrefersSummary(t *testing.T) {
+// (lastTurnOutput) is the turn's modeled output: a host stop-tool run's Output
+// holds only the tool's short confirmation while the model's final text is
+// preserved in Summary, so the seed must prefer Summary — falling back to
+// Output, which carries the `finish` answer on a finish-terminated run.
+func TestExecResultOutput_PrefersFinishAnswer(t *testing.T) {
 	tests := []struct {
 		name string
 		in   *orchestration.ExecutionResult
 		want string
 	}{
 		{"nil result yields empty", nil, ""},
-		{"summary wins over the stop-tool confirmation", &orchestration.ExecutionResult{
-			Output:  "Verdict recorded: goal MET with 1 evidence item(s). done.",
-			Summary: "I implemented X and ran go test ./... which exits 0",
-		}, "I implemented X and ran go test ./... which exits 0"},
-		{"falls back to output when summary is empty (finish path)", &orchestration.ExecutionResult{
+		// The finish answer IS the work product: a non-empty Output wins even
+		// when a Summary is present — the Summary is the preamble text that
+		// precedes a stop-tool call, never a substitute for the final report.
+		{"finish answer wins over a summary preamble", &orchestration.ExecutionResult{
+			Output:  "FINAL REPORT: the flake is fixed; go test exits 0 across three runs",
+			Summary: "I think I fixed the flake, running the tests now",
+		}, "FINAL REPORT: the flake is fixed; go test exits 0 across three runs"},
+		{"falls back to summary when output is empty (host stop-tool run)", &orchestration.ExecutionResult{
+			Output:  "",
+			Summary: "the model's own final text on a stop-tool run",
+		}, "the model's own final text on a stop-tool run"},
+		{"bare output passes through (finish path)", &orchestration.ExecutionResult{
 			Output: "the finish answer",
 		}, "the finish answer"},
 	}

@@ -49,7 +49,6 @@ func subagentToolSet() []sdktools.ToolDescriptor {
 		// system, goal-loop-only (stripped from EVERY subagent toolset: they
 		// belong to the goal-loop Conductor and the independent verifier)
 		{Name: "propose_goal", Group: sdktools.GroupSystem},
-		{Name: "declare_goal_status", Group: sdktools.GroupSystem},
 		{Name: "declare_verification", Group: sdktools.GroupSystem},
 		// execute
 		{Name: "bash_exec", Group: sdktools.GroupExecute},
@@ -373,17 +372,17 @@ func newSubagentTestRegistry(descs []sdktools.ToolDescriptor) *sdktools.ToolRegi
 }
 
 // TestResolveTaskTools_GoalToolsNeverGranted verifies the goal-loop actor
-// tools (propose_goal, declare_goal_status, declare_verification) never reach
+// tools (propose_goal, declare_verification) never reach
 // a delegated subagent in ANY branch: they ride the always-granted system
 // group, but they belong to the goal-loop Conductor and the independent
 // verifier (whose toolset is built by verifierToolFilter from the raw
 // registry list, not via resolveTaskTools). A subagent that could call
-// declare_goal_status/declare_verification would forge the goal loop's
+// declare_verification would forge the goal loop's
 // state-machine inputs; outside goal mode the tools would be advertised yet
 // always error ("no sink in context"). The explicit "system" grant cases pin
 // that even asking for the system group by name does not widen the strip.
 func TestResolveTaskTools_GoalToolsNeverGranted(t *testing.T) {
-	goalTools := []string{"propose_goal", "declare_goal_status", "declare_verification"}
+	goalTools := []string{"propose_goal", "declare_verification"}
 	for _, tc := range []struct {
 		name  string
 		tools any
@@ -407,20 +406,16 @@ func TestResolveTaskTools_GoalToolsNeverGranted(t *testing.T) {
 }
 
 // TestSubagentCtxClearsGoalSinks verifies the defense-in-depth layer behind
-// the goal-tool strip: subagentCtx clears the goal-status and verification
-// sinks so that even a hand-written or future mis-tagged system tool cannot
-// write the goal loop's verdict channels from inside a delegation. The
+// the goal-tool strip: subagentCtx clears the verification sink so that even
+// a hand-written or future mis-tagged system tool cannot write the goal
+// loop's verdict channel from inside a delegation. The
 // verifier is unaffected — it runs via a direct RunConductor call with its
 // own fresh sink (defaultGoalVerifier), never through subagentCtx.
 func TestSubagentCtxClearsGoalSinks(t *testing.T) {
-	ctx := tools.WithGoalStatusSink(context.Background(), &memGoalStatusSink{})
-	ctx = tools.WithVerificationSink(ctx, &memVerificationSink{})
+	ctx := tools.WithVerificationSink(context.Background(), &memVerificationSink{})
 
 	ctx = subagentCtx(ctx)
 
-	if tools.GoalStatusSinkFrom(ctx) != nil {
-		t.Error("goal status sink must be cleared in subagent contexts")
-	}
 	if tools.VerificationSinkFrom(ctx) != nil {
 		t.Error("verification sink must be cleared in subagent contexts")
 	}
@@ -483,7 +478,7 @@ func TestDelegationCatalogFor_MatchesAdvertisedSet(t *testing.T) {
 	if !catalog.Allows("wait") {
 		t.Error("catalog must allow the plain wait tool for a regular subagent")
 	}
-	for _, name := range []string{"delegate", "cancel_delegation", "wait_for_one", "wait_for_all", "declare_plan", "execute_plan", "declare_step_complete", "reflect", "propose_goal", "declare_goal_status", "declare_verification"} {
+	for _, name := range []string{"delegate", "cancel_delegation", "wait_for_one", "wait_for_all", "declare_plan", "execute_plan", "declare_step_complete", "reflect", "propose_goal", "declare_verification"} {
 		if catalog.Allows(name) {
 			t.Errorf("catalog must not allow stripped conductor-only/goal tool %q", name)
 		}

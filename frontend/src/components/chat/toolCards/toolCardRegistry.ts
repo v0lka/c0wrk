@@ -18,6 +18,7 @@ import {
   extractExecutePlanTitle, extractProposeGoalTitle,
 } from './extractors'
 import { BashBody } from './bodies/BashBody'
+import type { ShellDialect } from './shared/shellCommand'
 import { FileChangeBody } from './bodies/FileChangeBody'
 import { FileReadBody } from './bodies/FileReadBody'
 import { SearchBody } from './bodies/SearchBody'
@@ -51,12 +52,30 @@ export interface CardConfig {
   extractTitle: (parsedArgs: Args, rawArgs: string) => string
   extractHint?: (parsedArgs: Args, rawArgs: string) => string | undefined
   Body: ComponentType<ToolBodyProps> | null
+  /**
+   * Shell dialect of the tool's `command` arg — set ONLY on shell-exec cards
+   * (bash_exec / posh_exec). ToolCard uses it to build the card's overflow
+   * tooltip: the full command rendered as a syntax-highlighted, formatted
+   * code block in the tool's own dialect (see shared/shellCommand.ts).
+   */
+  shellDialect?: ShellDialect
 }
 
 const EXEC_CONFIG: CardConfig = {
   icon: Terminal, verb: 'Executed',
   extractTitle: extractBashTitle, extractHint: extractBashHint,
   Body: BashBody,
+  shellDialect: 'bash',
+}
+
+// posh_exec — the Windows twin of bash_exec: the same `command` arg shape
+// (sp4rk tools/shell_invocation.go), so the same title/hint extractors and
+// the same result body apply; only the tooltip's highlight dialect differs.
+const POSH_EXEC_CONFIG: CardConfig = {
+  icon: Terminal, verb: 'Executed',
+  extractTitle: extractBashTitle, extractHint: extractBashHint,
+  Body: BashBody,
+  shellDialect: 'powershell',
 }
 
 const FILE_CHANGE_CONFIG: CardConfig = {
@@ -244,6 +263,7 @@ const FALLBACK_CONFIG: CardConfig = {
 
 const TOOL_CONFIGS: Record<string, CardConfig> = {
   bash_exec: EXEC_CONFIG,
+  posh_exec: POSH_EXEC_CONFIG,
   write_file: FILE_CHANGE_CONFIG,
   edit_file: FILE_CHANGE_CONFIG,
   read_file: FILE_READ_CONFIG,

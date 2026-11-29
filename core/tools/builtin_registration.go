@@ -95,8 +95,9 @@ func RegisterBuiltinTools(registry *ToolRegistry, cfg BuiltinToolsConfig) error 
 	}
 	registry.Register(shellTool)
 
-	// File operations — read_file is the document-converting wrapper
-	// (specs/domains/tool-system/builtins.md, Document Conversion).
+	// File operations — read_file is the document-converting wrapper with an
+	// image branch (vision blocks + session image store; ADR-138)
+	// (specs/domains/tool-system/builtins.md, Document Conversion / Image Read).
 	registry.Register(NewReadFileDocTool(cfg.FileLimits, cfg.Logger, cfg.MarkitdownPythonPath))
 	registry.Register(builtins.NewWriteFileTool())
 	registry.Register(builtins.NewEditFileTool())
@@ -188,10 +189,6 @@ func RegisterBuiltinTools(registry *ToolRegistry, cfg BuiltinToolsConfig) error 
 	// Propose goal — context-injected proposer; no-op outside a derivation
 	// run, matching declare_plan's pattern.
 	registry.Register(NewProposeGoalTool())
-
-	// Declare goal status — context-injected sink; "met" requires non-empty
-	// evidence (specs/domains/goal-mode.md).
-	registry.Register(NewDeclareGoalStatusTool())
 
 	// Declare verification — context-injected sink; confirmed=true requires
 	// non-empty evidence (specs/domains/goal-mode.md).

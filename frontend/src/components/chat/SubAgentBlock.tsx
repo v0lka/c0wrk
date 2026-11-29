@@ -9,7 +9,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { ContextFillStatus } from '@/components/layout/ContextFillStatus'
 import { DelegateModelBadge } from './DelegateModelBadge'
-import { StepTooltip } from './StepTooltip'
+import { EllipsisHint } from './toolCards/shared/EllipsisHint'
 import { ChatMessageRenderer } from './ChatMessageRenderer'
 import { BookmarkableContext } from './BookmarkableContext'
 import { StepChecklistProgress } from './StepChecklistProgress'
@@ -66,13 +66,25 @@ export const SubAgentBlock = memo(function SubAgentBlock({ item }: { item: SubAg
     <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
   ), [])
 
-  const label = useMemo(() => (
-    <StepTooltip description={description || ''} enabled={!!description}>
-      <span className='text-sm min-w-0 truncate'>
-        Delegated: {stepId}
-      </span>
-    </StepTooltip>
-  ), [description, stepId])
+  // Hint contract (the TurnWorkBlock header hints): the delegate's summary
+  // hint arms ONLY when the visible "Delegated: <id>" line actually overflows
+  // its truncated span horizontally (EllipsisHint's scrollWidth gate +
+  // ResizeObserver/hover re-measure) — a fitting line carries no hint at all.
+  // The reveal is the delegate's description markdown-rendered through the
+  // project's custom ToolTip (StepTooltip → TooltipMarkdown) — portaled,
+  // collision-aware, height-capped: never clipped by the chat column.
+  // No description → no hint at all (the bare truncating span, unchanged).
+  const label = useMemo(() => {
+    const text = `Delegated: ${stepId}`
+    if (!description) {
+      return <span className="text-sm min-w-0 truncate">{text}</span>
+    }
+    return (
+      <EllipsisHint fullText={text} tooltip={description} className="text-sm truncate">
+        {text}
+      </EllipsisHint>
+    )
+  }, [description, stepId])
 
   // The delegate's checklist progress, derived from its own children — a
   // checklist nested under a subagent block carries this delegate's stepId,

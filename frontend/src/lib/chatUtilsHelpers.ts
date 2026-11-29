@@ -3,9 +3,9 @@
  * Extracted to keep chatUtils.ts under 200 lines.
  */
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
-import type { PlanStepData } from '@/types/events'
+import type { GoalEvidence, PlanStepData } from '@/types/events'
 import { isArrayOf } from '@/types/guards'
-import { isPlanStepData, normalizeAgentMetricsData, isAutonomyDecisionData } from '@/types/events'
+import { isPlanStepData, normalizeAgentMetricsData, isAutonomyDecisionData, isGoalEvidence } from '@/types/events'
 import { autonomyDecisionContent } from './autonomyDecision'
 
 /** Build a composite tool key for correlating tool_call ↔ tool_result. */
@@ -16,6 +16,19 @@ export function makeToolKey(
   retryAttempt?: number | string,
 ): string {
   return `${planStepId ?? ''}:${step}${callIdx !== undefined ? `:${callIdx}` : ''}${retryAttempt ? `:r${retryAttempt}` : ''}`
+}
+
+/** Narrow a raw metadata value into a validated GoalEvidence list for the
+ *  goal_verdict card — persisted rows carry unparsed JSON, so a malformed
+ *  entry drops out (an empty result reads as "no evidence"). Returns undefined
+ *  for non-arrays and empty lists. */
+export function parseGoalEvidenceList(v: unknown): readonly GoalEvidence[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  const out: GoalEvidence[] = []
+  for (const e of v) {
+    if (isGoalEvidence(e)) out.push(e)
+  }
+  return out.length > 0 ? out : undefined
 }
 
 /**
@@ -273,6 +286,14 @@ export function reconstructContent(role: string, rawContent: string, meta: Recor
       // chat renders the transition notice from the metadata in groupMessages,
       // so keep content empty here — raw JSON must never surface.
       return ''
+    case 'goal_verdict': {
+      // The verifier's rejection message: the persister writes the payload's
+      // `text` field as the row content, but prefer the metadata's copy so an
+      // older row whose content fell back to raw JSON still renders the
+      // message instead of the serialized payload.
+      const fromMeta = meta.text
+      return typeof fromMeta === 'string' && fromMeta ? fromMeta : rawContent
+    }
     case 'task_failed_resumable':
       return (meta.message as string) || 'Plan execution failed. You can resume to retry from where it left off.'
     case 'step_limit': {
@@ -358,6 +379,21 @@ export function buildHistoryId(
     }
     case 'status':
       return `status-${dbId}`
+    case 'goal_verdict': {
+      // Deterministic per goal run + rejected attempt — the live handler's
+      // goal-verdict-{created_at}-{attempt} id and the reloaded row's id
+      // match, so a re-emission of the same verdict dedupes instead of
+      // stacking cards. The goal-run stamp (created_at, the same
+      // GoalState.CreatedAt identity goal_status carries) is part of the key:
+      // attempt numbers reset per goal run, so attempt-only ids would make a
+      // second goal run's verdict card collide with (and overwrite) the
+      // first run's same-attempt card. The attempt-only legacy form covers
+      // rows persisted before the stamp existed.
+      const attempt = meta.attempt as number | undefined
+      const createdAt = meta.created_at as number | undefined
+      if (attempt === undefined) return `history-${dbId}`
+      return createdAt !== undefined ? `goal-verdict-${createdAt}-${attempt}` : `goal-verdict-${attempt}`
+    }
     case 'task_resumed':
       return `task-resumed-${timestamp}`
     case 'task_failed_resumable':

@@ -8,6 +8,7 @@ import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { StepChecklistProgress } from './StepChecklistProgress'
 import { turnWorkOwners } from './turnWorkOwners'
 import { ChatMessageRenderer } from './ChatMessageRenderer'
+import { EllipsisHint } from './toolCards/shared/EllipsisHint'
 import { BookmarkableContext } from './BookmarkableContext'
 import type { DisplayItem } from '@/types/messages'
 
@@ -203,7 +204,7 @@ export const TurnWorkBlock = memo(function TurnWorkBlock({ live = false, cutBySt
 
   // A string label so CollapsibleBlock puts it on the trigger's `title`
   // (screen-reader / hover surface for the whole header line).
-  const label = useMemo(() => (
+  const labelText = useMemo(() => (
     `Work steps (${work.length})${duration !== undefined ? ` · ${formatDuration(duration)}` : ''}`
   ), [work.length, duration])
 
@@ -245,6 +246,21 @@ export const TurnWorkBlock = memo(function TurnWorkBlock({ live = false, cutBySt
     return undefined
   }, [work, tail])
 
+  // Header hints: BOTH the label and the one-line summary preview reveal
+  // their full text through the project's custom ToolTip (Radix, portaled —
+  // the chat column cannot clip it), markdown-rendered via StepTooltip, and
+  // ONLY when their visible text actually overflows the header horizontally
+  // (EllipsisHint's scrollWidth gate). No native `title` is involved: the
+  // trigger is a button and a native title under/next to a Radix tooltip
+  // stacks both popups (button-tooltips R4) — so the label renders as a NODE
+  // (CollapsibleBlock titles only string labels) and every hint lives on the
+  // overflow-gated spans themselves.
+  const label = useMemo(() => (
+    <EllipsisHint fullText={labelText} tooltip={labelText} className="text-sm truncate">
+      {labelText}
+    </EllipsisHint>
+  ), [labelText])
+
   const headerExtra = useMemo(() => (
     <>
       {status === 'superseded' && (
@@ -261,7 +277,9 @@ export const TurnWorkBlock = memo(function TurnWorkBlock({ live = false, cutBySt
         />
       )}
       {preview && (
-        <span className="text-xs text-muted-foreground truncate min-w-0" title={preview}>— {preview}</span>
+        <EllipsisHint fullText={preview} tooltip={preview} className="text-xs text-muted-foreground truncate">
+          — {preview}
+        </EllipsisHint>
       )}
     </>
   ), [status, checklistCounts, cfg.accent, preview])

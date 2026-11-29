@@ -903,10 +903,37 @@ func (l *Loop) executeSingle(ctx context.Context, tool string, args json.RawMess
 	case err != nil:
 		return fmt.Sprintf("tool execution error: %v", err), true, sdktools.ToolErrorExecution, nil
 	case result.IsError:
-		return result.Content, true, result.ErrorKind, nil
+		return imageAwareObservation(result), true, result.ErrorKind, nil
 	default:
-		return result.Content, false, "", nil
+		return imageAwareObservation(result), false, "", nil
 	}
+}
+
+// imageDroppedNote is the observation annotation standing in for a tool
+// result's image blocks: the E2S dialog is plain text (every turn is a fresh
+// one-shot [system, user] message rendering only the textual Content, and Σ
+// is a byte-capped text state), so the ToolResult image channel has no
+// rendering path here in v1. The blocks are dropped with this explicit
+// pointer instead of vanishing silently — a documented limitation, not a
+// loss: the image stays viewable via read_file/web_fetch in a CODE-mode
+// session. See specs/domains/e2s.md.
+const imageDroppedNote = "[image available via read_file/web_fetch in CODE mode]"
+
+// imageAwareObservation renders a tool result as E2S observation text: the
+// content plus — ONLY when the result actually carried image blocks — the
+// image-channel limitation note. The note is prepended so it survives the
+// observation-cap truncation even when the textual content alone overflows
+// it; an image-less result passes through byte-for-byte (legacy invariant).
+// Every dispatched observation flows through here: the single-action path
+// and each batch sub-call alike.
+func imageAwareObservation(result sdktools.ToolResult) string {
+	if len(result.Images) == 0 {
+		return result.Content
+	}
+	if result.Content == "" {
+		return imageDroppedNote
+	}
+	return imageDroppedNote + "\n" + result.Content
 }
 
 // batchOutcome is dispatchBatch's result bundle: the joined observation, its

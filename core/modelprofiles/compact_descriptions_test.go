@@ -81,7 +81,6 @@ func c0wrkToolImpls(t *testing.T) []tools.Tool {
 		tools2.NewDeclareStepCompleteTool(),
 		tools2.NewDeclareVerificationTool(),
 		tools2.NewProposeGoalTool(),
-		tools2.NewDeclareGoalStatusTool(),
 	}
 }
 

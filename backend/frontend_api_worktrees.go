@@ -527,6 +527,17 @@ func (f *FrontendAPI) forkManagedSession(ctx context.Context, src *session.Sessi
 		f.compensateProvisionedTree(provisionCtx, repoRoot, treeName, "fork persistence failed")
 		return nil, err
 	}
+
+	// Copy the source's externalized step images into the fork's images dir;
+	// a failure degrades to per-image placeholders on restore (restore never
+	// fails), so it is warn-only — never a fork error.
+	if mgr := f.app.Manager(); mgr != nil {
+		if imgErr := mgr.ForkSessionImages(src.ProjectID, src.ID, info.ID); imgErr != nil {
+			f.log().Warn("failed to copy session step images into the fork",
+				"session_id", src.ID, "fork", info.ID, "error", imgErr)
+		}
+	}
+
 	f.emitSessionsChanged()
 	return info, nil
 }
