@@ -33,6 +33,10 @@ describe('TurnWorkBlock', () => {
   let root: Root
 
   beforeEach(() => {
+    // The Radix tooltip opens on its real delayDuration timer — drive it with
+    // vitest virtual time: a real promise-delay wait is forbidden timing debt
+    // (internal/testtiming TestNoNewTimingDebt).
+    vi.useFakeTimers()
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
       cb(0)
       return 0
@@ -52,6 +56,9 @@ describe('TurnWorkBlock', () => {
     act(() => {
       root.unmount()
     })
+    // Restore real timers only after unmount: the unmount cleanup cleared any
+    // pending Radix timer, so nothing fires into a dead tree.
+    vi.useRealTimers()
     frameQueue = []
     vi.unstubAllGlobals()
     container.remove()
@@ -124,7 +131,7 @@ describe('TurnWorkBlock', () => {
     }
   }
 
-  /** Hover a span long enough for its Radix tooltip to open (real delay).
+  /** Hover a span long enough for its Radix tooltip to open (virtual time).
    * Swaps the file-wide synchronous rAF stub for the bounded frame queue for
    * the duration of the call (afterEach's unstubAllGlobals restores). */
   const hover = (el: HTMLElement) => {
@@ -132,7 +139,8 @@ describe('TurnWorkBlock', () => {
     return act(async () => {
       el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, pointerType: 'mouse' }))
       el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
-      await new Promise((r) => setTimeout(r, TOOLTIP_DELAY_MS + 50))
+      // Virtual time: fire the Radix open timer without a real wait.
+      await vi.advanceTimersByTimeAsync(TOOLTIP_DELAY_MS + 50)
       flushFrames(4)
     })
   }

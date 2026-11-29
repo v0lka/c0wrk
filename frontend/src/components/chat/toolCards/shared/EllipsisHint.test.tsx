@@ -11,6 +11,10 @@ describe('EllipsisHint', () => {
   let root: Root
 
   beforeEach(() => {
+    // The Radix tooltip opens on its real delayDuration timer — drive it with
+    // vitest virtual time: a real promise-delay wait is forbidden timing debt
+    // (internal/testtiming TestNoNewTimingDebt).
+    vi.useFakeTimers()
     // jsdom lacks ResizeObserver, which the component measures overflow with.
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
@@ -30,6 +34,9 @@ describe('EllipsisHint', () => {
     act(() => {
       root.unmount()
     })
+    // Restore real timers only after unmount: the unmount cleanup clears any
+    // pending Radix timer, so nothing fires into a dead tree.
+    vi.useRealTimers()
     document.body.innerHTML = ''
     vi.unstubAllGlobals()
   })
@@ -130,7 +137,8 @@ describe('EllipsisHint', () => {
     act(async () => {
       el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, pointerType: 'mouse' }))
       el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
-      await new Promise((r) => setTimeout(r, TOOLTIP_DELAY_MS + 50))
+      // Virtual time: fire the Radix open timer without a real wait.
+      await vi.advanceTimersByTimeAsync(TOOLTIP_DELAY_MS + 50)
     })
 
   it('tooltip mode: never sets a native title, even when overflowing (R4)', () => {

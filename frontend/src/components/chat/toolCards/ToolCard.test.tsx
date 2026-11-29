@@ -49,6 +49,10 @@ describe('ToolCard', () => {
   let root: Root
 
   beforeEach(() => {
+    // The Radix tooltip opens on its real delayDuration timer — drive it with
+    // vitest virtual time: a real promise-delay wait is forbidden timing debt
+    // (internal/testtiming TestNoNewTimingDebt).
+    vi.useFakeTimers()
     // Radix tooltip positioning uses ResizeObserver, which jsdom lacks.
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
@@ -74,6 +78,9 @@ describe('ToolCard', () => {
     act(() => {
       root.unmount()
     })
+    // Restore real timers only after unmount: the unmount cleanup cleared any
+    // pending Radix timer, so nothing fires into a dead tree.
+    vi.useRealTimers()
     frameQueue = []
     vi.unstubAllGlobals()
     container.remove()
@@ -482,7 +489,8 @@ describe('ToolCard', () => {
     await act(async () => {
       title.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, pointerType: 'mouse' }))
       title.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
-      await new Promise((r) => setTimeout(r, TOOLTIP_DELAY_MS + 50))
+      // Virtual time: fire the Radix open timer without a real wait.
+      await vi.advanceTimersByTimeAsync(TOOLTIP_DELAY_MS + 50)
       flushFrames(4)
     })
   }
