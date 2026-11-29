@@ -78,8 +78,9 @@ func TestEmbeddedPrompts_ContainExpectedKeywords(t *testing.T) {
 		{"RouterSystem", RouterSystem, []string{"classif"}},
 		{"PromptOptimizeExtract", PromptOptimizeExtract, []string{"translate", "keyword", "json"}},
 		{"PromptOptimizeRewrite", PromptOptimizeRewrite, []string{"optim", "prompt"}},
-		{"GoalDerivation", GoalDerivation, []string{"verification_mode", "executable", "re_derivation"}},
-		{"GoalDerivationLite", GoalDerivationLite, []string{"verification_mode", "executable", "re_derivation"}},
+		{"GoalDerivation", GoalDerivation, []string{"verification_mode", "executable", "re_derivation", "verification_mode_bias"}},
+		{"GoalDerivationLite", GoalDerivationLite, []string{"verification_mode", "executable", "re_derivation", "verification_mode_bias"}},
+		{"GoalSuggest", GoalSuggest, []string{"verification_shape", "executable", "re_derivation"}},
 		{"E2SSystem", E2SSystem, []string{"e2s_step", "state_patch", "finish", "scratchpad"}},
 		{"E2SSystemLite", E2SSystemLite, []string{"e2s_step", "state_patch", "finish", "scratchpad"}},
 		{"GoalVerification", GoalVerification, []string{"verify clause", "work product"}},
@@ -167,34 +168,35 @@ func TestGoalVerificationDirectiveByMode(t *testing.T) {
 		cond     = "CONDITION-X7"
 		verify   = "VERIFY-Y7"
 		evidence = "EVIDENCE-Z7"
+		rejects  = "JOURNAL-J7"
 	)
 
 	// Executable mode (and the empty default) -> executable directive.
 	for _, mode := range []string{"executable", ""} {
-		out := GoalVerificationDirectiveByMode(mode, cond, verify, evidence)
+		out := GoalVerificationDirectiveByMode(mode, cond, verify, evidence, rejects)
 		if !strings.Contains(out, "Re-run the verify clause") {
 			t.Errorf("mode %q: expected executable directive signature, got: %s", mode, out)
 		}
 		if strings.Contains(out, "Re-derivation Mode") {
 			t.Errorf("mode %q: executable directive must not carry re-derivation signature", mode)
 		}
-		if !strings.Contains(out, cond) || !strings.Contains(out, verify) || !strings.Contains(out, evidence) {
+		if !strings.Contains(out, cond) || !strings.Contains(out, verify) || !strings.Contains(out, evidence) || !strings.Contains(out, rejects) {
 			t.Errorf("mode %q: placeholders not resolved, got: %s", mode, out)
 		}
-		if strings.Contains(out, "{goal_condition}") || strings.Contains(out, "{shell_tool}") {
+		if strings.Contains(out, "{goal_condition}") || strings.Contains(out, "{shell_tool}") || strings.Contains(out, "{prior_rejections}") {
 			t.Errorf("mode %q: unresolved placeholder remains, got: %s", mode, out)
 		}
 	}
 
 	// re_derivation mode -> re-derivation directive.
-	out := GoalVerificationDirectiveByMode("re_derivation", cond, verify, evidence)
+	out := GoalVerificationDirectiveByMode("re_derivation", cond, verify, evidence, rejects)
 	if !strings.Contains(out, "Re-derivation Mode") {
 		t.Errorf("re_derivation mode: expected re-derivation directive signature, got: %s", out)
 	}
 	if strings.Contains(out, "Re-run the verify clause") {
 		t.Errorf("re_derivation mode: must not carry executable directive signature")
 	}
-	if !strings.Contains(out, cond) || !strings.Contains(out, verify) || !strings.Contains(out, evidence) {
+	if !strings.Contains(out, cond) || !strings.Contains(out, verify) || !strings.Contains(out, evidence) || !strings.Contains(out, rejects) {
 		t.Errorf("re_derivation mode: placeholders not resolved, got: %s", out)
 	}
 	if strings.Contains(out, "{reported_evidence}") || strings.Contains(out, "{shell_tool}") {
@@ -211,24 +213,25 @@ func TestGoalVerificationLiteDirectiveByMode(t *testing.T) {
 		cond     = "CONDITION-X7"
 		verify   = "VERIFY-Y7"
 		evidence = "EVIDENCE-Z7"
+		rejects  = "JOURNAL-J7"
 	)
 
 	// Executable mode (and the empty default) -> lite executable directive.
 	for _, mode := range []string{"executable", ""} {
-		out := GoalVerificationLiteDirectiveByMode(mode, cond, verify, evidence)
+		out := GoalVerificationLiteDirectiveByMode(mode, cond, verify, evidence, rejects)
 		if !strings.Contains(out, "Goal Verification Agent") {
 			t.Errorf("mode %q: expected lite executable directive signature, got: %s", mode, out)
 		}
 		if strings.Contains(out, "Re-derivation Mode") {
 			t.Errorf("mode %q: lite executable directive must not carry re-derivation signature", mode)
 		}
-		if out != GoalVerificationSubstitute(GoalVerificationLite, cond, verify, evidence) {
+		if out != GoalVerificationSubstitute(GoalVerificationLite, cond, verify, evidence, rejects) {
 			t.Errorf("mode %q: lite directive not selected/resolved as expected", mode)
 		}
-		if !strings.Contains(out, cond) || !strings.Contains(out, verify) || !strings.Contains(out, evidence) {
+		if !strings.Contains(out, cond) || !strings.Contains(out, verify) || !strings.Contains(out, evidence) || !strings.Contains(out, rejects) {
 			t.Errorf("mode %q: placeholders not resolved, got: %s", mode, out)
 		}
-		for _, ph := range []string{"{goal_condition}", "{goal_verify_clause}", "{reported_evidence}", "{shell_tool}"} {
+		for _, ph := range []string{"{goal_condition}", "{goal_verify_clause}", "{reported_evidence}", "{prior_rejections}", "{shell_tool}"} {
 			if strings.Contains(out, ph) {
 				t.Errorf("mode %q: unresolved placeholder %s remains, got: %s", mode, ph, out)
 			}
@@ -236,23 +239,63 @@ func TestGoalVerificationLiteDirectiveByMode(t *testing.T) {
 	}
 
 	// re_derivation mode -> lite re-derivation directive.
-	out := GoalVerificationLiteDirectiveByMode("re_derivation", cond, verify, evidence)
+	out := GoalVerificationLiteDirectiveByMode("re_derivation", cond, verify, evidence, rejects)
 	if !strings.Contains(out, "Re-derivation Mode") {
 		t.Errorf("re_derivation mode: expected lite re-derivation directive signature, got: %s", out)
 	}
-	if out != GoalVerificationSubstitute(GoalReDerivationLite, cond, verify, evidence) {
+	if out != GoalVerificationSubstitute(GoalReDerivationLite, cond, verify, evidence, rejects) {
 		t.Errorf("re_derivation mode: lite directive not selected/resolved as expected")
 	}
-	for _, ph := range []string{"{goal_condition}", "{goal_verify_clause}", "{reported_evidence}", "{shell_tool}"} {
+	for _, ph := range []string{"{goal_condition}", "{goal_verify_clause}", "{reported_evidence}", "{prior_rejections}", "{shell_tool}"} {
 		if strings.Contains(out, ph) {
 			t.Errorf("re_derivation mode: unresolved placeholder %s remains, got: %s", ph, out)
 		}
 	}
 
 	// The Lite directive must differ from the verbose directive.
-	if GoalVerificationLiteDirectiveByMode("executable", cond, verify, evidence) ==
-		GoalVerificationDirectiveByMode("executable", cond, verify, evidence) {
+	if GoalVerificationLiteDirectiveByMode("executable", cond, verify, evidence, rejects) ==
+		GoalVerificationDirectiveByMode("executable", cond, verify, evidence, rejects) {
 		t.Error("lite executable directive is identical to the verbose one")
+	}
+}
+
+// TestGoalVerificationDirective_FullReportAndJournal is the substitution test
+// for the verifier's seeding contract: the rendered directive contains the
+// executor's FULL final report (the claimed verdict's reason — not a summary
+// preamble) and the journal of past rejections (attempt, reason, evidence
+// refs), in both the verbose and Lite variants.
+func TestGoalVerificationDirective_FullReportAndJournal(t *testing.T) {
+	const (
+		cond       = "the flaky test is fixed"
+		verify     = "go test ./core/... passes"
+		fullReport = "FINAL REPORT: I fixed the flake by moving the fixture setup out of the shared path. `go test ./core/...` exits 0 across three consecutive runs."
+	)
+	journal := "- Attempt 1 rejected: the test still flakes under -count=3\n  - command go test -count=3 — 1 failure on run 2\n- Attempt 2 rejected: fixture still shared\n  - file core/testhelpers_test.go — setup runs twice"
+
+	for _, tc := range []struct {
+		name string
+		out  string
+	}{
+		{"verbose executable", GoalVerificationDirectiveByMode("executable", cond, verify, fullReport, journal)},
+		{"lite executable", GoalVerificationLiteDirectiveByMode("executable", cond, verify, fullReport, journal)},
+		{"verbose re_derivation", GoalVerificationDirectiveByMode("re_derivation", cond, verify, fullReport, journal)},
+		{"lite re_derivation", GoalVerificationLiteDirectiveByMode("re_derivation", cond, verify, fullReport, journal)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(tc.out, fullReport) {
+				t.Errorf("directive missing the FULL final report: %s", tc.out)
+			}
+			if !strings.Contains(tc.out, "Attempt 1 rejected: the test still flakes under -count=3") ||
+				!strings.Contains(tc.out, "Attempt 2 rejected: fixture still shared") {
+				t.Errorf("directive missing the prior-rejections journal: %s", tc.out)
+			}
+			if !strings.Contains(tc.out, "go test -count=3") {
+				t.Errorf("directive missing the journal's evidence reference: %s", tc.out)
+			}
+			if strings.Contains(tc.out, "{prior_rejections}") || strings.Contains(tc.out, "{reported_evidence}") {
+				t.Errorf("directive carries an unresolved placeholder: %s", tc.out)
+			}
+		})
 	}
 }
 
@@ -260,9 +303,9 @@ func TestGoalVerificationLiteDirectiveByMode(t *testing.T) {
 // substitution is a pure template fill — text outside the known placeholders
 // is preserved verbatim.
 func TestGoalVerificationSubstitute_LeavesUnknownTextIntact(t *testing.T) {
-	in := "preamble {goal_condition} middle {goal_verify_clause} tail {reported_evidence} done"
-	out := GoalVerificationSubstitute(in, "C", "V", "E")
-	if out != "preamble C middle V tail E done" {
+	in := "preamble {goal_condition} middle {goal_verify_clause} tail {reported_evidence} journal {prior_rejections} done"
+	out := GoalVerificationSubstitute(in, "C", "V", "E", "J")
+	if out != "preamble C middle V tail E journal J done" {
 		t.Errorf("unexpected substitution result: %s", out)
 	}
 }

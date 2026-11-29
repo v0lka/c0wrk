@@ -414,11 +414,6 @@ type conductorDeps struct {
 	// nudge: one-shot resume nudge delivered as the final user message of the
 	// next LLM call; empty on fresh tasks.
 	nudge string
-
-	// stopTools: ordinary tools that terminate the run on success — the goal
-	// loop sets declare_goal_status so turns end at the verdict (turn budget).
-	// Empty = no-op (goal-mode.md).
-	stopTools []string
 }
 
 // conductorLauncher implements tools.DelegationLauncher by building a fresh
@@ -1138,10 +1133,9 @@ func subagentCtx(ctx context.Context) context.Context {
 	ctx = tools.WithReflectionRunner(ctx, nil)
 	ctx = tools.WithPlanChecker(ctx, nil)
 	ctx = orchestration.WithDelegationRegistry(ctx, nil)
-	// Goal-loop sinks: defense in depth behind resolveTaskTools (the verifier
+	// Goal-loop sink: defense in depth behind resolveTaskTools (the verifier
 	// itself does not run through subagentCtx — its re-derivation subagent
-	// SHOULD land here with sinks cleared).
-	ctx = tools.WithGoalStatusSink(ctx, nil)
+	// SHOULD land here with the sink cleared).
 	ctx = tools.WithVerificationSink(ctx, nil)
 	ctx = WithGoalState(ctx, nil)
 	ctx = WithAvailableAgents(ctx, nil)
@@ -1312,14 +1306,12 @@ func (l *conductorLauncher) redelegTaskCtx(ctx context.Context, childReg *tools.
 	taskCtx = WithAvailableAgents(taskCtx, nil)
 	taskCtx = WithUserAgents(taskCtx, nil)
 	// Clear the goal-loop state (class 3 of subagentCtx): the goal-turn
-	// completion directive names declare_goal_status, which this subagent's
-	// toolset does not contain.
+	// protocol belongs to the goal loop's executor, not this subagent.
 	taskCtx = WithGoalState(taskCtx, nil)
-	// Clear the goal-loop sinks: a redelegating subagent holds
-	// delegate/cancel_delegation but must still never write goal-status or
-	// verification verdicts (resolveTaskTools strips the goal tools from its
+	// Clear the verification sink: a redelegating subagent holds
+	// delegate/cancel_delegation but must still never write verification
+	// verdicts (resolveTaskTools strips the goal tools from its
 	// toolset; this is the second layer).
-	taskCtx = tools.WithGoalStatusSink(taskCtx, nil)
 	taskCtx = tools.WithVerificationSink(taskCtx, nil)
 	// Detach the trajectory store (see subagentCtx): without this override the
 	// redelegating subagent would sync its own step list into the delegating
@@ -2696,7 +2688,6 @@ func RunConductor(
 		ToolCallTimeoutExemptTools: deps.toolCallTimeoutExempt,
 		VerifyOnEdit:               deps.verifyOnEdit,
 		VerifyOnEditMaxOutputChars: deps.verifyOnEditMaxOutputChars,
-		StopTools:                  deps.stopTools,
 	}
 
 	var events agent.Events = &agent.NoopEvents{}

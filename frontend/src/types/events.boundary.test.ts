@@ -9,6 +9,7 @@ import {
   isAskUserData,
   isErrorData,
   isGoalStatusData,
+  isGoalVerdictData,
   isPlanData,
   isPlanStepStartData,
   isReflectionData,
@@ -396,6 +397,36 @@ describe('isGoalStatusData (#185 verdict / reason / evidence)', () => {
     })).toBe(true)
   })
 
+  it('accepts the rejection journal and the adjudication counter', () => {
+    expect(isGoalStatusData({
+      ...base,
+      attempt: 2,
+      rejections: [
+        { attempt: 1, reason: 'build red', at: 1724073600000, evidence: [{ type: 'file', ref: 'a.go', summary: 's' }] },
+        { attempt: 2, reason: 'tests red', at: 1724073660000 },
+      ],
+    })).toBe(true)
+  })
+
+  it('accepts a null rejections array (Go nil slice) and a 0 attempt counter', () => {
+    expect(isGoalStatusData({ ...base, rejections: null })).toBe(true)
+    expect(isGoalStatusData({ ...base, attempt: 0 })).toBe(true)
+  })
+
+  it('rejects a present non-number attempt', () => {
+    expect(isGoalStatusData({ ...base, attempt: 'two' })).toBe(false)
+  })
+
+  it('rejects a truthy non-array rejections journal and malformed entries', () => {
+    expect(isGoalStatusData({ ...base, rejections: 'many' })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 1, reason: 'r' }] })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 'one', reason: 'r', at: 1 }] })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 1, reason: 2, at: 1 }] })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 1, reason: 'r', at: 'now' }] })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 1, reason: 'r', at: 1, evidence: 'x' }] })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 1, reason: 'r', at: 1, evidence: [null] }] })).toBe(false)
+  })
+
   it('accepts null evidence arrays (Go nil slice)', () => {
     expect(isGoalStatusData({ ...base, evidence: null })).toBe(true)
   })
@@ -522,5 +553,39 @@ describe('isWorkUnitSettledData (CS #49 optional reason)', () => {
     expect(isWorkUnitSettledData({ step_id: 's1' })).toBe(false)
     expect(isWorkUnitSettledData({ status: 'interrupted' })).toBe(false)
     expect(isWorkUnitSettledData({ step_id: 1, status: 'interrupted' })).toBe(false)
+  })
+})
+
+describe('isGoalVerdictData (ADR-139 persistent verdict message)', () => {
+  const base = {
+    kind: 'goal_verdict',
+    verdict: 'not_met',
+    attempt: 2,
+    turn: 2,
+    condition: 'ship it',
+    reason: 'the build is red',
+    text: 'The independent verifier rejected attempt 2: the build is red.',
+  }
+
+  it('accepts a canonical payload, with and without the goal-run stamp', () => {
+    expect(isGoalVerdictData(base)).toBe(true)
+    expect(isGoalVerdictData({ ...base, created_at: 1724073600000 })).toBe(true)
+  })
+
+  it('accepts a null evidence array (Go nil slice) and a blocked verdict', () => {
+    expect(isGoalVerdictData({ ...base, evidence: null })).toBe(true)
+    expect(isGoalVerdictData({ ...base, verdict: 'blocked', evidence: [{ type: 'file', ref: 'a.go', summary: 's' }] })).toBe(true)
+  })
+
+  it('rejects a present non-number created_at stamp', () => {
+    expect(isGoalVerdictData({ ...base, created_at: '1724073600000' })).toBe(false)
+    expect(isGoalVerdictData({ ...base, created_at: true })).toBe(false)
+  })
+
+  it('still rejects missing/non-string required fields and malformed evidence', () => {
+    expect(isGoalVerdictData({ ...base, text: 42 })).toBe(false)
+    expect(isGoalVerdictData({ ...base, attempt: 'two' })).toBe(false)
+    expect(isGoalVerdictData({ ...base, evidence: 'lots' })).toBe(false)
+    expect(isGoalVerdictData({ ...base, evidence: [{ type: 'file', ref: 'a.go' }] })).toBe(false)
   })
 })

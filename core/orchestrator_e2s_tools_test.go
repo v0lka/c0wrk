@@ -42,14 +42,14 @@ func e2sTestMCPDesc(name, server string, group sdktools.ToolGroup) sdktools.Tool
 }
 
 // e2sToolsReferenceCatalog is the reference descriptor set (the canonical
-// fixture for the catalog-budget tests): 88
+// fixture for the catalog-budget tests): 87
 // tools mirroring a real session's registry — the built-in local work core,
 // the system-group plumbing and orchestration surface (including every
 // plan/delegation/goal tool the E2S stripping removes), and a dominant MCP
 // block (a GitHub server's PR/issue/commit endpoints plus remote MCP
 // servers).
 func e2sToolsReferenceCatalog() []sdktools.ToolDescriptor {
-	descs := make([]sdktools.ToolDescriptor, 0, 88)
+	descs := make([]sdktools.ToolDescriptor, 0, 87)
 
 	// Capability-group builtins (13).
 	for _, n := range []string{"read_file", "list_directory", "glob", "ripgrep"} {
@@ -76,13 +76,13 @@ func e2sToolsReferenceCatalog() []sdktools.ToolDescriptor {
 		descs = append(descs, e2sTestCoreDesc(n, sdktools.GroupSystem))
 	}
 
-	// Plan/delegation/goal tools — always stripped from the E2S catalog (15,
+	// Plan/delegation/goal tools — always stripped from the E2S catalog (14,
 	// including the two delegation-settle waits that go with delegate).
 	for _, n := range []string{
 		"declare_plan", "execute_plan", "declare_step_complete", "update_checklist",
 		"reflect", "delegate", "cancel_delegation", "read_step_output",
 		"list_step_outputs", "read_final_result", "propose_goal",
-		"declare_goal_status", "declare_verification",
+		"declare_verification",
 		"wait_for_one", "wait_for_all",
 	} {
 		descs = append(descs, e2sTestCoreDesc(n, sdktools.GroupSystem))
@@ -142,8 +142,8 @@ func e2sCatalogNames(catalog []sdktools.ToolDescriptor) map[string]struct{} {
 // stay in.
 func TestE2SCatalog_DefaultCorePreset_BoundedAndMCPFree(t *testing.T) {
 	reference := e2sToolsReferenceCatalog()
-	if len(reference) != 88 {
-		t.Fatalf("reference catalog = %d descriptors, want 88 (the realistic full surface)", len(reference))
+	if len(reference) != 87 {
+		t.Fatalf("reference catalog = %d descriptors, want 87 (the realistic full surface)", len(reference))
 	}
 
 	o := &Orchestrator{}

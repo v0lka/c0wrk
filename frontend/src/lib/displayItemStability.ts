@@ -88,6 +88,23 @@ function childrenEqual(a: readonly DisplayItem[], b: readonly DisplayItem[]): bo
   return true
 }
 
+/** Structural equality for a goal-verdict evidence list: a fresh parse
+ *  allocates a new array per groupMessages run, so reference equality would
+ *  defeat the comparator's memoization — compare per-entry fields instead. */
+function goalEvidenceEqual(
+  a: ReadonlyArray<{ type: string; ref: string; summary: string }> | undefined,
+  b: ReadonlyArray<{ type: string; ref: string; summary: string }> | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (x.type !== y.type || x.ref !== y.ref || x.summary !== y.summary) return false
+  }
+  return true
+}
+
 /**
  * Whether two tool items' image-thumbnail arrays render identical output.
  * Field-by-field (not reference) — every groupMessages rebuild re-sanitizes
@@ -149,6 +166,17 @@ export function areDisplayItemsEqual(a: DisplayItem, b: DisplayItem): boolean {
       const ia = a as Extract<DisplayItem, { kind: 'goal_suggestion' }>
       const ib = b as typeof ia
       return ia.message === ib.message && ia.reason === ib.reason
+    }
+    case 'goal_verdict': {
+      const ia = a as Extract<DisplayItem, { kind: 'goal_verdict' }>
+      const ib = b as typeof ia
+      return (
+        ia.message === ib.message &&
+        ia.verdict === ib.verdict &&
+        ia.attempt === ib.attempt &&
+        ia.reason === ib.reason &&
+        goalEvidenceEqual(ia.evidence, ib.evidence)
+      )
     }
     case 'tool': {
       const ia = a as ToolItem

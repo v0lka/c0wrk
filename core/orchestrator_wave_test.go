@@ -581,9 +581,6 @@ func (r *goalTurnMessageRecorder) run(
 	r.mu.Lock()
 	r.messages = append(r.messages, message)
 	r.mu.Unlock()
-	if sink := coretools.GoalStatusSinkFrom(ctx); sink != nil {
-		sink.Declare(*metVerdict("done"))
-	}
 	return 0, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "goal turn done"}, nil
 }
 

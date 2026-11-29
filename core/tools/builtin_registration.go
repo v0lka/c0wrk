@@ -190,10 +190,6 @@ func RegisterBuiltinTools(registry *ToolRegistry, cfg BuiltinToolsConfig) error 
 	// run, matching declare_plan's pattern.
 	registry.Register(NewProposeGoalTool())
 
-	// Declare goal status — context-injected sink; "met" requires non-empty
-	// evidence (specs/domains/goal-mode.md).
-	registry.Register(NewDeclareGoalStatusTool())
-
 	// Declare verification — context-injected sink; confirmed=true requires
 	// non-empty evidence (specs/domains/goal-mode.md).
 	registry.Register(NewDeclareVerificationTool())

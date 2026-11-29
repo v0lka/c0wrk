@@ -305,9 +305,12 @@ func (l *loggingEmitter) ServiceWithMeta(content string, meta map[string]any) {
 
 func (l *loggingEmitter) GoalStatus(data map[string]any) {
 	// Model/judge-authored payload — non-prose metadata + bounded previews +
-	// shape only (file policy).
+	// shape only (file policy). `attempt` (the adjudication counter) and the
+	// `rejections` journal stay non-prose/shape: the counter is a scalar, the
+	// journal's prose shows only through payloadShape.
 	l.logger.Debug("goal_status", "turn", data["turn"], "max_turns", data["max_turns"],
 		"status", data["status"], "verdict", boundedPreview(data["verdict"]),
+		"attempt", data["attempt"],
 		"verification", data["verification"], "verification_mode", data["verification_mode"],
 		"payloadShape", payloadShape(data))
 	l.inner.GoalStatus(data)
@@ -317,6 +320,16 @@ func (l *loggingEmitter) GoalProgress(data map[string]any) {
 	l.logger.Debug("goal_progress", "turn", data["turn"], "max_turns", data["max_turns"],
 		"payloadShape", payloadShape(data))
 	l.inner.GoalProgress(data)
+}
+
+func (l *loggingEmitter) GoalVerdict(data map[string]any) {
+	// The verifier's rejection is judge-authored payload — non-prose
+	// metadata + bounded previews + shape only (file policy, mirroring
+	// GoalStatus).
+	l.logger.Debug("goal_verdict", "attempt", data["attempt"], "turn", data["turn"],
+		"verdict", boundedPreview(data["verdict"]),
+		"payloadShape", payloadShape(data))
+	l.inner.GoalVerdict(data)
 }
 
 // payloadShape renders an event payload map as "key(byteLength)" entries for

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted — amended by [139](./139-goal-generator-verifier-cycle.md) (classifier calibration: `verification_shape`, the re_derivation-only offer, the derivation bias)
 
 ## Context
 

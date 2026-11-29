@@ -78,6 +78,7 @@ func (s *spyEmitter) StepRetry(id string, a, m int)              { s.record("Ste
 func (s *spyEmitter) Service(c string)                           { s.record("Service", c) }
 func (s *spyEmitter) ServiceWithMeta(c string, m map[string]any) { s.record("ServiceWithMeta", c, m) }
 func (s *spyEmitter) GoalStatus(m map[string]any)                { s.record("GoalStatus", m) }
+func (s *spyEmitter) GoalVerdict(m map[string]any)               { s.record("GoalVerdict", m) }
 func (s *spyEmitter) GoalProgress(m map[string]any)              { s.record("GoalProgress", m) }
 func (s *spyEmitter) E2SState(m map[string]any)                  { s.record("E2SState", m) }
 func (s *spyEmitter) ReplanFailed(e error)                       { s.record("ReplanFailed", e) }
