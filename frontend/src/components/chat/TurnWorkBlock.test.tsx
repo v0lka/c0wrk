@@ -5,7 +5,7 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { TurnWorkBlock } from './TurnWorkBlock'
-import { TooltipProvider } from '@/components/ui/tooltip'
+import { TooltipProvider, TOOLTIP_DELAY_MS } from '@/components/ui/tooltip'
 import { turnWorkOwners } from './turnWorkOwners'
 import { bookmarkKey } from '@/lib/bookmarks'
 import { BookmarkableContext } from './BookmarkableContext'
@@ -33,6 +33,10 @@ describe('TurnWorkBlock', () => {
   let root: Root
 
   beforeEach(() => {
+    // The Radix tooltip opens on its real delayDuration timer — drive it with
+    // vitest virtual time: a real promise-delay wait is forbidden timing debt
+    // (internal/testtiming TestNoNewTimingDebt).
+    vi.useFakeTimers()
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
       cb(0)
       return 0
@@ -52,6 +56,10 @@ describe('TurnWorkBlock', () => {
     act(() => {
       root.unmount()
     })
+    // Restore real timers only after unmount: the unmount cleanup cleared any
+    // pending Radix timer, so nothing fires into a dead tree.
+    vi.useRealTimers()
+    frameQueue = []
     vi.unstubAllGlobals()
     container.remove()
     document.body.replaceChildren()
@@ -87,6 +95,60 @@ describe('TurnWorkBlock', () => {
     act(() => {
       trigger().dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
+
+  // --- header hint helpers (custom ToolTip contract) ---
+
+  // Floating-ui's updatePositionStrategy="always" (StepTooltip) drives a
+  // requestAnimationFrame LOOP while a tooltip is open. The file-wide
+  // synchronous rAF stub (below, for Radix Presence) would recurse into that
+  // loop forever — these tests swap in a bounded frame queue: frames are
+  // collected and flushed a few rounds per hover instead of looping.
+  let frameQueue: Array<FrameRequestCallback> = []
+  const queueFramesStub = (cb: FrameRequestCallback): number => {
+    frameQueue.push(cb)
+    return frameQueue.length
+  }
+  const flushFrames = (rounds: number): void => {
+    for (let i = 0; i < rounds; i++) {
+      const pending = frameQueue
+      frameQueue = []
+      for (const cb of pending) cb(0)
+      if (frameQueue.length === 0) break
+    }
+  }
+
+  /** jsdom has no layout — force every element to report horizontal overflow
+   * so the mount measurement arms every EllipsisHint gate. Returns the
+   * restore function (register-descriptor hygiene). */
+  const forceOverflow = (): (() => void) => {
+    const scrollDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollWidth')!
+    const clientDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!
+    Object.defineProperty(Element.prototype, 'scrollWidth', { configurable: true, get: () => 400 })
+    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 100 })
+    return () => {
+      Object.defineProperty(Element.prototype, 'scrollWidth', scrollDesc)
+      Object.defineProperty(Element.prototype, 'clientWidth', clientDesc)
+    }
+  }
+
+  /** Hover a span long enough for its Radix tooltip to open (virtual time).
+   * Swaps the file-wide synchronous rAF stub for the bounded frame queue for
+   * the duration of the call (afterEach's unstubAllGlobals restores). */
+  const hover = (el: HTMLElement) => {
+    vi.stubGlobal('requestAnimationFrame', queueFramesStub)
+    return act(async () => {
+      el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, pointerType: 'mouse' }))
+      el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+      // Virtual time: fire the Radix open timer without a real wait.
+      await vi.advanceTimersByTimeAsync(TOOLTIP_DELAY_MS + 50)
+      flushFrames(4)
+    })
+  }
+
+  /** The header's tooltip triggers, keyed by their exact visible text. */
+  const hintSpan = (text: string): HTMLElement | undefined =>
+    Array.from(trigger().querySelectorAll<HTMLElement>('span[data-slot="tooltip-trigger"]'))
+      .find((s) => s.textContent === text)
 
   // --- auto open state (live-semantics) ---
 
@@ -170,7 +232,9 @@ describe('TurnWorkBlock', () => {
     render([tool(), service(), memoryRead()], [])
     expect(trigger().textContent).toContain('Work steps (3)')
     expect(trigger().textContent).not.toContain('·')
-    expect(trigger().getAttribute('title')).toBe('Work steps (3)')
+    // The header carries NO native title at all — the label reveals itself
+    // through the overflow-gated custom ToolTip instead (hints section below).
+    expect(trigger().hasAttribute('title')).toBe(false)
 
     // Inverted span (end before start): omitted rather than negative.
     render([assistant('a', 5000), errorItem(1000)], [])
@@ -182,23 +246,83 @@ describe('TurnWorkBlock', () => {
     expect(trigger().textContent).toContain('Work steps (2) · 50ms')
   })
 
-  it('previews the last work item as "— <title>" with a matching title attribute', () => {
+  it('previews the last work item as "— <title>" (truncating span, no native title)', () => {
     render([tool(), memoryRead()], [])
-    const preview = trigger().querySelector('span[title="BODY_MARKER"]')
-    expect(preview).not.toBeNull()
-    expect(preview!.textContent).toBe('— BODY_MARKER')
+    const preview = Array.from(trigger().querySelectorAll('span'))
+      .find((s) => s.textContent === '— BODY_MARKER')
+    expect(preview).not.toBeUndefined()
+    // The reveal channel is the custom ToolTip (asserted below), never a
+    // native title on the span.
+    expect(preview!.hasAttribute('title')).toBe(false)
   })
 
-  it('carries the label as the trigger title (string label)', () => {
+  it('carries no native trigger title (the label renders as a node)', () => {
     render([tool(), tool()], [assistant()])
-    expect(trigger().getAttribute('title')).toBe('Work steps (2)')
+    expect(trigger().textContent).toContain('Work steps (2)')
+    expect(trigger().hasAttribute('title')).toBe(false)
   })
 
   it('renders an empty work block with no preview (interrupted marker only)', () => {
     render([], [])
     expect(trigger().textContent).toBe('Work steps (0)— interrupted')
-    expect(trigger().getAttribute('title')).toBe('Work steps (0)')
+    // No native titles anywhere, and with nothing overflowing no Radix
+    // tooltip trigger is wired at all.
+    expect(trigger().hasAttribute('title')).toBe(false)
     expect(trigger().querySelector('span[title]')).toBeNull()
+    expect(trigger().querySelector('[data-slot="tooltip-trigger"]')).toBeNull()
+  })
+
+  // --- header hints: overflow-gated custom ToolTip (rendered markdown) ---
+
+  it('reveals the preview through the custom ToolTip only when it overflows', async () => {
+    // jsdom lays out nothing, so a plain render reports no overflow: no
+    // tooltip trigger is wired at all.
+    render([tool(), memoryRead()], [])
+    expect(trigger().querySelector('[data-slot="tooltip-trigger"]')).toBeNull()
+    await hover(trigger())
+    expect(document.body.querySelector('[data-slot="tooltip-content"]')).toBeNull()
+
+    // Forced overflow arms the gate: the preview span becomes a Radix trigger
+    // (no native title anywhere — R4), and hovering it opens ONE custom
+    // tooltip in the body portal with the summary rendered as markdown.
+    const restore = forceOverflow()
+    try {
+      // Fresh mount: the overflow gate is measured on mount, and the
+      // fullText-keyed effect would not re-run on a same-text re-render.
+      act(() => { root.unmount() })
+      container.replaceChildren()
+      root = createRoot(container)
+      render([tool(), memoryRead()], [])
+      expect(trigger().hasAttribute('title')).toBe(false)
+      const preview = hintSpan('— BODY_MARKER')
+      expect(preview).not.toBeUndefined()
+      expect(preview!.hasAttribute('title')).toBe(false)
+      await hover(preview!)
+      const tip = document.body.querySelector('[data-slot="tooltip-content"]')
+      expect(tip).not.toBeNull()
+      expect(tip!.textContent).toContain('BODY_MARKER')
+      // Markdown-rendered: the text sits in real markup, not a raw string
+      // (the content box carries the tooltip slot marker; its child is the
+      // markdown wrapper, not a bare text node of the content div).
+      expect(tip!.querySelector('div')).not.toBeNull()
+    } finally {
+      restore()
+    }
+  })
+
+  it('reveals the label through the custom ToolTip when the label overflows', async () => {
+    const restore = forceOverflow()
+    try {
+      render([tool(), tool()], [assistant()])
+      const label = hintSpan('Work steps (2)')
+      expect(label).not.toBeUndefined()
+      await hover(label!)
+      const tip = document.body.querySelector('[data-slot="tooltip-content"]')
+      expect(tip).not.toBeNull()
+      expect(tip!.textContent).toContain('Work steps (2)')
+    } finally {
+      restore()
+    }
   })
 
   // --- status icon ---
@@ -370,22 +494,22 @@ describe('TurnWorkBlock', () => {
       undefined,
       { live: true },
     )
-    // The LAST unchecked entry, not the first.
-    const preview = trigger().querySelector('span[title="pending step marker"]')
-      ?? trigger().querySelector('span[title="current step marker"]')
-      ?? trigger().querySelector('span[title="pending step"]')
-    expect(preview).not.toBeNull()
-    expect(preview!.textContent).toBe('— pending step')
+    // The LAST unchecked entry, not the first: the preview text is the
+    // pending tail of the current checklist.
+    const text = trigger().textContent ?? ''
+    expect(text).toContain('— pending step')
+    expect(text).not.toContain('— done step')
+    expect(text).not.toContain('— current step marker')
   })
 
   it('falls back to the default preview once the checklist is fully checked', () => {
     const cl: DisplayItem = { kind: 'checklist', id: 'cl-1', stepId: null, items: [{ text: 'done step', checked: true }], active: false }
     render([tool()], [cl, assistant('final')], undefined, { live: false })
-    const preview = trigger().querySelector('span[title="done step"]')
-    expect(preview).toBeNull()
     // Default preview: the last WORK item (the tool card "bash"), not the
     // checklist, not the answer.
-    expect(trigger().querySelector('span[title="bash"]')).not.toBeNull()
+    const text = trigger().textContent ?? ''
+    expect(text).not.toContain('— done step')
+    expect(text).toContain('— bash')
   })
 
   // --- memo reactivity on `live` ---
