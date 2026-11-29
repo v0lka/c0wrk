@@ -1,7 +1,7 @@
 // All message and display item types for the chat system
 
 import { isObj } from '@/types/guards'
-import type { AskUserOption, AskUserQuestion, InvalidCallErrorKind } from '@/types/events'
+import type { AskUserOption, AskUserQuestion, InvalidCallErrorKind, ToolResultImage } from '@/types/events'
 export type { AskUserOption, AskUserQuestion }
 
 export type MessageType =
@@ -49,7 +49,14 @@ export type DisplayItem =
   | { kind: 'assistant'; message: ChatMessageUI }
   | { kind: 'thought'; id: string; stepNum: number; content: string; reasoning?: string }
   | { kind: 'thought_group'; id: string; thoughts: Array<{ content: string; reasoning?: string }> }
-  | { kind: 'tool'; id: string; toolName: string; args: string; parsedArgs?: Record<string, unknown>; result?: string; resultLen?: number; status: 'running' | 'success' | 'error' | 'awaiting_confirmation'; source?: string; attachmentName?: string; errorKind?: InvalidCallErrorKind }
+  | { kind: 'tool'; id: string; toolName: string; args: string; parsedArgs?: Record<string, unknown>; result?: string; resultLen?: number; status: 'running' | 'success' | 'error' | 'awaiting_confirmation'; source?: string; attachmentName?: string; errorKind?: InvalidCallErrorKind;
+      /** Per-image UI payloads from the paired tool_result (`images` metadata,
+       *  sanitized by normalizeToolResultImages at every ingestion point).
+       *  Present only when the tool returned image blocks — a 64px JPEG
+       *  data-URI thumbnail per block, never the full bytes; the card renders
+       *  one thumbnail chip per entry and old payloads without the field
+       *  render exactly as before. */
+      images?: ToolResultImage[] }
   | { kind: 'tool_confirm'; message: ChatMessageUI }
   | { kind: 'ask_user'; message: ChatMessageUI }
   | { kind: 'step_limit'; message: ChatMessageUI }

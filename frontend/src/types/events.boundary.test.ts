@@ -23,7 +23,9 @@ import {
   isToolResultData,
   isVectorIndexPayload,
   isWorkUnitSettledData,
+  normalizeToolResultImages,
   toolResultErrorKind,
+  toolResultImages,
   type ToolResultData,
 } from './events'
 
@@ -104,6 +106,56 @@ describe('isToolResultData (#126 result / result_preview)', () => {
     // The key rides only with `error: true` — a kind on a success is ignored.
     expect(toolResultErrorKind({ ...base, error: false, error_kind: 'invalid_call' })).toBeUndefined()
     expect(toolResultErrorKind({ ...base, error_kind: 'invalid_call' })).toBeUndefined()
+  })
+})
+
+describe('toolResultImages / normalizeToolResultImages (per-image thumbnails)', () => {
+  const base = { step: 1, result_len: 3, result: 'abc' }
+  const thumb = 'data:image/jpeg;base64,AAEC'
+  const good = { media_type: 'image/png', width: 128, height: 64, thumbnail: thumb }
+
+  // Old sessions: the field simply does not exist — the sanitizer degrades to
+  // undefined and nothing downstream changes.
+  it('returns undefined for an absent / non-array images field', () => {
+    expect(normalizeToolResultImages(undefined)).toBeUndefined()
+    expect(normalizeToolResultImages(null)).toBeUndefined()
+    expect(normalizeToolResultImages('x')).toBeUndefined()
+    expect(normalizeToolResultImages({ media_type: 'image/png' })).toBeUndefined()
+  })
+
+  it('keeps well-formed entries with optional dimensions present or absent', () => {
+    expect(normalizeToolResultImages([good])).toEqual([good])
+    expect(normalizeToolResultImages([{ media_type: 'image/jpeg', thumbnail: thumb }]))
+      .toEqual([{ media_type: 'image/jpeg', thumbnail: thumb }])
+  })
+
+  it('drops malformed entries and degrades an all-malformed array to undefined', () => {
+    expect(normalizeToolResultImages([null, 42, 'x', { media_type: 'image/png' }, { thumbnail: thumb }, { media_type: 7, thumbnail: thumb }])).toBeUndefined()
+    expect(normalizeToolResultImages([good, null, { media_type: 'image/png', thumbnail: '' }])).toEqual([good])
+  })
+
+  it('keeps only finite numeric dimensions (a non-number becomes absent, not garbage)', () => {
+    expect(normalizeToolResultImages([{ media_type: 'image/png', width: '128', height: null, thumbnail: thumb }]))
+      .toEqual([{ media_type: 'image/png', thumbnail: thumb }])
+    expect(normalizeToolResultImages([{ media_type: 'image/png', width: Number.POSITIVE_INFINITY, thumbnail: thumb }]))
+      .toEqual([{ media_type: 'image/png', thumbnail: thumb }])
+  })
+
+  it('returns undefined for an empty array (the wire omits the key, but tolerate [])', () => {
+    expect(normalizeToolResultImages([])).toBeUndefined()
+  })
+
+  it('never mutates the input array', () => {
+    const raw = [good, { media_type: 'image/png' }] as unknown as unknown[]
+    const snapshot = JSON.stringify(raw)
+    normalizeToolResultImages(raw)
+    expect(JSON.stringify(raw)).toBe(snapshot)
+  })
+
+  it('toolResultImages reads the typed payload through the same sanitizer', () => {
+    expect(toolResultImages({ ...base, images: [good] })).toEqual([good])
+    expect(toolResultImages(base)).toBeUndefined()
+    expect(toolResultImages({ ...base, images: 'bogus' } as unknown as ToolResultData)).toBeUndefined()
   })
 })
 

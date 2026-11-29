@@ -33,6 +33,27 @@ export interface ToolResultData {
    *  sanctioned read — the guard below stays a pure predicate) rather than
    *  trusted. */
   error_kind?: ToolErrorKind
+  /** Per-image UI payloads when the tool returned image blocks (an image
+   *  read_file on a vision-capable model, an MCP image content): one entry per
+   *  block — media type, decoded dimensions and a 64px JPEG data-URI
+   *  thumbnail, NEVER the full image bytes. Absent on every text-only result
+   *  (sessions recorded before the field existed keep rendering their textual
+   *  body). An unknown-shaped array is dropped by `toolResultImages` (the
+   *  single sanctioned read — the guard above stays a pure predicate). */
+  images?: ToolResultImage[]
+}
+
+/** One per-image UI payload on a `tool_result` event (the backend emitter's
+ *  StoredImageMetadata pattern — `backend/session/emitter.go`
+ *  `toolResultImageInfo`). `width`/`height` are absent when the emitter could
+ *  not decode the dimensions; `thumbnail` is always a `data:image/jpeg`
+ *  data-URI on a surviving entry (an undecodable block is dropped by the
+ *  sanitizer, never rendered as a broken image). */
+export interface ToolResultImage {
+  media_type: string
+  width?: number
+  height?: number
+  thumbnail: string
 }
 
 /** The two documented tool-result error classes (backend emitter, ADR-137). */
@@ -1269,6 +1290,40 @@ export function toolResultErrorKind(d: ToolResultData): ToolErrorKind | undefine
   if (d.error_kind === 'invalid_call' || d.error_kind === 'execution') return d.error_kind
   return undefined
 }
+
+// normalizeToolResultImages is the pure sanitizer for the optional `images`
+// array on a tool_result payload (a live event OR a persisted metadata row —
+// history rows are re-read raw, so the same function must tolerate both):
+// a missing/malformed array degrades to undefined, malformed entries are
+// dropped, and only renderable entries survive (non-empty string media_type +
+// non-empty string thumbnail; finite numeric width/height are kept, anything
+// else is omitted). Never mutates its input. An entry whose thumbnail failed
+// to decode on the backend arrives as an empty string — dropped here rather
+// than rendered as a broken image.
+export function normalizeToolResultImages(raw: unknown): ToolResultImage[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: ToolResultImage[] = []
+  for (const entry of raw) {
+    if (!isObj(entry)) continue
+    if (typeof entry.media_type !== 'string' || entry.media_type === '') continue
+    if (typeof entry.thumbnail !== 'string' || entry.thumbnail === '') continue
+    const image: ToolResultImage = { media_type: entry.media_type, thumbnail: entry.thumbnail }
+    if (typeof entry.width === 'number' && Number.isFinite(entry.width)) image.width = entry.width
+    if (typeof entry.height === 'number' && Number.isFinite(entry.height)) image.height = entry.height
+    out.push(image)
+  }
+  return out.length > 0 ? out : undefined
+}
+
+// toolResultImages is the single sanctioned read of the optional images array
+// on a typed ToolResultData — mirrors toolResultErrorKind: the wire contract
+// says the key rides only when the tool returned image blocks, and the write
+// site (useToolEvents) persists exactly the sanitized array, so no malformed
+// entry is ever stored or rendered.
+export function toolResultImages(d: ToolResultData): ToolResultImage[] | undefined {
+  return normalizeToolResultImages(d.images)
+}
+
 export function isToolConfirmData(d: unknown): d is ToolConfirmData {
   return isObj(d) && typeof d.confirm_id === 'string' && typeof d.tool === 'string' && typeof d.args === 'string'
 }

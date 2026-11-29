@@ -949,6 +949,10 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 	taskCtx = sdktools.WithWorkspacePathNoProbe(taskCtx, session.WorkspacePath)
 	taskCtx = sdktools.WithCaseInsensitivePaths(taskCtx, m.detectCaseInsensitive(session.WorkspacePath))
 	taskCtx = sdktools.WithTempDir(taskCtx, session.TempDir)
+	// Session images store for the read_file image branch (ADR-138); the
+	// directory itself is created on demand by the tool, bounded to the agent
+	// dir exactly like the attachment path (MkdirAllRealWithin).
+	taskCtx = coretools.WithImagesDir(taskCtx, m.agentDir, config.SessionImagesDir(m.agentDir, session.ProjectID, id))
 	taskCtx = sdktools.WithCoherence(taskCtx, m.fileTracker)
 	if session.ProjectID == project.NoProjectID {
 		taskCtx = coretools.WithNoProject(taskCtx)
@@ -1264,7 +1268,16 @@ func (m *Manager) tryContinueInterruptedTask(
 		return false
 	}
 
+	// Wired with the session's images dir + logger so the restored trajectory
+	// and task state re-encode externalized step images from disk (ADR-138) —
+	// an unwired adapter would degrade every ref to a missing-file placeholder
+	// and inline base64 into SQLite on subsequent writes.
 	adapter := NewTaskStoreAdapter(ts)
+	adapter.SetLogger(m.log())
+	adapter.SetImagesDir(func() string {
+		return config.SessionImagesDir(m.agentDir, session.ProjectID, id)
+	})
+	adapter.SetImagesDirRoot(m.agentDir)
 	taskID, err := adapter.GetUnfinishedTaskID(id)
 	if err != nil {
 		m.log().Warn("continue-interrupted-task: failed to look up unfinished task; falling back to fresh task", "session", id, "error", err)
@@ -1471,7 +1484,16 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 		return fmt.Errorf("session %s is being deleted", id)
 	}
 
+	// Wired with the session's images dir + logger so the restored trajectory,
+	// task state and blackboard re-encode externalized step images from disk
+	// (ADR-138) — an unwired adapter would degrade every ref to a missing-file
+	// placeholder and inline base64 into SQLite on subsequent writes.
 	adapter := NewTaskStoreAdapter(ts)
+	adapter.SetLogger(m.log())
+	adapter.SetImagesDir(func() string {
+		return config.SessionImagesDir(m.agentDir, session.ProjectID, id)
+	})
+	adapter.SetImagesDirRoot(m.agentDir)
 	taskID, err := adapter.GetUnfinishedTaskID(id)
 	if err != nil {
 		return fmt.Errorf("failed to check unfinished tasks: %w", err)
@@ -1602,6 +1624,10 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 	taskCtx = sdktools.WithWorkspacePathNoProbe(taskCtx, session.WorkspacePath)
 	taskCtx = sdktools.WithCaseInsensitivePaths(taskCtx, m.detectCaseInsensitive(session.WorkspacePath))
 	taskCtx = sdktools.WithTempDir(taskCtx, session.TempDir)
+	// Session images store for the read_file image branch (ADR-138); the
+	// directory itself is created on demand by the tool, bounded to the agent
+	// dir exactly like the attachment path (MkdirAllRealWithin).
+	taskCtx = coretools.WithImagesDir(taskCtx, m.agentDir, config.SessionImagesDir(m.agentDir, session.ProjectID, id))
 	taskCtx = sdktools.WithCoherence(taskCtx, m.fileTracker)
 	if session.ProjectID == project.NoProjectID {
 		taskCtx = coretools.WithNoProject(taskCtx)

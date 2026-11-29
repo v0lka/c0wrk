@@ -188,6 +188,91 @@ describe('#167/#168/#180/#126 handleToolCall / handleToolResult on malformed per
   })
 })
 
+describe('tool_result images plumbing (thumbnails through the grouping handlers)', () => {
+  const thumb = 'data:image/jpeg;base64,AAEC'
+  const images = [{ media_type: 'image/png', width: 64, height: 32, thumbnail: thumb }]
+
+  function pusher(items: DisplayItem[]) {
+    return (item: DisplayItem): DisplayItem[] => {
+      items.push(item)
+      return items
+    }
+  }
+  const toolItemOf = (items: DisplayItem[]) =>
+    items[0] && items[0].kind === 'tool' ? items[0] : undefined
+
+  it('handleToolResult pairs a sanitized images array onto the existing card', () => {
+    const items: DisplayItem[] = []
+    handleToolCall(
+      msg({ type: 'tool_call', id: 't1' }),
+      { step: 1, tool: 'read_file', args: '{"path":"shot.png"}' },
+      undefined,
+      new Map(), new Map(), new Map(), pusher(items), new Map(),
+    )
+    handleToolResult(
+      { step: 1, result: 'caption', result_len: 7, images },
+      new Map([[':1', toolItemOf(items)!]]),
+      new Map(),
+    )
+    expect(toolItemOf(items)?.images).toEqual(images)
+    expect(toolItemOf(items)?.status).toBe('success')
+  })
+
+  it('a result arriving first holds its images in pendingResults and applies them to the late card', () => {
+    const pending = new Map()
+    handleToolResult({ step: 1, result: 'caption', result_len: 7, images }, new Map(), pending)
+    const items: DisplayItem[] = []
+    handleToolCall(
+      msg({ type: 'tool_call', id: 't1' }),
+      { step: 1, tool: 'read_file', args: '{"path":"shot.png"}' },
+      undefined,
+      new Map(), new Map(), pending, pusher(items), new Map(),
+    )
+    expect(toolItemOf(items)?.images).toEqual(images)
+    expect(toolItemOf(items)?.result).toBe('caption')
+  })
+
+  it('a live merged result in the call metadata carries images straight onto the card', () => {
+    const items: DisplayItem[] = []
+    handleToolCall(
+      msg({ type: 'tool_call', id: 't1' }),
+      { step: 1, tool: 'read_file', args: '{"path":"shot.png"}', completed: true, result: 'caption', result_len: 7, images },
+      undefined,
+      new Map(), new Map(), new Map(), pusher(items), new Map(),
+    )
+    expect(toolItemOf(items)?.images).toEqual(images)
+  })
+
+  it('old payloads without the field (and malformed arrays) leave images undefined', () => {
+    const items: DisplayItem[] = []
+    handleToolCall(
+      msg({ type: 'tool_call', id: 't1' }),
+      { step: 1, tool: 'read_file', args: '{}', completed: true, result: 'plain text', result_len: 10 },
+      undefined,
+      new Map(), new Map(), new Map(), pusher(items), new Map(),
+    )
+    expect(toolItemOf(items)?.images).toBeUndefined()
+
+    handleToolResult(
+      { step: 1, result: 'x', result_len: 1, images: 'bogus' },
+      new Map([[':1', toolItemOf(items)!]]),
+      new Map(),
+    )
+    expect(toolItemOf(items)?.images).toBeUndefined()
+  })
+
+  it('a malformed entry inside an otherwise valid array is dropped, not rendered', () => {
+    const items: DisplayItem[] = []
+    handleToolCall(
+      msg({ type: 'tool_call', id: 't1' }),
+      { step: 1, tool: 'read_file', args: '{}', completed: true, result: 'caption', result_len: 7, images: [images[0], null, { media_type: 'image/png', thumbnail: '' }] },
+      undefined,
+      new Map(), new Map(), new Map(), pusher(items), new Map(),
+    )
+    expect(toolItemOf(items)?.images).toEqual(images)
+  })
+})
+
 describe('#127/#169 plan_step_start / subagent_launch persisted strings', () => {
   it('handlePlanStepStart coerces a truthy non-string summary (used to call .trim())', () => {
     const items: DisplayItem[] = []

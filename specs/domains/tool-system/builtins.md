@@ -9,6 +9,7 @@ c0wrk registers sp4rk's built-in tools plus the c0wrk-specific `ask_user` tool a
 - `core/tools/builtin_registration.go` — `RegisterBuiltinTools(registry, cfg)` + `BuiltinToolsConfig`; passes the config `ShellBlocklist` to the platform-specific `newShellExecTool`
 - `core/tools/shelltool_unix.go` / `core/tools/shelltool_windows.go` — build-tag split for the shell-exec tool constructor (`builtins.NewBashExecToolWithInvocation` on Unix, `builtins.NewPoshExecToolWithInvocation` on Windows); sp4rk's `bash.go`/`posh.go` are mutually exclusive per OS
 - `core/tools/read_file_doc.go` — c0wrk `ReadFileDocTool` wrapper over sp4rk `ReadFileTool` that converts document formats (pdf, docx, pptx, xlsx, odt, html, htm) to markdown via `core/markitdown`; implements sp4rk's `ContentBackedReader` so converted results are content-backed cached
+- `core/tools/read_file_image.go` — the image branch of the same wrapper (png, jpg, jpeg, gif, webp): normalization via sp4rk's shared imageutil, the session images store (`WithImagesDir`/`ImagesDirFrom` context carrier), and the per-call vision gate over the markitdown vision resolver (ADR-138)
 - `core/tools/askuser.go` / `core/tools/askuser_types.go` — c0wrk-specific `ask_user` tool + AskUser request/response types (moved out of sp4rk per ADR-011)
 - `core/toolmanager/` — manages external binaries (`rg`, `uv`, `markitdown`), auto-downloaded on first run to `~/.c0wrk/tools/bin/`, PATH-prepended at startup (ADR-010)
 
@@ -23,7 +24,7 @@ c0wrk's registered tools, their capability group (ADR-024 — drives policy and 
 | Tool                  | Category  | Group          | Untrusted | Description                                        |
 | --------------------- | --------- | -------------- | --------- | -------------------------------------------------- |
 | `bash_exec` / `posh_exec` | Execution | `execute` | yes | Shell command execution with timeout, the user blocklist (empty by default), and the deterministic flowsh criteria C1–C10. `bash_exec` (bash) on Unix, `posh_exec` (PowerShell) on Windows — exactly one registers, selected by build tag (see [Shell-Execution Tool](#shell-execution-tool-bash_exec--posh_exec)) |
-| `read_file`           | File      | `local_read` | yes       | Read file contents (streaming, O(1) memory, default 2000-line window); document formats (pdf, docx, pptx, xlsx, odt, html, htm) auto-converted to markdown via markitdown |
+| `read_file`           | File      | `local_read` | yes       | Read file contents (streaming, O(1) memory, default 2000-line window); document formats (pdf, docx, pptx, xlsx, odt, html, htm) auto-converted to markdown via markitdown; image files (png, jpg, jpeg, gif, webp) return a normalized vision image block stored in the session image store, gated on the active model's vision capability (see [Image Read](#image-read-read_file-wrapper)) |
 | `write_file`          | File      | `local_write` | no        | Create/overwrite file                              |
 | `edit_file`           | File      | `local_write` | no        | Apply targeted edits to existing file              |
 | `list_directory`      | File      | `local_read` | yes       | List directory contents                            |
@@ -94,7 +95,7 @@ The declared kind reaches the engine as `sdktools.ShellInvocation` (`backend/con
 RegisterBuiltinTools(registry, cfg):
   1. shell-exec tool — `bash_exec` on Unix, `posh_exec` on Windows (with the user blocklist + timeouts; constructor call split by build tag in `core/tools/shelltool_{unix,windows}.go`)
   2. File tools (read, write, edit, list, mkdir, rmdir, rm)
-     — read_file is registered as `NewReadFileDocTool`, a wrapper over sp4rk `ReadFileTool` that transparently converts document formats to markdown (plain-text files delegate to the inner tool unchanged)
+     — read_file is registered as `NewReadFileDocTool`, a wrapper over sp4rk `ReadFileTool` that transparently converts document formats to markdown and returns image formats as vision blocks (plain-text files delegate to the inner tool unchanged)
   3. finish
   4. web_fetch
   5. web_search (optional: needs search provider config — API key, SearXNG base_url, or duckduckgo; recommended: the API-backed providers, see docs/search-providers.md)
@@ -195,6 +196,17 @@ See [ADR-016](../../decisions/016-aiignore.md) for the rationale and the engine 
 
 **Conversion output cap** — `markitdown.MaxConversionOutputBytes` (32 MiB, `core/markitdown/converter.go`) is a two-sided contract: `core/markitdown` FAILS (never silently truncates) a conversion whose output exceeds the cap, and the `read_file` document-conversion cache sizes its disk reads with `safeio.ReadFileLimited(…, MaxConversionOutputBytes)` — the safeio default cap sitting between the two limits would silently disable the cache for the largest legal results. Raise both sides together.
 
+## Image Read (`read_file` wrapper)
+
+Image files — png, jpg, jpeg, gif, webp (case-insensitive extension match) — are intercepted by the same `ReadFileDocTool` wrapper **before** the document/plain-text branches (ADR-138). They never reach markitdown; the branch lives in `core/tools/read_file_image.go`:
+
+- **Path gates first, identical to the inner read_file.** Resolution goes through the SDK resolver (`builtins.ResolvePath`, the same symlink handling and workspace containment); a relative spelling that POSIX-resolves outside the workspace, an escaping relative symlink, or an unresolvable workspace root delegates to the inner tool and surfaces the inner tool's exact error. The judge policy is untouched — the wrapper inherits `local_read` (reads outside the session roots keep the registry's confirmation flow).
+- **Vision gate after resolution.** The ACTIVE model's vision capability resolves PER CALL through the same `markitdown.VisionResolverFrom(ctx)` resolver the Orchestrator attaches to the task context (a mid-task model switch applies to the next read). A missing resolver or nil options — not vision-capable, no usable provider surface, or no credentials — refuses with an execution-class error naming the remedy ("switch to a vision-capable model") **before any bytes are read or any provider is called**; the refusal carries no image blocks.
+- **Normalization** rides sp4rk's shared imageutil (`tools/builtins/imageutil.go`, exported for host wrappers alongside web_fetch's image mode): magic-byte sniff (an image extension whose payload sniffs as non-image is refused), bounded decode (payload cap 10 MiB, header-dimension decode ceiling 8000px), white compositing, downscale to a 1568px long side, re-encode to RGB JPEG q90. The result is exactly one `llm.ContentBlock{Type: "image", MediaType: "image/jpeg"}`.
+- **Session images store.** The normalized bytes are written into the per-session images directory (`config.SessionImagesDir` → `<session-dir>/images`, the same store user-attached images use). The path is delivered through the tool context — the backend injects `core/tools.WithImagesDir` on every task context (fresh send and resume alike, mirroring `sdktools.WithTempDir`); core never imports backend/config. The store file name is deterministic (`read_<sha256(path+mtime+size)[:16]>.jpg`), so re-reading an unchanged file rewrites the same entry instead of accumulating duplicates; the directory is created on demand with `safeio.MkdirAllRealWithin` — `WithImagesDir` carries the agent-dir containment root alongside the store path (both injected by the backend), mirroring the attachment path: only real directories are created and a pre-existing link resolving outside the root is refused, so a planted link can never divert the persisted images out of the operator tree — and writes are atomic (temp file + rename). A missing store path or root in the context is an explicit execution-class failure, never a silent skip.
+- **Result shape.** `ToolResult{Content, Images}` — the caption names the source file, source dimensions, normalized media type and the stored path; the image block rides the `Images` channel (it is NOT written to the executor's textual `ToolResultCache` — replay of the content-backed entry reproduces the caption text only). `IsContentBacked` returns true for image extensions: the caption caches in memory like converted markdown.
+- **Line-range parameters** are ignored for images (the image is returned whole) with an explicit note in the caption; malformed ranges (negative, inverted) keep the inner tool's `invalid_call` class (ADR-137). Every failure past path resolution is execution-class (zero `ErrorKind`): missing file, oversize payload, undecodable/mismatched payload, store failures.
+
 ## Web Search Base-URL Validation (`web_search`)
 
 `search.base_url` is validated in two gates against two forms of the value:
@@ -206,7 +218,7 @@ See [ADR-016](../../decisions/016-aiignore.md) for the rationale and the engine 
 
 Per-tool output truncation is centralized in the executor's two-stage pipeline (see [../orchestration/executor.md](../orchestration/executor.md)). No individual tool performs per-tool output truncation; all truncation happens in Stage 1 → Stage 2 after the full result is cached.
 
-**`read_file` is special**: for plain-text files it uses a streaming line-range reader (sp4rk `ReadFileRange`) that reads only the requested window from disk — O(1) memory. The file on disk serves as the cache backing store (file-backed cache entry), so `ToolResultCache` stores zero bytes of content for plain-text `read_file` results. Document formats are the exception — converted markdown is content-backed cached (see [Document Conversion](#document-conversion-read_file-wrapper) below).
+**`read_file` is special**: for plain-text files it uses a streaming line-range reader (sp4rk `ReadFileRange`) that reads only the requested window from disk — O(1) memory. The file on disk serves as the cache backing store (file-backed cache entry), so `ToolResultCache` stores zero bytes of content for plain-text `read_file` results. Document formats and image files are the exceptions — converted markdown and the image caption are content-backed cached (see [Document Conversion](#document-conversion-read_file-wrapper) and [Image Read](#image-read-read_file-wrapper)).
 
 | Config                              | Affects                    | Default            |
 | ----------------------------------- | -------------------------- | ------------------ |
