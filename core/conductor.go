@@ -327,7 +327,8 @@ type conductorDeps struct {
 
 	// toolCallTimeoutExempt mirrors OrchestratorConfig.ToolCallTimeoutExemptTools:
 	// nil keeps sp4rk's default exempt set, non-nil replaces it wholesale (main
-	// executor + every subagent via configureExecutor).
+	// executor + every subagent via configureExecutor). The three wait tools
+	// stay exempt unconditionally regardless (sp4rk's alwaysExemptWaitTools).
 	toolCallTimeoutExempt []string
 
 	// lifecycle is the inline plan-step lifecycle tracker, created in
@@ -2189,7 +2190,10 @@ func (l *conductorLauncher) configureExecutor(executor *agent.Executor) {
 		executor.SetToolCallTimeout(l.deps.toolCallTimeout)
 	}
 	// Exempt tool-name set: nil keeps sp4rk's defaults, configured replaces
-	// wholesale (host-exempted long-running tools survive here too).
+	// wholesale (host-exempted long-running tools survive here too). The
+	// three wait tools are exempt unconditionally regardless of this set —
+	// sp4rk's alwaysExemptWaitTools keeps them out of the ceiling's reach
+	// even under an explicit list or a cleared map.
 	if l.deps.toolCallTimeoutExempt != nil {
 		executor.SetToolCallTimeoutExempt(l.deps.toolCallTimeoutExempt...)
 	}

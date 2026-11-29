@@ -2159,10 +2159,12 @@ type TimeoutsConfig struct {
 	// (Conductor/executor loops only — not a capability group; the E2S
 	// watchdog keeps its own set). Absent (nil) follows sp4rk's built-in
 	// default, resolved at runtime and never persisted; an explicit list
-	// replaces it wholesale ("no exemptions" = explicit empty). A stored
-	// list equal to the built-in default may be an older build's leftover —
-	// deleting the key re-follows the built-in set. YAMLNilAwareList
-	// preserves absent-vs-empty through Save.
+	// replaces it wholesale ("no exemptions" = explicit empty). The three
+	// wait tools are exempt unconditionally regardless of this knob (sp4rk's
+	// alwaysExemptWaitTools): no list, not even an empty one, can ever hand
+	// them to the ceiling. A stored list equal to the built-in default may be
+	// an older build's leftover — deleting the key re-follows the built-in
+	// set. YAMLNilAwareList preserves absent-vs-empty through Save.
 	ToolCallTimeoutExemptTools YAMLNilAwareList `yaml:"toolCallTimeoutExemptTools"`
 	WebFetchTimeout            int              `yaml:"webFetchTimeout"`          // seconds, default: 30
 	WebFetchProxyTimeout       int              `yaml:"webFetchProxyTimeout"`     // seconds, default: 30 — per-attempt web fetch timeout used when the proxy is enabled

@@ -55,3 +55,23 @@ Three `system`-group, always-allowed tools, registered in `RegisterBuiltinTools`
 - [Model profiles](../domains/model-profiles.md) — the `subagents` cluster members.
 - [Frontend rendering](../domains/frontend/rendering.md) — the three marker cards.
 - [ADR-021](021-subagents.md) — subagent delegation; [ADR-083](083-e2s-self-sufficiency.md) — E2S self-sufficiency (why E2S strips the waits); [ADR-024](024-group-policies.md) — the `system` group contract these tools rely on.
+
+## Amendment (wait tools' per-call-ceiling exemption is unconditional)
+
+2026-11-29. The sp4rk engine change this ADR describes exempted the three
+wait names from the executor's per-call tool timeout as members of the
+DEFAULT exempt set, which the `timeouts.toolCallTimeoutExemptTools` knob (and
+the underlying `Executor.SetToolCallTimeoutExempt`) replaces wholesale — so
+an explicit config list omitting the wait names (or an explicit empty
+"no exemptions" list) could still hand the waits to the ceiling, and the
+config surface had to warn operators to keep the names. From this date the
+exemption is unconditional instead: sp4rk's `alwaysExemptWaitTools`
+(`agent/tool_watchdog.go`) keeps `wait`/`wait_for_one`/`wait_for_all` out of
+the ceiling's reach regardless of any replacement or cleared set
+(`Executor.isToolCallTimeoutExempt` checks it first; pinned by
+`TestExecutor_WaitToolsExemptRegardlessOfReplacementSet`), so a replacement
+set can only ADD exemptions for a host's own long-running tools — it can
+never remove the waits'. The E2S watchdog's own non-configurable exempt set
+and every other part of this decision are unchanged; the retired
+"keep the three names in any explicit list" guidance and the wait names in
+the config example line are consequences of this amendment.

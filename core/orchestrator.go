@@ -161,6 +161,9 @@ type OrchestratorConfig struct {
 
 	// ToolCallTimeoutExemptTools replaces the ceiling's exempt set wholesale
 	// (nil keeps sp4rk's default; threaded via SetToolCallTimeoutExempt).
+	// The three wait tools are exempt unconditionally regardless (sp4rk's
+	// alwaysExemptWaitTools): a replacement can only add exemptions, never
+	// remove the waits'.
 	ToolCallTimeoutExemptTools []string
 
 	// Compaction carries the executor compaction settings for manual history

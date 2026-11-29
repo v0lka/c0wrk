@@ -373,7 +373,9 @@ func TestApplyDefaults_HistoryMutationCohortSize(t *testing.T) {
 // set would never reach a user who ever saved settings, while the threaded
 // nil lets sp4rk resolve its CURRENT built-in set at execution time. An
 // explicit list (including the explicit "no exemptions" empty list) must
-// survive verbatim.
+// survive verbatim — this contract is about the persisted VALUE only:
+// the wait tools' unconditional exemption (sp4rk's alwaysExemptWaitTools)
+// applies downstream at execution time regardless of what is stored here.
 func TestApplyDefaults_ToolCallTimeoutExemptToolsNotMaterialized(t *testing.T) {
 	cfg := &Config{}
 	ApplyDefaults(cfg)

@@ -81,7 +81,7 @@ type OrchestratorConfig struct {
     GoalLoop                    GoalLoopSettings // goal-loop settings: Verification gates the independent verifier turn ("independent" | "off"); see [../goal-mode.md](../goal-mode.md)
     ModelProfiles               ModelProfilesSettings // model profile (master toggle + essential-tools / system-prompt variants); see [../model-profiles.md](../model-profiles.md)
     ToolCallTimeout             time.Duration // per-tool-call ceiling on the Conductor and every subagent executor (0 = disabled); see [executor.md](executor.md)
-    ToolCallTimeoutExemptTools  []string      // replaces the ceiling's exempt tool-name set wholesale (nil keeps the sp4rk default)
+    ToolCallTimeoutExemptTools  []string      // replaces the ceiling's exempt tool-name set wholesale (nil keeps the sp4rk default; the wait tools stay exempt regardless)
 }
 // NOTE: illustrative subset. The full struct also carries `Compaction`
 // (manual history compaction), `E2S` (`E2SSettings`), and the per-capability
