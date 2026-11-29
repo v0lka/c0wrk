@@ -1477,7 +1477,7 @@ orchestration:
 #
 #   independent  (default) — the loop runs an independent verifier turn.
 #   off                    — the verifier is disabled; the loop relies solely
-#                            on the agent's own declare_goal_status verdict.
+#                            on the agent's own finish report.
 #
 # The suggest section controls the goal-mode suggestion gate: when a FRESH
 # task's first message is routed, a one-shot classifier judges whether goal

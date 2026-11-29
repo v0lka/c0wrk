@@ -9,6 +9,7 @@ import {
   isAskUserData,
   isErrorData,
   isGoalStatusData,
+  isGoalVerdictData,
   isPlanData,
   isPlanStepStartData,
   isReflectionData,
@@ -23,7 +24,9 @@ import {
   isToolResultData,
   isVectorIndexPayload,
   isWorkUnitSettledData,
+  normalizeToolResultImages,
   toolResultErrorKind,
+  toolResultImages,
   type ToolResultData,
 } from './events'
 
@@ -104,6 +107,56 @@ describe('isToolResultData (#126 result / result_preview)', () => {
     // The key rides only with `error: true` — a kind on a success is ignored.
     expect(toolResultErrorKind({ ...base, error: false, error_kind: 'invalid_call' })).toBeUndefined()
     expect(toolResultErrorKind({ ...base, error_kind: 'invalid_call' })).toBeUndefined()
+  })
+})
+
+describe('toolResultImages / normalizeToolResultImages (per-image thumbnails)', () => {
+  const base = { step: 1, result_len: 3, result: 'abc' }
+  const thumb = 'data:image/jpeg;base64,AAEC'
+  const good = { media_type: 'image/png', width: 128, height: 64, thumbnail: thumb }
+
+  // Old sessions: the field simply does not exist — the sanitizer degrades to
+  // undefined and nothing downstream changes.
+  it('returns undefined for an absent / non-array images field', () => {
+    expect(normalizeToolResultImages(undefined)).toBeUndefined()
+    expect(normalizeToolResultImages(null)).toBeUndefined()
+    expect(normalizeToolResultImages('x')).toBeUndefined()
+    expect(normalizeToolResultImages({ media_type: 'image/png' })).toBeUndefined()
+  })
+
+  it('keeps well-formed entries with optional dimensions present or absent', () => {
+    expect(normalizeToolResultImages([good])).toEqual([good])
+    expect(normalizeToolResultImages([{ media_type: 'image/jpeg', thumbnail: thumb }]))
+      .toEqual([{ media_type: 'image/jpeg', thumbnail: thumb }])
+  })
+
+  it('drops malformed entries and degrades an all-malformed array to undefined', () => {
+    expect(normalizeToolResultImages([null, 42, 'x', { media_type: 'image/png' }, { thumbnail: thumb }, { media_type: 7, thumbnail: thumb }])).toBeUndefined()
+    expect(normalizeToolResultImages([good, null, { media_type: 'image/png', thumbnail: '' }])).toEqual([good])
+  })
+
+  it('keeps only finite numeric dimensions (a non-number becomes absent, not garbage)', () => {
+    expect(normalizeToolResultImages([{ media_type: 'image/png', width: '128', height: null, thumbnail: thumb }]))
+      .toEqual([{ media_type: 'image/png', thumbnail: thumb }])
+    expect(normalizeToolResultImages([{ media_type: 'image/png', width: Number.POSITIVE_INFINITY, thumbnail: thumb }]))
+      .toEqual([{ media_type: 'image/png', thumbnail: thumb }])
+  })
+
+  it('returns undefined for an empty array (the wire omits the key, but tolerate [])', () => {
+    expect(normalizeToolResultImages([])).toBeUndefined()
+  })
+
+  it('never mutates the input array', () => {
+    const raw = [good, { media_type: 'image/png' }] as unknown as unknown[]
+    const snapshot = JSON.stringify(raw)
+    normalizeToolResultImages(raw)
+    expect(JSON.stringify(raw)).toBe(snapshot)
+  })
+
+  it('toolResultImages reads the typed payload through the same sanitizer', () => {
+    expect(toolResultImages({ ...base, images: [good] })).toEqual([good])
+    expect(toolResultImages(base)).toBeUndefined()
+    expect(toolResultImages({ ...base, images: 'bogus' } as unknown as ToolResultData)).toBeUndefined()
   })
 })
 
@@ -344,6 +397,36 @@ describe('isGoalStatusData (#185 verdict / reason / evidence)', () => {
     })).toBe(true)
   })
 
+  it('accepts the rejection journal and the adjudication counter', () => {
+    expect(isGoalStatusData({
+      ...base,
+      attempt: 2,
+      rejections: [
+        { attempt: 1, reason: 'build red', at: 1724073600000, evidence: [{ type: 'file', ref: 'a.go', summary: 's' }] },
+        { attempt: 2, reason: 'tests red', at: 1724073660000 },
+      ],
+    })).toBe(true)
+  })
+
+  it('accepts a null rejections array (Go nil slice) and a 0 attempt counter', () => {
+    expect(isGoalStatusData({ ...base, rejections: null })).toBe(true)
+    expect(isGoalStatusData({ ...base, attempt: 0 })).toBe(true)
+  })
+
+  it('rejects a present non-number attempt', () => {
+    expect(isGoalStatusData({ ...base, attempt: 'two' })).toBe(false)
+  })
+
+  it('rejects a truthy non-array rejections journal and malformed entries', () => {
+    expect(isGoalStatusData({ ...base, rejections: 'many' })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 1, reason: 'r' }] })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 'one', reason: 'r', at: 1 }] })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 1, reason: 2, at: 1 }] })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 1, reason: 'r', at: 'now' }] })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 1, reason: 'r', at: 1, evidence: 'x' }] })).toBe(false)
+    expect(isGoalStatusData({ ...base, rejections: [{ attempt: 1, reason: 'r', at: 1, evidence: [null] }] })).toBe(false)
+  })
+
   it('accepts null evidence arrays (Go nil slice)', () => {
     expect(isGoalStatusData({ ...base, evidence: null })).toBe(true)
   })
@@ -470,5 +553,39 @@ describe('isWorkUnitSettledData (CS #49 optional reason)', () => {
     expect(isWorkUnitSettledData({ step_id: 's1' })).toBe(false)
     expect(isWorkUnitSettledData({ status: 'interrupted' })).toBe(false)
     expect(isWorkUnitSettledData({ step_id: 1, status: 'interrupted' })).toBe(false)
+  })
+})
+
+describe('isGoalVerdictData (ADR-139 persistent verdict message)', () => {
+  const base = {
+    kind: 'goal_verdict',
+    verdict: 'not_met',
+    attempt: 2,
+    turn: 2,
+    condition: 'ship it',
+    reason: 'the build is red',
+    text: 'The independent verifier rejected attempt 2: the build is red.',
+  }
+
+  it('accepts a canonical payload, with and without the goal-run stamp', () => {
+    expect(isGoalVerdictData(base)).toBe(true)
+    expect(isGoalVerdictData({ ...base, created_at: 1724073600000 })).toBe(true)
+  })
+
+  it('accepts a null evidence array (Go nil slice) and a blocked verdict', () => {
+    expect(isGoalVerdictData({ ...base, evidence: null })).toBe(true)
+    expect(isGoalVerdictData({ ...base, verdict: 'blocked', evidence: [{ type: 'file', ref: 'a.go', summary: 's' }] })).toBe(true)
+  })
+
+  it('rejects a present non-number created_at stamp', () => {
+    expect(isGoalVerdictData({ ...base, created_at: '1724073600000' })).toBe(false)
+    expect(isGoalVerdictData({ ...base, created_at: true })).toBe(false)
+  })
+
+  it('still rejects missing/non-string required fields and malformed evidence', () => {
+    expect(isGoalVerdictData({ ...base, text: 42 })).toBe(false)
+    expect(isGoalVerdictData({ ...base, attempt: 'two' })).toBe(false)
+    expect(isGoalVerdictData({ ...base, evidence: 'lots' })).toBe(false)
+    expect(isGoalVerdictData({ ...base, evidence: [{ type: 'file', ref: 'a.go' }] })).toBe(false)
   })
 })

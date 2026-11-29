@@ -31,6 +31,8 @@ export function goalStatusToActiveGoal(data: GoalStatusData, prev?: GoalCarryOve
     verification: data.verification,
     verificationReason: data.verification_reason,
     verificationEvidence: data.verification_evidence,
+    rejections: data.rejections,
+    attemptCount: data.attempt,
     createdAt: data.created_at,
   }
   if (prev?.verify !== undefined) goal.verify = prev.verify
@@ -68,6 +70,12 @@ export function buildGoalTransitionNotice(data: GoalStatusData): string | null {
     case 'exhausted':
       return `Goal not reached — turn budget exhausted (${turnLabel})`
     case 'blocked_idle':
+      // A verifier-blocked goal (unachievable as formulated) reads differently
+      // from an anti-spin idle halt — the reason rides the snapshot's verdict.
+      if (data.verification === 'blocked') {
+        const why = data.reason ? ` — ${truncate(data.reason, 140)}` : ''
+        return `Goal blocked — unachievable as formulated${why} (${turnLabel})`
+      }
       return `Goal blocked — agent could not make progress (${turnLabel})`
     default:
       break
@@ -75,10 +83,18 @@ export function buildGoalTransitionNotice(data: GoalStatusData): string | null {
 
   // The verifier rejected the agent's "met" claim → the loop will retry. This
   // is the transition the user most needs to see (it explains why work
-  // continues after the agent declared success).
+  // continues after the agent declared success). The rejected attempt is
+  // named from the journal's newest entry (its iteration number); older
+  // snapshots without a journal fall back to the adjudication counter.
   if (data.verification === 'rejected') {
     const why = data.reason ? ` — ${truncate(data.reason, 140)}` : ''
-    return `Goal not met (${turnLabel}) — verifier rejected, retrying${why}`
+    const rejectedAttempt = data.rejections?.[data.rejections.length - 1]?.attempt
+    const attemptLabel = rejectedAttempt !== undefined
+      ? `attempt ${rejectedAttempt}`
+      : data.attempt !== undefined && data.attempt > 0
+        ? `attempt ${data.attempt}`
+        : 'the claim'
+    return `Goal not met (${turnLabel}) — verifier rejected ${attemptLabel}, retrying${why}`
   }
   // The agent self-declared the goal not met → retrying.
   if (data.verdict === 'not_met') {

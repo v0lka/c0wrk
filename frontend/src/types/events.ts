@@ -33,6 +33,27 @@ export interface ToolResultData {
    *  sanctioned read — the guard below stays a pure predicate) rather than
    *  trusted. */
   error_kind?: ToolErrorKind
+  /** Per-image UI payloads when the tool returned image blocks (an image
+   *  read_file on a vision-capable model, an MCP image content): one entry per
+   *  block — media type, decoded dimensions and a 64px JPEG data-URI
+   *  thumbnail, NEVER the full image bytes. Absent on every text-only result
+   *  (sessions recorded before the field existed keep rendering their textual
+   *  body). An unknown-shaped array is dropped by `toolResultImages` (the
+   *  single sanctioned read — the guard above stays a pure predicate). */
+  images?: ToolResultImage[]
+}
+
+/** One per-image UI payload on a `tool_result` event (the backend emitter's
+ *  StoredImageMetadata pattern — `backend/session/emitter.go`
+ *  `toolResultImageInfo`). `width`/`height` are absent when the emitter could
+ *  not decode the dimensions; `thumbnail` is always a `data:image/jpeg`
+ *  data-URI on a surviving entry (an undecodable block is dropped by the
+ *  sanitizer, never rendered as a broken image). */
+export interface ToolResultImage {
+  media_type: string
+  width?: number
+  height?: number
+  thumbnail: string
 }
 
 /** The two documented tool-result error classes (backend emitter, ADR-137). */
@@ -513,6 +534,22 @@ export interface GoalEvidence {
   readonly summary: string // human-readable description of what this shows
 }
 
+/** One entry of the goal's rejection journal (goal.GoalRejection): the
+ *  independent verifier's rejection of a "met" claim. The journal is
+ *  cumulative (entries are appended, never removed) and persisted with the
+ *  goal state — its length is the "rejected K" count of the executor's goal
+ *  progress line. */
+export interface GoalRejectionData {
+  /** The iteration (turn) whose finish report was rejected. */
+  readonly attempt: number
+  /** The verifier's rejection reason. */
+  readonly reason: string
+  /** The verifier's supporting artifacts, when it reported any. */
+  readonly evidence?: readonly GoalEvidence[]
+  /** When the rejection was recorded (Unix milliseconds). */
+  readonly at: number
+}
+
 /**
  * Goal status snapshot. The backend emits this as its OWN dedicated
  * `goal_status` session event (not the phase-discriminated `service` channel),
@@ -530,7 +567,9 @@ export interface GoalStatusData {
    *  Evidence). Present whenever a verdict is declared; absent otherwise. */
   readonly evidence?: readonly GoalEvidence[]
   /** Outcome of the independent verifier on the most recent "met" attempt:
-   *  "confirmed", "rejected", or "off". Absent when no verification ran. */
+   *  "confirmed", "rejected", "blocked", or "off" (blocked = the verifier
+   *  judged the goal unachievable as formulated; the loop halts
+   *  resumable-blocked). Absent when no verification ran. */
   readonly verification?: string
   /** The independent verifier's reason for confirming the goal (present only
    *  when verification === 'confirmed'). */
@@ -546,6 +585,46 @@ export interface GoalStatusData {
    *  Turn counts reset per goal run, so this discriminates consecutive runs in
    *  the same session. Absent on older backend snapshots. */
   readonly created_at?: number
+  /** The adjudication counter — the number of rejected "met"-claim attempts so
+   *  far (the rejection journal's length, carried as a scalar for progress
+   *  displays; the "rejected K" count). 0 for a fresh goal; absent on older
+   *  backend snapshots. */
+  readonly attempt?: number
+  /** The verifier's rejection journal (goal.Rejections), oldest first: one
+   *  entry per rejected "met" claim with its per-attempt findings. Absent when
+   *  no claim was rejected yet (and on older backend snapshots). Blocked
+   *  verdicts are never journaled — the journal counts rejected claims only. */
+  readonly rejections?: readonly GoalRejectionData[]
+}
+
+/** The independent verifier's verdict on a "met" claim — a PERSISTENT verdict
+ *  message (its own dedicated session event; the persister stores it as a
+ *  chat row with role goal_verdict so it survives a restart). The `text`
+ *  field carries the same message the goal loop injects into the next
+ *  iteration's conversation context. verdict "not_met" = a rejection (the
+ *  loop retries); "blocked" = the verifier judged the goal unachievable as
+ *  formulated (the loop halts resumable-blocked). */
+export interface GoalVerdictData {
+  readonly kind: 'goal_verdict'
+  readonly verdict: 'not_met' | 'blocked'
+  /** The iteration whose finish report the verdict adjudicates. */
+  readonly attempt: number
+  /** The goal's turn count at the verdict. */
+  readonly turn: number
+  /** The goal run's Unix-millisecond identity stamp (GoalState.CreatedAt, the
+   *  same stamp goal_status carries). Attempt numbers reset per goal run, so
+   *  the deterministic verdict-card id keys on BOTH the stamp and the attempt
+   *  — without it a second goal run in the same session would collide with
+   *  (and overwrite) the first run's same-attempt verdict card. Absent on
+   *  older payloads (the id falls back to attempt-only). */
+  readonly created_at?: number
+  readonly condition: string
+  /** The verifier's reason (rejection finding or unachievability). */
+  readonly reason: string
+  /** The verifier's supporting artifacts, when it reported any. */
+  readonly evidence?: readonly GoalEvidence[]
+  /** The full verdict message (reason + evidence references) — chat content. */
+  readonly text: string
 }
 
 /**
@@ -810,6 +889,10 @@ export interface SessionEventMap {
   readonly goal_proposal: GoalProposalData
   readonly goal_status: GoalStatusData
   readonly goal_progress: GoalProgressData
+  /** The independent verifier rejected a "met" claim: a persistent verdict
+   *  message (persisted as role goal_verdict) carrying the full feedback the
+   *  next goal iteration also receives as conversation context. */
+  readonly goal_verdict: GoalVerdictData
   /** Goal-mode suggestion offer: the post-routing gate judged the fresh task
    *  obviously goal-suited and blocks until the user answers. */
   readonly goal_suggestion: GoalSuggestionData
@@ -1269,6 +1352,40 @@ export function toolResultErrorKind(d: ToolResultData): ToolErrorKind | undefine
   if (d.error_kind === 'invalid_call' || d.error_kind === 'execution') return d.error_kind
   return undefined
 }
+
+// normalizeToolResultImages is the pure sanitizer for the optional `images`
+// array on a tool_result payload (a live event OR a persisted metadata row —
+// history rows are re-read raw, so the same function must tolerate both):
+// a missing/malformed array degrades to undefined, malformed entries are
+// dropped, and only renderable entries survive (non-empty string media_type +
+// non-empty string thumbnail; finite numeric width/height are kept, anything
+// else is omitted). Never mutates its input. An entry whose thumbnail failed
+// to decode on the backend arrives as an empty string — dropped here rather
+// than rendered as a broken image.
+export function normalizeToolResultImages(raw: unknown): ToolResultImage[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: ToolResultImage[] = []
+  for (const entry of raw) {
+    if (!isObj(entry)) continue
+    if (typeof entry.media_type !== 'string' || entry.media_type === '') continue
+    if (typeof entry.thumbnail !== 'string' || entry.thumbnail === '') continue
+    const image: ToolResultImage = { media_type: entry.media_type, thumbnail: entry.thumbnail }
+    if (typeof entry.width === 'number' && Number.isFinite(entry.width)) image.width = entry.width
+    if (typeof entry.height === 'number' && Number.isFinite(entry.height)) image.height = entry.height
+    out.push(image)
+  }
+  return out.length > 0 ? out : undefined
+}
+
+// toolResultImages is the single sanctioned read of the optional images array
+// on a typed ToolResultData — mirrors toolResultErrorKind: the wire contract
+// says the key rides only when the tool returned image blocks, and the write
+// site (useToolEvents) persists exactly the sanitized array, so no malformed
+// entry is ever stored or rendered.
+export function toolResultImages(d: ToolResultData): ToolResultImage[] | undefined {
+  return normalizeToolResultImages(d.images)
+}
+
 export function isToolConfirmData(d: unknown): d is ToolConfirmData {
   return isObj(d) && typeof d.confirm_id === 'string' && typeof d.tool === 'string' && typeof d.args === 'string'
 }
@@ -1780,13 +1897,25 @@ export function isGoalEvidence(v: unknown): v is GoalEvidence {
   return isObj(v) && typeof v.type === 'string' && typeof v.ref === 'string' && typeof v.summary === 'string'
 }
 
+/** Element guard for one rejection-journal entry: attempt/reason/at are
+ *  required scalars, evidence (when present) must be a valid goal-evidence
+ *  array (null = the Go empty case, treated as absent). */
+export function isGoalRejectionData(v: unknown): v is GoalRejectionData {
+  if (!isObj(v)) return false
+  if (typeof v.attempt !== 'number' || typeof v.reason !== 'string' || typeof v.at !== 'number') return false
+  const arr: unknown = v.evidence
+  return arr === undefined || arr === null || isArrayOf(arr, isGoalEvidence)
+}
+
 /**
  * Guard for a goal_status payload. The backend emits goal_status as a dedicated
  * session event; the required numeric/string goal fields must validate before
  * consumption, and so must the optional verdict fields — `reason` is trimmed
  * by goalTransition and `verdict`/`evidence` render as React children /
  * evidence rows (goalStatusToActiveGoal stores them verbatim for
- * GoalProposalPanel).
+ * GoalProposalPanel). The rejection-journal fields (`attempt`, `rejections`)
+ * follow the same rule: absent (older backend snapshots) is fine, present but
+ * malformed rejects the payload.
  */
 export function isGoalStatusData(d: unknown): d is GoalStatusData {
   if (!isObj(d)) return false
@@ -1803,6 +1932,10 @@ export function isGoalStatusData(d: unknown): d is GoalStatusData {
     if (arr !== undefined && arr !== null && !isArrayOf(arr, isGoalEvidence)) return false
   }
   if (d.created_at !== undefined && typeof d.created_at !== 'number') return false
+  if (d.attempt !== undefined && typeof d.attempt !== 'number') return false
+  const journal: unknown = d.rejections
+  // null (Go nil slice) behaves like absent — "no rejections yet".
+  if (journal !== undefined && journal !== null && !isArrayOf(journal, isGoalRejectionData)) return false
   return true
 }
 
@@ -1814,6 +1947,33 @@ export function isGoalProgressData(d: unknown): d is GoalProgressData {
   return typeof d.turn === 'number'
     && typeof d.max_turns === 'number'
     && typeof d.condition === 'string'
+}
+
+/**
+ * Guard for a goal_verdict payload — the independent verifier's rejection of
+ * a "met" claim, emitted as its own dedicated session event and persisted as
+ * a chat row (role goal_verdict) so the verdict survives a restart. The
+ * message text (`text`) is rendered verbatim in the chat stream.
+ */
+export function isGoalVerdictData(d: unknown): d is GoalVerdictData {
+  if (!isObj(d)) return false
+  if (typeof d.verdict !== 'string'
+      || typeof d.attempt !== 'number'
+      || typeof d.turn !== 'number'
+      || typeof d.condition !== 'string'
+      || typeof d.reason !== 'string'
+      || typeof d.text !== 'string') return false
+  for (const key of ['kind'] as const) {
+    if (d[key] !== undefined && typeof d[key] !== 'string') return false
+  }
+  // The goal-run identity stamp: absent on older payloads, a number when
+  // present (a non-number stamp must reject the payload, not silently
+  // degrade the deterministic id).
+  if (d.created_at !== undefined && typeof d.created_at !== 'number') return false
+  const arr: unknown = d.evidence
+  // null (Go nil slice) behaves like absent — "no evidence".
+  if (arr !== undefined && arr !== null && !isArrayOf(arr, isGoalEvidence)) return false
+  return true
 }
 
 /**

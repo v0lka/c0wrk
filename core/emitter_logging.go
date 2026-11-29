@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/sp4rk/llm"
 	"github.com/v0lka/sp4rk/orchestration"
 	"github.com/v0lka/sp4rk/strutil"
 	"github.com/v0lka/sp4rk/tools"
@@ -29,13 +30,14 @@ type loggingEmitter struct {
 // ensure loggingEmitter implements Emitter, PlanStepScopable, RetryAttemptScopable,
 // and CurrentStepScopable.
 var (
-	_ Emitter                    = (*loggingEmitter)(nil)
-	_ PlanStepScopable           = (*loggingEmitter)(nil)
-	_ RetryAttemptScopable       = (*loggingEmitter)(nil)
-	_ CurrentStepScopable        = (*loggingEmitter)(nil)
-	_ DisplayContextWindowSetter = (*loggingEmitter)(nil)
-	_ LastModelSetter            = (*loggingEmitter)(nil)
-	_ agent.ToolResultKindEvents = (*loggingEmitter)(nil)
+	_ Emitter                      = (*loggingEmitter)(nil)
+	_ PlanStepScopable             = (*loggingEmitter)(nil)
+	_ RetryAttemptScopable         = (*loggingEmitter)(nil)
+	_ CurrentStepScopable          = (*loggingEmitter)(nil)
+	_ DisplayContextWindowSetter   = (*loggingEmitter)(nil)
+	_ LastModelSetter              = (*loggingEmitter)(nil)
+	_ agent.ToolResultKindEvents   = (*loggingEmitter)(nil)
+	_ agent.ToolResultImagesEvents = (*loggingEmitter)(nil)
 )
 
 // NewLoggingEmitter wraps an Emitter to log all events via the given logger.
@@ -139,6 +141,27 @@ func (l *loggingEmitter) ToolResult(stepNum, callIdx, resultLen int, preview str
 // host's event, metrics or persisted tool-card metadata (ADR-137).
 func (l *loggingEmitter) ToolResultWithKind(stepNum, callIdx, resultLen int, preview string, isError bool, kind tools.ToolErrorKind) {
 	l.logger.Debug("executor: tool result", "stepNum", stepNum, "callIdx", callIdx, "resultLen", resultLen, "isError", isError, "errorKind", string(kind))
+	if withKind, ok := l.inner.(agent.ToolResultKindEvents); ok {
+		withKind.ToolResultWithKind(stepNum, callIdx, resultLen, preview, isError, kind)
+		return
+	}
+	l.inner.ToolResult(stepNum, callIdx, resultLen, preview, isError)
+}
+
+// ToolResultWithImages forwards the result's typed class AND per-image UI
+// payloads when the inner emitter implements sp4rk's richest result seam,
+// degrading to the kind seam and then the base call. The wrapper itself must
+// implement the richest seam: the executor checks the OUTERMOST emitter, so
+// a wrapper carrying only the kind seam silently starves the host's
+// `tool_result` event of the `images` payload and no thumbnail ever renders
+// (ADR-138). Images are backend-derived thumbnails — the log carries only
+// the count and per-image metadata, never the data URIs (file policy).
+func (l *loggingEmitter) ToolResultWithImages(stepNum, callIdx, resultLen int, preview string, isError bool, kind tools.ToolErrorKind, images []llm.ContentBlock) {
+	l.logger.Debug("executor: tool result", "stepNum", stepNum, "callIdx", callIdx, "resultLen", resultLen, "isError", isError, "errorKind", string(kind), "imageCount", len(images))
+	if withImages, ok := l.inner.(agent.ToolResultImagesEvents); ok {
+		withImages.ToolResultWithImages(stepNum, callIdx, resultLen, preview, isError, kind, images)
+		return
+	}
 	if withKind, ok := l.inner.(agent.ToolResultKindEvents); ok {
 		withKind.ToolResultWithKind(stepNum, callIdx, resultLen, preview, isError, kind)
 		return
@@ -282,9 +305,12 @@ func (l *loggingEmitter) ServiceWithMeta(content string, meta map[string]any) {
 
 func (l *loggingEmitter) GoalStatus(data map[string]any) {
 	// Model/judge-authored payload — non-prose metadata + bounded previews +
-	// shape only (file policy).
+	// shape only (file policy). `attempt` (the adjudication counter) and the
+	// `rejections` journal stay non-prose/shape: the counter is a scalar, the
+	// journal's prose shows only through payloadShape.
 	l.logger.Debug("goal_status", "turn", data["turn"], "max_turns", data["max_turns"],
 		"status", data["status"], "verdict", boundedPreview(data["verdict"]),
+		"attempt", data["attempt"],
 		"verification", data["verification"], "verification_mode", data["verification_mode"],
 		"payloadShape", payloadShape(data))
 	l.inner.GoalStatus(data)
@@ -294,6 +320,16 @@ func (l *loggingEmitter) GoalProgress(data map[string]any) {
 	l.logger.Debug("goal_progress", "turn", data["turn"], "max_turns", data["max_turns"],
 		"payloadShape", payloadShape(data))
 	l.inner.GoalProgress(data)
+}
+
+func (l *loggingEmitter) GoalVerdict(data map[string]any) {
+	// The verifier's rejection is judge-authored payload — non-prose
+	// metadata + bounded previews + shape only (file policy, mirroring
+	// GoalStatus).
+	l.logger.Debug("goal_verdict", "attempt", data["attempt"], "turn", data["turn"],
+		"verdict", boundedPreview(data["verdict"]),
+		"payloadShape", payloadShape(data))
+	l.inner.GoalVerdict(data)
 }
 
 // payloadShape renders an event payload map as "key(byteLength)" entries for

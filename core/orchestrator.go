@@ -2594,10 +2594,18 @@ func (o *Orchestrator) HandleMessage(ctx context.Context, message, sessionID str
 	// routing just ran, BEFORE any execution; an accepted offer re-enters the goal
 	// loop with THIS routing. See specs/decisions/086-goal-mode-suggestion.md.
 	if o.goalSuggestionApplicable(opts) && o.goalSuggestRoutingEligible(routing) {
-		switch o.runGoalSuggestionGate(ctx, sessionID, message, routing) {
+		outcome, biasMode := o.runGoalSuggestionGate(ctx, sessionID, message, routing)
+		switch outcome {
 		case gateAccepted:
 			opts.Goal = true
-			result, deriveFailed, err := o.runGoalLoopRouted(ctx, taskMessage, opts, bb, goalAvailableTools, opts.SessionPlansDir, routing, true)
+			// The accepted suggestion's predicted verification mode threads
+			// into the derivation as an ADVISORY bias (the derivation prompt's
+			// substitution point); the user edits the mode at the propose_goal
+			// sign-off. Scoped to the goal entry — the derivation-failure
+			// fallback below continues on the unbiased plain path.
+			result, deriveFailed, err := o.runGoalLoopRouted(
+				withGoalDerivationModeBias(ctx, biasMode), taskMessage, opts, bb,
+				goalAvailableTools, opts.SessionPlansDir, routing, true)
 			if !deriveFailed {
 				return result, err
 			}

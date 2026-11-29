@@ -14,7 +14,6 @@ Mechanical edit verification: after every successful `write_file` / `edit_file` 
 - `core/verify_on_edit.go` - `buildEditVerifyRunner` (the runner itself), `parseVerifyOnEditTimeout` (invalid/empty → 2m fallback), `parseExitStatus`, `Orchestrator.verifyOnEditForMode` (CHAT suppression)
 - `core/tools/registry_unattended.go` - `ToolRegistry.ExecuteUnattended` — the confirmation-free execution path with every hard security gate intact
 - `core/orchestrator.go` / `core/conductor.go` - plumbing into `OrchestratorDeps` / `conductorDeps` → sp4rk `agent.Executor.SetVerifyOnEdit`
-- `core/orchestrator_goal.go` - goal-loop suppression (`deps.verifyOnEdit = nil` per turn)
 - `core/orchestrator_e2s.go` / `core/e2s/loop.go` - the E2S loop arms the same runner (`Config.EditVerify` / `Config.EditVerifyMaxChars`), debounced once per action whose dispatch contained a successful `write_file`/`edit_file`
 - sp4rk `agent/verify_on_edit.go` - SDK-side debounce, `EditVerifyResult`, `FormatVerifyNote` (rune-safe output truncation)
 - sp4rk `orchestration/conductor.go` - `ConductorConfig.VerifyOnEdit` wiring into the executor
@@ -66,7 +65,7 @@ that ignores cancellation and recording a synthetic "verification did not
 complete within the pause-checkpoint budget" nudge in its place. Both notes
 leave the edit unverified and let the pause proceed on time.
 
-Suppression points: No Project (CHAT) mode (`verifyOnEditForMode` → nil), plain goal-loop turns (`orchestrator_goal.go`), and specialized passes (`RunConductor` nils `deps.verifyOnEdit` when `systemPromptOverride != nil`).
+Suppression points: No Project (CHAT) mode (`verifyOnEditForMode` → nil) and specialized passes (`RunConductor` nils `deps.verifyOnEdit` when `systemPromptOverride != nil` — the goal-derivation and independent-verifier passes). Goal-loop iterations keep the runner armed like any CODE-task Conductor run ([ADR-139](../decisions/139-goal-generator-verifier-cycle.md) removed the former goal-loop suppression point, whose rationale — mechanical verification "duplicating what the executor of the underlying task already reports" — was tied to the self-declared verdict channel that decision removed).
 
 ## Security Model
 
@@ -85,7 +84,7 @@ Deliberately skipped (input is fixed config, not model output): pre/post-execute
 
 - The verification command comes exclusively from `executor.verify_on_edit.command` in user config; the model cannot set, change, or suggest it.
 - The runner is nil (feature fully inert) when disabled, when the command is empty, or when no workspace is active.
-- Verification never runs in CHAT (No Project) mode or in goal-loop / specialized passes.
+- Verification runs on ordinary CODE-mode Conductor turns — goal-loop iterations included — and on E2S actions with a workspace active; CHAT (No Project) mode and prompt-overridden specialized passes (goal derivation, independent verifier) suppress it.
 - A successful edit marks the run dirty; the command runs at most once per response group (Conductor) or per action (E2S) — debounce — never twice for the same edit.
 - Failed edits, reads, and rejected tool calls never trigger verification.
 - Injected output is capped (`max_output_chars`, SDK default 4000) with an explicit truncation marker; the cut is rune-safe (never splits a multi-byte UTF-8 rune).

@@ -7,6 +7,8 @@ package goal
 import (
 	"fmt"
 	"time"
+
+	"github.com/v0lka/sp4rk/llm"
 )
 
 // VerificationMode selects how the goal loop verifies the success condition;
@@ -80,6 +82,18 @@ type Verdict struct {
 	DeclaredAt time.Time      `json:"declared_at"` // when the verdict was recorded
 }
 
+// GoalRejection is one entry of the goal's rejection journal: the independent
+// verifier's rejection of a "met" claim. The journal is cumulative (entries
+// are appended, never removed), persisted with the goal state, and restored
+// on resume — its length is the "rejected K" count rendered into the
+// executor's goal progress line.
+type GoalRejection struct {
+	Attempt  int            `json:"attempt"`            // the iteration whose finish report was rejected
+	Reason   string         `json:"reason"`             // the verifier's rejection reason
+	Evidence []GoalEvidence `json:"evidence,omitempty"` // the verifier's supporting artifacts
+	At       time.Time      `json:"at"`                 // when the rejection was recorded
+}
+
 // GoalState is the full runtime state of a goal, mutated and persisted
 // turn-by-turn (specs/domains/goal-mode.md).
 type GoalState struct {
@@ -102,17 +116,34 @@ type GoalState struct {
 	// persisted, never read after a restore
 	// (specs/decisions/065-auto-resend-retryable-errors.md).
 	LastErrorTyped error `json:"-"`
-	// LastVerification is the independent verifier's marker for the most
-	// recent "met" attempt: "" / "confirmed" / "rejected" / "off" — threaded
-	// through emitGoalStatus and the next-turn notice; reset each turn (one-shot).
-	LastVerification string `json:"last_verification"`
-	// LastVerificationReason and LastVerificationEvidence carry the verifier's
-	// structured outcome for the most recent "met" attempt, paired with
-	// LastVerification (one-shot, reset at the top of each agent turn) so the
-	// UI shows the verifier's reasoning and artifacts, not a bare marker.
-	LastVerificationReason   string         `json:"last_verification_reason"`
-	LastVerificationEvidence []GoalEvidence `json:"last_verification_evidence"`
-	CreatedAt                time.Time      `json:"created_at"` // when the goal was created
+	// Conversation is the goal run's accumulated trajectory: the final answer
+	// of each finished iteration and every verifier verdict message, in order.
+	// It grows monotonically across iterations, is persisted with the goal
+	// state, and is restored on resume — composed AFTER the session's prior
+	// dialogue (the entry snapshot) when each iteration's context is built, so
+	// every iteration of the executor shares one growing context window instead
+	// of re-seeing the bare entry snapshot. The original request itself is
+	// threaded per iteration as the task message, not stored here.
+	Conversation []llm.Message `json:"conversation,omitempty"`
+	// Rejections journals every verifier rejection of a "met" claim —
+	// cumulative, persisted, restored on resume. len(Rejections) is the
+	// "rejected K" count in the executor's goal progress line.
+	Rejections []GoalRejection `json:"rejections,omitempty"`
+	CreatedAt  time.Time       `json:"created_at"` // when the goal was created
+}
+
+// RejectedInPriorIteration reports whether the most recent journal entry
+// rejected the claim of the immediately-preceding iteration: the entry's
+// attempt is the previous iteration's number (attempt == turn-1), or the
+// same-numbered turn on a resume entry that continues the interrupted
+// iteration without re-charging it (attempt == turn). An older rejection
+// (work has happened since) does not count.
+func (gs *GoalState) RejectedInPriorIteration(turn int) bool {
+	if gs == nil || len(gs.Rejections) == 0 {
+		return false
+	}
+	last := gs.Rejections[len(gs.Rejections)-1]
+	return last.Attempt == turn-1 || last.Attempt == turn
 }
 
 // NormalizeVerificationMode maps a verification-mode string to its canonical

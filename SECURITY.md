@@ -386,7 +386,7 @@ The unifying principle is **least agency** — grant an agent only the minimum a
 - **Kill-switch / circuit-breaker.** The operator can cancel or cooperatively pause a running task. Cancel remains terminal for the current task; pause persists a resumable checkpoint. `ConfirmDenyAndStop` and `cancel_delegation` must remain effective and unrecoverable for the current task.
 - **Checkpoint integrity.** A paused conductor/subagent trajectory is persisted as paused, seeded into both executor and context manager on resume, and never reported as completed or failed. Graceful shutdown preserves active work as paused; explicit user cancellation remains cancelled. Archived sessions are read-only at the backend Send/Resume choke point.
 - **Behavioral-drift monitoring.** The reflector (`reflect`) reviews the trajectory and may recommend replan/abort when direction is wrong.
-- **Periodic alignment checks.** Goal proposals (`propose_goal`) and self-evaluation verdicts (`declare_goal_status`) keep the agent aligned with user intent; the orchestrator must not silently abandon or mutate the stated goal.
+- **Periodic alignment checks.** Goal proposals (`propose_goal`) and per-turn finish reports keep the agent aligned with user intent; the orchestrator must not silently abandon or mutate the stated goal.
 
 ---
 

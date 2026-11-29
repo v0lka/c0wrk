@@ -94,10 +94,7 @@ func (r *msgCapturingGoalTurnRunner) run(
 		r.turnMsg = msg
 	}
 	r.mu.Unlock()
-	if sink := coretools.GoalStatusSinkFrom(ctx); sink != nil {
-		sink.Declare(*metVerdict("met on first turn"))
-	}
-	return 1, &orchestration.ExecutionResult{}, nil
+	return 1, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "met on first turn"}, nil
 }
 
 // TestResumeGoalLoop_CarriesAttachmentAugmentation: a resumed goal task's turn

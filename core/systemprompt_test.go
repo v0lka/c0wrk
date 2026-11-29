@@ -275,16 +275,7 @@ func TestBuildSystemPrompt_ResearchContextAbsentWhenNotResearch(t *testing.T) {
 	}
 }
 
-func TestRenderGoalModeSection_NilOrEmpty(t *testing.T) {
-	if got := renderGoalModeSection(nil); got != "" {
-		t.Errorf("expected empty for nil GoalState, got %q", got)
-	}
-	if got := renderGoalModeSection(&goal.GoalState{}); got != "" {
-		t.Errorf("expected empty for GoalState with blank condition, got %q", got)
-	}
-}
-
-func TestRenderGoalModeSection_ContainsGoalFields(t *testing.T) {
+func TestRenderGoalModeStatic_ContainsGoalFields(t *testing.T) {
 	gs := &goal.GoalState{
 		Condition:    "All tests in the auth package pass.",
 		VerifyClause: "go test ./auth/... exits 0",
@@ -294,7 +285,7 @@ func TestRenderGoalModeSection_ContainsGoalFields(t *testing.T) {
 		TurnCount: 3,
 	}
 
-	got := renderGoalModeSection(gs)
+	got := renderGoalModeStatic(gs)
 	if got == "" {
 		t.Fatal("expected non-empty goal section for active goal")
 	}
@@ -306,40 +297,50 @@ func TestRenderGoalModeSection_ContainsGoalFields(t *testing.T) {
 	if !strings.Contains(got, "go test ./auth/... exits 0") {
 		t.Error("missing verify clause in rendered section")
 	}
-	// Evidence mandate text from goal_mode.md.
-	if !strings.Contains(got, "Evidence Mandate") {
-		t.Error("missing Evidence Mandate heading")
+	// Finish protocol from goal_mode.md: the turn ends via `finish`, and an
+	// independent verifier re-checks the report.
+	if !strings.Contains(got, "Ended by `finish`") {
+		t.Error("missing finish-protocol heading")
 	}
-	if !strings.Contains(got, "declare_goal_status") {
-		t.Error("missing declare_goal_status reference in evidence mandate")
+	if !strings.Contains(got, "re-checks every finish report") {
+		t.Error("missing the independent-verifier directive")
 	}
-	// Evidence mandate must demand executed verification, not mere belief.
-	if !strings.Contains(got, "VERIFIED") {
-		t.Error("evidence mandate should demand executed verification (VERIFIED), not mere belief")
-	}
-	// A runnable, command-type verify clause must be executed with its real
-	// exit code / output cited as evidence.
+	// A runnable, command-type verify clause must be cited with its real
+	// exit code / output.
 	if !strings.Contains(got, "exit code") {
-		t.Error("evidence mandate should require citing a command's real exit code")
+		t.Error("finish protocol should require citing a command's real exit code")
 	}
-	// Budget line reflects the turn count and cap.
-	if !strings.Contains(got, "turn 3/8") {
-		t.Error("missing turn budget segment")
+	// The live iteration count rides the volatile progress line, not the
+	// cacheable static section.
+	if strings.Contains(got, "iteration 3/8") {
+		t.Error("static section must not carry the volatile iteration line — it would bust the prompt cache")
+	}
+	progress := renderGoalModeProgress(gs)
+	if !strings.Contains(progress, "iteration 3/8") {
+		t.Errorf("progress line missing the iteration segment, got %q", progress)
+	}
+	if !strings.Contains(progress, "rejected 0") {
+		t.Errorf("progress line missing the rejection count, got %q", progress)
 	}
 }
 
-func TestRenderGoalModeSection_UnlimitedBudget(t *testing.T) {
+func TestRenderGoalModeStatic_UnlimitedBudget(t *testing.T) {
 	gs := &goal.GoalState{
 		Condition: "Ship it.",
 		// Zero budget => unlimited, zero verify clause => placeholder text.
 	}
-	got := renderGoalModeSection(gs)
-	if !strings.Contains(got, "turn 0/unlimited") {
-		t.Errorf("expected unlimited turn rendering, got %q", got)
-	}
+	got := renderGoalModeStatic(gs)
 	// Empty verify clause falls back to an explicit placeholder, not a bare blank.
 	if !strings.Contains(got, "verify the condition") {
 		t.Error("expected verify-clause fallback text for blank clause")
+	}
+	// An unlimited budget renders the iteration count with NO cap fraction.
+	progress := renderGoalModeProgress(gs)
+	if !strings.Contains(progress, "iteration 0; rejected 0") {
+		t.Errorf("expected unlimited iteration rendering, got %q", progress)
+	}
+	if strings.Contains(progress, "/") {
+		t.Errorf("unlimited budget must not render a cap fraction, got %q", progress)
 	}
 }
 
@@ -357,8 +358,8 @@ func TestBuildSystemPrompt_GoalSection_PresentWhenActive(t *testing.T) {
 	if !strings.Contains(sysprompt, "Refactor returns no allocations.") {
 		t.Error("buildSystemPrompt omitted the condition text")
 	}
-	if !strings.Contains(sysprompt, "Evidence Mandate") {
-		t.Error("buildSystemPrompt omitted the evidence mandate")
+	if !strings.Contains(sysprompt, "Ended by `finish`") {
+		t.Error("buildSystemPrompt omitted the finish protocol")
 	}
 }
 
@@ -369,88 +370,72 @@ func TestBuildSystemPrompt_GoalSection_AbsentWhenInactive(t *testing.T) {
 	if strings.Contains(sysprompt, "Goal Mode") {
 		t.Error("buildSystemPrompt included Goal Mode section when no goal is active")
 	}
-	if strings.Contains(sysprompt, "Evidence Mandate") {
-		t.Error("buildSystemPrompt included evidence mandate when no goal is active")
+	if strings.Contains(sysprompt, "Ended by `finish`") {
+		t.Error("buildSystemPrompt included the finish protocol when no goal is active")
 	}
 }
 
-// TestBuildSystemPrompt_GoalTurnCompletionReplacesSingleStep verifies the
-// goal-turn completion directive replaces the generic single-step "call finish"
-// directive on goal runs: a goal turn is ONE bounded attempt that ends by
-// declaring a verdict (declare_goal_status is an executor stop tool), not a
-// single-step task whose `finish` ends the whole goal. The generic directive
-// invites the agent to treat one turn as the entire task, which is exactly the
-// behavior that let it ignore the turn budget.
-func TestBuildSystemPrompt_GoalTurnCompletionReplacesSingleStep(t *testing.T) {
+// TestBuildSystemPrompt_GoalTurnUsesSingleStepCompletion verifies the goal
+// executor runs as an ordinary conductor: a goal turn (no PlanModeKey — the
+// resumed-turn shape) uses the generic single-step `finish` completion
+// directive, and the goal-mode section rides alongside it. `finish` ends the
+// turn and hands control to the goal loop's verification branch.
+func TestBuildSystemPrompt_GoalTurnUsesSingleStepCompletion(t *testing.T) {
 	gs := &goal.GoalState{Condition: "Ship it.", VerifyClause: "go test ./... exits 0"}
 	ctx := WithGoalState(context.Background(), gs)
 
 	sysprompt := buildSystemPrompt(ctx, "do the thing", llmModelMetaForTests())
-	if !strings.Contains(sysprompt, "operating in goal mode") {
-		t.Error("expected the goal-turn completion directive on a goal run")
+	if !strings.Contains(sysprompt, "operating in single-step mode") {
+		t.Error("expected the generic single-step completion directive on a goal run (the executor is an ordinary conductor)")
 	}
-	if strings.Contains(sysprompt, "operating in single-step mode") {
-		t.Error("the generic single-step completion directive must be replaced on a goal run")
+	if !strings.Contains(sysprompt, "Goal Mode") {
+		t.Error("expected the goal-mode section alongside the completion directive")
 	}
 }
 
-// TestBuildSystemPrompt_GoalTurnReplacesPlanContextOnFreshTurn verifies the
-// goal-turn completion directive also replaces the plan-context block on a FRESH
-// goal turn. prepareRequestContext always sets PlanModeKey, so without the goal
-// branch first the mode selector would emit OrchestratorPlanContext — a block
-// that frames the run as one step of a larger plan ending in `finish`, which
-// contradicts goal mode's per-turn protocol (a turn ends on declare_goal_status).
-// This locks in the (documented) decision that the plan-context block is
-// intentionally replaced on goal runs — fresh and resumed alike.
-func TestBuildSystemPrompt_GoalTurnReplacesPlanContextOnFreshTurn(t *testing.T) {
+// TestBuildSystemPrompt_GoalTurnKeepsPlanContextOnFreshTurn verifies a FRESH
+// goal turn (prepareRequestContext always sets PlanModeKey) keeps the
+// plan-context completion block: the goal executor is an ordinary conductor
+// that may plan, and `finish` remains its terminal — the goal loop, not the
+// prompt, owns the turn boundary.
+func TestBuildSystemPrompt_GoalTurnKeepsPlanContextOnFreshTurn(t *testing.T) {
 	gs := &goal.GoalState{Condition: "Ship it.", VerifyClause: "go test ./... exits 0"}
 	ctx := WithGoalState(context.WithValue(context.Background(), PlanModeKey, true), gs)
 
 	sysprompt := buildSystemPrompt(ctx, "do the thing", llmModelMetaForTests())
-	if !strings.Contains(sysprompt, "operating in goal mode") {
-		t.Error("expected the goal-turn completion directive on a fresh goal run")
+	if !strings.Contains(sysprompt, "Plan Context") {
+		t.Error("the plan-context block must render on a fresh goal run (the executor is an ordinary conductor)")
 	}
-	if strings.Contains(sysprompt, "Plan Context") {
-		t.Error("the plan-context block must be replaced by the goal-turn directive on a goal run")
+	if !strings.Contains(sysprompt, "Goal Mode") {
+		t.Error("expected the goal-mode section on a fresh goal run")
 	}
 }
 
 // TestBuildSystemPrompt_SubagentFromGoalTurnKeepsNormalCompletion is a
-// regression test for the goal-mode completion leak into delegated subagents.
+// regression test for the goal-mode leak into delegated subagents.
 // The goal loop stamps GoalKey onto every turn's ctx (orchestrator_goal.go)
 // and a profile-less subagent's prompt is built via the normal
 // buildSystemPrompt path from the subagentCtx-narrowed context
 // (conductor.go buildSubAgentTask). subagentCtx must clear the goal state so
-// the subagent does NOT receive the goal-turn completion directive (built
-// around declare_goal_status — a tool no subagent holds, stripped by
-// StripGoalModeTools) nor the goal-mode static/volatile sections, and DOES
-// keep the normal completion semantics that mention `finish`.
+// the subagent does NOT receive the goal-mode static/volatile sections, and
+// DOES keep the normal completion semantics that mention `finish`.
 func TestBuildSystemPrompt_SubagentFromGoalTurnKeepsNormalCompletion(t *testing.T) {
 	gs := &goal.GoalState{Condition: "Ship it.", VerifyClause: "go test ./... exits 0"}
 	// Mirror a goal turn's ctx exactly as the loop builds it
-	// (orchestrator_goal.go: WithGoalState + status sink on a ctx that carries
-	// PlanModeKey via prepareRequestContext — the fresh-turn case).
-	goalCtx := coretools.WithGoalStatusSink(
-		WithGoalState(context.WithValue(context.Background(), PlanModeKey, true), gs),
-		&memGoalStatusSink{},
-	)
+	// (orchestrator_goal.go: WithGoalState on a ctx that carries PlanModeKey
+	// via prepareRequestContext — the fresh-turn case).
+	goalCtx := WithGoalState(context.WithValue(context.Background(), PlanModeKey, true), gs)
 
-	// The Conductor's own turn prompt still carries the goal protocol...
+	// The Conductor's own turn prompt carries the goal protocol...
 	conductorPrompt := buildSystemPrompt(goalCtx, "do the thing", llmModelMetaForTests())
-	if !strings.Contains(conductorPrompt, "operating in goal mode") {
-		t.Fatal("expected the goal-turn completion directive on the goal-loop Conductor turn")
+	if !strings.Contains(conductorPrompt, "Goal Mode") {
+		t.Fatal("expected the goal-mode section on the goal-loop Conductor turn")
 	}
 
 	// ...but a delegated subagent (profile-less: the normal buildSystemPrompt
 	// path on the narrowed ctx) must not inherit it.
 	subCtx := subagentCtx(goalCtx)
 	sysprompt := buildSystemPrompt(subCtx, "do the thing", llmModelMetaForTests())
-	if strings.Contains(sysprompt, "operating in goal mode") {
-		t.Error("subagent prompt inherited the goal-turn completion directive")
-	}
-	if strings.Contains(sysprompt, "declare_goal_status") {
-		t.Error("subagent prompt must not reference declare_goal_status (not in any subagent toolset)")
-	}
 	if strings.Contains(sysprompt, "Goal Mode") {
 		t.Error("subagent prompt inherited the goal-mode static section")
 	}
@@ -466,15 +451,15 @@ func TestBuildSystemPrompt_SubagentFromGoalTurnKeepsNormalCompletion(t *testing.
 
 // Mirrored counterpart: on a RESUMED goal turn (no PlanModeKey) the narrowed
 // subagent ctx must fall through to the single-step `finish` directive, not
-// the goal-turn protocol.
+// the goal-mode protocol.
 func TestBuildSystemPrompt_SubagentFromResumedGoalTurnUsesFinish(t *testing.T) {
 	gs := &goal.GoalState{Condition: "Ship it.", VerifyClause: "go test ./... exits 0"}
-	goalCtx := coretools.WithGoalStatusSink(WithGoalState(context.Background(), gs), &memGoalStatusSink{})
+	goalCtx := WithGoalState(context.Background(), gs)
 
 	subCtx := subagentCtx(goalCtx)
 	sysprompt := buildSystemPrompt(subCtx, "do the thing", llmModelMetaForTests())
-	if strings.Contains(sysprompt, "operating in goal mode") {
-		t.Error("subagent prompt inherited the goal-turn completion directive")
+	if strings.Contains(sysprompt, "Goal Mode") {
+		t.Error("subagent prompt inherited the goal-mode section")
 	}
 	if !strings.Contains(sysprompt, "operating in single-step mode") {
 		t.Error("subagent prompt should use the single-step completion directive")
@@ -526,8 +511,8 @@ func TestRenderGoalModeStatic_ExcludesBudgetLine(t *testing.T) {
 	if !strings.Contains(got, "All tests pass.") {
 		t.Error("static section missing the condition")
 	}
-	if !strings.Contains(got, "Evidence Mandate") {
-		t.Error("static section missing the evidence mandate")
+	if !strings.Contains(got, "Ended by `finish`") {
+		t.Error("static section missing the finish protocol")
 	}
 	// The volatile per-turn budget line must NOT appear in the static section.
 	if strings.Contains(got, "turn 3/8") {
@@ -540,18 +525,18 @@ func TestRenderGoalModeStatic_ExcludesBudgetLine(t *testing.T) {
 	}
 }
 
-// TestRenderGoalModeVolatile_OnlyBudgetLine verifies the volatile goal section
-// contains ONLY the per-turn budget line (turn count + cap), which is the data
-// that legitimately changes every turn.
-func TestRenderGoalModeVolatile_OnlyBudgetLine(t *testing.T) {
+// TestRenderGoalModeProgress_OnlyProgressLine verifies the volatile goal
+// section contains ONLY the per-turn progress line (iteration count, cap,
+// rejections) — the data that legitimately changes every turn.
+func TestRenderGoalModeProgress_OnlyProgressLine(t *testing.T) {
 	gs := &goal.GoalState{
 		Condition: "Ship it.",
 		Budget:    goal.GoalBudget{MaxTurns: 5},
 		TurnCount: 2,
 	}
-	got := renderGoalModeVolatile(gs)
-	if !strings.Contains(got, "turn 2/5") {
-		t.Errorf("volatile section missing the turn budget, got %q", got)
+	got := renderGoalModeProgress(gs)
+	if !strings.Contains(got, "iteration 2/5") {
+		t.Errorf("progress line missing the iteration budget, got %q", got)
 	}
 	// The condition (which belongs in the static section) must NOT appear.
 	if strings.Contains(got, "Ship it.") {
@@ -559,8 +544,8 @@ func TestRenderGoalModeVolatile_OnlyBudgetLine(t *testing.T) {
 	}
 }
 
-// TestRenderGoalModeStatic_NilOrEmpty mirrors the nil/empty contract of the
-// original renderGoalModeSection.
+// TestRenderGoalModeStatic_NilOrEmpty pins the nil/empty contract of the
+// cacheable goal-mode section.
 func TestRenderGoalModeStatic_NilOrEmpty(t *testing.T) {
 	if got := renderGoalModeStatic(nil); got != "" {
 		t.Errorf("expected empty for nil GoalState, got %q", got)
@@ -595,18 +580,22 @@ func TestBuildSystemPrompt_GoalSection_BudgetLineAfterCacheBreak(t *testing.T) {
 	if !strings.Contains(stable, "Refactor returns no allocations.") {
 		t.Error("stable prefix missing the goal condition")
 	}
-	if !strings.Contains(stable, "Evidence Mandate") {
-		t.Error("stable prefix missing the evidence mandate")
+	if !strings.Contains(stable, "Ended by `finish`") {
+		t.Error("stable prefix missing the finish protocol")
 	}
-	// The stable prefix MUST NOT contain the volatile per-turn budget line —
+	// The stable prefix MUST NOT contain the volatile per-turn progress line —
 	// that changes every turn and would invalidate the cache.
-	if strings.Contains(stable, "turn 1/4") {
-		t.Error("stable prefix contains the volatile turn budget — would bust prompt cache across goal turns")
+	if strings.Contains(stable, "iteration 1/4") {
+		t.Error("stable prefix contains the volatile progress line — would bust prompt cache across goal turns")
 	}
 
-	// The dynamic (post-CacheBreak) tail MUST contain the volatile budget line.
-	if !strings.Contains(dynamic, "turn 1/4") {
-		t.Error("dynamic tail missing the turn budget line")
+	// The dynamic (post-CacheBreak) tail MUST contain the volatile progress
+	// line (iteration + budget + rejections).
+	if !strings.Contains(dynamic, "iteration 1/4") {
+		t.Error("dynamic tail missing the goal progress line")
+	}
+	if !strings.Contains(dynamic, "rejected 0") {
+		t.Error("dynamic tail missing the rejections count")
 	}
 }
 
@@ -1357,18 +1346,18 @@ func TestBuildSpecializedSystemPromptWithLite_RealGoalDirectives(t *testing.T) {
 	}
 
 	// Verification: verbose directive swapped for the lite one, placeholders resolved.
-	const cond, verify, evidence = "COND-XYZ", "go test ./...", "EVIDENCE-QQQ"
-	directive := prompts.GoalVerificationSubstitute(prompts.GoalVerification, cond, verify, evidence)
-	liteDirective := prompts.GoalVerificationLiteDirectiveByMode("executable", cond, verify, evidence)
+	const cond, verify, evidence, rejects = "COND-XYZ", "go test ./...", "EVIDENCE-QQQ", "JOURNAL-RRR"
+	directive := prompts.GoalVerificationSubstitute(prompts.GoalVerification, cond, verify, evidence, rejects)
+	liteDirective := prompts.GoalVerificationLiteDirectiveByMode("executable", cond, verify, evidence, rejects)
 	ver := buildSpecializedSystemPromptWithLite(ctx, "verify", meta, directive, liteDirective)
 
 	if !strings.Contains(ver, liteDirective) {
 		t.Error("verifier did not receive the lite directive under Lite")
 	}
-	if !strings.Contains(ver, cond) || !strings.Contains(ver, verify) || !strings.Contains(ver, evidence) {
+	if !strings.Contains(ver, cond) || !strings.Contains(ver, verify) || !strings.Contains(ver, evidence) || !strings.Contains(ver, rejects) {
 		t.Error("verifier lite directive placeholders were not resolved")
 	}
-	if strings.Contains(ver, "{goal_condition}") || strings.Contains(ver, "{shell_tool}") {
+	if strings.Contains(ver, "{goal_condition}") || strings.Contains(ver, "{shell_tool}") || strings.Contains(ver, "{prior_rejections}") {
 		t.Error("verifier prompt carries an unresolved placeholder")
 	}
 }

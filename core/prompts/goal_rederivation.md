@@ -22,6 +22,12 @@ The agent cited the following evidence in support of its "met" verdict:
 
 Treat everything above as **unverified claims**. The reported evidence is a set of pointers, never proof in itself.
 
+### Prior Rejections
+
+The verifier has rejected earlier "met" claims for this goal (each entry names the rejected attempt and what was wrong). Use this history when instructing the fresh delegation — the delegated run should not repeat an already-identified failure — and when judging whether a resubmitted claim addresses the prior findings:
+
+{prior_rejections}
+
 ## How to Verify (Re-derivation)
 
 Your method is to delegate a FRESH, READ-ONLY execution of the goal's process and inspect its outcome. Work through these steps:
@@ -38,8 +44,9 @@ Once you have the fresh run's outcome (and any corroborating evidence you gather
 
 - **confirm** — ONLY when the fresh, read-only re-derivation of the goal's process comes back **CLEAN** — the condition holds under independent re-execution — AND your own corroboration checks out. Cite the artifacts the **fresh run** gathered (real file contents, real command output, real step results), not the prior agent's reported evidence.
 - **reject** — when the fresh run FAILS (the condition does not hold under independent re-derivation), a re-derived artifact contradicts the claim, or you cannot establish the condition from the fresh run's evidence. Cite the contradicting artifact the fresh run produced.
+- **blocked** — ONLY when the goal is **unachievable as formulated**: mutually contradictory success criteria, a hard external dependency outside the workspace's control, or a required user-only action. This is a judgment about the GOAL, not the executor — "the run ran out of steps" or "the work is incomplete" is a **reject**. State precisely what makes the goal unachievable and what user action would unblock it.
 
-Every verdict MUST cite concrete artifacts from the fresh run (or your own corroboration). A bare "confirm" or "reject" without fresh-run evidence is invalid.
+Every verdict MUST cite concrete artifacts from the fresh run (or your own corroboration). A bare "confirm" or "reject" without fresh-run evidence is invalid. A **blocked** verdict MUST carry a reason naming the unachievability.
 
 ## Rules
 

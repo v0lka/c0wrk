@@ -8,6 +8,7 @@ import python from 'highlight.js/lib/languages/python'
 import rust from 'highlight.js/lib/languages/rust'
 import ruby from 'highlight.js/lib/languages/ruby'
 import bash from 'highlight.js/lib/languages/bash'
+import powershell from 'highlight.js/lib/languages/powershell'
 import css from 'highlight.js/lib/languages/css'
 import xml from 'highlight.js/lib/languages/xml'
 import yaml from 'highlight.js/lib/languages/yaml'
@@ -35,6 +36,7 @@ export function registerLanguages(): void {
   hljs.registerLanguage('rust', rust)
   hljs.registerLanguage('ruby', ruby)
   hljs.registerLanguage('bash', bash)
+  hljs.registerLanguage('powershell', powershell)
   hljs.registerLanguage('css', css)
   hljs.registerLanguage('xml', xml)
   hljs.registerLanguage('yaml', yaml)

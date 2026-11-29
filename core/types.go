@@ -68,6 +68,12 @@ type Emitter interface {
 	// carrying the full goal-state snapshot. Payload contract:
 	// specs/contracts/event-catalog.md ("goal_status").
 	GoalStatus(data map[string]any)
+	// GoalVerdict emits the dedicated goal_verdict session event when the
+	// independent verifier adjudicates a "met" claim (rejection or blocked):
+	// the persistent verdict message (persisted as a chat row, role
+	// goal_verdict). Payload contract:
+	// specs/contracts/event-catalog.md ("goal_verdict").
+	GoalVerdict(data map[string]any)
 	// GoalProgress emits the dedicated goal_progress session event with
 	// turn/budget telemetry mid-loop. specs/contracts/event-catalog.md
 	// ("goal_progress").
@@ -199,6 +205,7 @@ func (n *noopEmitter) StepRetry(_ string, _, _ int)                             
 func (n *noopEmitter) Service(_ string)                                             {}
 func (n *noopEmitter) ServiceWithMeta(_ string, _ map[string]any)                   {}
 func (n *noopEmitter) GoalStatus(_ map[string]any)                                  {}
+func (n *noopEmitter) GoalVerdict(_ map[string]any)                                 {}
 func (n *noopEmitter) GoalProgress(_ map[string]any)                                {}
 func (n *noopEmitter) E2SState(_ map[string]any)                                    {}
 func (n *noopEmitter) ReplanFailed(_ error)                                         {}

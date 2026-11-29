@@ -112,8 +112,8 @@ func TestRecoveryContract_VerifierPauseSuspendsInsteadOfRejecting(t *testing.T) 
 	}
 
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done")},
-		turnCalls: []int{2},
+		turnFinishes: []string{"done"},
+		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
 	bb := orchestration.NewMapBlackboard()
@@ -129,8 +129,8 @@ func TestRecoveryContract_VerifierPauseSuspendsInsteadOfRejecting(t *testing.T) 
 	if result.LastVerdict != nil && result.LastVerdict.Status == "not_met" {
 		t.Fatalf("LastVerdict = %+v, want NO synthesized not_met from a paused verification", result.LastVerdict)
 	}
-	if result.LastVerification == "rejected" {
-		t.Errorf("LastVerification = %q, want it NOT to be a rejection", result.LastVerification)
+	if len(result.Rejections) != 0 {
+		t.Errorf("Rejections = %+v, want no journal entry from a paused verification", result.Rejections)
 	}
 	if verifierCalls != 1 {
 		t.Errorf("verifier passes = %d, want 1", verifierCalls)

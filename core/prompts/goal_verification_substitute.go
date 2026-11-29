@@ -14,15 +14,26 @@ import (
 // goal_mode_substitute.go).
 const ReportedEvidencePlaceholder = "{reported_evidence}"
 
+// PriorRejectionsPlaceholder is the stable marker where the goal's rejection
+// journal is injected into a verification directive: every prior verifier
+// rejection of a "met" claim (attempt, reason, evidence), so the verifier
+// judges the current claim with full knowledge of what earlier attempts got
+// wrong. Resolved to an explicit "no prior rejections" note when the journal
+// is empty — a directive never carries the raw marker.
+const PriorRejectionsPlaceholder = "{prior_rejections}"
+
 // GoalVerificationSubstitute resolves the goal-verification directives' shared
-// placeholder set — condition, verify clause, reported evidence, and the
-// platform shell tool (via SubstituteShellTool) — for BOTH verification
-// directives, which stay raw templates with recoverable placeholders.
+// placeholder set — condition, verify clause, reported evidence, the prior
+// rejections journal, and the platform shell tool (via SubstituteShellTool) —
+// for BOTH verification directives, which stay raw templates with recoverable
+// placeholders. A directive without the {prior_rejections} marker substitutes
+// to itself, so mode-specific directives opt in individually.
 // See specs/domains/goal-mode.md (independent verification).
-func GoalVerificationSubstitute(text, condition, verifyClause, reportedEvidence string) string {
+func GoalVerificationSubstitute(text, condition, verifyClause, reportedEvidence, priorRejections string) string {
 	text = strings.ReplaceAll(text, GoalConditionPlaceholder, condition)
 	text = strings.ReplaceAll(text, GoalVerifyClausePlaceholder, verifyClause)
 	text = strings.ReplaceAll(text, ReportedEvidencePlaceholder, reportedEvidence)
+	text = strings.ReplaceAll(text, PriorRejectionsPlaceholder, priorRejections)
 	return SubstituteShellTool(text)
 }
 
@@ -33,9 +44,9 @@ func GoalVerificationSubstitute(text, condition, verifyClause, reportedEvidence 
 // all placeholders resolved. Toolset selection by mode stays with the
 // orchestrator.
 // See specs/domains/goal-mode.md (mode-driven verification).
-func GoalVerificationDirectiveByMode(mode, condition, verifyClause, reportedEvidence string) string {
+func GoalVerificationDirectiveByMode(mode, condition, verifyClause, reportedEvidence, priorRejections string) string {
 	directive := goalVerificationDirectiveForMode(mode, GoalVerification, GoalReDerivation)
-	return GoalVerificationSubstitute(directive, condition, verifyClause, reportedEvidence)
+	return GoalVerificationSubstitute(directive, condition, verifyClause, reportedEvidence, priorRejections)
 }
 
 // GoalVerificationLiteDirectiveByMode is the Lite counterpart of
@@ -44,9 +55,9 @@ func GoalVerificationDirectiveByMode(mode, condition, verifyClause, reportedEvid
 // GoalVerificationSubstitute. It shares goalVerificationDirectiveForMode with
 // the verbose wrapper, so the two variants can never drift.
 // See specs/domains/model-profiles.md (goal-agent Lite parity).
-func GoalVerificationLiteDirectiveByMode(mode, condition, verifyClause, reportedEvidence string) string {
+func GoalVerificationLiteDirectiveByMode(mode, condition, verifyClause, reportedEvidence, priorRejections string) string {
 	directive := goalVerificationDirectiveForMode(mode, GoalVerificationLite, GoalReDerivationLite)
-	return GoalVerificationSubstitute(directive, condition, verifyClause, reportedEvidence)
+	return GoalVerificationSubstitute(directive, condition, verifyClause, reportedEvidence, priorRejections)
 }
 
 // goalVerificationDirectiveForMode is the single source of truth for the

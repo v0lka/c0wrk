@@ -34,15 +34,14 @@ func builtinTools(t *testing.T) []sdktools.Tool {
 		NewDeclareStepCompleteTool(),
 		NewDeclareVerificationTool(),
 		NewProposeGoalTool(),
-		NewDeclareGoalStatusTool(),
 	}
 
 	names := make(map[string]struct{}, len(tools))
 	for _, tool := range tools {
 		names[tool.Name()] = struct{}{}
 	}
-	if len(names) != 14 {
-		t.Fatalf("expected exactly 14 c0wrk builtin tools, got %d — registration drift?", len(names))
+	if len(names) != 13 {
+		t.Fatalf("expected exactly 13 c0wrk builtin tools, got %d — registration drift?", len(names))
 	}
 	return tools
 }

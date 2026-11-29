@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core/goal"
-	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/sp4rk/agent"
 	"github.com/v0lka/sp4rk/agent/router"
 	"github.com/v0lka/sp4rk/llm"
@@ -306,14 +305,10 @@ func (r *twoTurnDepsRecorder) run(
 	first := len(r.turnNums) == 1
 	r.mu.Unlock()
 
-	if sink := tools.GoalStatusSinkFrom(ctx); sink != nil {
-		if first {
-			sink.Declare(goal.Verdict{Status: "not_met", Reason: "still working", DeclaredAt: time.Now()})
-		} else {
-			sink.Declare(*metVerdict("goal met"))
-		}
+	if first {
+		return 2, &orchestration.ExecutionResult{}, nil // step-limited working turn
 	}
-	return 2, &orchestration.ExecutionResult{}, nil
+	return 2, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "goal met"}, nil
 }
 
 func (r *twoTurnDepsRecorder) depsPerTurn() []conductorDeps {

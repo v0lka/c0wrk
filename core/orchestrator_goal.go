@@ -28,6 +28,22 @@ import (
 // specs/domains/goal-mode.md.
 var ErrGoalBlockedByModelProfiles = errors.New("goal mode is unavailable while the Model Profiles essential-tools profile is active")
 
+// goalDerivationPromptFactory builds the derivation conductor's specialized
+// prompt factory, substituting the accepted-suggestion verification-mode bias
+// into BOTH derivation directives (verbose and Lite) at their
+// {verification_mode_bias} marker — goal_suggest's accepted path threads the
+// predicted mode through withGoalDerivationModeBias, and deriveGoal resolves
+// it here. A directive without the marker substitutes to itself, so the two
+// variants can never drift. bias = "" (no suggestion accepted — the explicit
+// /goal entry) strips the marker and keeps the published directive.
+func goalDerivationPromptFactory(bias string) orchestration.SystemPromptFactory {
+	verbose := prompts.GoalDerivationSubstituteBias(prompts.GoalDerivation, bias)
+	lite := prompts.GoalDerivationSubstituteBias(prompts.GoalDerivationLite, bias)
+	return func(ctx context.Context, msg string, modelMeta llm.ModelMetadata) string {
+		return buildSpecializedSystemPromptWithLite(ctx, msg, modelMeta, verbose, lite)
+	}
+}
+
 // deriveGoal runs a full-context Conductor pass that derives a crisp
 // {condition, verify} goal from the user's message and submits it for user
 // sign-off via propose_goal — a Conductor run with a different instruction
@@ -50,10 +66,14 @@ func (o *Orchestrator) deriveGoal(
 
 	availableTools = ensureProposeGoalTool(availableTools, deps.toolRegistry)
 
-	deps.systemPromptOverride = func(ctx context.Context, msg string, modelMeta llm.ModelMetadata) string {
-		return buildSpecializedSystemPromptWithLite(ctx, msg, modelMeta,
-			prompts.GoalDerivation, prompts.GoalDerivationLite)
-	}
+	// The accepted suggestion's predicted verification mode (threaded by the
+	// goal-suggestion gate's accepted path, withGoalDerivationModeBias) lands
+	// in BOTH derivation directives as the ADVISORY mode-bias note at their
+	// {verification_mode_bias} substitution point: prefer the predicted mode
+	// unless the code investigation proves a runnable predicate. No accepted
+	// suggestion (the explicit /goal entry, or a bias the note renderer does
+	// not recognize) strips the marker, keeping the published directive.
+	deps.systemPromptOverride = goalDerivationPromptFactory(goalDerivationModeBiasFromContext(ctx))
 	deps.resumeSteps = nil // derivation never resumes from a checkpoint
 
 	result, err := RunConductor(ctx, message, bb, availableTools, deps, "")
@@ -522,6 +542,12 @@ func (o *Orchestrator) persistGoalStateBestEffort(bb orchestration.Blackboard, g
 // verdict whose verifier supplied no concrete reason. See specs/domains/goal-mode.md.
 const goalVerifierDefaultRejectReason = "the independent verifier could not confirm the goal's success condition is met"
 
+// goalVerifierDefaultBlockedReason is the synthesized reason for a blocked
+// verdict whose verifier supplied no concrete reason (the tool rejects a
+// reasonless blocked declaration, but an injected verifier bypasses the tool —
+// the loop still needs a non-empty reason to render the verdict message).
+const goalVerifierDefaultBlockedReason = "the independent verifier judged the goal unachievable as formulated"
+
 // goalTurnMaxErrorRetries bounds the CONSECUTIVE errored turns before the loop
 // halts as a resumable failure (specs/domains/goal-mode.md, anti-spin error
 // branch). Per-incident: a clean turn resets the counter.
@@ -558,10 +584,11 @@ func withResumeContinuation() goalTurnOption {
 // mutates and returns gs, returning paused=true when a turn's conductor run
 // came back ExecutionStatusPaused (universal pause signal — pausing is
 // session-level) so the goal stays ACTIVE for resume. Per-turn ordering — turn
-// run under counting proxies, then error retry, verdict, anti-spin, budget,
-// goal_progress/goal_status emission — follows specs/domains/goal-mode.md
-// (per-turn invariant, anti-spin, resume continuity). With
-// withResumeContinuation the first iteration continues the interrupted turn.
+// run under counting proxies, then error retry, finish/verification outcome,
+// anti-spin, budget, goal_progress/goal_status emission — follows
+// specs/domains/goal-mode.md (per-turn invariant, anti-spin, resume
+// continuity). With withResumeContinuation the first iteration continues the
+// interrupted turn.
 func (o *Orchestrator) runGoalTurns(
 	ctx context.Context,
 	message string,
@@ -611,29 +638,39 @@ func (o *Orchestrator) runGoalTurns(
 		gs.TurnCount = turn
 		o.logInfo("goal_loop: starting turn", "turn", turn)
 
-		// Build per-turn deps with a fresh verdict sink and counting wrappers.
-		sink := &memGoalStatusSink{}
-		deps := o.buildConductorDeps(conversationHistory, nil)
+		// Build per-turn deps with the counting wrapper (the anti-spin tally).
+		// The history each iteration sees is CUMULATIVE: the entry snapshot
+		// plus the goal run's accumulated trajectory (gs.Conversation — every
+		// finished iteration's final answer and every verifier verdict
+		// message). Iterations share one growing context window instead of
+		// re-seeing the bare entry snapshot (goal-mode.md, accumulated
+		// trajectory). The original request itself is threaded per iteration
+		// as the task message (the `message` argument below).
+		turnHistory := appendGoalConversation(conversationHistory, gs.Conversation)
+		deps := o.buildConductorDeps(turnHistory, nil)
 		counter := &turnUsageCounter{}
 		deps.toolExec = &countingToolExec{inner: deps.toolExec, counter: counter}
-		// verify_on_edit never runs on goal-loop turns — see
-		// specs/domains/verify-on-edit.md (suppression points).
-		deps.verifyOnEdit = nil
-		// declare_goal_status is the turn's STOP TOOL: one bounded attempt per
-		// turn. Without it the agent runs the whole goal (verification loop
-		// included) inside one unbounded turn and the budget never engages —
-		// see specs/domains/goal-mode.md (per-turn Executor.Run invariant).
-		deps.stopTools = []string{"declare_goal_status"}
+		// verify-on-edit runs on goal-loop turns like on any CODE-task
+		// Conductor run. The suppression this line used to carry predates
+		// the finish-terminal verdict protocol: its rationale (commit
+		// cc94a40b) was that mechanical verification "would duplicate what
+		// the executor of the underlying task already reports" — the
+		// self-declared verdict channel that reasoning depended on no longer
+		// exists, and specs/domains/verify-on-edit.md names no reason for the
+		// goal-loop suppression independent of that verdict protocol (its
+		// suppression-point listing carries no rationale at all). A goal
+		// turn's edits are ordinary CODE-task edits; the mode gate
+		// (verifyOnEditForMode) still suppresses CHAT runs.
 
 		toolCalls, execResult, terr := turnRunner(
-			tools.WithGoalStatusSink(WithGoalState(ctx, gs), sink),
-			turn, message, bb, availableTools, plansDir, conversationHistory, deps,
+			WithGoalState(ctx, gs),
+			turn, message, bb, availableTools, plansDir, turnHistory, deps,
 		)
 
 		// Mid-turn pause (universal signal): break, goal stays ACTIVE — the
 		// conductor already flushed the partial trajectory, so Resume seeds
 		// the checkpoint and continues the interrupted turn. Detected before
-		// the verdict/anti-spin logic so a paused idle turn is never
+		// the finish/anti-spin logic so a paused idle turn is never
 		// misclassified as blocked_idle.
 		if execResult != nil && execResult.Status == orchestration.ExecutionStatusPaused {
 			o.logInfo("goal_loop: paused by signal mid-turn (goal stays active)", "turn", gs.TurnCount)
@@ -668,157 +705,335 @@ func (o *Orchestrator) runGoalTurns(
 				// A retried turn reports progress like any other; `continue`
 				// skips only the tail budget check (already honoured above).
 				o.emitGoalProgress(ctx, gs)
-				o.emitGoalStatus(ctx, gs)
+				o.emitGoalStatus(ctx, gs, nil)
 				continue
 			}
 			o.logInfo("goal_loop: turn errored, halting as a resumable failure", "turn", turn, "attempts", consecutiveErrors, "budget_spent", budgetSpent, "error", terr)
-			o.emitGoalStatus(ctx, gs)
+			o.emitGoalStatus(ctx, gs, nil)
 			break
 		}
 		consecutiveErrors = 0
 		gs.LastError = ""
 		gs.LastErrorTyped = nil
 
-		// The rejection notice is one-shot: the marker rendered into THIS
-		// turn's prompt is cleared here; a new met attempt re-populates it
-		// below before emitGoalStatus.
-		gs.LastVerification = ""
-		gs.LastVerificationReason = ""
-		gs.LastVerificationEvidence = nil
+		// A turn that ended via `finish` (ExecutionStatusSuccess) is the
+		// turn's terminal and a met CLAIM: the finish answer is the final
+		// report, re-checked by the independent verifier. Any other
+		// non-errored outcome (a step-limit iteration, Status partial)
+		// simply hands control to the next iteration — the loop, not the
+		// agent, owns the turn boundary.
+		finished := execResult != nil && execResult.Status == orchestration.ExecutionStatusSuccess
 
-		// Read the agent's verdict (nil if declare_goal_status was not called).
-		if v := sink.Last(); v != nil {
-			gs.LastVerdict = v
-			if v.Status == "met" {
-				// Independent verification gate (specs/domains/goal-mode.md):
-				// "off" or a nil verifier terminates as met on the agent's
-				// word; otherwise the isolated verifier pass adjudicates —
-				// confirmed → met; rejected → a synthesized not_met verdict
-				// replaces the claim and the loop CONTINUES without re-charging
-				// the turn. A rejected met never terminates the goal as met.
-				verificationMode := o.config.GoalLoop.Verification
-				if verificationMode == "off" {
-					gs.LastVerification = "off"
-					gs.Status = goal.StatusMet
-					o.logInfo("goal_loop: goal met (verification off)", "turn", turn, "evidence", len(v.Evidence))
-					o.emitGoalStatus(ctx, gs)
-					break
-				}
-				verifier := o.resolveGoalVerifier()
-				if verifier == nil {
-					// Defensive: a nil seam with verification enabled counts
-					// as confirmed (same as "off").
-					gs.LastVerification = "confirmed"
-					gs.Status = goal.StatusMet
-					o.logInfo("goal_loop: goal met (no verifier configured)", "turn", turn, "evidence", len(v.Evidence))
-					o.emitGoalStatus(ctx, gs)
-					break
-				}
-				outcome, verr := verifier(ctx, gs, v, message, execResultOutput(execResult), bb, availableTools, deps)
-				// A pause inside the verification pass INTERRUPTED it — the
-				// condition was neither confirmed nor refuted. Suspend the
-				// request (goal stays ACTIVE, Resume re-runs verification);
-				// never synthesize not_met from an interrupted pass. Checked
-				// before the confirm/reject branches for exactly that reason.
-				if isPaused(verr) {
-					o.logInfo("goal_loop: verifier paused by signal (goal stays active)", "turn", turn)
-					paused = true
-					break
-				}
-				if outcome != nil && outcome.Confirmed {
-					gs.LastVerification = "confirmed"
-					// Keep the verifier's structured outcome next to the agent's
-					// own evidence (which stays on gs.LastVerdict.Evidence) so
-					// emitGoalStatus can carry WHY the goal was confirmed.
-					gs.LastVerificationReason = outcome.Reason
-					gs.LastVerificationEvidence = outcome.Evidence
-					gs.Status = goal.StatusMet
-					o.logInfo("goal_loop: goal met (verification confirmed)", "turn", turn, "evidence", len(v.Evidence))
-					o.emitGoalStatus(ctx, gs)
-					break
-				}
-				// Rejected: synthesize a not_met verdict carrying the rejection
-				// reason (visible to the next turn via renderGoalModeVolatile);
-				// the agent's original evidence is kept for context.
-				rejectReason := goalVerifierDefaultRejectReason
-				if outcome != nil && strings.TrimSpace(outcome.Reason) != "" {
-					rejectReason = outcome.Reason
-				}
-				gs.LastVerdict = &goal.Verdict{
-					Status:     "not_met",
-					Reason:     rejectReason,
-					Evidence:   v.Evidence,
-					DeclaredAt: time.Now(),
-				}
-				gs.LastVerification = "rejected"
-				if verr != nil {
-					o.logInfo("goal_loop: met verdict rejected by verifier (verifier error)", "turn", turn, "error", verr, "reason", rejectReason)
-				} else {
-					o.logInfo("goal_loop: met verdict rejected by verifier", "turn", turn, "reason", rejectReason)
-				}
-				// Fall through WITHOUT re-incrementing the turn counter (this
-				// turn already counted) so a rejected claim is retried next
-				// turn; goal_status is emitted by the bottom-of-loop pair —
-				// emitting here would double-emit (there is no break).
-			} else if v.Status == "blocked" {
+		// The anti-spin rule below needs to know whether the PRIOR
+		// iteration's claim was rejected; the rejection journal (persistent,
+		// cumulative) answers that — the most recent entry rejected the
+		// immediately-preceding iteration's claim.
+		rejectedLastTurn := gs.RejectedInPriorIteration(turn)
+
+		// adjudication carries THIS iteration's verification outcome into the
+		// bottom-of-loop goal_status emission (nil = no adjudication this
+		// iteration; the terminal branches emit directly with theirs).
+		var adjudication *goalVerification
+
+		if finished {
+			// Anti-spin v2: a finish with ZERO working tool calls immediately
+			// after a rejected claim is a spin loop (finish → reject →
+			// finish with no work between) — halt as blocked_idle instead of
+			// burning the remaining turns re-claiming the same no-work report.
+			if toolCalls == 0 && rejectedLastTurn {
 				gs.Status = goal.StatusBlockedIdle
-				o.logInfo("goal_loop: agent declared blocked", "turn", turn, "reason", v.Reason)
-				o.emitGoalStatus(ctx, gs)
+				o.logInfo("goal_loop: blocked_idle (finish with zero tool calls right after a rejected claim)", "turn", turn)
+				o.emitGoalStatus(ctx, gs, nil)
 				break
 			}
-			// "not_met" (or any other): keep iterating.
-		}
 
-		// Anti-spin: zero tool calls AND no verdict is an idle turn — halt as
-		// blocked_idle rather than spin. Exception (resume continuity): the
-		// first turn of a RESUMED loop tolerates idleness (the interrupted
-		// turn's work lives in the seeded checkpoint), bounded to that one
-		// turn; without budget headroom it still terminates as exhausted.
-		if toolCalls == 0 && sink.Last() == nil {
-			if firstResumedTurn {
-				if goalTurnBudgetSpent(gs) {
-					gs.Status = goal.StatusExhausted
-					o.logInfo("goal_loop: idle resumed turn with no budget headroom (exhausted)", "turn", turn)
-					o.emitGoalStatus(ctx, gs)
-					break
-				}
-				o.logInfo("goal_loop: idle first resumed turn tolerated (goal stays active)", "turn", turn)
-				o.emitGoalProgress(ctx, gs)
-				o.emitGoalStatus(ctx, gs)
-				continue
+			// The claimed verdict is synthesized from the finish report: the
+			// executor self-declares nothing — the report is an UNVERIFIED
+			// met claim the verification gate adjudicates.
+			v := &goal.Verdict{
+				Status:     "met",
+				Reason:     execResultOutput(execResult),
+				DeclaredAt: time.Now(),
 			}
-			gs.Status = goal.StatusBlockedIdle
-			o.logInfo("goal_loop: blocked_idle (zero tool calls, no verdict)", "turn", turn)
-			o.emitGoalStatus(ctx, gs)
-			break
+			gs.LastVerdict = v
+			// The iteration's final answer enters the accumulated trajectory
+			// BEFORE the verdict message: the next iteration (and a resumed
+			// run) sees [prior iterations' answers, verdict messages…] in
+			// order. A rejected claim keeps the answer for context — the
+			// verdict message that follows it names what was wrong.
+			if answer := execResultOutput(execResult); answer != "" {
+				gs.Conversation = append(gs.Conversation, llm.Message{Role: "assistant", Content: answer})
+			}
+			// Independent verification gate (specs/domains/goal-mode.md):
+			// "off" or a nil verifier terminates as met on the agent's
+			// word; otherwise the isolated verifier pass adjudicates —
+			// confirmed → met; rejected → a synthesized not_met verdict
+			// replaces the claim and the loop CONTINUES without re-charging
+			// the turn; blocked → the goal is unachievable as formulated and
+			// the loop HALTS as resumable-blocked (the ONLY path to a blocked
+			// completion). A rejected claim never terminates the goal as met.
+			verificationMode := o.config.GoalLoop.Verification
+			if verificationMode == "off" {
+				gs.Status = goal.StatusMet
+				o.logInfo("goal_loop: goal met (verification off)", "turn", turn)
+				o.emitGoalStatus(ctx, gs, &goalVerification{marker: "off"})
+				break
+			}
+			verifier := o.resolveGoalVerifier()
+			if verifier == nil {
+				// Defensive: a nil seam with verification enabled counts
+				// as confirmed (same as "off").
+				gs.Status = goal.StatusMet
+				o.logInfo("goal_loop: goal met (no verifier configured)", "turn", turn)
+				o.emitGoalStatus(ctx, gs, &goalVerification{marker: "confirmed"})
+				break
+			}
+			outcome, verr := verifier(ctx, gs, v, message, execResultOutput(execResult), bb, availableTools, deps)
+			// A pause inside the verification pass INTERRUPTED it — the
+			// condition was neither confirmed nor refuted. Suspend the
+			// request (goal stays ACTIVE, Resume re-runs verification);
+			// never synthesize not_met from an interrupted pass. Checked
+			// before the confirm/reject branches for exactly that reason.
+			if isPaused(verr) {
+				o.logInfo("goal_loop: verifier paused by signal (goal stays active)", "turn", turn)
+				paused = true
+				break
+			}
+			if outcome != nil && outcome.Confirmed {
+				gs.Status = goal.StatusMet
+				o.logInfo("goal_loop: goal met (verification confirmed)", "turn", turn)
+				// The verifier's structured outcome (reason + evidence)
+				// rides the goal_status snapshot so the UI shows WHY the
+				// goal was confirmed, next to the claimed report
+				// (gs.LastVerdict.Reason).
+				o.emitGoalStatus(ctx, gs, &goalVerification{marker: "confirmed", reason: outcome.Reason, evidence: outcome.Evidence})
+				break
+			}
+			// BLOCKED: the verifier judged the goal UNACHIEVABLE AS
+			// FORMULATED — the only route to a blocked completion. A
+			// resumable halt (blocked_idle: the user must reformulate the
+			// goal or remove the external blocker; Resume re-enters the
+			// loop), with the verdict message appended to the accumulated
+			// trajectory (a resumed run sees WHY the goal was judged
+			// unachievable) and persisted as a goal_verdict chat message.
+			// Deliberately NOT journaled into gs.Rejections: the journal
+			// counts rejected "met" claims (anti-spin + the progress line's
+			// rejected-K count), and unachievability is a different finding.
+			if outcome != nil && outcome.Blocked {
+				blockReason := goalVerifierDefaultBlockedReason
+				blockEvidence := v.Evidence
+				if strings.TrimSpace(outcome.Reason) != "" {
+					blockReason = outcome.Reason
+				}
+				if len(outcome.Evidence) > 0 {
+					blockEvidence = outcome.Evidence
+				}
+				gs.LastVerdict = &goal.Verdict{
+					Status:     "blocked",
+					Reason:     blockReason,
+					Evidence:   blockEvidence,
+					DeclaredAt: time.Now(),
+				}
+				blocked := goal.GoalRejection{
+					Attempt:  turn,
+					Reason:   blockReason,
+					Evidence: blockEvidence,
+					At:       time.Now(),
+				}
+				gs.Conversation = append(gs.Conversation, llm.Message{
+					Role:    "user",
+					Content: goalBlockedVerdictMessageText(blocked),
+				})
+				gs.Status = goal.StatusBlockedIdle
+				o.emitGoalVerdict(gs, blocked, "blocked")
+				o.emitGoalStatus(ctx, gs, &goalVerification{marker: "blocked"})
+				if verr != nil {
+					o.logInfo("goal_loop: goal blocked by verifier (verifier error)", "turn", turn, "error", verr, "reason", blockReason)
+				} else {
+					o.logInfo("goal_loop: goal blocked by verifier (unachievable as formulated)", "turn", turn, "reason", blockReason)
+				}
+				break
+			}
+			// Rejected: journal the rejection, append the verdict message to
+			// the accumulated trajectory (the persistent feedback the next
+			// iteration and every later iteration see — the review-loop
+			// pattern: feedback as a user message), and persist a chat
+			// message (goal_verdict) so the verdict is visible in the chat
+			// stream after a restart. The claimed report is kept for context.
+			rejectReason := goalVerifierDefaultRejectReason
+			rejectEvidence := v.Evidence
+			if outcome != nil {
+				if strings.TrimSpace(outcome.Reason) != "" {
+					rejectReason = outcome.Reason
+				}
+				if len(outcome.Evidence) > 0 {
+					rejectEvidence = outcome.Evidence
+				}
+			}
+			gs.LastVerdict = &goal.Verdict{
+				Status:     "not_met",
+				Reason:     rejectReason,
+				Evidence:   rejectEvidence,
+				DeclaredAt: time.Now(),
+			}
+			rejection := goal.GoalRejection{
+				Attempt:  turn,
+				Reason:   rejectReason,
+				Evidence: rejectEvidence,
+				At:       time.Now(),
+			}
+			gs.Rejections = append(gs.Rejections, rejection)
+			gs.Conversation = append(gs.Conversation, llm.Message{
+				Role:    "user",
+				Content: goalVerdictMessageText(rejection),
+			})
+			o.emitGoalVerdict(gs, rejection, "not_met")
+			adjudication = &goalVerification{marker: "rejected"}
+			if verr != nil {
+				o.logInfo("goal_loop: met claim rejected by verifier (verifier error)", "turn", turn, "error", verr, "reason", rejectReason)
+			} else {
+				o.logInfo("goal_loop: met claim rejected by verifier", "turn", turn, "reason", rejectReason)
+			}
+			// Fall through WITHOUT re-incrementing the turn counter (this
+			// turn already counted) so a rejected claim is retried next
+			// turn; goal_status is emitted by the bottom-of-loop pair —
+			// emitting here would double-emit (there is no break).
+		} else {
+			// Anti-spin: zero working tool calls WITHOUT a finish is an idle
+			// turn — halt as blocked_idle rather than spin. Exception (resume
+			// continuity): the first turn of a RESUMED loop tolerates idleness
+			// (the interrupted turn's work lives in the seeded checkpoint),
+			// bounded to that one turn; without budget headroom it still
+			// terminates as exhausted.
+			if toolCalls == 0 {
+				if firstResumedTurn {
+					if goalTurnBudgetSpent(gs) {
+						gs.Status = goal.StatusExhausted
+						o.logInfo("goal_loop: idle resumed turn with no budget headroom (exhausted)", "turn", turn)
+						o.emitGoalStatus(ctx, gs, nil)
+						break
+					}
+					o.logInfo("goal_loop: idle first resumed turn tolerated (goal stays active)", "turn", turn)
+					o.emitGoalProgress(ctx, gs)
+					o.emitGoalStatus(ctx, gs, nil)
+					continue
+				}
+				gs.Status = goal.StatusBlockedIdle
+				o.logInfo("goal_loop: blocked_idle (zero tool calls, no finish)", "turn", turn)
+				o.emitGoalStatus(ctx, gs, nil)
+				break
+			}
+			// A step-limit iteration (or any other unfinished outcome) with
+			// real work done: keep iterating — the next turn continues with
+			// the accumulated context. The iteration's partial output (the
+			// model's latest progress text) enters the accumulated trajectory
+			// so consecutive unfinished iterations are not amnesiac about
+			// each other; an empty partial contributes nothing.
+			if partial := execResultOutput(execResult); partial != "" {
+				gs.Conversation = append(gs.Conversation, llm.Message{
+					Role: "assistant",
+					Content: fmt.Sprintf(
+						"[Goal iteration %d reached its step limit — partial progress, not a final answer]:\n%s",
+						turn, partial),
+				})
+			}
 		}
 
 		if goalTurnBudgetSpent(gs) {
 			gs.Status = goal.StatusExhausted
 			o.logInfo("goal_loop: turn budget exhausted", "turn", gs.TurnCount, "max", gs.Budget.MaxTurns)
-			o.emitGoalStatus(ctx, gs)
+			o.emitGoalStatus(ctx, gs, adjudication)
 			break
 		}
 
 		o.emitGoalProgress(ctx, gs)
-		o.emitGoalStatus(ctx, gs)
+		o.emitGoalStatus(ctx, gs, adjudication)
 	}
 	return gs, paused
 }
 
-// execResultOutput extracts the met turn's work product (Summary preferred —
-// a stop-tool turn's Output holds only the verdict confirmation; falls back
-// to Output; nil → ""). The verifier seeds it onto its fresh blackboard via
-// SetFinalResult so its read_final_result returns the real work. See
-// specs/domains/goal-mode.md (independent verification).
+// appendGoalConversation composes the history one goal iteration sees: the
+// entry snapshot (the session's prior dialogue) followed by the goal run's
+// accumulated trajectory. The result is a fresh slice — neither input is
+// mutated (buildConductorDeps stores the slice, so aliasing the entry
+// snapshot would let a later append corrupt it).
+func appendGoalConversation(entry, conversation []llm.Message) []llm.Message {
+	if len(conversation) == 0 {
+		return entry
+	}
+	combined := make([]llm.Message, 0, len(entry)+len(conversation))
+	combined = append(combined, entry...)
+	combined = append(combined, conversation...)
+	return combined
+}
+
+// goalVerification is one adjudication outcome of a "met" claim, threaded
+// from the verification gate into the goal_status emission at exactly the
+// beat where the adjudication happened. The marker is "confirmed" |
+// "rejected" | "blocked" | "off"; reason and evidence carry the verifier's
+// structured outcome on confirmation (the blocked verdict's reason rides the
+// verdict payload — gs.LastVerdict — instead).
+type goalVerification struct {
+	marker   string
+	reason   string
+	evidence []goal.GoalEvidence
+}
+
+// goalVerdictMessageText renders the rejection's verdict message — the
+// persistent feedback the verifier's rejection hands to the NEXT iteration
+// (appended to the accumulated trajectory as a user message, mirroring the
+// review-loop feedback pattern) and persisted as a goal_verdict chat message.
+// Evidence references point at the concrete artifacts the verifier inspected.
+func goalVerdictMessageText(r goal.GoalRejection) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "The independent verifier rejected attempt %d: %s. Address these findings before your next `finish` — re-submitting the same report without new work will be rejected again.", r.Attempt, r.Reason)
+	appendGoalEvidenceRefs(&b, r.Evidence)
+	return b.String()
+}
+
+// goalBlockedVerdictMessageText renders the blocked verdict's message: the
+// loop HALTS as resumable-blocked on it, so the message addresses the USER
+// (what makes the goal unachievable, what would unblock it) while still
+// entering the accumulated trajectory — a RESUMED run sees the assessment
+// and knows the judgment it must answer with new information, not a
+// re-submission of the same claim.
+func goalBlockedVerdictMessageText(r goal.GoalRejection) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "The independent verifier assessed the goal as BLOCKED: %s. The goal cannot be met as formulated — user action is required to reformulate the goal or remove the blocker. Resume the goal only after the blocker is addressed.", r.Reason)
+	appendGoalEvidenceRefs(&b, r.Evidence)
+	return b.String()
+}
+
+// appendGoalEvidenceRefs renders a verdict message's evidence references —
+// the concrete artifacts the verifier inspected, one bullet per entry.
+func appendGoalEvidenceRefs(b *strings.Builder, evidence []goal.GoalEvidence) {
+	for _, ev := range evidence {
+		if ev.Summary != "" {
+			fmt.Fprintf(b, "\n- %s %s — %s", ev.Type, ev.Ref, ev.Summary)
+		} else {
+			fmt.Fprintf(b, "\n- %s %s", ev.Type, ev.Ref)
+		}
+	}
+}
+
+// execResultOutput extracts the turn's work product: the FULL finish answer
+// (Output — the finish tool's answer argument, the executor's final report)
+// preferred; Summary (the model's final assistant text on a host stop-tool
+// run) only when Output is empty; nil → "". The work product is what the
+// claimed verdict's reason renders into the directive, what the accumulated
+// trajectory keeps per finished iteration, and what the verifier seeds onto
+// its fresh blackboard via SetFinalResult so its read_final_result returns
+// the real work — the finish answer itself, never the Summary preamble that
+// precedes a stop-tool call. See specs/domains/goal-mode.md (independent
+// verification).
 func execResultOutput(r *orchestration.ExecutionResult) string {
 	if r == nil {
 		return ""
 	}
-	if r.Summary != "" {
-		return r.Summary
+	if r.Output != "" {
+		return r.Output
 	}
-	return r.Output
+	return r.Summary
 }
 
 // defaultGoalTurnRunner runs ONE goal-loop turn via the real Conductor over
@@ -907,10 +1122,17 @@ func (o *Orchestrator) goalLoopResult(output string, bb orchestration.Blackboard
 
 // emitGoalStatus emits the dedicated goal_status session event — its own type
 // (not the phase-discriminated `service` channel) so the frontend's live
-// subscription reliably reaches the goal store. Payload contract (verdict,
-// verification marker/evidence, created_at identity): specs/domains/goal-mode.md
-// (events) and specs/contracts/event-catalog.md.
-func (o *Orchestrator) emitGoalStatus(_ context.Context, gs *goal.GoalState) {
+// subscription reliably reaches the goal store. The verification outcome
+// (marker + the verifier's reason/evidence on confirmation) is threaded in
+// ONLY at the beat where a "met" claim was adjudicated — a nil verification
+// means this snapshot carries no fresh adjudication. The payload also carries
+// the rejection journal (`rejections`, the cumulative per-attempt findings of
+// the verifier's rejections) and the adjudication counter (`attempt`, the
+// number of rejected "met" claims so far — the "rejected K" progress count).
+// Payload contract (verdict, verification marker/evidence, created_at
+// identity, rejections/attempt):
+// specs/domains/goal-mode.md (events) and specs/contracts/event-catalog.md.
+func (o *Orchestrator) emitGoalStatus(_ context.Context, gs *goal.GoalState, verification *goalVerification) {
 	data := map[string]any{
 		"status":            string(gs.Status),
 		"turn":              gs.TurnCount,
@@ -928,14 +1150,73 @@ func (o *Orchestrator) emitGoalStatus(_ context.Context, gs *goal.GoalState) {
 		data["reason"] = gs.LastVerdict.Reason
 		data["evidence"] = gs.LastVerdict.Evidence
 	}
-	if v := gs.LastVerification; v == "confirmed" || v == "rejected" || v == "off" {
-		data["verification"] = v
+	// Rejection journal + adjudication counter: the iteration counter over
+	// adjudicated "met" claims (rejected attempts) and the per-attempt
+	// findings. The journal rides EVERY snapshot (not just the adjudication
+	// beat) so the goal store rebuilds the verifier's history on a reload;
+	// blocked verdicts are deliberately absent (the journal counts rejected
+	// claims only — unachievability is a different finding).
+	data["attempt"] = len(gs.Rejections)
+	if len(gs.Rejections) > 0 {
+		journal := make([]map[string]any, 0, len(gs.Rejections))
+		for _, r := range gs.Rejections {
+			entry := map[string]any{
+				"attempt": r.Attempt,
+				"reason":  r.Reason,
+				"at":      r.At.UnixMilli(),
+			}
+			if len(r.Evidence) > 0 {
+				entry["evidence"] = r.Evidence
+			}
+			journal = append(journal, entry)
+		}
+		data["rejections"] = journal
 	}
-	if gs.LastVerification == "confirmed" {
-		data["verification_reason"] = gs.LastVerificationReason
-		data["verification_evidence"] = gs.LastVerificationEvidence
+	if verification != nil {
+		switch verification.marker {
+		case "confirmed", "rejected", "off", "blocked":
+			data["verification"] = verification.marker
+		}
+		if verification.marker == "confirmed" {
+			data["verification_reason"] = verification.reason
+			data["verification_evidence"] = verification.evidence
+		}
 	}
 	o.emitter.GoalStatus(data)
+}
+
+// emitGoalVerdict persists the verifier's verdict as a dedicated goal_verdict
+// session event: the payload carries the full verdict message text (mirroring
+// what the accumulated trajectory injects into the next iteration's context)
+// plus the structured verdict entry. The verdict argument is the payload's
+// outcome value — "not_met" for a rejection, "blocked" for an unachievability
+// verdict (the loop halts resumable-blocked on it). `created_at` is the goal
+// run's identity stamp (GoalState.CreatedAt, the same stamp goal_status
+// carries): attempt numbers reset per goal run, so the frontend's
+// deterministic verdict-card id (`goal-verdict-{created_at}-{attempt}`)
+// keys on BOTH — without the stamp a second goal run in the same session
+// would overwrite the first run's same-attempt verdict card. The session
+// event persister stores it as a chat message row (role goal_verdict,
+// metadata kind goal_verdict) so the verdict survives a restart and renders
+// in the chat stream — a persistent message, not a one-shot prompt line. See
+// specs/domains/goal-mode.md.
+func (o *Orchestrator) emitGoalVerdict(gs *goal.GoalState, r goal.GoalRejection, verdict string) {
+	text := goalVerdictMessageText(r)
+	if verdict == "blocked" {
+		text = goalBlockedVerdictMessageText(r)
+	}
+	data := map[string]any{
+		"kind":       "goal_verdict",
+		"verdict":    verdict,
+		"attempt":    r.Attempt,
+		"turn":       gs.TurnCount,
+		"created_at": gs.CreatedAt.UnixMilli(),
+		"condition":  gs.Condition,
+		"reason":     r.Reason,
+		"evidence":   r.Evidence,
+		"text":       text,
+	}
+	o.emitter.GoalVerdict(data)
 }
 
 // emitGoalProgress emits the dedicated goal_progress event (mid-loop
@@ -973,29 +1254,6 @@ func (c *countingToolExec) GetToolSource(name string) string { return c.inner.Ge
 func (c *countingToolExec) IsToolUntrusted(name string) bool { return c.inner.IsToolUntrusted(name) }
 func (c *countingToolExec) CacheStrategy(ctx context.Context, name string, input json.RawMessage) sdktools.CacheMode {
 	return c.inner.CacheStrategy(ctx, name, input)
-}
-
-// ----------------------------------------------------------------------------
-// Goal status sink (in-memory implementation)
-// ----------------------------------------------------------------------------
-
-// memGoalStatusSink holds the most recent declare_goal_status verdict;
-// Last returns nil until one is declared.
-type memGoalStatusSink struct {
-	mu      sync.Mutex
-	verdict *goal.Verdict
-}
-
-func (s *memGoalStatusSink) Declare(v goal.Verdict) {
-	s.mu.Lock()
-	s.verdict = &v
-	s.mu.Unlock()
-}
-
-func (s *memGoalStatusSink) Last() *goal.Verdict {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.verdict
 }
 
 // ----------------------------------------------------------------------------
@@ -1062,8 +1320,8 @@ var verifierMutatingToolNames = map[string]struct{}{
 // builtins the SDK does not export constants for.
 var verifierExcludedToolNames = map[string]struct{}{
 	// Goal-control / coordination tools.
-	"declare_goal_status": {}, ToolDeclareStepComplete: {},
-	"declare_plan": {}, "execute_plan": {}, "delegate": {}, ToolSubAgent: {},
+	ToolDeclareStepComplete: {},
+	"declare_plan":          {}, "execute_plan": {}, "delegate": {}, ToolSubAgent: {},
 	"propose_goal": {}, "reflect": {}, "cancel_delegation": {},
 	ToolWaitForOne: {}, ToolWaitForAll: {},
 }
@@ -1073,8 +1331,8 @@ var verifierExcludedToolNames = map[string]struct{}{
 // verifier can delegate a fresh read-only run of the goal's process.
 var verifierReDerivationExcludedToolNames = map[string]struct{}{
 	// Goal-control / coordination tools — MINUS delegate.
-	"declare_goal_status": {}, ToolDeclareStepComplete: {},
-	"declare_plan": {}, "execute_plan": {}, ToolSubAgent: {},
+	ToolDeclareStepComplete: {},
+	"declare_plan":          {}, "execute_plan": {}, ToolSubAgent: {},
 	"propose_goal": {}, "reflect": {}, "cancel_delegation": {},
 	ToolWaitForOne: {}, ToolWaitForAll: {},
 }
@@ -1130,6 +1388,29 @@ func verifierReDerivationToolFilter(all []sdktools.ToolDescriptor, disabled map[
 	return buildVerifierToolset(all, disabled, verifierReDerivationExcludedToolNames, true)
 }
 
+// renderPriorRejections formats the goal's rejection journal for the
+// {prior_rejections} placeholder: every verifier rejection of a prior "met"
+// claim (attempt, reason, evidence refs), most recent last. An empty journal
+// renders an explicit no-prior-rejections note so the directive never carries
+// the raw marker and the section reads truthfully on a first verification.
+func renderPriorRejections(rejections []goal.GoalRejection) string {
+	if len(rejections) == 0 {
+		return "(No prior rejections — this is the first adjudication of a \"met\" claim for this goal.)"
+	}
+	var b strings.Builder
+	for _, r := range rejections {
+		fmt.Fprintf(&b, "- Attempt %d rejected: %s\n", r.Attempt, strings.TrimSpace(r.Reason))
+		for _, ev := range r.Evidence {
+			if ev.Summary != "" {
+				fmt.Fprintf(&b, "  - %s %s — %s\n", ev.Type, ev.Ref, ev.Summary)
+			} else {
+				fmt.Fprintf(&b, "  - %s %s\n", ev.Type, ev.Ref)
+			}
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
 // renderReportedEvidence formats the agent's self-reported verdict for the
 // {reported_evidence} placeholder: UNVERIFIED claims the verifier must
 // re-check — presented, never vouched for. A nil verdict yields a placeholder
@@ -1156,12 +1437,15 @@ func renderReportedEvidence(verdict *goal.Verdict) string {
 // defaultGoalVerifier is the production independent verifier: an ISOLATED
 // Conductor pass on the same complexity-derived step budget as a working turn,
 // reporting through declare_verification into a fresh memVerificationSink. It
-// runs on a FRESH blackboard seeded with the met turn's work product
-// (execResultOutput → SetFinalResult); directive + toolset follow
-// gs.VerificationMode; a pass ending without a verdict is a REJECT; a
-// cooperative pause inside the pass returns the agent.ErrPaused sentinel (nil
-// outcome) so an interrupted verification is never misread as a rejection — a
-// CONFIRMED verdict still wins. See specs/domains/goal-mode.md.
+// runs on a FRESH blackboard seeded with the met turn's work product — the
+// FULL finish answer (execResultOutput → SetFinalResult, so read_final_result
+// returns the executor's final report itself); its directive is seeded with
+// the claimed verdict's reported evidence (the full report rides the claim's
+// Reason) and the goal's rejection journal ({prior_rejections}); directive +
+// toolset follow gs.VerificationMode; a pass ending without a verdict is a
+// REJECT; a cooperative pause inside the pass returns the agent.ErrPaused
+// sentinel (nil outcome) so an interrupted verification is never misread as a
+// rejection — a CONFIRMED verdict still wins. See specs/domains/goal-mode.md.
 func (o *Orchestrator) defaultGoalVerifier(
 	ctx context.Context,
 	gs *goal.GoalState,
@@ -1213,15 +1497,19 @@ func (o *Orchestrator) defaultGoalVerifier(
 		catalog: tools.CatalogFromDescriptors(verifierTools),
 	}
 	// Single mode→directive mapping in the prompts layer — the verbose and
-	// Lite branches cannot drift apart.
+	// Lite branches cannot drift apart. The directive carries the claimed
+	// verdict's rendered evidence (the full finish report rides the claimed
+	// verdict's Reason) and the goal's rejection journal: the verifier judges
+	// the current claim knowing every prior rejection's findings.
 	evidence := renderReportedEvidence(verdict)
+	priorRejections := renderPriorRejections(gs.Rejections)
 	directive := prompts.GoalVerificationDirectiveByMode(
-		gs.VerificationMode, gs.Condition, gs.VerifyClause, evidence,
+		gs.VerificationMode, gs.Condition, gs.VerifyClause, evidence, priorRejections,
 	)
 	// Lite counterpart: swapped in only when the model-profile Lite profile is
 	// active; otherwise the verbose directive above is used verbatim.
 	liteDirective := prompts.GoalVerificationLiteDirectiveByMode(
-		gs.VerificationMode, gs.Condition, gs.VerifyClause, evidence,
+		gs.VerificationMode, gs.Condition, gs.VerifyClause, evidence, priorRejections,
 	)
 	deps.systemPromptOverride = func(ctx context.Context, msg string, modelMeta llm.ModelMetadata) string {
 		return buildSpecializedSystemPromptWithLite(ctx, msg, modelMeta, directive, liteDirective)
@@ -1299,6 +1587,5 @@ func (o *Orchestrator) resolveGoalVerifier() func(ctx context.Context, gs *goal.
 // compile-time assertions that the wrappers satisfy their interfaces.
 var (
 	_ agent.ToolExecutor     = (*countingToolExec)(nil)
-	_ tools.GoalStatusSink   = (*memGoalStatusSink)(nil)
 	_ tools.VerificationSink = (*memVerificationSink)(nil)
 )

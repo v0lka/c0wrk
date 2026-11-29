@@ -55,7 +55,6 @@ Tools tagged `ToolGroup: sdktools.GroupSystem` bypass ALL policy checks, judge e
 - `declare_plan` — publishes an execution plan
 - `execute_plan` — begins executing a declared plan
 - `propose_goal` — proposes a goal for user sign-off
-- `declare_goal_status` — declares self-evaluation verdict on the active goal
 - `declare_verification` — declares the independent verifier's verdict on the active goal
 - `reflect` — triggers reflection on the current trajectory
 - `batch` — executes multiple tool calls sequentially

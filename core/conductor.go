@@ -415,11 +415,6 @@ type conductorDeps struct {
 	// nudge: one-shot resume nudge delivered as the final user message of the
 	// next LLM call; empty on fresh tasks.
 	nudge string
-
-	// stopTools: ordinary tools that terminate the run on success — the goal
-	// loop sets declare_goal_status so turns end at the verdict (turn budget).
-	// Empty = no-op (goal-mode.md).
-	stopTools []string
 }
 
 // conductorLauncher implements tools.DelegationLauncher by building a fresh
@@ -1139,10 +1134,9 @@ func subagentCtx(ctx context.Context) context.Context {
 	ctx = tools.WithReflectionRunner(ctx, nil)
 	ctx = tools.WithPlanChecker(ctx, nil)
 	ctx = orchestration.WithDelegationRegistry(ctx, nil)
-	// Goal-loop sinks: defense in depth behind resolveTaskTools (the verifier
+	// Goal-loop sink: defense in depth behind resolveTaskTools (the verifier
 	// itself does not run through subagentCtx — its re-derivation subagent
-	// SHOULD land here with sinks cleared).
-	ctx = tools.WithGoalStatusSink(ctx, nil)
+	// SHOULD land here with the sink cleared).
 	ctx = tools.WithVerificationSink(ctx, nil)
 	ctx = WithGoalState(ctx, nil)
 	ctx = WithAvailableAgents(ctx, nil)
@@ -1313,14 +1307,12 @@ func (l *conductorLauncher) redelegTaskCtx(ctx context.Context, childReg *tools.
 	taskCtx = WithAvailableAgents(taskCtx, nil)
 	taskCtx = WithUserAgents(taskCtx, nil)
 	// Clear the goal-loop state (class 3 of subagentCtx): the goal-turn
-	// completion directive names declare_goal_status, which this subagent's
-	// toolset does not contain.
+	// protocol belongs to the goal loop's executor, not this subagent.
 	taskCtx = WithGoalState(taskCtx, nil)
-	// Clear the goal-loop sinks: a redelegating subagent holds
-	// delegate/cancel_delegation but must still never write goal-status or
-	// verification verdicts (resolveTaskTools strips the goal tools from its
+	// Clear the verification sink: a redelegating subagent holds
+	// delegate/cancel_delegation but must still never write verification
+	// verdicts (resolveTaskTools strips the goal tools from its
 	// toolset; this is the second layer).
-	taskCtx = tools.WithGoalStatusSink(taskCtx, nil)
 	taskCtx = tools.WithVerificationSink(taskCtx, nil)
 	// Detach the trajectory store (see subagentCtx): without this override the
 	// redelegating subagent would sync its own step list into the delegating
@@ -2141,9 +2133,32 @@ func (t *planStepEventTranslator) ToolResultWithKind(stepNum, callIdx, resultLen
 	t.ToolResult(stepNum, callIdx, resultLen, preview, isError)
 }
 
-// The plan-step translator must itself satisfy the executor's kind seam — see
-// ToolResultWithKind.
-var _ agent.ToolResultKindEvents = (*planStepEventTranslator)(nil)
+// ToolResultWithImages forwards the result's typed class AND per-image UI
+// payloads when the scoped emitter implements sp4rk's richest result seam,
+// degrading to the kind seam and then the base call. The translator itself
+// must implement the richest seam — the executor checks the OUTERMOST
+// emitter, so a translator carrying only the kind seam silently starves the
+// host's `tool_result` event of the `images` payload and no thumbnail ever
+// renders for a plan-step result (ADR-138). Mirrors loggingEmitter's
+// forwarding.
+func (t *planStepEventTranslator) ToolResultWithImages(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind, images []llm.ContentBlock) {
+	if withImages, ok := t.Emitter.(agent.ToolResultImagesEvents); ok {
+		withImages.ToolResultWithImages(stepNum, callIdx, resultLen, preview, isError, kind, images)
+		return
+	}
+	if withKind, ok := t.Emitter.(agent.ToolResultKindEvents); ok {
+		withKind.ToolResultWithKind(stepNum, callIdx, resultLen, preview, isError, kind)
+		return
+	}
+	t.ToolResult(stepNum, callIdx, resultLen, preview, isError)
+}
+
+// The plan-step translator must itself satisfy the executor's richest result
+// seam — see ToolResultWithImages (it also carries the kind seam below).
+var (
+	_ agent.ToolResultKindEvents   = (*planStepEventTranslator)(nil)
+	_ agent.ToolResultImagesEvents = (*planStepEventTranslator)(nil)
+)
 
 // scopePlanStepEvents: a planStepEventTranslator over the WithPlanStepID-scoped
 // emitter + root; NoopEvents when the emitter cannot scope.
@@ -2677,7 +2692,6 @@ func RunConductor(
 		ToolCallTimeoutExemptTools: deps.toolCallTimeoutExempt,
 		VerifyOnEdit:               deps.verifyOnEdit,
 		VerifyOnEditMaxOutputChars: deps.verifyOnEditMaxOutputChars,
-		StopTools:                  deps.stopTools,
 	}
 
 	var events agent.Events = &agent.NoopEvents{}

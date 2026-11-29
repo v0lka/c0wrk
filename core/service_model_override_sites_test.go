@@ -341,7 +341,7 @@ func TestServiceModelOverride_CompactionOrchestrator_PinReachesSummarize(t *test
 func TestServiceModelOverride_GoalSuggest_PinsRequestReasoningAndTelemetry(t *testing.T) {
 	capture := &recordCapture{}
 	set := serviceOverrideSetFor(t, "goal_suggest", "openai/gpt-4o")
-	mock := &mockLLMCaller{responses: []*llm.ChatResponse{{Message: llm.Message{Content: `{"suggest": true, "explicit_criteria": true, "reason": "pinned"}`}}}}
+	mock := &mockLLMCaller{responses: []*llm.ChatResponse{{Message: llm.Message{Content: `{"suggest": true, "explicit_criteria": true, "verification_shape": "re_derivation", "reason": "pinned"}`}}}}
 
 	verdict, err := suggestGoalModeWithCaller(context.Background(), mock, newServiceMetrics(), slog.New(capture), "qwen3:8b", set, "multi-step objective", nil)
 	if err != nil {

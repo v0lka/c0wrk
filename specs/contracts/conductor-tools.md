@@ -50,7 +50,7 @@ return &DelegateTool{
 }
 // system-group c0wrk tools: delegate, cancel_delegation, wait, wait_for_one,
 // wait_for_all, declare_plan, execute_plan, reflect, propose_goal,
-// declare_goal_status, declare_verification, ask_user, declare_step_complete
+// declare_verification, ask_user, declare_step_complete
 // (see builtins.md catalog)
 ```
 
@@ -268,15 +268,16 @@ Direction: Conductor → `reflect` tool → `core/tools.ReflectionRunner` (`cond
 
 ### Goal-Mode Tools
 
-Three additional system-group tools exist ONLY for goal mode (registered in `core/tools/builtin_registration.go`, listed in `goalModeTools` in `core/tools/registry.go`). They are offered to the goal-loop Conductor and the independent verifier only — `HandleMessage`/`Resume` strip them from the Conductor's available-tool list on the non-goal path, and `resolveTaskTools` strips them from EVERY delegated subagent toolset (via `stripSubagentTools`, even when the `system` group is granted explicitly). `subagentCtx` (and the redelegating path) additionally clear the goal-status/verification sinks, so a task subagent can neither see nor reach the goal loop's verdict channels; the verifier keeps `declare_verification` because `verifierToolFilter`/`verifierReDerivationToolFilter` build its toolset from the raw registry list, not via `resolveTaskTools`.
+Two system-group tools exist ONLY for goal mode (registered in `core/tools/builtin_registration.go`, listed in `goalModeTools` in `core/tools/registry.go`). They are offered to the goal-loop Conductor and the independent verifier only — `HandleMessage`/`Resume` strip them from the Conductor's available-tool list on the non-goal path, and `resolveTaskTools` strips them from EVERY delegated subagent toolset (via `stripSubagentTools`, even when the `system` group is granted explicitly). `subagentCtx` (and the redelegating path) additionally clears the verification sink, so a task subagent can neither see nor reach the verifier's verdict channel; the verifier keeps `declare_verification` because `verifierToolFilter`/`verifierReDerivationToolFilter` build its toolset from the raw registry list, not via `resolveTaskTools`. The agent-side self-evaluation verdict channel (`declare_goal_status` and its `GoalStatusSink`) was removed by [../decisions/139-goal-generator-verifier-cycle.md](../decisions/139-goal-generator-verifier-cycle.md): the working agent ends an iteration with the ordinary `finish` tool, and its report is the met claim the verifier adjudicates.
 
 | Tool | Input | Purpose |
 | ---- | ----- | ------- |
 | `propose_goal` | `{condition, verify, verification_mode}` | Submit a candidate `{condition, verify}` goal for user sign-off (derivation phase). Blocks until the user approves (optionally with edits to `condition`/`verify`/`verification_mode`) or cancels. Resolves via the `goal_proposal` event + `goal_proposal_response` frontend→backend event (or the `ConfirmGoal`/`CancelGoal` RPC), funnelled through a single desktop resolver. `verification_mode` is `executable` (default) or `re_derivation` |
-| `declare_goal_status` | `{status, evidence[], reason}` | The agent's self-evaluation verdict. `status` is `met` (requires concrete `evidence`), `not_met` (keep working), or `blocked` (needs external input). Single channel through which the goal loop learns the agent's structured verdict |
-| `declare_verification` | `{confirmed, reason, evidence[]}` | The independent verifier's verdict (`re_derivation` mode). Single channel through which the verification pass reports `{confirmed, reason, evidence}`. `confirmed: true` requires concrete evidence |
+| `declare_verification` | `{confirmed, blocked, reason, evidence[]}` | The independent verifier's verdict — the goal loop's single verdict channel (both verification modes). `confirmed: true` requires concrete evidence; `blocked: true` (mutually exclusive with `confirmed`, requires a non-empty `reason`) asserts the goal is unachievable as formulated. A pass that ends without a declaration is treated by the loop as a reject |
 
-All three bypass policy and judge (they are internal). They are NOT in `conductorOnlyToolNames` — their availability is gated by goal mode, not by the conductor/subagent split. See [../domains/goal-mode.md](../domains/goal-mode.md).
+Both bypass policy and judge (they are internal). They are NOT in `conductorOnlyToolNames` — their availability is gated by goal mode, not by the conductor/subagent split. See [../domains/goal-mode.md](../domains/goal-mode.md).
+
+**`finish` semantics in goal mode ([../decisions/139-goal-generator-verifier-cycle.md](../decisions/139-goal-generator-verifier-cycle.md)).** A goal iteration ends when its Conductor run ends: `finish` terminates the run and its report is the iteration's met claim — the loop synthesizes the claim from the report (`execResultOutput`: `Output` first, `Summary` as fallback) and the independent verifier adjudicates it (confirmed → `met`; rejected → the loop continues with the verdict message in the accumulated trajectory; blocked → a resumable `blocked_idle` halt). A step-limit iteration with working tool calls hands control to the next iteration. The goal executor receives the Conductor's standard completion block (plan-context on a fresh iteration, single-step `finish` on a resumed one) — no goal-specific completion directive; a `finish` with zero working tool calls immediately after a rejected claim is the anti-spin `blocked_idle` halt (see [../domains/goal-mode.md](../domains/goal-mode.md)).
 
 ## Error Propagation
 
@@ -298,6 +299,7 @@ All three bypass policy and judge (they are internal). They are NOT in `conducto
 | `reflect` scope/`delegation_id` contract violation | Tool result `isError: true` with `ErrorKind: invalid_call`. |
 | `reflect` LLM call failure | Tool result `isError: true` (zero `ErrorKind`); Conductor may proceed without reflection. |
 | `declare_step_complete` without `step_id` | Tool result `isError: true` with `ErrorKind: invalid_call`; the callback is not reached. |
+| `declare_verification` contract violation (`confirmed` and `blocked` together, `blocked` without a non-empty `reason`, `confirmed` without evidence, incomplete evidence entries) | Tool result `isError: true` with `ErrorKind: invalid_call`; the sink is not reached, the verdict is discarded, and the pass may declare again. |
 | `cancel_delegation` with an empty `id` | Tool result `isError: true` with `ErrorKind: invalid_call`. |
 | `cancel_delegation` on unknown ID | Tool result `isError: true` (zero `ErrorKind`; no-op otherwise). |
 | `wait_for_one` / `wait_for_all` on an unknown id (or several) | Tool result `isError: true`, **zero** `ErrorKind` (execution class), naming EVERY unknown id in one message; nothing waits. |

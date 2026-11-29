@@ -7,8 +7,8 @@ import { useModelProfilesGateStore } from '@/stores/modelProfilesGateStore'
  * Tools variant is engaged. The essential-tools narrowing is applied only to
  * the non-goal Conductor path and the E2S branch (both run after goal mode's
  * early return), so it never narrows a goal run; if it were applied to a goal
- * run it would hide the goal-loop tooling (propose_goal, declare_goal_status,
- * declare_verification) and make the loop unrunnable — which is why goal mode
+ * run it would hide the goal-loop tooling (propose_goal, declare_verification)
+ * and make the loop unrunnable — which is why goal mode
  * is refused while the narrowing is active.
  *
  * Two DISTINCT booleans govern this and both must hold:

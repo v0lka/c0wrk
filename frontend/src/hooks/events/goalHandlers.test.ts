@@ -2,8 +2,8 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { useGoalStore } from '@/stores/goalStore'
 import { useChatStore } from '@/stores/chatStore'
-import { handleGoalStatusEvent } from './goalHandlers'
-import type { GoalStatusData } from '@/types/events'
+import { handleGoalStatusEvent, handleGoalVerdictEvent } from './goalHandlers'
+import type { GoalStatusData, GoalVerdictData } from '@/types/events'
 
 const SESSION = 'sess-evidence'
 
@@ -132,5 +132,141 @@ describe('handleGoalStatusEvent — chat turn-transition notification', () => {
     const messages = useChatStore.getState().messages[SESSION] ?? {}
     const statusMsg = Object.values(messages).find(m => m.type === 'status')
     expect(statusMsg).toBeUndefined()
+  })
+})
+
+describe('handleGoalVerdictEvent — persistent verdict message', () => {
+  beforeEach(() => {
+    useChatStore.getState().setMessages(SESSION, [])
+  })
+
+  it('adds a goal_verdict chat card carrying the full verdict message', () => {
+    const data: GoalVerdictData = {
+      kind: 'goal_verdict',
+      verdict: 'not_met',
+      attempt: 2,
+      turn: 2,
+      created_at: 1724073600000,
+      condition: 'ship it',
+      reason: 'the build is red',
+      evidence: [{ type: 'command', ref: 'make test', summary: 'fails' }],
+      text: 'The independent verifier rejected attempt 2: the build is red. Address these findings before your next `finish`.',
+    }
+    handleGoalVerdictEvent(SESSION, data)
+
+    const messages = useChatStore.getState().messages[SESSION] ?? {}
+    const verdictMsg = Object.values(messages).find(m => m.type === 'goal_verdict')
+    expect(verdictMsg).toBeDefined()
+    // The message id is deterministic per goal run + rejected attempt so the
+    // live card and the reloaded history row dedupe.
+    expect(verdictMsg!.id).toBe('goal-verdict-1724073600000-2')
+    expect(verdictMsg!.content).toContain('rejected attempt 2')
+    expect(verdictMsg!.content).toContain('the build is red')
+    // The metadata keeps the structured payload for the reload path (the
+    // goal-run identity stamp included — buildHistoryId keys on it).
+    expect((verdictMsg!.metadata as Record<string, unknown>).kind).toBe('goal_verdict')
+    expect((verdictMsg!.metadata as Record<string, unknown>).attempt).toBe(2)
+    expect((verdictMsg!.metadata as Record<string, unknown>).created_at).toBe(1724073600000)
+  })
+
+  it('re-emitting the same verdict does not stack cards (id stability)', () => {
+    const data: GoalVerdictData = {
+      kind: 'goal_verdict',
+      verdict: 'not_met',
+      attempt: 1,
+      turn: 1,
+      created_at: 1724073600000,
+      condition: 'ship it',
+      reason: 'nope',
+      evidence: [],
+      text: 'The independent verifier rejected attempt 1: nope.',
+    }
+    handleGoalVerdictEvent(SESSION, data)
+    handleGoalVerdictEvent(SESSION, data)
+
+    const messages = useChatStore.getState().messages[SESSION] ?? {}
+    const verdictMsgs = Object.values(messages).filter(m => m.type === 'goal_verdict')
+    expect(verdictMsgs).toHaveLength(1)
+  })
+
+  it('keeps two goal runs\u2019 same-attempt verdict cards separate (created_at in the id)', () => {
+    // Attempt numbers reset per goal run: a second goal in the same session
+    // re-emits attempt 1. Without the goal-run stamp in the deterministic id
+    // the upsert would OVERWRITE the first run's card — the stamp keeps both.
+    const runA: GoalVerdictData = {
+      kind: 'goal_verdict',
+      verdict: 'not_met',
+      attempt: 1,
+      turn: 1,
+      created_at: 1724073600000,
+      condition: 'ship it',
+      reason: 'first goal rejected',
+      text: 'The independent verifier rejected attempt 1: first goal rejected.',
+    }
+    const runB: GoalVerdictData = {
+      kind: 'goal_verdict',
+      verdict: 'not_met',
+      attempt: 1,
+      turn: 1,
+      created_at: 1724073700000,
+      condition: 'polish it',
+      reason: 'second goal rejected',
+      text: 'The independent verifier rejected attempt 1: second goal rejected.',
+    }
+    handleGoalVerdictEvent(SESSION, runA)
+    handleGoalVerdictEvent(SESSION, runB)
+
+    const messages = useChatStore.getState().messages[SESSION] ?? {}
+    const verdictMsgs = Object.values(messages).filter(m => m.type === 'goal_verdict')
+    expect(verdictMsgs).toHaveLength(2)
+    expect(verdictMsgs.map(m => m.id).sort()).toEqual([
+      'goal-verdict-1724073600000-1',
+      'goal-verdict-1724073700000-1',
+    ])
+    expect(verdictMsgs.some(m => m.content.includes('first goal rejected'))).toBe(true)
+    expect(verdictMsgs.some(m => m.content.includes('second goal rejected'))).toBe(true)
+  })
+
+  it('falls back to the attempt-only legacy id when the payload predates the stamp', () => {
+    const data: GoalVerdictData = {
+      kind: 'goal_verdict',
+      verdict: 'not_met',
+      attempt: 4,
+      turn: 4,
+      condition: 'ship it',
+      reason: 'nope',
+      text: 'The independent verifier rejected attempt 4: nope.',
+    }
+    handleGoalVerdictEvent(SESSION, data)
+
+    const messages = useChatStore.getState().messages[SESSION] ?? {}
+    const verdictMsg = Object.values(messages).find(m => m.type === 'goal_verdict')
+    expect(verdictMsg!.id).toBe('goal-verdict-4')
+  })
+
+  it('adds a blocked verdict card and reports a blocked (not retrying) activity', () => {
+    const data: GoalVerdictData = {
+      kind: 'goal_verdict',
+      verdict: 'blocked',
+      attempt: 3,
+      turn: 3,
+      created_at: 1724073600000,
+      condition: 'deploy to prod',
+      reason: 'the target cluster is outside the workspace\u2019s control',
+      evidence: [{ type: 'qualitative', ref: 'deploy step', summary: 'no credentials exist' }],
+      text: 'The independent verifier assessed the goal as BLOCKED: the target cluster is outside the workspace\u2019s control.',
+    }
+    handleGoalVerdictEvent(SESSION, data)
+
+    const messages = useChatStore.getState().messages[SESSION] ?? {}
+    const verdictMsg = Object.values(messages).find(m => m.type === 'goal_verdict')
+    expect(verdictMsg).toBeDefined()
+    expect(verdictMsg!.id).toBe('goal-verdict-1724073600000-3')
+    expect(verdictMsg!.content).toContain('BLOCKED')
+    expect((verdictMsg!.metadata as Record<string, unknown>).verdict).toBe('blocked')
+    // A blocked verdict halts the loop — the activity line must not claim a
+    // retry is underway.
+    expect(useChatStore.getState().activityStatus[SESSION]).toContain('blocked')
+    expect(useChatStore.getState().activityStatus[SESSION]).not.toContain('retrying')
   })
 })

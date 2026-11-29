@@ -18,8 +18,8 @@
 
 import { useEffect } from 'react'
 import { onSessionEvent, reportDroppedEvent } from '@/api/runtime'
-import { isGoalProposalData, isGoalStatusData, isGoalProgressData, isGoalSuggestionData } from '@/types/events'
-import { handleGoalProposalEvent, handleGoalStatusEvent, handleGoalProgressEvent, handleGoalSuggestionEvent } from './goalHandlers'
+import { isGoalProposalData, isGoalStatusData, isGoalProgressData, isGoalVerdictData, isGoalSuggestionData } from '@/types/events'
+import { handleGoalProposalEvent, handleGoalStatusEvent, handleGoalProgressEvent, handleGoalVerdictEvent, handleGoalSuggestionEvent } from './goalHandlers'
 
 export function useGoalEvents(sessionId: string | null): void {
   useEffect(() => {
@@ -48,6 +48,16 @@ export function useGoalEvents(sessionId: string | null): void {
       onSessionEvent(sessionId, 'goal_progress', (data) => {
         if (!isGoalProgressData(data)) { reportDroppedEvent('goal_progress', data); return }
         handleGoalProgressEvent(sessionId, data)
+      }),
+    )
+
+    // --- goal_verdict (dedicated session event: the verifier's persistent
+    //     rejection message — rendered in the chat stream, persisted in the
+    //     DB so it survives a restart) ---
+    cleanups.push(
+      onSessionEvent(sessionId, 'goal_verdict', (data) => {
+        if (!isGoalVerdictData(data)) { reportDroppedEvent('goal_verdict', data); return }
+        handleGoalVerdictEvent(sessionId, data)
       }),
     )
 

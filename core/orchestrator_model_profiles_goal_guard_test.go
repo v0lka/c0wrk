@@ -269,7 +269,6 @@ func goalWaitStripInput() []sdktools.ToolDescriptor {
 	return []sdktools.ToolDescriptor{
 		{Name: "read_file", SourceCategory: sdktools.SourceCategoryCore},
 		{Name: ToolWait, SourceCategory: sdktools.SourceCategoryCore},
-		{Name: "declare_goal_status", SourceCategory: sdktools.SourceCategoryCore},
 		{Name: ToolWaitForOne, SourceCategory: sdktools.SourceCategoryCore},
 		{Name: "bash_exec", SourceCategory: sdktools.SourceCategoryCore},
 		{Name: ToolWaitForAll, SourceCategory: sdktools.SourceCategoryCore},
@@ -277,7 +276,7 @@ func goalWaitStripInput() []sdktools.ToolDescriptor {
 }
 
 // goalToolListRecorder captures the tool list handed to the FIRST goal turn and
-// declares a "met" verdict so the loop exits after that turn.
+// finishes so the loop exits after that turn.
 type goalToolListRecorder struct {
 	mu      sync.Mutex
 	turns   int
@@ -305,10 +304,7 @@ func (r *goalToolListRecorder) run(
 		slices.Sort(r.names)
 	}
 	r.mu.Unlock()
-	if sink := tools.GoalStatusSinkFrom(ctx); sink != nil {
-		sink.Declare(*metVerdict("goal met"))
-	}
-	return 2, &orchestration.ExecutionResult{}, nil
+	return 2, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "goal met"}, nil
 }
 
 // assertGoalToolList checks the recorded first-turn tool list against the
@@ -327,8 +323,8 @@ func assertGoalToolList(t *testing.T, recorder *goalToolListRecorder, waitTools 
 		}
 	}
 	// Narrowing is never applied on the goal path — SelectTools would have
-	// dropped the unpinned bash_exec/declare_goal_status.
-	for _, want := range []string{"read_file", "bash_exec", "declare_goal_status"} {
+	// dropped the unpinned bash_exec.
+	for _, want := range []string{"read_file", "bash_exec"} {
 		if !slices.Contains(recorder.names, want) {
 			t.Errorf("goal-loop tool %q missing from the first-turn list %v — only the wait strip may run here", want, recorder.names)
 		}
@@ -362,7 +358,7 @@ func TestApplyModelProfilesWaitStrip_Combinations(t *testing.T) {
 	for _, narrowing := range []bool{false, true} {
 		o = &Orchestrator{config: OrchestratorConfig{ModelProfiles: settings(true, narrowing, false)}}
 		got = o.applyModelProfilesWaitStrip(in)
-		if names := orderedToolNames(got); !equalNames([]string{"read_file", "declare_goal_status", "bash_exec"}, names) {
+		if names := orderedToolNames(got); !equalNames([]string{"read_file", "bash_exec"}, names) {
 			t.Errorf("narrowing=%v + knob OFF: got %v, want exactly the non-wait tools in order", narrowing, names)
 		}
 	}

@@ -217,6 +217,19 @@ func (p *EventPersister) Persist(evt Event) {
 		// Full goal-state snapshot so the frontend rebuilds the goal store
 		// after a reload; goal_progress stays transient (turn/budget telemetry).
 		role = "goal_status"
+	case "goal_verdict":
+		// The independent verifier's verdict on a "met" claim (rejection or
+		// blocked) — a persistent verdict message (metadata kind goal_verdict)
+		// that must render in the chat stream after a restart; the payload's
+		// `text` field carries the same message the accumulated trajectory
+		// injects into the next iteration's context. goal_progress stays
+		// transient; this row is chat content, not store state.
+		role = "goal_verdict"
+		if d, ok := evt.Data.(map[string]any); ok {
+			if c, ok := d["text"].(string); ok {
+				content = c
+			}
+		}
 	case "goal_proposal":
 		// Pending action persists so it reappears via GetPendingActions after
 		// a reload; see specs/contracts/event-catalog.md.

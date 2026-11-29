@@ -80,8 +80,8 @@ func TestRunGoalTurns_MetConfirmed_Terminates(t *testing.T) {
 	o.goalVerifier = verifier.fn
 
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done")},
-		turnCalls: []int{2},
+		turnFinishes: []string{"done"},
+		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
 	bb := orchestration.NewMapBlackboard()
@@ -99,9 +99,6 @@ func TestRunGoalTurns_MetConfirmed_Terminates(t *testing.T) {
 	}
 	if result.TurnCount != 1 {
 		t.Errorf("TurnCount = %d, want 1", result.TurnCount)
-	}
-	if result.LastVerification != "confirmed" {
-		t.Errorf("LastVerification = %q, want %q", result.LastVerification, "confirmed")
 	}
 	if result.LastVerdict == nil || result.LastVerdict.Status != "met" {
 		t.Errorf("LastVerdict = %+v, want the original met verdict preserved", result.LastVerdict)
@@ -126,8 +123,8 @@ func TestRunGoalTurns_VerifierPaused_SuspendsGoal(t *testing.T) {
 	}
 
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done")},
-		turnCalls: []int{2},
+		turnFinishes: []string{"done"},
+		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
 	bb := orchestration.NewMapBlackboard()
@@ -145,8 +142,8 @@ func TestRunGoalTurns_VerifierPaused_SuspendsGoal(t *testing.T) {
 	if result.LastVerdict != nil && result.LastVerdict.Status == "not_met" {
 		t.Fatalf("LastVerdict = %+v, want NO synthesized not_met from a paused verification", result.LastVerdict)
 	}
-	if result.LastVerification == "rejected" {
-		t.Errorf("LastVerification = %q, want it NOT to be a rejection", result.LastVerification)
+	if len(result.Rejections) != 0 {
+		t.Errorf("Rejections = %+v, want no journal entry from a paused verification", result.Rejections)
 	}
 	if verifierCalls != 1 {
 		t.Errorf("expected exactly 1 verifier pass, got %d", verifierCalls)
@@ -179,8 +176,8 @@ func TestRunGoalTurns_VerifierPauseThenResumeSettles(t *testing.T) {
 	// Turn 1 declares met (verifier pauses). Turn 2 declares met again and the
 	// resumed verifier confirms.
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done"), metVerdict("done again")},
-		turnCalls: []int{2, 2},
+		turnFinishes: []string{"done", "done again"},
+		turnCalls:    []int{2, 2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
 	bb := orchestration.NewMapBlackboard()
@@ -231,8 +228,8 @@ func TestRunGoalTurns_MetRejected_Continues(t *testing.T) {
 
 	// Turn 1: met (rejected). Turn 2: met again (confirmed → terminates).
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done"), metVerdict("now really done")},
-		turnCalls: []int{2, 3},
+		turnFinishes: []string{"done", "now really done"},
+		turnCalls:    []int{2, 3},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
 	bb := orchestration.NewMapBlackboard()
@@ -258,15 +255,13 @@ func TestRunGoalTurns_MetRejected_Continues(t *testing.T) {
 	if result.LastVerdict == nil || result.LastVerdict.Status != "met" {
 		t.Errorf("LastVerdict = %+v, want met (the confirmed verdict)", result.LastVerdict)
 	}
-	if result.LastVerification != "confirmed" {
-		t.Errorf("LastVerification = %q, want confirmed", result.LastVerification)
-	}
 }
 
 // TestRunGoalTurns_MetRejected_LastVerdictCarriesReason verifies that when a
 // met verdict is rejected, gs.LastVerdict is the synthesized not_met verdict
-// carrying the rejection reason — the data renderGoalModeVolatile reads to
-// show the next-turn notice. We stop the loop after one turn via a tight budget.
+// carrying the rejection reason (the same reason the verdict message feeds
+// into the accumulated trajectory). We stop the loop after one turn via a
+// tight budget.
 func TestRunGoalTurns_MetRejected_LastVerdictCarriesReason(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	verifier := &recordingVerifier{
@@ -280,8 +275,8 @@ func TestRunGoalTurns_MetRejected_LastVerdictCarriesReason(t *testing.T) {
 
 	// Single turn: met (rejected). A MaxTurns of 1 halts exhausted right after.
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done")},
-		turnCalls: []int{2},
+		turnFinishes: []string{"done"},
+		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{
 		Status:    goal.StatusActive,
@@ -302,8 +297,12 @@ func TestRunGoalTurns_MetRejected_LastVerdictCarriesReason(t *testing.T) {
 	if !strings.Contains(result.LastVerdict.Reason, "the build is red") {
 		t.Errorf("LastVerdict.Reason = %q, want it to contain the verifier's rejection reason", result.LastVerdict.Reason)
 	}
-	if result.LastVerification != "rejected" {
-		t.Errorf("LastVerification = %q, want %q", result.LastVerification, "rejected")
+	// The rejection is journaled (persistent, cumulative) with the same reason.
+	if len(result.Rejections) != 1 {
+		t.Fatalf("Rejections = %+v, want exactly one journal entry", result.Rejections)
+	}
+	if result.Rejections[0].Attempt != 1 || !strings.Contains(result.Rejections[0].Reason, "the build is red") {
+		t.Errorf("Rejections[0] = %+v, want attempt 1 carrying the rejection reason", result.Rejections[0])
 	}
 }
 
@@ -321,8 +320,8 @@ func TestRunGoalTurns_VerificationOff_ReproducesToday(t *testing.T) {
 	o.goalVerifier = verifier.fn
 
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done")},
-		turnCalls: []int{2},
+		turnFinishes: []string{"done"},
+		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
 	bb := orchestration.NewMapBlackboard()
@@ -334,9 +333,6 @@ func TestRunGoalTurns_VerificationOff_ReproducesToday(t *testing.T) {
 	}
 	if verifier.called {
 		t.Error("verifier must NOT be invoked when verification is 'off'")
-	}
-	if result.LastVerification != "off" {
-		t.Errorf("LastVerification = %q, want %q", result.LastVerification, "off")
 	}
 	if runner.calls != 1 {
 		t.Errorf("expected exactly 1 agent turn, got %d", runner.calls)
@@ -357,8 +353,8 @@ func TestRunGoalTurns_MetRejectedNeverTerminatesAsMet(t *testing.T) {
 
 	// Every turn declares met; every met is rejected.
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done"), metVerdict("done"), metVerdict("done")},
-		turnCalls: []int{2, 2, 2},
+		turnFinishes: []string{"done", "done", "done"},
+		turnCalls:    []int{2, 2, 2},
 	}
 	gs := &goal.GoalState{
 		Status:    goal.StatusActive,
@@ -397,8 +393,8 @@ func TestRunGoalTurns_RejectedMetEmitsGoalStatusOnce(t *testing.T) {
 
 	// Single rejected met claim; a tight budget halts the loop after turn 1.
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done")},
-		turnCalls: []int{2},
+		turnFinishes: []string{"done"},
+		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it", Budget: goal.GoalBudget{MaxTurns: 1}}
 	bb := orchestration.NewMapBlackboard()
@@ -408,8 +404,8 @@ func TestRunGoalTurns_RejectedMetEmitsGoalStatusOnce(t *testing.T) {
 	if result.Status != goal.StatusExhausted {
 		t.Fatalf("Status = %q, want exhausted (rejected met + budget)", result.Status)
 	}
-	if result.LastVerification != "rejected" {
-		t.Errorf("LastVerification = %q, want rejected", result.LastVerification)
+	if len(result.Rejections) != 1 {
+		t.Fatalf("Rejections = %+v, want one journaled rejection", result.Rejections)
 	}
 	// One rejected turn → exactly ONE goal_status emission (the bottom-of-loop
 	// one). Before the fix this was 2 (the in-block one was redundant).
@@ -418,80 +414,64 @@ func TestRunGoalTurns_RejectedMetEmitsGoalStatusOnce(t *testing.T) {
 	}
 }
 
-// TestRenderGoalModeVolatile_RejectedPrependsNotice verifies the next-turn
-// prompt surfaces the rejection: when gs.LastVerification == "rejected", the
-// volatile section prepends the rejection notice (with the reason) before the
-// budget line.
-func TestRenderGoalModeVolatile_RejectedPrependsNotice(t *testing.T) {
+// TestRenderGoalModeProgress_RejectionCounted verifies the per-turn progress
+// line carries the cumulative rejection count from the persistent journal:
+// "iteration N; rejected K" (with the budget cap folded into the iteration
+// fraction when one is set).
+func TestRenderGoalModeProgress_RejectionCounted(t *testing.T) {
 	gs := &goal.GoalState{
-		Condition:        "ship it",
-		Budget:           goal.GoalBudget{MaxTurns: 5},
-		TurnCount:        2,
-		LastVerification: "rejected",
-		LastVerdict: &goal.Verdict{
-			Status: "not_met",
-			Reason: "the test suite is still failing",
+		Condition: "ship it",
+		Budget:    goal.GoalBudget{MaxTurns: 5},
+		TurnCount: 2,
+		Rejections: []goal.GoalRejection{
+			{Attempt: 1, Reason: "the test suite is still failing"},
 		},
 	}
-	got := renderGoalModeVolatile(gs)
+	got := renderGoalModeProgress(gs)
 
-	if !strings.Contains(got, "REJECTED by independent verification") {
-		t.Errorf("expected the rejection notice, got %q", got)
+	if !strings.Contains(got, "iteration 2/5") {
+		t.Errorf("expected the iteration line, got %q", got)
 	}
-	if !strings.Contains(got, "the test suite is still failing") {
-		t.Errorf("expected the rejection reason in the notice, got %q", got)
-	}
-	if !strings.Contains(got, "Address this before re-declaring met") {
-		t.Errorf("expected the action directive in the notice, got %q", got)
-	}
-	// The budget line is still present (the notice is prepended, not a replacement).
-	if !strings.Contains(got, "turn 2/5") {
-		t.Errorf("expected the budget line still present, got %q", got)
+	if !strings.Contains(got, "rejected 1") {
+		t.Errorf("expected the rejection count, got %q", got)
 	}
 }
 
-// TestRenderGoalModeVolatile_ConfirmedHasNoNotice verifies a confirmed met
-// (LastVerification == "confirmed") does NOT emit the rejection notice — the
-// notice is reserved for genuine rejections only.
-func TestRenderGoalModeVolatile_ConfirmedHasNoNotice(t *testing.T) {
+// TestRenderGoalModeProgress_NoRejectionsUnlimited verifies the steady state:
+// no rejections and an unlimited budget render "iteration N; rejected 0" with
+// no cap fraction.
+func TestRenderGoalModeProgress_NoRejectionsUnlimited(t *testing.T) {
 	gs := &goal.GoalState{
-		Condition:        "ship it",
-		Budget:           goal.GoalBudget{MaxTurns: 5},
-		TurnCount:        2,
-		LastVerification: "confirmed",
+		Condition: "ship it",
+		TurnCount: 3,
 	}
-	got := renderGoalModeVolatile(gs)
-	if strings.Contains(got, "REJECTED") {
-		t.Errorf("confirmed met must not show the rejection notice, got %q", got)
+	got := renderGoalModeProgress(gs)
+
+	if !strings.Contains(got, "iteration 3; rejected 0") {
+		t.Errorf("expected the clean progress line, got %q", got)
+	}
+	if strings.Contains(got, "/") {
+		t.Errorf("no cap must be rendered when the budget is unlimited, got %q", got)
 	}
 }
 
-// TestRenderGoalModeVolatile_CleanTurnHasNoNotice verifies a clean turn
-// (LastVerification == "", the steady state) emits only the budget line.
-func TestRenderGoalModeVolatile_CleanTurnHasNoNotice(t *testing.T) {
-	gs := &goal.GoalState{
-		Condition:        "ship it",
-		Budget:           goal.GoalBudget{MaxTurns: 5},
-		TurnCount:        2,
-		LastVerification: "",
+// TestRenderGoalModeProgress_EmptyWithoutCondition verifies the section is
+// empty without a condition (the non-goal steady state).
+func TestRenderGoalModeProgress_EmptyWithoutCondition(t *testing.T) {
+	if got := renderGoalModeProgress(nil); got != "" {
+		t.Errorf("renderGoalModeProgress(nil) = %q, want empty", got)
 	}
-	got := renderGoalModeVolatile(gs)
-	if strings.Contains(got, "REJECTED") {
-		t.Errorf("a clean turn must not show the rejection notice, got %q", got)
-	}
-	if !strings.Contains(got, "turn 2/5") {
-		t.Errorf("expected the budget line, got %q", got)
+	if got := renderGoalModeProgress(&goal.GoalState{}); got != "" {
+		t.Errorf("renderGoalModeProgress(empty) = %q, want empty", got)
 	}
 }
 
-// TestRunGoalTurns_MetRejected_PromptNoticeOneShot verifies the rejection
-// notice is one-shot: after a rejected met on turn N, the notice shows on turn
-// N+1's prompt (LastVerification == "rejected" right after turn N), but is
-// cleared once turn N+1's prompt has been rendered. This is checked indirectly
-// by asserting LastVerification is reset to "" during the turn N+1 body before
-// any new verdict is processed — proving the marker does not leak past the
-// addressing turn.
-func TestRunGoalTurns_MetRejected_PromptNoticeOneShot(t *testing.T) {
+// TestRunGoalTurns_MetRejected_VerdictMessageIsPersistent verifies the
+// verdict message is a PERSISTENT conversation entry, not a one-shot prompt
+// line: after a rejected met on turn 1, the feedback message (carrying the
+// verifier's reason) is appended to gs.Conversation and STAYS there after
+// turn 2 addresses it — every later iteration, and a resumed run, sees it.
+func TestRunGoalTurns_MetRejected_VerdictMessageIsPersistent(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	// Verifier rejects turn 1's met, then confirms turn 2's met.
 	rejectCalls := 0
@@ -504,8 +484,8 @@ func TestRunGoalTurns_MetRejected_PromptNoticeOneShot(t *testing.T) {
 	}
 
 	runner := &mockGoalTurnRunner{
-		turnVerds: []*goal.Verdict{metVerdict("done"), metVerdict("now done")},
-		turnCalls: []int{2, 2},
+		turnFinishes: []string{"done", "now done"},
+		turnCalls:    []int{2, 2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
 	bb := orchestration.NewMapBlackboard()
@@ -519,9 +499,28 @@ func TestRunGoalTurns_MetRejected_PromptNoticeOneShot(t *testing.T) {
 	if rejectCalls != 2 {
 		t.Errorf("expected 2 verifier calls, got %d", rejectCalls)
 	}
-	// Final marker is "confirmed" (the last met attempt was confirmed).
-	if result.LastVerification != "confirmed" {
-		t.Errorf("LastVerification = %q, want confirmed", result.LastVerification)
+	// The verdict message from turn 1's rejection SURVIVED turn 2 — the
+	// feedback is persistent, not cleared once addressed.
+	var verdictMsgs []llm.Message
+	for _, m := range result.Conversation {
+		if m.Role == "user" && strings.Contains(m.Content, "rejected attempt 1") {
+			verdictMsgs = append(verdictMsgs, m)
+		}
+	}
+	if len(verdictMsgs) != 1 {
+		t.Fatalf("expected exactly one persisted verdict message, got %d in %+v", len(verdictMsgs), result.Conversation)
+	}
+	if !strings.Contains(verdictMsgs[0].Content, "first rejection") {
+		t.Errorf("verdict message = %q, want it to carry the verifier's reason", verdictMsgs[0].Content)
+	}
+	// The finished iterations' final answers are also in the accumulated
+	// trajectory, in order (answer, verdict, answer).
+	roles := make([]string, 0, len(result.Conversation))
+	for _, m := range result.Conversation {
+		roles = append(roles, m.Role)
+	}
+	if strings.Join(roles, ",") != "assistant,user,assistant" {
+		t.Errorf("Conversation roles = %v, want [assistant user assistant] (answer, verdict, answer)", roles)
 	}
 }
 

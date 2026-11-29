@@ -3,7 +3,7 @@ import type { ChatMessage, PlanGroup, PlanItem } from '@/types/models'
 import type { AgentMetricsData } from '@/types/events'
 import { normalizeAgentMetricsData, isGoalStatusData } from '@/types/events'
 import type { ActiveGoal, GoalProgress } from '@/stores/goalStore'
-import { reconstructContent, buildHistoryId, collapseThoughts, dedupThoughtVsAnswer, extractMeta, normalizeThoughtContent, parsePlanSteps } from './chatUtilsHelpers'
+import { reconstructContent, buildHistoryId, collapseThoughts, dedupThoughtVsAnswer, extractMeta, normalizeThoughtContent, parsePlanSteps, parseGoalEvidenceList } from './chatUtilsHelpers'
 import { buildGoalTransitionNotice, goalStatusToActiveGoal, type GoalCarryOver } from './goalTransition'
 import {
   handlePlanStepStart, handlePlanStepComplete, handlePlanStepPaused,
@@ -39,6 +39,7 @@ type ChatRole = 'user' | 'assistant' | 'tool_call' | 'tool_result'
   | 'goal_proposal'
   | 'goal_status'
   | 'goal_suggestion'
+  | 'goal_verdict'
 
 export const roleToType: Record<ChatRole, MessageType> = {
   user: 'user', assistant: 'assistant', tool_call: 'tool_call', tool_result: 'tool_result',
@@ -74,6 +75,9 @@ export const roleToType: Record<ChatRole, MessageType> = {
   goal_proposal: 'goal_proposal',
   goal_status: 'goal_status',
   goal_suggestion: 'goal_suggestion',
+  // The independent verifier's rejection of a "met" claim — a persistent
+  // verdict message (persisted row + live event share the goal_verdict type).
+  goal_verdict: 'goal_verdict',
 }
 
 /** Convert a persisted ChatMessage to ChatMessageUI, matching live event shape. */
@@ -283,6 +287,26 @@ export function groupMessages(messages: ChatMessageUI[], workUnitStatus?: Record
             pushItem({ kind: 'service', id: msg.id, variant: 'status', content: notice, metadata: meta }, planStepId)
           }
         }
+        break
+      }
+      case 'goal_verdict': {
+        // The verifier's verdict on a "met" claim — a persistent verdict
+        // message rendered as a DEDICATED card (verdict badge + attempt
+        // number + reason + evidence links). The live handler and the
+        // persisted row share this rendering path (the same metadata shape:
+        // kind/verdict/attempt/turn/condition/reason/evidence/text) so a
+        // reload shows the identical card after a restart.
+        const verdict: 'not_met' | 'blocked' = meta?.verdict === 'blocked' ? 'blocked' : 'not_met'
+        const attempt = typeof meta?.attempt === 'number' ? meta.attempt : 0
+        const reason = typeof meta?.reason === 'string' ? meta.reason : ''
+        pushItem({
+          kind: 'goal_verdict',
+          message: msg,
+          verdict,
+          attempt,
+          reason,
+          evidence: parseGoalEvidenceList(meta?.evidence),
+        }, planStepId)
         break
       }
       case 'status':

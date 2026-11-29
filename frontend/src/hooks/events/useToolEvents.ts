@@ -3,7 +3,7 @@
 
 import { useEffect } from 'react'
 import { onSessionEvent, reportDroppedEvent } from '@/api/runtime'
-import { isToolCallData, isToolResultData, isToolConfirmData, isToolJudgePhaseData, isAutonomyDecisionData, toolResultErrorKind } from '@/types/events'
+import { isToolCallData, isToolResultData, isToolConfirmData, isToolJudgePhaseData, isAutonomyDecisionData, toolResultErrorKind, toolResultImages } from '@/types/events'
 import { useChatStore } from '@/stores/chatStore'
 import { handleToolConfirmEvent, handleToolJudgeStartedEvent, handleToolJudgeFinishedEvent, handleAutonomyDecisionEvent, resolveConfirmForToolResult } from './hitlHandlers'
 
@@ -80,6 +80,17 @@ export function useToolEvents(sessionId: string | null): void {
         // on success, like the wire.
         const errorKind = toolResultErrorKind(data)
         if (errorKind !== undefined) resultMeta.error_kind = errorKind
+
+        // Per-image UI payloads (thumbnails) — sanitized by the single
+        // sanctioned read exactly like the error class above: the documented
+        // array on an image-carrying result, omitted in every other case
+        // (text-only results, a malformed array from an older backend, a
+        // non-array), so the grouping handlers only ever see entries they can
+        // render and old payloads without the field change nothing. Persisted
+        // in the message metadata so a reloaded history row re-renders the
+        // same chips as the live event.
+        const images = toolResultImages(data)
+        if (images !== undefined) resultMeta.images = images
 
         if (exists) {
           store.updateMessage(sessionId, toolMsgId, { metadata: resultMeta })

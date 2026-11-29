@@ -2213,7 +2213,7 @@ type OrchestrationConfig struct {
 }
 
 // GoalLoopConfig holds goal-mode settings: Verification selects the verifier
-// ("independent" default | "off" — declare_goal_status alone); Suggest gates
+// ("independent" default | "off" — met on the finish report's word); Suggest gates
 // the post-routing goal-mode suggestion. See specs/domains/goal-mode.md, ADR-086.
 type GoalLoopConfig struct {
 	Verification string            `yaml:"verification"` // "independent" | "off"; default "independent"

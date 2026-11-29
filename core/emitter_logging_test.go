@@ -3,12 +3,14 @@ package core
 import (
 	"bytes"
 	"log/slog"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/sp4rk/llm"
 	"github.com/v0lka/sp4rk/orchestration"
 	"github.com/v0lka/sp4rk/tools"
 )
@@ -76,6 +78,7 @@ func (s *spyEmitter) StepRetry(id string, a, m int)              { s.record("Ste
 func (s *spyEmitter) Service(c string)                           { s.record("Service", c) }
 func (s *spyEmitter) ServiceWithMeta(c string, m map[string]any) { s.record("ServiceWithMeta", c, m) }
 func (s *spyEmitter) GoalStatus(m map[string]any)                { s.record("GoalStatus", m) }
+func (s *spyEmitter) GoalVerdict(m map[string]any)               { s.record("GoalVerdict", m) }
 func (s *spyEmitter) GoalProgress(m map[string]any)              { s.record("GoalProgress", m) }
 func (s *spyEmitter) E2SState(m map[string]any)                  { s.record("E2SState", m) }
 func (s *spyEmitter) ReplanFailed(e error)                       { s.record("ReplanFailed", e) }
@@ -462,5 +465,95 @@ func TestLoggingEmitter_ToolResultWithKind_DegradesToBaseCall(t *testing.T) {
 		if call.args[i] != want[i] {
 			t.Errorf("arg[%d] = %v, want %v", i, call.args[i], want[i])
 		}
+	}
+}
+
+// imagesSpyEmitter is a spyEmitter whose host side implements sp4rk's richest
+// result seam (ToolResultImagesEvents), like backend/session.EventEmitter.
+type imagesSpyEmitter struct {
+	spyEmitter
+}
+
+func (s *imagesSpyEmitter) ToolResultWithImages(n, ci, l int, p string, e bool, kind tools.ToolErrorKind, images []llm.ContentBlock) {
+	s.record("ToolResultWithImages", n, ci, l, p, e, kind, images)
+}
+
+var _ agent.ToolResultImagesEvents = (*imagesSpyEmitter)(nil)
+
+var testImages = []llm.ContentBlock{
+	{Type: "image", MediaType: "image/png", ImageB64: "iVBOR"},
+}
+
+// TestLoggingEmitter_ToolResultWithImages_ForwardsToImagesAwareInner pins the
+// wrapper's half of ADR-138: the executor checks the OUTERMOST emitter for the
+// richest seam, so the wrapper must both implement it and hand class + images
+// to an images-aware inner — exactly one call, through the images-bearing
+// method, never a lossy degradation.
+func TestLoggingEmitter_ToolResultWithImages_ForwardsToImagesAwareInner(t *testing.T) {
+	inner := &imagesSpyEmitter{}
+	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	le := NewLoggingEmitter(inner, logger)
+
+	imagesLe, ok := le.(agent.ToolResultImagesEvents)
+	if !ok {
+		t.Fatal("the logging wrapper must implement agent.ToolResultImagesEvents")
+	}
+	imagesLe.ToolResultWithImages(3, 1, 42, "preview", false, "", testImages)
+
+	if len(inner.calls) != 1 {
+		t.Fatalf("expected exactly 1 call to inner, got %d (%+v)", len(inner.calls), inner.calls)
+	}
+	call := inner.calls[0]
+	if call.method != "ToolResultWithImages" {
+		t.Fatalf("inner method = %q, want ToolResultWithImages (images must not be dropped)", call.method)
+	}
+	want := []any{3, 1, 42, "preview", false, tools.ToolErrorKind(""), testImages}
+	for i := range want {
+		if !reflect.DeepEqual(call.args[i], want[i]) {
+			t.Errorf("arg[%d] = %v, want %v", i, call.args[i], want[i])
+		}
+	}
+}
+
+// TestLoggingEmitter_ToolResultWithImages_DegradesToKindAwareInner pins the
+// middle fallback: a kind-only inner keeps receiving the class through the
+// kind seam — the wrapper must not silently fall past it to the base call.
+func TestLoggingEmitter_ToolResultWithImages_DegradesToKindAwareInner(t *testing.T) {
+	inner := &kindSpyEmitter{}
+	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	le := NewLoggingEmitter(inner, logger)
+
+	imagesLe, ok := le.(agent.ToolResultImagesEvents)
+	if !ok {
+		t.Fatal("the logging wrapper must implement agent.ToolResultImagesEvents")
+	}
+	imagesLe.ToolResultWithImages(3, 1, 42, "preview", true, tools.ToolErrorInvalidCall, testImages)
+
+	if len(inner.calls) != 1 {
+		t.Fatalf("expected exactly 1 call to inner, got %d (%+v)", len(inner.calls), inner.calls)
+	}
+	if inner.calls[0].method != "ToolResultWithKind" {
+		t.Fatalf("inner method = %q, want ToolResultWithKind", inner.calls[0].method)
+	}
+}
+
+// TestLoggingEmitter_ToolResultWithImages_DegradesToBaseCall pins the last
+// fallback: a seam-less inner keeps receiving the base ToolResult call.
+func TestLoggingEmitter_ToolResultWithImages_DegradesToBaseCall(t *testing.T) {
+	inner := &spyEmitter{}
+	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	le := NewLoggingEmitter(inner, logger)
+
+	imagesLe, ok := le.(agent.ToolResultImagesEvents)
+	if !ok {
+		t.Fatal("the logging wrapper must implement agent.ToolResultImagesEvents")
+	}
+	imagesLe.ToolResultWithImages(3, 1, 42, "preview", false, "", testImages)
+
+	if len(inner.calls) != 1 {
+		t.Fatalf("expected exactly 1 call to inner, got %d (%+v)", len(inner.calls), inner.calls)
+	}
+	if inner.calls[0].method != "ToolResult" {
+		t.Fatalf("inner method = %q, want ToolResult", inner.calls[0].method)
 	}
 }

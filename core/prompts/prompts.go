@@ -38,9 +38,11 @@ var OrchestratorLiteFewShot string
 var OrchestratorPlanContext string
 
 // Goal mode — injected into the system prompt when a goal is active. Carries
-// the condition, verify clause, evidence mandate, and budget template; the
+// the condition, verify clause, finish protocol, and budget template; the
 // {goal_condition}, {goal_verify_clause}, and {goal_budget_line} placeholders
-// are substituted by renderGoalModeSection from the active GoalState.
+// are substituted by renderGoalModeStatic (the cacheable section;
+// core/systemprompt.go) from the active GoalState — the live iteration count
+// renders separately after the CacheBreak boundary (renderGoalModeProgress).
 
 //go:embed goal_mode.md
 var GoalMode string

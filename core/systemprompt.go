@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -389,37 +388,13 @@ func formatRequestedMCPServers(ctx context.Context) string {
 	return sb.String()
 }
 
-// renderGoalModeSection builds the goal-mode prompt section from an active
-// GoalState (condition, verify clause, budget line into the goal_mode.md
-// template); empty without a condition. See specs/domains/goal-mode.md.
-// The budget line renders "unlimited" when the turn cap is not set.
-func renderGoalModeSection(gs *goal.GoalState) string {
-	if gs == nil || strings.TrimSpace(gs.Condition) == "" {
-		return ""
-	}
-
-	verify := strings.TrimSpace(gs.VerifyClause)
-	if verify == "" {
-		verify = "(none — verify the condition by inspection and cite concrete evidence)"
-	}
-
-	return prompts.GoalModeSubstitute(prompts.GoalMode, gs.Condition, verify, formatGoalBudgetLine(gs.Budget, gs.TurnCount))
-}
-
 // goalStaticBudgetNote keeps a stable placeholder in the cacheable goal-mode
 // prefix; the live count renders after the CacheBreak boundary
-// (renderGoalModeVolatile).
-const goalStaticBudgetNote = "Budget tracked per turn — see the volatile progress line below."
-
-// goalTurnCompletionDirective replaces whichever completion block the mode
-// selector would emit (plan-context on a fresh goal turn, the generic
-// single-step directive on a resumed one): both contradict the per-turn
-// protocol — a turn is ONE bounded attempt ending at the declare_goal_status
-// stop tool, not `finish`. See specs/domains/goal-mode.md.
-const goalTurnCompletionDirective = "## Completion\nYou are operating in goal mode. A turn is ONE bounded attempt: when you have finished this attempt, call the `declare_goal_status` tool with your verdict and STOP — that call ends the turn and hands control back to the goal loop, which charges the budget and starts the next turn with the accumulated context. Do not keep calling tools after it, and do not try to complete the whole goal in a single turn."
+// (renderGoalModeProgress).
+const goalStaticBudgetNote = "Budget and rejections are tracked per iteration — see the volatile progress line below."
 
 // renderGoalModeStatic builds the session-invariant goal-mode section
-// (condition, verify clause, evidence mandate; static budget note) so it
+// (condition, verify clause, finish protocol; static budget note) so it
 // benefits from prompt caching across goal turns. Empty without a condition.
 func renderGoalModeStatic(gs *goal.GoalState) string {
 	if gs == nil || strings.TrimSpace(gs.Condition) == "" {
@@ -434,42 +409,29 @@ func renderGoalModeStatic(gs *goal.GoalState) string {
 	return prompts.GoalModeSubstitute(prompts.GoalMode, gs.Condition, verify, goalStaticBudgetNote)
 }
 
-// renderGoalModeVolatile returns the per-turn volatile goal-mode section: the
-// budget line plus a one-shot rejection notice when the prior met claim failed
-// independent verification (keyed on gs.LastVerification == "rejected", which
-// the goal loop sets and clears one turn later, carrying the verifier's reason
-// via the synthesized gs.LastVerdict). Lives after the CacheBreak boundary.
-// See specs/domains/goal-mode.md. Empty without a condition.
-func renderGoalModeVolatile(gs *goal.GoalState) string {
+// renderGoalModeProgress returns the per-turn volatile goal-mode progress
+// line: "iteration N; rejected K" — N is the current iteration (with "/M"
+// when a turn cap is set), K the number of verifier rejections so far (the
+// goal's persistent rejection journal). The verifier's rejection FEEDBACK
+// itself is a persistent conversation message (the accumulated goal
+// trajectory), so this line carries only the counts. Lives after the
+// CacheBreak boundary. See specs/domains/goal-mode.md. Empty without a
+// condition.
+func renderGoalModeProgress(gs *goal.GoalState) string {
 	if gs == nil || strings.TrimSpace(gs.Condition) == "" {
 		return ""
 	}
 
 	var b strings.Builder
-	if gs.LastVerification == "rejected" {
-		reason := goalVerifierDefaultRejectReason
-		if gs.LastVerdict != nil && strings.TrimSpace(gs.LastVerdict.Reason) != "" {
-			reason = gs.LastVerdict.Reason
-		}
-		fmt.Fprintf(&b, "Previous met claim was REJECTED by independent verification: %s. Address this before re-declaring met.\n", reason)
+	b.WriteString("[Goal progress] iteration ")
+	b.WriteString(strconv.Itoa(gs.TurnCount))
+	if gs.Budget.MaxTurns > 0 {
+		b.WriteString("/")
+		b.WriteString(strconv.Itoa(gs.Budget.MaxTurns))
 	}
-	b.WriteString("[Goal budget] ")
-	b.WriteString(formatGoalBudgetLine(gs.Budget, gs.TurnCount))
+	b.WriteString("; rejected ")
+	b.WriteString(strconv.Itoa(len(gs.Rejections)))
 	return b.String()
-}
-
-// formatGoalBudgetLine renders the budget as a single "turn N/max" line. A
-// zero MaxTurns cap renders as "unlimited" so the agent knows which constraint
-// actually applies.
-func formatGoalBudgetLine(b goal.GoalBudget, turnCount int) string {
-	turns := "turn " + strconv.Itoa(turnCount) + "/"
-	if b.MaxTurns > 0 {
-		turns += strconv.Itoa(b.MaxTurns)
-	} else {
-		turns += "unlimited"
-	}
-
-	return turns
 }
 
 // systemPromptSpec parameterizes buildSystemPromptWith. The zero value builds
@@ -624,15 +586,13 @@ func buildSystemPromptWith(ctx context.Context, userMessage string, modelMeta ll
 	// Resolved once; nil for derivation (runs before a goal exists).
 	gs := goalStateFromCtx(ctx)
 
-	// Mode-specific context (orchestrator runs only).
+	// Mode-specific context (orchestrator runs only). A goal turn uses the
+	// SAME completion block as a plain Conductor run — the goal executor is
+	// an ordinary conductor that knows the condition and verify clause; its
+	// `finish` call ends the turn and hands control back to the goal loop,
+	// which runs the independent verification. See specs/domains/goal-mode.md.
 	if !spec.specialized {
 		switch {
-		case gs != nil:
-			// Replaces the mode selector's completion block (plan-context on a
-			// fresh goal turn, single-step directive on a resumed one) — both
-			// contradict the per-turn protocol. See specs/domains/goal-mode.md
-			// and goalTurnCompletionDirective.
-			b.Core(goalTurnCompletionDirective)
 		case ctx.Value(PlanModeKey) != nil:
 			b.Core(prompts.SubstituteShellTool(prompts.OrchestratorPlanContext))
 		default:
@@ -677,11 +637,11 @@ func buildSystemPromptWith(ctx context.Context, userMessage string, modelMeta ll
 		b.Core(formatRequestedMCPServers(ctx))
 	}
 
-	// CacheBreak: the volatile tail (goal budget line, research awareness,
+	// CacheBreak: the volatile tail (goal progress line, research awareness,
 	// vector hints) — everything that changes across turns.
 	b = b.CacheBreak()
 	if !spec.specialized && gs != nil {
-		b = b.Core(renderGoalModeVolatile(gs))
+		b = b.Core(renderGoalModeProgress(gs))
 	}
 	result := b.
 		Core(formatResearchContext(ctx)).
