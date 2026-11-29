@@ -459,6 +459,45 @@ func TestEventPersister_GoalStatusPersisted_GoalProgressTransient(t *testing.T) 
 	}
 }
 
+// TestEventPersister_GoalVerdictPersistedWithMessageText verifies the
+// verifier's rejection is persisted as a DURABLE chat row (role
+// "goal_verdict") carrying the verdict message text as its content — the
+// "visible in chat after a restart" half of the goal_verdict contract. The
+// metadata keeps the structured payload (kind goal_verdict) for the frontend.
+func TestEventPersister_GoalVerdictPersistedWithMessageText(t *testing.T) {
+	store := &captureStore{}
+	p := NewEventPersister(store)
+
+	p.Persist(Event{
+		SessionID: "s1",
+		Type:      "goal_verdict",
+		Data: map[string]any{
+			"kind":      "goal_verdict",
+			"verdict":   "not_met",
+			"attempt":   1,
+			"turn":      1,
+			"condition": "ship it",
+			"reason":    "the build is red",
+			"evidence":  []any{},
+			"text":      "The independent verifier rejected attempt 1: the build is red. Address these findings before your next `finish`.",
+		},
+	})
+
+	rows := store.snapshot()
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 persisted row, got %d: %+v", len(rows), rows)
+	}
+	if rows[0].Role != "goal_verdict" {
+		t.Errorf("expected role goal_verdict, got %q", rows[0].Role)
+	}
+	if !strings.Contains(rows[0].Content, "rejected attempt 1") {
+		t.Errorf("content = %q, want the verdict message text (not the raw metadata JSON)", rows[0].Content)
+	}
+	if !strings.Contains(string(rows[0].Metadata), `"kind":"goal_verdict"`) {
+		t.Errorf("metadata = %s, want the structured payload with kind goal_verdict", rows[0].Metadata)
+	}
+}
+
 // TestEventPersister_StepTodoUpdateReplacesPreviousRow verifies the new
 // step_todo_update semantics end-to-end through a real store: an update for a
 // step_id deletes that step's previous checklist row and inserts the new one at

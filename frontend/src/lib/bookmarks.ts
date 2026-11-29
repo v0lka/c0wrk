@@ -80,6 +80,8 @@ export function bookmarkDefaultTitle(item: DisplayItem): string {
       return 'Proposed goal'
     case 'goal_suggestion':
       return 'Goal mode suggestion'
+    case 'goal_verdict':
+      return `Verifier verdict (attempt ${item.attempt})`
     case 'checklist':
       return 'Checklist'
   }

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { GoalProposalData, GoalEvidence, GoalSuggestionData } from '@/types/events'
+import type { GoalProposalData, GoalEvidence, GoalRejectionData, GoalSuggestionData } from '@/types/events'
 
 // --- Per-session goal state shapes ---
 
@@ -40,6 +40,15 @@ export interface ActiveGoal {
   /** Independent verifier's supporting artifacts (present only when
    *  verification === 'confirmed'). */
   verificationEvidence?: readonly GoalEvidence[]
+  /** The verifier's rejection journal (oldest first), carried from
+   *  goal_status.rejections — one entry per rejected "met" claim with its
+   *  per-attempt findings, so the status UI can show why earlier attempts
+   *  failed. Absent on older backend snapshots. */
+  rejections?: readonly GoalRejectionData[]
+  /** The adjudication counter — the number of rejected "met"-claim attempts
+   *  so far (the journal's length; the "rejected K" progress count). Absent
+   *  on older backend snapshots. */
+  attemptCount?: number
   /** Per-goal verification mode ('executable' | 're_derivation'); carried from
    *  the goal_status snapshot and preserved across turns. Absent means the
    *  default ('executable'). */

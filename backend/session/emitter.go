@@ -1247,6 +1247,20 @@ func (e *EventEmitter) GoalProgress(data map[string]any) {
 	})
 }
 
+// GoalVerdict emits the dedicated goal_verdict event when the independent
+// verifier adjudicates a "met" claim (rejection or blocked) — the persistent
+// verdict message (persisted as a chat row by the event persister so it
+// survives a restart).
+func (e *EventEmitter) GoalVerdict(data map[string]any) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.emitEvent(Event{
+		SessionID: e.sessionID,
+		Type:      "goal_verdict",
+		Data:      data,
+	})
+}
+
 // E2SState emits the full E2S execution-state snapshot after every applied
 // state patch so the Execution State panel renders the live Σ. See
 // specs/domains/e2s.md.

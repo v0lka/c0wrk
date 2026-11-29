@@ -20,6 +20,7 @@ import { ReflectionBlock } from './ReflectionBlock'
 import { PlanApprovalPanel } from './PlanApprovalPanel'
 import { GoalProposalPanel } from './GoalProposalPanel'
 import { GoalSuggestionPanel } from './GoalSuggestionPanel'
+import { GoalVerdictBlock } from './GoalVerdictBlock'
 import { ThoughtGroupBlock } from './ThoughtGroupBlock'
 import { ChecklistCard } from './ChecklistCard'
 import { BookmarkStar } from './BookmarkStar'
@@ -83,6 +84,7 @@ const renderers: Record<DisplayItemKind, ItemRenderer> = {
   plan_review: PlanApprovalPanel as ItemRenderer,
   goal_proposal: GoalProposalPanel as ItemRenderer,
   goal_suggestion: GoalSuggestionPanel as ItemRenderer,
+  goal_verdict: GoalVerdictBlock as ItemRenderer,
   checklist: ChecklistCard as ItemRenderer,
 }
 

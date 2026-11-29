@@ -20,7 +20,7 @@ import { cn } from '@/lib/utils'
  * refused outright: the narrowing is applied only to the non-goal Conductor
  * path and the E2S branch (both run after goal mode's early return), so it
  * never narrows a goal run; if it were applied to a goal run it would hide the
- * goal-loop tooling (propose_goal, declare_goal_status, declare_verification)
+ * goal-loop tooling (propose_goal, declare_verification)
  * and make the loop unrunnable. `blocked` carries that gate (see
  * `lib/goalGate`): it locks the button and surfaces the reason (and the fix) in
  * its title. `lockReason` carries the task-state lock's title (empty string

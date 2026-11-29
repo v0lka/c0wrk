@@ -33,10 +33,10 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useActiveSessionsStore } from '@/stores/activeSessionsStore'
 import { onSessionEvent, reportDroppedEvent } from '@/api/runtime'
-import { isToolConfirmData, isAskUserData, isStepLimitData, isPlanReviewReadyData, isGoalProposalData, isGoalStatusData, isGoalProgressData, isGoalSuggestionData, isHitlResolvedData } from '@/types/events'
+import { isToolConfirmData, isAskUserData, isStepLimitData, isPlanReviewReadyData, isGoalProposalData, isGoalStatusData, isGoalProgressData, isGoalVerdictData, isGoalSuggestionData, isHitlResolvedData } from '@/types/events'
 import type { SessionEventKey } from '@/types/events'
 import { handleToolConfirmEvent, handleAskUserEvent, handleStepLimitEvent, handlePlanReviewEvent, handleHitlResolvedEvent } from './events/hitlHandlers'
-import { handleGoalProposalEvent, handleGoalStatusEvent, handleGoalProgressEvent, handleGoalSuggestionEvent } from './events/goalHandlers'
+import { handleGoalProposalEvent, handleGoalStatusEvent, handleGoalProgressEvent, handleGoalVerdictEvent, handleGoalSuggestionEvent } from './events/goalHandlers'
 import { handleSessionPausedEvent, handleSessionResumedEvent } from './events/sessionLifecycleHandlers'
 import { classifySessionEvent, notifySessionCue } from './events/useSoundEvents'
 import { playSound } from '@/lib/sound'
@@ -289,6 +289,16 @@ export function useBackgroundSessionWatcher(): void {
         onSessionEvent(sessionId, 'goal_progress', (data) => {
           if (!isGoalProgressData(data)) { reportDroppedEvent('goal_progress', data); return }
           handleGoalProgressEvent(sessionId, data)
+        }),
+      )
+      // Goal verdict — the verifier's rejection is a persistent chat message:
+      // a background session's verdict must land in its chat stream live (the
+      // persisted row only covers the reload path), mirroring the goal_status
+      // subscription above.
+      cleanups.push(
+        onSessionEvent(sessionId, 'goal_verdict', (data) => {
+          if (!isGoalVerdictData(data)) { reportDroppedEvent('goal_verdict', data); return }
+          handleGoalVerdictEvent(sessionId, data)
         }),
       )
       // Goal suggestion — the post-routing gate blocks a background session's

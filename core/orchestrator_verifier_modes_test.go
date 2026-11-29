@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/v0lka/c0wrk/core/goal"
 	ctools "github.com/v0lka/c0wrk/core/tools"
@@ -414,6 +415,121 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return string([]rune(s)[:n]) + "…"
+}
+
+// TestDefaultGoalVerifier_DirectiveCarriesFullReportAndPriorRejections pins
+// the verifier's seeding at the wiring level: the system prompt the isolated
+// pass receives contains the executor's FULL final report (the claimed
+// verdict's reason — the finish answer itself, not a summary preamble), the
+// goal's prior-rejections journal (attempt, reason, evidence refs), and the
+// blocked verdict's legitimacy rule; the fresh blackboard's read_final_result
+// returns the same full report via the SetFinalResult seed.
+func TestDefaultGoalVerifier_DirectiveCarriesFullReportAndPriorRejections(t *testing.T) {
+	const fullReport = "FINAL REPORT: I eliminated the flake by moving the fixture setup out of the shared path; go test ./core/... exits 0 across three consecutive runs."
+
+	// Capture the system prompt RunConductor hands the verifier's conductor.
+	var gotSystemPrompt string
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+		gotSystemPrompt = systemPrompt
+		return &mockContextManager{systemPrompt: systemPrompt}
+	}
+	step := 0
+	mockLLM := &mockLLMCaller{
+		callFn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+			if step >= 1 {
+				return &llm.ChatResponse{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "fin", Name: "finish", Input: json.RawMessage(`{}`)}}}, StopReason: "tool_use"}, nil
+			}
+			step++
+			return &llm.ChatResponse{
+				Message:    llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "c1", Name: "read_final_result", Input: json.RawMessage(`{}`)}}},
+				StopReason: "tool_use",
+			}, nil
+		},
+	}
+
+	// The read_final_result observation proves the seed: it reads the value
+	// bound to the verifier's fresh (seeded) blackboard.
+	var readFinalResultValue string
+	exec := &mockToolExecutor{
+		results: map[string]sdktools.ToolResult{},
+		executeFn: func(ctx context.Context, name string, _ json.RawMessage) (sdktools.ToolResult, error) {
+			if name == "read_final_result" {
+				if store := agent.FinalResultStoreFromContext(ctx); store != nil {
+					if v, ok := store.GetFinalResult(); ok {
+						readFinalResultValue = v
+						return sdktools.ToolResult{Content: v}, nil
+					}
+				}
+				return sdktools.ToolResult{Content: "No final result is recorded on the blackboard", IsError: true}, nil
+			}
+			return sdktools.ToolResult{Content: "ok"}, nil
+		},
+	}
+	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
+		Router:         newCoreRouter(mockLLM, 5),
+		LLM:            mockLLM,
+		ToolExec:       exec,
+		ToolRegistry:   createTestRegistry(),
+		TokenCounter:   llm.NewSimpleTokenCounter(),
+		ContextFactory: cf,
+		Emitter:        &mockEmitter{},
+		CircuitBreaker: defaultCircuitBreakerConfig,
+	})
+
+	gs := &goal.GoalState{
+		Status:           goal.StatusActive,
+		Condition:        "the flaky test is fixed",
+		VerifyClause:     "go test ./core/... passes",
+		VerificationMode: goal.VerificationModeExecutable,
+		Rejections: []goal.GoalRejection{
+			{Attempt: 1, Reason: "the test still flakes under -count=3", Evidence: []goal.GoalEvidence{{Type: goal.EvidenceTypeCommand, Ref: "go test -count=3", Summary: "1 failure on run 2"}}, At: time.Now()},
+			{Attempt: 2, Reason: "the fixture is still shared", At: time.Now()},
+		},
+	}
+	// The claimed verdict the loop synthesizes: Reason carries the FULL finish
+	// answer (execResultOutput → Output), and the seed is the same value.
+	claim := &goal.Verdict{Status: "met", Reason: fullReport, DeclaredAt: time.Now()}
+
+	available := []sdktools.ToolDescriptor{
+		{Name: "read_final_result", Group: sdktools.GroupSystem},
+		{Name: "declare_verification", Group: sdktools.GroupSystem},
+		{Name: "finish", Group: sdktools.GroupSystem},
+	}
+	deps := o.buildConductorDeps(nil, nil)
+	if _, err := o.defaultGoalVerifier(context.Background(), gs, claim, "msg", fullReport, orchestration.NewMapBlackboard(), available, deps); err != nil {
+		t.Fatalf("defaultGoalVerifier returned error: %v", err)
+	}
+
+	// The full final report is in the directive (the reported-reason section
+	// carries it) AND seeded onto the fresh blackboard.
+	if !strings.Contains(gotSystemPrompt, fullReport) {
+		t.Errorf("verifier directive missing the FULL final report, got (first 300 chars): %s", truncate(gotSystemPrompt, 300))
+	}
+	if readFinalResultValue != fullReport {
+		t.Errorf("read_final_result = %q, want the seeded full final report", readFinalResultValue)
+	}
+
+	// The prior-rejections journal: both entries with reasons and the
+	// evidence reference, under the dedicated section.
+	if !strings.Contains(gotSystemPrompt, "Prior Rejections") {
+		t.Errorf("verifier directive missing the Prior Rejections section, got (first 300 chars): %s", truncate(gotSystemPrompt, 300))
+	}
+	if !strings.Contains(gotSystemPrompt, "Attempt 1 rejected: the test still flakes under -count=3") ||
+		!strings.Contains(gotSystemPrompt, "Attempt 2 rejected: the fixture is still shared") {
+		t.Errorf("verifier directive missing the journal entries, got (first 300 chars): %s", truncate(gotSystemPrompt, 300))
+	}
+	if !strings.Contains(gotSystemPrompt, "go test -count=3") {
+		t.Errorf("verifier directive missing the journal's evidence reference")
+	}
+
+	// The blocked verdict's legitimacy rule rides the directive (both the
+	// verdict bullet and the never-blocked-for-incompleteness carve-out).
+	if !strings.Contains(gotSystemPrompt, "unachievable as formulated") {
+		t.Errorf("verifier directive missing the blocked verdict rule")
+	}
+	if !strings.Contains(gotSystemPrompt, "never a blocked") && !strings.Contains(gotSystemPrompt, "is a **reject**, never a blocked") {
+		t.Errorf("verifier directive missing the not-out-of-time carve-out for blocked")
+	}
 }
 
 // Ensure fmt is referenced (used by error formatting in a richer future test).

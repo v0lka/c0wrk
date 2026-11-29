@@ -29,7 +29,7 @@ import { create } from 'zustand'
  *     to the non-goal Conductor path and the E2S branch (both run after goal
  *     mode's early return), so it never narrows a goal run; if it were applied
  *     to a goal run it would hide the goal-loop tooling (propose_goal,
- *     declare_goal_status, declare_verification) and make the loop unrunnable.
+ *     declare_verification) and make the loop unrunnable.
  *   - `loaded` — whether a live (non-startup-race) config has been latched yet.
  *
  * The two feature flags are DISTINCT and both must be on for the goal block;

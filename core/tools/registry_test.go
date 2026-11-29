@@ -1982,10 +1982,10 @@ func TestToolsAvailableInNoProject(t *testing.T) {
 
 // --- Goal-mode tool gating tests ---
 
-// TestIsGoalModeTool_GoalSpecificTools verifies the three goal-mode-only tools
+// TestIsGoalModeTool_GoalSpecificTools verifies the two goal-mode-only tools
 // are recognized as goal-mode tools.
 func TestIsGoalModeTool_GoalSpecificTools(t *testing.T) {
-	for _, name := range []string{"propose_goal", "declare_goal_status", "declare_verification"} {
+	for _, name := range []string{"propose_goal", "declare_verification"} {
 		if !IsGoalModeTool(name) {
 			t.Errorf("IsGoalModeTool(%q) = false, want true", name)
 		}
@@ -2012,7 +2012,6 @@ func TestIsGoalModeTool_GeneralCoordinationToolsExcluded(t *testing.T) {
 func TestGoalModeTools_AreAllSystem(t *testing.T) {
 	for _, tool := range []sdktools.Tool{
 		NewProposeGoalTool(),
-		NewDeclareGoalStatusTool(),
 		NewDeclareVerificationTool(),
 	} {
 		name := tool.Name()
@@ -2024,21 +2023,21 @@ func TestGoalModeTools_AreAllSystem(t *testing.T) {
 		}
 	}
 
-	// The availability set must not outgrow the real goal tools: a fourth
+	// The availability set must not outgrow the real goal tools: a third
 	// entry would strip a tool that no longer exists here.
-	if len(goalModeTools) != 3 {
-		t.Errorf("goalModeTools has %d entries, want 3 — update TestGoalModeTools_AreAllSystem with the added/removed tool", len(goalModeTools))
+	if len(goalModeTools) != 2 {
+		t.Errorf("goalModeTools has %d entries, want 2 — update TestGoalModeTools_AreAllSystem with the added/removed tool", len(goalModeTools))
 	}
 }
 
 // TestStripGoalModeTools_RemovesGoalSpecificTools verifies the helper strips
-// the three goal-only tools while leaving everything else (including general
+// the goal-only tools while leaving everything else (including general
 // Conductor coordination tools) untouched.
 func TestStripGoalModeTools_RemovesGoalSpecificTools(t *testing.T) {
 	in := []sdktools.ToolDescriptor{
 		{Name: "read_file"}, {Name: "bash_exec"}, {Name: "finish"},
 		{Name: "delegate"}, {Name: "declare_plan"}, {Name: "reflect"},
-		{Name: "propose_goal"}, {Name: "declare_goal_status"}, {Name: "declare_verification"},
+		{Name: "propose_goal"}, {Name: "declare_verification"},
 	}
 	got := StripGoalModeTools(in)
 	names := make(map[string]bool, len(got))
@@ -2046,7 +2045,7 @@ func TestStripGoalModeTools_RemovesGoalSpecificTools(t *testing.T) {
 		names[t.Name] = true
 	}
 
-	for _, removed := range []string{"propose_goal", "declare_goal_status", "declare_verification"} {
+	for _, removed := range []string{"propose_goal", "declare_verification"} {
 		if names[removed] {
 			t.Errorf("expected goal-mode tool %q to be stripped", removed)
 		}

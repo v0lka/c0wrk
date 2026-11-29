@@ -37,13 +37,16 @@ function verdictBadgeClass(verdict: string): string {
     case 'met': return 'text-success border-success/40 bg-success/10'
     case 'not_met': return 'text-destructive border-destructive/40 bg-destructive/10'
     case 'partial': return 'text-warning border-warning/40 bg-warning/10'
+    case 'blocked': return 'text-warning border-warning/40 bg-warning/10'
     default: return 'text-muted-foreground border-border bg-background/50'
   }
 }
 
 /** A single evidence entry: clickable file link for type=file, inline ref
- *  otherwise, with the human-readable summary appended. */
-function GoalEvidenceItem({ evidence }: { evidence: GoalEvidence }) {
+ *  otherwise, with the human-readable summary appended. Shared with
+ *  GoalVerdictBlock (the chat verdict card) so verdict evidence renders one
+ *  way everywhere. */
+export function GoalEvidenceItem({ evidence }: { evidence: GoalEvidence }) {
   return (
     <span className="flex items-start gap-1">
       {evidence.type === EVIDENCE_TYPE_FILE ? (

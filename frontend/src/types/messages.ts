@@ -1,7 +1,7 @@
 // All message and display item types for the chat system
 
 import { isObj } from '@/types/guards'
-import type { AskUserOption, AskUserQuestion, InvalidCallErrorKind, ToolResultImage } from '@/types/events'
+import type { AskUserOption, AskUserQuestion, InvalidCallErrorKind, GoalEvidence, ToolResultImage } from '@/types/events'
 export type { AskUserOption, AskUserQuestion }
 
 export type MessageType =
@@ -16,6 +16,7 @@ export type MessageType =
   | 'goal_proposal'
   | 'goal_status'
   | 'goal_suggestion'
+  | 'goal_verdict'
 
 export interface ChatMessageUI {
   id: string
@@ -34,6 +35,7 @@ export type DisplayItemKind =
   | 'autonomy_decision'
   | 'goal_proposal'
   | 'goal_suggestion'
+  | 'goal_verdict'
 
 /**
  * Lifecycle status of a subagent / plan-step chat block. `interrupted` is a
@@ -90,6 +92,20 @@ export type DisplayItem =
       /** The classifier's user-facing explanation of why the request fits
        *  goal mode (in the user's language). */
       reason: string
+    }
+  | {
+      kind: 'goal_verdict'
+      message: ChatMessageUI
+      /** The verdict outcome: 'not_met' = the verifier rejected the "met"
+       *  claim (the loop retries); 'blocked' = the verifier judged the goal
+       *  unachievable as formulated (the loop halts resumable-blocked). */
+      verdict: 'not_met' | 'blocked'
+      /** The iteration whose finish report the verdict adjudicates. */
+      attempt: number
+      /** The verifier's reason (rejection finding or unachievability). */
+      reason: string
+      /** The verifier's supporting artifacts, when it reported any. */
+      evidence?: readonly GoalEvidence[]
     }
   | { kind: 'checklist'; id: string; stepId: string | null; items: Array<{ text: string; checked: boolean }>; active: boolean }
 

@@ -30,6 +30,8 @@ These two must correspond: the verify clause must actually test the condition.
 
    Prefer `executable` whenever a runnable predicate exists — it is cheaper and more decisive. Reserve `re_derivation` for genuinely qualitative, judgment-based finish lines that no single command can test.
 
+   {verification_mode_bias}
+
 5. **Call `propose_goal`.** Submit the derived `{condition, verify}` together with the `verification_mode` you chose. The call blocks until the user responds:
    - **approve** (possibly with edits) — the goal is locked in; your work is done.
    - **cancel** — the user abandoned the goal; stop.

@@ -226,18 +226,8 @@ func TestReflect_ScopeValidationIsInvalidCall(t *testing.T) {
 func TestGoalTools_ContractRefusalsAreInvalidCall(t *testing.T) {
 	ctx := context.Background()
 
-	// declare_goal_status: unknown status + met without evidence.
-	res, _ := NewDeclareGoalStatusTool().Execute(ctx, json.RawMessage(`{"status":"bogus"}`))
-	if !res.IsError || res.ErrorKind != sdktools.ToolErrorInvalidCall {
-		t.Errorf("unknown status = (%+v), want an invalid_call", res)
-	}
-	res, _ = NewDeclareGoalStatusTool().Execute(ctx, json.RawMessage(`{"status":"met","evidence":[{"type":"","ref":"","summary":""}]}`))
-	if !res.IsError || res.ErrorKind != sdktools.ToolErrorInvalidCall {
-		t.Errorf("incomplete evidence = (%+v), want an invalid_call", res)
-	}
-
 	// declare_verification: confirmed without evidence.
-	res, _ = NewDeclareVerificationTool().Execute(ctx, json.RawMessage(`{"confirmed":true}`))
+	res, _ := NewDeclareVerificationTool().Execute(ctx, json.RawMessage(`{"confirmed":true}`))
 	if !res.IsError || res.ErrorKind != sdktools.ToolErrorInvalidCall {
 		t.Errorf("confirmed without evidence = (%+v), want an invalid_call", res)
 	}

@@ -59,7 +59,6 @@ var compactDescriptions = map[string]string{
 	"declare_step_complete": "Mark one inline plan step completed/failed (exactly once per step); delegated steps are tracked automatically.",
 	"declare_verification":  "Record the verification-pass verdict: confirmed and reason, with concrete evidence REQUIRED when confirming. Not for mid-task checks.",
 	"propose_goal":          "Propose the session's verifiable goal (condition + verify) before substantial work; skip for trivial or exploratory asks.",
-	"declare_goal_status":   "Declare the terminal goal verdict (met/not_met/blocked) exactly once after verification; evidence REQUIRED for met; no tool calls afterwards.",
 }
 
 // maxCompactDescriptionLength bounds every compact one-liner so the compact
