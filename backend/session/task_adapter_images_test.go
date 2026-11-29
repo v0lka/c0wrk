@@ -299,7 +299,7 @@ func TestStepImageRefRejectsNonBasenamePaths(t *testing.T) {
 		t.Fatalf("write inside file: %v", err)
 	}
 	raw, err := readStepImageFile("tool-x.png", imagesDir)
-	if err != nil || string(raw) != string(outsidePayload) {
+	if err != nil || !bytes.Equal(raw, outsidePayload) {
 		t.Fatalf("basename ref must still resolve: raw=%q err=%v", raw, err)
 	}
 
