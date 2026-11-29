@@ -863,6 +863,11 @@ func (m *Manager) getOrRestoreSession(id string) (*Session, error) {
 	var adapter *TaskStoreAdapter
 	if ts != nil {
 		adapter = NewTaskStoreAdapter(ts)
+		adapter.SetLogger(logger)
+		adapter.SetImagesDir(func() string {
+			return config.SessionImagesDir(m.agentDir, info.ProjectID, id)
+		})
+		adapter.SetImagesDirRoot(m.agentDir)
 		sessionID := id // capture for closure
 		emitFunc := m.emitFunc
 		bbFactory = func(taskID string) orchestration.Blackboard {
@@ -1230,6 +1235,11 @@ func (m *Manager) CreateSessionFromDraft(draft SessionDraft, repositoryPath stri
 	var adapter *TaskStoreAdapter
 	if ts != nil {
 		adapter = NewTaskStoreAdapter(ts)
+		adapter.SetLogger(logger)
+		adapter.SetImagesDir(func() string {
+			return config.SessionImagesDir(m.agentDir, projectID, id)
+		})
+		adapter.SetImagesDirRoot(m.agentDir)
 		sessionID := id // capture for closure
 		emitFunc := m.emitFunc
 		bbFactory = func(taskID string) orchestration.Blackboard {

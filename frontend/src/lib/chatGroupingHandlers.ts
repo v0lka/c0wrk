@@ -4,7 +4,7 @@
  */
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
 import type { TodoItem } from '@/types/models'
-import { isTodoItemData, type InvalidCallErrorKind } from '@/types/events'
+import { isTodoItemData, normalizeToolResultImages, type InvalidCallErrorKind, type ToolResultImage } from '@/types/events'
 import { resolveToolKey } from './chatUtilsHelpers'
 
 export type ToolLike = DisplayItem & { kind: 'tool' }
@@ -331,8 +331,10 @@ export function handleReflection(
 /** A tool_result that arrived before its tool_call card (or after a reload
  *  reorder), held until the card is grouped. `errorKind` is the typed class
  *  of an error result (ADR-137) — only the `invalid_call` discriminant is
- *  carried, since that is the one the card renders differently. */
-export type PendingToolResult = { result?: string; resultLen?: number; error?: boolean; errorKind?: InvalidCallErrorKind }
+ *  carried, since that is the one the card renders differently. `images`
+ *  carries the sanitized per-image thumbnails (undefined on every text-only
+ *  result, so old payloads without the field change nothing). */
+export type PendingToolResult = { result?: string; resultLen?: number; error?: boolean; errorKind?: InvalidCallErrorKind; images?: ToolResultImage[] }
 
 /** Read the typed error class off raw (persisted or live) tool metadata:
  *  only the `invalid_call` discriminant is surfaced; everything else —
@@ -355,6 +357,7 @@ function applyPending(
   item.resultLen = pending.resultLen
   item.status = pending.error ? 'error' : 'success'
   item.errorKind = pending.errorKind
+  item.images = pending.images
   pendingResults.delete(key)
 }
 
@@ -399,6 +402,10 @@ export function handleToolCall(
     // A reloaded history row carries the same error_kind the live event
     // wrote, so it groups to the same glyph (ADR-137).
     errorKind: hasResult && isError ? toolErrorKind(meta) : undefined,
+    // The live result merged into this row's metadata (updateMessage) carries
+    // the sanitized images array; a text-only result or an absent field
+    // sanitizes to undefined and the card renders as before.
+    images: hasResult ? normalizeToolResultImages(meta?.images) : undefined,
   }
   applyPending(toolItem, key, toolItemsByKey, pendingResults)
   // Record the tool card by its message id and the container it landed in,
@@ -422,15 +429,17 @@ export function handleToolResult(
   const resultLen = typeof meta.result_len === 'number' ? meta.result_len : undefined
   const isError = meta.error === true
   const errorKind = isError ? toolErrorKind(meta) : undefined
+  const images = normalizeToolResultImages(meta.images)
   const toolItem = toolItemsByKey.get(key)
   if (toolItem) {
     toolItem.result = result
     toolItem.resultLen = resultLen
     toolItem.status = isError ? 'error' : 'success'
     toolItem.errorKind = errorKind
+    toolItem.images = images
   } else {
     pendingResults.set(key, {
-      result, resultLen, error: isError, errorKind,
+      result, resultLen, error: isError, errorKind, images,
     })
   }
 }

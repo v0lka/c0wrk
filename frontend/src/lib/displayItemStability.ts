@@ -89,6 +89,29 @@ function childrenEqual(a: readonly DisplayItem[], b: readonly DisplayItem[]): bo
 }
 
 /**
+ * Whether two tool items' image-thumbnail arrays render identical output.
+ * Field-by-field (not reference) — every groupMessages rebuild re-sanitizes
+ * the persisted metadata into a fresh array, so identity never holds even for
+ * unchanged content. `width`/`height` compare exactly (`undefined` vs a
+ * number must differ: the tooltip names the dimensions).
+ */
+function toolImagesEqual(
+  a: ToolItem['images'],
+  b: ToolItem['images'],
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (x.media_type !== y.media_type || x.thumbnail !== y.thumbnail) return false
+    if (x.width !== y.width || x.height !== y.height) return false
+  }
+  return true
+}
+
+/**
  * Whether two display items would render identical output. Compares by kind,
  * stable key, and rendered payload — never by object identity — so a fresh
  * wrapper around unchanged data is reported equal (and its block can skip the
@@ -142,7 +165,10 @@ export function areDisplayItemsEqual(a: DisplayItem, b: DisplayItem): boolean {
         ia.attachmentName === ib.attachmentName &&
         // errorKind selects the card's error glyph (`!` vs `x`), so two
         // items differing only here would render differently.
-        ia.errorKind === ib.errorKind
+        ia.errorKind === ib.errorKind &&
+        // images select the header's thumbnail chips — a result that gains
+        // them mid-flight (the live tool_result merge) must re-render.
+        toolImagesEqual(ia.images, ib.images)
       )
     }
     case 'service': {

@@ -68,7 +68,7 @@ func TestIsContentBacked_CaseInsensitive(t *testing.T) {
 func TestDescription_MentionsDocumentFormats(t *testing.T) {
 	tool := NewReadFileDocTool(builtins.DefaultFileLimits(), nil, nil)
 	desc := tool.Description()
-	for _, keyword := range []string{"pdf", "docx", "markdown"} {
+	for _, keyword := range []string{"pdf", "docx", "markdown", "png", "webp", "vision", "image"} {
 		if !strings.Contains(desc, keyword) {
 			t.Errorf("Description should mention %q, got: %s", keyword, desc)
 		}

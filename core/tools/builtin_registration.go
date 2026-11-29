@@ -95,8 +95,9 @@ func RegisterBuiltinTools(registry *ToolRegistry, cfg BuiltinToolsConfig) error 
 	}
 	registry.Register(shellTool)
 
-	// File operations — read_file is the document-converting wrapper
-	// (specs/domains/tool-system/builtins.md, Document Conversion).
+	// File operations — read_file is the document-converting wrapper with an
+	// image branch (vision blocks + session image store; ADR-138)
+	// (specs/domains/tool-system/builtins.md, Document Conversion / Image Read).
 	registry.Register(NewReadFileDocTool(cfg.FileLimits, cfg.Logger, cfg.MarkitdownPythonPath))
 	registry.Register(builtins.NewWriteFileTool())
 	registry.Register(builtins.NewEditFileTool())
