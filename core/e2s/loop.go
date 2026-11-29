@@ -127,6 +127,12 @@ func joinBatchErrorKind(aggregate, sub sdktools.ToolErrorKind, subIsError bool) 
 // for actions (inheriting every security gate) and the descriptor catalog
 // for the Available Tools section. ToolSource mirrors the executor's
 // GetToolSource ("core" for built-ins, the mcp:<server> tag otherwise).
+//
+// List returns the filtered catalog and must be deterministic across calls
+// (one read feeds both the prompt render and the dispatch gate's schema map);
+// a nil return selects the degenerate unlisted-catalog mode — no pre-dispatch
+// schema validation, batch dispatch left to Execute — so production adapters
+// must return non-nil.
 type Registry interface {
 	List() []sdktools.ToolDescriptor
 	Execute(ctx context.Context, name string, input json.RawMessage) (sdktools.ToolResult, error)
@@ -374,13 +380,18 @@ func New(caller llm.Caller, registry Registry, emitter Emitter, cfg Config) *Loo
 			InputSchema: stepTool.InputSchema(),
 		}},
 	}
-	if descs := l.descriptors(); descs != nil {
+	// One List() read feeds both the schema map (the batch membership gate)
+	// and the prompt render: two independent reads would let a
+	// non-deterministic registry diverge the Available Tools note from the
+	// gate.
+	descs := l.descriptors()
+	if descs != nil {
 		l.schemas = make(map[string]json.RawMessage, len(descs))
 		for _, d := range descs {
 			l.schemas[d.Name] = d.InputSchema
 		}
 	}
-	l.system = BuildSystemPrompt(cfg, l.descriptors())
+	l.system = BuildSystemPrompt(cfg, descs)
 	return l
 }
 
@@ -768,15 +779,33 @@ func (l *Loop) dispatch(ctx context.Context, turn int, thought string, call Step
 		}
 		if !isError {
 			if call.Action.Tool == sdktools.ToolBatch {
-				// The batch meta-tool is intercepted by the loop (its registry
-				// form always errors); each sub-call takes the same gated path.
-				outcome, dispatchErr := l.dispatchBatch(ctx, call.Action.Args)
-				if dispatchErr != nil {
-					return agent.Step{}, dispatchErr
+				// The catalog is the dispatch contract: this interception
+				// bypasses the registry (batch's registry form always
+				// errors), so it is legitimate only while the filtered
+				// catalog still carries batch — the same narrowing that built
+				// the Available Tools list (e2s.tools.deny, Model Profiles
+				// essential tools) must disable the dispatch too, or an
+				// out-of-catalog batch would run fail-open. A registry that
+				// lists nothing at all (a nil schema map, the degenerate
+				// unlisted-catalog mode) leaves dispatch authority to the
+				// registry alone, mirroring how schema validation is skipped
+				// there for every tool.
+				_, batchKnown := l.schemas[sdktools.ToolBatch] // a nil map reads as a miss
+				if !batchKnown && l.schemas != nil {
+					observation = "tool not found: batch — it is not part of this run's Available Tools catalog"
+					isError = true
+					kind = sdktools.ToolErrorInvalidCall
+				} else {
+					// The batch meta-tool is intercepted by the loop (its registry
+					// form always errors); each sub-call takes the same gated path.
+					outcome, dispatchErr := l.dispatchBatch(ctx, call.Action.Args)
+					if dispatchErr != nil {
+						return agent.Step{}, dispatchErr
+					}
+					observation, isError, kind = outcome.observation, outcome.anyError, outcome.kind
+					rawPreview = outcome.rawJoined
+					editSucceeded = outcome.editSucceeded
 				}
-				observation, isError, kind = outcome.observation, outcome.anyError, outcome.kind
-				rawPreview = outcome.rawJoined
-				editSucceeded = outcome.editSucceeded
 			} else {
 				var dispatchErr error
 				observation, isError, kind, dispatchErr = l.executeSingle(ctx, call.Action.Tool, call.Action.Args)
