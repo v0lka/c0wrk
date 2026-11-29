@@ -429,6 +429,9 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 			// normal load path) keeps sp4rk's built-in default set, resolved
 			// at execution time and never persisted; an explicit list —
 			// including empty ("no exemptions") — replaces it wholesale.
+			// The three wait tools are exempt unconditionally regardless
+			// (sp4rk's alwaysExemptWaitTools) — a replacement can only add
+			// exemptions, never remove the waits'.
 			ToolCallTimeoutExemptTools: []string(cfg.Timeouts.ToolCallTimeoutExemptTools),
 			WebFetchTimeout:            cfg.Timeouts.WebFetchTimeout,
 			WebFetchProxyTimeout:       cfg.Timeouts.WebFetchProxyTimeout,

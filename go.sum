@@ -240,8 +240,8 @@ github.com/tkrajina/go-reflector v0.5.8 h1:yPADHrwmUbMq4RGEyaOUpz2H90sRsETNVpjzo
 github.com/tkrajina/go-reflector v0.5.8/go.mod h1:ECbqLgccecY5kPmPmXg1MrHW585yMcDkVl6IvJe64T4=
 github.com/v0lka/flowsh v0.8.1 h1:DT3rJNMRUqd1lkoZDjPDvybqKdjRixyRhpoEhlCSSaM=
 github.com/v0lka/flowsh v0.8.1/go.mod h1:p9mc+tnkoY/c8LFgFJdOeY4a/TyLnTq6XkyV+t+70Xg=
-github.com/v0lka/sp4rk v0.18.1-0.20261129110847-c159b0b02b4d h1:aBOPqiSyLHs4v32v8VvvYHxhwv2a35aBRhWh9wT/Kws=
-github.com/v0lka/sp4rk v0.18.1-0.20261129110847-c159b0b02b4d/go.mod h1:/hsSDc5l5ZE8fCsnJqtnlN5Y4kLBOXHFLdEQXwtnQ9w=
+github.com/v0lka/sp4rk v0.18.1-0.20261129131142-b41f75e627d3 h1:62f2aWZx0zGW9brulRwjyPPKu4xp8P1e/UaeBe8n7HI=
+github.com/v0lka/sp4rk v0.18.1-0.20261129131142-b41f75e627d3/go.mod h1:/hsSDc5l5ZE8fCsnJqtnlN5Y4kLBOXHFLdEQXwtnQ9w=
 github.com/valyala/bytebufferpool v1.0.0 h1:GqA5TC/0021Y/b9FG4Oi9Mr3q7XYx6KllzawFIhcdPw=
 github.com/valyala/bytebufferpool v1.0.0/go.mod h1:6bBcMArwyJ5K/AmCkWv1jt77kVWyCJ6HpOuEn7z0Csc=
 github.com/valyala/fasttemplate v1.2.2 h1:lxLXG0uE3Qnshl9QyaK6XJxMXlQZELvChBOCmQD0Loo=

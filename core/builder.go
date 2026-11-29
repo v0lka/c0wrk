@@ -610,7 +610,8 @@ func (b *OrchestratorBuilder) Build(
 		// threaded to the Conductor and every subagent executor.
 		ToolCallTimeout: time.Duration(cfg.Timeouts.ToolCallTimeout) * time.Second,
 		// The ceiling's exempt tool-name set (nil = sp4rk's built-in default; an explicit
-		// list replaces it wholesale). Rides the same path as ToolCallTimeout.
+		// list replaces it wholesale — but sp4rk's alwaysExemptWaitTools keeps the
+		// wait tools exempt regardless). Rides the same path as ToolCallTimeout.
 		ToolCallTimeoutExemptTools: cfg.Timeouts.ToolCallTimeoutExemptTools,
 		// Model is for METADATA resolution (ModelRegistry.Resolve keys on the bare name),
 		// not routing — strip the provider prefix.
