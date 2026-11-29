@@ -92,7 +92,10 @@ func workspaceSection(cfg Config) string {
 // availableToolsSection renders the dispatchable tool catalog, sorted by
 // name (cache-friendly); each entry carries its purpose line and the compact
 // description-free input schema — without it the model guesses parameter
-// names that json.Unmarshal silently ignores (specs/domains/e2s.md).
+// names that json.Unmarshal silently ignores (specs/domains/e2s.md). The
+// header's note explains the stripped delegation-settle waits (static — no
+// config can re-include them) and points parallel work at `batch` while
+// `batch` itself is in the catalog.
 func availableToolsSection(descriptors []sdktools.ToolDescriptor) string {
 	if len(descriptors) == 0 {
 		return "\n\n## Available Tools\nNone — call " + FinishActionName + " with your best answer."
@@ -104,6 +107,21 @@ func availableToolsSection(descriptors []sdktools.ToolDescriptor) string {
 	var sb strings.Builder
 	sb.WriteString("\n\n## Available Tools\n")
 	fmt.Fprintf(&sb, "Actions dispatch to these tools via `%s.action.tool`. The special target %q ends the task. Each tool's `args` MUST use exactly the parameter names declared in its schema.\n", StepToolName, FinishActionName)
+	// The settle waits are stripped upstream with `delegate` (plain `wait`
+	// stays — ADR-136), so the listing never shows why they are missing;
+	// that sentence is static — stripE2SUnavailableTools runs after every
+	// config stage, so no setting can re-include them. The `batch` pointer
+	// renders only while `batch` itself is in the catalog: the same
+	// narrowing that built this list (`e2s.tools.deny`, Model Profiles
+	// essential tools — batch carries no protected or guaranteed pin) can
+	// remove it, and a prompt line naming a tool the catalog rejects is an
+	// invalid_call invitation. Both branches are deterministic per config +
+	// descriptors, so the prefix cache holds (specs/domains/e2s.md).
+	sb.WriteString("The delegation-settle tools `wait_for_one` / `wait_for_all` are not available — this mode runs no subagents")
+	if catalogHas(sorted, sdktools.ToolBatch) {
+		sb.WriteString("; parallelize independent actions with `batch` instead")
+	}
+	sb.WriteString(".\n")
 	for _, d := range sorted {
 		sb.WriteString("- `" + d.Name + "`")
 		if desc := firstLine(d.Description); desc != "" {
@@ -275,6 +293,17 @@ func renderStateJSON(state map[string]any) string {
 		return fmt.Sprintf("<state marshal error: %v>", err)
 	}
 	return string(data)
+}
+
+// catalogHas reports whether the (already filtered) descriptor list carries
+// name — the same membership the catalog render below is built from.
+func catalogHas(descriptors []sdktools.ToolDescriptor, name string) bool {
+	for _, d := range descriptors {
+		if d.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // firstLine extracts the first non-empty line of a tool description.

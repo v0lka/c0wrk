@@ -323,6 +323,18 @@ func TestHandleMessage_E2S_SkipsRoutingAndConductor(t *testing.T) {
 		if !strings.Contains(first.Messages[0].Content, "## Available Tools") {
 			t.Error("system prompt lacks the E2S '## Available Tools' section — this is not the E2S prompt")
 		}
+		// The catalog header carries the static unavailable-tools note: the
+		// settle waits never reach the E2S catalog, and the note must name
+		// them without sweeping bare `wait` (ADR-136 keeps it) into the ban.
+		prompt := first.Messages[0].Content
+		if !strings.Contains(prompt, "wait_for_one") || !strings.Contains(prompt, "wait_for_all") {
+			t.Error("E2S catalog header lacks the delegation-settle note (wait_for_one/wait_for_all are not available in this mode)")
+		}
+		for _, line := range strings.Split(prompt, "\n") {
+			if strings.Contains(line, "wait_for_one") && strings.Contains(line, "`wait`") {
+				t.Errorf("unavailable-tools note must not name bare `wait`: %s", line)
+			}
+		}
 		if !strings.Contains(first.Messages[1].Content, "<state>") {
 			t.Error("user message lacks the <state> block — this is not the E2S per-turn user message")
 		}

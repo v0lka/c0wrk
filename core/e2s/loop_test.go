@@ -845,6 +845,10 @@ func newSchemaRegistry() *schemaRegistry {
 	return &schemaRegistry{mockRegistry: mockRegistry{
 		descriptors: []sdktools.ToolDescriptor{
 			{Name: "read_file", Description: "read a file", InputSchema: json.RawMessage(readFileSchema)},
+			// batch rides the catalog (the dispatch gate rejects an
+			// out-of-catalog batch action); the open schema keeps envelope
+			// validation fail-open.
+			{Name: sdktools.ToolBatch, Description: "run independent calls", InputSchema: json.RawMessage(`{"type":"object"}`)},
 		},
 	}}
 }
@@ -1029,6 +1033,75 @@ func TestRun_BatchSubCallArgValidation(t *testing.T) {
 	user := caller.request(1).Messages[1].Content
 	if !strings.Contains(user, "unknown parameter") || !strings.Contains(user, "start_line") {
 		t.Errorf("sub-call validation error missing: %q", user)
+	}
+}
+
+// TestRun_BatchOutsideCatalogRejectedInvalidCall pins the dispatch-side half
+// of the "catalog is the dispatch contract" invariant (the prompt-side half is
+// TestBuildSystemPrompt_BatchPointerFollowsCatalog): when the filtered catalog
+// does not carry batch (e2s.tools.deny, Model Profiles essential tools), the
+// loop's interception must not resurrect it — the batch action is an
+// invalid_call observation, no sub-call reaches the registry, and the run
+// continues as an ordinary action error.
+func TestRun_BatchOutsideCatalogRejectedInvalidCall(t *testing.T) {
+	caller := &scriptedCaller{responses: []*llm.ChatResponse{
+		stepResponse(`{}`, sdktools.ToolBatch, batchArgs(`{"tool":"read_file","input":{"path":"a.go"}}`)),
+		stepResponse(`{}`, "finish", `{"answer":"done"}`),
+	}}
+	em := &kindEmitter{}
+	reg := &mockRegistry{descriptors: []sdktools.ToolDescriptor{{Name: "read_file"}}}
+	loop := New(caller, reg, em, testConfig())
+
+	res, err := loop.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Status != RunStatusFinished || res.Answer != "done" {
+		t.Fatalf("the rejection is an ordinary action error; status=%s answer=%q", res.Status, res.Answer)
+	}
+	if dispatched := reg.dispatched(); len(dispatched) != 0 {
+		t.Errorf("out-of-catalog batch must not execute sub-calls: %+v", dispatched)
+	}
+	if !res.Steps[0].IsError || res.Steps[0].ErrorKind != sdktools.ToolErrorInvalidCall {
+		t.Errorf("batch step = (isError=%v, kind=%q), want an invalid_call error", res.Steps[0].IsError, res.Steps[0].ErrorKind)
+	}
+	kinds, kindCalls := em.recorded()
+	if kindCalls != 1 || kinds[0] != sdktools.ToolErrorInvalidCall {
+		t.Errorf("emitted kinds = %v (calls=%d), want exactly one invalid_call", kinds, kindCalls)
+	}
+	if user := caller.request(1).Messages[1].Content; !strings.Contains(user, "tool not found: batch") {
+		t.Errorf("rejection observation missing from the next turn: %q", user)
+	}
+	// A dispatch-stage rejection is an ordinary observation: no correction
+	// retry, so the run consumed exactly its two scripted LLM calls.
+	if got := caller.callCount(); got != 2 {
+		t.Errorf("llm calls = %d, want 2 (the rejection must not burn a patch retry)", got)
+	}
+}
+
+// TestRun_BatchInsideCatalogDispatches pins the gate's positive side: while
+// the catalog carries batch, the interception dispatches exactly as before —
+// a narrowing that keeps batch changes nothing.
+func TestRun_BatchInsideCatalogDispatches(t *testing.T) {
+	caller := &scriptedCaller{responses: []*llm.ChatResponse{
+		stepResponse(`{}`, sdktools.ToolBatch, batchArgs(`{"tool":"read_file","input":{"path":"a.go"}}`)),
+		stepResponse(`{}`, "finish", `{"answer":"done"}`),
+	}}
+	reg := &mockRegistry{descriptors: []sdktools.ToolDescriptor{
+		{Name: sdktools.ToolBatch, InputSchema: json.RawMessage(`{"type":"object"}`)},
+	}}
+	loop := New(caller, reg, nil, testConfig())
+
+	res, err := loop.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Status != RunStatusFinished {
+		t.Fatalf("status = %s, want finished", res.Status)
+	}
+	dispatched := reg.dispatched()
+	if len(dispatched) != 1 || dispatched[0].name != "read_file" {
+		t.Fatalf("in-catalog batch must dispatch its sub-call: %+v", dispatched)
 	}
 }
 
@@ -1449,6 +1522,10 @@ func TestSystemPrompt_Sections(t *testing.T) {
 		{Name: "read_file", Description: "Read a file.\nSecond line.", InputSchema: json.RawMessage(readFileSchema)},
 		{Name: "bash_exec", Description: "Run a shell command.", InputSchema: json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}`)},
 		{Name: "no_schema", Description: "Schema-less tool."},
+		// batch rides the catalog so the header note renders its
+		// parallelization pointer (the pointer is conditional on batch's
+		// membership — see TestBuildSystemPrompt_BatchPointerFollowsCatalog).
+		{Name: sdktools.ToolBatch, Description: "Run independent calls in parallel.", InputSchema: json.RawMessage(`{"type":"object"}`)},
 	}}
 
 	prompt := BuildSystemPrompt(cfg, reg.List())
@@ -1469,9 +1546,19 @@ func TestSystemPrompt_Sections(t *testing.T) {
 		`"start_line"`,
 		"args schema: {\"properties\":{\"command\"",
 		"MUST use exactly the parameter names",
+		// The static unavailable-tools note in the section header.
+		"The delegation-settle tools `wait_for_one` / `wait_for_all` are not available",
+		"with `batch` instead",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("system prompt missing %q", want)
+		}
+	}
+	// The note names the settle waits only: bare `wait` stays available
+	// (ADR-136) and must not be swept into the unavailability ban.
+	for _, line := range strings.Split(prompt, "\n") {
+		if strings.Contains(line, "wait_for_one") && strings.Contains(line, "`wait`") {
+			t.Errorf("unavailable-tools note must not name bare `wait`: %s", line)
 		}
 	}
 	// E2S is self-sufficient: no delegation directive and no subagent roster,
@@ -1698,8 +1785,13 @@ func TestRun_BatchPreviewStaysRaw(t *testing.T) {
 		stepResponse(`{}`, "finish", `{"answer":"done"}`),
 	}}
 	reg := &mockRegistry{
-		descriptors: []sdktools.ToolDescriptor{{Name: "fetch_doc"}},
-		untrusted:   map[string]bool{"fetch_doc": true},
+		descriptors: []sdktools.ToolDescriptor{
+			{Name: "fetch_doc"},
+			// batch rides the catalog (the dispatch gate rejects an
+			// out-of-catalog batch action).
+			{Name: sdktools.ToolBatch},
+		},
+		untrusted: map[string]bool{"fetch_doc": true},
 	}
 	em := &recordingEmitter{}
 	loop := New(caller, reg, em, Config{Model: "m", Task: "t", Logger: slogDiscard()})

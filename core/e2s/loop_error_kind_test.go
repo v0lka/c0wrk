@@ -65,6 +65,11 @@ func newTypedRegistry(canned map[string]sdktools.ToolResult) *typedRegistry {
 		{Name: "invalid_tool", Description: "rejects its args", InputSchema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"additionalProperties":false}`)},
 		{Name: "failing_tool", Description: "runs and fails", InputSchema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"additionalProperties":false}`)},
 		{Name: "ok_tool", Description: "succeeds", InputSchema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"additionalProperties":false}`)},
+		// batch rides the catalog: the dispatch gate rejects a top-level
+		// batch action unless the (filtered) catalog carries it, so these
+		// kind tests need it listed; the open schema keeps envelope
+		// validation fail-open.
+		{Name: sdktools.ToolBatch, Description: "run independent calls", InputSchema: json.RawMessage(`{"type":"object"}`)},
 	}}, canned: canned}
 }
 

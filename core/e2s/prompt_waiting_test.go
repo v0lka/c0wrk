@@ -25,9 +25,13 @@ func TestBuildSystemPrompt_WaitingDirectiveFollowsCatalog(t *testing.T) {
 			if !strings.Contains(withWait, bullet) {
 				t.Errorf("prompt with `wait` in the catalog lacks %q", bullet)
 			}
-			for _, absent := range []string{"{waiting_", "wait_for_one"} {
+			// The settle-wait GUIDANCE must not render (the placeholder
+			// resolves with waitForDelegations=false); the Available Tools
+			// header note may name the waits as unavailable, so the ban is
+			// scoped to the guidance sentence, not the tool names.
+			for _, absent := range []string{"{waiting_", "wait for async delegations"} {
 				if strings.Contains(withWait, absent) {
-					t.Errorf("prompt must not contain %q (E2S never holds the settle waits; the placeholder must resolve)", absent)
+					t.Errorf("prompt must not contain %q (the waiting directive never carries the settle-wait guidance; the placeholder must resolve)", absent)
 				}
 			}
 			without := BuildSystemPrompt(c, []sdktools.ToolDescriptor{{Name: "read_file"}})
@@ -40,5 +44,38 @@ func TestBuildSystemPrompt_WaitingDirectiveFollowsCatalog(t *testing.T) {
 				t.Errorf("removing the bullet must collapse the blank lines it leaves")
 			}
 		})
+	}
+}
+
+// TestBuildSystemPrompt_BatchPointerFollowsCatalog pins the header note's
+// split nature: the settle-waits sentence is unconditional (the waits are
+// stripped after every config stage — no setting can re-include them), while
+// the `batch` parallelization pointer renders only while `batch` itself is in
+// the FILTERED catalog. The same narrowing that builds the list can remove
+// batch (`e2s.tools.deny` is absolute; the Model Profiles essential-tools
+// narrowing applies on this branch and batch carries no protected or
+// guaranteed pin), and a prompt line naming a tool the catalog rejects is an
+// invalid_call invitation — the same prompt-accuracy rule the waiting
+// directive above implements for `wait`.
+func TestBuildSystemPrompt_BatchPointerFollowsCatalog(t *testing.T) {
+	cfg := Config{WorkspacePath: "/ws"}
+	withBatch := BuildSystemPrompt(cfg, []sdktools.ToolDescriptor{
+		{Name: "read_file"},
+		{Name: sdktools.ToolBatch},
+	})
+	if !strings.Contains(withBatch, "wait_for_one") || !strings.Contains(withBatch, "wait_for_all") {
+		t.Errorf("settle-waits sentence must render unconditionally, got:\n%s", withBatch)
+	}
+	if !strings.Contains(withBatch, "parallelize independent actions with `batch` instead") {
+		t.Errorf("catalog with batch must carry the parallelization pointer, got:\n%s", withBatch)
+	}
+	withoutBatch := BuildSystemPrompt(cfg, []sdktools.ToolDescriptor{{Name: "read_file"}})
+	if !strings.Contains(withoutBatch, "wait_for_one") || !strings.Contains(withoutBatch, "wait_for_all") {
+		t.Errorf("settle-waits sentence must render even without batch in the catalog, got:\n%s", withoutBatch)
+	}
+	// The core directive itself names `batch` (its one-action-per-turn
+	// exception), so the ban is scoped to the pointer sentence, not the word.
+	if strings.Contains(withoutBatch, "parallelize independent actions with `batch`") {
+		t.Errorf("catalog without batch must not point parallel work at batch, got:\n%s", withoutBatch)
 	}
 }
