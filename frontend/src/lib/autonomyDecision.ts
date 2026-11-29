@@ -59,23 +59,44 @@ export function isAutonomyAllowVerdict(verdict: string): boolean {
  * Header title naming the gate the automatic decision resolved. A tool-call
  * gate (a confirmation-gated call resolved in silent mode, or a strict-judge
  * auto-deny) reads "Tool Call (auto)"; a step-limit boundary reads
- * "Step Limit (auto)".
+ * "Step Limit (auto)" for a budget exhaustion and "Loop Break (auto)" for a
+ * circuit-breaker trip — the two step-limit categories are different events
+ * (a plan outliving its budget vs a spinning loop cut short) and the card
+ * names which one fired. Only the card carries the distinction; the audit
+ * notice (`autonomyDecisionContent`) stays category-worded as before (ASI10).
  */
-export function autonomyDecisionTitle(data: AutonomyDecisionData): 'Tool Call (auto)' | 'Step Limit (auto)' {
-  return data.kind === 'step_limit' ? 'Step Limit (auto)' : 'Tool Call (auto)'
+export function autonomyDecisionTitle(data: AutonomyDecisionData): 'Tool Call (auto)' | 'Step Limit (auto)' | 'Loop Break (auto)' {
+  if (data.kind !== 'step_limit') return 'Tool Call (auto)'
+  return data.category === 'circuit_breaker' ? 'Loop Break (auto)' : 'Step Limit (auto)'
+}
+
+/** Category suffix for a step-limit card line — "(circuit breaker)" mirrors
+ *  the audit notice's wording; "(budget)" exists only on the card, since the
+ *  notice is a frozen ASI10 audit artifact and stays unworded for budget.
+ *  '' for an absent or unknown category (fail-safe, no invention). */
+function stepLimitCategorySuffix(category: string | undefined): string {
+  if (category === 'circuit_breaker') return ' (circuit breaker)'
+  if (category === 'budget') return ' (budget)'
+  return ''
 }
 
 /**
  * Concise one-line verdict for the card body: what was decided and, for a
- * tool-call gate, against which tool. The full audit sentence (posture,
- * sub-policy, trigger) stays on the notice content and the labeled rows.
+ * tool-call gate, against which tool. A step-limit line carries the boundary
+ * position and the deciding category ("budget" / "circuit breaker"). The
+ * full audit sentence (posture, sub-policy, trigger) stays on the notice
+ * content and the labeled rows. The line deliberately decorates nothing
+ * beyond that: the executor's budget boundary always reports
+ * `current_step = max_steps + 1` (OnStepLimit fires exactly one step past
+ * the effective budget, and a resumed run's boundary has the same shape), so
+ * no "past budget"/continuation distinction is derivable from the payload.
  */
 export function autonomyDecisionVerdictLine(data: AutonomyDecisionData): string {
   if (data.kind === 'step_limit') {
     const at = data.current_step !== undefined && data.max_steps !== undefined
       ? ` at step ${data.current_step}/${data.max_steps}`
       : ''
-    return `Step limit: ${data.verdict}${at}`
+    return `Step limit: ${data.verdict}${at}${stepLimitCategorySuffix(data.category)}`
   }
   const action = isAutonomyAllowVerdict(data.verdict) ? 'Allowed' : 'Denied'
   return data.tool ? `${action}: ${data.tool}` : action

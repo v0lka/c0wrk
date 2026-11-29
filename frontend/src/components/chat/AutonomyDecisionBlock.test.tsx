@@ -78,6 +78,27 @@ describe('AutonomyDecisionBlock', () => {
     expect(container.textContent).not.toContain('Tool Call (auto)')
   })
 
+  it('titles a step-limit circuit-breaker deny "Loop Break (auto)" and suffixes the category', () => {
+    render(makeItem({
+      kind: 'step_limit', mode: 'silent', verdict: 'deny', current_step: 4, max_steps: 150,
+      category: 'circuit_breaker', justification: 'too many failed retries',
+    }))
+    const text = container.textContent ?? ''
+    expect(text).toContain('Loop Break (auto)')
+    expect(text).not.toContain('Step Limit (auto)')
+    expect(text).toContain('Step limit: deny at step 4/150 (circuit breaker)')
+    const cls = svgClasses()[0] ?? ''
+    expect(cls).toContain('lucide-x')
+    expect(cls).toContain('text-destructive')
+  })
+
+  it('renders a budget step-limit card undecorated at the boundary shape', () => {
+    render(makeItem({ kind: 'step_limit', mode: 'silent', verdict: 'allow_more', current_step: 151, max_steps: 150, category: 'budget' }))
+    const text = container.textContent ?? ''
+    expect(text).toContain('Step Limit (auto)')
+    expect(text).toContain('Step limit: allow_more at step 151/150 (budget)')
+  })
+
   it('titles an assisted auto-deny as a tool-call gate', () => {
     render(makeItem({ kind: 'assisted_deny', mode: 'assisted', verdict: 'deny', tool: 'bash_exec' }))
     expect(container.textContent).toContain('Tool Call (auto)')

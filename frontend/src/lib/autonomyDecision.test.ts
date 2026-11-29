@@ -155,8 +155,15 @@ describe('autonomyDecisionTitle', () => {
     expect(autonomyDecisionTitle({ kind: 'assisted_deny', verdict: 'deny' })).toBe('Tool Call (auto)')
   })
 
-  it('names a step-limit boundary for step_limit', () => {
+  it('names a step-limit boundary "Step Limit (auto)" for budget — and a legacy absent category', () => {
     expect(autonomyDecisionTitle({ kind: 'step_limit', verdict: 'allow_more' })).toBe('Step Limit (auto)')
+    expect(autonomyDecisionTitle({ kind: 'step_limit', verdict: 'allow_more', category: 'budget', current_step: 20, max_steps: 20 }))
+      .toBe('Step Limit (auto)')
+  })
+
+  it('names a circuit-breaker trip "Loop Break (auto)"', () => {
+    expect(autonomyDecisionTitle({ kind: 'step_limit', verdict: 'deny', category: 'circuit_breaker', current_step: 4, max_steps: 150 }))
+      .toBe('Loop Break (auto)')
   })
 })
 
@@ -174,6 +181,30 @@ describe('autonomyDecisionVerdictLine', () => {
   it('renders a step-limit decision with its position', () => {
     expect(autonomyDecisionVerdictLine({ kind: 'step_limit', verdict: 'allow_more', current_step: 20, max_steps: 20 }))
       .toBe('Step limit: allow_more at step 20/20')
+  })
+
+  it('suffixes the deciding category — budget vs circuit breaker — on a step-limit line', () => {
+    expect(autonomyDecisionVerdictLine({ kind: 'step_limit', verdict: 'allow_more', current_step: 20, max_steps: 20, category: 'budget' }))
+      .toBe('Step limit: allow_more at step 20/20 (budget)')
+    expect(autonomyDecisionVerdictLine({ kind: 'step_limit', verdict: 'deny', current_step: 4, max_steps: 150, category: 'circuit_breaker' }))
+      .toBe('Step limit: deny at step 4/150 (circuit breaker)')
+    // An unknown category invents nothing (fail-safe, like the audit notice).
+    expect(autonomyDecisionVerdictLine({ kind: 'step_limit', verdict: 'deny', current_step: 4, max_steps: 150, category: 'other' }))
+      .toBe('Step limit: deny at step 4/150')
+  })
+
+  it('renders a budget-boundary line undecorated — current/max+1 is the normal boundary shape', () => {
+    // The executor reports current = max+1 at every budget boundary (a first
+    // exhaustion and a resumed run alike), so the line carries only the
+    // position and the category — nothing may read it as a continuation or a
+    // data error.
+    expect(autonomyDecisionVerdictLine({ kind: 'step_limit', verdict: 'allow_more', current_step: 151, max_steps: 150, category: 'budget' }))
+      .toBe('Step limit: allow_more at step 151/150 (budget)')
+    expect(autonomyDecisionVerdictLine({ kind: 'step_limit', verdict: 'allow_more', current_step: 151, max_steps: 150 }))
+      .toBe('Step limit: allow_more at step 151/150')
+    // Without a position at all — just the verdict.
+    expect(autonomyDecisionVerdictLine({ kind: 'step_limit', verdict: 'deny' }))
+      .toBe('Step limit: deny')
   })
 })
 

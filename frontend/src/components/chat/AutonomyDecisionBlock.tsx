@@ -91,7 +91,8 @@ function DecisionRow({ label, value }: { label: string; value: string }) {
 /**
  * Standard-format audit card for a `autonomy_decision` row — a tool-call gate
  * (a confirmation-gated call resolved without a human, or a strict-judge
- * auto-deny) or a step-limit boundary decided by the backend. The header names
+ * auto-deny) or a step-limit boundary (budget exhaustion or a circuit-breaker
+ * trip) decided by the backend. The header names
  * the gate; the icon/tone encode the verdict; the body is the verdict line plus
  * the Mode/Policy/Reason/Justification audit rows. Non-blocking — it records a
  * decision a human would otherwise have made (OWASP ASI10).
