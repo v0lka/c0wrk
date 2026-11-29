@@ -318,6 +318,35 @@ per-run quality counters mirroring the `agent_metrics` buckets — so
 independent of executor-internal state. The window resets where
 `metricsState` snapshots — one window per task run.
 
+> **Amended in place** (companion change to the sp4rk loop-judge system
+> prompt, `tools/internal/judge_prompts/step_limit_system.md`): the judge's
+> decision semantics now protect an undelivered finish. A `finish` call never
+> appears in the judge's trajectory evidence — the executor intercepts finish
+> inline, before any tool-call record — so an undelivered completion is
+> visible only through the engine's finish-intercept diagnostics
+> (`finish_guard_rejected`, `mutation_gate_nudge`, `checklist_gate_nudge`,
+> `checklist_unchecked_nudge`), which the execution window records by event
+> name. At a `budget` boundary where one of those diagnostics appears after
+> the final tool call and no further tool activity follows it — only
+> step-boundary markers and other diagnostics (the window appends a
+> step-completion entry after every executed step, and mid-step nudges may
+> add their own diagnostics) — the judge must resolve `allow_once` — one
+> iteration to deliver the completed result: denying there silently
+> discards finished work instead of pausing it. Symmetrically, `deny` for
+> "the work is complete" is licensed only by a result that is complete
+> **and delivered**; an engine-held-back finish is never grounds for
+> denial. The plan/checklist snapshot in the evidence is advisory progress
+> context, not a completion gate: unchecked checklist items do not justify
+> a denial when the objective has already been achieved. The conservative
+> bias elsewhere is unchanged. The engine-side
+> complement is sp4rk
+> [ADR-014](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/014-graceful-completion-at-budget-boundary.md):
+> when a boundary ends the run on a denial (or an `OnStepLimit` callback
+> failure) anyway, the executor salvages the guard-passed answer of a
+> checklist-gate-intercepted finish and completes gracefully instead of
+> discarding it — judge and executor together close the undelivered-finish
+> hole.
+
 ## Consequences
 
 **Positive**
@@ -403,3 +432,4 @@ independent of executor-internal state. The window resets where
 - [specs/contracts/event-catalog.md](../contracts/event-catalog.md) — `autonomy_decision`
 - [ADR-026](./026-smart-approve-unified-funnel.md) — the unified confirmation funnel silent mode sits inside, and the interactive-scope backstop contract
 - [ADR-052](./052-flowsh-command-analysis.md) — the deterministic floor and the canonical code contract; its digest evidence — the **flow-based cradle verdict** (the established `cradleFlows` *is* canonicality's own evidence, [ADR-057](./057-flow-based-network-verdicts.md)) and the workspace-scoped verification marker (which encodes the operator-trust premise that session roots are trusted; an untrusted-workdir signal must disable it for that root) — is what keeps the silent judge terminal's fail-closed denies precise without relaxing a gate
+- [sp4rk ADR-014](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/014-graceful-completion-at-budget-boundary.md) — the engine-side graceful completion at the step-limit budget boundary (executor salvage of a guard-passed intercepted finish), complementing D7's judge-side protection of an undelivered finish

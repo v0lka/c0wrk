@@ -83,7 +83,7 @@ The following are sp4rk engine primitives, documented in [the sp4rk executor spe
 - Tool-call failure: the step records `IsError: true` with the failure text as its `Observation` (`agent.Step` carries no error value) and the loop continues; only a context error propagates out of the call.
 - Run failure (`Executor.Run` returns an error): the sp4rk Conductor maps it to `ExecutionStatusFailed` (`ExecutionStatusCancelled` on context cancellation, `ExecutionStatusPaused` on `agent.ErrPaused`); `persistTaskOutcome` marks the task failed, which stays resumable.
 - Context cancelled: propagates immediately; pending async delegations are cancelled via context-tree cancellation.
-- Step limit reached without finish: `ExecutorResult.Finished` is false, which the sp4rk Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable).
+- Step limit reached without finish: `ExecutorResult.Finished` is false, which the sp4rk Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (engine behavior): a budget-boundary deny/error that finds a guard-passed intercepted finish completes gracefully — `Finished: true` with that answer, mapped to a normal success (sp4rk [ADR-014](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/014-graceful-completion-at-budget-boundary.md); mechanics canonical in the sp4rk executor spec § Checklist gate).
 
 ## Invariants
 
