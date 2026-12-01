@@ -114,24 +114,48 @@ func emptyMemoryCollection(t *testing.T) *chromem.Collection {
 	return col
 }
 
+// closeReplacedLeg releases the lexical index a bind helper swapped out.
+// A real bleve index dropped without Close keeps its .lockgate/.zap handles
+// open until process exit: on Windows that fails the t.TempDir RemoveAll
+// cleanup AND blocks the quarantine deletions these tests assert, so the
+// replaced leg must be closed at swap time. The fake fakes' Close is
+// idempotent bookkeeping, and no concurrent search runs in these tests, so
+// closing after the swap is safe.
+func closeReplacedLeg(t *testing.T, leg lexical.Index) {
+	t.Helper()
+	if leg == nil {
+		return
+	}
+	if err := leg.Close(); err != nil {
+		t.Logf("closing the replaced lexical leg: %v", err)
+	}
+}
+
 // bindCorpusLexical swaps the attached corpus handle's lexical leg (under
-// the write lock — the search paths read it under the read hold).
+// the write lock — the search paths read it under the read hold), closing
+// the leg it replaces (see closeReplacedLeg).
 func bindCorpusLexical(t *testing.T, svc *Service, key string, leg lexical.Index) {
 	t.Helper()
 	svc.mu.Lock()
-	defer svc.mu.Unlock()
 	if svc.current.corpus == nil || svc.current.corpus.key != key {
+		svc.mu.Unlock()
 		t.Fatal("fixture sanity: the expected corpus is not attached")
 	}
+	replaced := svc.current.corpus.lexical
 	svc.current.corpus.lexical = leg
+	svc.mu.Unlock()
+	closeReplacedLeg(t, replaced)
 }
 
-// bindOverlayLexical swaps the working store's overlay lexical leg.
+// bindOverlayLexical swaps the working store's overlay lexical leg, closing
+// the leg it replaces (see closeReplacedLeg).
 func bindOverlayLexical(t *testing.T, svc *Service, leg lexical.Index) {
 	t.Helper()
 	svc.mu.Lock()
-	defer svc.mu.Unlock()
+	replaced := svc.current.lexical
 	svc.current.lexical = leg
+	svc.mu.Unlock()
+	closeReplacedLeg(t, replaced)
 }
 
 // TestHybridSearch_DamagedCorpusLexicalLegQuarantinesCorpus pins criterion 1
