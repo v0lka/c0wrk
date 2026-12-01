@@ -3284,6 +3284,7 @@ export namespace backend {
 	    branch: string;
 	    phase: string;
 	    indices: string[];
+	    legs?: vectorindex.SearchLegHealth;
 	    execution_provider?: string;
 	    requested_execution_provider?: string;
 	    cuda_verified?: boolean;
@@ -3311,6 +3312,7 @@ export namespace backend {
 	        this.branch = source["branch"];
 	        this.phase = source["phase"];
 	        this.indices = source["indices"];
+	        this.legs = this.convertValues(source["legs"], vectorindex.SearchLegHealth);
 	        this.execution_provider = source["execution_provider"];
 	        this.requested_execution_provider = source["requested_execution_provider"];
 	        this.cuda_verified = source["cuda_verified"];
@@ -4664,6 +4666,24 @@ export namespace tools {
 
 export namespace vectorindex {
 	
+	export class SearchLegHealth {
+	    OverlayDisabled: boolean;
+	    OverlayReason: string;
+	    CorpusDisabled: boolean;
+	    CorpusReason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SearchLegHealth(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.OverlayDisabled = source["OverlayDisabled"];
+	        this.OverlayReason = source["OverlayReason"];
+	        this.CorpusDisabled = source["CorpusDisabled"];
+	        this.CorpusReason = source["CorpusReason"];
+	    }
+	}
 	export class StoreLedger {
 	    generation: number;
 	    chunk_records: number;
