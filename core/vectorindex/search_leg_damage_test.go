@@ -542,3 +542,159 @@ func TestHybridSearch_DualLegDamageHealsBothStoresInOneVerdict(t *testing.T) {
 		t.Errorf("first damages on both scopes must not trip either fuse, got %+v", h)
 	}
 }
+
+// TestHybridSearch_HealthyLegQueryResetsDamageStreak pins the "CONSECUTIVE"
+// in the fuse contract: one healthy query SERVED by a leg resets that leg's
+// damage streak — the store's rebuild landed, so two damages with healthy
+// service between them are two independent incidents, each starting with a
+// fresh healing budget (streak 1, one more quarantine, no trip) instead of
+// exhausting the fuse. The reset is scoped to the leg that was actually
+// queried and served: the OTHER leg's streak stays untouched throughout the
+// story, and the store's re-open alone (an attach, not a query) heals
+// nothing.
+func TestHybridSearch_HealthyLegQueryResetsDamageStreak(t *testing.T) {
+	t.Run("corpus", func(t *testing.T) {
+		_, svc, key, _ := attachDamageFixture(t)
+		ctx := context.Background()
+
+		// Damage #1: quarantine #1, streak 1, fuse intact.
+		bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
+		if _, err := svc.HybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}); !errors.Is(err, lexical.ErrSegmentDamaged) {
+			t.Fatalf("damage #1 must fail with the sentinel, got %v", err)
+		}
+		svc.mu.RLock()
+		streak := svc.current.corpusLexDamageStreak.Load()
+		svc.mu.RUnlock()
+		if streak != 1 {
+			t.Fatalf("corpus streak after damage #1 = %d, want 1", streak)
+		}
+
+		// The rebuild lands: a HEALTHY corpus leg serves a query — the
+		// streak must reset to zero.
+		healthy := &damagedLexFake{}
+		h2 := &CorpusHandle{key: key, collection: emptyMemoryCollection(t), lexical: healthy}
+		svc.mu.Lock()
+		svc.current.corpus = h2
+		svc.mu.Unlock()
+
+		res, err := svc.HybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid})
+		if err != nil {
+			t.Fatalf("the healthy rebuilt corpus leg must serve the search, got %v", err)
+		}
+		if res == nil {
+			t.Error("a successful search must return a (possibly empty) result slice")
+		}
+		if healthy.queries() == 0 {
+			t.Error("fixture sanity: the healthy corpus leg must have been queried")
+		}
+		svc.mu.RLock()
+		streak = svc.current.corpusLexDamageStreak.Load()
+		oStreak := svc.current.overlayLexDamageStreak.Load()
+		svc.mu.RUnlock()
+		if streak != 0 {
+			t.Errorf("the healthy corpus query must reset the damage streak, got %d", streak)
+		}
+		if oStreak != 0 {
+			t.Errorf("the overlay streak must stay at zero through the corpus story, got %d", oStreak)
+		}
+
+		// Damage #2: a FRESH incident with a fresh budget — streak 1, one
+		// more quarantine, and NEITHER fuse trips.
+		bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
+		if _, err := svc.HybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}); !errors.Is(err, lexical.ErrSegmentDamaged) {
+			t.Fatalf("damage #2 must fail with the sentinel, got %v", err)
+		}
+		svc.mu.RLock()
+		streak = svc.current.corpusLexDamageStreak.Load()
+		oStreak = svc.current.overlayLexDamageStreak.Load()
+		svc.mu.RUnlock()
+		if streak != 1 {
+			t.Errorf("corpus streak after damage #2 = %d, want 1 (the healthy service between the damages made them independent incidents)", streak)
+		}
+		if oStreak != 0 {
+			t.Errorf("overlay streak = %d, want 0 (never damaged, never reset)", oStreak)
+		}
+		if h := svc.SearchLegHealth(); h.CorpusDisabled || h.OverlayDisabled {
+			t.Errorf("independent incidents must not trip either fuse, got %+v", h)
+		}
+	})
+
+	t.Run("overlay", func(t *testing.T) {
+		f, svc, _, rootKey := attachDamageFixture(t)
+		ctx := context.Background()
+
+		// Damage #1: quarantine #1 removes the overlay store; streak 1.
+		bindOverlayLexical(t, svc, &damagedLexFake{damage: true})
+		if _, err := svc.HybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}); !errors.Is(err, lexical.ErrSegmentDamaged) {
+			t.Fatalf("damage #1 must fail with the sentinel, got %v", err)
+		}
+		if pathExists(branchRootPath(f.storage, rootKey)) {
+			t.Error("damage #1 must quarantine (remove) the overlay store")
+		}
+		svc.mu.RLock()
+		streak := svc.current.overlayLexDamageStreak.Load()
+		svc.mu.RUnlock()
+		if streak != 1 {
+			t.Fatalf("overlay streak after damage #1 = %d, want 1", streak)
+		}
+
+		// The store's re-open alone must NOT heal anything: only a healthy
+		// QUERY resets the streak, never the attach path.
+		if err := svc.SwitchBranch(ctx, rootKey); err != nil {
+			t.Fatalf("re-opening the overlay store: %v", err)
+		}
+		svc.mu.RLock()
+		streak = svc.current.overlayLexDamageStreak.Load()
+		svc.mu.RUnlock()
+		if streak != 1 {
+			t.Fatalf("re-opening the store must not reset the streak, got %d", streak)
+		}
+
+		// The rebuilt overlay serves a healthy query: streak resets to 0.
+		healthy := &damagedLexFake{}
+		bindOverlayLexical(t, svc, healthy)
+
+		res, err := svc.HybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid})
+		if err != nil {
+			t.Fatalf("the healthy rebuilt overlay leg must serve the search, got %v", err)
+		}
+		if res == nil {
+			t.Error("a successful search must return a (possibly empty) result slice")
+		}
+		if healthy.queries() == 0 {
+			t.Error("fixture sanity: the healthy overlay leg must have been queried")
+		}
+		svc.mu.RLock()
+		streak = svc.current.overlayLexDamageStreak.Load()
+		cStreak := svc.current.corpusLexDamageStreak.Load()
+		svc.mu.RUnlock()
+		if streak != 0 {
+			t.Errorf("the healthy overlay query must reset the damage streak, got %d", streak)
+		}
+		if cStreak != 0 {
+			t.Errorf("the corpus streak must stay at zero through the overlay story, got %d", cStreak)
+		}
+
+		// Damage #2: a FRESH incident — streak 1, quarantine #2, no trip.
+		bindOverlayLexical(t, svc, &damagedLexFake{damage: true})
+		if _, err := svc.HybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}); !errors.Is(err, lexical.ErrSegmentDamaged) {
+			t.Fatalf("damage #2 must fail with the sentinel, got %v", err)
+		}
+		if pathExists(branchRootPath(f.storage, rootKey)) {
+			t.Error("damage #2 must quarantine (remove) the rebuilt overlay store again")
+		}
+		svc.mu.RLock()
+		streak = svc.current.overlayLexDamageStreak.Load()
+		cStreak = svc.current.corpusLexDamageStreak.Load()
+		svc.mu.RUnlock()
+		if streak != 1 {
+			t.Errorf("overlay streak after damage #2 = %d, want 1 (the healthy service between the damages made them independent incidents)", streak)
+		}
+		if cStreak != 0 {
+			t.Errorf("corpus streak = %d, want 0 (never damaged, never reset)", cStreak)
+		}
+		if h := svc.SearchLegHealth(); h.CorpusDisabled || h.OverlayDisabled {
+			t.Errorf("independent incidents must not trip either fuse, got %+v", h)
+		}
+	})
+}
