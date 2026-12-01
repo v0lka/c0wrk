@@ -180,6 +180,10 @@ func (panickingLexical) Query(context.Context, string, int) ([]lexical.Hit, erro
 	panic(errBoomLeg)
 }
 
+// Close must not hit the embedded (nil) interface: the repair fixture's
+// cleanup closes the working store, which closes ps.lexical.
+func (panickingLexical) Close() error { return nil }
+
 // TestHybridSearchRRF_PanickingLexicalLegDegradesToError drives the real
 // hybridSearchRRF: an empty in-memory chromem collection (vector leg
 // skipped) and a lexical leg whose engine panics must yield a leg ERROR,
@@ -223,6 +227,77 @@ func TestHybridSearchRRF_PanickingLexicalLegDegradesToError(t *testing.T) {
 	}
 	if records[0].attrs["leg"] != "lexical" {
 		t.Fatalf("guard log leg = %q, want lexical", records[0].attrs["leg"])
+	}
+	// Reaching this line proves the panicking leg did not kill the process.
+}
+
+// TestLexicalOnlySearch_PanickingOverlayLegDegradesToError drives the
+// lexical-only path's leg guard (the mode-independent coverage): an overlay
+// lexical leg whose engine PANICS must degrade into that leg's error
+// through the public search — not kill the process. A panic is not a store
+// verdict: nothing is quarantined, the fuse streaks stay at zero.
+func TestLexicalOnlySearch_PanickingOverlayLegDegradesToError(t *testing.T) {
+	f, svc, key, rootKey := attachDamageFixture(t)
+	_, snapLex, _ := assertNativeCorpusShape(t, f, key)
+
+	bindOverlayLexical(t, svc, panickingLexical{})
+
+	res, err := svc.HybridSearch(context.Background(), SearchOptions{Query: "corpus", Mode: ModeLexical})
+	if err == nil {
+		t.Fatalf("expected an error from the panicking overlay lexical leg, got hits=%d", len(res))
+	}
+	if !strings.Contains(err.Error(), "lexical") || !strings.Contains(err.Error(), errBoomLeg.Error()) {
+		t.Fatalf("error must name the lexical leg and carry the panic value, got %q", err.Error())
+	}
+	if errors.Is(err, lexical.ErrSegmentDamaged) {
+		t.Fatal("a leg panic is not a store verdict — it must not carry the damage sentinel")
+	}
+
+	// A panic proves nothing about either store: no quarantine ran, both
+	// stores survive intact.
+	if !pathExists(snapLex) {
+		t.Error("a leg panic must not quarantine the corpus artifacts")
+	}
+	if !pathExists(branchRootPath(f.storage, rootKey)) {
+		t.Error("a leg panic must not quarantine the overlay store")
+	}
+	svc.mu.RLock()
+	cStreak := svc.current.corpusLexDamageStreak.Load()
+	oStreak := svc.current.overlayLexDamageStreak.Load()
+	attached := svc.current.corpus != nil && svc.current.corpus.key == key
+	svc.mu.RUnlock()
+	if cStreak != 0 || oStreak != 0 {
+		t.Errorf("a leg panic must not count toward the fuse (corpus=%d overlay=%d)", cStreak, oStreak)
+	}
+	if !attached {
+		t.Error("a leg panic must not release the corpus binding")
+	}
+	// Reaching this line proves the panicking leg did not kill the process.
+}
+
+// TestLexicalOnlySearch_PanickingCorpusLegDegradesToError is the corpus
+// twin: the corpus lexical candidates (the bleve query AND the chromem
+// enrichment inside them) run under the leg guard on the lexical-only
+// path, so a panic degrades into the corpus leg's error — with the same
+// "a panic is not a verdict" no-quarantine rule.
+func TestLexicalOnlySearch_PanickingCorpusLegDegradesToError(t *testing.T) {
+	f, svc, key, rootKey := attachDamageFixture(t)
+	_, snapLex, _ := assertNativeCorpusShape(t, f, key)
+
+	bindCorpusLexical(t, svc, key, panickingLexical{})
+
+	res, err := svc.HybridSearch(context.Background(), SearchOptions{Query: "corpus", Mode: ModeLexical})
+	if err == nil {
+		t.Fatalf("expected an error from the panicking corpus lexical leg, got hits=%d", len(res))
+	}
+	if !strings.Contains(err.Error(), "corpus-lexical") || !strings.Contains(err.Error(), errBoomLeg.Error()) {
+		t.Fatalf("error must name the corpus-lexical leg and carry the panic value, got %q", err.Error())
+	}
+	if errors.Is(err, lexical.ErrSegmentDamaged) {
+		t.Fatal("a leg panic is not a store verdict — it must not carry the damage sentinel")
+	}
+	if !pathExists(snapLex) || !pathExists(branchRootPath(f.storage, rootKey)) {
+		t.Error("a leg panic must not quarantine either store")
 	}
 	// Reaching this line proves the panicking leg did not kill the process.
 }

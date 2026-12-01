@@ -271,9 +271,9 @@ type bleveIndex struct {
 // ErrSegmentDamaged error and reports the event (dir, op, panic value) at
 // Error level. A panic out of bleve means the engine hit state it cannot
 // interpret — a damaged or truncated segment being the usual cause — and
-// any of Query/Upsert/Delete/Count may raise it. Recovering here is what
-// keeps the guarantee "the app keeps running when the index crashes": the
-// caller gets an error instead of a dead process, and can recover by
+// any of Query/Upsert/Delete/Count/Close may raise it. Recovering here is
+// what keeps the guarantee "the app keeps running when the index crashes":
+// the caller gets an error instead of a dead process, and can recover by
 // deleting the index directory and re-indexing.
 func (b *bleveIndex) segmentPanicError(op string, r any) error {
 	log := b.log
@@ -403,11 +403,29 @@ func (b *bleveIndex) Count() (n uint64, err error) {
 // Close releases the underlying bleve index and the lock gate. Not safe for
 // concurrent use; after it returns, b.idx is nil and further operations must
 // not be called.
-func (b *bleveIndex) Close() error {
+func (b *bleveIndex) Close() (err error) {
+	// Panic guard — see Upsert. Close walks the same on-disk segments the
+	// queries do (scorch unpublishes, refcounts and unlocks them), so a
+	// segment damaged enough to panic a query can panic the teardown too —
+	// typically on the DEGRADE-fuse path, where a provably damaged index is
+	// closed mid-incident (healDamagedLeg). The handle is dead either way:
+	// the recover nils it and releases the gate under the same rule the
+	// plain-error path below applies, so a half-closed index cannot keep
+	// the directory locked forever.
+	defer func() {
+		if r := recover(); r != nil {
+			b.idx = nil
+			if b.gate != nil {
+				_ = b.gate.release()
+				b.gate = nil
+			}
+			err = b.segmentPanicError("close", r)
+		}
+	}()
 	if b.idx == nil {
 		return nil
 	}
-	err := b.idx.Close()
+	err = b.idx.Close()
 	b.idx = nil
 	// The gate is released even when the bleve close failed: a half-closed
 	// index must not keep the directory locked forever.

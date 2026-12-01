@@ -490,3 +490,55 @@ func TestHybridSearch_SecondOverlayDamageTripsFuse(t *testing.T) {
 		t.Fatalf("the workspace must be untouched by the leg healing: %v", err)
 	}
 }
+
+// TestHybridSearch_DualLegDamageHealsBothStoresInOneVerdict pins the
+// aggregation rule: a hybrid search that damages BOTH lexical legs returns
+// ONE verdict naming both stores, and the single healing pass quarantines
+// EACH — the corpus verdict is no longer dropped with the overlay return,
+// which used to leave the corpus store unquarantined until a later search
+// damaged it again. First damages: the fuse stays intact on both scopes.
+func TestHybridSearch_DualLegDamageHealsBothStoresInOneVerdict(t *testing.T) {
+	f, svc, key, rootKey := attachDamageFixture(t)
+	genDir, snapLex, _ := assertNativeCorpusShape(t, f, key)
+
+	bindOverlayLexical(t, svc, &damagedLexFake{damage: true})
+	bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
+
+	res, err := svc.HybridSearch(context.Background(), SearchOptions{Query: "corpus", Mode: ModeHybrid})
+	if !errors.Is(err, lexical.ErrSegmentDamaged) {
+		t.Fatalf("the search must fail with the damage sentinel, got %v", err)
+	}
+	if res != nil {
+		t.Errorf("a damaged-leg search must not return partial results, got %d", len(res))
+	}
+	// ONE verdict, BOTH stores named: the healing (and the log) can act on
+	// each without a further failing search.
+	if !strings.Contains(err.Error(), "overlay-lexical") || !strings.Contains(err.Error(), "corpus-lexical") {
+		t.Errorf("the verdict must name both damaged legs, got %q", err.Error())
+	}
+
+	// Both stores were quarantined by the single pass.
+	if pathExists(snapLex) {
+		t.Error("the corpus store must be quarantined in the same pass")
+	}
+	if pathExists(branchRootPath(f.storage, rootKey)) {
+		t.Error("the overlay store must be quarantined in the same pass")
+	}
+	if pathExists(rootStateDir(genDir, rootKey)) {
+		t.Error("the overlay §3 state must be quarantined in the same pass")
+	}
+	svc.mu.RLock()
+	cStreak := svc.current.corpusLexDamageStreak.Load()
+	oStreak := svc.current.overlayLexDamageStreak.Load()
+	corpusDetached := svc.current.corpus == nil
+	svc.mu.RUnlock()
+	if cStreak != 1 || oStreak != 1 {
+		t.Errorf("streaks after the dual verdict: corpus=%d overlay=%d, want 1/1", cStreak, oStreak)
+	}
+	if !corpusDetached {
+		t.Error("the quarantined corpus must be released from the view")
+	}
+	if h := svc.SearchLegHealth(); h.CorpusDisabled || h.OverlayDisabled {
+		t.Errorf("first damages on both scopes must not trip either fuse, got %+v", h)
+	}
+}

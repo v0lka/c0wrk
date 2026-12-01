@@ -33,6 +33,10 @@ var errBoomSegment = errors.New("boom: segment chunk corrupt")
 // Everything else returns zero values — bleveIndex never calls it.
 type panickingIndex struct {
 	newBatch func() *bleve.Batch
+	// closePanic makes Close panic too — the teardown walks the same
+	// damaged segments a query does (the fuse closes a provably damaged
+	// index mid-incident), so Close is guarded like the rest.
+	closePanic bool
 }
 
 // Compile-time proof the fake is a bleve.Index.
@@ -75,7 +79,12 @@ func (panickingIndex) FieldDictPrefix(string, []byte) (index.FieldDict, error) {
 	return nil, nil
 }
 
-func (panickingIndex) Close() error { return nil }
+func (p panickingIndex) Close() error {
+	if p.closePanic {
+		panic(errBoomSegment)
+	}
+	return nil
+}
 
 func (panickingIndex) Mapping() mapping.IndexMapping { return nil }
 
@@ -203,6 +212,9 @@ func TestBleveIndex_PanicBecomesErrSegmentDamaged(t *testing.T) {
 			_, err := b.Count()
 			return err
 		},
+		"close": func(b *bleveIndex) error {
+			return b.Close()
+		},
 	}
 
 	for op, call := range invoke {
@@ -224,6 +236,9 @@ func TestBleveIndex_PanicBecomesErrSegmentDamaged(t *testing.T) {
 				}
 				realBatch := bi.idx.NewBatch()
 				fake = panickingIndex{newBatch: func() *bleve.Batch { return realBatch }}
+			}
+			if op == "close" {
+				fake = panickingIndex{closePanic: true}
 			}
 			b := &bleveIndex{
 				idx: fake,
@@ -469,4 +484,46 @@ func largestZapSegment(t *testing.T, dir string) string {
 		}
 	}
 	return best
+}
+
+// TestBleveIndex_ClosePanicReleasesTheGate pins the Close guard's teardown
+// half: a panic inside the engine's close (scorch walks the same damaged
+// segments a query does — the fuse closes a provably damaged index
+// mid-incident) must still nil the handle and RELEASE the directory's lock
+// gate, so a half-closed index cannot keep the directory locked forever —
+// the same rule the plain-error path applies.
+func TestBleveIndex_ClosePanicReleasesTheGate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "lex")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	gate, err := acquireGate(dir, true)
+	if err != nil {
+		t.Fatalf("acquireGate: %v", err)
+	}
+
+	rec := &panicRecHandler{}
+	b := &bleveIndex{
+		idx:  panickingIndex{closePanic: true},
+		dir:  dir,
+		gate: gate,
+		log:  slog.New(rec),
+	}
+
+	err = b.Close()
+
+	assertRecoveredPanic(t, b, "close", err, rec)
+	if b.idx != nil {
+		t.Error("the handle must be nil after a recovered close panic")
+	}
+	if b.gate != nil {
+		t.Error("the gate field must be nil after a recovered close panic")
+	}
+	// The gate is RELEASED: a fresh exclusive acquisition must succeed
+	// within gateWait instead of finding the directory still locked.
+	gate2, err := acquireGate(dir, true)
+	if err != nil {
+		t.Fatalf("the gate must be released after a recovered close panic: %v", err)
+	}
+	_ = gate2.release()
 }
