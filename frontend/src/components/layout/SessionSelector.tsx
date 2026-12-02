@@ -29,6 +29,9 @@ import { SessionSelectorToolbar } from "./SessionSelectorToolbar";
 import { ARCHIVED_SECTION_KEY, buildSessionGroups, freshestSession, sessionRegionId } from "@/lib/sessionGroups";
 import { useProjectStore } from "@/stores/projectStore";
 import { useGroupPins, usePinnedGroupsStore } from "@/stores/pinnedGroupsStore";
+import { useExperimentalStore } from "@/stores/experimentalStore";
+import { SessionExportDialog } from "./SessionExportDialog";
+import { SessionImportDialog } from "./SessionImportDialog";
 
 /** Collapse key of an archived branch group — namespaced under `archived:`
  *  so it can never collide with the live `branch:<name>` key of the same
@@ -147,6 +150,12 @@ export function SessionSelector() {
 
   const activeSession = sessions?.find((s) => s.id === activeSessionId);
 
+  // Experimental export/import surfaces (ADR-140): the per-row Export action
+  // and the toolbar's Import entry render only while the gate is on.
+  const experimentalEnabled = useExperimentalStore((s) => s.enabled);
+  const [exportTarget, setExportTarget] = useState<SessionItemSummary | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+
   if (actions.renamingId) {
     // The dropdown replaces itself with the rename editor (mirrors the branch
     // combo); commit/cancel come from the hook's rename state.
@@ -172,6 +181,14 @@ export function SessionSelector() {
       onPin={() => actions.handlePin(session.id, session.pinned)}
       onFork={() => actions.handleFork(session.id)}
       onDelete={() => actions.handleDelete(session.id)}
+      onExport={
+        experimentalEnabled
+          ? () => {
+              setExportTarget(session);
+              setDropdownOpen(false);
+            }
+          : undefined
+      }
     />
   );
 
@@ -209,6 +226,14 @@ export function SessionSelector() {
               showSearch={showSearch}
               search={search}
               onSearchChange={setSearch}
+              onImportSession={
+                experimentalEnabled
+                  ? () => {
+                      setImportOpen(true);
+                      setDropdownOpen(false);
+                    }
+                  : undefined
+              }
             />
             {showSearch && <DropdownMenuSeparator />}
 
@@ -343,6 +368,22 @@ export function SessionSelector() {
         error={actions.blockedDeleteError}
         onConfirm={actions.confirmBlockedDelete}
         onCancel={actions.cancelBlockedDelete}
+      />
+      <SessionExportDialog
+        sessionId={exportTarget?.id ?? null}
+        sessionName={exportTarget?.name ?? ""}
+        onOpenChange={(o) => {
+          if (!o) setExportTarget(null);
+        }}
+      />
+      <SessionImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        onImported={(sessionId, projectId) => {
+          // The backend emitted sessions:changed — the loader re-reads the
+          // list; the selection pointer lands on the imported session.
+          void selectSession(sessionId, projectId);
+        }}
       />
     </div>
   );

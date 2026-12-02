@@ -1,0 +1,72 @@
+package desktop
+
+import (
+	"errors"
+	"fmt"
+
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"github.com/v0lka/c0wrk/backend"
+	"github.com/v0lka/c0wrk/backend/sessionexport"
+	"github.com/v0lka/c0wrk/core/savedialog"
+)
+
+// ExportSession opens the native save dialog (the SaveMessageAsMarkdown
+// contract: default directory, ResolveWritePath overwrite guard, "" on
+// cancel) and writes the session archive to the chosen path. This must
+// remain on App — it requires the Wails context, and the native dialog is
+// itself the user's consent for the write; the experimental gate lives on
+// the backend writer. See specs/decisions/140-session-export-import.md.
+func (a *App) ExportSession(sessionID string, opts sessionexport.Options) (string, error) {
+	if a.wailsCtx() == nil {
+		return "", errors.New("ExportSession: application context is not initialized")
+	}
+	baseName, err := a.SessionExportFileName(sessionID)
+	if err != nil {
+		return "", err
+	}
+
+	options := wailsRuntime.SaveDialogOptions{
+		Title:           "Export Session",
+		DefaultFilename: baseName + ".zip",
+		Filters: []wailsRuntime.FileFilter{
+			{DisplayName: "c0wrk session archive (*.zip)", Pattern: "*.zip"},
+		},
+	}
+	if dir := savedialog.PickSaveDialogDir(a.ActiveProjectDir(), backend.LoadDialogState(a.agentDir()).LastDirectory); dir != "" {
+		options.DefaultDirectory = dir
+	}
+
+	path, err := wailsRuntime.SaveFileDialog(a.wailsCtx(), options)
+	if err != nil {
+		return "", fmt.Errorf("save dialog failed: %w", err)
+	}
+	if path == "" {
+		return "", nil
+	}
+
+	path, err = savedialog.ResolveWritePath(path)
+	if err != nil {
+		return "", err
+	}
+	if err := a.ExportSessionToFile(sessionID, opts, path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// PickSessionArchive opens the native single-select file picker backing the
+// import flow; on cancel OpenFileDialog returns ("", nil) — returned as-is so
+// the frontend distinguishes "user cancelled" from a failure. Must remain on
+// App (specs/contracts/desktop-frontend.md).
+func (a *App) PickSessionArchive() (string, error) {
+	if a.wailsCtx() == nil {
+		return "", errors.New("PickSessionArchive: application context is not initialized")
+	}
+	return wailsRuntime.OpenFileDialog(a.wailsCtx(), wailsRuntime.OpenDialogOptions{
+		Title: "Import a c0wrk session archive",
+		Filters: []wailsRuntime.FileFilter{
+			{DisplayName: "c0wrk session archive (*.zip)", Pattern: "*.zip"},
+		},
+	})
+}

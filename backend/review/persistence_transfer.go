@@ -1,0 +1,108 @@
+package review
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/v0lka/c0wrk/backend/sessionexport"
+)
+
+// ExportReviewSnapshot reads one session's review buffer as the ADR-140
+// transfer shape: field values only, row ids dropped (import regenerates
+// them under the fresh session exactly like CloneReviewTx).
+func (s *SQLiteReviewStore) ExportReviewSnapshot(ctx context.Context, sessionID string) (*sessionexport.ReviewSnapshot, error) {
+	snap := &sessionexport.ReviewSnapshot{}
+	err := s.db.QueryRowContext(ctx,
+		`SELECT status, updated_at FROM review_state WHERE session_id = ?`, sessionID,
+	).Scan(&snap.Status, &snap.UpdatedAt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("query source review state: %w", err)
+	}
+	if err == nil {
+		snap.HasState = true
+	}
+	// sql.ErrNoRows — the session carries no review state row.
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT kind, file_path, hunk_id, body, created_at
+		FROM review_comments WHERE session_id = ?
+		ORDER BY created_at`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("query source review comments: %w", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			s.log().Warn("failed to close review comment rows", "error", cerr)
+		}
+	}()
+	for rows.Next() {
+		var c sessionexport.ReviewCommentRow
+		var filePath, hunkID sql.NullString
+		if err := rows.Scan(&c.Kind, &filePath, &hunkID, &c.Body, &c.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan source review comment: %w", err)
+		}
+		c.FilePath = filePath.String
+		c.HunkID = hunkID.String
+		snap.Comments = append(snap.Comments, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate source review comments: %w", err)
+	}
+	if !snap.HasState && len(snap.Comments) == 0 {
+		return nil, nil
+	}
+	return snap, nil
+}
+
+// ImportReviewTx writes a transferred review buffer under dstSessionID on
+// the caller's transaction. General/file comments keep their deterministic
+// session-owned ids, hunk comments get fresh UUIDs — the CloneReviewTx
+// id rules — so a later upsert updates the imported rows in place. A nil
+// snapshot is a no-op.
+func (s *SQLiteReviewStore) ImportReviewTx(ctx context.Context, tx *sql.Tx, dstSessionID string, snap *sessionexport.ReviewSnapshot) error {
+	if snap == nil {
+		return nil
+	}
+	if dstSessionID == "" {
+		return errors.New("destination session id is required")
+	}
+	if snap.HasState {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO review_state (session_id, status, updated_at)
+			VALUES (?, ?, ?)`,
+			dstSessionID, snap.Status, snap.UpdatedAt,
+		); err != nil {
+			return fmt.Errorf("insert imported review state: %w", err)
+		}
+	}
+	for _, c := range snap.Comments {
+		var filePath, hunkID any
+		if c.FilePath != "" {
+			filePath = c.FilePath
+		}
+		if c.HunkID != "" {
+			hunkID = c.HunkID
+		}
+		var id string
+		switch CommentKind(c.Kind) {
+		case KindGeneral:
+			id = generalCommentID(dstSessionID)
+		case KindFile:
+			id = fileCommentID(dstSessionID, c.FilePath)
+		default: // KindHunk
+			id = uuid.NewString()
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO review_comments (id, session_id, kind, file_path, hunk_id, body, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			id, dstSessionID, c.Kind, filePath, hunkID, c.Body, c.CreatedAt,
+		); err != nil {
+			return fmt.Errorf("insert imported review comment: %w", err)
+		}
+	}
+	return nil
+}

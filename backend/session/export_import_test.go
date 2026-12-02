@@ -1,0 +1,460 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/v0lka/c0wrk/backend/project"
+	"github.com/v0lka/c0wrk/backend/review"
+	"github.com/v0lka/c0wrk/backend/sessionexport"
+	"github.com/v0lka/c0wrk/core"
+)
+
+// setupTransferStore opens one database carrying the session store, the
+// review store and the projects table — the shape an export/import needs.
+func setupTransferStore(t *testing.T) (store *SQLiteSessionStore, reviewStore *review.SQLiteReviewStore, ws string, cleanup func()) {
+	t.Helper()
+
+	db := openTestDB(t)
+	createProjectsTable(t, db)
+	insertTestProject(t, db, testProjectID)
+
+	store, err := NewSQLiteSessionStore(db)
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("failed to create test session store: %v", err)
+	}
+	reviewStore, err = review.NewSQLiteReviewStore(db)
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("failed to create test review store: %v", err)
+	}
+
+	if err := db.QueryRowContext(context.Background(),
+		`SELECT workspace_path FROM projects WHERE id = ?`, testProjectID).Scan(&ws); err != nil {
+		_ = db.Close()
+		t.Fatalf("read project workspace: %v", err)
+	}
+
+	cleanup = func() { _ = db.Close() }
+	return store, reviewStore, ws, cleanup
+}
+
+// seedSourceSession fills sess-1 with one of every transferable row kind.
+func seedSourceSession(ctx context.Context, t *testing.T, store *SQLiteSessionStore, reviewStore *review.SQLiteReviewStore, ws string) {
+	t.Helper()
+
+	if err := store.SaveSession(ctx, SessionInfo{
+		ID: "sess-1", ProjectID: testProjectID, Name: "Source",
+		CreatedAt: "2026-01-02T03:04:05Z", LastActiveAt: "2026-01-02T04:04:05Z",
+		TotalInputTokens: 111, TotalOutputTokens: 222, Model: "model-x", Family: "fam",
+		FillPercent:      0.25,
+		WorkspaceBinding: &WorkspaceBinding{Kind: WorkspaceLocal, WorkspacePath: ws},
+	}); err != nil {
+		t.Fatalf("save source session: %v", err)
+	}
+
+	msgs := []ChatMessage{
+		{SessionID: "sess-1", Role: "user", Content: "please do the thing", Metadata: []byte("{}"), CreatedAt: "2026-01-02T03:04:06Z"},
+		{SessionID: "sess-1", Role: "assistant", Content: "doing", Metadata: []byte(`{"step_id":"s1"}`), CreatedAt: "2026-01-02T03:04:07Z"},
+		{SessionID: "sess-1", Role: "assistant", Content: "done", Metadata: []byte("{}"), CreatedAt: "2026-01-02T03:04:08Z"},
+	}
+	for i := range msgs {
+		if err := store.SaveMessage(ctx, msgs[i]); err != nil {
+			t.Fatalf("save source message %d: %v", i, err)
+		}
+	}
+
+	if err := store.SaveTask(ctx, TaskRecord{
+		ID: "task-1", SessionID: "sess-1", OriginalRequest: "do the thing",
+		RoutingDecision: []byte(`{"complexity":"high"}`), Plan: []byte(`{"steps":1}`),
+		Status: "in_progress", CreatedAt: time.Date(2026, 1, 2, 3, 4, 9, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("save source task: %v", err)
+	}
+	if err := store.SaveTaskStep(ctx, "task-1", TaskStepRecord{
+		StepID: "step-1", TaskID: "task-1", Summary: "sum", FullOutput: "full",
+		Steps: []byte(`[{"role":"assistant"}]`), CreatedAt: time.Date(2026, 1, 2, 3, 4, 10, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("save source step: %v", err)
+	}
+	if err := store.SaveFacts(ctx, "task-1", []byte(`[{"content":"fact","keywords":["k"]}]`)); err != nil {
+		t.Fatalf("save source facts: %v", err)
+	}
+	if err := store.SaveAttachments(ctx, "task-1", []byte(`[]`)); err != nil {
+		t.Fatalf("save source attachments: %v", err)
+	}
+	if err := store.SaveTrajectory(ctx, "task-1", []byte(`{"steps":[]}`)); err != nil {
+		t.Fatalf("save source trajectory: %v", err)
+	}
+	if err := store.SaveGoalState(ctx, "task-1", []byte(`{"goal":"g"}`)); err != nil {
+		t.Fatalf("save source goal state: %v", err)
+	}
+	if err := store.SaveE2SState(ctx, "task-1", []byte(`{"sigma":{}}`)); err != nil {
+		t.Fatalf("save source e2s state: %v", err)
+	}
+	if err := store.SaveMCPMentions(ctx, "task-1", []string{"github", "files"}); err != nil {
+		t.Fatalf("save source mentions: %v", err)
+	}
+	if err := store.SaveDelegationSpec(ctx, "task-1", TaskDelegationRecord{
+		DelegationID: "del-1", TaskID: "task-1", ParentID: "step-1", Depth: 1,
+		Spec: []byte(`{"agent":"research"}`), CreatedAt: time.Date(2026, 1, 2, 3, 4, 11, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("save source delegation: %v", err)
+	}
+	if err := store.SaveSessionWorkDir(ctx, "sess-1", project.WorkDirectoryRecord{
+		Path: ws, Description: "extra root", CreatedAt: "2026-01-02T03:04:12Z",
+	}); err != nil {
+		t.Fatalf("save source work dir: %v", err)
+	}
+	if err := store.SaveTerminalCommand(ctx, "sess-1", "go test ./..."); err != nil {
+		t.Fatalf("save source terminal command: %v", err)
+	}
+
+	history, err := store.LoadMessages(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("load source messages: %v", err)
+	}
+	if len(history) != 3 {
+		t.Fatalf("source message count = %d, want 3", len(history))
+	}
+	if _, err := store.SaveBookmark(ctx, SessionBookmark{
+		SessionID: "sess-1", EventKey: "history-" + strconv.FormatInt(history[0].ID, 10), Title: "pin",
+	}); err != nil {
+		t.Fatalf("save source bookmark: %v", err)
+	}
+	if _, err := store.SavePromptSuggestions(ctx, []core.PromptSuggestion{{
+		SessionID: "sess-1", TaskID: "task-1", Kind: core.SuggestionKindNextTask, Text: "run the follow-up", Status: "active",
+	}}); err != nil {
+		t.Fatalf("save source suggestion: %v", err)
+	}
+	if err := reviewStore.UpsertGeneralComment(ctx, "sess-1", "review note"); err != nil {
+		t.Fatalf("save source review comment: %v", err)
+	}
+	if err := reviewStore.SetReviewStatus(ctx, "sess-1", review.StatusActive); err != nil {
+		t.Fatalf("save source review status: %v", err)
+	}
+}
+
+// exportImportRoundtrip exports sess-1 through a real ZIP and imports it
+// back, returning the import result and the parsed archive snapshot.
+func exportImportRoundtrip(ctx context.Context, t *testing.T, store *SQLiteSessionStore, reviewStore *review.SQLiteReviewStore, imagesDir, dumpsDir string, opts sessionexport.Options) (*sessionexport.ImportResult, *sessionexport.Snapshot) {
+	t.Helper()
+
+	snap, err := store.ExportSnapshot(ctx, "sess-1", opts, func(ctx context.Context) (*sessionexport.ReviewSnapshot, error) {
+		return reviewStore.ExportReviewSnapshot(ctx, "sess-1")
+	})
+	if err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+	var buf bytes.Buffer
+	if _, warnings, err := sessionexport.WriteArchive(&buf, snap, imagesDir, dumpsDir); err != nil {
+		t.Fatalf("WriteArchive: %v", err)
+	} else if len(warnings) != 0 {
+		t.Fatalf("unexpected archive warnings: %v", warnings)
+	}
+
+	a, err := sessionexport.OpenArchive(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	imported, err := a.Snapshot()
+	if err != nil {
+		t.Fatalf("archive Snapshot: %v", err)
+	}
+	if a.Manifest().SourceProject.Name != "Test Project" {
+		t.Fatalf("source project name = %q, want Test Project", a.Manifest().SourceProject.Name)
+	}
+
+	result, err := store.ImportSnapshot(ctx, imported, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, imported.Review)
+	})
+	if err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+	return result, imported
+}
+
+// ws2 reads the project workspace path through the store's own helper — the
+// same value the import's binding rebind must point at.
+func ws2(t *testing.T, store *SQLiteSessionStore) string {
+	t.Helper()
+	var ws string
+	if err := store.db.QueryRowContext(context.Background(),
+		`SELECT workspace_path FROM projects WHERE id = ?`, testProjectID).Scan(&ws); err != nil {
+		t.Fatalf("read project workspace: %v", err)
+	}
+	return ws
+}
+
+func TestExportImportRoundtrip(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+	seedSourceSession(ctx, t, store, reviewStore, ws2(t, store))
+
+	images := t.TempDir()
+	dumps := t.TempDir()
+	opts := sessionexport.Options{
+		IncludeImages: true, IncludeTerminal: true, IncludeBookmarks: true,
+		IncludeSuggestions: true, IncludeDumps: true,
+	}
+	result, imported := exportImportRoundtrip(ctx, t, store, reviewStore, images, dumps, opts)
+
+	if result.SessionID == "sess-1" || result.SessionID == "" {
+		t.Fatalf("import must mint a fresh session id, got %q", result.SessionID)
+	}
+	newTaskID, ok := result.TaskIDs["task-1"]
+	if !ok || newTaskID == "task-1" {
+		t.Fatalf("task id map missing or unmapped: %v", result.TaskIDs)
+	}
+
+	// Session row — display fields and timestamps carried over.
+	info, err := store.LoadSession(ctx, result.SessionID)
+	if err != nil || info == nil {
+		t.Fatalf("load imported session: %v", err)
+	}
+	if info.Name != "Source" || info.ProjectID != testProjectID || info.TotalInputTokens != 111 {
+		t.Fatalf("imported session row mismatch: %+v", info)
+	}
+	if info.CreatedAt != "2026-01-02T03:04:05Z" || info.LastActiveAt != "2026-01-02T04:04:05Z" {
+		t.Fatalf("imported timestamps mismatch: %q / %q", info.CreatedAt, info.LastActiveAt)
+	}
+	if info.WorkspaceBinding == nil || info.WorkspaceBinding.Kind != WorkspaceLocal || info.WorkspaceBinding.WorkspacePath != ws2(t, store) {
+		t.Fatalf("imported binding not rebound to the target project: %+v", info.WorkspaceBinding)
+	}
+
+	// Messages — same content, fresh row ids, map consistent.
+	msgs, err := store.LoadMessages(ctx, result.SessionID)
+	if err != nil {
+		t.Fatalf("load imported messages: %v", err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("imported message count = %d, want 3", len(msgs))
+	}
+	if msgs[0].Content != "please do the thing" {
+		t.Fatalf("imported first message mismatch: %+v", msgs[0])
+	}
+	for i := range msgs {
+		if msgs[i].ID == imported.Messages[i].SourceID {
+			t.Fatalf("imported message %d reused the source row id %d", i, msgs[i].ID)
+		}
+		if got := result.MessageIDs[imported.Messages[i].SourceID]; got != msgs[i].ID {
+			t.Fatalf("message id map mismatch at %d: %d != %d", i, got, msgs[i].ID)
+		}
+	}
+	// Empty metadata normalized to "{}" by the writer side; the source
+	// carried "{}" already — verify it survived verbatim.
+	if string(msgs[0].Metadata) != "{}" {
+		t.Fatalf("imported metadata mismatch: %s", msgs[0].Metadata)
+	}
+
+	// Task state — in_progress normalized to paused and unfinished-visible.
+	unfinished, err := store.GetUnfinishedTask(ctx, result.SessionID)
+	if err != nil {
+		t.Fatalf("GetUnfinishedTask: %v", err)
+	}
+	if unfinished == nil {
+		t.Fatal("imported unfinished task missing")
+	}
+	if unfinished.ID != newTaskID || unfinished.Status != "paused" {
+		t.Fatalf("imported task status mismatch: %s (want paused), id %s", unfinished.Status, unfinished.ID)
+	}
+	steps, err := store.LoadTaskSteps(ctx, newTaskID)
+	if err != nil || len(steps) != 1 || steps[0].StepID != "step-1" {
+		t.Fatalf("imported steps mismatch: %v / %v", steps, err)
+	}
+	facts, err := store.LoadFacts(ctx, newTaskID)
+	if err != nil || string(facts) != `[{"content":"fact","keywords":["k"]}]` {
+		t.Fatalf("imported facts mismatch: %s / %v", facts, err)
+	}
+	traj, err := store.LoadTrajectory(ctx, newTaskID)
+	if err != nil || string(traj) != `{"steps":[]}` {
+		t.Fatalf("imported trajectory mismatch: %s / %v", traj, err)
+	}
+	goal, err := store.LoadGoalState(ctx, newTaskID)
+	if err != nil || string(goal) != `{"goal":"g"}` {
+		t.Fatalf("imported goal state mismatch: %s / %v", goal, err)
+	}
+	e2s, err := store.LoadE2SState(ctx, newTaskID)
+	if err != nil || string(e2s) != `{"sigma":{}}` {
+		t.Fatalf("imported e2s state mismatch: %s / %v", e2s, err)
+	}
+	mentions, err := store.LoadMCPMentions(ctx, newTaskID)
+	if err != nil || len(mentions) != 2 {
+		t.Fatalf("imported mentions mismatch: %v / %v", mentions, err)
+	}
+	delegations, err := store.LoadDelegationSpecs(ctx, newTaskID)
+	if err != nil || len(delegations) != 1 || delegations[0].DelegationID != "del-1" {
+		t.Fatalf("imported delegations mismatch: %+v / %v", delegations, err)
+	}
+
+	// Fork-parity extras.
+	workDirs, err := store.ListSessionWorkDirs(ctx, result.SessionID)
+	if err != nil || len(workDirs) != 1 || workDirs[0].Description != "extra root" {
+		t.Fatalf("imported work dirs mismatch: %+v / %v", workDirs, err)
+	}
+	terminal, err := store.LoadTerminalCommands(ctx, result.SessionID, 10)
+	if err != nil || len(terminal) != 1 || terminal[0].Command != "go test ./..." {
+		t.Fatalf("imported terminal commands mismatch: %+v / %v", terminal, err)
+	}
+
+	// Bookmarks — the history-<rowId> key remaps onto the fresh message id.
+	bookmarks, err := store.ListBookmarks(ctx, result.SessionID)
+	if err != nil || len(bookmarks) != 1 {
+		t.Fatalf("imported bookmarks mismatch: %+v / %v", bookmarks, err)
+	}
+	wantKey := "history-" + strconv.FormatInt(msgs[0].ID, 10)
+	if bookmarks[0].EventKey != wantKey {
+		t.Fatalf("bookmark key = %q, want %q", bookmarks[0].EventKey, wantKey)
+	}
+
+	// Prompt suggestions — the task reference remaps.
+	suggestions, err := store.ListPromptSuggestions(ctx, result.SessionID)
+	if err != nil || len(suggestions) != 1 {
+		t.Fatalf("imported suggestions mismatch: %+v / %v", suggestions, err)
+	}
+	if suggestions[0].TaskID != newTaskID || suggestions[0].Text != "run the follow-up" {
+		t.Fatalf("imported suggestion mismatch: %+v", suggestions[0])
+	}
+
+	// Review buffer — status + comment cloned under the fresh session.
+	rv, err := reviewStore.GetReview(ctx, result.SessionID)
+	if err != nil || rv == nil || rv.Status != review.StatusActive || rv.GeneralComment != "review note" {
+		t.Fatalf("imported review mismatch: %+v / %v", rv, err)
+	}
+
+	// Re-import — a second independent copy (fresh ids again).
+	result2, err := store.ImportSnapshot(ctx, imported, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, imported.Review)
+	})
+	if err != nil {
+		t.Fatalf("second ImportSnapshot: %v", err)
+	}
+	if result2.SessionID == result.SessionID {
+		t.Fatalf("re-import reused session id %s", result2.SessionID)
+	}
+	both, err := store.ListSessionsByProject(ctx, testProjectID)
+	if err != nil {
+		t.Fatalf("list sessions: %v", err)
+	}
+	importedCount := 0
+	for _, s := range both {
+		if s.ID == result.SessionID || s.ID == result2.SessionID {
+			importedCount++
+		}
+	}
+	if importedCount != 2 {
+		t.Fatalf("expected both imported sessions listed, got %d", importedCount)
+	}
+}
+
+func TestImportDropsDanglingReferences(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	snap := &sessionexport.Snapshot{
+		Session: sessionexport.SessionRow{
+			Name: "Hand-built", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+		},
+		Messages: []sessionexport.MessageRow{
+			{SourceID: 7, Role: "user", Content: "hi", CreatedAt: "2026-01-02T00:00:01Z"},
+		},
+		Bookmarks: []sessionexport.BookmarkRow{
+			{EventKey: "history-99999", Title: "dangling", CreatedAt: "2026-01-02T00:00:02Z"},
+			{EventKey: "routing-1767312000", Title: "stable shape", CreatedAt: "2026-01-02T00:00:03Z"},
+		},
+		Suggestions: []sessionexport.SuggestionRow{
+			{SourceTaskID: "ghost-task", Kind: "next_task", Text: "x", Status: "active", CreatedAt: "2026-01-02T00:00:04Z"},
+		},
+	}
+	result, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+	})
+	if err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+
+	bookmarks, err := store.ListBookmarks(ctx, result.SessionID)
+	if err != nil || len(bookmarks) != 2 {
+		t.Fatalf("bookmarks mismatch: %+v / %v", bookmarks, err)
+	}
+	if bookmarks[0].EventKey != "history-99999" {
+		t.Fatalf("dangling bookmark key should pass verbatim, got %q", bookmarks[0].EventKey)
+	}
+	if bookmarks[1].EventKey != "routing-1767312000" {
+		t.Fatalf("stable-shape bookmark key must survive verbatim, got %q", bookmarks[1].EventKey)
+	}
+	warned := false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "history-99999") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("dangling bookmark key not warned: %v", result.Warnings)
+	}
+
+	suggestions, err := store.ListPromptSuggestions(ctx, result.SessionID)
+	if err != nil || len(suggestions) != 0 {
+		t.Fatalf("dangling suggestion must be dropped: %+v / %v", suggestions, err)
+	}
+	warned = false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "ghost-task") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("dangling suggestion not warned: %v", result.Warnings)
+	}
+}
+
+func TestExportSnapshotMissingSession(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	if _, err := store.ExportSnapshot(context.Background(), "nope", sessionexport.Options{}, func(ctx context.Context) (*sessionexport.ReviewSnapshot, error) {
+		return reviewStore.ExportReviewSnapshot(ctx, "nope")
+	}); err == nil {
+		t.Fatal("expected missing-session error")
+	}
+}
+
+// TestMessageMetadataCarriesNoTaskReferences pins the fork-parity proof the
+// import's verbatim task-id strategy rests on: no persisted message metadata
+// names a task id, so minting fresh task ids without rewriting message rows
+// stays correct (fork already relies on this). If a future persister starts
+// writing task ids into metadata, the import — and the fork — must grow a
+// remap, and this test fails first.
+func TestMessageMetadataCarriesNoTaskReferences(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+	seedSourceSession(ctx, t, store, reviewStore, ws2(t, store))
+
+	msgs, err := store.LoadMessages(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("load messages: %v", err)
+	}
+	for _, m := range msgs {
+		if len(m.Metadata) == 0 {
+			continue
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(m.Metadata, &meta); err != nil {
+			continue // non-object metadata carries no keys at all
+		}
+		for _, key := range []string{"task_id", "taskID", "taskId"} {
+			if _, ok := meta[key]; ok {
+				t.Fatalf("message %d metadata carries %q — import needs a task-id remap", m.ID, key)
+			}
+		}
+	}
+}

@@ -1,0 +1,251 @@
+package backend
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/v0lka/sp4rk/safeio"
+
+	"github.com/v0lka/c0wrk/backend/config"
+	"github.com/v0lka/c0wrk/backend/sessionexport"
+	"github.com/v0lka/c0wrk/core/version"
+)
+
+// SessionArchiveInspect is the import dialog's summary card: what the
+// archive carries, keyed off manifest.json alone (no table parse).
+// See specs/decisions/140-session-export-import.md.
+type SessionArchiveInspect struct {
+	SchemaVersion     int                   `json:"schema_version"`
+	SourceProjectName string                `json:"source_project_name"`
+	SessionName       string                `json:"session_name"`
+	SessionCreatedAt  string                `json:"session_created_at"`
+	SessionLastActive string                `json:"session_last_active_at"`
+	Model             string                `json:"model"`
+	Family            string                `json:"family"`
+	Counts            map[string]int        `json:"counts"`
+	Options           sessionexport.Options `json:"options"`
+	Warnings          []string              `json:"warnings,omitempty"`
+}
+
+// SessionImportResult reports the fresh session and every non-fatal warning
+// (archive-level, import-level, file-restore) for the completion toast.
+type SessionImportResult struct {
+	SessionID string   `json:"session_id"`
+	Warnings  []string `json:"warnings,omitempty"`
+}
+
+// sessionTransferGate is the experimental gate: fail-closed on both transfer
+// RPCs before any file work happens (ADR-140 Decision 8).
+func (f *FrontendAPI) sessionTransferGate() error {
+	f.seedAcquire()
+	if f.config == nil || !f.config.Experimental.Enabled {
+		return errors.New("session export/import is experimental and disabled (experimental.enabled)")
+	}
+	return nil
+}
+
+// SessionExportFileName returns the archive's default file name: the
+// sanitized session name (or "session"), extension added by the caller.
+func (f *FrontendAPI) SessionExportFileName(sessionID string) (string, error) {
+	if f.store == nil {
+		return "", errors.New("session store not initialized")
+	}
+	ctx, cancel := f.storeOpCtx()
+	defer cancel()
+	src, err := f.store.LoadSession(ctx, sessionID)
+	if err != nil {
+		return "", fmt.Errorf("failed to load source session: %w", err)
+	}
+	if src == nil {
+		return "", fmt.Errorf("source session %q not found", sessionID)
+	}
+	name := strings.Map(func(r rune) rune {
+		switch {
+		case r == '/' || r == '\\' || r == ':' || r < 0x20:
+			return '-'
+		case strings.ContainsRune(`<>|"*?`, r):
+			return '-'
+		}
+		return r
+	}, strings.TrimSpace(src.Name))
+	name = strings.Trim(name, "-. ")
+	if name == "" {
+		name = "session"
+	}
+	if len(name) > 80 {
+		name = name[:80]
+	}
+	return name, nil
+}
+
+// ExportSessionToFile writes sessionID's snapshot archive to destPath (the
+// native save dialog already resolved and consented to the path). The
+// optional subtrees come from the session's on-disk store under agentDir.
+func (f *FrontendAPI) ExportSessionToFile(sessionID string, opts sessionexport.Options, destPath string) error {
+	if err := f.sessionTransferGate(); err != nil {
+		return err
+	}
+	if f.store == nil {
+		return errors.New("session store not initialized")
+	}
+	if strings.TrimSpace(destPath) == "" {
+		return errors.New("destination path is required")
+	}
+
+	ctx, cancel := f.storeOpCtx()
+	defer cancel()
+
+	var reviewReader func(context.Context) (*sessionexport.ReviewSnapshot, error)
+	if f.reviewStore != nil {
+		reviewReader = func(ctx context.Context) (*sessionexport.ReviewSnapshot, error) {
+			return f.reviewStore.ExportReviewSnapshot(ctx, sessionID)
+		}
+	}
+	snap, err := f.store.ExportSnapshot(ctx, sessionID, opts, reviewReader)
+	if err != nil {
+		return fmt.Errorf("failed to build session snapshot: %w", err)
+	}
+	snap.Manifest.App = sessionexport.AppInfo{Version: version.Version, Commit: version.GitCommit}
+
+	src, err := f.store.LoadSession(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("failed to load source session: %w", err)
+	}
+	imagesDir := config.SessionImagesDir(f.agentDir, src.ProjectID, sessionID)
+	dumpsDir := filepath.Join(config.SessionDir(f.agentDir, src.ProjectID, sessionID), "dumps")
+
+	out, err := safeio.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return fmt.Errorf("open archive destination: %w", err)
+	}
+	written, warnings, writeErr := sessionexport.WriteArchive(out, snap, imagesDir, dumpsDir)
+	if closeErr := out.Close(); writeErr == nil {
+		writeErr = closeErr
+	}
+	if writeErr != nil {
+		_ = os.Remove(destPath)
+		return fmt.Errorf("write session archive: %w", writeErr)
+	}
+	f.log().Debug("session exported", "session", sessionID, "bytes", written, "warnings", warnings)
+	return nil
+}
+
+// InspectSessionArchive reads an archive's manifest for the import dialog.
+// The path comes from the native open dialog on desktop.App.
+func (f *FrontendAPI) InspectSessionArchive(archivePath string) (*SessionArchiveInspect, error) {
+	if err := f.sessionTransferGate(); err != nil {
+		return nil, err
+	}
+	a, closeFn, err := openArchiveFile(archivePath)
+	if err != nil {
+		return nil, err
+	}
+	defer closeFn()
+
+	m := a.Manifest()
+	return &SessionArchiveInspect{
+		SchemaVersion:     m.SchemaVersion,
+		SourceProjectName: m.SourceProject.Name,
+		SessionName:       m.Session.Name,
+		SessionCreatedAt:  m.Session.CreatedAt,
+		SessionLastActive: m.Session.LastActiveAt,
+		Model:             m.Session.Model,
+		Family:            m.Session.Family,
+		Counts:            m.Counts,
+		Options:           m.Options,
+		Warnings:          a.Warnings(),
+	}, nil
+}
+
+// ImportSessionArchive imports archivePath as a NEW session of projectID
+// (fresh ids, rebind, status normalization per ADR-140) and restores the
+// archive's images/dumps entries into the new session's on-disk store.
+func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string) (*SessionImportResult, error) {
+	if err := f.sessionTransferGate(); err != nil {
+		return nil, err
+	}
+	if f.store == nil || f.projectManager == nil {
+		return nil, errors.New("session subsystem not initialized")
+	}
+	target, err := f.projectManager.GetProject(projectID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve target project: %w", err)
+	}
+	if target == nil {
+		return nil, fmt.Errorf("target project %q not found", projectID)
+	}
+	if target.IsNoProject {
+		return nil, errors.New("import target project must be a real project, not the no-project context")
+	}
+
+	a, closeFn, err := openArchiveFile(archivePath)
+	if err != nil {
+		return nil, err
+	}
+	defer closeFn()
+	imported, err := a.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := f.storeOpCtx()
+	defer cancel()
+
+	var reviewImporter func(context.Context, *sql.Tx, string) error
+	if imported.Review != nil && f.reviewStore != nil {
+		snap := imported.Review
+		reviewImporter = func(ctx context.Context, tx *sql.Tx, dst string) error {
+			return f.reviewStore.ImportReviewTx(ctx, tx, dst, snap)
+		}
+	}
+	result, err := f.store.ImportSnapshot(ctx, imported, projectID, target.WorkspacePath, reviewImporter)
+	if err != nil {
+		return nil, fmt.Errorf("failed to import session: %w", err)
+	}
+
+	dstImages := config.SessionImagesDir(f.agentDir, projectID, result.SessionID)
+	dstDumps := filepath.Join(config.SessionDir(f.agentDir, projectID, result.SessionID), "dumps")
+	restored, restoreWarnings, restoreErr := a.RestoreFiles(f.agentDir, dstImages, dstDumps)
+	if restoreErr != nil {
+		f.log().Warn("session archive file restore failed", "error", restoreErr, "session", result.SessionID)
+	} else if restored > 0 {
+		f.log().Debug("session archive files restored", "session", result.SessionID, "count", restored)
+	}
+
+	warnings := append(append([]string{}, a.Warnings()...), result.Warnings...)
+	warnings = append(warnings, restoreWarnings...)
+	f.emitSessionsChanged()
+	return &SessionImportResult{SessionID: result.SessionID, Warnings: warnings}, nil
+}
+
+// openArchiveFile opens and validates an archive at a filesystem path;
+// the returned closeFn releases the file handle.
+func openArchiveFile(archivePath string) (*sessionexport.Archive, func(), error) {
+	if strings.TrimSpace(archivePath) == "" {
+		return nil, nil, errors.New("archive path is required")
+	}
+	file, err := os.Open(archivePath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open session archive: %w", err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("stat session archive: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("session archive %q is not a regular file", archivePath)
+	}
+	a, err := sessionexport.OpenArchive(file, info.Size())
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	return a, func() { _ = file.Close() }, nil
+}

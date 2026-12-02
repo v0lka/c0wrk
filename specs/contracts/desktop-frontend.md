@@ -86,6 +86,18 @@ All methods on `*desktop.App` (promoted from `*backend.FrontendAPI`) are callabl
 | `GetBlackboardAttachmentMarkdown` | sessionID, attachmentID | (string, error) | Fetch a blackboard attachment's stored markdown (excluded from `GetAttachments` metadata). Lives in `backend/frontend_api_attachment.go` |
 | `ResolvePendingMessage` | sessionID, role, matchField, matchValue, extra | error | Mark a pending tool_confirm / ask_user / step_limit / plan_review message as resolved in the DB (merging `extra` fields) so it does not reappear as pending on session reload |
 
+### Session Transfer — experimental (`backend/frontend_api_session_transfer.go`, `desktop/session_transfer.go`)
+
+Gated fail-closed on `experimental.enabled` (every method refuses before any file work). Export/import per [ADR-140](../decisions/140-session-export-import.md): fork-parity snapshot in a plain ZIP, fresh ids on import, workspace-binding rebind, `in_progress` → `paused` normalization.
+
+| Method | Parameters | Returns | Description |
+| ------ | ---------- | ------- | ----------- |
+| `SessionExportFileName` | sessionID | (string, error) | The archive's default file name: the session name sanitized to a filesystem-safe base (path-hostile characters → `-`, trimmed, ≤80 chars, fallback `"session"`); the caller appends `.zip` |
+| `ExportSessionToFile` | sessionID, opts (sessionexport.Options), destPath | error | Build the fork-parity snapshot (review via the review store when wired; images/dumps from the session's on-disk store per `opts`) and write the ZIP to `destPath` — the native save dialog already consented to the path; a write failure removes the partial file. Lives on `backend.FrontendAPI`; the dialog wrapper `App.ExportSession(sessionID, opts) (string, error)` stays on `desktop.App` (Wails context; `""` on cancel) |
+| `App.PickSessionArchive` | — | (string, error) | Native single-select open dialog filtered to `*.zip`; `""` on cancel. Must remain on `desktop.App` |
+| `InspectSessionArchive` | archivePath | (\*SessionArchiveInspect, error) | Read the archive's `manifest.json` alone for the import dialog's summary card (source project name, session fields, per-table counts, schema version, options, non-fatal warnings) |
+| `ImportSessionArchive` | archivePath, projectID | (\*SessionImportResult, error) | Import as a NEW session of `projectID`: fresh session/task ids, `created_at` preserved, `in_progress` → `paused`, `workspace_binding` rebound to the target project's workspace, bookmark `history-<rowId>` keys remapped, suggestion task refs remapped (dangling refs warn, never fail), review cloned in the same transaction; the archive's `images/`/`dumps/` entries restore into the new session's store no-follow (per-entry failures warn). Emits the sessions-changed event. Target must be a real project (unknown id or `__no_project__` refuse); a new project is created first through `CreateProject` |
+
 ### Prompt Suggestions (`backend/frontend_api_suggestions.go`)
 
 | Method                     | Parameters        | Returns                    | Description             |
