@@ -30,6 +30,16 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 		return nil, errors.New("target project id is required")
 	}
 
+	// The archive is untrusted input: every JSON payload column it carries
+	// is scanned back as structured JSON on the read path (ChatMessage
+	// marshaling, task plan/reflection decodes, step/tip payloads), so one
+	// malformed value would permanently break loading the imported session.
+	// Validate well-formedness up front and fail closed — schema checks
+	// gate the archive's structure, this gates payload bytes.
+	if err := validateSnapshotJSON(snap); err != nil {
+		return nil, err
+	}
+
 	newSessionID := uuid.NewString()
 	bindingJSON, err := s.sessionBindingJSON(ctx, SessionInfo{
 		ProjectID:        projectID,
@@ -227,6 +237,73 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 		return nil, fmt.Errorf("commit import transaction: %w", err)
 	}
 	return result, nil
+}
+
+// validateSnapshotJSON fails closed on archive JSON payload columns the
+// readers scan back as structured values: messages (tool_calls, metadata),
+// task columns (routing_decision, plan, reflections), task steps, the
+// single-payload task tables and delegation specs. Absent (nil) payloads
+// pass — absence is the normal sparse shape. The label names the offending
+// row so the archive author can locate it.
+func validateSnapshotJSON(snap *sessionexport.Snapshot) error {
+	check := func(what string, raw json.RawMessage) error {
+		if len(raw) > 0 && !json.Valid(raw) {
+			return fmt.Errorf("invalid JSON in archive payload %s", what)
+		}
+		return nil
+	}
+	for i := range snap.Messages {
+		m := &snap.Messages[i]
+		if err := check(fmt.Sprintf("messages[%d].tool_calls", i), m.ToolCalls); err != nil {
+			return err
+		}
+		if err := check(fmt.Sprintf("messages[%d].metadata", i), m.Metadata); err != nil {
+			return err
+		}
+	}
+	for i := range snap.Tasks {
+		src := &snap.Tasks[i]
+		if err := check(fmt.Sprintf("tasks[%d].routing_decision", i), src.Task.RoutingDecision); err != nil {
+			return err
+		}
+		if err := check(fmt.Sprintf("tasks[%d].plan", i), src.Task.Plan); err != nil {
+			return err
+		}
+		if err := check(fmt.Sprintf("tasks[%d].reflections", i), src.Task.Reflections); err != nil {
+			return err
+		}
+		for j := range src.Steps {
+			if err := check(fmt.Sprintf("tasks[%d].steps[%d].steps", i, j), src.Steps[j].Steps); err != nil {
+				return err
+			}
+		}
+		for _, pair := range []struct {
+			label string
+			row   *sessionexport.JSONRow
+		}{
+			{"task_facts.facts", src.Facts},
+			{"task_attachments.attachments", src.Attachments},
+			{"task_trajectory.steps", src.Trajectory},
+			{"task_goal_state.goal_state", src.GoalState},
+			{"task_e2s_state.e2s_state", src.E2SState},
+		} {
+			if pair.row == nil {
+				continue
+			}
+			if err := check(fmt.Sprintf("tasks[%d].%s", i, pair.label), pair.row.Payload); err != nil {
+				return err
+			}
+		}
+		for j := range src.Delegations {
+			// Spec is a string column on the transfer shape (it embeds
+			// step ids the resume wave correlates through); validate its
+			// bytes the same way.
+			if err := check(fmt.Sprintf("tasks[%d].delegations[%d].spec", i, j), json.RawMessage(src.Delegations[j].Spec)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // remapBookmarkKey rewrites the history-<rowId> event-key shape onto the

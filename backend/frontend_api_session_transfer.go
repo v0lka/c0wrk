@@ -8,13 +8,28 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/v0lka/sp4rk/safeio"
 
 	"github.com/v0lka/c0wrk/backend/config"
+	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/backend/sessionexport"
 	"github.com/v0lka/c0wrk/core/version"
 )
+
+// sessionTransferTimeout bounds the export/import snapshot work: like the
+// session fork it is store work over an unbounded row set (a big session's
+// messages/tasks/blackboard reads or its transactional import), so it gets
+// the fork's dedicated budget (sessionForkTimeout) instead of one
+// storeOpCtx round-trip budget. Derived from f.ctx() so app shutdown
+// cancels it.
+const sessionTransferTimeout = 60 * time.Second
+
+// transferOpCtx returns the request context bounded by sessionTransferTimeout.
+func (f *FrontendAPI) transferOpCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(f.ctx(), sessionTransferTimeout)
+}
 
 // SessionArchiveInspect is the import dialog's summary card: what the
 // archive carries, keyed off manifest.json alone (no table parse).
@@ -97,13 +112,13 @@ func (f *FrontendAPI) ExportSessionToFile(sessionID string, opts sessionexport.O
 		return errors.New("destination path is required")
 	}
 
-	ctx, cancel := f.storeOpCtx()
+	ctx, cancel := f.transferOpCtx()
 	defer cancel()
 
-	var reviewReader func(context.Context) (*sessionexport.ReviewSnapshot, error)
+	var reviewReader session.ExportReviewReader
 	if f.reviewStore != nil {
-		reviewReader = func(ctx context.Context) (*sessionexport.ReviewSnapshot, error) {
-			return f.reviewStore.ExportReviewSnapshot(ctx, sessionID)
+		reviewReader = func(ctx context.Context, tx *sql.Tx, sessionID string) (*sessionexport.ReviewSnapshot, error) {
+			return f.reviewStore.ExportReviewSnapshotTx(ctx, tx, sessionID)
 		}
 	}
 	snap, err := f.store.ExportSnapshot(ctx, sessionID, opts, reviewReader)
@@ -115,6 +130,12 @@ func (f *FrontendAPI) ExportSessionToFile(sessionID string, opts sessionexport.O
 	src, err := f.store.LoadSession(ctx, sessionID)
 	if err != nil {
 		return fmt.Errorf("failed to load source session: %w", err)
+	}
+	if src == nil {
+		// LoadSession's contract is (nil, nil) for a missing session: the
+		// snapshot above may have taken seconds on a big session, so the
+		// row can vanish underneath us (user deleted it mid-export).
+		return fmt.Errorf("source session %q not found (deleted during export?)", sessionID)
 	}
 	imagesDir := config.SessionImagesDir(f.agentDir, src.ProjectID, sessionID)
 	dumpsDir := filepath.Join(config.SessionDir(f.agentDir, src.ProjectID, sessionID), "dumps")
@@ -193,7 +214,7 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string) (*Sess
 		return nil, err
 	}
 
-	ctx, cancel := f.storeOpCtx()
+	ctx, cancel := f.transferOpCtx()
 	defer cancel()
 
 	var reviewImporter func(context.Context, *sql.Tx, string) error

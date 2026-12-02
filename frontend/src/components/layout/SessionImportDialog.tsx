@@ -23,7 +23,9 @@ interface SessionImportDialogProps {
   prefillAsNew?: boolean
   onOpenChange: (open: boolean) => void
   /** Called after a successful import so the surface can switch to the
-   *  imported session. */
+   *  imported session. Fires before the dialog closes — with warnings the
+   *  dialog stays open (done phase) until the user dismisses it, so the
+   *  backend's aggregated warnings stay visible. */
   onImported: (sessionId: string, projectId: string) => void
 }
 
@@ -41,7 +43,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
   const projects = useProjectStore((s) => s.projects)
   const realProjects = useMemo(() => projects?.filter((p) => !p.is_no_project) ?? [], [projects])
 
-  const [phase, setPhase] = useState<'picking' | 'review' | 'importing'>('picking')
+  const [phase, setPhase] = useState<'picking' | 'review' | 'importing' | 'done'>('picking')
   const [archivePath, setArchivePath] = useState<string | null>(null)
   const [inspect, setInspect] = useState<SessionArchiveInspect | null>(null)
   const [targetId, setTargetId] = useState<string>(NEW_PROJECT_CHOICE)
@@ -121,10 +123,19 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
         projectId = created.id
       }
       const result = await importSessionArchive(archivePath, projectId)
-      setWarnings(result.warnings ?? [])
-      onOpenChange(false)
-      reset()
+      // Switch to the imported session first (the caller's callback), then
+      // either close quietly or hold the dialog open in the done phase so
+      // the backend's aggregated warnings stay visible — setWarnings alone
+      // is dead state once the dialog unmounts.
       onImported(result.session_id, projectId)
+      const importWarnings = result.warnings ?? []
+      if (importWarnings.length > 0) {
+        setWarnings(importWarnings)
+        setPhase('done')
+      } else {
+        onOpenChange(false)
+        reset()
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
       setPhase('review')
@@ -139,15 +150,28 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
         <DialogHeader>
           <DialogTitle>Import session</DialogTitle>
           <DialogDescription>
-            {inspect
-              ? 'Choose the project the imported session lands in. The session is imported as a new copy — the original stays in the archive.'
-              : 'Pick a c0wrk session archive (.zip).'}
+            {phase === 'done'
+              ? 'The session was imported as a new copy.'
+              : inspect
+                ? 'Choose the project the imported session lands in. The session is imported as a new copy — the original stays in the archive.'
+                : 'Pick a c0wrk session archive (.zip).'}
           </DialogDescription>
         </DialogHeader>
 
         {error && <p className="text-xs text-destructive">{error}</p>}
 
-        {inspect ? (
+        {phase === 'done' ? (
+          <div className="space-y-3">
+            <p className="text-sm text-foreground">Imported successfully.</p>
+            {warnings.length > 0 && (
+              <div className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-2">
+                {warnings.map((w, i) => (
+                  <p key={i} className="text-xs text-warning">{w}</p>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : inspect ? (
           <div className="space-y-3">
             <div className="rounded-md border border-border p-2 text-sm">
               <div className="flex justify-between gap-2">
@@ -213,13 +237,19 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
         )}
 
         <DialogFooter>
-          <Button variant="ghost" onClick={() => handleClose(false)} disabled={phase === 'importing'}>
-            Cancel
-          </Button>
-          <Button onClick={handleImport} disabled={!inspect || phase !== 'review' || (targetIsNew && !newProjectName.trim())}>
-            {phase === 'importing' && <Loader2 className="mr-1 size-3 animate-spin" aria-hidden="true" />}
-            Import
-          </Button>
+          {phase === 'done' ? (
+            <Button onClick={() => handleClose(false)}>Close</Button>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={() => handleClose(false)} disabled={phase === 'importing'}>
+                Cancel
+              </Button>
+              <Button onClick={handleImport} disabled={!inspect || phase !== 'review' || (targetIsNew && !newProjectName.trim())}>
+                {phase === 'importing' && <Loader2 className="mr-1 size-3 animate-spin" aria-hidden="true" />}
+                Import
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

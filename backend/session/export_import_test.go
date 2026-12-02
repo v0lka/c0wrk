@@ -147,8 +147,8 @@ func seedSourceSession(ctx context.Context, t *testing.T, store *SQLiteSessionSt
 func exportImportRoundtrip(ctx context.Context, t *testing.T, store *SQLiteSessionStore, reviewStore *review.SQLiteReviewStore, imagesDir, dumpsDir string, opts sessionexport.Options) (*sessionexport.ImportResult, *sessionexport.Snapshot) {
 	t.Helper()
 
-	snap, err := store.ExportSnapshot(ctx, "sess-1", opts, func(ctx context.Context) (*sessionexport.ReviewSnapshot, error) {
-		return reviewStore.ExportReviewSnapshot(ctx, "sess-1")
+	snap, err := store.ExportSnapshot(ctx, "sess-1", opts, func(ctx context.Context, tx *sql.Tx, sessionID string) (*sessionexport.ReviewSnapshot, error) {
+		return reviewStore.ExportReviewSnapshotTx(ctx, tx, sessionID)
 	})
 	if err != nil {
 		t.Fatalf("ExportSnapshot: %v", err)
@@ -418,12 +418,94 @@ func TestImportDropsDanglingReferences(t *testing.T) {
 }
 
 func TestExportSnapshotMissingSession(t *testing.T) {
-	store, reviewStore, _, cleanup := setupTransferStore(t)
+	store, _, _, cleanup := setupTransferStore(t)
 	defer cleanup()
-	if _, err := store.ExportSnapshot(context.Background(), "nope", sessionexport.Options{}, func(ctx context.Context) (*sessionexport.ReviewSnapshot, error) {
-		return reviewStore.ExportReviewSnapshot(ctx, "nope")
+	if _, err := store.ExportSnapshot(context.Background(), "nope", sessionexport.Options{}, func(context.Context, *sql.Tx, string) (*sessionexport.ReviewSnapshot, error) {
+		return nil, nil // never called: the session row query fails first
 	}); err == nil {
 		t.Fatal("expected missing-session error")
+	}
+}
+
+// TestImportSnapshotRejectsInvalidJSONPayloads pins the import's fail-closed
+// JSON validation: the archive is untrusted input and its payload columns
+// are scanned back as structured values on the read path (ChatMessage
+// marshaling, task plan/reflection decodes, step payloads), so one malformed
+// value must refuse the import with an error naming the offending payload —
+// never silently land a session its own loader can no longer decode.
+func TestImportSnapshotRejectsInvalidJSONPayloads(t *testing.T) {
+	store, _, ws, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	noopReview := func(context.Context, *sql.Tx, string) error { return nil }
+	base := func() *sessionexport.Snapshot {
+		return &sessionexport.Snapshot{
+			Session: sessionexport.SessionRow{
+				Name: "Tainted", CreatedAt: "2026-01-02T03:04:05Z", LastActiveAt: "2026-01-02T04:04:05Z",
+			},
+			Messages: []sessionexport.MessageRow{
+				{Role: "user", Content: "hi", Metadata: json.RawMessage(`{}`)},
+			},
+		}
+	}
+	taintedTask := func(mut func(*sessionexport.TaskSnapshot)) sessionexport.TaskSnapshot {
+		ts := sessionexport.TaskSnapshot{
+			SourceTaskID: "task-1",
+			Task:         sessionexport.TaskRow{OriginalRequest: "r", Status: "paused", CreatedAt: "2026-01-02T03:04:05Z"},
+		}
+		mut(&ts)
+		return ts
+	}
+
+	cases := []struct {
+		name    string
+		tainted func(snap *sessionexport.Snapshot)
+	}{
+		{"message_metadata", func(snap *sessionexport.Snapshot) {
+			snap.Messages[0].Metadata = json.RawMessage(`{"broken":`)
+		}},
+		{"message_tool_calls", func(snap *sessionexport.Snapshot) {
+			snap.Messages[0].ToolCalls = json.RawMessage(`[{"name":`)
+		}},
+		{"task_plan", func(snap *sessionexport.Snapshot) {
+			snap.Tasks = append(snap.Tasks, taintedTask(func(ts *sessionexport.TaskSnapshot) {
+				ts.Task.Plan = json.RawMessage(`{"steps":[`)
+			}))
+		}},
+		{"task_step_payload", func(snap *sessionexport.Snapshot) {
+			snap.Tasks = append(snap.Tasks, taintedTask(func(ts *sessionexport.TaskSnapshot) {
+				ts.Steps = []sessionexport.TaskStepRow{{
+					StepID: "step-1", Summary: "s", Steps: json.RawMessage(`{"tip":`), CreatedAt: "2026-01-02T03:04:05Z",
+				}}
+			}))
+		}},
+		{"task_facts_payload", func(snap *sessionexport.Snapshot) {
+			snap.Tasks = append(snap.Tasks, taintedTask(func(ts *sessionexport.TaskSnapshot) {
+				ts.Facts = &sessionexport.JSONRow{Payload: json.RawMessage(`{nope`), UpdatedAt: "2026-01-02T03:04:05Z"}
+			}))
+		}},
+		{"delegation_spec", func(snap *sessionexport.Snapshot) {
+			snap.Tasks = append(snap.Tasks, taintedTask(func(ts *sessionexport.TaskSnapshot) {
+				ts.Delegations = []sessionexport.DelegationRow{{
+					DelegationID: "del-1", Depth: 0, Spec: `{"task":`, CreatedAt: "2026-01-02T03:04:05Z",
+				}}
+			}))
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := base()
+			tc.tainted(snap)
+			result, err := store.ImportSnapshot(ctx, snap, testProjectID, ws, noopReview)
+			if err == nil {
+				t.Fatalf("import must refuse an invalid JSON payload, imported session %q", result.SessionID)
+			}
+			if !strings.Contains(err.Error(), "invalid JSON in archive payload") {
+				t.Fatalf("error must name the offending payload, got: %v", err)
+			}
+		})
 	}
 }
 

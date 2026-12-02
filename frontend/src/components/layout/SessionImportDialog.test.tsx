@@ -175,4 +175,32 @@ describe('SessionImportDialog', () => {
     expect(document.body.textContent).toContain('schema refused')
     expect(findButton('Import')).toBeDefined()
   })
+
+  it('warnings keep the dialog open in the done phase until Close', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    importMock.mockResolvedValue({ session_id: 'new-s', warnings: ['unknown entry skipped', 'count mismatch'] })
+    const onImported = vi.fn()
+    const onOpenChange = vi.fn()
+    renderDialog({ onImported, onOpenChange })
+    await settle()
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    // The import succeeded and the caller switched to the fresh session...
+    expect(onImported).toHaveBeenCalledWith('new-s', 'p2')
+    // ...but the backend's aggregated warnings must stay visible — the
+    // dialog holds open in the done phase instead of closing instantly.
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    expect(document.body.textContent).toContain('Imported successfully')
+    expect(document.body.textContent).toContain('unknown entry skipped')
+    expect(document.body.textContent).toContain('count mismatch')
+    // Close dismisses the dialog.
+    await act(async () => {
+      findButton('Close')!.click()
+      await Promise.resolve()
+    })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
 })

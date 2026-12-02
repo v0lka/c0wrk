@@ -37,6 +37,16 @@ var deniedMethods = map[string]string{
 	// is running — an OS-wide exfiltration channel. Mirrored UIs paste via
 	// the browser's own clipboard access instead.
 	"PasteFromClipboard": "host clipboard content is not exposed to the browser (OS-level exfiltration surface)",
+
+	// ExportSessionToFile writes the session archive to an arbitrary
+	// caller-named path with O_TRUNC. The desktop flow resolves that path
+	// through the native save dialog — the user's consent gate — and the
+	// browser has no equivalent: over the web transport the method is a
+	// path-taking file-overwrite primitive running with the app user's
+	// permissions (SECURITY.md ASI04). ImportSessionArchive stays exposed —
+	// its ADR-140 trade-off is append-only into app-managed directories;
+	// export keeps its consent gate desktop-side.
+	"ExportSessionToFile": "arbitrary-path file writes are not exposed to the browser (the native save dialog is the consent gate)",
 }
 
 // DefaultDenylist returns a copy of the web-transport denylist (method →

@@ -11,12 +11,26 @@ import (
 	"github.com/v0lka/c0wrk/backend/sessionexport"
 )
 
-// ExportReviewSnapshot reads one session's review buffer as the ADR-140
-// transfer shape: field values only, row ids dropped (import regenerates
-// them under the fresh session exactly like CloneReviewTx).
-func (s *SQLiteReviewStore) ExportReviewSnapshot(ctx context.Context, sessionID string) (*sessionexport.ReviewSnapshot, error) {
+// rowQuerier is the read surface shared by *sql.DB and *sql.Tx, so the
+// transfer reads run unchanged against either.
+type rowQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// ExportReviewSnapshotTx reads one session's review buffer as the ADR-140
+// transfer shape on the caller's transaction: the export runs it on the
+// session store's read transaction so the whole snapshot is one consistent
+// read (fork parity). Field values only, row ids dropped (import regenerates
+// them under the fresh session exactly like CloneReviewTx). See
+// specs/decisions/140-session-export-import.md.
+func (s *SQLiteReviewStore) ExportReviewSnapshotTx(ctx context.Context, tx *sql.Tx, sessionID string) (*sessionexport.ReviewSnapshot, error) {
+	return s.exportReviewSnapshot(ctx, tx, sessionID)
+}
+
+func (s *SQLiteReviewStore) exportReviewSnapshot(ctx context.Context, q rowQuerier, sessionID string) (*sessionexport.ReviewSnapshot, error) {
 	snap := &sessionexport.ReviewSnapshot{}
-	err := s.db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT status, updated_at FROM review_state WHERE session_id = ?`, sessionID,
 	).Scan(&snap.Status, &snap.UpdatedAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -27,7 +41,7 @@ func (s *SQLiteReviewStore) ExportReviewSnapshot(ctx context.Context, sessionID 
 	}
 	// sql.ErrNoRows — the session carries no review state row.
 
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		SELECT kind, file_path, hunk_id, body, created_at
 		FROM review_comments WHERE session_id = ?
 		ORDER BY created_at`, sessionID)
