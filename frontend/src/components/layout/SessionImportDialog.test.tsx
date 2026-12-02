@@ -3,11 +3,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
-const { pickMock, inspectMock, importMock, createProjectMock } = vi.hoisted(() => ({
+const { pickMock, inspectMock, importMock, createProjectMock, addProjectMock } = vi.hoisted(() => ({
   pickMock: vi.fn(),
   inspectMock: vi.fn(),
   importMock: vi.fn(),
   createProjectMock: vi.fn(),
+  addProjectMock: vi.fn(),
 }))
 vi.mock('@/api/sessionTransfer', () => ({
   pickSessionArchive: pickMock,
@@ -22,13 +23,14 @@ vi.mock('@/api/projects', () => ({
   createProject: createProjectMock,
 }))
 vi.mock('@/stores/projectStore', () => ({
-  useProjectStore: (selector: (s: { projects: unknown[] }) => unknown) =>
+  useProjectStore: (selector: (s: { projects: unknown[]; addProject: unknown }) => unknown) =>
     selector({
       projects: [
         { id: 'p1', name: 'Other', is_no_project: false },
         { id: 'p2', name: 'Archive Project', is_no_project: false },
         { id: '__no_project__', name: 'No Project', is_no_project: true },
       ],
+      addProject: addProjectMock,
     }),
 }))
 
@@ -89,6 +91,7 @@ beforeEach(() => {
   inspectMock.mockReset()
   importMock.mockReset()
   createProjectMock.mockReset()
+  addProjectMock.mockReset()
 })
 
 afterEach(() => {
@@ -174,6 +177,46 @@ describe('SessionImportDialog', () => {
     })
     expect(document.body.textContent).toContain('schema refused')
     expect(findButton('Import')).toBeDefined()
+  })
+
+  it('retry after a failed import reuses the already-created project', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue({ ...INSPECT, source_project_name: 'Brand New' })
+    createProjectMock.mockResolvedValue({ id: 'p-new', name: 'Brand New' })
+    importMock.mockRejectedValueOnce(new Error('disk full')).mockResolvedValueOnce({ session_id: 'new-s' })
+    const onImported = vi.fn()
+    renderDialog({ onImported })
+    await settle()
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(document.body.textContent).toContain('disk full')
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    // The first attempt's project is reused — no second create call.
+    expect(createProjectMock).toHaveBeenCalledTimes(1)
+    expect(addProjectMock).toHaveBeenCalledTimes(1)
+    expect(importMock).toHaveBeenLastCalledWith('/tmp/a.zip', 'p-new')
+    expect(onImported).toHaveBeenCalledWith('new-s', 'p-new')
+  })
+
+  it('a failed inspect offers picking another file', async () => {
+    pickMock.mockRejectedValueOnce(new Error('dialog failed'))
+    renderDialog({})
+    await settle()
+    expect(document.body.textContent).toContain('dialog failed')
+    pickMock.mockResolvedValue('/tmp/b.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    importMock.mockResolvedValue({ session_id: 'new-s' })
+    await act(async () => {
+      findButton('Choose another file…')!.click()
+      await Promise.resolve()
+    })
+    await settle()
+    expect(findSelect()!.value).toBe('p2')
   })
 
   it('warnings keep the dialog open in the done phase until Close', async () => {

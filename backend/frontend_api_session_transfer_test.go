@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
@@ -126,6 +127,9 @@ func TestSessionTransferRefusesWhenGateClosed(t *testing.T) {
 	}
 	if _, err := h.api.ImportSessionArchive("whatever.zip", h.projectID); err == nil {
 		t.Fatal("import must refuse while the experimental gate is off")
+	}
+	if _, err := h.api.SessionExportFileName(h.sessionID); err == nil {
+		t.Fatal("file-name lookup must refuse while the experimental gate is off")
 	}
 	if err := h.api.ExportSessionToFile(h.sessionID, sessionexport.Options{}, filepath.Join(t.TempDir(), "out.zip")); err == nil {
 		t.Fatal("export must refuse while the experimental gate is off")
@@ -273,5 +277,22 @@ func TestSessionExportSanitizesFileName(t *testing.T) {
 	}
 	if strings.ContainsAny(name, `/\:"`) || strings.Contains(name, "  ") {
 		t.Fatalf("file name not sanitized: %q", name)
+	}
+
+	// A long non-ASCII name truncates on rune boundaries (byte cutting
+	// would end the suggestion mid-rune).
+	long := strings.Repeat("й", 100)
+	if err := h.api.store.RenameSession(h.ctx, h.sessionID, long); err != nil {
+		t.Fatalf("RenameSession: %v", err)
+	}
+	name, err = h.api.SessionExportFileName(h.sessionID)
+	if err != nil {
+		t.Fatalf("SessionExportFileName: %v", err)
+	}
+	if got := []rune(name); len(got) != 80 {
+		t.Fatalf("long name truncated to %d runes, want 80", len(got))
+	}
+	if !utf8.ValidString(name) {
+		t.Fatalf("truncated name is not valid UTF-8: %q", name)
 	}
 }

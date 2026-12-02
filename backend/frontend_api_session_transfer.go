@@ -66,7 +66,12 @@ func (f *FrontendAPI) sessionTransferGate() error {
 
 // SessionExportFileName returns the archive's default file name: the
 // sanitized session name (or "session"), extension added by the caller.
+// Gated fail-closed like the rest of the transfer surface (ADR-140
+// Decision 8).
 func (f *FrontendAPI) SessionExportFileName(sessionID string) (string, error) {
+	if err := f.sessionTransferGate(); err != nil {
+		return "", err
+	}
 	if f.store == nil {
 		return "", errors.New("session store not initialized")
 	}
@@ -92,8 +97,10 @@ func (f *FrontendAPI) SessionExportFileName(sessionID string) (string, error) {
 	if name == "" {
 		name = "session"
 	}
-	if len(name) > 80 {
-		name = name[:80]
+	// Cut by runes, not bytes — a truncated multi-byte rune in the
+	// suggested file name renders as garbage.
+	if runes := []rune(name); len(runes) > 80 {
+		name = string(runes[:80])
 	}
 	return name, nil
 }

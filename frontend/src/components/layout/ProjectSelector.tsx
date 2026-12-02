@@ -259,7 +259,7 @@ export function ProjectSelector() {
       <SessionImportDialog
         open={importOpen}
         prefillProjectId={importTarget}
-        prefillAsNew={false}
+        prefillAsNew={true}
         onOpenChange={setImportOpen}
         onImported={(sessionId, projectId) => {
           void selectSession(sessionId, projectId);

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -37,6 +38,9 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 	// Validate well-formedness up front and fail closed — schema checks
 	// gate the archive's structure, this gates payload bytes.
 	if err := validateSnapshotJSON(snap); err != nil {
+		return nil, err
+	}
+	if err := validateSnapshotTimestamps(snap); err != nil {
 		return nil, err
 	}
 
@@ -299,6 +303,115 @@ func validateSnapshotJSON(snap *sessionexport.Snapshot) error {
 			// step ids the resume wave correlates through); validate its
 			// bytes the same way.
 			if err := check(fmt.Sprintf("tasks[%d].delegations[%d].spec", i, j), json.RawMessage(src.Delegations[j].Spec)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validateSnapshotTimestamps fails closed on the archive's timestamp
+// columns. Task, step, delegation and suggestion rows are scanned back into
+// time.Time (or parsed explicitly with an error) on the read path, so one
+// malformed value would import cleanly and then permanently break loading
+// the imported session — those must carry a parseable RFC3339 string, the
+// shape every store writer emits. Every other timestamp degrades gracefully
+// on read (COALESCE/fallback or string records), so it parses only when
+// non-empty; empty mirrors the nullable columns a legitimate database row
+// may still carry.
+func validateSnapshotTimestamps(snap *sessionexport.Snapshot) error {
+	parse := func(what, value string) error {
+		if value == "" {
+			return nil
+		}
+		if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
+			return fmt.Errorf("invalid timestamp in archive %s: %w", what, err)
+		}
+		return nil
+	}
+	require := func(what, value string) error {
+		if value == "" {
+			return fmt.Errorf("missing timestamp in archive %s", what)
+		}
+		return parse(what, value)
+	}
+	if err := parse("session.created_at", snap.Session.CreatedAt); err != nil {
+		return err
+	}
+	if err := parse("session.last_active_at", snap.Session.LastActiveAt); err != nil {
+		return err
+	}
+	for i := range snap.Messages {
+		if err := parse(fmt.Sprintf("messages[%d].created_at", i), snap.Messages[i].CreatedAt); err != nil {
+			return err
+		}
+	}
+	for i := range snap.Tasks {
+		src := &snap.Tasks[i]
+		if err := require(fmt.Sprintf("tasks[%d].task.created_at", i), src.Task.CreatedAt); err != nil {
+			return err
+		}
+		if src.Task.CompletedAt != nil {
+			if err := require(fmt.Sprintf("tasks[%d].task.completed_at", i), *src.Task.CompletedAt); err != nil {
+				return err
+			}
+		}
+		for j := range src.Steps {
+			if err := require(fmt.Sprintf("tasks[%d].steps[%d].created_at", i, j), src.Steps[j].CreatedAt); err != nil {
+				return err
+			}
+		}
+		for _, pair := range []struct {
+			label string
+			row   *sessionexport.JSONRow
+		}{
+			{"task_facts", src.Facts},
+			{"task_attachments", src.Attachments},
+			{"task_trajectory", src.Trajectory},
+			{"task_goal_state", src.GoalState},
+			{"task_e2s_state", src.E2SState},
+		} {
+			if pair.row == nil {
+				continue
+			}
+			if err := parse(fmt.Sprintf("tasks[%d].%s.updated_at", i, pair.label), pair.row.UpdatedAt); err != nil {
+				return err
+			}
+		}
+		for j := range src.Delegations {
+			if err := require(fmt.Sprintf("tasks[%d].delegations[%d].created_at", i, j), src.Delegations[j].CreatedAt); err != nil {
+				return err
+			}
+		}
+	}
+	for i := range snap.WorkDirs {
+		if err := parse(fmt.Sprintf("work_dirs[%d].created_at", i), snap.WorkDirs[i].CreatedAt); err != nil {
+			return err
+		}
+	}
+	for i := range snap.Terminal {
+		if err := parse(fmt.Sprintf("terminal[%d].created_at", i), snap.Terminal[i].CreatedAt); err != nil {
+			return err
+		}
+	}
+	for i := range snap.Bookmarks {
+		if err := parse(fmt.Sprintf("bookmarks[%d].created_at", i), snap.Bookmarks[i].CreatedAt); err != nil {
+			return err
+		}
+	}
+	for i := range snap.Suggestions {
+		if err := require(fmt.Sprintf("suggestions[%d].created_at", i), snap.Suggestions[i].CreatedAt); err != nil {
+			return err
+		}
+	}
+	if snap.Review != nil {
+		if snap.Review.HasState {
+			if err := parse("review.state.updated_at", snap.Review.UpdatedAt); err != nil {
+				return err
+			}
+		}
+		for i := range snap.Review.Comments {
+			if err := parse(fmt.Sprintf("review.comments[%d].created_at", i), snap.Review.Comments[i].CreatedAt); err != nil {
 				return err
 			}
 		}

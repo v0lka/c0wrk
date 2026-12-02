@@ -41,6 +41,7 @@ const NEW_PROJECT_CHOICE = '__new_project__'
  */
 export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = false, onOpenChange, onImported }: SessionImportDialogProps) {
   const projects = useProjectStore((s) => s.projects)
+  const addProject = useProjectStore((s) => s.addProject)
   const realProjects = useMemo(() => projects?.filter((p) => !p.is_no_project) ?? [], [projects])
 
   const [phase, setPhase] = useState<'picking' | 'review' | 'importing' | 'done'>('picking')
@@ -48,14 +49,18 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
   const [inspect, setInspect] = useState<SessionArchiveInspect | null>(null)
   const [targetId, setTargetId] = useState<string>(NEW_PROJECT_CHOICE)
   const [newProjectName, setNewProjectName] = useState('')
+  // Project created by a previous import attempt — reused on retry so a
+  // failed import cannot stack up empty same-named projects.
+  const [createdProjectId, setCreatedProjectId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [warnings, setWarnings] = useState<string[]>([])
 
   // Preselect the project whose NAME matches the archive's source project;
   // no match → the new-project choice with the source name prefilled. A
-  // caller prefill applies only when there is no name match.
+  // caller prefill applies only when there is no name match. Skipped once a
+  // retry owns an already-created target project.
   useEffect(() => {
-    if (!open || !inspect) return
+    if (!open || !inspect || createdProjectId) return
     const matched = realProjects.find((p) => p.name === inspect.source_project_name)
     if (matched) {
       setTargetId(matched.id)
@@ -67,7 +72,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
       setTargetId(NEW_PROJECT_CHOICE)
       setNewProjectName(inspect.source_project_name)
     }
-  }, [open, inspect, realProjects, prefillProjectId, prefillAsNew])
+  }, [open, inspect, realProjects, prefillProjectId, prefillAsNew, createdProjectId])
 
   const reset = useCallback(() => {
     setPhase('picking')
@@ -75,6 +80,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
     setInspect(null)
     setTargetId(NEW_PROJECT_CHOICE)
     setNewProjectName('')
+    setCreatedProjectId(null)
     setError(null)
     setWarnings([])
   }, [])
@@ -119,8 +125,15 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
     try {
       let projectId = targetId
       if (projectId === NEW_PROJECT_CHOICE) {
-        const created = await createProject(newProjectName.trim(), '')
-        projectId = created.id
+        if (createdProjectId) {
+          projectId = createdProjectId
+        } else {
+          const created = await createProject(newProjectName.trim(), '')
+          addProject(created)
+          setCreatedProjectId(created.id)
+          setTargetId(created.id)
+          projectId = created.id
+        }
       }
       const result = await importSessionArchive(archivePath, projectId)
       // Switch to the imported session first (the caller's callback), then
@@ -228,6 +241,12 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
                 ))}
               </div>
             )}
+          </div>
+        ) : error ? (
+          <div className="px-2 py-4">
+            <Button variant="outline" onClick={() => void pickArchive()}>
+              Choose another file…
+            </Button>
           </div>
         ) : (
           <div className="flex items-center gap-2 px-2 py-4 text-sm text-muted-foreground">

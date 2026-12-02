@@ -509,6 +509,104 @@ func TestImportSnapshotRejectsInvalidJSONPayloads(t *testing.T) {
 	}
 }
 
+// TestImportSnapshotRejectsInvalidTimestamps pins the import's fail-closed
+// timestamp validation: task/step/delegation rows are scanned back into
+// time.Time and suggestions parse created_at with an error, so a malformed
+// value would import cleanly and then permanently break loading (or
+// resuming) the imported session. Missing and malformed values refuse the
+// import with an error naming the offending row; the gracefully-read
+// columns (messages, session row, opt-in tables) tolerate empty but not
+// malformed strings.
+func TestImportSnapshotRejectsInvalidTimestamps(t *testing.T) {
+	store, _, ws, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	noopReview := func(context.Context, *sql.Tx, string) error { return nil }
+	const good = "2026-01-02T03:04:05Z"
+	base := func() *sessionexport.Snapshot {
+		return &sessionexport.Snapshot{
+			Session: sessionexport.SessionRow{
+				Name: "Tainted", CreatedAt: good, LastActiveAt: good,
+			},
+			Messages: []sessionexport.MessageRow{
+				{Role: "user", Content: "hi", Metadata: json.RawMessage(`{}`), CreatedAt: good},
+			},
+			Tasks: []sessionexport.TaskSnapshot{{
+				SourceTaskID: "task-1",
+				Task:         sessionexport.TaskRow{OriginalRequest: "r", Status: "paused", CreatedAt: good},
+				Steps: []sessionexport.TaskStepRow{{
+					StepID: "step-1", Summary: "s", Steps: json.RawMessage(`[]`), CreatedAt: good,
+				}},
+				Delegations: []sessionexport.DelegationRow{{
+					DelegationID: "del-1", Spec: `{}`, CreatedAt: good,
+				}},
+			}},
+			Suggestions: []sessionexport.SuggestionRow{{
+				Kind: "next_task", Text: "x", Status: "active", CreatedAt: good,
+			}},
+		}
+	}
+
+	cases := []struct {
+		name    string
+		tainted func(snap *sessionexport.Snapshot)
+		wantErr string
+	}{
+		{"task_created_at_empty", func(snap *sessionexport.Snapshot) {
+			snap.Tasks[0].Task.CreatedAt = ""
+		}, "missing timestamp in archive tasks[0].task.created_at"},
+		{"task_created_at_garbage", func(snap *sessionexport.Snapshot) {
+			snap.Tasks[0].Task.CreatedAt = "not-a-timestamp"
+		}, "invalid timestamp in archive tasks[0].task.created_at"},
+		{"task_completed_at_garbage", func(snap *sessionexport.Snapshot) {
+			bad := "2026-13-45T99:99:99Z"
+			snap.Tasks[0].Task.CompletedAt = &bad
+		}, "invalid timestamp in archive tasks[0].task.completed_at"},
+		{"step_created_at_garbage", func(snap *sessionexport.Snapshot) {
+			snap.Tasks[0].Steps[0].CreatedAt = ""
+		}, "missing timestamp in archive tasks[0].steps[0].created_at"},
+		{"delegation_created_at_garbage", func(snap *sessionexport.Snapshot) {
+			snap.Tasks[0].Delegations[0].CreatedAt = "02.01.2026"
+		}, "invalid timestamp in archive tasks[0].delegations[0].created_at"},
+		{"suggestion_created_at_garbage", func(snap *sessionexport.Snapshot) {
+			snap.Suggestions[0].CreatedAt = "yesterday"
+		}, "invalid timestamp in archive suggestions[0].created_at"},
+		{"message_created_at_garbage", func(snap *sessionexport.Snapshot) {
+			snap.Messages[0].CreatedAt = "nope"
+		}, "invalid timestamp in archive messages[0].created_at"},
+		{"session_last_active_garbage", func(snap *sessionexport.Snapshot) {
+			snap.Session.LastActiveAt = "0000"
+		}, "invalid timestamp in archive session.last_active_at"},
+		{"facts_updated_at_garbage", func(snap *sessionexport.Snapshot) {
+			snap.Tasks[0].Facts = &sessionexport.JSONRow{Payload: json.RawMessage(`[]`), UpdatedAt: "bogus"}
+		}, "invalid timestamp in archive tasks[0].task_facts.updated_at"},
+		{"facts_updated_at_empty_passes", func(snap *sessionexport.Snapshot) {
+			snap.Tasks[0].Facts = &sessionexport.JSONRow{Payload: json.RawMessage(`[]`), UpdatedAt: ""}
+		}, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := base()
+			tc.tainted(snap)
+			result, err := store.ImportSnapshot(ctx, snap, testProjectID, ws, noopReview)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("empty optional timestamp must import, got: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("import must refuse a broken timestamp, imported session %q", result.SessionID)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error must name the offending row %q, got: %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
 // TestMessageMetadataCarriesNoTaskReferences pins the fork-parity proof the
 // import's verbatim task-id strategy rests on: no persisted message metadata
 // names a task id, so minting fresh task ids without rewriting message rows
