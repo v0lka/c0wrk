@@ -38,7 +38,7 @@ Binding aside, workspace CONTENT moves under the §1 checkbox: a CHAT source's i
 
 ### 6. Import target follows the invocation surface
 
-From a CODE/project surface the target is an existing project — the import dialog preselects the project whose name matches the archive's source project name; when none matches, the user creates a project inline through the existing `CreateProject(name, "")` (internal workspace, name prefilled from the archive). From the CHAT session list the target is fixed to No Project: the dialog runs in fixed-target mode — no project step at all (no picker, no inline create, and the name-match preselect can never override the caller's target), importing straight into `__no_project__` under the §5 no-binding rules.
+From a CODE/project surface the target is an existing project, resolved once per picked archive in a fixed order — the project whose name matches the archive's source project name wins; when none matches, an import invoked on a project row preselects that clicked project (the caller's prefill), and a prefill-less entry point (the session-selector toolbar button) falls through to creating a project inline through the existing `CreateProject(name, "")` (internal workspace, name prefilled from the archive). The resolution runs exactly once per picked archive, so a projects-list refresh while the dialog is open cannot override a target the user already changed, and a project created inline survives a failed import attempt as the review phase's selected target — it is registered in the project list, so a retry imports into the same project instead of stacking empty same-named ones; closing the dialog discards the created-but-unimported-into reference like the rest of the dialog state. From the CHAT session list the target is fixed to No Project: the dialog runs in fixed-target mode — no project step at all (no picker, no inline create, and the name-match preselect can never override the caller's target), importing straight into `__no_project__` under the §5 no-binding rules.
 
 ### 7. UI entry points
 
@@ -66,6 +66,7 @@ Positive:
 - Fork parity keeps the snapshot definition maintainable: the table set has one authoritative precedent, and a future `task_*` table extends fork and export together or explicitly.
 - Fresh identity + target-side binding keep import side-effect-free on the target machine: no id collision, no machine-local path can break the imported session's chat continuation, and a No Project target persists no binding at all — its workspace is derived per-session. Nothing machine-local travels in either direction: the only content that moves is what the export options opted into (§1), and the CHAT workspace rides CHAT→CHAT into a target-derived workspace (§5).
 - The ZIP + per-table JSON format is inspectable without c0wrk and forward-migratable through the manifest's schema version.
+- Cross-machine import invoked on a project lands in that project by default — the caller prefill applies whenever the name match finds nothing — instead of demanding a fresh project per import, and a failed import is retryable without side-effect debt: one attempt creates at most one project, and no empty same-named projects accumulate.
 
 Negative / accepted trade-offs:
 
@@ -73,6 +74,7 @@ Negative / accepted trade-offs:
 - Fork-copied but machine-dependent state travels with known-invalid references: `session_work_directories` rows and the original attachment absolute paths inside user-message metadata point at the source machine; they are inert metadata the user can delete.
 - Exported LLM dumps are large compressed DEBUG artifacts; they are off by default and bounded by the archive size caps.
 - Synchronous RPCs hold one Wails call open for the duration of a large export/import; v1 accepts this (bounded by DB read + zip write), progress events deferred.
+- The import dialog owns one extra piece of state — the id of the project it created inline — that lives only for the dialog's lifetime; the backend import RPC is unchanged.
 
 ## Alternatives Considered
 
@@ -82,6 +84,8 @@ Negative / accepted trade-offs:
 - **Refuse export with unfinished tasks (fork's guard).** Rejected: export doubles as backup/migration; requiring an idle session would block moving work in the middle of a long task, and the import-side normalization to `paused` makes the carried state safe.
 - **Keep the source workspace binding.** Rejected: a `local`/`managed_worktree` binding naming the source machine's paths leaves the imported CODE session unrunnable; rebinding to the target project is the only shape that continues to work, and asking per import would add a dialog for a decision that has exactly one valid answer.
 - **Raw SQLite restore (ship rows in a detached DB and ATTACH).** Rejected: schema drift between machines' `database.db` makes ATTACH-based copying fragile, and row-level JSON behind a validated manifest keeps the format inspectable and independently versioned.
+- **Keep the import target rule prefill-free (drop the project-row prefill wiring).** Rejected: an import invoked on a project that silently ignores the clicked project reads as a bug to the user, and the same-name-must-recreate flow stacked an empty same-named project on every retry.
+- **Confirm before reusing a project created by a failed attempt.** Rejected: reuse needs no question — the user already chose that name once, and the review phase shows the selected target before Import is pressed again.
 
 ## Related
 
@@ -91,3 +95,4 @@ Negative / accepted trade-offs:
 - [decisions/138-read-file-image-branch.md](./138-read-file-image-branch.md) — the images store layout and bounded image decode the import preserves
 - SECURITY.md — ASI04/ASI05 rules and the archive-extraction guard precedent
 - `backend/sessionexport/`, `desktop/session_transfer.go` — the implementation packages
+- `frontend/src/components/layout/SessionImportDialog.tsx`, `frontend/src/components/layout/ProjectSelector.tsx` — the import dialog surfaces and the project-row prefill
