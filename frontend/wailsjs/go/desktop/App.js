@@ -554,8 +554,8 @@ export function HasDefaultModel() {
   return window['go']['desktop']['App']['HasDefaultModel']();
 }
 
-export function ImportSessionArchive(arg1, arg2) {
-  return window['go']['desktop']['App']['ImportSessionArchive'](arg1, arg2);
+export function ImportSessionArchive(arg1, arg2, arg3) {
+  return window['go']['desktop']['App']['ImportSessionArchive'](arg1, arg2, arg3);
 }
 
 export function InitNotifications() {

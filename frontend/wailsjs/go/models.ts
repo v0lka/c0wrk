@@ -4628,6 +4628,10 @@ export namespace sessionexport {
 	    include_bookmarks: boolean;
 	    include_suggestions: boolean;
 	    include_dumps: boolean;
+	    include_temp: boolean;
+	    include_plans: boolean;
+	    include_logs: boolean;
+	    include_workspace: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Options(source);
@@ -4640,6 +4644,10 @@ export namespace sessionexport {
 	        this.include_bookmarks = source["include_bookmarks"];
 	        this.include_suggestions = source["include_suggestions"];
 	        this.include_dumps = source["include_dumps"];
+	        this.include_temp = source["include_temp"];
+	        this.include_plans = source["include_plans"];
+	        this.include_logs = source["include_logs"];
+	        this.include_workspace = source["include_workspace"];
 	    }
 	}
 

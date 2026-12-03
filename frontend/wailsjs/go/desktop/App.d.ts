@@ -287,7 +287,7 @@ export function HardenGitRepo(arg1:string):Promise<void>;
 
 export function HasDefaultModel():Promise<boolean>;
 
-export function ImportSessionArchive(arg1:string,arg2:string):Promise<backend.SessionImportResult>;
+export function ImportSessionArchive(arg1:string,arg2:string,arg3:sessionexport.Options):Promise<backend.SessionImportResult>;
 
 export function InitNotifications():Promise<void>;
 
