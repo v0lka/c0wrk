@@ -4,9 +4,9 @@
 | --- | --- |
 | Epic | [#84 — c0wrk v2 daemon architecture: TUI and headless/ACP clients](https://github.com/v0lka/c0wrk/issues/84) |
 | Status | Approved roadmap — implementation not started |
-| Grounded in | `main` @ `9bf36ea1` (layering pre-work P-01…P-14 + A-1…A-12 landed in `9e1333b6`, merged via PR #224) |
-| Verified on | 2026-11-09 |
-| Companion decisions | [ADR-119](../../specs/decisions/119-desktop-layer-scope-rule.md) (desktop layer scope rule, W3 sunset), ADR-120 (daemon topology — authored by Phase 0 of this roadmap) |
+| Grounded in | `main` @ `48cc73a2` (prior grounding `9bf36ea1`; 256 commits since, none daemon-related — goal-mode generator–verifier redesign ADR-139, model overrides ADR-122/123/131, wait-tools ADR-136, SDD DSL ADR-126, web-access TLS ADR-102) |
+| Verified on | 2026-12-03 |
+| Companion decisions | [ADR-119](../../specs/decisions/119-desktop-layer-scope-rule.md) (desktop layer scope rule, W3 sunset), ADR-140 (daemon topology — authored by Phase 0 of this roadmap) |
 
 ---
 
@@ -18,32 +18,32 @@ Epic #84 turns the c0wrk engine into a **daemon** that owns the engine, the SQLi
 
 **Out of scope (per the epic's non-goals):** the TUI itself, the ACP server itself, a sandbox execution provider. Phase 6 documents the ACP/TUI mappings but does not implement them.
 
-**Pre-work is already landed.** The #42 desktop-layering audit migration (P-01…P-14) executed *before* this epic: startup phases live in `backend/startup_phases.go`, the judge core in `backend/judge.go` / `backend/step_limit_judge.go`, the event batcher in `backend/event_batcher.go` (P-09), the single-instance lock primitive in `core/instancelock/` (P-07), HITL wire parsing in `core/hitlwire/` (P-08), the web-access service core in `backend/frontend_api_webaccess.go` (P-11), the vector-index launcher in `backend/vector_launcher.go` (P-12/P-14). Nothing in this roadmap moves that code again — phases wrap, absorb or build on it. Note that the issue texts were written **against the pre-migration tree** and cite pre-migration anchors (e.g. "desktop/startup_phases.go, 1 713 lines"); §2 gives the corrected, current anchors.
+**Pre-work is already landed.** The #42 desktop-layering audit migration (P-01…P-14) executed *before* this epic: startup phases live in `backend/startup_phases.go`, the judge core in `backend/judge.go` / `backend/step_limit_judge.go`, the event batcher in `backend/event_batcher.go` (P-09), the single-instance lock primitive in `core/instancelock/` (P-07), HITL wire parsing in `core/hitlwire/` (P-08), the web-access service core in `backend/frontend_api_webaccess.go` (P-11), the vector-index launcher in `backend/vector_launcher.go` (P-12/P-14). Nothing in this roadmap moves that code again — phases wrap, absorb or build on it. Note that the epic's GitHub issue texts are re-grounded to the same commit as this roadmap (2026-12-03); an earlier revision of them cited pre-migration anchors (e.g. "desktop/startup_phases.go, 1 713 lines") and pre-landing ADR slots — §2 remains the authoritative anchor table if they drift again.
 
 ---
 
 ## 2. Repository grounding — post-pre-work state (verified 2026-11-09)
 
-All anchors below were verified against `main` @ `9bf36ea1`. Use these, not the anchors inside the GitHub issue bodies.
+All anchors below were verified against `main` @ `48cc73a2` (2026-12-03). The epic's GitHub issue bodies were re-grounded to the same commit; if they drift again, this table wins.
 
 ### 2.1 Composition root
 
 | Concern | Current home | Anchor |
 | --- | --- | --- |
-| Startup orchestration (Wails lifecycle) | `desktop/startup.go` (702 lines) | `Startup` :148, `Shutdown` :482, `DomReady` :141, `reloadFrontend` :125, `wireWailsEventListeners` :646, `drainPendingGoalSuggestions` :630 |
-| Host-side assembly glue | `desktop/startup_phases.go` (848 lines, down from 1 713) | `initLogger` :34, `initConfigAndDeps` :85, `buildUIEmitFunc` :168, `buildAskUserCallback` :201, `buildGoalProposalCallback` :253, `buildGoalSuggestionCallback` :277, `buildPlanApprovalCallback` :397, `buildConfirmCallback` :453, `buildStepLimitCallback` :526, `buildApplication` :620, `buildFrontendAPI` :639, `emitBackendReady` :694, `startMCPReadyNotifier` :748, `stopEmbeddedLLM` :793, `initWebAccess` :818, `stopWebAccess` :844 |
-| Transport-neutral startup phases | `backend/startup_phases.go` | `SafeGo` :33, `InitTools` :111, `InitDatabase` :275, `InitTerminalManager` :311, `InitStores` :344, `PreloadProjectsAndSessions` :392, `InitEmbeddedLLM` :414, `InitChatGPTAuth` :451, `InitKimiAuth` :470, `StartUpdateCheckerBackground` :495, `StartAutoFetchBackground` :509 |
+| Startup orchestration (Wails lifecycle) | `desktop/startup.go` (725 lines) | `Startup` :156, `Shutdown` :494, `DomReady` :142, `reloadFrontend` :125, `wireWailsEventListeners` :669, `drainPendingGoalSuggestions` :653 |
+| Host-side assembly glue | `desktop/startup_phases.go` (861 lines, down from 1 713) | `initLogger` :34, `maybeReinitLogger` :54, `initConfigAndDeps` :85, `buildUIEmitFunc` :181, `buildAskUserCallback` :214, `buildGoalProposalCallback` :266, `buildGoalSuggestionCallback` :290, `buildPlanApprovalCallback` :410, `buildConfirmCallback` :466, `buildStepLimitCallback` :539, `buildApplication` :633, `buildFrontendAPI` :652, `emitBackendReady` :707, `startMCPReadyNotifier` :761, `stopEmbeddedLLM` :806, `initWebAccess` :831, `stopWebAccess` :857 |
+| Transport-neutral startup phases | `backend/startup_phases.go` (531 lines) | `SafeGo` :33, `InitTools` :119, `InitDatabase` :295, `InitTerminalManager` :331, `InitStores` :364, `PreloadProjectsAndSessions` :412, `InitEmbeddedLLM` :434, `InitChatGPTAuth` :471, `InitKimiAuth` :490, `StartUpdateCheckerBackground` :515, `StartAutoFetchBackground` :529 |
 | Vector-index launcher | `backend/vector_launcher.go` (+ `vector_launcher_test.go`) | P-12/P-14 landing |
-| `Application` + `ApplicationConfig` | `backend/application.go` (699 lines) | `ApplicationConfig` :30 — fields `UIEmitFunc` :40, `AskUserFunc` :41, `PlanApprovalFunc` :42, `ConfirmFunc` :43, `VectorSearchFunc` :48, `FileChangeNotifyFunc` :65 |
-| `FrontendAPI` + config | `backend/frontend_api.go` (1 119 lines) | `FrontendAPIConfig` :445 — `EmitEvent func(string, ...any)` :459, `QuitApp`, `AppCtx`, `OnExperimentalChanged` |
-| Entry point | `main.go` (294 lines) | `mainImpl` :61, `--self-update` branch :66–82, single-instance relay :94–142, `wails.Run` :222 |
+| `Application` + `ApplicationConfig` | `backend/application.go` (775 lines) | `ApplicationConfig` :31 — fields `UIEmitFunc` :41, `AskUserFunc` :42, `PlanApprovalFunc` :43, `ConfirmFunc` :44, `VectorSearchFunc` :49, `FileChangeNotifyFunc` :66 |
+| `FrontendAPI` + config | `backend/frontend_api.go` (1 213 lines) | `FrontendAPIConfig` :500 — `EmitEvent func(string, ...any)` :514, `QuitApp` :520, `AppCtx` :515, `OnExperimentalChanged` :528 |
+| Entry point | `main.go` (311 lines) | `mainImpl` :62, `--self-update` branch :81–:109, single-instance gate + relay :139–:160, `wails.Run` :239 |
 | CLI grammar | `core/cli/cli.go`, `specs/domains/cli.md` | `ActionRun`/`ActionHelp`/`ActionVersion`/`ActionSelfUpdate` (fail-closed parser; extend with `ActionServe` in Phase 3) |
 
 ### 2.2 HITL (six funnels + judge)
 
 | Concern | Current home | Anchor |
 | --- | --- | --- |
-| Six pending registries (`sync.Map` on `desktop.App`) | `desktop/app.go` | `pendingConfirmations`/`pendingAskUser`/`pendingStepLimit`/`pendingPlanApprovals`/`pendingGoalProposals`/`pendingGoalSuggestions` :78–83; `judgeWG` :89; `judgeService backend.JudgeService` :100; `wailsEmit` test seam :106 |
+| Six pending registries (`sync.Map` on `desktop.App`) | `desktop/app.go` | `pendingConfirmations`/`pendingAskUser`/`pendingStepLimit`/`pendingPlanApprovals`/`pendingGoalProposals`/`pendingGoalSuggestions` :85–90; `judgeWG` :94; `judgeService backend.JudgeService` :103; `wailsEmit` test seam :107 |
 | Wails-side HITL handlers | `desktop/event_handlers.go` (452 lines) | `emitHitlResolved` :17, `handleToolConfirmResponse` :35, `handleToolJudgeRequest` :100, `handleAskUserResponse` :159, `handlePlanApprovalResponse` :209, `resolveGoalProposal` :267, `handleGoalProposalResponse` :316, `resolveGoalSuggestion` :342, `handleGoalSuggestionResponse` :379, `handleStepLimitResponse` :396 |
 | Pending-actions snapshot (Wails binding) | `desktop/pending_actions.go` (158 lines) | `PendingActionsResponse` :9 + payload structs, `GetPendingActions` :62 |
 | Judge core (transport-neutral, P-08/P-10) | `backend/judge.go`, `backend/step_limit_judge.go` | `JudgeService` :37 (`Begin`/`Finish`/`Run`), `RunJudgeEvaluation` :62; `ResolveSilentStepLimit` :39 |
@@ -54,11 +54,12 @@ All anchors below were verified against `main` @ `9bf36ea1`. Use these, not the 
 
 | Concern | Current home | Anchor |
 | --- | --- | --- |
-| Session event types + payloads | `backend/session/events.go` (411 lines) | 4 exported consts (`step_limit`, `step_limit_response`, `task_started`, `autonomy_decision`) :15–29; most event names are emit-site literals — **the authoritative catalog is `specs/contracts/event-catalog.md`**; `HitlResolvedKind` :247–253 |
-| Event catalog | `specs/contracts/event-catalog.md` | Global Events :9, Session-Scoped :56 (Orchestration Lifecycle :60 … Blackboard & Judge :201), Frontend-to-Backend :210, Event Batching :222, Web Transport :283, Breaking Change Checklist :360 |
-| Global-event seam (partial #76 groundwork) | `backend/frontend_api.go` | `FrontendAPIConfig.EmitEvent` :459 — backend sources already emit: `config:updated`, `project:*`, `session:renamed`, `git:status_changed`, `workdirs:changed`, `skills:changed`, `update:*`, `embedded_llm:*`, `research:*`, `papers:changed`, `backend:ready` |
+| Session event types + payloads | `backend/session/events.go` (452 lines) | 4 exported consts (`step_limit`, `step_limit_response`, `task_started`, `autonomy_decision`) :15–29; most event names are emit-site literals — **the authoritative catalog is `specs/contracts/event-catalog.md`**; `HitlResolvedKind` :249 (kind consts :251–:257) |
+| Event catalog | `specs/contracts/event-catalog.md` | Global Events :9, Session-Scoped :57 (Orchestration Lifecycle :61 … Blackboard & Judge :203), Frontend-to-Backend :212, Event Batching :226, Web Transport :287, Breaking Change Checklist :367 |
+| Global event-name constants | `backend/events.go` | 47 `const Event*` names for the global/lifecycle half of the catalog (session-scoped names stay in `backend/session/events.go`) — new since the prior grounding; the naming half of the #76 groundwork |
+| Global-event seam (partial #76 groundwork) | `backend/frontend_api.go` | `FrontendAPIConfig.EmitEvent` :514 — backend sources already emit: `config:updated`, `project:*`, `session:renamed`, `git:status_changed`, `workdirs:changed`, `skills:changed`, `update:*`, `embedded_llm:*`, `research:*`, `papers:changed`, `backend:ready` (reload path only) |
 | Event batcher (P-09) | `backend/event_batcher.go` (290 lines) + `desktop/event_batcher.go` (30-line wrapper) | reusable coalescer for the daemon event stream |
-| Still desktop-originated | `desktop/startup.go`, `desktop/startup_phases.go` | `startup_error`, `projects:loaded`, `sessions:loaded`, `tool_manager:start\|done`, `mcp:ready`, startup-path `vector_index:status`, `files:dropped`, `app:exit_requested` |
+| Still desktop-originated | `desktop/startup.go`, `desktop/startup_phases.go` | `startup_error` (:637/:693), `mcp:ready` (:770/:781), `backend:ready` via `emitBackendReady` (:707); `projects:loaded`, `sessions:loaded`, `tool_manager:start\|done` and the startup-path `vector_index:status` already emit from `backend/startup_phases.go` / `backend/vector_launcher.go` through injected emit hooks (hook construction still desktop-side); `files:dropped`, `app:exit_requested` are client-native (D4) |
 
 ### 2.4 Platform / infra primitives
 
@@ -74,13 +75,13 @@ All anchors below were verified against `main` @ `9bf36ea1`. Use these, not the 
 
 ### 2.5 Specs & decisions
 
-- **ADR numbering: the daemon ADR is ADR-120.** ADR-119 is taken by `specs/decisions/119-desktop-layer-scope-rule.md`; the current max is 119. Issue #73's "next free is 119" predates that landing — write `specs/decisions/120-<slug>.md`. Re-verify against `specs/decisions/` + `specs/INDEX.md` at PR time.
+- **ADR numbering: the daemon ADR is ADR-140.** ADR-119 is taken by `specs/decisions/119-desktop-layer-scope-rule.md` and ADR-120 by `specs/decisions/120-vector-store-repair-ladder.md`; the current max is 139 (ADR-121…139 landed since the prior grounding — session-artifact compression, model overrides, SDD DSL, wait-tools, goal generator–verifier cycle, …). Issue #73's original "next free is 119" predates those landings — write `specs/decisions/140-<slug>.md`. Re-verify against `specs/decisions/` + `specs/INDEX.md` at PR time.
 - [ADR-119](../../specs/decisions/119-desktop-layer-scope-rule.md) defines the W-criterion (W1 Wails lifecycle/API, W2 Wails binding, W3 HITL plumbing — **sunset when Phase 1b lands**, W4 native OS-shell) and the zero-Wails invariant (no `github.com/wailsapp/wails` import under `backend/` or `core/` — 0 today, keep it 0). Phase 1b must execute the sunset obligation: dated Historical Note on ADR-119 + drop W3 from `specs/architecture/layers.md` in the same change.
-- `specs/architecture/layers.md` — Layer Diagram :7, Import Rules :58, Layer Responsibilities :75 (`desktop/` :119), Invariants :158, Anti-Patterns :168.
-- `specs/INDEX.md` — Navigation by Task :7, Directory Listing :128 (`contracts/` :208, `decisions/` :216). `specs/META.md` ADR template :247.
+- `specs/architecture/layers.md` — Layer Diagram :7, Import Rules :58, Layer Responsibilities :75 (`desktop/` :121), Invariants :160, Anti-Patterns :170.
+- `specs/INDEX.md` — Navigation by Task :7, Directory Listing :144 (`contracts/` :230, `decisions/` :238). `specs/META.md` ADR template :252.
 - `SECURITY.md` — Threat Model :33, Trust Boundaries :94, Autonomy :238, ASI09 — Human-Agent Trust Exploitation :364.
-- Related decisions: [ADR-024](../../specs/decisions/024-group-policies.md) (group policies — policy ladder rung C source), [ADR-053](../../specs/decisions/053-silent-mode.md) (autonomy modes), ADR-075 (single-instance), ADR-101 (web access), ADR-103 (vector master switch).
-- `go.mod` carries **no** `google.golang.org/grpc` (only `google.golang.org/protobuf v1.36.6 // indirect` :122) — Phase 2 adds it.
+- Related decisions: [ADR-024](../../specs/decisions/024-group-policies.md) (group policies — policy ladder rung C source), [ADR-053](../../specs/decisions/053-silent-mode.md) (autonomy modes), ADR-075 (single-instance), ADR-101 (browser web access, `101-browser-web-access.md`) + ADR-102 (web-access TLS), ADR-103 (vector master switch).
+- `go.mod` carries **no** `google.golang.org/grpc` (only `google.golang.org/protobuf v1.36.6 // indirect` :123) — Phase 2 adds it.
 
 ---
 
@@ -96,19 +97,19 @@ All anchors below were verified against `main` @ `9bf36ea1`. Use these, not the 
 8. **Specs stay synchronized in the same PR** that changes the behavior they describe (`specs/META.md` update rules); each phase's tasks name their spec footprint.
 9. **Prompts are data / comment policy / generated bindings:** unchanged rules apply (`CODING_STANDARDS.md`; `frontend/wailsjs` bindings are only regenerated by `wails build`/`wails dev` — Phase 4 must not hand-edit them).
 
-### 3.1 Decisions pre-made by this roadmap (ratify or amend in ADR-120, Phase 0)
+### 3.1 Decisions pre-made by this roadmap (ratify or amend in ADR-140, Phase 0)
 
-The issues leave a few choices open; to keep later phases unambiguous this roadmap fixes them. ADR-120 records each with rationale; if ADR-120 decides differently, amend the affected phase tasks in that PR.
+The issues leave a few choices open; to keep later phases unambiguous this roadmap fixes them. ADR-140 records each with rationale; if ADR-140 decides differently, amend the affected phase tasks in that PR.
 
 | # | Decision | Affects |
 | --- | --- | --- |
-| D1 | **Daemon ADR number is 120** (119 taken by the desktop layer scope rule). | Phase 0 |
-| D2 | **Second daemon process against the same agent dir exits with a clear error** (fail-fast); clients — never a second daemon — connect to the running instance. Rule recorded in ADR-120, tested in Phase 3. | Phases 0, 3 |
+| D1 | **Daemon ADR number is 140** (119 taken by the desktop layer scope rule, 120 by the vector-store repair ladder; max is 139 at grounding time). | Phase 0 |
+| D2 | **Second daemon process against the same agent dir exits with a clear error** (fail-fast); clients — never a second daemon — connect to the running instance. Rule recorded in ADR-140, tested in Phase 3. | Phases 0, 3 |
 | D3 | **GUI shell auto-spawns the daemon** if no healthy instance answers on the socket, **connects** if one does; the shell that spawned it stops it on quit (spawn-ownership flag), a connecting shell leaves it running. Crash supervision: bounded restart with backoff + a surfaced UI error state. | Phases 0, 4 |
-| D4 | **`files:dropped` and `app:exit_requested` are client-native events** (their true source is the OS window shell, per the ADR-120 API split); every other global event moves to its backend/appbuild source in Phase 1c. The catalog documents them as client-native instead of relocating them. | Phases 0, 1c |
+| D4 | **`files:dropped` and `app:exit_requested` are client-native events** (their true source is the OS window shell, per the ADR-140 API split); every other global event moves to its backend/appbuild source in Phase 1c. The catalog documents them as client-native instead of relocating them. | Phases 0, 1c |
 | D5 | **Generated Go from `.proto` lives at `proto/gen/…`** in-module (package importable by `backend`, `desktop` and future TUI/ACP binaries alike — not `internal/`), with `.proto` sources at `proto/`; a `make proto` drift check (`make proto && git diff --exit-code proto/`) runs in CI. | Phase 2 |
 | D6 | **Typed per-service RPCs** (not a JSON pass-through): the Phase 2 proto declares per-area services mirroring `backend/frontend_api_*.go`; the Phase 4 proxy layer is **generated** from the proto + a method manifest (generator in `internal/genproxy`, output committed, drift-checked), preserving Wails method signatures and error mapping. | Phases 2, 4 |
-| D7 | **Minimal Phase-3 security posture:** the socket is owner-only (0600 / ACL'd pipe); an attached local-owner client is trusted (policy ladder's rung B); the full ladder (incl. fail-closed deny without a client) lands in Phase 5. ADR-120 records this staging. | Phases 0, 3, 5 |
+| D7 | **Minimal Phase-3 security posture:** the socket is owner-only (0600 / ACL'd pipe); an attached local-owner client is trusted (policy ladder's rung B); the full ladder (incl. fail-closed deny without a client) lands in Phase 5. ADR-140 records this staging. | Phases 0, 3, 5 |
 
 ---
 
@@ -116,7 +117,7 @@ The issues leave a few choices open; to keep later phases unambiguous this roadm
 
 ```
         ┌────────────────────────────────────────────────────────────┐
-        │ Phase 0 — #73 — ADR-120 (topology, transport, HostServices,│
+        │ Phase 0 — #73 — ADR-140 (topology, transport, HostServices,│
         │           API split, policy ladder, HITL→ACP mapping)      │
         └───────────────┬────────────────────────────┬───────────────┘
                         │                            │
@@ -147,17 +148,17 @@ Reading order below = dependency order: **0 → 1a → {1b, 1c, 2} → 3 → {4,
 
 ---
 
-## 5. Phase 0 — ADR-120: daemon topology, transport, policy ladder, client API split
+## 5. Phase 0 — ADR-140: daemon topology, transport, policy ladder, client API split
 
 **Issue:** [#73](https://github.com/v0lka/c0wrk/issues/73) · **PR:** docs-only (specs + SECURITY.md) · **Depends on:** nothing · **Unblocks:** all other phases.
 
 ### Context
 
-`specs/META.md` makes architectural decisions ADRs, and `needs-design` work is not implementable in this repo. Every later phase consumes ADR-120's shapes: `HostServices` (1a/1c/3), the API split (2/4), the policy ladder (5), the HITL→ACP mapping (6). This phase writes no code.
+`specs/META.md` makes architectural decisions ADRs, and `needs-design` work is not implementable in this repo. Every later phase consumes ADR-140's shapes: `HostServices` (1a/1c/3), the API split (2/4), the policy ladder (5), the HITL→ACP mapping (6). This phase writes no code.
 
-### Task 0.1 — Author ADR-120
+### Task 0.1 — Author ADR-140
 
-- **What:** One ADR at `specs/decisions/120-daemon-topology-grpc-transport-policy-ladder.md` (verify at PR time that 120 is still free — §2.5) using the `specs/META.md` ADR template (:247): Status / Context / Decision / Consequences / Alternatives Considered. It fixes, unambiguously:
+- **What:** One ADR at `specs/decisions/140-daemon-topology-grpc-transport-policy-ladder.md` (verify at PR time that 140 is still free — §2.5) using the `specs/META.md` ADR template (:252): Status / Context / Decision / Consequences / Alternatives Considered. It fixes, unambiguously:
   1. **Topology** — one daemon process per agent dir; GUI/TUI/ACP are clients; the daemon owns the engine, SQLite DB, PTYs, HITL state and single-instance.
   2. **Transport** — gRPC + protobuf over a Unix domain socket under `~/.c0wrk/` (macOS/Linux) and a named pipe (Windows); rationale: typed server-streaming for events, bidirectional streaming for the terminal.
   3. **Host seam** — the `HostServices` interface a host must provide: session-event emit, global-event emit, quit/shutdown, optional readiness/logging hooks (the shape Phase 1a implements).
@@ -166,36 +167,36 @@ Reading order below = dependency order: **0 → 1a → {1b, 1c, 2} → 3 → {4,
   6. **HITL → ACP mapping** — `tool_confirm` and `ask_user` map to ACP permission requests; `step_limit` and `plan_approval` are daemon policy, not external prompts; goal proposals map to a permission-style sign-off.
   7. **Operational decisions D2–D7 from §3.1** (second-process rule, spawn-ownership, client-native events, codegen placement, typed RPCs, staging) — each with rationale and the alternative rejected.
 - **How:** Follow the ADR template; keep the Decision section normative (MUST/SHOULD wording) because Phases 1–6 quote it. Cross-reference ADR-119 (W-criterion, zero-Wails invariant, W3 sunset), ADR-024, ADR-053, ADR-075, ADR-103, `specs/architecture/layers.md`, `specs/contracts/event-catalog.md`, `SECURITY.md`.
-- **Where:** `specs/decisions/120-daemon-topology-grpc-transport-policy-ladder.md`.
+- **Where:** `specs/decisions/140-daemon-topology-grpc-transport-policy-ladder.md`.
 - **Acceptance Criteria:** ADR exists with all five template sections; states topology, transport, `HostServices`, API split, ladder with fail-closed default, HITL→ACP mapping, and decisions D2–D7; every relative cross-reference resolves (paths relative to `specs/`).
 
 ### Task 0.2 — Extend `specs/architecture/layers.md`
 
 - **What:** Add the Hosts/Clients layer and the daemon boundary to the Layer Diagram (:7) and Import Rules (:58): GUI (`desktop/`), future TUI and ACP server are clients of one daemon; clients import `backend/`/`core/` (and the generated RPC package) but never each other's internals; the daemon is a `backend`-layer process. Keep the W3 clause for now — its removal is Phase 1b's sunset change (ADR-119 refinement 2 forbids doing it early).
-- **How:** Amend the diagram and the `desktop/` responsibility section (:119); add the client import rules as new Invariants (:158) entries.
+- **How:** Amend the diagram and the `desktop/` responsibility section (:121); add the client import rules as new Invariants (:160) entries.
 - **Where:** `specs/architecture/layers.md`.
 - **Acceptance Criteria:** The diagram shows GUI/TUI/ACP as clients of one daemon; client import rules are stated as invariants; W3 still present (with its sunset note pointing at Phase 1b / issue #75).
 
 ### Task 0.3 — Extend `SECURITY.md` with the headless trust model
 
-- **What:** Extend **ASI09 — Human-Agent Trust Exploitation** (:364) and **Trust Boundaries** (:94) with the headless model: no interactive window; the client is the trust boundary; fail-closed deny with no attached client (never auto-approve); interaction with `security.autonomy_mode` (ADR-053) and the ladder from ADR-120; socket-permission posture (owner-only socket; local same-user access).
-- **How:** Amend the two sections; reference ADR-120 and the ladder rungs; state explicitly what a confirmation does when no UI client is attached (deny by default).
+- **What:** Extend **ASI09 — Human-Agent Trust Exploitation** (:364) and **Trust Boundaries** (:94) with the headless model: no interactive window; the client is the trust boundary; fail-closed deny with no attached client (never auto-approve); interaction with `security.autonomy_mode` (ADR-053) and the ladder from ADR-140; socket-permission posture (owner-only socket; local same-user access).
+- **How:** Amend the two sections; reference ADR-140 and the ladder rungs; state explicitly what a confirmation does when no UI client is attached (deny by default).
 - **Where:** `SECURITY.md` (§ Trust Boundaries :94, § ASI09 :364; § Autonomy :238 if the interaction needs a sentence).
 - **Acceptance Criteria:** `SECURITY.md` documents confirmation behavior with no UI client (deny by default) and the ACP trust boundary; no contradiction with ADR-053's autonomy ladder.
 
 ### Task 0.4 — Note headless policy profiles on ADR-024
 
-- **What:** Add a note to `specs/decisions/024-group-policies.md` that a future headless profile sources rung-C allowlists from `security.groups`, per ADR-120.
+- **What:** Add a note to `specs/decisions/024-group-policies.md` that a future headless profile sources rung-C allowlists from `security.groups`, per ADR-140.
 - **How:** Append a dated "Related" note (do not rewrite the ADR body — `specs/META.md` update rules).
 - **Where:** `specs/decisions/024-group-policies.md`.
-- **Acceptance Criteria:** Note present, dated, references ADR-120; ADR body unchanged.
+- **Acceptance Criteria:** Note present, dated, references ADR-140; ADR body unchanged.
 
 ### Task 0.5 — Index the ADR
 
-- **What:** List ADR-120 in `specs/INDEX.md` (decisions listing :216) and add navigation entries (Navigation by Task :7) for daemon/headless work pointing at ADR-120 + (future) `specs/contracts/daemon-rpc.md` and `specs/domains/headless-runtime.md` as "planned, Phase 2/3".
+- **What:** List ADR-140 in `specs/INDEX.md` (decisions listing :238) and add navigation entries (Navigation by Task :7) for daemon/headless work pointing at ADR-140 + (future) `specs/contracts/daemon-rpc.md` and `specs/domains/headless-runtime.md` as "planned, Phase 2/3".
 - **How:** Follow the existing INDEX entry format.
 - **Where:** `specs/INDEX.md`.
-- **Acceptance Criteria:** INDEX lists ADR-120; `spec` tooling/links resolve.
+- **Acceptance Criteria:** INDEX lists ADR-140; `spec` tooling/links resolve.
 
 ### Phase 0 exit gate
 
@@ -209,26 +210,26 @@ Docs-only PR. `make build && make lint && make test && make vulncheck` green (un
 
 ### Context
 
-`desktop/startup_phases.go` (848 lines) still owns host-side assembly: config resolution (`initConfigAndDeps` :85), the callback builders (:201–:576), `buildApplication` :620, `buildFrontendAPI` :639, background starters (`emitBackendReady` :694, `startMCPReadyNotifier` :748, `stopEmbeddedLLM` :793, `initWebAccess` :818, `stopWebAccess` :844). `desktop/startup.go` orchestrates them. The transport-neutral phases (P-12/P-14) already sit in `backend/startup_phases.go` and `backend/vector_launcher.go` — **this phase wraps them, it does not move them again.**
+`desktop/startup_phases.go` (861 lines) still owns host-side assembly: config resolution (`initConfigAndDeps` :85), the callback builders (:214–:590), `buildApplication` :633, `buildFrontendAPI` :652, background starters (`emitBackendReady` :707, `startMCPReadyNotifier` :761, `stopEmbeddedLLM` :806, `initWebAccess` :831, `stopWebAccess` :857). `desktop/startup.go` orchestrates them. The transport-neutral phases (P-12/P-14) already sit in `backend/startup_phases.go` and `backend/vector_launcher.go` — **this phase wraps them, it does not move them again.**
 
 ### Task 1a-1 — Define `HostServices`
 
-- **What:** A transport-neutral interface (per ADR-120) that any host — Wails GUI today, headless daemon in Phase 3 — supplies: session-event emit `EmitSessionEvent(session.Event)`, global-event emit `EmitGlobal(name string, data ...any)`, `Quit()`, plus optional readiness/logging hooks (e.g. `OnBackendReady`, `SetLogger`) exactly as ADR-120 fixes them.
+- **What:** A transport-neutral interface (per ADR-140) that any host — Wails GUI today, headless daemon in Phase 3 — supplies: session-event emit `EmitSessionEvent(session.Event)`, global-event emit `EmitGlobal(name string, data ...any)`, `Quit()`, plus optional readiness/logging hooks (e.g. `OnBackendReady`, `SetLogger`) exactly as ADR-140 fixes them.
 - **How:** Small interface in the new `backend/appbuild` package; no Wails types; document each method's threading/delivery expectations (the batcher contract from `backend/event_batcher.go` applies unchanged).
 - **Where:** new `backend/appbuild/hostservices.go`.
-- **Acceptance Criteria:** Interface compiles with zero Wails imports; every ADR-120-mandated member present; doc comments state delivery semantics; `desktop` remains compilable (it does not implement it yet — that is Task 1a-3).
+- **Acceptance Criteria:** Interface compiles with zero Wails imports; every ADR-140-mandated member present; doc comments state delivery semantics; `desktop` remains compilable (it does not implement it yet — that is Task 1a-3).
 
 ### Task 1a-2 — Build the assembler behind one entry point
 
-- **What:** Move assembly out of `desktop/startup_phases.go` into `backend/appbuild` as assembler methods behind a single entry point (e.g. `appbuild.Assembler.Build(ctx, HostServices, Options) (*Assembly, error)` — final name per ADR-120), producing the built `*backend.Application`, `*backend.FrontendAPI`, stores, terminal manager, and started background services. Assembly steps that move: config resolution (`initConfigAndDeps`), DB open, store construction, terminal manager, `buildApplication`, `buildFrontendAPI`, the background starters (`emitBackendReady`, `startMCPReadyNotifier`, `stopEmbeddedLLM`, web-access lifecycle `initWebAccess`/`stopWebAccess`), and the tool-manager progress/fatal plumbing (`emitToolManagerProgress` :120, `buildToolFatalActions` :134).
+- **What:** Move assembly out of `desktop/startup_phases.go` into `backend/appbuild` as assembler methods behind a single entry point (e.g. `appbuild.Assembler.Build(ctx, HostServices, Options) (*Assembly, error)` — final name per ADR-140), producing the built `*backend.Application`, `*backend.FrontendAPI`, stores, terminal manager, and started background services. Assembly steps that move: config resolution (`initConfigAndDeps`), DB open, store construction, terminal manager, `buildApplication`, `buildFrontendAPI`, the background starters (`emitBackendReady`, `startMCPReadyNotifier`, `stopEmbeddedLLM`, web-access lifecycle `initWebAccess`/`stopWebAccess`), and the tool-manager progress/fatal plumbing (`emitToolManagerProgress` :121, `buildToolFatalActions` :147).
 - **How:** The assembler *calls* the exported phases already in `backend/startup_phases.go` (`InitTools`, `InitDatabase`, `InitStores`, `InitTerminalManager`, `PreloadProjectsAndSessions`, `InitEmbeddedLLM`, `InitChatGPTAuth`, `InitKimiAuth`, `StartUpdateCheckerBackground`, `StartAutoFetchBackground`) and `backend/vector_launcher.go` — wrapping, not re-homing. Host-specific behavior arrives only through `HostServices` + an `Options` struct (paths, flags desktop used to read directly). The six HITL callback builders stay in `desktop` for now (W3 until Phase 1b); the assembler accepts them as injected `ApplicationConfig` function fields, exactly as `backend/application.go` already does.
 - **Where:** new `backend/appbuild/*.go`; deletions/moves out of `desktop/startup_phases.go`; `desktop/startup.go` (orchestration now delegates).
 - **Acceptance Criteria:** `desktop/` contains no assembly steps — only Wails specifics + a `HostServices` implementation + the (interim) HITL callback builders; one non-Wails entry point builds a working assembly; `backend/startup_phases.go` is unchanged in location and export surface (wrapping only).
 
 ### Task 1a-3 — Wails host adapter
 
-- **What:** A `desktop` type implementing `HostServices`: session events → Wails emission via the existing `buildUIEmitFunc` wiring (now the adapter's interior), global events → `wailsEmit`/`EventsEmit`, `Quit` → `wailsRuntime.Quit` (the seam `FrontendAPIConfig.QuitApp` already uses), readiness hooks → existing `emitBackendReady` behavior. Re-point `desktop/startup.go` `Startup`/`Shutdown` (:148/:482) at the assembler.
-- **How:** Keep Wails-only concerns in `desktop` untouched: window creation/geometry (`desktop/window_state.go`), `EventsOn` listeners (`wireWailsEventListeners` :646), native dialogs (`desktop/dialog_save.go`), clipboard, notifications (`desktop/notifications*.go`), power state (`desktop/powerstate_*.go`), CSP (`desktop/csp.go`), exit guard (`desktop/exit_guard.go`), `wailsEmit` seam.
+- **What:** A `desktop` type implementing `HostServices`: session events → Wails emission via the existing `buildUIEmitFunc` wiring (now the adapter's interior), global events → `wailsEmit`/`EventsEmit`, `Quit` → `wailsRuntime.Quit` (the seam `FrontendAPIConfig.QuitApp` already uses), readiness hooks → existing `emitBackendReady` behavior. Re-point `desktop/startup.go` `Startup`/`Shutdown` (:156/:494) at the assembler.
+- **How:** Keep Wails-only concerns in `desktop` untouched: window creation/geometry (`desktop/window_state.go`), `EventsOn` listeners (`wireWailsEventListeners` :669), native dialogs (`desktop/dialog_save.go`), clipboard, notifications (`desktop/notifications*.go`), power state (`desktop/powerstate_*.go`), CSP (`desktop/csp.go`), exit guard (`desktop/exit_guard.go`), `wailsEmit` seam.
 - **Where:** `desktop/hostservices_wails.go` (new), `desktop/startup.go`, `desktop/startup_phases.go` (residual W1/W2 glue only).
 - **Acceptance Criteria:** App launches and behaves identically (manual smoke: startup splash → backend:ready → chat usable); `desktop` no longer imports stores/managers directly for construction (it consumes the `Assembly`); zero-Wails invariant intact under `backend/`/`core/`.
 
@@ -258,7 +259,7 @@ Docs-only PR. `make build && make lint && make test && make vulncheck` green (un
 
 ### Context
 
-The six pending registries are `sync.Map` fields on `desktop.App` (`desktop/app.go:78–83`); handlers live in `desktop/event_handlers.go`; the snapshot binding is `desktop/pending_actions.go` `GetPendingActions` :62; the judge core is already transport-neutral in `backend/judge.go` (`JudgeService` :37) + `backend/step_limit_judge.go`, but its lifecycle is driven from `desktop` (`judgeWG` :89, `judgeService` :100 on `desktop.App`; orchestration inside `desktop/startup_phases.go` builders). Wire parsing already lives in `core/hitlwire` (P-08) — reuse it, don't duplicate it.
+The six pending registries are `sync.Map` fields on `desktop.App` (`desktop/app.go:85–90`); handlers live in `desktop/event_handlers.go`; the snapshot binding is `desktop/pending_actions.go` `GetPendingActions` :62; the judge core is already transport-neutral in `backend/judge.go` (`JudgeService` :37) + `backend/step_limit_judge.go`, but its lifecycle is driven from `desktop` (`judgeWG` :94, `judgeService` :103 on `desktop.App`; orchestration inside `desktop/startup_phases.go` builders). Wire parsing already lives in `core/hitlwire` (P-08) — reuse it, don't duplicate it.
 
 ### Task 1b-1 — Create `backend/interaction` with the six registries
 
@@ -269,7 +270,7 @@ The six pending registries are `sync.Map` fields on `desktop.App` (`desktop/app.
 
 ### Task 1b-2 — Move the callback builders into the service
 
-- **What:** Move the six builders from `desktop/startup_phases.go` (`buildAskUserCallback` :201, `buildGoalProposalCallback` :253, `buildGoalSuggestionCallback` :277, `buildPlanApprovalCallback` :397, `buildConfirmCallback` :453, `buildStepLimitCallback` :526) into `backend/interaction` as the canonical implementations of `AskUserFunc` / `ConfirmFunc` / `HITLHandler` / `ApprovalFunc` / `GoalProposer` (+ goal-suggestion proposer). The assembler (Phase 1a) wires the service as the backend callback provider via `ApplicationConfig`'s existing function fields.
+- **What:** Move the six builders from `desktop/startup_phases.go` (`buildAskUserCallback` :214, `buildGoalProposalCallback` :266, `buildGoalSuggestionCallback` :290, `buildPlanApprovalCallback` :410, `buildConfirmCallback` :466, `buildStepLimitCallback` :539) into `backend/interaction` as the canonical implementations of `AskUserFunc` / `ConfirmFunc` / `HITLHandler` / `ApprovalFunc` / `GoalProposer` (+ goal-suggestion proposer). The assembler (Phase 1a) wires the service as the backend callback provider via `ApplicationConfig`'s existing function fields.
 - **How:** The service's implementations register the pending prompt, emit the prompt event through the host seam, and block/await resolution exactly as the desktop builders do today (same channels/timeouts, no behavior change); desktop's W3 plumbing (sync.Maps, handler bodies) is deleted, not adapted.
 - **Where:** `backend/interaction/callbacks*.go`; deletions in `desktop/startup_phases.go`; wiring in `backend/appbuild`.
 - **Acceptance Criteria:** `desktop` contains none of the six registries or builders; a fake-host test drives ask-user/confirm/plan/goal round-trips through `backend/interaction` alone; `backend/application.go`'s callback field types unchanged.
@@ -277,8 +278,8 @@ The six pending registries are `sync.Map` fields on `desktop.App` (`desktop/app.
 ### Task 1b-3 — Absorb the judge lifecycle
 
 - **What:** Move judge orchestration — the `judgeWG` shutdown barrier, in-flight claims, `runJudgeEvaluation` invocation — from `desktop` into `backend/interaction`, absorbing `backend/judge.go`'s `JudgeService` (its Begin/Finish/Run contract stays; ownership moves so any host gets identical judge behavior).
-- **How:** `backend/interaction` owns judge spawning and the one-evaluation-per-confirmation bound (the contract documented at `desktop/app.go` :92–:99); expose a `WaitJudges()` (or equivalent) the hosts call during shutdown instead of `desktop`'s `judgeWG`.
-- **Where:** `backend/interaction/judge.go` (absorbing `backend/judge.go`), `desktop/app.go` (fields removed), `desktop/startup.go` `Shutdown` :482 (calls the service).
+- **How:** `backend/interaction` owns judge spawning and the one-evaluation-per-confirmation bound (the contract documented at `desktop/app.go` :92–:102); expose a `WaitJudges()` (or equivalent) the hosts call during shutdown instead of `desktop`'s `judgeWG`.
+- **Where:** `backend/interaction/judge.go` (absorbing `backend/judge.go`), `desktop/app.go` (fields removed), `desktop/startup.go` `Shutdown` :494 (calls the service).
 - **Acceptance Criteria:** Judge logic lives outside `desktop`; `desktop` makes no decisions; a test exercises judge begin/finish/run + double-frame drop without Wails; shutdown ordering (drain judges before teardown) preserved by test.
 
 ### Task 1b-4 — Desktop becomes a translate-and-call adapter
@@ -298,7 +299,7 @@ The six pending registries are `sync.Map` fields on `desktop.App` (`desktop/app.
 ### Task 1b-6 — Execute the ADR-119 W3 sunset (spec footprint)
 
 - **What:** Add the dated Historical Note to ADR-119 (`specs/decisions/119-desktop-layer-scope-rule.md`) recording that Phase 1b superseded the W3 clause, and drop W3 from `specs/architecture/layers.md`'s desktop section + invariants in the same change — the obligation ADR-119 refinement 2 imposes.
-- **How:** Per `specs/META.md` update rules: append the Historical Note, do not rewrite the decision body; edit layers.md desktop section (:119) and the W-criterion mention.
+- **How:** Per `specs/META.md` update rules: append the Historical Note, do not rewrite the decision body; edit layers.md desktop section (:121) and the W-criterion mention.
 - **Where:** `specs/decisions/119-desktop-layer-scope-rule.md`, `specs/architecture/layers.md`; touch `SECURITY.md` ASI09 only if it names W3 (check; expected no).
 - **Acceptance Criteria:** ADR-119 carries a dated sunset note; layers.md no longer lists W3 as a valid desktop category; `specs/INDEX.md` unchanged (no new docs); cross-references resolve.
 
@@ -314,11 +315,11 @@ The six pending registries are `sync.Map` fields on `desktop.App` (`desktop/app.
 
 ### Context
 
-Partial groundwork already landed: backend sources emit most global events through `FrontendAPIConfig.EmitEvent` (`backend/frontend_api.go:459`) and `specs/contracts/event-catalog.md` carries an emitter column. Still open: (a) the seam is a raw callback on `FrontendAPI`, not the assembler-level `HostServices.EmitGlobal`; (b) startup-phase events still originate in `desktop` — `startup_error`, `projects:loaded`, `sessions:loaded`, `tool_manager:start|done`, `mcp:ready`, the startup-path `vector_index:status`; (c) `files:dropped` and `app:exit_requested` originate in `desktop`; (d) no assembler-level fake-host test for global emissions.
+Partial groundwork already landed: backend sources emit most global events through `FrontendAPIConfig.EmitEvent` (`backend/frontend_api.go:514`) and `specs/contracts/event-catalog.md` carries an emitter column; the global event names are now constants in `backend/events.go` (new since the prior grounding). Still open: (a) the seam is a raw callback on `FrontendAPI`, not the assembler-level `HostServices.EmitGlobal`; (b) startup-phase events still originate in `desktop` — `startup_error`, `mcp:ready`, `backend:ready` (emit *calls* for `projects:loaded`, `sessions:loaded`, `tool_manager:start|done` and the startup-path `vector_index:status` already live in `backend/startup_phases.go` / `backend/vector_launcher.go`, but through emit hooks whose construction is still desktop-side); (c) `files:dropped` and `app:exit_requested` originate in `desktop`; (d) no assembler-level fake-host test for global emissions.
 
 ### Task 1c-1 — `HostServices.EmitGlobal` as the assembler-level seam
 
-- **What:** Make `HostServices.EmitGlobal(name, data...)` (declared in Phase 1a per ADR-120) the single assembler-level route for global events; the assembler injects it into `FrontendAPIConfig.EmitEvent`, so backend sources keep emitting unchanged while the abstraction level rises from "callback on FrontendAPI" to "host service".
+- **What:** Make `HostServices.EmitGlobal(name, data...)` (declared in Phase 1a per ADR-140) the single assembler-level route for global events; the assembler injects it into `FrontendAPIConfig.EmitEvent`, so backend sources keep emitting unchanged while the abstraction level rises from "callback on FrontendAPI" to "host service".
 - **How:** `backend/appbuild` passes `host.EmitGlobal` as `FrontendAPIConfig.EmitEvent` when building the `FrontendAPI`; no source-site changes needed for the already-migrated events; desktop's Wails host implements `EmitGlobal` with today's `EventsEmit` behavior.
 - **Where:** `backend/appbuild` (wiring), `desktop/hostservices_wails.go`, `backend/frontend_api.go` (doc comment on the seam only).
 - **Acceptance Criteria:** No `desktop`-owned func is passed as `FrontendAPIConfig.EmitEvent` anymore (the assembler owns the injection); a fake-host test asserts a representative already-migrated event (`config:updated`) arrives through `EmitGlobal`.
@@ -326,16 +327,16 @@ Partial groundwork already landed: backend sources emit most global events throu
 ### Task 1c-2 — Startup-phase events emit from `backend`/appbuild
 
 - **What:** Move the origin of `startup_error`, `projects:loaded`, `sessions:loaded`, `tool_manager:start|done`, `mcp:ready`, and the startup-path `vector_index:status` from `desktop` to their backend sources (`backend/startup_phases.go` phases and `backend/vector_launcher.go` via the assembler), so a headless host gets them identically. Desktop only relays.
-- **How:** The phases already receive `emit func(string, ...any)` hooks (P-12/P-14 shape) — the assembler now feeds them `host.EmitGlobal`; `desktop/startup_phases.go` residual emitters (`emitBackendReady` :694 → emits `backend:ready` + project/session loads; `startMCPReadyNotifier` :748 → `mcp:ready`; tool-manager progress :120) move their emit origin into backend (emit *calls* already parameterized; the *construction* of what to emit moves). Event names, payloads, ordering unchanged.
+- **How:** The phases already receive `emit func(string, ...any)` hooks (P-12/P-14 shape) — the assembler now feeds them `host.EmitGlobal`; `desktop/startup_phases.go` residual emitters (`emitBackendReady` :707 → emits `backend:ready` + project/session loads; `startMCPReadyNotifier` :761 → `mcp:ready`; tool-manager progress :121) move their emit origin into backend (emit *calls* already parameterized; the *construction* of what to emit moves). Event names, payloads, ordering unchanged.
 - **Where:** `backend/startup_phases.go`, `backend/vector_launcher.go`, `backend/appbuild`, `desktop/startup_phases.go` (shrink), `desktop/startup.go`.
 - **Acceptance Criteria:** Grepping `desktop/` for the six event names finds no emission sites (only relay/listener registrations); a fake-host assembly test captures the startup sequence (`tool_manager:*`, `projects:loaded`, `sessions:loaded`, `mcp:ready`, `vector_index:status`, `backend:ready`) in order; the running app's startup toast/splash behavior identical.
 
 ### Task 1c-3 — Classify `files:dropped` and `app:exit_requested` as client-native
 
-- **What:** Per decision D4 (ratified in ADR-120): these two events' true source is the OS window shell (Wails `OnFileDrop`, the window close interceptor), so they stay client-native and are documented as such rather than relocated; when Phase 4 lands, the shell keeps emitting them locally exactly as today.
-- **How:** Update `specs/contracts/event-catalog.md`: mark both events "Emitter: client shell (client-native per ADR-120)" in the Global Events table (:9); no code change beyond a doc comment where they are emitted (`desktop/app.go` / `desktop/exit_guard.go`).
+- **What:** Per decision D4 (ratified in ADR-140): these two events' true source is the OS window shell (Wails `OnFileDrop`, the window close interceptor), so they stay client-native and are documented as such rather than relocated; when Phase 4 lands, the shell keeps emitting them locally exactly as today.
+- **How:** Update `specs/contracts/event-catalog.md`: mark both events "Emitter: client shell (client-native per ADR-140)" in the Global Events table (:9); no code change beyond a doc comment where they are emitted (`desktop/app.go` / `desktop/exit_guard.go`).
 - **Where:** `specs/contracts/event-catalog.md`, comments at the desktop emit sites.
-- **Acceptance Criteria:** Catalog rows for both events state the client-native classification and reference ADR-120; no behavior change.
+- **Acceptance Criteria:** Catalog rows for both events state the client-native classification and reference ADR-140; no behavior change.
 
 ### Task 1c-4 — Assembler-level fake-host global-emission test
 
@@ -346,7 +347,7 @@ Partial groundwork already landed: backend sources emit most global events throu
 
 ### Task 1c-5 — Sync the event catalog (spec footprint)
 
-- **What:** Update `specs/contracts/event-catalog.md` emitter column for every event whose origin moved in this phase; keep the "Breaking Change Checklist" (:360) entry for global events satisfied (emitters change, wire contract does not).
+- **What:** Update `specs/contracts/event-catalog.md` emitter column for every event whose origin moved in this phase; keep the "Breaking Change Checklist" (:367) entry for global events satisfied (emitters change, wire contract does not).
 - **How:** Edit the Global Events table (:9) and any per-event notes; no schema/compat version changes (that is Phase 6).
 - **Where:** `specs/contracts/event-catalog.md`.
 - **Acceptance Criteria:** Every global event row names its true emitter (backend source or client shell); catalog matches the code (spot-check three events by grep).
@@ -363,25 +364,25 @@ Partial groundwork already landed: backend sources emit most global events throu
 
 ### Context
 
-No gRPC/protobuf service exists today: `go.mod` has only `google.golang.org/protobuf v1.36.6 // indirect` (:122) and no `grpc`; the Makefile has no codegen target (targets end at `bump` :635). The contract must mirror the RPC surface the assembler exposes and every session event type the engine produces.
+No gRPC/protobuf service exists today: `go.mod` has only `google.golang.org/protobuf v1.36.6 // indirect` (:123) and no `grpc`; the Makefile has no codegen target (targets end at `bump` :692). The contract must mirror the RPC surface the assembler exposes and every session event type the engine produces.
 
 ### Task 2-1 — Author the `.proto` sources
 
-- **What:** Proto package `c0wrk.daemon.v1` defining the services of the ADR-120 API split: `Daemon` (health/version/shutdown), `Session` (create/send/pause/resume/list/delete — mirroring the session lifecycle RPCs of `backend/frontend_api_session*.go`), `Events` (server-stream of typed events), `Project`, `Config`, `Workspace`, `Git`, `Vector`, `ToolManager` (each mirroring its `backend/frontend_api_<area>.go` method set — the daemon-API half of the split; client-native methods excluded per ADR-120), `Terminal` (bidirectional stream), `Interaction` (permission-request register/respond, pending snapshot).
-- **How:** One `proto/daemon/v1/daemon.proto` (or a small set of per-area files under `proto/daemon/v1/` — pick at PR time, keep it uniform); messages mirror `backend/api_types.go` (842 lines of response DTOs) and the session manager's arguments; field names use snake_case mapping to the existing JSON tags so the Phase 4 proxy needs no renaming table.
+- **What:** Proto package `c0wrk.daemon.v1` defining the services of the ADR-140 API split: `Daemon` (health/version/shutdown), `Session` (create/send/pause/resume/list/delete — mirroring the session lifecycle RPCs of `backend/frontend_api_session*.go`), `Events` (server-stream of typed events), `Project`, `Config`, `Workspace`, `Git`, `Vector`, `ToolManager` (each mirroring its `backend/frontend_api_<area>.go` method set — the daemon-API half of the split; client-native methods excluded per ADR-140), `Terminal` (bidirectional stream), `Interaction` (permission-request register/respond, pending snapshot).
+- **How:** One `proto/daemon/v1/daemon.proto` (or a small set of per-area files under `proto/daemon/v1/` — pick at PR time, keep it uniform); messages mirror `backend/api_types.go` (943 lines of response DTOs) and the session manager's arguments; field names use snake_case mapping to the existing JSON tags so the Phase 4 proxy needs no renaming table.
 - **Where:** new `proto/daemon/v1/*.proto`.
 - **Acceptance Criteria:** Every service above is declared; every daemon-API method of the `backend/frontend_api_*.go` surface has a corresponding RPC (audit table in the PR description: area → methods → RPC names); client-native methods (dialogs, clipboard, window, power, notifications, exit guard, CSP, file drop) are absent by design, listed as excluded.
 
 ### Task 2-2 — Typed event envelope covering the whole catalog
 
-- **What:** An `Events` stream carrying **every** session event type declared in `backend/session/events.go` — cross-checked against `specs/contracts/event-catalog.md`'s Session-Scoped Events section (Orchestration Lifecycle :60 through Blackboard & Judge :201) — as a typed envelope.
+- **What:** An `Events` stream carrying **every** session event type declared in `backend/session/events.go` (452 lines) — cross-checked against `specs/contracts/event-catalog.md`'s Session-Scoped Events section (Orchestration Lifecycle :61 through Blackboard & Judge :203) — as a typed envelope.
 - **How:** Envelope message with session id, sequence number, and a `oneof` payload covering each event's payload message (mirroring the payload structs in `backend/session/events.go`, e.g. `SessionCreatedData`, `AutonomyDecisionData`); adding a new event later = adding a `oneof` member (additive-only, feeds Phase 6); global events ride the same stream with a scope discriminator. Map Wails event-name strings ↔ enum in one Go helper.
 - **Where:** `proto/daemon/v1/events.proto` + mapping helper next to the generated code.
 - **Acceptance Criteria:** A test (Go, over the generated types) asserts the oneof covers every event name listed in the catalog's session-scoped sections — the audit is executable, not a doc claim; unknown-event handling defined (fail the stream, never drop silently).
 
 ### Task 2-3 — `make proto` codegen pipeline with pinned toolchain
 
-- **What:** A Makefile target that regenerates the Go bindings deterministically: pinned `protoc`, `protoc-gen-go`, `protoc-gen-go-grpc` versions (downloaded + SHA256-verified into `.cache/`, following the existing `fetch-onnx` pattern :406); generated code committed at `proto/gen/daemon/v1` (decision D5); a drift check `make proto-check` = `make proto && git diff --exit-code proto/` wired into CI.
+- **What:** A Makefile target that regenerates the Go bindings deterministically: pinned `protoc`, `protoc-gen-go`, `protoc-gen-go-grpc` versions (downloaded + SHA256-verified into `.cache/`, following the existing `fetch-onnx` pattern :443); generated code committed at `proto/gen/daemon/v1` (decision D5); a drift check `make proto-check` = `make proto && git diff --exit-code proto/` wired into CI.
 - **How:** Generated Go package `daemonv1` importable as `github.com/v0lka/c0wrk/proto/gen/daemon/v1` (not `internal/` — future TUI/ACP binaries in this module import it; decision D5); regenerate → `gofmt` clean; document the pinned versions in the Makefile header comment.
 - **Where:** `Makefile` (new `proto` + `proto-check` targets), new `proto/gen/daemon/v1/*.go` (committed), `.github/workflows/*.yml` (add `make proto-check` to an existing CI job).
 - **Acceptance Criteria:** `make proto` from a clean checkout is byte-identical to the committed files (run twice, `git diff` empty); CI runs `proto-check`; `go build ./...` compiles the generated package.
@@ -395,8 +396,8 @@ No gRPC/protobuf service exists today: `go.mod` has only `google.golang.org/prot
 
 ### Task 2-5 — Document the contract (spec footprint)
 
-- **What:** New `specs/contracts/daemon-rpc.md`: service inventory with per-service method tables, streaming semantics (`Events` server-stream; `Terminal` bidi), the socket/pipe transport + owner-only permission posture, error-mapping conventions (gRPC status ↔ the error strings the frontend expects), version policy hook (package `v1`; additive-only evolution — detailed in Phase 6), and the audit table from Task 2-1. Listed in `specs/INDEX.md` (contracts :208) and the Navigation by Task.
-- **How:** Follow the existing contract format (`specs/contracts/desktop-frontend.md` as template); link ADR-120 and the event catalog.
+- **What:** New `specs/contracts/daemon-rpc.md`: service inventory with per-service method tables, streaming semantics (`Events` server-stream; `Terminal` bidi), the socket/pipe transport + owner-only permission posture, error-mapping conventions (gRPC status ↔ the error strings the frontend expects), version policy hook (package `v1`; additive-only evolution — detailed in Phase 6), and the audit table from Task 2-1. Listed in `specs/INDEX.md` (contracts :230) and the Navigation by Task.
+- **How:** Follow the existing contract format (`specs/contracts/desktop-frontend.md` as template); link ADR-140 and the event catalog.
 - **Where:** new `specs/contracts/daemon-rpc.md`, `specs/INDEX.md`.
 - **Acceptance Criteria:** Contract documented and indexed; every RPC cross-references its `backend/frontend_api_*.go` origin; reviewers can answer "which methods are daemon API?" from the doc alone.
 
@@ -412,7 +413,7 @@ No gRPC/protobuf service exists today: `go.mod` has only `google.golang.org/prot
 
 ### Context
 
-`main.go` (294 lines) is hardwired to `wails.Run` with only the `--self-update` branch; `core/cli` provides the fail-closed argv grammar (`ActionRun`/`ActionHelp`/`ActionVersion`/`ActionSelfUpdate`, spec `specs/domains/cli.md`); the single-instance primitive is `core/instancelock` (P-07, ADR-075) with the GUI relay in `desktop/singleinstance.go`; `vector_index.enabled` (ADR-103) already allows skipping ONNX load.
+`main.go` (311 lines) is hardwired to `wails.Run` with only the `--self-update` branch; `core/cli` provides the fail-closed argv grammar (`ActionRun`/`ActionHelp`/`ActionVersion`/`ActionSelfUpdate`, spec `specs/domains/cli.md`); the single-instance primitive is `core/instancelock` (P-07, ADR-075) with the GUI relay in `desktop/singleinstance.go`; `vector_index.enabled` (ADR-103) already allows skipping ONNX load.
 
 ### Task 3-1 — `serve` subcommand dispatch
 
@@ -430,7 +431,7 @@ No gRPC/protobuf service exists today: `go.mod` has only `google.golang.org/prot
 
 ### Task 3-3 — Single-instance lock + second-process rule
 
-- **What:** The daemon claims the agent-dir lock via `core/instancelock` (the P-07 absorption point ADR-119 names); a second daemon against the same agent dir **exits with a clear error** (decision D2, ADR-120); the rule is tested.
+- **What:** The daemon claims the agent-dir lock via `core/instancelock` (the P-07 absorption point ADR-119 names); a second daemon against the same agent dir **exits with a clear error** (decision D2, ADR-140); the rule is tested.
 - **How:** Reuse `core/instancelock` exactly as `desktop/singleinstance.go` does for the GUI relay; distinct lock identity for "daemon" vs "GUI relay" so the GUI's existing second-instance focus behavior is untouched; error message names the socket path so a user can inspect.
 - **Where:** new `backend/daemon/singleinstance.go` (+ test), `core/instancelock/` (reuse only).
 - **Acceptance Criteria:** A test spawns/locks twice and asserts the second fails with the documented error; the GUI two-instance relay behavior (focus existing window) is unchanged (existing `desktop/singleinstance_test.go` passes).
@@ -452,14 +453,14 @@ No gRPC/protobuf service exists today: `go.mod` has only `google.golang.org/prot
 ### Task 3-6 — Lifecycle: signals, PTY cleanup, DB close
 
 - **What:** Graceful shutdown on SIGINT/SIGTERM (and the `Daemon.Shutdown` RPC): stop accepting streams, drain judges + pending prompts via `backend/interaction`, `terminal.Manager.StopAll()` (PTY cleanup), close the SQLite DB, stop background services, release the lock, remove the socket. Logging to stderr/file via `slog` (no Wails logger); bounded shutdown (watchdog, not sleeps — testing conventions).
-- **How:** Signal handling with `signal.NotifyContext`; shutdown ordering mirrors `desktop/startup.go` `Shutdown` :482 (proven order) minus window concerns; exit code 0 on graceful stop, non-zero on startup failures.
+- **How:** Signal handling with `signal.NotifyContext`; shutdown ordering mirrors `desktop/startup.go` `Shutdown` :494 (proven order) minus window concerns; exit code 0 on graceful stop, non-zero on startup failures.
 - **Where:** `backend/daemon/runner.go`, `backend/daemon/lifecycle.go` (+ tests).
 - **Acceptance Criteria:** Integration test sends SIGINT (or cancels the context) to a running daemon with an active PTY + open session and asserts: streams end cleanly, PTYs stopped, DB closed (subsequent open is clean), lock released, socket removed, process exits 0; `go run . serve` manual check documented in the PR.
 
 ### Task 3-7 — Headless-runtime spec (spec footprint)
 
 - **What:** New `specs/domains/headless-runtime.md`: the `serve` command, socket layout + permissions, single-instance rule (D2), lifecycle/shutdown ordering, background-service ownership (incl. vector-skip and web-access), the pre-Phase-5 security posture (owner-only socket; attached local-owner client trusted — D7) with an explicit pointer that the policy ladder lands in Phase 5. Indexed in `specs/INDEX.md`.
-- **How:** Domain-spec format per `specs/META.md`; link ADR-120, ADR-075, ADR-103, `specs/contracts/daemon-rpc.md`, `specs/domains/cli.md`.
+- **How:** Domain-spec format per `specs/META.md`; link ADR-140, ADR-075, ADR-103, `specs/contracts/daemon-rpc.md`, `specs/domains/cli.md`.
 - **Where:** new `specs/domains/headless-runtime.md`, `specs/INDEX.md`.
 - **Acceptance Criteria:** Spec exists, indexed, and matches the shipped behavior (each claim traceable to a test named in the doc); no contradiction with ADR-119 refinement 1 (GUI-only services never daemon-owned).
 
@@ -489,7 +490,7 @@ No gRPC/protobuf service exists today: `go.mod` has only `google.golang.org/prot
 - **What:** Every daemon-API method on the `backend/frontend_api_*.go` surface gets a proxy: Wails RPC → gRPC → daemon handler, preserving method names, signatures and error strings so the generated Wails bindings and the frontend stay byte-identical. Generated, not hand-written (decision D6).
 - **How:** Generator `internal/genproxy`: input = the Phase 2 proto service definitions + a manifest mapping Wails method name → (service, RPC); output = `desktop/proxy/*.go` implementing each method by forwarding through the gRPC client with typed requests built from the existing Go arg types (mapping via the proto field-name parity from Task 2-1) and translating gRPC status errors into the same error values the local calls returned (error-mapping table in `specs/contracts/daemon-rpc.md` is the contract). Committed output + `make genproxy-check` drift gate, mirroring `proto-check`. `desktop.App` switches from embedding `*backend.FrontendAPI` to embedding the proxy facade (binding generator sees the same method surface — verify with a no-diff regen of `frontend/wailsjs`).
 - **Where:** new `internal/genproxy/`, new `desktop/proxy/` (generated) + `desktop/proxy/facade.go`, `desktop/app.go` (embedding switch), `Makefile` (`genproxy` + `genproxy-check`), CI wiring.
-- **Acceptance Criteria:** `wails build` regenerates `frontend/wailsjs/go/desktop/App.{js,d.ts}` with **zero diff** (the decisive no-frontend-change proof — run it in the PR); every method in `ls backend/frontend_api_*.go`'s bound surface is either proxied or on the client-native exclusion list from ADR-120 (audit table in the PR); error mapping table satisfied by tests (a daemon-side error surfaces with the same string the local call produced).
+- **Acceptance Criteria:** `wails build` regenerates `frontend/wailsjs/go/desktop/App.{js,d.ts}` with **zero diff** (the decisive no-frontend-change proof — run it in the PR); every method in `ls backend/frontend_api_*.go`'s bound surface is either proxied or on the client-native exclusion list from ADR-140 (audit table in the PR); error mapping table satisfied by tests (a daemon-side error surfaces with the same string the local call produced).
 
 ### Task 4-3 — Event stream → Wails re-emission
 
@@ -501,8 +502,8 @@ No gRPC/protobuf service exists today: `go.mod` has only `google.golang.org/prot
 ### Task 4-4 — Client-native concerns stay local
 
 - **What:** Dialogs (`desktop/dialog_save.go`), clipboard, window/geometry (`desktop/window_state.go`), power state (`desktop/powerstate_*.go`), notifications (`desktop/notifications*.go`), CSP (`desktop/csp.go`), `files:dropped`, and the exit guard remain shell-local — none is proxied. Where a client-native action must notify the engine (e.g. a saved dialog path used by a session), the existing RPC carries it, unchanged.
-- **How:** Audit the binding surface against ADR-120's client-native list; those methods keep their direct local implementations on `desktop.App` next to the proxy facade; no behavior change.
-- **Where:** `desktop/app.go`, the ADR-120 exclusion list, `specs/contracts/desktop-frontend.md` (note which methods are daemon-proxied vs client-native — spec footprint).
+- **How:** Audit the binding surface against ADR-140's client-native list; those methods keep their direct local implementations on `desktop.App` next to the proxy facade; no behavior change.
+- **Where:** `desktop/app.go`, the ADR-140 exclusion list, `specs/contracts/desktop-frontend.md` (note which methods are daemon-proxied vs client-native — spec footprint).
 - **Acceptance Criteria:** The audit table in the PR maps every bound method to proxied|client-native; manual checklist items for each client-native feature pass.
 
 ### Task 4-5 — Exit guard consults the daemon
@@ -538,7 +539,7 @@ No gRPC/protobuf service exists today: `go.mod` has only `google.golang.org/prot
 
 ### Context
 
-Headless mode has no human watching a window; the six HITL funnels (now in `backend/interaction`) and `security.autonomy_mode` (ADR-053) assume an interactive user. The ladder replaces the Phase-3 interim posture (D7) with the ADR-120 policy: **no attached trusted client ⇒ deny** — a headless agent never silently mutates state. The GUI is unaffected: an attached GUI client is the trusted client (rung B), so desktop behavior is unchanged.
+Headless mode has no human watching a window; the six HITL funnels (now in `backend/interaction`) and `security.autonomy_mode` (ADR-053) assume an interactive user. The ladder replaces the Phase-3 interim posture (D7) with the ADR-140 policy: **no attached trusted client ⇒ deny** — a headless agent never silently mutates state. The GUI is unaffected: an attached GUI client is the trusted client (rung B), so desktop behavior is unchanged.
 
 ### Task 5-1 — Effective-policy resolution engine
 
@@ -556,7 +557,7 @@ Headless mode has no human watching a window; the six HITL funnels (now in `back
 
 ### Task 5-3 — Rung B: delegation to a trusted client
 
-- **What:** With a trusted client attached (Phase-3 owner-trust, D7, extended by ADR-120's trust rules), permission requests forward to it over the `Interaction` service; **timeout ⇒ deny** (never queue indefinitely, never approve).
+- **What:** With a trusted client attached (Phase-3 owner-trust, D7, extended by ADR-140's trust rules), permission requests forward to it over the `Interaction` service; **timeout ⇒ deny** (never queue indefinitely, never approve).
 - **How:** Forward via the Phase 2 `Interaction` RPC stream; bounded timeout from config; denial on timeout audited; replaces Phase 3's interim always-trust behavior for mutating groups while read-only groups can remain allow-by-profile (C).
 - **Where:** `backend/interaction/delegate.go`, `backend/daemon` (interaction handler), `desktop/daemonclient` (GUI receives and answers — same payloads as its Wails HITL events).
 - **Acceptance Criteria:** Tests: forwarded request honored (allow and deny paths); timeout denies; GUI round-trip for each of the six funnels unchanged from the user's perspective; runs without Wails on the service side.
@@ -584,7 +585,7 @@ Headless mode has no human watching a window; the six HITL funnels (now in `back
 
 ### Task 5-7 — Config schema + specs (spec footprint)
 
-- **What:** Config schema additions for the ladder (headless profile, delegation timeout, grant defaults, rung-F switch) in `backend/config` + `config.example.yaml` (authoritative tunables reference); update `specs/domains/headless-runtime.md` with the ladder; note the `security.autonomy_mode` interaction (ADR-053) there and in `SECURITY.md` ASI09; extend the Phase 2 `Interaction` proto docs (`specs/contracts/daemon-rpc.md`) with the permission-request payloads (question/options/ids, resolution round-trip — ACP-shaped per the ADR-120 mapping).
+- **What:** Config schema additions for the ladder (headless profile, delegation timeout, grant defaults, rung-F switch) in `backend/config` + `config.example.yaml` (authoritative tunables reference); update `specs/domains/headless-runtime.md` with the ladder; note the `security.autonomy_mode` interaction (ADR-053) there and in `SECURITY.md` ASI09; extend the Phase 2 `Interaction` proto docs (`specs/contracts/daemon-rpc.md`) with the permission-request payloads (question/options/ids, resolution round-trip — ACP-shaped per the ADR-140 mapping).
 - **How:** Follow existing config-section conventions (env expansion, validation, fail-soft load warnings); spec updates in the same PR.
 - **Where:** `backend/config/*.go`, `config.example.yaml`, `specs/domains/headless-runtime.md`, `SECURITY.md`, `specs/contracts/daemon-rpc.md`.
 - **Acceptance Criteria:** `config.example.yaml` documents every new knob with defaults; a config with the new section round-trips load/save; specs match behavior; permission-request payload shapes are ACP-mappable (validated against Phase 6's table when it lands).
@@ -597,7 +598,7 @@ Headless mode has no human watching a window; the six HITL funnels (now in `back
 
 ## 13. Phase 6 — #83: versioned event contract + ACP/TUI mapping tables
 
-**Issue:** [#83](https://github.com/v0lka/c0wrk/issues/83) · **PR:** docs + (only if the audit finds drift) minimal code annotations · **Depends on:** Phase 0 (ADR-120), Phase 2 (proto API reference) · **Parallel to:** 3, 4, 5 (no code coupling; schedule after 2).
+**Issue:** [#83](https://github.com/v0lka/c0wrk/issues/83) · **PR:** docs + (only if the audit finds drift) minimal code annotations · **Depends on:** Phase 0 (ADR-140), Phase 2 (proto API reference) · **Parallel to:** 3, 4, 5 (no code coupling; schedule after 2).
 
 ### Context
 
@@ -605,28 +606,28 @@ Headless mode has no human watching a window; the six HITL funnels (now in `back
 
 ### Task 6-1 — Version the event catalog
 
-- **What:** Add a schema **version** and an **additive-only compatibility policy** to `specs/contracts/event-catalog.md`: new events/fields allowed; renames, removals and semantic changes forbidden within a version; bumps require a migration note. Record the policy in the Breaking Change Checklist (:360).
+- **What:** Add a schema **version** and an **additive-only compatibility policy** to `specs/contracts/event-catalog.md`: new events/fields allowed; renames, removals and semantic changes forbidden within a version; bumps require a migration note. Record the policy in the Breaking Change Checklist (:367).
 - **How:** Introduce the version header (e.g. `Event Contract v1`) tied to the proto package `v1` (Task 2-2): the Wails-name catalog and the gRPC oneof are two projections of one versioned contract; state that both must move together.
 - **Where:** `specs/contracts/event-catalog.md`.
 - **Acceptance Criteria:** The catalog carries a version and policy; the policy text names both projections (Wails names + proto oneof) and the review rule for adding events (catalog row + oneof member + emitter, in one PR).
 
 ### Task 6-2 — Audit JSON field-name stability
 
-- **What:** Audit the struct tags in `backend/session/events.go` (411 lines) — every payload struct's JSON field names become frozen contract surface; flag any unstable/duplicated tags now, before external consumers exist.
+- **What:** Audit the struct tags in `backend/session/events.go` (452 lines) — every payload struct's JSON field names become frozen contract surface; flag any unstable/duplicated tags now, before external consumers exist.
 - **How:** Mechanical audit (list struct → tags); if drift is found (e.g. a field whose tag differs from the documented payload), fix the doc or (only if trivially safe and code-side wrong) the tag in this PR with a catalog note; no event renames.
 - **Where:** `backend/session/events.go` (annotations/fixes only if needed), `specs/contracts/event-catalog.md` (payload tables refreshed).
 - **Acceptance Criteria:** Every catalog payload row matches the struct tags (spot-checkable by grep); any tag fixed in this PR is listed in the PR body with its before/after.
 
 ### Task 6-3 — ACP mapping table (`specs/contracts/acp-mapping.md`)
 
-- **What:** New contract doc mapping: `session.Event` → ACP `session/update` kind (`agent_message_chunk`, `tool_call`, `tool_call_update`, `plan`, …) covering **the whole catalog** including completion/stop reasons ↔ idle `state_update`; the six HITL funnels → ACP permission requests (per the ADR-120 mapping); task complete/stop ↔ idle state; session resume ↔ SQLite restore.
+- **What:** New contract doc mapping: `session.Event` → ACP `session/update` kind (`agent_message_chunk`, `tool_call`, `tool_call_update`, `plan`, …) covering **the whole catalog** including completion/stop reasons ↔ idle `state_update`; the six HITL funnels → ACP permission requests (per the ADR-140 mapping); task complete/stop ↔ idle state; session resume ↔ SQLite restore.
 - **How:** One table per catalog section (streaming, tool execution, user interaction, task lifecycle, goal mode, E2S, plan review, blackboard/judge, …); every row names the ACP kind or an explicit "no ACP projection — daemon-internal"; permission-request shapes reference the Phase 5 payload spec.
 - **Where:** new `specs/contracts/acp-mapping.md`.
 - **Acceptance Criteria:** The table covers every session-scoped event from the catalog (completeness asserted by a doc-lint-style check or an explicit enumerated list reconciled against the catalog headings); completion/stop reasons each map; the six funnels each map; indexed in `specs/INDEX.md`.
 
 ### Task 6-4 — TUI view-model mapping + minimal API subsets
 
-- **What:** A TUI mapping note (either a view-model table or the explicit statement that the TUI consumes the daemon `Events` stream directly — decide per ADR-120) and the **minimal daemon-API subsets** each future client needs: TUI (e.g. `Daemon` + `Session` + `Events` + `Terminal` + `Interaction`) and ACP server (e.g. `Daemon` + `Session` + `Events` + `Interaction` + the config read surface), each subset justified by its consumer's duties.
+- **What:** A TUI mapping note (either a view-model table or the explicit statement that the TUI consumes the daemon `Events` stream directly — decide per ADR-140) and the **minimal daemon-API subsets** each future client needs: TUI (e.g. `Daemon` + `Session` + `Events` + `Terminal` + `Interaction`) and ACP server (e.g. `Daemon` + `Session` + `Events` + `Interaction` + the config read surface), each subset justified by its consumer's duties.
 - **How:** Subset tables referencing `specs/contracts/daemon-rpc.md` service/method names; note which RPCs are explicitly excluded for each client (principle-of-least-surface for future reviewers).
 - **Where:** `specs/contracts/acp-mapping.md` (ACP subset) + a TUI section in the same doc or `specs/contracts/daemon-rpc.md` (TUI subset — keep both subsets in one place for discoverability).
 - **Acceptance Criteria:** Both subsets documented with method-level granularity; no subset includes a client-native or clearly-unnecessary RPC; `specs/INDEX.md` lists the new doc.
