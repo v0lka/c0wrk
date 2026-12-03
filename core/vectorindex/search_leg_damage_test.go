@@ -722,3 +722,151 @@ func TestHybridSearch_HealthyLegQueryResetsDamageStreak(t *testing.T) {
 		}
 	})
 }
+
+// TestHybridSearch_ConcurrentOverlayObserversBurnOneStrike pins the
+// incident dedup: two searches in flight on one project can both walk the
+// same damaged postings and return two verdicts naming one store. The
+// heals serialize on legFuseMu; the first quarantines the store (closing
+// the overlay leg), and the second — a verdict classified before the
+// quarantine landed, against the same doomed handle captured under its own
+// read hold — must NOT count a strike: both strikes of the fuse belong to
+// ONE incident, and burning them here would permanently disable a leg a
+// single quarantine + rebuild would have healed. A genuinely rebuilt store
+// that damages again still trips the fuse.
+func TestHybridSearch_ConcurrentOverlayObserversBurnOneStrike(t *testing.T) {
+	f, svc, key, rootKey := attachDamageFixture(t)
+	genDir, _, _ := assertNativeCorpusShape(t, f, key)
+	ctx := context.Background()
+
+	// Two concurrent observers: both verdicts classify while the damaged
+	// store is still the leg's bound handle (the searches run before any
+	// heal — the race's interleaving, made deterministic).
+	bindOverlayLexical(t, svc, &damagedLexFake{damage: true})
+	_, err1 := svc.hybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}, true)
+	if !errors.Is(err1, lexical.ErrSegmentDamaged) {
+		t.Fatalf("observer #1 must fail with the damage sentinel, got %v", err1)
+	}
+	_, err2 := svc.hybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}, true)
+	if !errors.Is(err2, lexical.ErrSegmentDamaged) {
+		t.Fatalf("observer #2 must fail with the damage sentinel, got %v", err2)
+	}
+
+	// The heals run serialized, as legFuseMu orders them at runtime.
+	svc.healDamagedLeg(ctx, err1)
+	svc.mu.RLock()
+	streak := svc.current.overlayLexDamageStreak.Load()
+	svc.mu.RUnlock()
+	if streak != 1 {
+		t.Fatalf("overlay streak after the first heal = %d, want 1", streak)
+	}
+	if pathExists(branchRootPath(f.storage, rootKey)) {
+		t.Error("the first heal must quarantine (remove) the overlay store")
+	}
+	if pathExists(rootStateDir(genDir, rootKey)) {
+		t.Error("the first heal must quarantine (remove) the overlay §3 state")
+	}
+
+	// The second observer's verdict names the handle the first heal already
+	// closed: the strike is not counted, the fuse stays intact.
+	svc.healDamagedLeg(ctx, err2)
+	svc.mu.RLock()
+	streak = svc.current.overlayLexDamageStreak.Load()
+	disabled := svc.current.overlayLexDisabled.Load()
+	svc.mu.RUnlock()
+	if streak != 1 {
+		t.Errorf("the duplicate verdict must not count a strike, streak = %d, want 1", streak)
+	}
+	if disabled {
+		t.Fatal("one incident must not trip the fuse — quarantine #1 must have scheduled a rebuild")
+	}
+	if h := svc.SearchLegHealth(); h.OverlayDisabled || h.OverlayReason != "" {
+		t.Errorf("the fuse must stay clean after the dedup, got %+v", h)
+	}
+
+	// The contract survives: a REBUILT store (a fresh handle the state
+	// binds) that damages again is a second, independent incident — the
+	// fuse trips on it. The re-open mirrors the attach retry: the first
+	// heal closed the working store with the quarantine.
+	if err := svc.SwitchBranch(ctx, rootKey); err != nil {
+		t.Fatalf("re-opening the overlay after quarantine #1: %v", err)
+	}
+	bindOverlayLexical(t, svc, &damagedLexFake{damage: true})
+	_, err3 := svc.hybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}, true)
+	if !errors.Is(err3, lexical.ErrSegmentDamaged) {
+		t.Fatalf("the rebuilt store's damage must fail with the sentinel, got %v", err3)
+	}
+	svc.healDamagedLeg(ctx, err3)
+
+	if h := svc.SearchLegHealth(); !h.OverlayDisabled {
+		t.Fatal("a rebuilt store damaging again must trip the fuse")
+	}
+	if !strings.Contains(svc.SearchLegHealth().OverlayReason, lexical.ErrSegmentDamaged.Error()) {
+		t.Errorf("the trip reason must name the damage cause, got %q", svc.SearchLegHealth().OverlayReason)
+	}
+}
+
+// TestHybridSearch_ConcurrentCorpusObserversBurnOneStrike is the shared-
+// corpus twin: two roots' searches (or a tool call racing the auto-RAG
+// hint) observe one corpus incident; the heal that runs second names a
+// corpus handle the state no longer binds (the first heal's quarantine
+// released it) and must not burn the second strike.
+func TestHybridSearch_ConcurrentCorpusObserversBurnOneStrike(t *testing.T) {
+	_, svc, key, _ := attachDamageFixture(t)
+	ctx := context.Background()
+
+	bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
+	_, err1 := svc.hybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}, true)
+	if !errors.Is(err1, lexical.ErrSegmentDamaged) {
+		t.Fatalf("observer #1 must fail with the damage sentinel, got %v", err1)
+	}
+	_, err2 := svc.hybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}, true)
+	if !errors.Is(err2, lexical.ErrSegmentDamaged) {
+		t.Fatalf("observer #2 must fail with the damage sentinel, got %v", err2)
+	}
+
+	svc.healDamagedLeg(ctx, err1)
+	svc.mu.RLock()
+	streak := svc.current.corpusLexDamageStreak.Load()
+	detached := svc.current.corpus == nil
+	svc.mu.RUnlock()
+	if streak != 1 {
+		t.Fatalf("corpus streak after the first heal = %d, want 1", streak)
+	}
+	if !detached {
+		t.Error("the first heal must release the corpus binding")
+	}
+
+	// The duplicate verdict names the released handle: strike skipped.
+	svc.healDamagedLeg(ctx, err2)
+	svc.mu.RLock()
+	streak = svc.current.corpusLexDamageStreak.Load()
+	disabled := svc.current.corpusLexDisabled.Load()
+	svc.mu.RUnlock()
+	if streak != 1 {
+		t.Errorf("the duplicate verdict must not count a strike, streak = %d, want 1", streak)
+	}
+	if disabled {
+		t.Fatal("one incident must not trip the fuse")
+	}
+	if h := svc.SearchLegHealth(); h.CorpusDisabled || h.CorpusReason != "" {
+		t.Errorf("the fuse must stay clean after the dedup, got %+v", h)
+	}
+
+	// The rebuilt corpus (a fresh handle) that damages again trips the fuse.
+	h2 := &CorpusHandle{key: key, collection: emptyMemoryCollection(t), lexical: &damagedLexFake{damage: true}}
+	svc.mu.Lock()
+	svc.current.corpus = h2
+	svc.mu.Unlock()
+	_, err3 := svc.hybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}, true)
+	if !errors.Is(err3, lexical.ErrSegmentDamaged) {
+		t.Fatalf("the rebuilt corpus's damage must fail with the sentinel, got %v", err3)
+	}
+	svc.healDamagedLeg(ctx, err3)
+
+	if h := svc.SearchLegHealth(); !h.CorpusDisabled {
+		t.Fatal("a rebuilt corpus damaging again must trip the fuse")
+	}
+	if !strings.Contains(svc.SearchLegHealth().CorpusReason, lexical.ErrSegmentDamaged.Error()) {
+		t.Errorf("the trip reason must name the damage cause, got %q", svc.SearchLegHealth().CorpusReason)
+	}
+}

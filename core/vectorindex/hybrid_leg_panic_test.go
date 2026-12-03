@@ -301,3 +301,104 @@ func TestLexicalOnlySearch_PanickingCorpusLegDegradesToError(t *testing.T) {
 	}
 	// Reaching this line proves the panicking leg did not kill the process.
 }
+
+// aggPanicFixture builds a hand-bound service over an in-memory chromem
+// collection holding ONE content-less document: the vector legs return a
+// hit whose Content is empty, so the search's post-fusion hydration calls
+// into the content resolver — the seam the aggregate-phase panic tests
+// below blow up.
+func aggPanicFixture(t *testing.T) (*Service, *chromem.Collection, *legRecHandler) {
+	t.Helper()
+	rec := &legRecHandler{}
+	s := &Service{
+		logger:       slog.New(rec),
+		hybridConfig: ResolveHybridConfig(HybridConfig{}),
+		maxFileSize:  1 << 20,
+		maxChunkSize: 4096,
+	}
+	col, err := chromem.NewDB().CreateCollection("aggregate-panic-test", nil,
+		func(context.Context, string) ([]float32, error) { return []float32{0.1, 0.2}, nil })
+	if err != nil {
+		t.Fatalf("CreateCollection: %v", err)
+	}
+	if err := col.AddDocument(context.Background(), chromem.Document{
+		ID:        "d:0",
+		Metadata:  map[string]string{"file_path": "/p/d.go", "language": "go"},
+		Embedding: []float32{0.1, 0.2}, // content-less commit: the empty Content drives the hydration path
+		Content:   "",
+	}); err != nil {
+		t.Fatalf("AddDocument: %v", err)
+	}
+	s.current = &projectState{collection: col, workspaceRoot: t.TempDir()}
+	return s, col, rec
+}
+
+// assertAggregateLegDegrade pins the shared assertions of the aggregate
+// guard tests: the panic surfaces as a leg error naming the aggregate leg
+// and carrying the panic value, reported once at Error level — and the
+// process survived. A nil *contentResolver is the deterministic blow-up:
+// the hydration of a content-less hit derefs the receiver (fileLines takes
+// the resolver's mutex) — the same "engine below the enrichment panicked"
+// class the leg guards exist for.
+func assertAggregateLegDegrade(t *testing.T, err error, rec *legRecHandler) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected an error from the panicking aggregate phase, got nil")
+	}
+	if !strings.Contains(err.Error(), "aggregate") || !strings.Contains(err.Error(), "nil pointer dereference") {
+		t.Fatalf("error must name the aggregate leg and carry the panic value, got %q", err.Error())
+	}
+	if errors.Is(err, lexical.ErrSegmentDamaged) {
+		t.Fatal("an aggregate-phase panic is not a store verdict — it must not carry the damage sentinel")
+	}
+	records := rec.snapshot()
+	if len(records) != 1 {
+		t.Fatalf("expected exactly 1 guard log record, got %d: %+v", len(records), records)
+	}
+	if records[0].level != slog.LevelError {
+		t.Fatalf("guard log level = %v, want Error", records[0].level)
+	}
+	if records[0].attrs["leg"] != "aggregate" {
+		t.Fatalf("guard log leg = %q, want aggregate", records[0].attrs["leg"])
+	}
+	// Reaching this line proves the panicking phase did not kill the process.
+}
+
+// TestHybridSearchRRF_PanickingAggregateTailDegradesToError pins the RRF
+// path's post-fusion containment: the aggregation + hydration that follow
+// the leg goroutines run under the aggregate guard too, so a panic in the
+// enrichment/hydration phase (the same chromem + content-resolver engines
+// the leg closures guard) degrades into a leg error instead of unwinding
+// the process. Without it, the containment perimeter for the identical
+// work differed by search mode.
+func TestHybridSearchRRF_PanickingAggregateTailDegradesToError(t *testing.T) {
+	s, col, rec := aggPanicFixture(t)
+
+	hits, err := s.hybridSearchRRF(
+		context.Background(), col, nil, "needle", 5, "", nil,
+		nil, // (*contentResolver)(nil): the hydration deref panics mid-tail
+	)
+
+	assertAggregateLegDegrade(t, err, rec)
+	if hits != nil {
+		t.Fatalf("hits must be nil on an aggregate-phase error, got %d", len(hits))
+	}
+}
+
+// TestVectorOnlySearch_PanickingHydrationTailDegradesToError pins the
+// vector-only path's tail: the per-hit filter and the post-trim hydration
+// run under the same aggregate guard, so the mode's containment matches
+// the RRF path's.
+func TestVectorOnlySearch_PanickingHydrationTailDegradesToError(t *testing.T) {
+	s, col, rec := aggPanicFixture(t)
+
+	hits, err := s.vectorOnlySearch(
+		context.Background(), col, "needle", 5, "", nil,
+		nil, // (*contentResolver)(nil): the hydration deref panics mid-tail
+	)
+
+	assertAggregateLegDegrade(t, err, rec)
+	if hits != nil {
+		t.Fatalf("hits must be nil on an aggregate-phase error, got %d", len(hits))
+	}
+}

@@ -527,3 +527,167 @@ func TestBleveIndex_ClosePanicReleasesTheGate(t *testing.T) {
 	}
 	_ = gate2.release()
 }
+
+// corruptSectionsIndexOffset overwrites the zap footer's 8-byte
+// sectionsIndexOffset with all-ones bytes — the footer corruption of the
+// open-time repro this guard exists for. zapx v17.1.2 segment.go reads the
+// field at [len-20:len-12] (after the graceful version/magic checks, so the
+// open proceeds into the field-index parse) and loadFields slices the mmap
+// at that offset with no bounds check: the all-ones offset makes the first
+// slice a bounds panic — an OPEN-time panic, before any guarded Index
+// operation exists to catch it.
+func corruptSectionsIndexOffset(t *testing.T, dir string, pristine []byte) {
+	t.Helper()
+	data := make([]byte, len(pristine))
+	copy(data, pristine)
+	for i := len(data) - 20; i < len(data)-12; i++ {
+		data[i] = 0xFF
+	}
+	if err := rewriteSegment(dir, data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertRecoveredOpenPanic checks the open guard's contract (the open-time
+// twin of assertRecoveredPanic): the panic is converted to an
+// ErrSegmentDamaged error naming the open operation and the index dir, and
+// exactly one Error-level record reports the event. Reaching the assertions
+// also proves the process survived the panic. The lock-gate release is
+// asserted by the callers (the writer and reader opens hold different
+// gate modes).
+func assertRecoveredOpenPanic(t *testing.T, dir string, err error, rec *panicRecHandler) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected an error from the damaged-segment open, got nil — the panic did not fire; adjust the corruption")
+	}
+	if !errors.Is(err, ErrSegmentDamaged) {
+		t.Fatalf("errors.Is(err, ErrSegmentDamaged) = false, err = %v", err)
+	}
+	if !strings.Contains(err.Error(), "open") {
+		t.Fatalf("error must name the open operation, got %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), dir) {
+		t.Fatalf("error must name the index dir, got %q", err.Error())
+	}
+
+	records := rec.snapshot()
+	if len(records) != 1 {
+		t.Fatalf("expected exactly 1 log record, got %d: %+v", len(records), records)
+	}
+	r := records[0]
+	if r.level != slog.LevelError {
+		t.Fatalf("log level = %v, want Error", r.level)
+	}
+	if r.msg != "lexical index panic recovered" {
+		t.Fatalf("log message = %q", r.msg)
+	}
+	if r.attrs["op"] != "open" {
+		t.Fatalf("log attr op = %q, want open", r.attrs["op"])
+	}
+	if r.attrs["dir"] != dir {
+		t.Fatalf("log attr dir = %q, want %q", r.attrs["dir"], dir)
+	}
+	if r.attrs["panic"] == "" {
+		t.Fatalf("log attr panic missing: %+v", r.attrs)
+	}
+}
+
+// buildSmallIndex produces a real bleve/scorch index with a couple of
+// documents, closes it, and returns its dir plus the bytes of its largest
+// zap segment — the pristine copy the corruption helpers damage.
+func buildSmallIndex(t *testing.T, dir string) []byte {
+	t.Helper()
+	ctx := context.Background()
+	idx, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	docs := []Doc{
+		{ID: "a:0", FilePath: "/p/a.go", Language: "go", Content: "alphabravo parsing logic here"},
+		{ID: "b:0", FilePath: "/p/b.go", Language: "go", Content: "charlie delta alphabravo suffix"},
+	}
+	if err := idx.Upsert(ctx, docs); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	if err := idx.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	pristine, err := os.ReadFile(largestZapSegment(t, dir))
+	if err != nil {
+		t.Fatalf("reading segment: %v", err)
+	}
+	return pristine
+}
+
+// captureDefaultLogger swaps slog.Default() for a capturing handler (the
+// open-time guard reports through slog.Default() during Open — there is no
+// index handle to inject a test logger into yet) and restores it on cleanup.
+func captureDefaultLogger(t *testing.T, rec *panicRecHandler) {
+	t.Helper()
+	prev := slog.Default()
+	slog.SetDefault(slog.New(rec))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+}
+
+// TestOpen_DamagedSegmentFooterPanicsIntoErrSegmentDamaged pins the open
+// guard: a segment torn on its footer makes bleve.OpenUsing PANIC (the
+// scorch open path parses the same on-disk segments the queries do — the
+// zapx field-index read slices the mmap with footer-derived offsets and no
+// bounds checks), and that panic must surface as the typed
+// ErrSegmentDamaged error with the directory's lock gate released — never
+// escape the call and kill the process. Callers treat open failures
+// fail-soft (search degrades to the vector leg; the corpus attach falls
+// back or fails closed), so the sentinel-carrying open error lands in
+// existing machinery.
+func TestOpen_DamagedSegmentFooterPanicsIntoErrSegmentDamaged(t *testing.T) {
+	pristineDir := filepath.Join(t.TempDir(), "pristine")
+	pristine := buildSmallIndex(t, pristineDir)
+
+	damagedDir := filepath.Join(t.TempDir(), "damaged")
+	copyDir(t, pristineDir, damagedDir)
+	corruptSectionsIndexOffset(t, damagedDir, pristine)
+
+	rec := &panicRecHandler{}
+	captureDefaultLogger(t, rec)
+
+	_, err := Open(damagedDir)
+
+	assertRecoveredOpenPanic(t, damagedDir, err, rec)
+
+	// The lock gate was released on the panic path (the Close guard's rule):
+	// a fresh exclusive acquisition must succeed instead of finding the
+	// directory locked forever.
+	gate2, err := acquireGate(damagedDir, true)
+	if err != nil {
+		t.Fatalf("the gate must be released after a recovered open panic: %v", err)
+	}
+	_ = gate2.release()
+}
+
+// TestOpenReadOnly_DamagedSegmentFooterPanicsIntoErrSegmentDamaged is the
+// shared-corpus reader twin: OpenReadOnly parses the same segments on
+// every root attach, and a footer-torn published corpus must fail the
+// attach with the typed error — gate released, process alive.
+func TestOpenReadOnly_DamagedSegmentFooterPanicsIntoErrSegmentDamaged(t *testing.T) {
+	pristineDir := filepath.Join(t.TempDir(), "pristine")
+	pristine := buildSmallIndex(t, pristineDir)
+
+	damagedDir := filepath.Join(t.TempDir(), "damaged")
+	copyDir(t, pristineDir, damagedDir)
+	corruptSectionsIndexOffset(t, damagedDir, pristine)
+
+	rec := &panicRecHandler{}
+	captureDefaultLogger(t, rec)
+
+	_, err := OpenReadOnly(damagedDir)
+
+	assertRecoveredOpenPanic(t, damagedDir, err, rec)
+
+	// The SHARED gate was released: an exclusive acquisition must succeed
+	// (a stuck reader gate would refuse it within gateWait).
+	gate2, err := acquireGate(damagedDir, true)
+	if err != nil {
+		t.Fatalf("the gate must be released after a recovered read-only open panic: %v", err)
+	}
+	_ = gate2.release()
+}
