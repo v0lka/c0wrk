@@ -34,9 +34,17 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install system dependencies
+        # Acquire timeouts + retries: the ubuntu mirror intermittently wedges
+        # mid-update (PR #280, run 47008422420: 29 silent minutes of
+        # `apt-get update` ate the whole 30-minute job budget and the job was
+        # killed on the timeout). Bounding each attempt and forcing retries
+        # lets a stalled mirror recover — or fails the step in minutes with a
+        # visible cause instead of stalling into the opaque job kill. The
+        # step-level timeout is the backstop for a mirror that never answers.
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev build-essential pkg-config xvfb ripgrep
+          sudo apt-get -o Acquire::Retries=8 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+          sudo apt-get -o Acquire::Retries=8 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev build-essential pkg-config xvfb ripgrep
 
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
@@ -329,9 +337,12 @@ jobs:
       # (compile) every package under ./..., and desktop/ pulls in wails,
       # which needs the gtk/webkit2gtk cgo headers on Linux.
       - name: Install system dependencies
+        # Same apt resilience as the linux job (see there): the mirror can
+        # wedge the same way on this job.
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev build-essential pkg-config
+          sudo apt-get -o Acquire::Retries=8 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+          sudo apt-get -o Acquire::Retries=8 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev build-essential pkg-config
 
       # Runs the exact same command as local `make vulncheck` (the Makefile
       # pins the govulncheck version), so local and CI results are identical.

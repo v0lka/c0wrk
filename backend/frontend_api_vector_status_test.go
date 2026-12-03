@@ -392,3 +392,29 @@ func TestVectorIndexStatusFromRegistryError_DefaultBranchRidesTheTaxonomy(t *tes
 		})
 	}
 }
+
+// TestVectorIndexStatus_LegsOmittedWhileHealthy pins the ADR-140 wiring's
+// healthy half: a manager whose DEGRADE fuse never tripped produces a
+// status WITHOUT the legs field — an all-legs-alive payload stays
+// byte-identical to the pre-ADR-140 shape. The degraded half (legs naming
+// the disabled leg and its cause) is owned by SearchLegHealth's own
+// contract, pinned by the core fuse tests; this test pins the mapping's
+// guard: nil when healthy, never a non-nil zero struct.
+func TestVectorIndexStatus_LegsOmittedWhileHealthy(t *testing.T) {
+	f := newVectorStatusAPI(t)
+
+	mgr, err := vectorindex.NewManager(vectorindex.ManagerConfig{
+		EmbeddingFunc: func(ctx context.Context, text string) ([]float32, error) {
+			return make([]float32, 4), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	t.Cleanup(func() { mgr.Shutdown() })
+
+	st := f.vectorIndexStatusFromManager(mgr)
+	if st.Legs != nil {
+		t.Errorf("a healthy manager must omit legs, got %+v", st.Legs)
+	}
+}
