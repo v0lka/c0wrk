@@ -6,7 +6,7 @@ Defines the outbound-network policy every c0wrk HTTP client obeys: proxy routing
 
 ## Key Files
 
-- `fl1nt/proxy/proxy.go` (descended from `core/proxy` to fl1nt — the [ADR-140](../decisions/140-fl1nt-extraction.md) descend set; fl1nt owns the package, c0wrk only wires its config) — `Config`, `BuildTransport`/`BuildClient`, `BypassMatcher` (the single authority on bypass semantics), `SetEnvVars`/`ClearEnvVars`, and `MaskURL` for safe display
+- `fl1nt/proxy/proxy.go` (descended from `core/proxy` to fl1nt — the [ADR-141](../decisions/141-fl1nt-extraction.md) descend set; fl1nt owns the package, c0wrk only wires its config) — `Config`, `BuildTransport`/`BuildClient`, `BypassMatcher` (the single authority on bypass semantics), `SetEnvVars`/`ClearEnvVars`, and `MaskURL` for safe display
 - `fl1nt/llmtls/llmtls.go` (descended from `core/llmtls` in the same set) — per-provider pinning: `DialPolicy`, `Client`/`RouterEntryClient`/`DirectDialClient`, `SPKIFingerprint`, `FetchFingerprint`
 - `internal/securehttp/securehttp.go` — the HTTPS-only download policy shared by the update and tool-manager download surfaces (`RequireHTTPS`, `SecureRedirectCheck`, `SecureHTTPClient`, `ErrNonHTTPS`, `MaxRedirects`)
 - `core/builder.go` — builds the proxy client once per builder (`proxy.BuildClient` with `timeouts.webFetchProxyTimeout`) and threads it into the router, the built-in tool HTTP client, and the model registry; applies the pin resolvers on every provider dial path

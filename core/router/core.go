@@ -15,7 +15,7 @@ import (
 // sources are host context. Semantic tool matching stays off — the
 // placeholders resolve empty and the essential-tools narrowing is static:
 // specs/domains/orchestration/router.md. Merged from the former
-// core/router_adapter.go (ADR-141).
+// core/router_adapter.go (ADR-142).
 func NewCore(caller agent.LLMCaller, historyWindow int, sections func(ctx context.Context) string) *Router {
 	return New(caller, Config{
 		SystemPrompt:          prompts.RouterSystem,

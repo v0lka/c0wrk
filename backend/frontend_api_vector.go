@@ -519,6 +519,18 @@ func (f *FrontendAPI) vectorIndexStatusFromManager(vm *vectorindex.Manager) Vect
 	}
 	result.Indices = indices
 
+	// The search-path DEGRADE fuse (ADR-140): a disabled lexical leg and
+	// its cause ride every manager-derived status — the status RPC, the
+	// focus re-sync and the stall snapshots — so the UI can name WHY the
+	// lexical side is degraded instead of inferring it from silent
+	// vector-only results. The closed-overlay availability drop above is
+	// the flag-level echo; Legs carries the per-leg cause.
+	if svc != nil {
+		if health := svc.SearchLegHealth(); health.OverlayDisabled || health.CorpusDisabled {
+			result.Legs = &health
+		}
+	}
+
 	// The §5 disk ledger (ADR-104): the registry's cached snapshot for the
 	// manager's physical store — populated by the hygiene pass; omitted
 	// until then. The root comes from the MANAGER (lock-free for status:

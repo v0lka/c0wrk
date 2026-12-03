@@ -1,6 +1,6 @@
 # Orchestration
 
-> **Engine fork ([ADR-141](../../decisions/141-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-140).
+> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
 
 ## Purpose
 
@@ -22,7 +22,7 @@ The orchestration domain coordinates the full lifecycle of a user request: class
 - `core/tools/cancel_delegation.go` — `cancel_delegation` tool (async cancellation)
 - `core/tools/delegation_registry.go` — Delegation Registry (active/completed delegations per Conductor run)
 - `core/router/router.go` — request classification (Route)
-- `core/router/core.go` — the merged c0wrk router constructor (`NewCore`; the former `core/router_adapter.go`, ADR-141); the host context sections live in `core/router_context.go`
+- `core/router/core.go` — the merged c0wrk router constructor (`NewCore`; the former `core/router_adapter.go`, ADR-142); the host context sections live in `core/router_context.go`
 - `core/executor/executor.go` — ReAct loop (Conductor and subagents are both `Executor.Run` instances)
 - `core/subagent/subagent.go` — `RunSubAgent` / `RunSubAgentsParallel` (isolated executor in goroutine)
 - `core/reflector/reflector.go` — failure analysis (Reflect), invoked via the `reflect` tool

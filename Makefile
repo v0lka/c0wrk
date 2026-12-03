@@ -82,7 +82,7 @@ else
 	WAILS_TAGS :=
 endif
 
-# Mid-cycle cross-repo development (ADR-031, as amended by ADR-141 for the
+# Mid-cycle cross-repo development (ADR-031, as amended by ADR-142 for the
 # engine fork): a gitignored go.work at the repo root routes fl1nt imports to
 # the local ../fl1nt checkout. `wails build` / `wails dev` run `go mod tidy`
 # before generating bindings, and tidy IGNORES the workspace — it would try

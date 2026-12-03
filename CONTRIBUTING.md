@@ -36,7 +36,7 @@ High-level layers and responsibilities:
 - **`core/`** — orchestration logic: planner, router, reflector, tool registry, MCP gateway, security policy application.
 - **`frontend/`** — React + TypeScript UI; communicates with Go via generated Wails bindings (`frontend/wailsjs/go/desktop/App`).
 
-> **Important layering rule:** `backend/` and `desktop/` import `core` directly. `core/` remains the primary consumer of [fl1nt](https://github.com/v0lka/fl1nt) and owns its forked engine packages ([ADR-141](specs/decisions/141-engine-fork-c0wrk-sp4rk.md)); the sp4rk SDK is no longer a dependency. No convenience re-export layers exist — all types are imported from their source packages. See [`specs/decisions/008-backend-sp4rk-direct-import.md`](specs/decisions/008-backend-sp4rk-direct-import.md).
+> **Important layering rule:** `backend/` and `desktop/` import `core` directly. `core/` remains the primary consumer of [fl1nt](https://github.com/v0lka/fl1nt) and owns its forked engine packages ([ADR-142](specs/decisions/142-engine-fork-c0wrk-sp4rk.md)); the sp4rk SDK is no longer a dependency. No convenience re-export layers exist — all types are imported from their source packages. See [`specs/decisions/008-backend-sp4rk-direct-import.md`](specs/decisions/008-backend-sp4rk-direct-import.md).
 
 Detailed system specs live in [`specs/`](specs/) — start with [`specs/INDEX.md`](specs/INDEX.md) to find the right document for your task.
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — amended 2026-12-03 by the ADR-140 descend wave (release window №2): the package `core/llmtls` now lives in fl1nt as `fl1nt/llmtls`; the decision body below keeps its historical paths.
+Accepted — amended 2026-12-03 by the ADR-141 descend wave (release window №2): the package `core/llmtls` now lives in fl1nt as `fl1nt/llmtls`; the decision body below keeps its historical paths.
 
 ## Context
 

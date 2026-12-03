@@ -1,10 +1,10 @@
 # Executor
 
-> **Engine fork ([ADR-141](../../decisions/141-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-140).
+> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
 
 ## Role
 
-The ReAct loop primitive (Thought → Action → Observation) is a **c0wrk engine** component (forked from sp4rk, ADR-141). c0wrk does not reimplement it — `core/` launches `github.com/v0lka/c0wrk/core/executor.Executor.Run` in two roles: as the **Conductor** (top-level task owner) and as **subagents** (isolated loops launched by the `delegate` tool). The full loop semantics — circuit breakers, mutation/checklist gates, implicit-finish detection, two-stage truncation, `ToolResultCache`, `batch` interception — are documented canonically in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md).
+The ReAct loop primitive (Thought → Action → Observation) is a **c0wrk engine** component (forked from sp4rk, ADR-142). c0wrk does not reimplement it — `core/` launches `github.com/v0lka/c0wrk/core/executor.Executor.Run` in two roles: as the **Conductor** (top-level task owner) and as **subagents** (isolated loops launched by the `delegate` tool). The full loop semantics — circuit breakers, mutation/checklist gates, implicit-finish detection, two-stage truncation, `ToolResultCache`, `batch` interception — are documented canonically in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md).
 
 ## Key Files
 

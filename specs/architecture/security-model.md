@@ -6,7 +6,7 @@ c0wrk executes arbitrary tools (filesystem operations, shell commands, web reque
 
 ## Mechanism Ownership (fl1nt vs c0wrk)
 
-The engine primitives live in the **fl1nt** module (`github.com/v0lka/fl1nt`); the app-side policy wiring, app-specific gates, and the loops live in **c0wrk**. The migration invariant ([ADR-140](../decisions/140-fl1nt-extraction.md)): a mechanism may change its import-path address between the engine and the app, but never its enforcement position or strength — every gate below is verified to keep its pipeline position, and the parity audit of 2026-12-03 re-confirmed each row against tests.
+The engine primitives live in the **fl1nt** module (`github.com/v0lka/fl1nt`); the app-side policy wiring, app-specific gates, and the loops live in **c0wrk**. The migration invariant ([ADR-141](../decisions/141-fl1nt-extraction.md)): a mechanism may change its import-path address between the engine and the app, but never its enforcement position or strength — every gate below is verified to keep its pipeline position, and the parity audit of 2026-12-03 re-confirmed each row against tests.
 
 | Mechanism | Owner | Address |
 | --- | --- | --- |

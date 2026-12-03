@@ -2,7 +2,7 @@
 
 ## Role
 
-c0wrk persists and restores task state — plan, step results, reflections, facts, and attachments — across sessions on top of the engine’s `Blackboard` abstraction — c0wrk.s own forked `core/conductor` ([ADR-141](../../decisions/141-engine-fork-c0wrk-sp4rk.md)). The `Blackboard` interface, the in-memory `MapBlackboard`, and the step-output / fact / final-result / attachment store adapters are **c0wrk engine** primitives (forked verbatim from sp4rk’s orchestration); c0wrk adds SQLite-backed persistence and restore on top. See [the sp4rk blackboard spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/blackboard.md) — sp4rk’s canon for external consumers — for the pre-fork interface and adapters.
+c0wrk persists and restores task state — plan, step results, reflections, facts, and attachments — across sessions on top of the engine’s `Blackboard` abstraction — c0wrk.s own forked `core/conductor` ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md)). The `Blackboard` interface, the in-memory `MapBlackboard`, and the step-output / fact / final-result / attachment store adapters are **c0wrk engine** primitives (forked verbatim from sp4rk’s orchestration); c0wrk adds SQLite-backed persistence and restore on top. See [the sp4rk blackboard spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/blackboard.md) — sp4rk’s canon for external consumers — for the pre-fork interface and adapters.
 
 ## Key Files
 

@@ -1,6 +1,6 @@
 # Reflector
 
-> **Engine fork ([ADR-141](../../decisions/141-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-140).
+> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
 
 ## Role
 
@@ -9,7 +9,7 @@ The Reflector analyzes an execution trajectory (`[]agent.Step`) and produces a s
 ## Key Files
 
 - `core/reflector/reflector.go` — the engine: `New(caller, Config)`, `Reflect(ctx, task, steps)` → `*conductor.Reflection`, the structured-JSON output contract with its two-nudge repair policy (`errReflectionUnparseable` / `reflectionParseError`), `SetReasoningEffort`
-- `core/reflector/core.go` — `NewCore`: the merged c0wrk constructor with `prompts.ReflectorSystem` (the former `core/reflector_adapter.go`, deleted — ADR-141)
+- `core/reflector/core.go` — `NewCore`: the merged c0wrk constructor with `prompts.ReflectorSystem` (the former `core/reflector_adapter.go`, deleted — ADR-142)
 - `core/conductor/types.go` — the `Reflector` interface + `Reflection` types the engine implements
 
 ## Config

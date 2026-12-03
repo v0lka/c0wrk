@@ -28,7 +28,7 @@ c0wrk enforces a strict layered architecture. Each layer has a single responsibi
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │  core/              Orchestration engine + domain services          │
-│                     Engine cycle (forked from sp4rk, ADR-141):      │
+│                     Engine cycle (forked from sp4rk, ADR-142):      │
 │                     executor, router, reflector, subagent,          │
 │                     conductor + Orchestrator, tool registry         │
 │                     (policy), vector index, workspace watcher,      │
@@ -37,7 +37,7 @@ c0wrk enforces a strict layered architecture. Each layer has a single responsibi
                                  │ Go imports
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│  fl1nt (ext. repo)  Primitive floor (ADR-140)                       │
+│  fl1nt (ext. repo)  Primitive floor (ADR-141)                       │
 │   github.com/v0lka/  Agent-loop types, LLM providers, memory,       │
 │   fl1nt              tools + builtins + MCP gateway, skills,        │
 │                      agents, prompt, security, safeio, pathutil,    │
@@ -45,7 +45,7 @@ c0wrk enforces a strict layered architecture. Each layer has a single responsibi
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-> fl1nt (module `github.com/v0lka/fl1nt`) lives in its [own repository](https://github.com/v0lka/fl1nt); c0wrk consumes it as an external dependency (ADR-140) and is shown here as the lowest layer. The agent engine itself is **c0wrk's own** — `core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`, the deliberate fork of ADR-141 — so `sp4rk` is no longer a dependency of this module.
+> fl1nt (module `github.com/v0lka/fl1nt`) lives in its [own repository](https://github.com/v0lka/fl1nt); c0wrk consumes it as an external dependency (ADR-141) and is shown here as the lowest layer. The agent engine itself is **c0wrk's own** — `core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`, the deliberate fork of ADR-142 — so `sp4rk` is no longer a dependency of this module.
 
 ## Repository Layout
 
@@ -71,15 +71,15 @@ Top-level entries outside the layer stack:
 > **`internal/` hygiene** is pinned for the sidecar by `internal/webaccess/nodeps_test.go`: no file in that package — tests included — may import `desktop` or Wails.
 | fl1nt (ext. repo) | External libs only                | `core`, `backend`, `desktop` |
 
-> **Module boundary** (ADR-015, as succeeded by ADR-140): fl1nt is a separate Go module (`github.com/v0lka/fl1nt`) living in its [own repository](https://github.com/v0lka/fl1nt). The root module (`github.com/v0lka/c0wrk`) depends on it as a normal external dependency (`require github.com/v0lka/fl1nt`, no `replace` directive). The import prohibition on fl1nt is enforced at the repository level — fl1nt cannot import `core/`, `backend/`, or `desktop/` because they live in a different repository (and fl1nt never imports `github.com/v0lka/sp4rk` or `.../c0wrk` either).
+> **Module boundary** (ADR-015, as succeeded by ADR-141): fl1nt is a separate Go module (`github.com/v0lka/fl1nt`) living in its [own repository](https://github.com/v0lka/fl1nt). The root module (`github.com/v0lka/c0wrk`) depends on it as a normal external dependency (`require github.com/v0lka/fl1nt`, no `replace` directive). The import prohibition on fl1nt is enforced at the repository level — fl1nt cannot import `core/`, `backend/`, or `desktop/` because they live in a different repository (and fl1nt never imports `github.com/v0lka/sp4rk` or `.../c0wrk` either).
 
-> **depguard enforcement** (`.golangci.yml`): the linter enforces one layering rule here — `core` may not import `backend`. fl1nt isolation is enforced at the repository level (fl1nt lives in a separate repo, ADR-140), so no fl1nt-targeted depguard rule remains. All other prohibitions (`→desktop`) are maintained by convention (and by the import cycles they would create), not by the linter.
+> **depguard enforcement** (`.golangci.yml`): the linter enforces one layering rule here — `core` may not import `backend`. fl1nt isolation is enforced at the repository level (fl1nt lives in a separate repo, ADR-141), so no fl1nt-targeted depguard rule remains. All other prohibitions (`→desktop`) are maintained by convention (and by the import cycles they would create), not by the linter.
 
 ## Layer Responsibilities
 
 ### fl1nt (external repository) — Primitive Floor
 
-The lowest layer (ADR-140). The leaf primitives both engines and the host stand on: the agent-loop types (`fl1nt/agent` — Step, LLMCaller, ToolExecutor, Events, HITL, sentinels, the finish tool, watchdog exemption sets), LLM provider abstraction and router (`fl1nt/llm`), the tool interface/registry/builtins/MCP gateway (`fl1nt/tools`), memory and compaction (`fl1nt/memory`), skills, Subagent Profiles, prompt builders, untrusted-content wrapping (`fl1nt/security`), hardened I/O and path/process primitives (`safeio`, `pathutil`, `sysproc`, `strutil`, `appendcodec`, `ignore`), and the descended transport trio (`llmbudget`, `llmtls`, `proxy`). Nothing in fl1nt knows it serves an agent. The agent engine itself is c0wrk's own (the ADR-141 fork inside `core/`); sp4rk keeps its own engine for external consumers and is no longer a dependency of this module.
+The lowest layer (ADR-141). The leaf primitives both engines and the host stand on: the agent-loop types (`fl1nt/agent` — Step, LLMCaller, ToolExecutor, Events, HITL, sentinels, the finish tool, watchdog exemption sets), LLM provider abstraction and router (`fl1nt/llm`), the tool interface/registry/builtins/MCP gateway (`fl1nt/tools`), memory and compaction (`fl1nt/memory`), skills, Subagent Profiles, prompt builders, untrusted-content wrapping (`fl1nt/security`), hardened I/O and path/process primitives (`safeio`, `pathutil`, `sysproc`, `strutil`, `appendcodec`, `ignore`), and the descended transport trio (`llmbudget`, `llmtls`, `proxy`). Nothing in fl1nt knows it serves an agent. The agent engine itself is c0wrk's own (the ADR-142 fork inside `core/`); sp4rk keeps its own engine for external consumers and is no longer a dependency of this module.
 
 ### `core/` — c0wrk Orchestration + Domain Services
 
@@ -87,7 +87,7 @@ The brain of c0wrk. Implements the conductor-driven orchestration cycle: the Rou
 
 Also owns domain services:
 - `core/vectorindex/` — embedding, BM25+chromem hybrid search, git branch monitoring for index freshness
-- `fl1nt/proxy` (descended from `core/proxy` — the [ADR-140](../decisions/140-fl1nt-extraction.md) descend set) — HTTP proxy configuration with bypass list and custom TLS CA certificates ([../domains/networking.md](../domains/networking.md))
+- `fl1nt/proxy` (descended from `core/proxy` — the [ADR-141](../decisions/141-fl1nt-extraction.md) descend set) — HTTP proxy configuration with bypass list and custom TLS CA certificates ([../domains/networking.md](../domains/networking.md))
 - `core/terminal/` — PTY lifecycle management, shell environment, I/O. Unix PTY (`manager.go`, build tag `!windows`) and Windows ConPTY (`manager_windows.go`, build tag `windows`) twins behind a common `Manager`/`Session` surface; exactly one compiles per OS
 - `core/workspace/` — fsnotify watcher with debouncing, git status/diff operations, file tree walking
 - `core/tools/` — built-in tool registration plus the c0wrk-specific tool types: `ask_user`, the Conductor tools (`delegate`, `cancel_delegation`, `declare_plan`, `execute_plan`, `declare_step_complete`, `reflect`, and the delegation-settle waits `wait_for_one`/`wait_for_all`), the waiting tool `wait`, the goal-mode tools (`propose_goal`, `declare_verification`), and the policy/judge-enforcing registry wrapper (the E2S `e2s_step` envelope lives in `core/e2s/`)
@@ -102,7 +102,7 @@ Also owns domain services:
 - `core/cli/` — command-line argument parsing (raw argv → a `Request`); fail-closed and pure (standard library + `core/version` only)
 - `core/prompts/` — the embedded (`go:embed`) markdown prompt templates the prose above refers to
 - `core/embeddedllm/` — embedded local-model provisioning and supervision: pinned runtime and weights, hardware-aware launch planning, loopback OpenAI-compatible server
-- `fl1nt/llmbudget` (descended from `core/llmbudget` — the [ADR-140](../decisions/140-fl1nt-extraction.md) descend set) — adaptive per-model LLM request budgets learned from live traffic
+- `fl1nt/llmbudget` (descended from `core/llmbudget` — the [ADR-141](../decisions/141-fl1nt-extraction.md) descend set) — adaptive per-model LLM request budgets learned from live traffic
 - `fl1nt/llmtls` (descended from `core/llmtls` — the same set) — per-provider TLS verification overrides (certificate pinning) for self-signed LLM endpoints ([../domains/networking.md](../domains/networking.md))
 - `core/gittrust/` — the process-wide registry of user-trusted git repository roots the hardened spawn layer consults
 - `core/research/`, `core/papers/` — the document domains behind the Research and Papers panels: in-memory models, parsers, atomic containment-checked writers, and the embedded skill/Subagent packs
@@ -167,7 +167,7 @@ Outside the stack: every Go layer may import `internal/`, and `internal/` import
 - `core` never imports `backend` or `desktop`
 - `backend` and `core` contain no `github.com/wailsapp/wails` imports — Wails types stop at `desktop/` (ADR-119)
 - fl1nt has zero knowledge of c0wrk-specific concepts
-- fl1nt is a separate Go module in its own repository; the import prohibition on `core/`/`backend/`/`desktop/` is enforced at the repository level (ADR-140)
+- fl1nt is a separate Go module in its own repository; the import prohibition on `core/`/`backend/`/`desktop/` is enforced at the repository level (ADR-141)
 - All inter-layer communication between frontend and Go goes through Wails
 
 ## Anti-Patterns

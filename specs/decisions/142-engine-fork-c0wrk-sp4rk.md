@@ -1,4 +1,4 @@
-# ADR-141: Deliberate Engine Fork — c0wrk Owns the Agent Engine Cycle Code
+# ADR-142: Deliberate Engine Fork — c0wrk Owns the Agent Engine Cycle Code
 
 ## Status
 
@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-After the fl1nt extraction (ADR-140, release window №1), c0wrk's dependency on sp4rk collapsed to exactly the engine packages: `sp4rk/agent` (the executor loop with step limits, circuit breakers and the tool-call watchdog, verify-on-edit, the LLM dump/logging/model-override callers, sub-agent launching), `sp4rk/agent/router`, `sp4rk/agent/reflector` and `sp4rk/orchestration` (conductor, blackboard, checkpointer, DAG, persistent blackboard, step dump tracker). 114 c0wrk files import them.
+After the fl1nt extraction (ADR-141, release window №1), c0wrk's dependency on sp4rk collapsed to exactly the engine packages: `sp4rk/agent` (the executor loop with step limits, circuit breakers and the tool-call watchdog, verify-on-edit, the LLM dump/logging/model-override callers, sub-agent launching), `sp4rk/agent/router`, `sp4rk/agent/reflector` and `sp4rk/orchestration` (conductor, blackboard, checkpointer, DAG, persistent blackboard, step dump tracker). 114 c0wrk files import them.
 
 That engine surface was never framework-shaped. It grew through the cross-repo development cycle (ADR-031): c0wrk-specific features were contributed INTO sp4rk because that was where the code lived — `Executor.AddNonCacheableTools`, `WithResumeSteps`, `SetToolCallTimeout`/`SetToolCallTimeoutExempt`, the `ConductorConfig` fields for streaming, stop tools and verify-on-edit. sp4rk's engine API is shaped by one consumer, and that consumer is not an sp4rk user — it is this app.
 
@@ -15,7 +15,7 @@ Two forces make the remaining arrangement wrong:
 1. **Release-window cadence.** Every c0wrk-driven engine change requires an sp4rk commit, push, re-publish and a `make bump` pin advance in c0wrk (the ADR-031 cycle). The app's iteration speed on its own core loop is bounded by a publishing ritual that exists for external consumers c0wrk does not have.
 2. **Single-owner seam.** The adapter layer (`core/router_adapter.go`, `core/reflector_adapter.go`, the `core/conductor.go` integration wrapping `orchestration.Conductor`) exists only because the engine and the host lived in different modules. Every behavioral question has two documentation homes — the sp4rk spec (canonical, linked from c0wrk's domain specs) and the c0wrk integration spec — and they drift.
 
-Meanwhile the type surface is already shared: since ADR-140 the step/result types, executor-facing interfaces (`LLMCaller`, `ToolExecutor`, `ContextManager`), the `Events` contract, HITL hooks and the finish tool all live in `fl1nt/agent`, and sp4rk's engine consumes them through a thin alias layer. A copy of the engine code into c0wrk preserves type identity with both fl1nt and (temporarily) sp4rk — nothing needs to be re-typed.
+Meanwhile the type surface is already shared: since ADR-141 the step/result types, executor-facing interfaces (`LLMCaller`, `ToolExecutor`, `ContextManager`), the `Events` contract, HITL hooks and the finish tool all live in `fl1nt/agent`, and sp4rk's engine consumes them through a thin alias layer. A copy of the engine code into c0wrk preserves type identity with both fl1nt and (temporarily) sp4rk — nothing needs to be re-typed.
 
 ## Decision
 
@@ -64,8 +64,8 @@ Negative (accepted):
 ## Alternatives Considered
 
 - **Keep consuming the published sp4rk engine.** Rejected: the ADR-031 release window was the bottleneck being removed; nothing else in this decision is unachievable under it, but everything is slower.
-- **Move the engine down into fl1nt.** Rejected: ADR-140's own boundary rule — a package that needs a router, a tool registry or an executor loop is engine material, not leaf material. fl1nt stays the floor, not the middle.
+- **Move the engine down into fl1nt.** Rejected: ADR-141's own boundary rule — a package that needs a router, a tool registry or an executor loop is engine material, not leaf material. fl1nt stays the floor, not the middle.
 - **Delete the engine from sp4rk and make c0wrk the only home.** Rejected: sp4rk's mission is a framework for external consumers; its engine stays published. This fork copies; it does not take.
 - **Re-export the forked packages from sp4rk (shared root).** Rejected: re-creates exactly the versioned-seam problem the fork removes, with an extra repository in the loop.
 
-Related: [ADR-140](./140-fl1nt-extraction.md) (the primitives floor both engines stand on), [ADR-031](./031-gowork-repo-root.md) (the cycle this fork retires for the engine), [ADR-008](./008-backend-sp4rk-direct-import.md) (no re-export layers — honored by wiring imports directly at the forked packages).
+Related: [ADR-141](./141-fl1nt-extraction.md) (the primitives floor both engines stand on), [ADR-031](./031-gowork-repo-root.md) (the cycle this fork retires for the engine), [ADR-008](./008-backend-sp4rk-direct-import.md) (no re-export layers — honored by wiring imports directly at the forked packages).
