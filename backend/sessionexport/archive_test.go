@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -286,8 +287,6 @@ func TestOpenRefusesZipSlipNames(t *testing.T) {
 		"images/../evil.txt",
 		"../evil.txt",
 		"/abs/evil.txt",
-		"images/..\\evil.txt",
-		"images/C:/evil.txt",
 	} {
 		var buf bytes.Buffer
 		zw := zip.NewWriter(&buf)
@@ -306,6 +305,198 @@ func TestOpenRefusesZipSlipNames(t *testing.T) {
 			t.Fatalf("expected zip-slip refusal for %q", name)
 		}
 	}
+}
+
+// patchPlatformForbiddenNameChars overrides the platform filename rule for
+// the duration of the test — the same pattern as maxTotalUncompressed — so
+// the Windows rule runs deterministically on any OS.
+func patchPlatformForbiddenNameChars(t *testing.T, chars string) {
+	t.Helper()
+	old := platformForbiddenNameChars
+	platformForbiddenNameChars = chars
+	t.Cleanup(func() { platformForbiddenNameChars = old })
+}
+
+// writePlatformHostileArchive builds a minimal archive whose workspace/
+// subtree carries the two names a Windows filesystem cannot write.
+func writePlatformHostileArchive(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	writeFile := func(name, body string) {
+		t.Helper()
+		f, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		if _, err := f.Write([]byte(body)); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	writeFile(ManifestFileName, `{"schema_version":1,"counts":{}}`)
+	writeFile("workspace/report_10:30.md", "colon")
+	writeFile(`workspace/weird\name.txt`, "backslash")
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// TestPlatformHostileNamesWarnAndSkip pins the warning class: names this
+// platform cannot write stay contained and must not refuse the archive —
+// open warns, restore skips — while the security classes keep refusing.
+func TestPlatformHostileNamesWarnAndSkip(t *testing.T) {
+	patchPlatformForbiddenNameChars(t, `\:`)
+	data := writePlatformHostileArchive(t)
+
+	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("platform-hostile names must not refuse the archive: %v", err)
+	}
+	for _, name := range []string{`"workspace/report_10:30.md"`, `"workspace/weird\\name.txt"`} {
+		found := false
+		for _, w := range a.Warnings() {
+			if strings.Contains(w, name) && strings.Contains(w, "skipped") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("open-time warning for %s missing: %v", name, a.Warnings())
+		}
+	}
+
+	root := t.TempDir()
+	restored, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+	if err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	if restored != 0 {
+		t.Fatalf("restored %d hostile-name entries, want 0", restored)
+	}
+	if len(warnings) != 2 {
+		t.Fatalf("restore warnings = %v, want one skip per entry", warnings)
+	}
+}
+
+// TestPlatformHostileNamesImportOnPosix pins the POSIX rule: a filesystem
+// that writes colons and backslashes imports such entries as ordinary
+// files, byte-for-byte, with no warnings — the export-as-is round trip.
+func TestPlatformHostileNamesImportOnPosix(t *testing.T) {
+	patchPlatformForbiddenNameChars(t, "")
+	data := writePlatformHostileArchive(t)
+
+	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	for _, w := range a.Warnings() {
+		if strings.Contains(w, "cannot write") {
+			t.Fatalf("POSIX platform must not warn about colon/backslash names: %v", a.Warnings())
+		}
+	}
+
+	root := t.TempDir()
+	restored, restoredWarnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+	if err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	if restored != 2 || len(restoredWarnings) != 0 {
+		t.Fatalf("restored = %d, warnings = %v, want both entries restored cleanly", restored, restoredWarnings)
+	}
+	// The backslash is a literal filename character on POSIX — it must not
+	// go through filepath.Join (gocritic), which is exactly the point under
+	// test.
+	sep := string(filepath.Separator)
+	for name, want := range map[string]string{
+		WorkspaceDirName + sep + "report_10:30.md": "colon",
+		WorkspaceDirName + sep + `weird\name.txt`:  "backslash",
+	} {
+		got, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatalf("restored file %s missing: %v", name, err)
+		}
+		if string(got) != want {
+			t.Fatalf("restored file %s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestSnapshotRejectsCorruptTables pins the parse-path refusals: a table
+// entry that does not parse must fail the snapshot with a message naming
+// the table — never a silent partial import or a bare json error — and a
+// missing session.json refuses as a malformed manifest.
+func TestSnapshotRejectsCorruptTables(t *testing.T) {
+	writeCorruptArchive := func(t *testing.T, entry, body string) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		writeFile := func(name, content string) {
+			t.Helper()
+			f, err := zw.Create(name)
+			if err != nil {
+				t.Fatalf("create %s: %v", name, err)
+			}
+			if _, err := f.Write([]byte(content)); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+		}
+		writeFile(ManifestFileName, `{"schema_version":1,"counts":{}}`)
+		writeFile(SessionFileName, `{"name":"S","created_at":"2026-01-01T00:00:00Z"}`)
+		writeFile(entry, body)
+		if err := zw.Close(); err != nil {
+			t.Fatalf("close zip: %v", err)
+		}
+		return buf.Bytes()
+	}
+
+	for _, tc := range []struct {
+		name    string
+		entry   string
+		body    string
+		wantErr string
+	}{
+		{"corrupt messages", MessagesFileName, "{\"role\":\"user\"\n", "messages.jsonl does not parse"},
+		{"corrupt tasks", TasksFileName, "{\"tasks\":", "tasks.json does not parse"},
+		{"corrupt task steps", TaskStepsFileName, "{not json}\n", "task_steps.jsonl does not parse"},
+		{"corrupt work dirs", WorkDirsFileName, "[1,2\n", "work_dirs.jsonl does not parse"},
+		{"corrupt review", ReviewFileName, "{\"has_state\":", "review.json does not parse"},
+		{"corrupt optional table", TerminalFileName, "nope\n", "terminal_commands.jsonl does not parse"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := writeCorruptArchive(t, tc.entry, tc.body)
+			a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				t.Fatalf("OpenArchive: %v", err)
+			}
+			if _, err := a.Snapshot(); err == nil {
+				t.Fatalf("expected %s corruption to fail the snapshot", tc.entry)
+			} else if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error should name the offending table: %v", err)
+			}
+		})
+	}
+
+	t.Run("missing session.json", func(t *testing.T) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		f, err := zw.Create(ManifestFileName)
+		if err != nil {
+			t.Fatalf("create manifest: %v", err)
+		}
+		if _, err := f.Write([]byte(`{"schema_version":1,"counts":{}}`)); err != nil {
+			t.Fatalf("write manifest: %v", err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatalf("close zip: %v", err)
+		}
+		a, err := OpenArchive(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+		if err != nil {
+			t.Fatalf("OpenArchive: %v", err)
+		}
+		if _, err := a.Snapshot(); !errors.Is(err, ErrMalformedManifest) {
+			t.Fatalf("missing session.json must refuse as %v, got: %v", ErrMalformedManifest, err)
+		}
+	})
 }
 
 func TestOpenWarnsOnUnknownEntry(t *testing.T) {
@@ -420,13 +611,16 @@ func TestMirrorTreeSkipsSymlinks(t *testing.T) {
 }
 
 func TestValidateEntryName(t *testing.T) {
-	ok := []string{"manifest.json", "images/a.png", "dumps/steps/s.jsonl.zst"}
+	// Platform-hostile filename characters (`:`, `\` on Windows) are the
+	// warning class, not the zip-slip class — every POSIX-writable weird
+	// name passes the security guard on every platform.
+	ok := []string{"manifest.json", "images/a.png", "dumps/steps/s.jsonl.zst", "a:b", `a\b`}
 	for _, name := range ok {
 		if _, err := validateEntryName(name); err != nil {
 			t.Errorf("validateEntryName(%q) = %v, want nil", name, err)
 		}
 	}
-	bad := []string{"", "a\\b", "a:b", "/a", "a/./b", "a/../b", "..", "a/", strings.Repeat("x", 3) + "\x00"}
+	bad := []string{"", "/a", "a/./b", "a/../b", "..", "a/", strings.Repeat("x", 3) + "\x00"}
 	for _, name := range bad {
 		if _, err := validateEntryName(name); err == nil {
 			t.Errorf("validateEntryName(%q) = nil, want error", name)

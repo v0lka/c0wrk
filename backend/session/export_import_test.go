@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -881,5 +882,112 @@ func TestImportRenamesDanglingHistoryBookmarks(t *testing.T) {
 	}
 	if !warned {
 		t.Fatalf("renamed dangling key not warned: %v", result.Warnings)
+	}
+}
+
+// TestImportWarnsAndDropsInvalidReviewStatus pins the review-state guard: a
+// status outside the review_state CHECK ('active','submitted','approved')
+// must warn and drop the state row instead of aborting the whole import
+// with a bare driver error mid-transaction — the comments still import.
+func TestImportWarnsAndDropsInvalidReviewStatus(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	snap := &sessionexport.Snapshot{
+		Session: sessionexport.SessionRow{
+			Name: "Bad review status", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+		},
+		Review: &sessionexport.ReviewSnapshot{
+			HasState: true, Status: "bogus", UpdatedAt: ts20260102,
+			Comments: []sessionexport.ReviewCommentRow{
+				{Kind: "general", Body: "note", CreatedAt: ts20260102},
+			},
+		},
+	}
+	result, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, snap.Review)
+	})
+	if err != nil {
+		t.Fatalf("invalid review status must warn, not fail the import: %v", err)
+	}
+	warned := false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, `review status "bogus"`) {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("warning should name the offending status: %v", result.Warnings)
+	}
+
+	// The CHECK-constrained state row is dropped...
+	var stateRows int
+	if err := store.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM review_state WHERE session_id = ?`, result.SessionID).Scan(&stateRows); err != nil {
+		t.Fatalf("count review state rows: %v", err)
+	}
+	if stateRows != 0 {
+		t.Fatalf("review state rows = %d, want 0 — the invalid status must not land", stateRows)
+	}
+	// ...while the comments still import.
+	rev, err := reviewStore.GetReview(ctx, result.SessionID)
+	if err != nil {
+		t.Fatalf("GetReview: %v", err)
+	}
+	if rev.GeneralComment != "note" {
+		t.Fatalf("general comment = %q, want the imported comment", rev.GeneralComment)
+	}
+}
+
+// TestImportSnapshotIsAtomic pins the transaction boundary: a failure after
+// rows have been inserted (the review import runs last, inside the same
+// transaction) must leave nothing behind — no session, no messages, no
+// review rows.
+func TestImportSnapshotIsAtomic(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	snap := &sessionexport.Snapshot{
+		Session: sessionexport.SessionRow{
+			Name: "Atomic", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+		},
+		Messages: []sessionexport.MessageRow{
+			{SourceID: 1, Role: "user", Content: "hello", Metadata: []byte("{}"), CreatedAt: ts20260102},
+		},
+		Review: &sessionexport.ReviewSnapshot{
+			HasState: true, Status: "active", UpdatedAt: ts20260102,
+			Comments: []sessionexport.ReviewCommentRow{
+				{Kind: "general", Body: "note", CreatedAt: ts20260102},
+			},
+		},
+	}
+	_, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		if dst == "" {
+			return reviewStore.ImportReviewTx(ctx, tx, dst, snap.Review)
+		}
+		return errors.New("seeded review failure")
+	})
+	if err == nil {
+		t.Fatal("expected the seeded review failure to fail the import")
+	}
+	if !strings.Contains(err.Error(), "import review") {
+		t.Fatalf("error should trace to the review import: %v", err)
+	}
+
+	for _, check := range []struct{ table, what string }{
+		{"sessions", "sessions"},
+		{"session_messages", "messages"},
+		{"review_state", "review state"},
+		{"review_comments", "review comments"},
+	} {
+		var n int
+		if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+check.table).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", check.what, err)
+		}
+		if n != 0 {
+			t.Fatalf("%s rows = %d after the failed import, want 0 — the transaction must roll back", check.what, n)
+		}
 	}
 }

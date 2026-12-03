@@ -3,13 +3,22 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
-const { pickMock, inspectMock, importMock, createProjectMock, addProjectMock } = vi.hoisted(() => ({
-  pickMock: vi.fn(),
-  inspectMock: vi.fn(),
-  importMock: vi.fn(),
-  createProjectMock: vi.fn(),
-  addProjectMock: vi.fn(),
-}))
+const { pickMock, inspectMock, importMock, createProjectMock, addProjectMock, storeState, defaultProjects } = vi.hoisted(() => {
+  const projects = () => [
+    { id: 'p1', name: 'Other', is_no_project: false },
+    { id: 'p2', name: 'Archive Project', is_no_project: false },
+    { id: '__no_project__', name: 'No Project', is_no_project: true },
+  ]
+  return {
+    pickMock: vi.fn(),
+    inspectMock: vi.fn(),
+    importMock: vi.fn(),
+    createProjectMock: vi.fn(),
+    addProjectMock: vi.fn(),
+    defaultProjects: projects,
+    storeState: { projects: projects() as unknown[], addProject: undefined as unknown },
+  }
+})
 vi.mock('@/api/sessionTransfer', () => ({
   pickSessionArchive: pickMock,
   inspectSessionArchive: inspectMock,
@@ -26,14 +35,7 @@ vi.mock('@/api/projects', () => ({
 }))
 vi.mock('@/stores/projectStore', () => ({
   useProjectStore: (selector: (s: { projects: unknown[]; addProject: unknown }) => unknown) =>
-    selector({
-      projects: [
-        { id: 'p1', name: 'Other', is_no_project: false },
-        { id: 'p2', name: 'Archive Project', is_no_project: false },
-        { id: '__no_project__', name: 'No Project', is_no_project: true },
-      ],
-      addProject: addProjectMock,
-    }),
+    selector(storeState),
 }))
 
 import { SessionImportDialog } from './SessionImportDialog'
@@ -96,6 +98,8 @@ beforeEach(() => {
   importMock.mockReset()
   createProjectMock.mockReset()
   addProjectMock.mockReset()
+  storeState.projects = defaultProjects()
+  storeState.addProject = addProjectMock
 })
 
 afterEach(() => {
@@ -145,6 +149,38 @@ describe('SessionImportDialog', () => {
     expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p2', INSPECT.options)
     expect(onImported).toHaveBeenCalledWith('new-s', 'p2')
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('a projects-list refresh does not override the auto-selected target', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    const root = renderDialog({})
+    await settle()
+    expect(findSelect()!.value).toBe('p2')
+
+    // A better name-match arriving first (what a projects refresh would
+    // deliver) must not re-run the prefill while the dialog is open — the
+    // user is the only one who changes the target after the initial pick.
+    storeState.projects = [{ id: 'p9', name: 'Archive Project', is_no_project: false }, ...defaultProjects()]
+    await act(async () => {
+      root.render(<SessionImportDialog open onImported={() => {}} onOpenChange={() => {}} />)
+      await Promise.resolve()
+    })
+    expect(findSelect()!.value).toBe('p2')
+  })
+
+  it('the review phase surfaces archive warnings and the work-dirs note', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue({
+      ...INSPECT,
+      counts: { messages: 3, tasks: 1, work_dirs: 2 },
+      warnings: ['unknown entry ignored: junk.bin'],
+    })
+    renderDialog({})
+    await settle()
+    expect(document.body.textContent).toContain('unknown entry ignored: junk.bin')
+    expect(document.body.textContent).toContain('2 work directories')
+    expect(document.body.textContent).toContain('exporting machine')
   })
 
   it('no name match falls back to create-new with the archive name prefilled', async () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
@@ -128,10 +128,15 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
 
   // Preselect the project whose NAME matches the archive's source project;
   // no match → the new-project choice with the source name prefilled. A
-  // caller prefill applies only when there is no name match. Skipped once a
-  // retry owns an already-created target project.
+  // caller prefill applies only when there is no name match. Runs exactly
+  // once per picked archive — a projects-list refresh while the dialog is
+  // open must not override a target the user already changed. Skipped once
+  // a retry owns an already-created target project.
+  const prefilledForRef = useRef<SessionArchiveInspect | null>(null)
   useEffect(() => {
     if (!open || !inspect || createdProjectId || fixedTarget != null) return
+    if (prefilledForRef.current === inspect) return
+    prefilledForRef.current = inspect
     const matched = realProjects.find((p) => p.name === inspect.source_project_name)
     if (matched) {
       setTargetId(matched.id)
@@ -155,6 +160,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
     setError(null)
     setWarnings([])
     setSelection(defaultExportOptions)
+    prefilledForRef.current = null
   }, [])
 
   const handleClose = (o: boolean) => {
@@ -283,6 +289,21 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
                 {inspect.model && <span>{inspect.model}</span>}
               </div>
             </div>
+
+            {inspect.warnings && inspect.warnings.length > 0 && (
+              <div className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-2">
+                {inspect.warnings.map((w, i) => (
+                  <p key={i} className="text-xs text-warning">{w}</p>
+                ))}
+              </div>
+            )}
+            {(inspect.counts['work_dirs'] ?? 0) > 0 && (
+              <p className="text-xs text-warning" data-testid="import-work-dirs-note">
+                The archive carries {inspect.counts['work_dirs']} work{' '}
+                {inspect.counts['work_dirs'] === 1 ? 'directory' : 'directories'} — they import as-is and may
+                point at paths from the exporting machine.
+              </p>
+            )}
 
             {fixedTarget == null && (
               <div className="space-y-1">

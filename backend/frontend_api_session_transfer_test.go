@@ -180,16 +180,25 @@ func (h *transferHarness) seedOptionalTables(t *testing.T) {
 func TestSessionTransferRefusesWhenGateClosed(t *testing.T) {
 	h := newTransferHarness(t, false)
 
+	// Every refusal must be the gate's own, not an incidental lookup
+	// failure — assert the message names the experimental gate (ADR-140
+	// Decision 8), the way the unknown-project test names its refusal.
 	if _, err := h.api.InspectSessionArchive("whatever.zip"); err == nil {
 		t.Fatal("inspect must refuse while the experimental gate is off")
+	} else if !strings.Contains(err.Error(), "experimental") {
+		t.Fatalf("inspect refusal should name the experimental gate: %v", err)
 	}
 	if _, err := h.api.ImportSessionArchive("whatever.zip", h.projectID, sessionexport.Options{}); err == nil {
 		t.Fatal("import must refuse while the experimental gate is off")
+	} else if !strings.Contains(err.Error(), "experimental") {
+		t.Fatalf("import refusal should name the experimental gate: %v", err)
 	}
 	// The newly-permitted No Project target is gated identically — the gate
 	// fires before any project resolution (ADR-140 Decision 8).
 	if _, err := h.api.ImportSessionArchive("whatever.zip", project.NoProjectID, sessionexport.Options{}); err == nil {
 		t.Fatal("import into No Project must refuse while the experimental gate is off")
+	} else if !strings.Contains(err.Error(), "experimental") {
+		t.Fatalf("No Project import refusal should name the experimental gate: %v", err)
 	}
 	if _, err := h.api.SessionExportFileName(h.sessionID); err == nil {
 		t.Fatal("file-name lookup must refuse while the experimental gate is off")
@@ -197,8 +206,6 @@ func TestSessionTransferRefusesWhenGateClosed(t *testing.T) {
 	if err := h.api.ExportSessionToFile(h.sessionID, sessionexport.Options{}, filepath.Join(t.TempDir(), "out.zip")); err == nil {
 		t.Fatal("export must refuse while the experimental gate is off")
 	}
-	var want *string
-	_ = want // no sentinel — the refusal text names the gate
 }
 
 func TestSessionExportToFileAndInspect(t *testing.T) {

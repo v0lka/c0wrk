@@ -245,7 +245,21 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 	}
 
 	// 6. Review buffer — same transaction, all-or-nothing with the import.
+	// The review_state.status CHECK ('active','submitted','approved') is
+	// validated here rather than refused up front: an unknown status is a
+	// warnable archive quirk, not a fatal one — the CHECK-constrained state
+	// row is dropped (the comments, whose kind CHECK the constraints
+	// validator gates, still import) and the warning names the value. The
+	// mutation is deliberate: the RPC's reviewImporter closure shares this
+	// ReviewSnapshot pointer, so the dropped state stays dropped inside the
+	// transaction too.
 	if snap.Review != nil && reviewImport != nil {
+		switch snap.Review.Status {
+		case "active", "submitted", "approved":
+		default:
+			warn(fmt.Sprintf("archive review status %q is not one of active/submitted/approved — the review state is dropped, comments still import", snap.Review.Status))
+			snap.Review.HasState = false
+		}
 		if err := reviewImport(ctx, tx, newSessionID); err != nil {
 			return nil, fmt.Errorf("import review: %w", err)
 		}

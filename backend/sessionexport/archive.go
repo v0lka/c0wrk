@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -329,14 +330,37 @@ func countSteps(tasks []TaskSnapshot) int {
 	return n
 }
 
+// platformForbiddenNameChars holds the filename characters this platform
+// cannot write (Windows forbids colons and backslashes in names; POSIX
+// filesystems accept both). Such names are not zip-slip — they stay
+// contained on every platform — so they are the warning class, not the
+// refusal class: an entry carrying one is skipped at restore with a warning
+// instead of poisoning the whole archive (an archive exported on POSIX may
+// legitimately carry a file named report_10:30.md). A variable only so the
+// platform-class tests can exercise the Windows rule on any OS; production
+// never writes it.
+var platformForbiddenNameChars = func() string {
+	if runtime.GOOS == "windows" {
+		return `\:`
+	}
+	return ""
+}()
+
+// entryNamePlatformLegal reports whether name only uses characters this
+// platform can put in a filename.
+func entryNamePlatformLegal(name string) bool {
+	return !strings.ContainsAny(name, platformForbiddenNameChars)
+}
+
 // validateEntryName enforces the zip-slip guard: relative slash-separated
-// paths only, no traversal or empty components, no backslash, NUL, or colon
-// (drive letters / NTFS streams). Returns the cleaned name.
+// paths only, no traversal or empty components, no NUL. Platform-hostile
+// filename characters (`:`/`\` on Windows) are the separate warning class —
+// see entryNamePlatformLegal. Returns the cleaned name.
 func validateEntryName(name string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("%w: empty entry name", ErrEntryName)
 	}
-	if strings.ContainsAny(name, "\\\x00:") {
+	if strings.ContainsRune(name, '\x00') {
 		return "", fmt.Errorf("%w: %q contains a forbidden character", ErrEntryName, name)
 	}
 	if strings.HasPrefix(name, "/") {
@@ -478,6 +502,10 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 		name, err := validateEntryName(f.Name)
 		if err != nil {
 			return nil, err
+		}
+		if !entryNamePlatformLegal(name) {
+			a.warnings = append(a.warnings, fmt.Sprintf(
+				"entry %q uses a file name this platform cannot write; it will be skipped on import", name))
 		}
 		if !f.FileInfo().Mode().IsRegular() {
 			return nil, fmt.Errorf("%w: %q (mode %s)", ErrSymlinkEntry, name, f.FileInfo().Mode())
@@ -707,6 +735,10 @@ func (a *Archive) RestoreFiles(root string, dsts map[string]string) (restored in
 		kind, rel := classifyEntry(name)
 		dst := dsts[kindDirName(kind)]
 		if dst == "" {
+			continue
+		}
+		if !entryNamePlatformLegal(name) {
+			warnings = append(warnings, "entry "+name+" skipped: file name not supported on this platform")
 			continue
 		}
 		target := filepath.Join(dst, filepath.FromSlash(rel))
