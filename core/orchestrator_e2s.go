@@ -11,11 +11,11 @@ import (
 	"github.com/v0lka/c0wrk/core/e2s"
 	"github.com/v0lka/c0wrk/core/prompts"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/skills"
+	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/sp4rk/agent/router"
 	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/skills"
-	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // ErrE2SGoalConflict is returned when a send sets both E2S and Goal: the two

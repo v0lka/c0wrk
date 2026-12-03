@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // testModelDirName mirrors the leaf of core.EmbeddedModelRelativePath

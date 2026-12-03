@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/internal/securehttp"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // progressInterval is the minimum interval between progress callbacks. It keeps

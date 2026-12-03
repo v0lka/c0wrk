@@ -8,8 +8,8 @@ import (
 	"errors"
 	"testing"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // platformShellJudgeCases drives the REAL posh_exec judge for the canonical

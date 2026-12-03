@@ -28,10 +28,10 @@ import (
 	"github.com/v0lka/c0wrk/core/workspace"
 	"github.com/v0lka/c0wrk/internal/gittest"
 
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/memory"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/memory"
+	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // wtHarness wires a real FrontendAPI + session manager over a real git

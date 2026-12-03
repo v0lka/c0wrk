@@ -19,9 +19,9 @@ import (
 	chromem "github.com/philippgille/chromem-go"
 
 	"github.com/v0lka/c0wrk/core/vectorindex/lexical"
-	"github.com/v0lka/sp4rk/ignore"
+	"github.com/v0lka/fl1nt/ignore"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 var sanitizeRe = regexp.MustCompile(`[^a-zA-Z0-9_-]`)

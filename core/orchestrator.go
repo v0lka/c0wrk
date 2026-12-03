@@ -26,18 +26,19 @@ import (
 	"github.com/v0lka/c0wrk/core/research"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
+	sdkmemory "github.com/v0lka/fl1nt/memory"
+	"github.com/v0lka/fl1nt/safeio"
+	"github.com/v0lka/fl1nt/skills"
+	"github.com/v0lka/fl1nt/strutil"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
+	sdkagent "github.com/v0lka/sp4rk/agent"
 	"github.com/v0lka/sp4rk/agent/reflector"
 	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/llm"
-	sdkmemory "github.com/v0lka/sp4rk/memory"
 	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/safeio"
-	"github.com/v0lka/sp4rk/skills"
-	"github.com/v0lka/sp4rk/strutil"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
 )
 
 type planModeKeyType struct{}
@@ -394,9 +395,9 @@ type Orchestrator struct {
 
 	// verifyOnEdit is the edit-verification runner (delta on
 	// OrchestratorDeps.VerifyOnEdit: specs/domains/verify-on-edit.md); nil default.
-	verifyOnEdit agent.EditVerifyRunner
+	verifyOnEdit sdkagent.EditVerifyRunner
 	// verifyOnEditMaxOutputChars caps the verification output injected into
-	// context; 0 falls back to agent.DefaultVerifyOnEditCap.
+	// context; 0 falls back to sdkagent.DefaultVerifyOnEditCap.
 	verifyOnEditMaxOutputChars int
 
 	// validateModelOverride threads OrchestratorDeps.ValidateModelOverride into
@@ -685,10 +686,10 @@ type OrchestratorDeps struct {
 	// VerifyOnEdit arms the mechanical edit-verification hook (executor.verify_on_edit
 	// — specs/domains/verify-on-edit.md): the user-configured command runs after each
 	// successful write_file/edit_file as a system observation. Nil disables.
-	VerifyOnEdit agent.EditVerifyRunner
+	VerifyOnEdit sdkagent.EditVerifyRunner
 
 	// VerifyOnEditMaxOutputChars caps the verification output injected into
-	// context; 0 falls back to agent.DefaultVerifyOnEditCap.
+	// context; 0 falls back to sdkagent.DefaultVerifyOnEditCap.
 	VerifyOnEditMaxOutputChars int
 
 	// ValidateModelOverride fail-closes a delegation's composite
@@ -2378,7 +2379,7 @@ func (o *Orchestrator) recordConversationOutcome(ctx context.Context, message st
 		// Failure-mode guard: tool-call syntax printed as text is a stuck-model artifact,
 		// not an answer — record a failure note so routing sees an honest failure.
 		assistantContent := result.Output
-		if agent.DetectToolCallSyntaxInContent(assistantContent) {
+		if sdkagent.DetectToolCallSyntaxInContent(assistantContent) {
 			assistantContent = HistoryNoteFailed("task ended in failure-mode: model printed tool-call syntax as text instead of using tool_use blocks")
 		}
 		o.appendHistory(message, userMsg,
@@ -2403,7 +2404,7 @@ func (o *Orchestrator) recordResumeOutcome(ctx context.Context, bb orchestration
 	switch {
 	case (err == nil || errors.Is(err, orchestration.ErrExecutionIncomplete)) && result != nil:
 		assistantContent := result.Output
-		if agent.DetectToolCallSyntaxInContent(assistantContent) {
+		if sdkagent.DetectToolCallSyntaxInContent(assistantContent) {
 			assistantContent = HistoryNoteFailed("task ended in failure-mode: model printed tool-call syntax as text instead of using tool_use blocks")
 		}
 		o.appendHistory("",

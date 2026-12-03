@@ -3,7 +3,7 @@ package session
 import (
 	"context"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // JudgeContext enriches a context with the session's security context for an

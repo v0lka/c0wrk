@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // --- planStepEventTranslator tests ---
@@ -70,7 +70,7 @@ var _ agent.ToolResultKindEvents = (*planStepEventTranslator)(nil)
 // TestPlanStepEventTranslator_ToolResultWithKind_ForwardsToKindAwareScopedEmitter
 // pins the translator's half of ADR-137: the executor checks the OUTERMOST
 // emitter (the translator, handed to the plan-step executor via
-// agent.WithEvents) for the kind seam, so the translator must both implement
+// sdkagent.WithEvents) for the kind seam, so the translator must both implement
 // it and hand the class to the kind-aware scoped copy — exactly one kind
 // call on the scoped emitter, never the base call, nothing on the root
 // (plan-step lifecycle events go to the root; tool results do not).

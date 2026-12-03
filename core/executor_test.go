@@ -7,9 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	tools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	tools "github.com/v0lka/fl1nt/tools"
+	sdkagent "github.com/v0lka/sp4rk/agent"
 )
 
 // Tests use shared mock types from testhelpers_test.go:
@@ -58,7 +59,7 @@ func TestExecutor_BasicReActFlow(t *testing.T) {
 		taskDefinition: "Find the answer",
 	}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Find the answer",
@@ -119,7 +120,7 @@ func TestExecutor_DirectFinish(t *testing.T) {
 	mockTools := &mockToolExecutor{results: make(map[string]tools.ToolResult)}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{Task: "Simple question"}
 
@@ -197,7 +198,7 @@ func TestExecutor_MaxStepsReached(t *testing.T) {
 	}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 3, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 3, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Never-ending task",
@@ -251,7 +252,7 @@ func TestExecutor_ImplicitFinish(t *testing.T) {
 	mockTools := &mockToolExecutor{results: make(map[string]tools.ToolResult)}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{Task: "Simple question"}
 
@@ -317,7 +318,7 @@ func TestExecutor_CompactionTriggered(t *testing.T) {
 	}
 	mockCW := &mockContextManager{needsCompaction: true}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test compaction",
@@ -361,7 +362,7 @@ func TestExecutor_ToolDefinitionsIncludeFinish(t *testing.T) {
 	mockTools := &mockToolExecutor{results: make(map[string]tools.ToolResult)}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test",
@@ -423,7 +424,7 @@ func TestExecutor_NoDuplicateFinishTool(t *testing.T) {
 	mockTools := &mockToolExecutor{results: make(map[string]tools.ToolResult)}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	// Task includes finish tool (as would happen when toolRegistry.List() includes it)
 	task := TaskDefinition{
@@ -482,7 +483,7 @@ func TestExecutor_TextOnlyEndTurn_YieldsImmediately(t *testing.T) {
 	mockEm := &mockEmitter{}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithEvents(mockEm), agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithEvents(mockEm), sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Find the answer",
@@ -543,7 +544,7 @@ func TestExecutor_TextOnlyEndTurn_NoNudgeRetry(t *testing.T) {
 	mockTools := &mockToolExecutor{results: make(map[string]tools.ToolResult)}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Find the answer",
@@ -592,7 +593,7 @@ func TestExecutor_NudgeMechanism_NoNudgeWithoutTools(t *testing.T) {
 	mockTools := &mockToolExecutor{results: make(map[string]tools.ToolResult)}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	// Task with NO tools
 	task := TaskDefinition{
@@ -658,7 +659,7 @@ func TestExecutor_TextOnlyEndTurn_AfterToolCall_Yields(t *testing.T) {
 	}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Find something",
@@ -743,7 +744,7 @@ func TestExecutor_ReactiveCompaction_RejectTriggersCompact(t *testing.T) {
 		},
 	}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test reactive compaction on reject",
@@ -807,7 +808,7 @@ func TestExecutor_ReactiveCompaction_APIContextExceeded(t *testing.T) {
 	mockTools := &mockToolExecutor{results: make(map[string]tools.ToolResult)}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test reactive compaction on API error",
@@ -876,7 +877,7 @@ func TestExecutor_ReactiveCompaction_DoubleRejectFails(t *testing.T) {
 		},
 	}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test double reject failure",
@@ -921,7 +922,7 @@ func TestExecutor_ReactiveCompaction_NonContextErrorNotIntercepted(t *testing.T)
 	mockTools := &mockToolExecutor{results: make(map[string]tools.ToolResult)}
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test non-context error propagation",
@@ -974,7 +975,7 @@ func TestExecutor_SuppressAssistantEvents_True(t *testing.T) {
 	mockEm := &mockEmitter{}
 
 	// Create executor with suppressAssistantEvents = true
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithEvents(mockEm), agent.WithSuppressAssistantEvents(true), agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithEvents(mockEm), sdkagent.WithSuppressAssistantEvents(true), sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{Task: "Simple question"}
 
@@ -1018,7 +1019,7 @@ func TestExecutor_SuppressAssistantEvents_False(t *testing.T) {
 	mockEm := &mockEmitter{}
 
 	// Create executor with suppressAssistantEvents = false
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithEvents(mockEm), agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithEvents(mockEm), sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{Task: "Simple question"}
 
@@ -1112,7 +1113,7 @@ func TestExecutor_ToolResultBudget_HardCap(t *testing.T) {
 		MaxFillFraction: 0.3,
 	}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithToolResultBudget(budget), agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithToolResultBudget(budget), sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test budget",
@@ -1199,7 +1200,7 @@ func TestExecutor_ToolResultBudget_AdaptiveCap(t *testing.T) {
 		MaxFillFraction: 0.3,
 	}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithToolResultBudget(budget), agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithToolResultBudget(budget), sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test budget",
@@ -1283,7 +1284,7 @@ func TestExecutor_ToolResultBudget_SmallResultPassesThrough(t *testing.T) {
 		MaxFillFraction: 0.3,
 	}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithToolResultBudget(budget), agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithToolResultBudget(budget), sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test budget",
@@ -1368,7 +1369,7 @@ func TestExecutor_ToolResultBudget_FloorPreventsZeroCap(t *testing.T) {
 		MaxFillFraction: 0.3,
 	}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithToolResultBudget(budget), agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithToolResultBudget(budget), sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test budget",
@@ -1451,7 +1452,7 @@ func TestExecutor_ToolResultBudget_TruncationNotice(t *testing.T) {
 		MaxFillFraction: 0.3,
 	}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithToolResultBudget(budget), agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithToolResultBudget(budget), sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test budget",
@@ -1541,7 +1542,7 @@ func TestExecutor_ToolResultBudget_Disabled(t *testing.T) {
 	// Zero value budget = disabled
 	budget := agent.ToolResultBudget{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithToolResultBudget(budget), agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithToolResultBudget(budget), sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Test budget",
@@ -1604,7 +1605,7 @@ func TestExecutor_RepeatedToolCallCircuitBreaker(t *testing.T) {
 
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Write a file",
@@ -1712,7 +1713,7 @@ func TestExecutor_RepeatedToolCallResets(t *testing.T) {
 
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 
 	task := TaskDefinition{
 		Task: "Mixed tool calls",
@@ -1784,7 +1785,7 @@ func TestExecutor_PlanContextInLogs(t *testing.T) {
 
 	mockCW := &mockContextManager{}
 
-	executor := agent.NewExecutor(mockLLM, mockTools, 10, agent.WithCircuitBreaker(defaultCircuitBreakerConfig))
+	executor := sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 	executor.SetPlanContext("step_3", 3, 10)
 
 	task := TaskDefinition{

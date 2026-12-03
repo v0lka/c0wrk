@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // writeTree materializes files under a fresh workspace and returns its root.

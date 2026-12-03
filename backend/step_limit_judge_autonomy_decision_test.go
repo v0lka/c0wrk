@@ -5,8 +5,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
 )
 
 // TestAutonomyStepLimitDecisionData pins the auditable record built for an
@@ -16,10 +15,10 @@ import (
 // justification — the fields the frontend surfaces as the non-blocking
 // autonomy_decision notice (ASI10).
 func TestAutonomyStepLimitDecisionData(t *testing.T) {
-	req := sdktools.StepLimitJudgeRequest{
+	req := coretools.StepLimitJudgeRequest{
 		CurrentStep:   4,
 		MaxSteps:      4,
-		AbortCategory: sdktools.LoopBoundaryCircuitBreaker,
+		AbortCategory: coretools.LoopBoundaryCircuitBreaker,
 		AbortReason:   "fruitless detector tripped",
 	}
 	d := autonomyStepLimitDecisionData(req, agent.StepLimitDeny, "too many failed retries", config.SilentStepLimitAuto)
@@ -36,8 +35,8 @@ func TestAutonomyStepLimitDecisionData(t *testing.T) {
 	if d.Policy != config.SilentStepLimitAuto {
 		t.Errorf("Policy = %q, want %q", d.Policy, config.SilentStepLimitAuto)
 	}
-	if d.Category != sdktools.LoopBoundaryCircuitBreaker {
-		t.Errorf("Category = %q, want %q", d.Category, sdktools.LoopBoundaryCircuitBreaker)
+	if d.Category != coretools.LoopBoundaryCircuitBreaker {
+		t.Errorf("Category = %q, want %q", d.Category, coretools.LoopBoundaryCircuitBreaker)
 	}
 	if d.Reason != "fruitless detector tripped" {
 		t.Errorf("Reason = %q, want the circuit-breaker reason", d.Reason)
@@ -57,18 +56,18 @@ func TestAutonomyStepLimitDecisionData(t *testing.T) {
 // step-budget exhaustion (no circuit breaker) carries an empty Reason and the
 // "budget" category, so the notice does not invent a trigger.
 func TestAutonomyStepLimitDecisionData_BudgetHasNoReason(t *testing.T) {
-	req := sdktools.StepLimitJudgeRequest{
+	req := coretools.StepLimitJudgeRequest{
 		CurrentStep:   20,
 		MaxSteps:      20,
-		AbortCategory: sdktools.LoopBoundaryBudget,
+		AbortCategory: coretools.LoopBoundaryBudget,
 	}
 	d := autonomyStepLimitDecisionData(req, agent.StepLimitAllowMore, "fresh budget granted", config.SilentStepLimitAuto)
 
 	if d.Reason != "" {
 		t.Errorf("Reason = %q, want empty for a plain budget exhaustion", d.Reason)
 	}
-	if d.Category != sdktools.LoopBoundaryBudget {
-		t.Errorf("Category = %q, want %q", d.Category, sdktools.LoopBoundaryBudget)
+	if d.Category != coretools.LoopBoundaryBudget {
+		t.Errorf("Category = %q, want %q", d.Category, coretools.LoopBoundaryBudget)
 	}
 	if d.Verdict != string(agent.StepLimitAllowMore) {
 		t.Errorf("Verdict = %q, want %q", d.Verdict, agent.StepLimitAllowMore)

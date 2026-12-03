@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
+	sdkagent "github.com/v0lka/sp4rk/agent"
 )
 
 // captureLogger builds a slog.Logger that writes DEBUG-and-above records to a
@@ -22,7 +22,7 @@ func captureLogger(buf *bytes.Buffer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
-// loggingCallerTypeName is the concrete type produced by agent.NewLoggingLLMCaller
+// loggingCallerTypeName is the concrete type produced by sdkagent.NewLoggingLLMCaller
 // (*agent.loggingCaller). It is unexported in the agent package, so tests detect
 // the wrapper via reflection on the fully-qualified type name.
 const loggingCallerTypeName = "*agent.loggingCaller"
@@ -105,7 +105,7 @@ func TestCallerForStep_LoggingGatedOnLogger(t *testing.T) {
 }
 
 // dumpRecord mirrors agent.dumpEntry (unexported in the agent package) so tests
-// can decode the JSONL records produced by agent.NewDumpCaller.
+// can decode the JSONL records produced by sdkagent.NewDumpCaller.
 type dumpRecord struct {
 	Direction string `json:"direction"`
 	Error     string `json:"error,omitempty"`
@@ -135,8 +135,8 @@ func TestCallerForConductor_WritesSessionDumpOnError(t *testing.T) {
 	logger := captureLogger(&logBuf)
 
 	var sessionDump bytes.Buffer
-	loggedLLM := agent.NewLoggingLLMCaller(trackingCaller, "openai", logger)
-	loggedLLM = agent.NewDumpCaller(loggedLLM, &sessionDump, logger)
+	loggedLLM := sdkagent.NewLoggingLLMCaller(trackingCaller, "openai", logger)
+	loggedLLM = sdkagent.NewDumpCaller(loggedLLM, &sessionDump, logger)
 
 	deps := conductorDeps{
 		llm:            loggedLLM,
@@ -197,7 +197,7 @@ func TestCallerForConductor_WritesSessionDumpOnError(t *testing.T) {
 // independent of how the caller stack is assembled.
 func TestCallerForConductor_PassesThroughDepsLLM(t *testing.T) {
 	inner := &mockLLMCaller{}
-	loggedLLM := agent.NewLoggingLLMCaller(inner, "openai", slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	loggedLLM := sdkagent.NewLoggingLLMCaller(inner, "openai", slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 
 	deps := conductorDeps{
 		llm:            loggedLLM,

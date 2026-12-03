@@ -17,12 +17,12 @@ import (
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
 	"github.com/v0lka/c0wrk/core/prompts"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/memory"
+	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/memory"
 	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // The echo IsNudge flag (session/manager_execution.go) and the persisted

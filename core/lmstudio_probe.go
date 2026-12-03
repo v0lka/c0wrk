@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // rawModelEntry is one /models listing entry, kept as the server sent it:

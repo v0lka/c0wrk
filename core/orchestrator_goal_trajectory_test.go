@@ -9,10 +9,10 @@ import (
 
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	sdkagent "github.com/v0lka/sp4rk/agent"
 	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // ----------------------------------------------------------------------------
@@ -562,8 +562,8 @@ func TestRunGoalTurns_RejectionEmitsPersistentVerdictMessage(t *testing.T) {
 // suppresses in verifyOnEditForMode itself).
 func TestRunGoalTurns_VerifyOnEditArmedOnGoalTurns(t *testing.T) {
 	o := newVerificationTestOrchestrator()
-	o.verifyOnEdit = func(context.Context) agent.EditVerifyResult {
-		return agent.EditVerifyResult{}
+	o.verifyOnEdit = func(context.Context) sdkagent.EditVerifyResult {
+		return sdkagent.EditVerifyResult{}
 	}
 
 	var armed []bool

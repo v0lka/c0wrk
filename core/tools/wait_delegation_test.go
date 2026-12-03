@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // newWaitRegistry builds a registry with the given ids registered as async

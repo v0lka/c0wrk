@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/backend/session"
-	"github.com/v0lka/sp4rk/pathutil"
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 // terminalPathLookupTimeout bounds the session workspace lookup: read-only, but it

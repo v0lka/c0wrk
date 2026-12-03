@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // silentLogger returns a logger that discards all output. Tests assert behavior

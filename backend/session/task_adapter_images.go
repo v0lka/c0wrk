@@ -12,9 +12,9 @@ import (
 	"path/filepath"
 
 	"github.com/google/uuid"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // Step-image externalization at the persistence boundary: agent.Step.Images

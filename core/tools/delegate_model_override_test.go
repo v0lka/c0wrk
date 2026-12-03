@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // modelOverrideProfile builds a Subagent Profile carrying a `model:` override.

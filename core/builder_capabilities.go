@@ -3,8 +3,8 @@ package core
 import (
 	"maps"
 
-	sdkagents "github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/skills"
+	sdkagents "github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/skills"
 )
 
 // Builder-side capability plumbing for the skill and agent catalogs — the

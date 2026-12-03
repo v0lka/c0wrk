@@ -27,9 +27,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/v0lka/sp4rk/sysproc"
+	"github.com/v0lka/fl1nt/sysproc"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // Backend is the accelerator the runtime archive was built for, and the one

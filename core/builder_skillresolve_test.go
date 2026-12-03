@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/core/sdd"
-	"github.com/v0lka/sp4rk/skills"
+	"github.com/v0lka/fl1nt/skills"
 )
 
 // quietLogger returns a logger whose output is discarded. The skill-catalog

@@ -14,8 +14,8 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/session"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // stepLimitRecentEntries caps how many trailing execution-window entries are
@@ -81,7 +81,7 @@ const autonomyDecisionKindStepLimit = "step_limit"
 // without a human in the silent posture, so Mode is pinned to silent and the
 // step_limit sub-policy rides in Policy. Pure — no locks or I/O — so the
 // emitted fields are unit-testable without a live Manager/Application.
-func autonomyStepLimitDecisionData(req sdktools.StepLimitJudgeRequest, resp agent.StepLimitResponse, reasoning, policy string) coretools.AutonomyDecision {
+func autonomyStepLimitDecisionData(req coretools.StepLimitJudgeRequest, resp agent.StepLimitResponse, reasoning, policy string) coretools.AutonomyDecision {
 	return coretools.AutonomyDecision{
 		Kind:          autonomyDecisionKindStepLimit,
 		Mode:          coretools.AutonomyModeSilent,
@@ -116,7 +116,7 @@ func (app *Application) sessionRegistry(sessionID string) *coretools.ToolRegistr
 // resolveSilentStepLimitDecision is the seam-free core of the resolver, split
 // out so the gate and the fail-closed policy are unit-testable without a live
 // Manager/Application.
-func resolveSilentStepLimitDecision(ctx context.Context, autonomyMode string, sm coretools.SilentModeState, judge *sdktools.ToolJudge, req sdktools.StepLimitJudgeRequest) (agent.StepLimitResponse, string, bool) {
+func resolveSilentStepLimitDecision(ctx context.Context, autonomyMode string, sm coretools.SilentModeState, judge *coretools.ToolJudge, req coretools.StepLimitJudgeRequest) (agent.StepLimitResponse, string, bool) {
 	if autonomyMode != coretools.AutonomyModeSilent {
 		return agent.StepLimitDeny, "", false
 	}
@@ -165,12 +165,12 @@ func fixedStepLimitResponse(mode string) (agent.StepLimitResponse, string, bool)
 // the host-side evidence: the task context, the boundary position and category
 // (derived from the abort reason), and the execution-window trajectory (recent
 // steps digest, run counters, plan progress). Pure — no locks, no I/O.
-func buildStepLimitJudgeRequest(taskContext string, win session.ExecutionWindowSnapshot, currentStep, maxSteps int, abortReason string) sdktools.StepLimitJudgeRequest {
-	category := sdktools.LoopBoundaryBudget
+func buildStepLimitJudgeRequest(taskContext string, win session.ExecutionWindowSnapshot, currentStep, maxSteps int, abortReason string) coretools.StepLimitJudgeRequest {
+	category := coretools.LoopBoundaryBudget
 	if strings.TrimSpace(abortReason) != "" {
-		category = sdktools.LoopBoundaryCircuitBreaker
+		category = coretools.LoopBoundaryCircuitBreaker
 	}
-	return sdktools.StepLimitJudgeRequest{
+	return coretools.StepLimitJudgeRequest{
 		TaskContext:   taskContext,
 		PlanSnapshot:  renderPlanSnapshot(win),
 		CurrentStep:   currentStep,
@@ -178,7 +178,7 @@ func buildStepLimitJudgeRequest(taskContext string, win session.ExecutionWindowS
 		AbortCategory: category,
 		AbortReason:   abortReason,
 		RecentSteps:   recentStepDigests(win.Entries, stepLimitRecentEntries),
-		Metrics: sdktools.StepLimitMetrics{
+		Metrics: coretools.StepLimitMetrics{
 			Steps:            win.Counters.Steps,
 			ToolCalls:        win.Counters.ToolCalls,
 			ToolErrors:       win.Counters.ToolErrors,
@@ -210,16 +210,16 @@ func renderPlanSnapshot(win session.ExecutionWindowSnapshot) string {
 // index; tool calls contribute tool+args, tool results contribute result+error,
 // and diagnostics contribute their event name — so the judge can see both the
 // actions and the loop-detector signals.
-func recentStepDigests(entries []session.ExecutionWindowEntry, limit int) []sdktools.StepLimitStepDigest {
+func recentStepDigests(entries []session.ExecutionWindowEntry, limit int) []coretools.StepLimitStepDigest {
 	if len(entries) == 0 {
 		return nil
 	}
 	if limit > 0 && len(entries) > limit {
 		entries = entries[len(entries)-limit:]
 	}
-	out := make([]sdktools.StepLimitStepDigest, 0, len(entries))
+	out := make([]coretools.StepLimitStepDigest, 0, len(entries))
 	for _, e := range entries {
-		d := sdktools.StepLimitStepDigest{Step: e.Step, IsError: e.IsError}
+		d := coretools.StepLimitStepDigest{Step: e.Step, IsError: e.IsError}
 		switch e.Kind {
 		case session.ExecWindowToolCallKind:
 			d.Tool = e.Tool
@@ -237,13 +237,13 @@ func recentStepDigests(entries []session.ExecutionWindowEntry, limit int) []sdkt
 
 // stepLimitResponseFromVerdict maps the typed loop verdict onto the executor's
 // step-limit response enum. The zero/unknown verdict maps to deny (fail-closed).
-func stepLimitResponseFromVerdict(v sdktools.LoopVerdict) agent.StepLimitResponse {
+func stepLimitResponseFromVerdict(v coretools.LoopVerdict) agent.StepLimitResponse {
 	switch v {
-	case sdktools.LoopVerdictAllowOnce:
+	case coretools.LoopVerdictAllowOnce:
 		return agent.StepLimitAllowOnce
-	case sdktools.LoopVerdictAllowMore:
+	case coretools.LoopVerdictAllowMore:
 		return agent.StepLimitAllowMore
-	case sdktools.LoopVerdictAllowAlways:
+	case coretools.LoopVerdictAllowAlways:
 		return agent.StepLimitAllowAlways
 	default:
 		return agent.StepLimitDeny

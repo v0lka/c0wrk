@@ -1,6 +1,6 @@
 package vectorindex
 
-import "github.com/v0lka/sp4rk/ignore"
+import "github.com/v0lka/fl1nt/ignore"
 
 // NOTE: IsIndexablePath and IsAnyIndexablePath (package-level) used to live in
 // indexer.go, where their doc comments claimed they were "intended for the

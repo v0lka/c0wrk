@@ -16,12 +16,12 @@ import (
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/prompts"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/memory"
+	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/memory"
 	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // finishLLM is a minimal agent.LLMCaller that always returns a finish tool

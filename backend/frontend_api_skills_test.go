@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/backend/config"
-	"github.com/v0lka/sp4rk/skills"
+	"github.com/v0lka/fl1nt/skills"
 )
 
 // writeSkillMD writes a minimal valid SKILL.md into dir.

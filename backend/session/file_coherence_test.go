@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 func testTracker() *FileCoherenceTracker {

@@ -26,19 +26,20 @@ import (
 	"github.com/v0lka/c0wrk/core/proxy"
 	"github.com/v0lka/c0wrk/core/sdd"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
+	sdkmemory "github.com/v0lka/fl1nt/memory"
+	"github.com/v0lka/fl1nt/oneshot"
+	"github.com/v0lka/fl1nt/prompt"
+	"github.com/v0lka/fl1nt/skills"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
+	"github.com/v0lka/fl1nt/tools/mcp"
+	sdkagent "github.com/v0lka/sp4rk/agent"
 	"github.com/v0lka/sp4rk/agent/reflector"
 	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/llm"
-	sdkmemory "github.com/v0lka/sp4rk/memory"
-	"github.com/v0lka/sp4rk/oneshot"
 	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/prompt"
-	"github.com/v0lka/sp4rk/skills"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
-	"github.com/v0lka/sp4rk/tools/mcp"
 )
 
 // OrchestratorBuilder owns the shared tool registry, MCP gateway, and cached LLM
@@ -691,8 +692,8 @@ func (b *OrchestratorBuilder) Build(
 	circuitBreaker = applyLoopHardening(circuitBreaker, cfg.ModelProfiles)
 
 	// Logged LLM caller for step execution (wraps trackingCaller)
-	loggedLLM := agent.NewLoggingLLMCaller(trackingCaller, cfg.LLM.DefaultProviderName(), logger)
-	loggedLLM = agent.NewDumpCaller(loggedLLM, dumpWriter, logger)
+	loggedLLM := sdkagent.NewLoggingLLMCaller(trackingCaller, cfg.LLM.DefaultProviderName(), logger)
+	loggedLLM = sdkagent.NewDumpCaller(loggedLLM, dumpWriter, logger)
 
 	// Per-session SkillManager: project-local .agents/skills is always prepended (highest
 	// priority) — built per-session since workspaces differ. The SDD framework
@@ -747,7 +748,7 @@ func (b *OrchestratorBuilder) Build(
 	// Mechanical edit verification (executor.verify_on_edit): armed only when enabled AND
 	// a workspace is active — the runner is config-authored and runs via ExecuteUnattended
 	// (specs/domains/verify-on-edit.md).
-	var verifyOnEditRunner agent.EditVerifyRunner
+	var verifyOnEditRunner sdkagent.EditVerifyRunner
 	if cfg.Executor.VerifyOnEdit.Enabled {
 		switch {
 		case strings.TrimSpace(cfg.Executor.VerifyOnEdit.Command) == "":
@@ -1007,8 +1008,8 @@ func (b *OrchestratorBuilder) GenerateTitle(ctx context.Context, userMessage str
 
 	var caller oneshot.Caller = llmRouter
 	if dw := agent.DumpWriterFromContext(ctx); dw != nil {
-		caller = agent.NewLoggingLLMCaller(caller, llmRouter.ActiveProviderName(), b.logger)
-		caller = agent.NewDumpCaller(caller, dw, b.logger)
+		caller = sdkagent.NewLoggingLLMCaller(caller, llmRouter.ActiveProviderName(), b.logger)
+		caller = sdkagent.NewDumpCaller(caller, dw, b.logger)
 	}
 	return generateTitleWithCaller(ctx, caller, b.serviceMetrics, bareActiveModel(llmRouter), serviceModels, b.log(), userMessage, activeSkills)
 }
@@ -1173,8 +1174,8 @@ func (b *OrchestratorBuilder) GenerateCommitMessage(ctx context.Context, diff st
 
 	var caller oneshot.Caller = llmRouter
 	if dw := agent.DumpWriterFromContext(ctx); dw != nil {
-		caller = agent.NewLoggingLLMCaller(caller, llmRouter.ActiveProviderName(), b.logger)
-		caller = agent.NewDumpCaller(caller, dw, b.logger)
+		caller = sdkagent.NewLoggingLLMCaller(caller, llmRouter.ActiveProviderName(), b.logger)
+		caller = sdkagent.NewDumpCaller(caller, dw, b.logger)
 	}
 	providerName := llmRouter.ActiveProviderName()
 	b.log().Debug("generating commit message",
@@ -2455,8 +2456,8 @@ func (b *OrchestratorBuilder) buildCoreAgents(
 		return nil, nil, nil
 	}
 	providerName := cfg.LLM.DefaultProviderName()
-	loggedCaller := agent.NewLoggingLLMCaller(caller, providerName, logger)
-	loggedCaller = agent.NewDumpCaller(loggedCaller, dumpWriter, logger)
+	loggedCaller := sdkagent.NewLoggingLLMCaller(caller, providerName, logger)
+	loggedCaller = sdkagent.NewDumpCaller(loggedCaller, dumpWriter, logger)
 	coreRouter := newCoreRouter(overrideWrap(loggedCaller, serviceModels, ServiceModelKeyRouter), cfg.Router.HistoryWindow)
 	coreReflector := newCoreReflector(overrideWrap(loggedCaller, serviceModels, ServiceModelKeyReflector))
 
@@ -2473,7 +2474,7 @@ func (b *OrchestratorBuilder) buildCoreAgents(
 // compaction summarization (so those tokens count in session totals).
 func (b *OrchestratorBuilder) buildContextFactory(caller *llm.TrackingCaller, cfg *BuilderConfig, modelRegistry *llm.ModelRegistry, dumpWriter io.Writer, llmRouter *llm.Router) ContextManagerFactory {
 	var summarizeCaller agent.LLMCaller = caller
-	summarizeCaller = agent.NewDumpCaller(summarizeCaller, dumpWriter, b.logger)
+	summarizeCaller = sdkagent.NewDumpCaller(summarizeCaller, dumpWriter, b.logger)
 
 	// Model Profiles context override: tightens the compaction strategy and pruning
 	// baselines when both toggles are enabled; per-step pruning overrides (below) still
@@ -2579,7 +2580,7 @@ func (b *OrchestratorBuilder) buildContextFactory(caller *llm.TrackingCaller, cf
 // resolves from the constant pin instead of the session's switchable active model.
 // usageTracker routes judge tokens into session accounting; nil router → nil
 // ("keep the previous judge").
-func (b *OrchestratorBuilder) newJudgeForRouter(cfg *BuilderConfig, llmRouter *llm.Router, overrides *ServiceModelOverrides, usageTracker *llm.UsageTracker) *sdktools.ToolJudge {
+func (b *OrchestratorBuilder) newJudgeForRouter(cfg *BuilderConfig, llmRouter *llm.Router, overrides *ServiceModelOverrides, usageTracker *llm.UsageTracker) *tools.ToolJudge {
 	if llmRouter == nil {
 		return nil
 	}
@@ -2591,7 +2592,7 @@ func (b *OrchestratorBuilder) newJudgeForRouter(cfg *BuilderConfig, llmRouter *l
 		caller = newPinnedModelCaller(caller, override.Provider, override.Model)
 	}
 
-	return sdktools.NewToolJudgeFromConfig(sdktools.JudgeConfig{
+	return tools.NewToolJudgeFromConfig(tools.JudgeConfig{
 		Caller:       caller,
 		UsageTracker: usageTracker,
 		MaxCacheSize: cfg.Orchestration.MaxJudgeCacheSize,
@@ -2667,8 +2668,8 @@ func (c *judgeDumpCaller) Call(ctx context.Context, req llm.ChatRequest) (*llm.C
 	var caller agent.LLMCaller = c.router
 	if c.debugEnabled {
 		if dw := agent.DumpWriterFromContext(ctx); dw != nil {
-			caller = agent.NewLoggingLLMCaller(caller, c.router.ActiveProviderName(), c.logger)
-			caller = agent.NewDumpCaller(caller, dw, c.logger)
+			caller = sdkagent.NewLoggingLLMCaller(caller, c.router.ActiveProviderName(), c.logger)
+			caller = sdkagent.NewDumpCaller(caller, dw, c.logger)
 		}
 	}
 	return caller.Call(ctx, req)

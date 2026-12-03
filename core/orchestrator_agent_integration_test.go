@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/agents"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agents"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // writeAgentProfileToDisk writes an AGENT.md with the given frontmatter+body

@@ -7,9 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/oneshot"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/oneshot"
+	sdkagent "github.com/v0lka/sp4rk/agent"
 )
 
 // Service-model override resolution (llm.service_models): the single seam that
@@ -172,7 +173,7 @@ func serviceModelResolutionFingerprint(llmRouter *llm.Router, configured map[str
 // pinning itself is sp4rk's modelProviderOverrideCaller contract (ADR-012
 // per-request provider routing; the router fills req.Model only when empty, so
 // a pre-set req.Model bypasses active-model selection) — this wrapper reuses
-// agent.NewModelProviderOverrideCaller as its inner layer and adds the
+// sdkagent.NewModelProviderOverrideCaller as its inner layer and adds the
 // ActiveModel reporting the ToolJudge's activeModelSource probe looks for.
 //
 // The pin is immune to Router.SetModel: every Call re-stamps req.Model (and
@@ -209,7 +210,7 @@ func newPinnedModelCaller(inner agent.LLMCaller, provider, model string) *pinned
 		composite = llm.CompositeModelID(provider, model)
 	}
 	return &pinnedModelCaller{
-		inner:     agent.NewModelProviderOverrideCaller(inner, provider, model),
+		inner:     sdkagent.NewModelProviderOverrideCaller(inner, provider, model),
 		composite: composite,
 	}
 }

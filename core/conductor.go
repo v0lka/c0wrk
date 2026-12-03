@@ -16,14 +16,15 @@ import (
 
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/safeio"
+	"github.com/v0lka/fl1nt/skills"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	sdkagent "github.com/v0lka/sp4rk/agent"
 	"github.com/v0lka/sp4rk/agent/reflector"
-	"github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/llm"
 	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/safeio"
-	"github.com/v0lka/sp4rk/skills"
-	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // trajectoryHolder is a thread-safe TrajectoryStore: the executor syncs its
@@ -373,10 +374,10 @@ type conductorDeps struct {
 	// verifyOnEdit, when non-nil, arms the mechanical edit-verification hook on
 	// the main and every subagent executor (suppressed for CHAT mode and
 	// specialized passes). See specs/domains/verify-on-edit.md.
-	verifyOnEdit agent.EditVerifyRunner
+	verifyOnEdit sdkagent.EditVerifyRunner
 
 	// verifyOnEditMaxOutputChars caps the injected verification output;
-	// 0 falls back to agent.DefaultVerifyOnEditCap.
+	// 0 falls back to sdkagent.DefaultVerifyOnEditCap.
 	verifyOnEditMaxOutputChars int
 
 	// goalProposer: desktop hook deriveGoal uses to submit {condition, verify}
@@ -828,13 +829,13 @@ func (l *conductorLauncher) releaseSubagentSlot() {
 // use the same one), so max_parallel_subagents caps all concurrent paths;
 // input order preserved. No slot-holder can itself delegate → no nested
 // deadlock. See specs/domains/orchestration/delegation.md.
-func (l *conductorLauncher) runSubAgentsParallel(ctx context.Context, tasks []agent.SubAgentTask) []agent.SubAgentResult {
+func (l *conductorLauncher) runSubAgentsParallel(ctx context.Context, tasks []sdkagent.SubAgentTask) []agent.SubAgentResult {
 	if len(tasks) == 0 {
 		return nil
 	}
 	slots := l.subagentSlots()
 	if slots == nil {
-		return agent.RunSubAgentsParallel(ctx, tasks)
+		return sdkagent.RunSubAgentsParallel(ctx, tasks)
 	}
 
 	results := make([]agent.SubAgentResult, len(tasks))
@@ -846,7 +847,7 @@ func (l *conductorLauncher) runSubAgentsParallel(ctx context.Context, tasks []ag
 			slots <- struct{}{}        // acquire a running slot
 			defer func() { <-slots }() // release it once this subagent settles
 			t := tasks[i]
-			results[i] = <-agent.RunSubAgent(ctx, t.StepID, t.Executor, t.CM, t.TaskTools, t.TaskDesc, t.Model, t.Emitter, t.TodoUpdateFunc)
+			results[i] = <-sdkagent.RunSubAgent(ctx, t.StepID, t.Executor, t.CM, t.TaskTools, t.TaskDesc, t.Model, t.Emitter, t.TodoUpdateFunc)
 		}(i)
 	}
 	wg.Wait()
@@ -860,7 +861,7 @@ func (l *conductorLauncher) defaultPlanStepWave(ctx context.Context, ready []orc
 	// launch path (see subagentCtx / delegation.md "Subagent Context
 	// Narrowing"): plan steps are plain blocking subagents.
 	ctx = subagentCtx(ctx)
-	subTasks := make([]agent.SubAgentTask, 0, len(ready))
+	subTasks := make([]sdkagent.SubAgentTask, 0, len(ready))
 	outcomes := make([]planStepOutcome, 0, len(ready))
 	for _, step := range ready {
 		task := tools.DelegationTask{
@@ -1194,7 +1195,7 @@ func (l *conductorLauncher) persistUnitOutcome(id, output string, execErr error,
 
 func (l *conductorLauncher) runRegularBlocking(ctx context.Context, tasks []tools.DelegationTask, registry *tools.DelegationRegistry) []tools.DelegationResult {
 	subCtx := subagentCtx(ctx)
-	subTasks := make([]agent.SubAgentTask, 0, len(tasks))
+	subTasks := make([]sdkagent.SubAgentTask, 0, len(tasks))
 	// retryTasks[i] is the delegation task behind subTasks[i] (build failures
 	// never enter either slice) — a transient-retry leg rebuilds from it.
 	retryTasks := make([]tools.DelegationTask, 0, len(tasks))
@@ -1279,7 +1280,7 @@ func (l *conductorLauncher) relaunchRegularLeg(ctx context.Context, t tools.Dele
 	if err != nil {
 		return agent.SubAgentResult{StepID: t.ID, Error: err}
 	}
-	srs := l.runSubAgentsParallel(ctx, []agent.SubAgentTask{st})
+	srs := l.runSubAgentsParallel(ctx, []sdkagent.SubAgentTask{st})
 	if len(srs) == 0 {
 		return agent.SubAgentResult{StepID: t.ID, Error: fmt.Errorf("delegation %q: re-launched leg produced no result", t.ID)}
 	}
@@ -1386,7 +1387,7 @@ func (l *conductorLauncher) runRedelegBlocking(ctx context.Context, t tools.Dele
 			registry.Start(t.ID, nil)
 			l.markUnitRunning(t.ID)
 		}
-		return <-agent.RunSubAgent(taskCtx, t.ID, st.Executor, st.CM, redelegTools, st.TaskDesc, st.Model, st.Emitter, st.TodoUpdateFunc), nil
+		return <-sdkagent.RunSubAgent(taskCtx, t.ID, st.Executor, st.CM, redelegTools, st.TaskDesc, st.Model, st.Emitter, st.TodoUpdateFunc), nil
 	}
 
 	sr, buildErr := leg(true)
@@ -1485,7 +1486,7 @@ func (l *conductorLauncher) launchAsync(ctx context.Context, t tools.DelegationT
 		// blocking/plan-wave fan-out does (delegation.md).
 		l.acquireSubagentSlot()
 		defer l.releaseSubagentSlot()
-		ch := agent.RunSubAgent(asyncCtx, t.ID, subTask.Executor, subTask.CM, subTask.TaskTools, subTask.TaskDesc, subTask.Model, subTask.Emitter, subTask.TodoUpdateFunc)
+		ch := sdkagent.RunSubAgent(asyncCtx, t.ID, subTask.Executor, subTask.CM, subTask.TaskTools, subTask.TaskDesc, subTask.Model, subTask.Emitter, subTask.TodoUpdateFunc)
 		select {
 		case sr := <-ch:
 			if isPaused(sr.Error) {
@@ -1508,7 +1509,7 @@ func (l *conductorLauncher) launchAsync(ctx context.Context, t tools.DelegationT
 	return tools.DelegationResult{ID: t.ID, Status: tools.DelegationStatusRunning}
 }
 
-func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.DelegationTask, registry *tools.DelegationRegistry, scopedEvents agent.Events, extraAdvertised ...sdktools.ToolDescriptor) (agent.SubAgentTask, error) {
+func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.DelegationTask, registry *tools.DelegationRegistry, scopedEvents agent.Events, extraAdvertised ...sdktools.ToolDescriptor) (sdkagent.SubAgentTask, error) {
 	// Resolve the requested agent profile again at launch (validation checked
 	// existence earlier): a profile removed mid-run surfaces a clear error
 	// instead of a profile-less subagent.
@@ -1516,18 +1517,18 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if t.Agent != "" {
 		resolver := tools.AgentResolverFrom(ctx)
 		if resolver == nil {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: agent %q requested but no agent resolver is configured", t.ID, t.Agent)
+			return sdkagent.SubAgentTask{}, fmt.Errorf("delegation %q: agent %q requested but no agent resolver is configured", t.ID, t.Agent)
 		}
 		var ok bool
 		profile, ok = resolver(t.Agent)
 		if !ok {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: unknown agent %q — no Subagent Profile with that name was found", t.ID, t.Agent)
+			return sdkagent.SubAgentTask{}, fmt.Errorf("delegation %q: unknown agent %q — no Subagent Profile with that name was found", t.ID, t.Agent)
 		}
 		// Capability gate (fail-closed, mirrors the MCP registry gate): a
 		// "disabled" snapshot refuses the delegation; absent snapshot blocks
 		// nothing. See specs/domains/capabilities.md.
 		if agentDelegationBlocked(ctx, t.Agent) {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: agent %q is disabled by capabilities.agents and cannot be delegated to", t.ID, t.Agent)
+			return sdkagent.SubAgentTask{}, fmt.Errorf("delegation %q: agent %q is disabled by capabilities.agents and cannot be delegated to", t.ID, t.Agent)
 		}
 	}
 
@@ -1547,7 +1548,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if profile != nil {
 		pref, err := profile.ToolPreferenceWithError()
 		if err != nil {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: profile %q: %w", t.ID, t.Agent, err)
+			return sdkagent.SubAgentTask{}, fmt.Errorf("delegation %q: profile %q: %w", t.ID, t.Agent, err)
 		}
 		if pref != nil {
 			t.Tools = pref
@@ -1555,7 +1556,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	}
 	taskTools, err := l.resolveTaskTools(ctx, t)
 	if err != nil {
-		return agent.SubAgentTask{}, err
+		return sdkagent.SubAgentTask{}, err
 	}
 	taskDesc := l.buildTaskDescription(t, registry, maxSteps)
 
@@ -1609,7 +1610,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 			// The validator's error already names the source ("task <id>" /
 			// "profile <name>"), the model, and the rule.
 			if err := l.deps.validateModelOverride(cand.source, cand.model); err != nil {
-				return agent.SubAgentTask{}, err
+				return sdkagent.SubAgentTask{}, err
 			}
 		} else if bare == "" || provider == "" {
 			// Honoring a half-empty composite would silently degrade the
@@ -1640,12 +1641,12 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if profile != nil {
 		required, err := profile.RequiredSkills()
 		if err != nil {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: profile %q: %w", t.ID, t.Agent, err)
+			return sdkagent.SubAgentTask{}, fmt.Errorf("delegation %q: profile %q: %w", t.ID, t.Agent, err)
 		}
 		if len(required) > 0 {
 			merged, err := l.resolveProfileSkills(ctx, t, required)
 			if err != nil {
-				return agent.SubAgentTask{}, err
+				return sdkagent.SubAgentTask{}, err
 			}
 			ctx = WithActiveSkills(ctx, &ActiveSkills{Skills: merged})
 			profileSkills = merged
@@ -1680,7 +1681,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if l.deps.contextFactory != nil {
 		cm = l.deps.contextFactory(systemPrompt, modelMeta, compactionStrategy)
 	} else {
-		return agent.SubAgentTask{}, fmt.Errorf("delegation %q: context factory not configured", t.ID)
+		return sdkagent.SubAgentTask{}, fmt.Errorf("delegation %q: context factory not configured", t.ID)
 	}
 	if ccm, ok := cm.(interface{ SetTask(string) }); ok {
 		ccm.SetTask(taskDesc)
@@ -1688,7 +1689,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if len(resumeSteps) > 0 {
 		sscm, ok := cm.(orchestration.StepSeedable)
 		if !ok {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: paused checkpoint requires a StepSeedable context manager (got %T)", t.ID, cm)
+			return sdkagent.SubAgentTask{}, fmt.Errorf("delegation %q: paused checkpoint requires a StepSeedable context manager (got %T)", t.ID, cm)
 		}
 		sscm.SeedSteps(resumeSteps)
 	}
@@ -1703,18 +1704,18 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	// named provider with the bare model.
 	launchModel := ""
 	if honoredModel != "" {
-		caller = agent.NewModelProviderOverrideCaller(caller, honoredProvider, honoredBare)
+		caller = sdkagent.NewModelProviderOverrideCaller(caller, honoredProvider, honoredBare)
 		launchModel = honoredModel
 	}
-	execOpts := []agent.Option{
-		agent.WithTokenCounter(l.deps.tokenCounter),
-		agent.WithEvents(scopedEvents),
-		agent.WithToolResultBudget(l.deps.toolResultBudget),
-		agent.WithCircuitBreaker(l.deps.circuitBreaker),
-		agent.WithHITL(l.deps.hitlHandler),
+	execOpts := []sdkagent.Option{
+		sdkagent.WithTokenCounter(l.deps.tokenCounter),
+		sdkagent.WithEvents(scopedEvents),
+		sdkagent.WithToolResultBudget(l.deps.toolResultBudget),
+		sdkagent.WithCircuitBreaker(l.deps.circuitBreaker),
+		sdkagent.WithHITL(l.deps.hitlHandler),
 	}
 	if len(resumeSteps) > 0 {
-		execOpts = append(execOpts, agent.WithResumeSteps(resumeSteps))
+		execOpts = append(execOpts, sdkagent.WithResumeSteps(resumeSteps))
 	}
 	toolExec := l.deps.toolExec
 	// The merged skills must also reach the TOOL execution context
@@ -1735,11 +1736,11 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if toolExec != nil {
 		toolExec = &delegationCatalogToolExec{inner: toolExec, catalog: delegationCatalogFor(ctx, taskTools)}
 	}
-	executor := agent.NewExecutor(caller, toolExec, maxSteps, execOpts...)
+	executor := sdkagent.NewExecutor(caller, toolExec, maxSteps, execOpts...)
 	executor.SetPlanContext(t.ID, 0, 0)
 	l.configureExecutor(executor)
 
-	return agent.SubAgentTask{
+	return sdkagent.SubAgentTask{
 		StepID:         t.ID,
 		Executor:       executor,
 		CM:             cm,
@@ -2071,11 +2072,11 @@ func (l *conductorLauncher) callerForStep(cm agent.ContextManager, stepID string
 	// Logging stays independent of step dumps: active whenever provider+logger
 	// exist, so LLM calls are logged even when dumps are disabled.
 	if l.deps.providerName != "" && l.deps.logger != nil {
-		caller = agent.NewLoggingLLMCaller(caller, l.deps.providerName, l.deps.logger)
+		caller = sdkagent.NewLoggingLLMCaller(caller, l.deps.providerName, l.deps.logger)
 	}
 	if l.deps.stepDumpTracker != nil {
 		if w := l.deps.stepDumpTracker.OpenStepDump(stepID); w != nil {
-			caller = agent.NewDumpCaller(caller, w, l.deps.logger)
+			caller = sdkagent.NewDumpCaller(caller, w, l.deps.logger)
 		}
 	}
 	return caller
@@ -2177,7 +2178,7 @@ func (l *conductorLauncher) scopePlanStepEvents(stepID, summary string) agent.Ev
 	}
 }
 
-func (l *conductorLauncher) configureExecutor(executor *agent.Executor) {
+func (l *conductorLauncher) configureExecutor(executor *sdkagent.Executor) {
 	// Subagents observe the same universal pause signal as the Conductor —
 	// a PauseSession pauses them at their own step boundary.
 	if l.deps.pauseChecker != nil {

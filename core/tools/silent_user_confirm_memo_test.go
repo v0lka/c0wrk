@@ -5,7 +5,7 @@ package tools
 import (
 	"testing"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // TestSilentUserConfirm_ConfirmNeverReplayed is the regression guard for the
@@ -31,7 +31,7 @@ func TestSilentUserConfirm_ConfirmNeverReplayed(t *testing.T) {
 		ToolConfirm: SilentToolConfirmJudge,
 		UserConfirm: SilentUserConfirmConfirm,
 	})
-	registry.SetJudge(sdktools.NewToolJudge(provider, nil, 1, nil))
+	registry.SetJudge(NewToolJudge(provider, nil, 1, nil))
 	rec := &autonomyDecisionRecorder{}
 	registry.SetAutonomyDecisionObserver(rec.observe)
 	registry.Register(newMockTool(sdktools.ToolBashExec, "mock shell exec"))

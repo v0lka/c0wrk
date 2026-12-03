@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	tools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
 	"github.com/v0lka/sp4rk/orchestration"
-	tools "github.com/v0lka/sp4rk/tools"
 )
 
 // mockLLMCaller is a unified mock implementation of agent.LLMCaller for testing.

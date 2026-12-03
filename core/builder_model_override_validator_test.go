@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // modelOverrideValidatorTestRouter builds a real Router with two providers

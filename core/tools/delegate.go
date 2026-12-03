@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agents"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/agents"
 )
 
 const toolDelegateDescription = `Purpose: launch subagents that each run a task in their own context window — parallelize independent work, keep the main context lean.

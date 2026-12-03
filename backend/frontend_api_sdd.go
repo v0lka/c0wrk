@@ -9,13 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/v0lka/sp4rk/pathutil"
+	"github.com/v0lka/fl1nt/pathutil"
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core"
 	"github.com/v0lka/c0wrk/core/sdd"
-	"github.com/v0lka/sp4rk/skills"
+	"github.com/v0lka/fl1nt/skills"
 )
 
 // The framework-aware SDD surface (Specs panel).

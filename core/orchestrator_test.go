@@ -14,14 +14,14 @@ import (
 
 	"github.com/v0lka/c0wrk/core/goal"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/prompt"
+	"github.com/v0lka/fl1nt/skills"
+	tools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
 	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/prompt"
-	"github.com/v0lka/sp4rk/skills"
-	tools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
 )
 
 // mockTool implements tools.Tool for testing.

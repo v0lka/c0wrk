@@ -9,7 +9,7 @@ import (
 
 	"github.com/v0lka/c0wrk/core/proxy"
 	"github.com/v0lka/c0wrk/core/version"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 func TestSubscriptionAuthEntrySupportsKimiWithoutForcingStreaming(t *testing.T) {

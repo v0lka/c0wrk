@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // ── Silent-mode corpus replay (deny-precision / allow-recall baseline) ────
@@ -200,7 +200,7 @@ func newCorpusReplayRegistries(t *testing.T, provider *corpusStubJudgeProvider, 
 		registry := NewToolRegistry()
 		setDefaultGroupPolicies(registry)
 		registry.ApplySecurityState(registry.GroupPolicies(), false, AutonomyModeSilent, SilentModeState{ToolConfirm: mode})
-		registry.SetJudge(sdktools.NewToolJudge(provider, nil, 1, nil))
+		registry.SetJudge(NewToolJudge(provider, nil, 1, nil))
 		rec := &autonomyDecisionRecorder{}
 		registry.SetAutonomyDecisionObserver(rec.observe)
 		registry.Register(inertBashTool{bash})

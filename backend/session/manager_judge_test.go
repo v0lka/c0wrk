@@ -9,7 +9,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // workDirsSessionStore wraps the restore mock to serve fixed session-scoped

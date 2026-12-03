@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/strutil"
+	"github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/strutil"
-	"github.com/v0lka/sp4rk/tools"
 )
 
 // loggingEmitter wraps an Emitter to log all events via a session-specific

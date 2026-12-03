@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // TestReflector_ImplementsInterface is kept here to ensure the adapter

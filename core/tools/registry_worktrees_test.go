@@ -10,9 +10,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/tools/builtins"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // warnCapture records WARN+ records for substring assertions — the traversal

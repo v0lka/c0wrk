@@ -8,7 +8,7 @@ package modelprofiles
 import (
 	"sort"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // finishToolName is the completion channel — without it the loop cannot

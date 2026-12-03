@@ -17,8 +17,8 @@ import (
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core/toolmanager"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // testLogger returns a logger that drops everything to a buffer for inspection.

@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // waitJSON builds the wait tool's input from a raw seconds literal so the

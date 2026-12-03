@@ -2,7 +2,7 @@ package core
 
 import (
 	"github.com/v0lka/c0wrk/core/prompts"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/sp4rk/agent/reflector"
 )
 

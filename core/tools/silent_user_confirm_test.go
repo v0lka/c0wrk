@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ── Silent-mode user_confirm sub-policy (tool_confirm refinement) ──────────

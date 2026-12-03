@@ -4,9 +4,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/prompt"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/prompt"
 )
 
 // baselineCircuitBreaker returns a breaker with distinct, recognizable values

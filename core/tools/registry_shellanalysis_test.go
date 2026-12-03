@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // capturingJudgeCaller snapshots every LLM request the judge issues, so
@@ -84,7 +84,7 @@ func newShellAnalysisRegistry(t *testing.T, judgeResponse string) (*ToolRegistry
 	registry := NewToolRegistry()
 	registry.SetAutonomyMode(AutonomyModeAssisted)
 	provider := &capturingJudgeProvider{response: judgeResponse}
-	registry.SetJudge(sdktools.NewToolJudge(provider, nil, 10, nil))
+	registry.SetJudge(NewToolJudge(provider, nil, 10, nil))
 
 	confirmCalled := false
 	registry.SetConfirmFunc(func(context.Context, sdktools.ConfirmationRequest) (sdktools.ConfirmationResponse, error) {

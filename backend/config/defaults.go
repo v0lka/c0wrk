@@ -6,7 +6,7 @@ import (
 
 	"github.com/v0lka/c0wrk/core/e2s"
 	"github.com/v0lka/c0wrk/core/vectorindex"
-	"github.com/v0lka/sp4rk/tools/builtins/websearch"
+	"github.com/v0lka/fl1nt/tools/builtins/websearch"
 )
 
 // defaultProtectedTools is the default list of tools whose output is always preserved during pruning.

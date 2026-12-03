@@ -24,7 +24,7 @@ import (
 	"strings"
 
 	"github.com/v0lka/c0wrk/core/seedpack"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // agentPackFS embeds the research Subagent Profile directories, mirroring

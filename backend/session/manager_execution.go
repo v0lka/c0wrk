@@ -20,12 +20,12 @@ import (
 	goalpkg "github.com/v0lka/c0wrk/core/goal"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/ignore"
+	"github.com/v0lka/fl1nt/pathutil"
+	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/ignore"
 	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/pathutil"
-	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // ErrNoActiveTask is returned by CancelTask when no task is running; callers

@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/oneshot"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/oneshot"
 )
 
 // serviceMeteringCaller wraps a oneshot.Caller to count attempts and

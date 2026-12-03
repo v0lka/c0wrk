@@ -14,9 +14,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core/markitdown"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/safeio"
 	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/safeio"
 )
 
 // attachmentConvertTimeout is the per-file budget for a single markitdown

@@ -15,9 +15,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/strutil"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/strutil"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // StepToolName is the E2S meta-tool — the only tool definition offered on

@@ -16,8 +16,8 @@ import (
 	chromem "github.com/philippgille/chromem-go"
 
 	"github.com/v0lka/c0wrk/core/vectorindex/lexical"
-	"github.com/v0lka/sp4rk/pathutil"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/pathutil"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // ensureRealDir creates dir and any missing parents as REAL directories only:

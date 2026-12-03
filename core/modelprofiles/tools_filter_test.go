@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	cmp "github.com/google/go-cmp/cmp"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // descriptorNames extracts the sorted Name slice from a descriptor list so

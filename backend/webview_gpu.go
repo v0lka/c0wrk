@@ -10,7 +10,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core/webviewgpu"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // WebviewGpuPolicyEnvVar overrides the Linux webview GPU policy with the

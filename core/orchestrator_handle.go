@@ -8,10 +8,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/v0lka/c0wrk/core/markitdown"
+	"github.com/v0lka/fl1nt/skills"
+	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/sp4rk/agent/router"
 	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/skills"
-	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // prepareRequestContext assembles the task context (plan-mode key, injection

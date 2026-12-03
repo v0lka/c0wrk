@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/v0lka/sp4rk/pathutil"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/pathutil"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // WorktreeRepositoryMarker binds a managed container to its repository; it

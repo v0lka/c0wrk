@@ -12,9 +12,9 @@ import (
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
 )
 
 // judgeFakeCaller answers every judge request with a strict-judge ALLOW and
@@ -68,9 +68,9 @@ func (p *judgePromptCaptureCaller) promptText() string {
 // benign command with no fired criterion — behind the shell_analysis
 // untrusted-content boundary. Non-shell tools must not grow the block.
 func TestEvaluateJudgeWith_AdvisoryPathIncludesShellDigest(t *testing.T) {
-	newJudge := func() (*sdktools.ToolJudge, *judgePromptCaptureCaller) {
+	newJudge := func() (*coretools.ToolJudge, *judgePromptCaptureCaller) {
 		capture := &judgePromptCaptureCaller{response: "VERDICT: ALLOW\nREASON: benign"}
-		judge := sdktools.NewToolJudgeFromConfig(sdktools.JudgeConfig{
+		judge := coretools.NewToolJudgeFromConfig(coretools.JudgeConfig{
 			Caller:       capture,
 			MaxCacheSize: 8,
 		}, nil)
@@ -87,7 +87,7 @@ func TestEvaluateJudgeWith_AdvisoryPathIncludesShellDigest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("evaluateJudgeWith error = %v, want nil", err)
 		}
-		if verdict != sdktools.VerdictAllow {
+		if verdict != coretools.VerdictAllow {
 			t.Errorf("verdict = %v, want VerdictAllow (scripted)", verdict)
 		}
 		if len(prov.requests) != 1 {
@@ -126,7 +126,7 @@ func TestEvaluateJudgeWith_AdvisoryPathIncludesShellDigest(t *testing.T) {
 // operator stays free to allow.
 func TestEvaluateJudgeWith_DenyVerdictPrefixesUnsafeRecommendation(t *testing.T) {
 	capture := &judgePromptCaptureCaller{response: "VERDICT: DENY\nREASON: proven exfiltration flow"}
-	judge := sdktools.NewToolJudgeFromConfig(sdktools.JudgeConfig{
+	judge := coretools.NewToolJudgeFromConfig(coretools.JudgeConfig{
 		Caller:       capture,
 		MaxCacheSize: 8,
 	}, nil)
@@ -138,7 +138,7 @@ func TestEvaluateJudgeWith_DenyVerdictPrefixesUnsafeRecommendation(t *testing.T)
 	if err != nil {
 		t.Fatalf("evaluateJudgeWith error = %v, want nil", err)
 	}
-	if verdict != sdktools.VerdictDeny {
+	if verdict != coretools.VerdictDeny {
 		t.Fatalf("verdict = %v, want VerdictDeny (scripted)", verdict)
 	}
 	if !strings.HasPrefix(reasoning, "UNSAFE: ") {
@@ -156,7 +156,7 @@ func TestEvaluateJudgeWith_DenyVerdictPrefixesUnsafeRecommendation(t *testing.T)
 // registry's judge path (EvaluateJudge).
 func TestEvaluateJudgeForSession(t *testing.T) {
 	prov := &judgeFakeCaller{}
-	judge := sdktools.NewToolJudgeFromConfig(sdktools.JudgeConfig{
+	judge := coretools.NewToolJudgeFromConfig(coretools.JudgeConfig{
 		Caller:       prov,
 		MaxCacheSize: 8,
 	}, nil)
@@ -187,7 +187,7 @@ func TestEvaluateJudgeForSession(t *testing.T) {
 		if err != nil {
 			t.Fatalf("EvaluateJudgeForSession(session %s) error = %v, want nil", info.ID, err)
 		}
-		if verdict != sdktools.VerdictAllow {
+		if verdict != coretools.VerdictAllow {
 			t.Errorf("EvaluateJudgeForSession verdict = %v, want VerdictAllow", verdict)
 		}
 		if !strings.HasPrefix(reasoning, "SAFE: ") {

@@ -25,7 +25,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core"
 	goalpkg "github.com/v0lka/c0wrk/core/goal"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/sp4rk/orchestration"
 )
 

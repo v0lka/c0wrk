@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // TestShellExecToolName_Unix verifies that on Unix the platform-split

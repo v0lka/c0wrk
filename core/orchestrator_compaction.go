@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/v0lka/sp4rk/llm"
-	sdkmemory "github.com/v0lka/sp4rk/memory"
+	"github.com/v0lka/fl1nt/llm"
+	sdkmemory "github.com/v0lka/fl1nt/memory"
 )
 
 // ErrNothingToCompact is returned by CompactConversationHistory for an empty

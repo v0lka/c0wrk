@@ -21,7 +21,7 @@ import (
 
 	"github.com/v0lka/c0wrk/core/version"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 const (

@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
+	sdkagent "github.com/v0lka/sp4rk/agent"
 
 	"github.com/v0lka/c0wrk/core/tools"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // verifyOnEditDefaultTimeout is the fallback for an empty/invalid
@@ -38,7 +38,7 @@ func parseVerifyOnEditTimeout(raw string) (time.Duration, bool) {
 	return d, true
 }
 
-// buildEditVerifyRunner builds the agent.EditVerifyRunner behind
+// buildEditVerifyRunner builds the sdkagent.EditVerifyRunner behind
 // executor.verify_on_edit (SetVerifyOnEdit): the USER-CONFIGURED command runs
 // through the platform shell tool via ExecuteUnattended — confirmation skipped
 // (configuring IS the approval; hard gates intact) — timeout clamped to
@@ -51,7 +51,7 @@ func buildEditVerifyRunner(
 	timeoutRaw string,
 	bashMaxTimeout time.Duration,
 	logger *slog.Logger,
-) agent.EditVerifyRunner {
+) sdkagent.EditVerifyRunner {
 	if registry == nil || strings.TrimSpace(command) == "" {
 		return nil
 	}
@@ -67,7 +67,7 @@ func buildEditVerifyRunner(
 	command = strings.TrimSpace(command)
 	timeoutStr := timeout.String()
 
-	return func(ctx context.Context) agent.EditVerifyResult {
+	return func(ctx context.Context) sdkagent.EditVerifyResult {
 		// Attach the session workspace: cwd validation behaves as for model calls.
 		ctx = sdktools.WithWorkspacePathNoProbe(ctx, workspace)
 
@@ -77,7 +77,7 @@ func buildEditVerifyRunner(
 			"working_directory": workspace,
 		})
 		if err != nil {
-			return agent.EditVerifyResult{Err: fmt.Errorf("verify-on-edit: marshaling tool input: %w", err), Timeout: timeout}
+			return sdkagent.EditVerifyResult{Err: fmt.Errorf("verify-on-edit: marshaling tool input: %w", err), Timeout: timeout}
 		}
 
 		ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -85,12 +85,12 @@ func buildEditVerifyRunner(
 
 		res, err := registry.ExecuteUnattended(ctx, tools.ShellExecToolName(), input)
 		if err != nil {
-			return agent.EditVerifyResult{Err: fmt.Errorf("verify-on-edit: %w", err), Timeout: timeout}
+			return sdkagent.EditVerifyResult{Err: fmt.Errorf("verify-on-edit: %w", err), Timeout: timeout}
 		}
 		if res.IsError {
 			// Deadline kill — the marker is identical for bash_exec and posh_exec.
 			if strings.Contains(res.Content, "[Process killed: timeout exceeded]") {
-				return agent.EditVerifyResult{
+				return sdkagent.EditVerifyResult{
 					Output:   res.Content,
 					ExitCode: -1,
 					TimedOut: true,
@@ -98,13 +98,13 @@ func buildEditVerifyRunner(
 				}
 			}
 			// Policy/blocklist block or non-zero exit: parse the trailing exit status.
-			return agent.EditVerifyResult{
+			return sdkagent.EditVerifyResult{
 				Output:   res.Content,
 				ExitCode: parseExitStatus(res.Content),
 				Timeout:  timeout,
 			}
 		}
-		return agent.EditVerifyResult{Output: res.Content, ExitCode: 0, Timeout: timeout}
+		return sdkagent.EditVerifyResult{Output: res.Content, ExitCode: 0, Timeout: timeout}
 	}
 }
 
@@ -122,7 +122,7 @@ func parseVerifyOnEditDurationLogged(raw string, logger *slog.Logger) (time.Dura
 // verifyOnEditForMode gates the runner by mode: nil in CHAT (no file-edit
 // tools, so verification can never be meaningful); goal-loop and specialized
 // passes suppress separately. See specs/domains/verify-on-edit.md (suppression).
-func (o *Orchestrator) verifyOnEditForMode() agent.EditVerifyRunner {
+func (o *Orchestrator) verifyOnEditForMode() sdkagent.EditVerifyRunner {
 	if o.isNoProject {
 		return nil
 	}

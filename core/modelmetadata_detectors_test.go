@@ -3,7 +3,7 @@ package core
 import (
 	"testing"
 
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // aggregatorListingEntry is the real-world aggregator /models listing entry

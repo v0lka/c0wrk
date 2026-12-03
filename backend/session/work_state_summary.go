@@ -7,9 +7,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/security"
 	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/security"
 )
 
 // Work-state summary: a compact digest of an interrupted task's persisted

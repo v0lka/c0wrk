@@ -3,7 +3,7 @@ package backend
 import (
 	"github.com/v0lka/c0wrk/core/vectorindex"
 	"github.com/v0lka/c0wrk/core/workspace"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // ConfigResponse is the typed response for GetConfig, with sanitized (masked) API keys.

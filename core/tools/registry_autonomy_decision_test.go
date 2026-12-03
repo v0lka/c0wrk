@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // autonomyDecisionRecorder captures the AutonomyDecision values the registry hands

@@ -9,8 +9,9 @@ import (
 
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdkagent "github.com/v0lka/sp4rk/agent"
 	"github.com/v0lka/sp4rk/orchestration"
 )
 
@@ -127,11 +128,11 @@ func TestConfigureExecutor_WiresPauseChecker(t *testing.T) {
 	l := &conductorLauncher{deps: conductorDeps{
 		pauseChecker: func(context.Context) bool { return true },
 	}}
-	executor := agent.NewExecutor(
+	executor := sdkagent.NewExecutor(
 		&mockLLMCaller{},
 		&mockToolExecutor{},
 		5,
-		agent.WithTokenCounter(llm.NewSimpleTokenCounter()),
+		sdkagent.WithTokenCounter(llm.NewSimpleTokenCounter()),
 	)
 	l.configureExecutor(executor)
 

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // confirmCeilingGuard: the confirmation deadline derives from the tool-CALL
@@ -91,7 +91,7 @@ type ToolRegistry struct {
 	// toolCallTimeout mirrors the executor's per-tool-call ceiling for the
 	// confirmation wait; see SetToolCallTimeout.
 	toolCallTimeout            time.Duration
-	judge                      *sdktools.ToolJudge
+	judge                      *ToolJudge
 	groupPolicies              map[sdktools.ToolGroup]sdktools.ToolPolicy
 	preExecuteHook             PreExecuteHook
 	postExecuteHook            PostExecuteHook
@@ -285,7 +285,7 @@ func (r *ToolRegistry) SetToolCallTimeout(d time.Duration) {
 }
 
 // SetJudge sets the tool judge for evaluating mutating tool calls.
-func (r *ToolRegistry) SetJudge(j *sdktools.ToolJudge) {
+func (r *ToolRegistry) SetJudge(j *ToolJudge) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.judge = j
@@ -320,7 +320,7 @@ func (r *ToolRegistry) observeAutonomyDecision(ctx context.Context, d AutonomyDe
 }
 
 // GetJudge returns the current tool judge, or nil if not set.
-func (r *ToolRegistry) GetJudge() *sdktools.ToolJudge {
+func (r *ToolRegistry) GetJudge() *ToolJudge {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.judge
@@ -891,7 +891,7 @@ func (r *ToolRegistry) smartApproveOrConfirm(ctx context.Context, tool sdktools.
 	}
 
 	reasoning := "Strict judge is unavailable; " + reason
-	verdict := sdktools.VerdictConfirm
+	verdict := VerdictConfirm
 	if strictJudge != nil {
 		var judgeErr error
 		// Surface the judge run before any card exists (see JudgeObserver).
@@ -899,7 +899,7 @@ func (r *ToolRegistry) smartApproveOrConfirm(ctx context.Context, tool sdktools.
 			judgeObserver(ctx, JudgePhaseStarted, name)
 		}
 		// Forward the ctx-carried flowsh digest as static-analysis evidence.
-		verdict, reasoning, judgeErr = strictJudge.JudgeStrict(ctx, sdktools.StrictJudgeRequest{
+		verdict, reasoning, judgeErr = strictJudge.JudgeStrict(ctx, StrictJudgeRequest{
 			ToolName:        name,
 			Input:           input,
 			TaskContext:     sdktools.TaskContextFrom(ctx),
@@ -912,25 +912,25 @@ func (r *ToolRegistry) smartApproveOrConfirm(ctx context.Context, tool sdktools.
 			judgeObserver(ctx, JudgePhaseFinished, name)
 		}
 		if judgeErr != nil {
-			verdict = sdktools.VerdictConfirm
+			verdict = VerdictConfirm
 			reasoning = "Strict judge evaluation failed; " + reason
 		}
 	}
 	// Deterministic backstop: a canonical hard reason is never judge-waivable
 	// here; silent drops it by design (specs/architecture/security-model.md).
-	if verdict == sdktools.VerdictAllow && severity == sdktools.JudgeSeverityHard && isCanonicalHardReason(code) {
-		verdict = sdktools.VerdictConfirm
+	if verdict == VerdictAllow && severity == sdktools.JudgeSeverityHard && isCanonicalHardReason(code) {
+		verdict = VerdictConfirm
 		reasoning = "A security control fired on this destructive call and cannot be waived by an advisory judge; manual confirmation required. " + reason
 	}
-	if verdict != sdktools.VerdictAllow && reasoning == "" {
+	if verdict != VerdictAllow && reasoning == "" {
 		reasoning = reason
 	}
 
 	verdictText := "CONFIRM"
 	switch verdict {
-	case sdktools.VerdictAllow:
+	case VerdictAllow:
 		verdictText = "ALLOW"
-	case sdktools.VerdictDeny:
+	case VerdictDeny:
 		verdictText = "DENY"
 	}
 	r.log().Info("security: smart approve verdict",
@@ -940,9 +940,9 @@ func (r *ToolRegistry) smartApproveOrConfirm(ctx context.Context, tool sdktools.
 		"asi_scope", "ASI01,ASI02,ASI03,ASI05,ASI09")
 
 	switch verdict {
-	case sdktools.VerdictAllow:
+	case VerdictAllow:
 		return tool.Execute(ctx, input)
-	case sdktools.VerdictDeny:
+	case VerdictDeny:
 		// Assisted-mode auto-deny, audited as assisted_deny.
 		r.observeAutonomyDecision(ctx, AutonomyDecision{
 			Kind:          autonomyDecisionKindAssistedDeny,
@@ -980,7 +980,7 @@ const (
 // never calls ConfirmFunc. The tool_confirm sub-policy selects the terminal;
 // userConfirm refines the judge terminal's fail-closed CONFIRM outcome
 // (specs/decisions/053-silent-mode.md, specs/decisions/072-silent-mode-user-confirm-policy.md).
-func (r *ToolRegistry) silentToolTerminal(ctx context.Context, tool sdktools.Tool, name, source string, input json.RawMessage, reason string, code sdktools.JudgeReasonCode, severity sdktools.JudgeSeverity, mode, userConfirm string, strictJudge *sdktools.ToolJudge, judgeObserver JudgeObserver) (sdktools.ToolResult, error) {
+func (r *ToolRegistry) silentToolTerminal(ctx context.Context, tool sdktools.Tool, name, source string, input json.RawMessage, reason string, code sdktools.JudgeReasonCode, severity sdktools.JudgeSeverity, mode, userConfirm string, strictJudge *ToolJudge, judgeObserver JudgeObserver) (sdktools.ToolResult, error) {
 	if reason == "" {
 		reason = defaultConfirmReason(name)
 	}
@@ -1030,9 +1030,9 @@ func (r *ToolRegistry) silentToolTerminal(ctx context.Context, tool sdktools.Too
 // silentJudgeDecide runs the strict judge for a silent-mode escalation with no
 // canonical backstop (ADR-053 D4); user_confirm resolves the fail-closed
 // outcomes (ADR-072). Memoization is DENY-only — protocol on the judgeMemo field.
-func (r *ToolRegistry) silentJudgeDecide(ctx context.Context, tool sdktools.Tool, name, source string, input json.RawMessage, reason string, code sdktools.JudgeReasonCode, severity sdktools.JudgeSeverity, mode, userConfirm string, strictJudge *sdktools.ToolJudge, judgeObserver JudgeObserver) (sdktools.ToolResult, error) {
+func (r *ToolRegistry) silentJudgeDecide(ctx context.Context, tool sdktools.Tool, name, source string, input json.RawMessage, reason string, code sdktools.JudgeReasonCode, severity sdktools.JudgeSeverity, mode, userConfirm string, strictJudge *ToolJudge, judgeObserver JudgeObserver) (sdktools.ToolResult, error) {
 	reasoning := "Strict judge is unavailable; " + reason
-	verdict := sdktools.VerdictConfirm
+	verdict := VerdictConfirm
 	// The effect signature of the attached analysis: the memo key and the
 	// audit event's Signature field. "" never memoizes.
 	signature := shellEffectSignature(ctx, name)
@@ -1048,7 +1048,7 @@ func (r *ToolRegistry) silentJudgeDecide(ctx context.Context, tool sdktools.Tool
 				judgeObserver(ctx, JudgePhaseStarted, name)
 			}
 			// Forward the ctx-carried flowsh digest as static-analysis evidence.
-			verdict, reasoning, judgeErr = strictJudge.JudgeStrict(ctx, sdktools.StrictJudgeRequest{
+			verdict, reasoning, judgeErr = strictJudge.JudgeStrict(ctx, StrictJudgeRequest{
 				ToolName:        name,
 				Input:           input,
 				TaskContext:     sdktools.TaskContextFrom(ctx),
@@ -1061,9 +1061,9 @@ func (r *ToolRegistry) silentJudgeDecide(ctx context.Context, tool sdktools.Tool
 				judgeObserver(ctx, JudgePhaseFinished, name)
 			}
 			if judgeErr != nil {
-				verdict = sdktools.VerdictConfirm
+				verdict = VerdictConfirm
 				reasoning = "Strict judge evaluation failed; " + reason
-			} else if verdict == sdktools.VerdictDeny {
+			} else if verdict == VerdictDeny {
 				// Only a DENY is memoized — see the judgeMemo field doc.
 				r.recordJudgeMemo(signature, severity, verdict, reasoning)
 			}
@@ -1075,9 +1075,9 @@ func (r *ToolRegistry) silentJudgeDecide(ctx context.Context, tool sdktools.Tool
 
 	verdictText := "CONFIRM"
 	switch verdict {
-	case sdktools.VerdictAllow:
+	case VerdictAllow:
 		verdictText = "ALLOW"
-	case sdktools.VerdictDeny:
+	case VerdictDeny:
 		verdictText = "DENY"
 	}
 	r.log().Info("security: silent mode tool verdict",
@@ -1090,7 +1090,7 @@ func (r *ToolRegistry) silentJudgeDecide(ctx context.Context, tool sdktools.Tool
 	// strict judge spoke (matching smartApproveOrConfirm).
 	judgeRan := strictJudge != nil && judgeSpoke(verdict, reasoning)
 
-	if verdict == sdktools.VerdictAllow {
+	if verdict == VerdictAllow {
 		result, execErr := tool.Execute(ctx, input)
 		r.observeAutonomyDecision(ctx, AutonomyDecision{
 			Kind:          autonomyDecisionKindToolConfirm,
@@ -1107,11 +1107,11 @@ func (r *ToolRegistry) silentJudgeDecide(ctx context.Context, tool sdktools.Tool
 	}
 	// A deliberate judge DENY never routes here — it takes the fail-closed
 	// terminal below.
-	if verdict == sdktools.VerdictConfirm && (userConfirm == SilentUserConfirmConfirm || userConfirm == SilentUserConfirmEscalate) {
+	if verdict == VerdictConfirm && (userConfirm == SilentUserConfirmConfirm || userConfirm == SilentUserConfirmEscalate) {
 		return r.silentConfirmTerminal(ctx, tool, name, source, input, reason, reasoning, verdictText, signature, judgeRan, userConfirm)
 	}
 	justification := "fail-closed auto-denial (no human available; judge verdict " + verdictText + "): " + reasoning
-	if verdict == sdktools.VerdictDeny {
+	if verdict == VerdictDeny {
 		justification = "strict judge verdict DENY: " + reasoning
 	}
 	r.observeAutonomyDecision(ctx, AutonomyDecision{
@@ -1156,17 +1156,10 @@ func (r *ToolRegistry) silentConfirmTerminal(ctx context.Context, tool sdktools.
 	}
 }
 
-// Strict-judge fail-safe reason markers — the exact fail-safe CONFIRM strings
-// (mirrored from unexported sp4rk constants; pinned by TestStrictJudgeFailureReasonMarkers_Pin).
-const (
-	strictJudgeFailureReason = "Strict judge evaluation failed; requiring manual confirmation for safety"
-	judgeUnparsedReason      = "Unable to parse judge response; requiring manual confirmation for safety"
-)
-
 // judgeSpoke reports an actual adjudication vs a fail-safe infrastructure
 // CONFIRM; only spoken verdicts are memoized.
-func judgeSpoke(verdict sdktools.JudgeVerdict, reasoning string) bool {
-	if verdict != sdktools.VerdictConfirm {
+func judgeSpoke(verdict JudgeVerdict, reasoning string) bool {
+	if verdict != VerdictConfirm {
 		return true
 	}
 	return reasoning != strictJudgeFailureReason && reasoning != judgeUnparsedReason
@@ -1175,7 +1168,7 @@ func judgeSpoke(verdict sdktools.JudgeVerdict, reasoning string) bool {
 // judgeMemoEntry is one memoized verdict; a hit replays verdict and reasoning
 // verbatim, so a repeat occurrence is byte-identical.
 type judgeMemoEntry struct {
-	verdict   sdktools.JudgeVerdict
+	verdict   JudgeVerdict
 	reasoning string
 }
 
@@ -1200,7 +1193,7 @@ func (r *ToolRegistry) consultJudgeMemo(signature string, severity sdktools.Judg
 
 // recordJudgeMemo fixes the FIRST verdict for an effect; only a DENY may be
 // passed, and a later recording never overwrites. Empty signature: no-op.
-func (r *ToolRegistry) recordJudgeMemo(signature string, severity sdktools.JudgeSeverity, verdict sdktools.JudgeVerdict, reasoning string) {
+func (r *ToolRegistry) recordJudgeMemo(signature string, severity sdktools.JudgeSeverity, verdict JudgeVerdict, reasoning string) {
 	if signature == "" {
 		return
 	}

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // mcpGateProbeTool is a minimal system-group tool whose source tag is set by
