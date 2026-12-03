@@ -127,8 +127,9 @@ func (p *corpusStubJudgeProvider) setVerdict(allow bool) {
 }
 
 // corpusWorkspaceVerificationMarker reads the Track-B marker from the
-// analysis digest (the workspaceScopedVerification field, landed in
-// sp4rk-shell-analysis/v2 and carried unchanged into v4, sp4rk
+// analysis digest (the workspaceScopedVerification field, introduced in
+// digest v2 and present unchanged in the current
+// `fl1nt-shell-analysis/v1` schema, fl1nt
 // tools/shellanalysis.go): the stub
 // judge ALLOWs marked verification drivers exactly as the real strict-judge
 // prompt now teaches ("sufficient grounds to ALLOW unless the command text
