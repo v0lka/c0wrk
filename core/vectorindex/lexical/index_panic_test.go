@@ -629,6 +629,28 @@ func captureDefaultLogger(t *testing.T, rec *panicRecHandler) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 }
 
+// damagedTempRoot creates the temp root the damaged copy lives in, managed
+// manually instead of via t.TempDir(): a recovered open-time panic leaves the
+// half-open bleve engine holding the zap segment's mmap — a handle nothing can
+// reach (the panic unwound bleve before it returned one), which locks the file
+// for the process lifetime on Windows, so t.TempDir()'s strict RemoveAll
+// cleanup would fail the test on an unlink it cannot avoid. Unix unlinks open
+// files, so the cleanup removes the tree there; the Windows leftover is a few
+// KB in the runner's temp dir.
+func damagedTempRoot(t *testing.T) string {
+	t.Helper()
+	root, err := os.MkdirTemp("", "c0wrk-lexical-damaged-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Logf("damaged index root %s left behind: %v (the recovered open panic leaks the segment mmap; Windows cannot unlink an open file)", root, err)
+		}
+	})
+	return root
+}
+
 // TestOpen_DamagedSegmentFooterPanicsIntoErrSegmentDamaged pins the open
 // guard: a segment torn on its footer makes bleve.OpenUsing PANIC (the
 // scorch open path parses the same on-disk segments the queries do — the
@@ -643,7 +665,7 @@ func TestOpen_DamagedSegmentFooterPanicsIntoErrSegmentDamaged(t *testing.T) {
 	pristineDir := filepath.Join(t.TempDir(), "pristine")
 	pristine := buildSmallIndex(t, pristineDir)
 
-	damagedDir := filepath.Join(t.TempDir(), "damaged")
+	damagedDir := filepath.Join(damagedTempRoot(t), "damaged")
 	copyDir(t, pristineDir, damagedDir)
 	corruptSectionsIndexOffset(t, damagedDir, pristine)
 
@@ -672,7 +694,7 @@ func TestOpenReadOnly_DamagedSegmentFooterPanicsIntoErrSegmentDamaged(t *testing
 	pristineDir := filepath.Join(t.TempDir(), "pristine")
 	pristine := buildSmallIndex(t, pristineDir)
 
-	damagedDir := filepath.Join(t.TempDir(), "damaged")
+	damagedDir := filepath.Join(damagedTempRoot(t), "damaged")
 	copyDir(t, pristineDir, damagedDir)
 	corruptSectionsIndexOffset(t, damagedDir, pristine)
 
