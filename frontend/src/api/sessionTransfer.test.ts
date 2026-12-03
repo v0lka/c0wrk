@@ -7,14 +7,13 @@ import { logger } from '@/lib/logger'
 const rpcApp = vi.hoisted(() => ({
   ExportSession: vi.fn(),
   PickSessionArchive: vi.fn(),
-  SessionExportFileName: vi.fn(),
   InspectSessionArchive: vi.fn(),
   ImportSessionArchive: vi.fn(),
 }))
 vi.mock('@/api/runtime', () => ({ getApp: () => rpcApp }))
 
 import {
-  exportSession, pickSessionArchive, sessionExportFileName,
+  exportSession, pickSessionArchive,
   inspectSessionArchive, importSessionArchive, defaultExportOptions,
 } from './sessionTransfer'
 
@@ -56,13 +55,6 @@ describe('pickSessionArchive', () => {
   it('maps "" to null on cancel', async () => {
     rpcApp.PickSessionArchive.mockResolvedValue('')
     await expect(pickSessionArchive()).resolves.toBeNull()
-  })
-})
-
-describe('sessionExportFileName', () => {
-  it('rejects an empty name', async () => {
-    rpcApp.SessionExportFileName.mockResolvedValue('')
-    await expect(sessionExportFileName('s1')).rejects.toThrow('invalid name')
   })
 })
 

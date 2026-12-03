@@ -386,8 +386,8 @@ func TestImportDropsDanglingReferences(t *testing.T) {
 	if err != nil || len(bookmarks) != 2 {
 		t.Fatalf("bookmarks mismatch: %+v / %v", bookmarks, err)
 	}
-	if bookmarks[0].EventKey != "history-99999" {
-		t.Fatalf("dangling bookmark key should pass verbatim, got %q", bookmarks[0].EventKey)
+	if bookmarks[0].EventKey != "history-unmapped-99999" {
+		t.Fatalf("dangling bookmark key should be renamed out of the history namespace, got %q", bookmarks[0].EventKey)
 	}
 	if bookmarks[1].EventKey != "routing-1767312000" {
 		t.Fatalf("stable-shape bookmark key must survive verbatim, got %q", bookmarks[1].EventKey)
@@ -686,5 +686,200 @@ func TestMessageMetadataCarriesNoTaskReferences(t *testing.T) {
 				t.Fatalf("message %d metadata carries %q — import needs a task-id remap", m.ID, key)
 			}
 		}
+	}
+}
+
+// ts20260102 is the shared timestamp for hand-built constraint-test rows.
+const ts20260102 = "2026-01-02T00:00:05Z"
+
+// TestImportRejectsUnknownSuggestionEnum pins the upfront enum validation: a
+// suggestion whose kind or status violates the prompt_suggestions CHECKs
+// must fail closed with an archive-row label, not a bare driver error at
+// insert time.
+func TestImportRejectsUnknownSuggestionEnum(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name    string
+		kind    string
+		status  string
+		wantErr string
+	}{
+		{"bad kind", "bogus", "active", `suggestions[0].kind "bogus"`},
+		{"bad status", "next_task", "archived", `suggestions[0].status "archived"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := &sessionexport.Snapshot{
+				Session: sessionexport.SessionRow{
+					Name: "Enum", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+				},
+				Suggestions: []sessionexport.SuggestionRow{
+					{Kind: tc.kind, Text: "x", Status: tc.status, CreatedAt: ts20260102},
+				},
+			}
+			_, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+				return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+			})
+			if err == nil {
+				t.Fatal("expected the enum violation to fail the import")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error should name the archive row: %v", err)
+			}
+		})
+	}
+}
+
+// TestImportRejectsDuplicateStepID pins the (task_id, step_id) guard: two
+// archive steps sharing an id inside one task collide on the composite
+// primary key, so the import must refuse them with an archive-row label.
+func TestImportRejectsDuplicateStepID(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	snap := &sessionexport.Snapshot{
+		Session: sessionexport.SessionRow{
+			Name: "Dup step", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+		},
+		Tasks: []sessionexport.TaskSnapshot{{
+			SourceTaskID: "task-1",
+			Task:         sessionexport.TaskRow{OriginalRequest: "x", CreatedAt: ts20260102},
+			Steps: []sessionexport.TaskStepRow{
+				{StepID: "st1", Summary: "first", CreatedAt: ts20260102},
+				{StepID: "st1", Summary: "second", CreatedAt: ts20260102},
+			},
+		}},
+	}
+	_, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+	})
+	if err == nil {
+		t.Fatal("expected the duplicate step id to fail the import")
+	}
+	if !strings.Contains(err.Error(), `tasks[0].steps[1].step_id "st1"`) {
+		t.Fatalf("error should name the archive row: %v", err)
+	}
+}
+
+// TestImportRejectsCollidingReviewComments pins the review clone identity
+// guards: the deterministic clone ids (one general comment per session, one
+// file comment per file), the (session, file, hunk) unique index and the
+// review_comments kind CHECK must all fail closed with archive-row labels
+// before the transaction opens.
+func TestImportRejectsCollidingReviewComments(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name     string
+		comments []sessionexport.ReviewCommentRow
+		wantErr  string
+	}{
+		{
+			name: "second general comment",
+			comments: []sessionexport.ReviewCommentRow{
+				{Kind: "general", Body: "a", CreatedAt: ts20260102},
+				{Kind: "general", Body: "b", CreatedAt: ts20260102},
+			},
+			wantErr: "second general comment",
+		},
+		{
+			name: "second comment on the same file",
+			comments: []sessionexport.ReviewCommentRow{
+				{Kind: "file", FilePath: "a.go", Body: "a", CreatedAt: ts20260102},
+				{Kind: "file", FilePath: "a.go", Body: "b", CreatedAt: ts20260102},
+			},
+			wantErr: `second comment on "a.go"`,
+		},
+		{
+			name: "second hunk comment on the same hunk",
+			comments: []sessionexport.ReviewCommentRow{
+				{Kind: "hunk", FilePath: "a.go", HunkID: "h1", Body: "a", CreatedAt: ts20260102},
+				{Kind: "hunk", FilePath: "a.go", HunkID: "h1", Body: "b", CreatedAt: ts20260102},
+			},
+			wantErr: "second hunk comment",
+		},
+		{
+			name: "unknown kind",
+			comments: []sessionexport.ReviewCommentRow{
+				{Kind: "sticky", Body: "a", CreatedAt: ts20260102},
+			},
+			wantErr: `review.comments[0].kind "sticky"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := &sessionexport.Snapshot{
+				Session: sessionexport.SessionRow{
+					Name: "Review dup", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+				},
+				Review: &sessionexport.ReviewSnapshot{Comments: tc.comments},
+			}
+			_, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+				return reviewStore.ImportReviewTx(ctx, tx, dst, snap.Review)
+			})
+			if err == nil {
+				t.Fatal("expected the colliding review comment to fail the import")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error should name the archive row: %v", err)
+			}
+		})
+	}
+}
+
+// TestImportRenamesDanglingHistoryBookmarks covers the remap's unmapped
+// outcomes: a dangling numeric suffix is renamed under history-unmapped-
+// (where it can never alias a fresh row id), while a non-numeric suffix
+// passes verbatim — fresh keys are always history-<decimal>, so it cannot
+// resolve to any message either.
+func TestImportRenamesDanglingHistoryBookmarks(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	snap := &sessionexport.Snapshot{
+		Session: sessionexport.SessionRow{
+			Name: "Bookmark renames", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+		},
+		Bookmarks: []sessionexport.BookmarkRow{
+			{EventKey: "history-99999", Title: "dangling", CreatedAt: "2026-01-02T00:00:02Z"},
+			{EventKey: "history-unmapped-7", Title: "crafted", CreatedAt: "2026-01-02T00:00:03Z"},
+			{EventKey: "history-abc", Title: "non-numeric", CreatedAt: "2026-01-02T00:00:04Z"},
+		},
+	}
+	result, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+	})
+	if err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+	bookmarks, err := store.ListBookmarks(ctx, result.SessionID)
+	if err != nil || len(bookmarks) != 3 {
+		t.Fatalf("bookmarks mismatch: %+v / %v", bookmarks, err)
+	}
+	got := make(map[string]string, len(bookmarks))
+	for _, b := range bookmarks {
+		got[b.Title] = b.EventKey
+	}
+	if got["dangling"] != "history-unmapped-99999" {
+		t.Fatalf("dangling key = %q, want history-unmapped-99999", got["dangling"])
+	}
+	// The non-numeric suffix never had a numeric target, so it passes
+	// verbatim — and never resolves, exactly like the renamed key.
+	if got["crafted"] != "history-unmapped-7" || got["non-numeric"] != "history-abc" {
+		t.Fatalf("verbatim keys drifted: %+v", got)
+	}
+	warned := false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "history-99999") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("renamed dangling key not warned: %v", result.Warnings)
 	}
 }

@@ -305,6 +305,11 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string, select
 	restored, restoreWarnings, restoreErr := a.RestoreFiles(f.agentDir, dsts)
 	if restoreErr != nil {
 		f.log().Warn("session archive file restore failed", "error", restoreErr, "session", result.SessionID)
+		// Practically unreachable behind OpenArchive's entry validation, but
+		// a refusal that did land must surface in the result, not only in
+		// the log — the per-entry warnings below are the user-visible
+		// channel, and this path bypasses them entirely.
+		selectionWarnings = append(selectionWarnings, fmt.Sprintf("session archive file restore failed: %v", restoreErr))
 	} else if restored > 0 {
 		f.log().Debug("session archive files restored", "session", result.SessionID, "count", restored)
 	}

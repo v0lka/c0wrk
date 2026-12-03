@@ -3,6 +3,8 @@ package sessionexport
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -588,5 +590,137 @@ func TestOpenWarnsOnNewerMinor(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("newer-minor warning missing: %v", a.Warnings())
+	}
+}
+
+// patchCentralDirSize rewrites one entry's declared uncompressed size in the
+// central directory (uint32 at offset 24 of the PK\x01\x02 record). The
+// archives under test sit far below the zip64 threshold, so the 32-bit field
+// is the one the reader surfaces as UncompressedSize64.
+func patchCentralDirSize(t *testing.T, data []byte, name string, size uint32) []byte {
+	t.Helper()
+	out := append([]byte(nil), data...)
+	sig := []byte{0x50, 0x4b, 0x01, 0x02}
+	for i := 0; i+46 <= len(out); {
+		if !bytes.Equal(out[i:i+4], sig) {
+			i++
+			continue
+		}
+		nameLen := int(binary.LittleEndian.Uint16(out[i+28 : i+30]))
+		extraLen := int(binary.LittleEndian.Uint16(out[i+30 : i+32]))
+		commentLen := int(binary.LittleEndian.Uint16(out[i+32 : i+34]))
+		if i+46+nameLen <= len(out) && string(out[i+46:i+46+nameLen]) == name {
+			binary.LittleEndian.PutUint32(out[i+24:i+28], size)
+			return out
+		}
+		i += 46 + nameLen + extraLen + commentLen
+	}
+	t.Fatalf("central directory entry %q not found", name)
+	return nil
+}
+
+// writeLyingTargetArchive builds a two-entry archive (manifest + a
+// session.json whose bulk hides in a field the row shape ignores) for the
+// read-side cap tests. It is written through a Seeker-backed zip writer so
+// the local headers are patched in place and NO data descriptors are
+// emitted — with a descriptor, archive/zip cross-checks the declared size
+// itself, which would mask the guard under test (production archives are
+// written to files exactly this way).
+func writeLyingTargetArchive(t *testing.T, noteBytes int) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "a.zip")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create archive file: %v", err)
+	}
+	zw := zip.NewWriter(f)
+	writeEntry := func(name, body string) {
+		t.Helper()
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	writeEntry(ManifestFileName, `{"schema_version":1,"counts":{}}`)
+	writeEntry(SessionFileName, fmt.Sprintf(`{"name":"S","created_at":"2026-01-01T00:00:00Z","note":%q}`, strings.Repeat("x", noteBytes)))
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close archive file: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read archive file: %v", err)
+	}
+	return data
+}
+
+// TestSnapshotRejectsDeclaredSizeLie pins the crafted-archive refusal: an
+// archive whose central directory declares a tiny entry size passes the
+// open-time declared-sum precheck, and Snapshot must refuse the entry whose
+// stream disagrees. The first line of defense is archive/zip's own
+// mid-read/EOF cross-check (its ErrFormat surfaces through our read-entry
+// wrap); readEntry's explicit declared-vs-actual check keeps the same
+// invariant on our boundary — the test asserts the property, not which
+// layer fires.
+func TestSnapshotRejectsDeclaredSizeLie(t *testing.T) {
+	data := patchCentralDirSize(t, writeLyingTargetArchive(t, 4096), SessionFileName, 64)
+	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive (declared sums under the caps): %v", err)
+	}
+	_, snapErr := a.Snapshot()
+	if snapErr == nil {
+		t.Fatal("expected the declared-size lie to fail Snapshot")
+	}
+	if !strings.Contains(snapErr.Error(), SessionFileName) {
+		t.Fatalf("error should name the lying entry: %v", snapErr)
+	}
+}
+
+// TestSnapshotEnforcesTotalCapOnActualBytes pins the accumulated-bytes guard:
+// with honestly declared sizes (the open-time precheck passes), decompressing
+// past the total cap must still fail the read.
+func TestSnapshotEnforcesTotalCapOnActualBytes(t *testing.T) {
+	data := writeLyingTargetArchive(t, 2048)
+
+	old := maxTotalUncompressed
+	maxTotalUncompressed = 512
+	t.Cleanup(func() { maxTotalUncompressed = old })
+
+	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive (declared sums under the cap): %v", err)
+	}
+	_, snapErr := a.Snapshot()
+	if snapErr == nil {
+		t.Fatal("expected the total cap to fire on decompressed bytes")
+	}
+	if !strings.Contains(snapErr.Error(), "total cap") {
+		t.Fatalf("error should name the total cap: %v", snapErr)
+	}
+}
+
+// TestWriteArchiveLeavesCallerManifestUntouched pins the read-only-input
+// contract: the write-side manifest fields land on a local copy, and the
+// written archive still carries them.
+func TestWriteArchiveLeavesCallerManifestUntouched(t *testing.T) {
+	snap := fullSnapshot(t)
+	images := writeTree(t, map[string]string{"a.png": "P"})
+	buf, _ := writeArchiveToBuffer(t, snap, SourceDirs{Images: images})
+
+	if snap.Manifest.SchemaVersion != 0 || snap.Manifest.SchemaMinor != 0 ||
+		snap.Manifest.ExportedAt != "" || snap.Manifest.Counts != nil {
+		t.Fatalf("WriteArchive mutated the caller's manifest: %+v", snap.Manifest)
+	}
+
+	a, _ := openSnapshot(t, buf)
+	if a.Manifest().SchemaVersion != SchemaVersion || a.Manifest().SchemaMinor != SchemaMinor ||
+		a.Manifest().ExportedAt == "" || a.Manifest().Counts["messages"] != 2 {
+		t.Fatalf("written manifest incomplete: %+v", a.Manifest())
 	}
 }

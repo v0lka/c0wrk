@@ -104,7 +104,7 @@ export function SessionExportDialog({ sessionId, sessionName, onOpenChange, chat
           <DialogTitle>Export session</DialogTitle>
           <DialogDescription>
             {exportedTo
-              ? `Archive written. Messages, tasks and review always travel; the parts below were selected for “${sessionName}”.`
+              ? `Archive written. Messages, tasks and review always travel; the selected optional parts were included for “${sessionName}”.`
               : `Snapshot of “${sessionName}” as a .zip archive: messages, tasks, blackboard state and review always travel.`}
           </DialogDescription>
         </DialogHeader>
@@ -120,7 +120,7 @@ export function SessionExportDialog({ sessionId, sessionName, onOpenChange, chat
                   checked={options[key]}
                   disabled={submitting}
                   onChange={() => setOptions((prev) => ({ ...prev, [key]: !prev[key] }))}
-                  className="size-4 rounded border-border accent-[rgb(var(--primary-rgb))]"
+                  className="size-4 rounded border-border accent-primary"
                 />
                 <div className="flex flex-col">
                   <span className="text-sm text-foreground">{label}</span>

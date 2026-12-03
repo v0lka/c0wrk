@@ -109,16 +109,6 @@ export async function pickSessionArchive(): Promise<string | null> {
   return result === '' ? null : result
 }
 
-/** The archive's default file name base (session name, sanitized). */
-export async function sessionExportFileName(sessionId: string): Promise<string> {
-  const app = getApp()
-  const result = await app.SessionExportFileName(sessionId)
-  if (typeof result !== 'string' || result === '') {
-    throw new Error('sessionExportFileName: backend returned an invalid name')
-  }
-  return result
-}
-
 export async function inspectSessionArchive(archivePath: string): Promise<SessionArchiveInspect> {
   const app = getApp()
   const result = await app.InspectSessionArchive(archivePath)

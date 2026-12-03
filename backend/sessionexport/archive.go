@@ -31,10 +31,14 @@ func WriteArchive(w io.Writer, snap *Snapshot, dirs SourceDirs) (written int64, 
 		return 0, nil, errors.New("snapshot is required")
 	}
 	opts := snap.Manifest.Options
-	snap.Manifest.SchemaVersion = SchemaVersion
-	snap.Manifest.SchemaMinor = SchemaMinor
-	snap.Manifest.ExportedAt = time.Now().UTC().Format(time.RFC3339)
-	snap.Manifest.Counts = map[string]int{
+	// The caller's snapshot is read-only input: the write-side manifest
+	// fields (schema stamp, export time, counts) land on a local copy, so
+	// WriteArchive can be called with a snapshot the caller keeps using.
+	manifest := snap.Manifest
+	manifest.SchemaVersion = SchemaVersion
+	manifest.SchemaMinor = SchemaMinor
+	manifest.ExportedAt = time.Now().UTC().Format(time.RFC3339)
+	manifest.Counts = map[string]int{
 		"messages":    len(snap.Messages),
 		"tasks":       len(snap.Tasks),
 		"task_steps":  countSteps(snap.Tasks),
@@ -44,7 +48,7 @@ func WriteArchive(w io.Writer, snap *Snapshot, dirs SourceDirs) (written int64, 
 		"suggestions": len(snap.Suggestions),
 	}
 	if snap.Review != nil {
-		snap.Manifest.Counts["review_comments"] = len(snap.Review.Comments)
+		manifest.Counts["review_comments"] = len(snap.Review.Comments)
 	}
 	// Mirrored-subtree file counts (the import dialog's availability hints)
 	// must be in the manifest entry, which is written first, so they are
@@ -62,7 +66,7 @@ func WriteArchive(w io.Writer, snap *Snapshot, dirs SourceDirs) (written int64, 
 		{opts.IncludeWorkspace, dirs.Workspace, "workspace_files"},
 	} {
 		if c.requested {
-			snap.Manifest.Counts[c.key] = countTreeFiles(c.src)
+			manifest.Counts[c.key] = countTreeFiles(c.src)
 		}
 	}
 
@@ -97,7 +101,7 @@ func WriteArchive(w io.Writer, snap *Snapshot, dirs SourceDirs) (written int64, 
 		})
 	}
 
-	if err := writeJSON(ManifestFileName, snap.Manifest); err != nil {
+	if err := writeJSON(ManifestFileName, manifest); err != nil {
 		return written, warnings, err
 	}
 	if err := writeJSON(SessionFileName, snap.Session); err != nil {
@@ -409,8 +413,21 @@ func classifyEntry(name string) (kind entryKind, rel string) {
 	return kindUnknown, name
 }
 
-// readEntry decompresses one entry, bounded by limit (limit+1 read detects a
-// declared-size lie). The uncompressed byte count is charged to total.
+// maxTotalUncompressed is the read-side total cap. It is a variable only so
+// the cap-breach test can shrink it; production never writes it — the
+// enforced value is MaxTotalUncompressed.
+var maxTotalUncompressed = MaxTotalUncompressed
+
+// readEntry decompresses one entry, bounded by limit (limit+1 read catches a
+// stream that overruns the per-entry cap). Two untrusted-input guards sit on
+// the bytes actually decompressed: the entry must decompress to exactly its
+// declared size, and the running total must stay under the total cap — the
+// open-time declared-sum precheck only covers archives that declare their
+// sizes honestly. On the current archive/zip the checksum reader already
+// refuses a declared-size mismatch mid-read; the explicit checks below keep
+// the format-level invariant on OUR boundary, where they are documented and
+// testable, and they stay correct across stdlib evolution and a future
+// switch of the read path to OpenRaw (which bypasses the checksum reader).
 func readEntry(f *zip.File, limit int64, total *int64) ([]byte, error) {
 	if f.UncompressedSize64 > uint64(limit) {
 		return nil, fmt.Errorf("entry %q exceeds the %d byte limit", f.Name, limit)
@@ -427,7 +444,15 @@ func readEntry(f *zip.File, limit int64, total *int64) ([]byte, error) {
 	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("entry %q exceeds the %d byte limit", f.Name, limit)
 	}
+	if declared := f.UncompressedSize64; declared != uint64(len(data)) {
+		return nil, fmt.Errorf("entry %q declares %d bytes but decompressed to %d — corrupted or crafted archive",
+			f.Name, declared, len(data))
+	}
 	*total += int64(len(data))
+	if *total > maxTotalUncompressed {
+		return nil, fmt.Errorf("archive decompresses to %d bytes, over the %d total cap",
+			*total, maxTotalUncompressed)
+	}
 	return data, nil
 }
 

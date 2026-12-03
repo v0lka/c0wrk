@@ -254,18 +254,21 @@ export function SessionList() {
           if (!o) setExportTarget(null);
         }}
       />
-      {experimentalEnabled && noProjectId && (
-        <SessionImportDialog
-          open={importOpen}
-          fixedProjectId={noProjectId}
-          onOpenChange={setImportOpen}
-          onImported={(sessionId, projectId) => {
-            // The backend emitted sessions:changed — the loader re-reads the
-            // list; the selection pointer lands on the imported session.
-            void selectSession(sessionId, projectId);
-          }}
-        />
-      )}
+      {/* Mounted unconditionally (like the export dialog above): the
+          experimental gate and the No Project id gate the TRIGGER only — the
+          importOpen flag can only become true from those gated buttons, and
+          a live gate flip (experimentalStore updates mid-session) must not
+          unmount an open dialog mid-import. */}
+      <SessionImportDialog
+        open={importOpen}
+        fixedProjectId={noProjectId}
+        onOpenChange={setImportOpen}
+        onImported={(sessionId, projectId) => {
+          // The backend emitted sessions:changed — the loader re-reads the
+          // list; the selection pointer lands on the imported session.
+          void selectSession(sessionId, projectId);
+        }}
+      />
     </div>
   );
 }

@@ -21,9 +21,10 @@ import (
 // rebind; the No Project target stores no binding — CHAT identity is
 // binding-free). Fresh session/task ids are minted, in_progress tasks
 // normalize to paused, bookmark event keys of the history-<rowId> shape
-// remap onto the fresh message row ids, and prompt suggestions remap task
-// references. One transaction; reviewImport runs on it with the fresh
-// session id when the snapshot carries a review buffer. See
+// remap onto the fresh message row ids (a dangling key is renamed under
+// history-unmapped- so it cannot alias a fresh id), and prompt suggestions
+// remap task references. One transaction; reviewImport runs on it with the
+// fresh session id when the snapshot carries a review buffer. See
 // specs/decisions/140-session-export-import.md.
 func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionexport.Snapshot, projectID, workspacePath string, reviewImport func(context.Context, *sql.Tx, string) error) (*sessionexport.ImportResult, error) {
 	if snap == nil {
@@ -43,6 +44,9 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 		return nil, err
 	}
 	if err := validateSnapshotTimestamps(snap); err != nil {
+		return nil, err
+	}
+	if err := validateSnapshotConstraints(snap); err != nil {
 		return nil, err
 	}
 
@@ -211,8 +215,7 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 	for _, b := range snap.Bookmarks {
 		key, ok := remapBookmarkKey(b.EventKey, result.MessageIDs)
 		if !ok {
-			warn("bookmark event key does not reference a transferred message, kept verbatim: " + b.EventKey)
-			key = b.EventKey
+			warn("bookmark event key does not reference a transferred message, renamed out of the history namespace: " + b.EventKey)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO session_bookmarks (id, session_id, event_key, title, created_at)
@@ -315,6 +318,73 @@ func validateSnapshotJSON(snap *sessionexport.Snapshot) error {
 			// bytes the same way.
 			if err := check(fmt.Sprintf("tasks[%d].delegations[%d].spec", i, j), json.RawMessage(src.Delegations[j].Spec)); err != nil {
 				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validateSnapshotConstraints fails closed on archive rows whose enum or
+// identity columns would otherwise abort the import mid-transaction with a
+// bare driver error: the prompt_suggestions kind/status CHECKs, the composite
+// (task_id, step_id) primary key of task_steps, and the review clone's
+// identity rules — the review_comments kind CHECK, the deterministic clone
+// ids (one general comment per session, one file comment per file:
+// persistence.go's generalCommentID/fileCommentID) and the
+// (session_id, file_path, hunk_id) unique index. The label names the
+// offending row so the archive author can locate it. Kind literals are used
+// instead of the review package's constants — session must not import review
+// (the RPC wires the review importer in as a callback for the same reason).
+func validateSnapshotConstraints(snap *sessionexport.Snapshot) error {
+	for i := range snap.Suggestions {
+		g := &snap.Suggestions[i]
+		switch g.Kind {
+		case "next_task", "goal_advance":
+		default:
+			return fmt.Errorf("archive suggestions[%d].kind %q is not one of next_task/goal_advance", i, g.Kind)
+		}
+		switch g.Status {
+		case "active", "accepted", "dismissed", "stale":
+		default:
+			return fmt.Errorf("archive suggestions[%d].status %q is not one of active/accepted/dismissed/stale", i, g.Status)
+		}
+	}
+	for i := range snap.Tasks {
+		src := &snap.Tasks[i]
+		seen := make(map[string]struct{}, len(src.Steps))
+		for j := range src.Steps {
+			id := src.Steps[j].StepID
+			if _, dup := seen[id]; dup {
+				return fmt.Errorf("archive tasks[%d].steps[%d].step_id %q repeats within its task — the (task_id, step_id) key collides", i, j, id)
+			}
+			seen[id] = struct{}{}
+		}
+	}
+	if snap.Review != nil {
+		general := false
+		files := make(map[string]struct{}, len(snap.Review.Comments))
+		hunks := make(map[string]struct{}, len(snap.Review.Comments))
+		for i := range snap.Review.Comments {
+			c := &snap.Review.Comments[i]
+			switch c.Kind {
+			case "general":
+				if general {
+					return fmt.Errorf("archive review.comments[%d] carries a second general comment — the clone id collides", i)
+				}
+				general = true
+			case "file":
+				if _, dup := files[c.FilePath]; dup {
+					return fmt.Errorf("archive review.comments[%d] carries a second comment on %q — the clone id collides", i, c.FilePath)
+				}
+				files[c.FilePath] = struct{}{}
+			case "hunk":
+				key := c.FilePath + "\x00" + c.HunkID
+				if _, dup := hunks[key]; dup {
+					return fmt.Errorf("archive review.comments[%d] carries a second hunk comment on %q/%q — the (session, file, hunk) index collides", i, c.FilePath, c.HunkID)
+				}
+				hunks[key] = struct{}{}
+			default:
+				return fmt.Errorf("archive review.comments[%d].kind %q is not one of general/hunk/file", i, c.Kind)
 			}
 		}
 	}
@@ -433,7 +503,9 @@ func validateSnapshotTimestamps(snap *sessionexport.Snapshot) error {
 // remapBookmarkKey rewrites the history-<rowId> event-key shape onto the
 // fresh message row ids; every other key shape (routing-<ts>, step-N,
 // thought-…) derives from surviving fields and passes verbatim. ok=false
-// means the key names history-<id> but no transferred message carries it.
+// means the key names history-<id> but no transferred message carries it;
+// the returned key is renamed under history-unmapped- so the stale numeric
+// suffix cannot alias one of the ids this import mints.
 func remapBookmarkKey(key string, ids map[int64]int64) (string, bool) {
 	rest, ok := strings.CutPrefix(key, "history-")
 	if !ok {
@@ -445,7 +517,11 @@ func remapBookmarkKey(key string, ids map[int64]int64) (string, bool) {
 	}
 	newID, ok := ids[old]
 	if !ok {
-		return key, false
+		// Kept verbatim, the dangling numeric suffix would collide whenever
+		// the same number is minted as a fresh message row id — the bookmark
+		// would silently pin a message it never pointed at. Fresh keys are
+		// always "history-<decimal>", so the renamed key never resolves.
+		return "history-unmapped-" + rest, false
 	}
 	return "history-" + strconv.FormatInt(newID, 10), true
 }

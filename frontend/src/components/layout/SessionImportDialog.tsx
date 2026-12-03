@@ -331,7 +331,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
                       checked={selection[key]}
                       disabled={phase === 'importing'}
                       onChange={() => setSelection((prev) => ({ ...prev, [key]: !prev[key] }))}
-                      className="size-4 rounded border-border accent-[rgb(var(--primary-rgb))]"
+                      className="size-4 rounded border-border accent-primary"
                     />
                     <span className="text-sm text-foreground">{label}</span>
                     {counter && <span className="ml-auto text-xs text-muted-foreground">{counter(inspect)}</span>}
@@ -340,14 +340,6 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
                 <p className="text-xs text-muted-foreground">
                   Uncheck parts to skip them — messages, tasks and review always import.
                 </p>
-              </div>
-            )}
-
-            {warnings.length > 0 && (
-              <div className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-2">
-                {warnings.map((w, i) => (
-                  <p key={i} className="text-xs text-warning">{w}</p>
-                ))}
               </div>
             )}
           </div>
