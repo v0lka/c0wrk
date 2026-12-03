@@ -21,6 +21,11 @@ interface SessionImportDialogProps {
   /** Which create-project choice the prefill implies; false keeps the picker
    *  on "match by name" even with a prefill. */
   prefillAsNew?: boolean
+  /** Fixed import target owned by the caller (CHAT passes the No Project
+   *  id): the project-selection step — picker and inline-create —
+   *  disappears and the import lands in this project directly. Omit on CODE
+   *  surfaces to keep the choose-or-create flow. */
+  fixedProjectId?: string | null
   onOpenChange: (open: boolean) => void
   /** Called after a successful import so the surface can switch to the
    *  imported session. Fires before the dialog closes — with warnings the
@@ -39,7 +44,7 @@ const NEW_PROJECT_CHOICE = '__new_project__'
  * the name prefilled from the archive) → import. Fresh session/task ids are
  * minted by the backend; on success the caller switches to the new session.
  */
-export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = false, onOpenChange, onImported }: SessionImportDialogProps) {
+export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = false, fixedProjectId, onOpenChange, onImported }: SessionImportDialogProps) {
   const projects = useProjectStore((s) => s.projects)
   const addProject = useProjectStore((s) => s.addProject)
   const realProjects = useMemo(() => projects?.filter((p) => !p.is_no_project) ?? [], [projects])
@@ -55,12 +60,15 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
   const [error, setError] = useState<string | null>(null)
   const [warnings, setWarnings] = useState<string[]>([])
 
+  // Normalized fixed target — an empty string counts as "no fixed target".
+  const fixedTarget = fixedProjectId || null
+
   // Preselect the project whose NAME matches the archive's source project;
   // no match → the new-project choice with the source name prefilled. A
   // caller prefill applies only when there is no name match. Skipped once a
   // retry owns an already-created target project.
   useEffect(() => {
-    if (!open || !inspect || createdProjectId) return
+    if (!open || !inspect || createdProjectId || fixedTarget != null) return
     const matched = realProjects.find((p) => p.name === inspect.source_project_name)
     if (matched) {
       setTargetId(matched.id)
@@ -72,7 +80,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
       setTargetId(NEW_PROJECT_CHOICE)
       setNewProjectName(inspect.source_project_name)
     }
-  }, [open, inspect, realProjects, prefillProjectId, prefillAsNew, createdProjectId])
+  }, [open, inspect, realProjects, prefillProjectId, prefillAsNew, createdProjectId, fixedTarget])
 
   const reset = useCallback(() => {
     setPhase('picking')
@@ -119,11 +127,13 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
 
   const handleImport = async () => {
     if (!archivePath || !inspect || phase !== 'review') return
-    if (targetId === NEW_PROJECT_CHOICE && !newProjectName.trim()) return
+    if (fixedTarget == null && targetId === NEW_PROJECT_CHOICE && !newProjectName.trim()) return
     setPhase('importing')
     setError(null)
     try {
-      let projectId = targetId
+      // A caller-fixed target (e.g. CHAT's No Project) bypasses the
+      // choose-or-create step entirely.
+      let projectId = fixedTarget ?? targetId
       if (projectId === NEW_PROJECT_CHOICE) {
         if (createdProjectId) {
           projectId = createdProjectId
@@ -166,7 +176,9 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
             {phase === 'done'
               ? 'The session was imported as a new copy.'
               : inspect
-                ? 'Choose the project the imported session lands in. The session is imported as a new copy — the original stays in the archive.'
+                ? fixedTarget != null
+                  ? 'The session is imported as a new copy — the original stays in the archive.'
+                  : 'Choose the project the imported session lands in. The session is imported as a new copy — the original stays in the archive.'
                 : 'Pick a c0wrk session archive (.zip).'}
           </DialogDescription>
         </DialogHeader>
@@ -198,28 +210,30 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
               </div>
             </div>
 
-            <div className="space-y-1">
-              <label htmlFor="session-import-target" className="text-sm font-medium text-foreground">
-                Target project
-              </label>
-              <select
-                id="session-import-target"
-                value={targetId}
-                onChange={(e) => setTargetId(e.target.value)}
-                disabled={phase === 'importing'}
-                className="h-8 w-full rounded-md border border-border bg-transparent px-2 text-sm"
-              >
-                {realProjects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                    {p.name === inspect.source_project_name ? ' (matches archive)' : ''}
-                  </option>
-                ))}
-                <option value={NEW_PROJECT_CHOICE}>Create new project…</option>
-              </select>
-            </div>
+            {fixedTarget == null && (
+              <div className="space-y-1">
+                <label htmlFor="session-import-target" className="text-sm font-medium text-foreground">
+                  Target project
+                </label>
+                <select
+                  id="session-import-target"
+                  value={targetId}
+                  onChange={(e) => setTargetId(e.target.value)}
+                  disabled={phase === 'importing'}
+                  className="h-8 w-full rounded-md border border-border bg-transparent px-2 text-sm"
+                >
+                  {realProjects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                      {p.name === inspect.source_project_name ? ' (matches archive)' : ''}
+                    </option>
+                  ))}
+                  <option value={NEW_PROJECT_CHOICE}>Create new project…</option>
+                </select>
+              </div>
+            )}
 
-            {targetIsNew && (
+            {fixedTarget == null && targetIsNew && (
               <div className="space-y-1">
                 <label htmlFor="session-import-new-name" className="text-sm font-medium text-foreground">
                   New project name
@@ -263,7 +277,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
               <Button variant="ghost" onClick={() => handleClose(false)} disabled={phase === 'importing'}>
                 Cancel
               </Button>
-              <Button onClick={handleImport} disabled={!inspect || phase !== 'review' || (targetIsNew && !newProjectName.trim())}>
+              <Button onClick={handleImport} disabled={!inspect || phase !== 'review' || (fixedTarget == null && targetIsNew && !newProjectName.trim())}>
                 {phase === 'importing' && <Loader2 className="mr-1 size-3 animate-spin" aria-hidden="true" />}
                 Import
               </Button>

@@ -193,6 +193,10 @@ func (f *FrontendAPI) InspectSessionArchive(archivePath string) (*SessionArchive
 // ImportSessionArchive imports archivePath as a NEW session of projectID
 // (fresh ids, rebind, status normalization per ADR-140) and restores the
 // archive's images/dumps entries into the new session's on-disk store.
+// A No Project (CHAT) target is allowed too: the store-direct import
+// bypasses Manager.CreateSession, which is what eagerly creates a CHAT
+// session's isolated workspace, so the RPC creates it itself (see the
+// target.IsNoProject branch below).
 func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string) (*SessionImportResult, error) {
 	if err := f.sessionTransferGate(); err != nil {
 		return nil, err
@@ -206,9 +210,6 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string) (*Sess
 	}
 	if target == nil {
 		return nil, fmt.Errorf("target project %q not found", projectID)
-	}
-	if target.IsNoProject {
-		return nil, errors.New("import target project must be a real project, not the no-project context")
 	}
 
 	a, closeFn, err := openArchiveFile(archivePath)
@@ -243,6 +244,23 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string) (*Sess
 		f.log().Warn("session archive file restore failed", "error", restoreErr, "session", result.SessionID)
 	} else if restored > 0 {
 		f.log().Debug("session archive files restored", "session", result.SessionID, "count", restored)
+	}
+
+	// CHAT target: the store-direct ImportSnapshot never runs
+	// Manager.CreateSession, so the per-session isolated workspace no one
+	// else created eagerly must be created here — before the
+	// sessions-changed event makes the session visible to open UIs. Same
+	// MkdirAllReal discipline as CreateSession (refuse a dangling or
+	// swapped-in symlink, review finding #101); fail-soft like
+	// getOrRestoreSession, whose next run recreates the workspace, because
+	// the session row is already committed.
+	if target.IsNoProject {
+		ws := config.NoProjectSessionWorkspace(f.agentDir, result.SessionID)
+		if mkErr := safeio.MkdirAllReal(ws, 0o755); mkErr != nil {
+			f.log().Warn("failed to create imported session workspace", "session", result.SessionID, "error", mkErr)
+		} else {
+			f.log().Debug("imported session workspace created", "session", result.SessionID, "workspace", ws)
+		}
 	}
 
 	warnings := append(append([]string{}, a.Warnings()...), result.Warnings...)

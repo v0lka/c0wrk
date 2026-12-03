@@ -30,17 +30,17 @@ Unlike fork, export is allowed for any session regardless of task status. At imp
 
 The session and every task get fresh UUIDs at import; `created_at`/`last_active_at` are preserved; re-importing the same archive produces a second independent copy. Message tool-call correlation copies verbatim — fork already proves message metadata carries no task ids, since fork assigns fresh task ids without rewriting any message row.
 
-### 5. Workspace binding rebinds to the target project
+### 5. Workspace binding rebinds to the target; a CHAT target keeps none
 
-The imported session's `workspace_binding` is rewritten to `{kind: local, workspace_path: <target project workspace>}`; a source `managed_worktree` binding (a machine-local git worktree) degrades to the same local binding. A CHAT (`__no_project__`) source imports as a project-bound session — the session-promotion direction ([domains/session-lifecycle.md](../domains/session-lifecycle.md#session-promotion-chat--code-project)) already supports.
+The imported session's `workspace_binding` is rewritten to `{kind: local, workspace_path: <target project workspace>}`; a source `managed_worktree` binding (a machine-local git worktree) degrades to the same local binding. A CHAT (`__no_project__`) source imports as a project-bound session — the session-promotion direction ([domains/session-lifecycle.md](../domains/session-lifecycle.md#session-promotion-chat--code-project)) already supports. The CHAT side is also a legal TARGET: a No Project session carries no workspace binding at all ([domains/session-worktrees.md](../domains/session-worktrees.md) — a local binding there fails closed in `NormalizeWorkspaceBinding`), so an import into `__no_project__` stores the empty binding (any source `local`/`managed_worktree` binding degrades to nil) and never persists a workspace path — the CHAT workspace is derived per-session (`~/.c0wrk/projects/__no_project__/<sessionID>/workspace/`). The store-direct import bypasses `Manager.CreateSession`, which is what eagerly creates a CHAT workspace, so the import RPC creates the directory itself (same real-directory discipline as `CreateSession`, `safeio.MkdirAllReal`) before the sessions-changed event makes the session visible; failure is fail-soft — the session row is already committed and the restore-time ensurer recreates the workspace on the next access.
 
-### 6. Import target = existing project (name-match default) or a new one
+### 6. Import target follows the invocation surface
 
-The import dialog preselects the project whose name matches the archive's source project name; when none matches, the user creates a project inline through the existing `CreateProject(name, "")` (internal workspace, name prefilled from the archive).
+From a CODE/project surface the target is an existing project — the import dialog preselects the project whose name matches the archive's source project name; when none matches, the user creates a project inline through the existing `CreateProject(name, "")` (internal workspace, name prefilled from the archive). From the CHAT session list the target is fixed to No Project: the dialog runs in fixed-target mode — no project step at all (no picker, no inline create, and the name-match preselect can never override the caller's target), importing straight into `__no_project__` under the §5 no-binding rules.
 
 ### 7. UI entry points
 
-Export: a session context-menu item in the session selector. Import: a session-selector toolbar button and a project context-menu item. All surfaces are gated on `experimental.enabled`.
+Export: the session row's hover action — in the CODE session selector, and on every row (active and archived) of the flat CHAT session list. Import: the CODE selector's toolbar button, the project row's hover action, and a header button in the CHAT session list whose dialog is fixed to the No Project target (§6). All surfaces are gated on `experimental.enabled`.
 
 ### 8. The archive is untrusted input
 
@@ -58,7 +58,7 @@ Positive:
 
 - A session moves machines with its full continuation-relevant history: conversation, tasks, facts, trajectories, goal/E2S state, delegation specs, review buffers, and (opt-in) images and LLM dumps for debugging.
 - Fork parity keeps the snapshot definition maintainable: the table set has one authoritative precedent, and a future `task_*` table extends fork and export together or explicitly.
-- Fresh identity + rebind make import side-effect-free on the target machine: no id collision, and no machine-local path can break the imported session's chat continuation.
+- Fresh identity + target-side binding keep import side-effect-free on the target machine: no id collision, no machine-local path can break the imported session's chat continuation, and a No Project target persists no binding at all — its workspace is derived per-session, so nothing machine-local travels in either target direction.
 - The ZIP + per-table JSON format is inspectable without c0wrk and forward-migratable through the manifest's schema version.
 
 Negative / accepted trade-offs:

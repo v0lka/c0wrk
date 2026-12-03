@@ -119,6 +119,19 @@ func (h *transferHarness) seedImagesDir(t *testing.T) string {
 	return dir
 }
 
+// seedDumpsDir creates the session's dumps store with one real file.
+func (h *transferHarness) seedDumpsDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(config.SessionDir(h.api.agentDir, h.projectID, h.sessionID), "dumps")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir dumps dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session_s_llm_dump.jsonl.zst"), []byte("ZSTDBODY"), 0o644); err != nil {
+		t.Fatalf("write test dump: %v", err)
+	}
+	return dir
+}
+
 func TestSessionTransferRefusesWhenGateClosed(t *testing.T) {
 	h := newTransferHarness(t, false)
 
@@ -127,6 +140,11 @@ func TestSessionTransferRefusesWhenGateClosed(t *testing.T) {
 	}
 	if _, err := h.api.ImportSessionArchive("whatever.zip", h.projectID); err == nil {
 		t.Fatal("import must refuse while the experimental gate is off")
+	}
+	// The newly-permitted No Project target is gated identically — the gate
+	// fires before any project resolution (ADR-140 Decision 8).
+	if _, err := h.api.ImportSessionArchive("whatever.zip", project.NoProjectID); err == nil {
+		t.Fatal("import into No Project must refuse while the experimental gate is off")
 	}
 	if _, err := h.api.SessionExportFileName(h.sessionID); err == nil {
 		t.Fatal("file-name lookup must refuse while the experimental gate is off")
@@ -231,6 +249,134 @@ func TestImportSessionArchiveEndToEnd(t *testing.T) {
 	// The sessions-changed event fired so open UIs refresh.
 	if len(h.events) == 0 {
 		t.Fatal("sessions-changed event not emitted")
+	}
+}
+
+func TestImportSessionArchiveIntoNoProject(t *testing.T) {
+	h := newTransferHarness(t, true)
+	h.seedImagesDir(t)
+	h.seedDumpsDir(t)
+
+	dest := filepath.Join(t.TempDir(), "session.zip")
+	if err := h.api.ExportSessionToFile(h.sessionID, sessionexport.Options{IncludeImages: true, IncludeDumps: true}, dest); err != nil {
+		t.Fatalf("ExportSessionToFile: %v", err)
+	}
+
+	if _, err := h.api.projectManager.EnsureNoProject(); err != nil {
+		t.Fatalf("EnsureNoProject: %v", err)
+	}
+	result, err := h.api.ImportSessionArchive(dest, project.NoProjectID)
+	if err != nil {
+		t.Fatalf("ImportSessionArchive into No Project: %v", err)
+	}
+	if result.SessionID == "" || result.SessionID == h.sessionID {
+		t.Fatalf("import must mint a fresh session id, got %q", result.SessionID)
+	}
+	if len(result.Warnings) != 0 {
+		t.Fatalf("unexpected import warnings: %v", result.Warnings)
+	}
+
+	// The CHAT session's isolated workspace exists right after the import:
+	// the store-direct import bypasses Manager.CreateSession's eager
+	// creation, so the RPC had to make it itself.
+	workspace := config.NoProjectSessionWorkspace(h.api.agentDir, result.SessionID)
+	if info, err := os.Stat(workspace); err != nil || !info.IsDir() {
+		t.Fatalf("imported session workspace missing: %v", err)
+	}
+
+	// Images restored into projects/__no_project__/<newID>/images.
+	restoredImages := config.SessionImagesDir(h.api.agentDir, project.NoProjectID, result.SessionID)
+	data, err := os.ReadFile(filepath.Join(restoredImages, "tool-abc.png"))
+	if err != nil {
+		t.Fatalf("restored image missing: %v", err)
+	}
+	if string(data) != "PNGDATA" {
+		t.Fatalf("restored image body mismatch: %q", data)
+	}
+
+	// Dumps restored into projects/__no_project__/<newID>/dumps.
+	restoredDumps := filepath.Join(config.SessionDir(h.api.agentDir, project.NoProjectID, result.SessionID), "dumps")
+	data, err = os.ReadFile(filepath.Join(restoredDumps, "session_s_llm_dump.jsonl.zst"))
+	if err != nil {
+		t.Fatalf("restored dump missing: %v", err)
+	}
+	if string(data) != "ZSTDBODY" {
+		t.Fatalf("restored dump body mismatch: %q", data)
+	}
+
+	// The imported session lists under No Project.
+	sessions, err := h.api.store.ListSessionsByProject(h.ctx, project.NoProjectID)
+	if err != nil {
+		t.Fatalf("ListSessionsByProject: %v", err)
+	}
+	found := false
+	for _, s := range sessions {
+		if s.ID == result.SessionID {
+			found = true
+			if s.ProjectID != project.NoProjectID {
+				t.Fatalf("imported session points at %q, want No Project", s.ProjectID)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("imported session %q missing from No Project", result.SessionID)
+	}
+
+	if len(h.events) == 0 {
+		t.Fatal("sessions-changed event not emitted")
+	}
+}
+
+func TestSessionExportChatSourceImages(t *testing.T) {
+	h := newTransferHarness(t, true)
+
+	// A CHAT source session whose images live in the No Project on-disk
+	// store (projects/__no_project__/<id>/images).
+	if _, err := h.api.projectManager.EnsureNoProject(); err != nil {
+		t.Fatalf("EnsureNoProject: %v", err)
+	}
+	const chatID = "chat-source-session"
+	if err := h.api.store.SaveSession(h.ctx, session.SessionInfo{
+		ID:        chatID,
+		ProjectID: project.NoProjectID,
+		Name:      "Chat Source",
+		CreatedAt: "2026-01-02T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("failed to create CHAT session: %v", err)
+	}
+	if err := h.api.store.SaveMessage(h.ctx, session.ChatMessage{
+		SessionID: chatID, Role: "user", Content: "hello chat",
+		Metadata: []byte("{}"), CreatedAt: "2026-01-02T00:00:01Z",
+	}); err != nil {
+		t.Fatalf("failed to save CHAT message: %v", err)
+	}
+	chatImages := config.SessionImagesDir(h.api.agentDir, project.NoProjectID, chatID)
+	if err := os.MkdirAll(chatImages, 0o755); err != nil {
+		t.Fatalf("mkdir chat images dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(chatImages, "chat-tool.png"), []byte("CHATPNG"), 0o644); err != nil {
+		t.Fatalf("write chat image: %v", err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "chat.zip")
+	if err := h.api.ExportSessionToFile(chatID, sessionexport.Options{IncludeImages: true}, dest); err != nil {
+		t.Fatalf("ExportSessionToFile: %v", err)
+	}
+
+	// The export collected the CHAT session's images from
+	// projects/__no_project__/<id>/images: importing the archive into a
+	// real project restores their bytes.
+	result, err := h.api.ImportSessionArchive(dest, h.secondID)
+	if err != nil {
+		t.Fatalf("ImportSessionArchive: %v", err)
+	}
+	restored := config.SessionImagesDir(h.api.agentDir, h.secondID, result.SessionID)
+	data, err := os.ReadFile(filepath.Join(restored, "chat-tool.png"))
+	if err != nil {
+		t.Fatalf("restored chat image missing: %v", err)
+	}
+	if string(data) != "CHATPNG" {
+		t.Fatalf("restored chat image body mismatch: %q", data)
 	}
 }
 

@@ -417,6 +417,56 @@ func TestImportDropsDanglingReferences(t *testing.T) {
 	}
 }
 
+// TestImportSnapshotIntoNoProjectStoresNoBinding pins the CHAT-target
+// shape: the No Project pseudo-project hosts CHAT sessions, whose identity
+// carries no workspace binding (specs/domains/session-worktrees.md) — a
+// local rebind there would fail closed in NormalizeWorkspaceBinding and
+// refuse every import into CHAT. The stored shape matches SaveSession's
+// CHAT rows: the empty string, which decodeWorkspaceBinding reads back as
+// no binding.
+func TestImportSnapshotIntoNoProjectStoresNoBinding(t *testing.T) {
+	store, _, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+	// sessionBindingJSON resolves the target project row; the CHAT target
+	// carries one like any other project.
+	insertTestProject(t, store.db, project.NoProjectID)
+
+	snap := &sessionexport.Snapshot{
+		Session: sessionexport.SessionRow{
+			Name: "Chat import", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+		},
+		Messages: []sessionexport.MessageRow{
+			{SourceID: 1, Role: "user", Content: "hi", CreatedAt: "2026-01-02T00:00:01Z"},
+		},
+	}
+	noopReview := func(context.Context, *sql.Tx, string) error { return nil }
+	result, err := store.ImportSnapshot(ctx, snap, project.NoProjectID, "", noopReview)
+	if err != nil {
+		t.Fatalf("ImportSnapshot into No Project: %v", err)
+	}
+
+	var raw sql.NullString
+	if err := store.db.QueryRowContext(ctx,
+		`SELECT workspace_binding FROM sessions WHERE id = ?`, result.SessionID).Scan(&raw); err != nil {
+		t.Fatalf("read imported session row: %v", err)
+	}
+	if !raw.Valid || raw.String != "" {
+		t.Fatalf("CHAT-target binding = valid=%v %q, want the empty string SaveSession writes for CHAT rows", raw.Valid, raw.String)
+	}
+	info, err := store.LoadSession(ctx, result.SessionID)
+	if err != nil || info == nil {
+		t.Fatalf("load imported session: %v", err)
+	}
+	if info.ProjectID != project.NoProjectID || info.WorkspaceBinding != nil {
+		t.Fatalf("imported CHAT session mismatch: project %q binding %+v", info.ProjectID, info.WorkspaceBinding)
+	}
+	msgs, err := store.LoadMessages(ctx, result.SessionID)
+	if err != nil || len(msgs) != 1 || msgs[0].Content != "hi" {
+		t.Fatalf("imported messages mismatch: %+v / %v", msgs, err)
+	}
+}
+
 func TestExportSnapshotMissingSession(t *testing.T) {
 	store, _, _, cleanup := setupTransferStore(t)
 	defer cleanup()

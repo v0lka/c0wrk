@@ -246,4 +246,66 @@ describe('SessionImportDialog', () => {
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
+
+  it('fixed target skips the project step and imports into the given id', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    importMock.mockResolvedValue({ session_id: 'new-s', warnings: [] })
+    const onImported = vi.fn()
+    const onOpenChange = vi.fn()
+    renderDialog({ fixedProjectId: '__no_project__', onImported, onOpenChange })
+    await settle()
+
+    // The inspect card stays, but no picker and no inline-create: the
+    // archive's name-match ('p2') must NOT override the caller's target.
+    expect(document.body.textContent).toContain('Archived Session')
+    expect(findSelect()).toBeUndefined()
+    expect(document.querySelector('#session-import-new-name')).toBeNull()
+
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', '__no_project__')
+    expect(createProjectMock).not.toHaveBeenCalled()
+    expect(addProjectMock).not.toHaveBeenCalled()
+    expect(onImported).toHaveBeenCalledWith('new-s', '__no_project__')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('fixed target still surfaces import errors in the review phase', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    importMock.mockRejectedValue(new Error('gate closed'))
+    renderDialog({ fixedProjectId: '__no_project__' })
+    await settle()
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(document.body.textContent).toContain('gate closed')
+    expect(findButton('Import')).toBeDefined()
+    expect(createProjectMock).not.toHaveBeenCalled()
+  })
+
+  it('fixed target keeps warnings visible in the done phase until Close', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    importMock.mockResolvedValue({ session_id: 'new-s', warnings: ['unknown entry skipped'] })
+    const onOpenChange = vi.fn()
+    renderDialog({ fixedProjectId: '__no_project__', onOpenChange })
+    await settle()
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(document.body.textContent).toContain('Imported successfully')
+    expect(document.body.textContent).toContain('unknown entry skipped')
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    await act(async () => {
+      findButton('Close')!.click()
+      await Promise.resolve()
+    })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
 })

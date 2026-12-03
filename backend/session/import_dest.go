@@ -12,16 +12,18 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/sessionexport"
 )
 
 // ImportSnapshot writes snap into the store as a NEW session under projectID
 // (workspacePath = that project's workspace root, used for the binding
-// rebind). Fresh session/task ids are minted, in_progress tasks normalize to
-// paused, bookmark event keys of the history-<rowId> shape remap onto the
-// fresh message row ids, and prompt suggestions remap task references. One
-// transaction; reviewImport runs on it with the fresh session id when the
-// snapshot carries a review buffer. See
+// rebind; the No Project target stores no binding — CHAT identity is
+// binding-free). Fresh session/task ids are minted, in_progress tasks
+// normalize to paused, bookmark event keys of the history-<rowId> shape
+// remap onto the fresh message row ids, and prompt suggestions remap task
+// references. One transaction; reviewImport runs on it with the fresh
+// session id when the snapshot carries a review buffer. See
 // specs/decisions/140-session-export-import.md.
 func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionexport.Snapshot, projectID, workspacePath string, reviewImport func(context.Context, *sql.Tx, string) error) (*sessionexport.ImportResult, error) {
 	if snap == nil {
@@ -45,9 +47,18 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 	}
 
 	newSessionID := uuid.NewString()
+	// The No Project target hosts CHAT sessions, whose identity carries no
+	// workspace binding at all (specs/domains/session-worktrees.md) — a
+	// local binding would fail closed in NormalizeWorkspaceBinding. The
+	// ADR-140 §5 rebind applies to real projects only; workspacePath is
+	// ignored for the CHAT target.
+	var binding *WorkspaceBinding
+	if projectID != project.NoProjectID {
+		binding = &WorkspaceBinding{Kind: WorkspaceLocal, WorkspacePath: workspacePath}
+	}
 	bindingJSON, err := s.sessionBindingJSON(ctx, SessionInfo{
 		ProjectID:        projectID,
-		WorkspaceBinding: &WorkspaceBinding{Kind: WorkspaceLocal, WorkspacePath: workspacePath},
+		WorkspaceBinding: binding,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("prepare target workspace binding: %w", err)
