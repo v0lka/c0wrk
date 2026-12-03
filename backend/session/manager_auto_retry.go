@@ -11,8 +11,8 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/c0wrk/core/llmbudget"
 	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/llmbudget"
 )
 
 // isBudgetExpiryCause reports whether the *llm.Error's wrapped chain carries

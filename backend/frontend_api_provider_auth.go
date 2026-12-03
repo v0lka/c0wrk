@@ -11,8 +11,8 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/providerauth"
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/c0wrk/core/proxy"
 	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/proxy"
 )
 
 // Shared subscription-auth timeouts, mode and flow states.

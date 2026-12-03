@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // --- planStepEventTranslator tests ---
@@ -315,9 +315,9 @@ func TestPlanStepEventTranslator_ChildEventsDelegateToScoped(t *testing.T) {
 
 func TestInlineStepLifecycle_MarkCompleted_PreventsCompleteAllDoubleComplete(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{
 			{ID: "step_1", Summary: "Do", Description: "Do it"},
 			{ID: "step_2", Summary: "Done", Description: "Done it"},
 		},
@@ -339,7 +339,7 @@ func TestInlineStepLifecycle_MarkCompleted_PreventsCompleteAllDoubleComplete(t *
 
 func TestInlineStepLifecycle_MarkCompleted_NoEmission(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	lc := newInlineStepLifecycle(emitter, bb)
 
 	lc.markCompleted("step_5")
@@ -358,15 +358,15 @@ func TestInlineStepLifecycle_MarkCompleted_NoEmission(t *testing.T) {
 // publisher — that path is covered by the TestConductorLauncher_PlanRunState
 // tests below.
 func TestConductorLauncher_HasDeclaredPlan(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	l := &conductorLauncher{bb: bb}
 
 	if l.HasDeclaredPlan() {
 		t.Error("expected false with no plan on blackboard")
 	}
 
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "s1"}},
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "s1"}},
 	})
 	if !l.HasDeclaredPlan() {
 		t.Error("expected true after plan is set")
@@ -379,9 +379,9 @@ func TestConductorLauncher_HasDeclaredPlan(t *testing.T) {
 // task. A continuation must stay free to act plan-less, declare a new plan, or
 // delegate.
 func TestConductorLauncher_PlanRunState_NotDeclaredOnRestore(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	// Simulate a restored plan from a previous task.
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1"}}})
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1"}}})
 
 	planState := &planRunState{}
 	l := &conductorLauncher{bb: bb, planState: planState}
@@ -402,7 +402,7 @@ func TestConductorLauncher_PlanRunState_NotDeclaredOnRestore(t *testing.T) {
 // current run), both the launcher's HasDeclaredPlan and the planState reflect
 // the declaration.
 func TestConductorLauncher_PlanRunState_DeclaredAfterPublish(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	planState := &planRunState{}
 
 	tmp := t.TempDir()
@@ -434,9 +434,9 @@ func TestConductorLauncher_PlanRunState_DeclaredAfterPublish(t *testing.T) {
 // the emitter, but PlanStepComplete is not).
 func TestInlineStepLifecycle_CompleteAll_NoSynthesisForRestoredPlan(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	// Restored plan from a previous (completed) task.
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "s1", Summary: "old", Description: "old desc"},
 		{ID: "s2", Summary: "old2", Description: "old desc 2"},
 	}})
@@ -461,8 +461,8 @@ func TestInlineStepLifecycle_CompleteAll_NoSynthesisForRestoredPlan(t *testing.T
 // does not suppress legitimate cleanup). Also confirms started steps complete.
 func TestInlineStepLifecycle_CompleteAll_SynthesizesWhenDeclaredInRun(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "s1", Summary: "A", Description: "Desc A"},
 		{ID: "s2", Summary: "B", Description: "Desc B"},
 	}})
@@ -496,7 +496,7 @@ func TestInlineStepLifecycle_CompleteAll_SynthesizesWhenDeclaredInRun(t *testing
 // --- Execute (conductorLauncher.Execute) error test ---
 
 func TestExecute_NoPlan_ReturnsError(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	l := &conductorLauncher{bb: bb}
 
 	_, err := l.Execute(context.Background(), nil)
@@ -514,8 +514,8 @@ func TestExecute_NoPlan_ReturnsError(t *testing.T) {
 // task's steps would duplicate side effects, so the Conductor must declare a
 // new plan or use delegate instead.
 func TestExecute_RestoredPlan_Refused(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1", Summary: "old"}}})
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1", Summary: "old"}}})
 
 	planState := &planRunState{} // fresh — NOT declared in this run
 	rec := &waveRecorder{}
@@ -544,8 +544,8 @@ func TestExecute_RestoredPlan_Refused(t *testing.T) {
 // suppress legitimate execution). Uses the waveRecorder stub to avoid real
 // subagent executors.
 func TestExecute_DeclaredInRun_Proceeds(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1", Summary: "A"}}})
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1", Summary: "A"}}})
 
 	planState := &planRunState{}
 	planState.markDeclared() // a plan was declared in this run
@@ -573,7 +573,7 @@ func TestExecute_DeclaredInRun_Proceeds(t *testing.T) {
 
 func TestScopePlanStepEvents_ReturnsTranslator(t *testing.T) {
 	emitter := &scopableMockEmitter{}
-	l := &conductorLauncher{deps: conductorDeps{emitter: emitter}, bb: orchestration.NewMapBlackboard()}
+	l := &conductorLauncher{deps: conductorDeps{emitter: emitter}, bb: conductor.NewMapBlackboard()}
 
 	result := l.scopePlanStepEvents("step_a", "A")
 	translator, ok := result.(*planStepEventTranslator)
@@ -594,7 +594,7 @@ func TestScopePlanStepEvents_ReturnsTranslator(t *testing.T) {
 func TestScopePlanStepEvents_NoopWhenNotScopable(t *testing.T) {
 	// A plain mockEmitter doesn't implement PlanStepScopable.
 	emitter := &mockEmitter{}
-	l := &conductorLauncher{deps: conductorDeps{emitter: emitter}, bb: orchestration.NewMapBlackboard()}
+	l := &conductorLauncher{deps: conductorDeps{emitter: emitter}, bb: conductor.NewMapBlackboard()}
 
 	result := l.scopePlanStepEvents("step_x", "X")
 	if _, ok := result.(*agent.NoopEvents); !ok {
@@ -622,7 +622,7 @@ type waveRecorder struct {
 	out      func(stepID, output string, err error) // optional per-step outcome hook
 }
 
-func (r *waveRecorder) dispatch(_ context.Context, ready []orchestration.PlanStep, _ *tools.DelegationRegistry) []planStepOutcome {
+func (r *waveRecorder) dispatch(_ context.Context, ready []conductor.PlanStep, _ *tools.DelegationRegistry) []planStepOutcome {
 	r.calls++
 	ids := make([]string, len(ready))
 	out := make([]planStepOutcome, 0, len(ready))
@@ -642,14 +642,14 @@ func (r *waveRecorder) dispatch(_ context.Context, ready []orchestration.PlanSte
 }
 
 // planWith builds a blackboard carrying the given plan steps (in declaration order).
-func planWith(steps ...orchestration.PlanStep) orchestration.Blackboard {
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{Steps: steps})
+func planWith(steps ...conductor.PlanStep) conductor.Blackboard {
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{Steps: steps})
 	return bb
 }
 
-func step(id, summary string, deps ...string) orchestration.PlanStep {
-	return orchestration.PlanStep{ID: id, Summary: summary, Description: "desc " + id, DependsOn: deps}
+func step(id, summary string, deps ...string) conductor.PlanStep {
+	return conductor.PlanStep{ID: id, Summary: summary, Description: "desc " + id, DependsOn: deps}
 }
 
 func resultIDs(results []tools.PlanStepResult) []string {
@@ -767,8 +767,8 @@ func TestExecute_MalformedPlan_EmptyStepIDsRejected(t *testing.T) {
 		deps: conductorDeps{emitter: emitter},
 		bb: planWith(
 			step("step_1", "A"),
-			orchestration.PlanStep{Summary: "No ID", Description: "task without an id"},
-			orchestration.PlanStep{Summary: "Also no ID", Description: "another task without an id"},
+			conductor.PlanStep{Summary: "No ID", Description: "task without an id"},
+			conductor.PlanStep{Summary: "Also no ID", Description: "another task without an id"},
 		),
 		runPlanStepWave: rec.dispatch,
 	}
@@ -861,7 +861,7 @@ func TestExecutePlanTool_MalformedPlan_ReachesModelAsErrorResult(t *testing.T) {
 		deps: conductorDeps{emitter: &mockEmitter{}},
 		bb: planWith(
 			step("step_1", "A"),
-			orchestration.PlanStep{Summary: "No ID", Description: "task without an id"},
+			conductor.PlanStep{Summary: "No ID", Description: "task without an id"},
 		),
 		runPlanStepWave: rec.dispatch,
 	}
@@ -1167,8 +1167,8 @@ func TestExecute_ForceRerun_UnknownStepRejected(t *testing.T) {
 // fallback does not re-synthesize it with a wrong success flag.
 func TestExecute_Resume_SkippedStepLifecycleRecordsSuccess(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "step_1", Summary: "A", Description: "desc step_1"},
 		{ID: "step_2", Summary: "B", Description: "desc step_2", DependsOn: []string{"step_1"}},
 	}})
@@ -1256,8 +1256,8 @@ func stringSet(items []string) map[string]struct{} {
 // completed, s2 re-runs, s3 finally runs — every step ends terminal, with no
 // re-declare anywhere.
 func TestExecute_PauseMidPlan_ResumeCompletesRemainingSteps(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "s1", Summary: "first"},
 		{ID: "s2", Summary: "second", DependsOn: []string{"s1"}},
 		{ID: "s3", Summary: "third", DependsOn: []string{"s2"}},
@@ -1271,7 +1271,7 @@ func TestExecute_PauseMidPlan_ResumeCompletesRemainingSteps(t *testing.T) {
 
 	// --- Run 1: wave 1 completes s1, wave 2 pauses inside s2 ---
 	var run1Waves [][]string
-	run1Dispatch := func(_ context.Context, ready []orchestration.PlanStep, _ *tools.DelegationRegistry) []planStepOutcome {
+	run1Dispatch := func(_ context.Context, ready []conductor.PlanStep, _ *tools.DelegationRegistry) []planStepOutcome {
 		ids := make([]string, len(ready))
 		for i, s := range ready {
 			ids[i] = s.ID
@@ -1341,7 +1341,7 @@ func TestExecute_PauseMidPlan_ResumeCompletesRemainingSteps(t *testing.T) {
 
 	// --- Run 2: continuable resume finishes the plan ---
 	var run2Waves [][]string
-	run2Dispatch := func(_ context.Context, ready []orchestration.PlanStep, _ *tools.DelegationRegistry) []planStepOutcome {
+	run2Dispatch := func(_ context.Context, ready []conductor.PlanStep, _ *tools.DelegationRegistry) []planStepOutcome {
 		ids := make([]string, len(ready))
 		for i, s := range ready {
 			ids[i] = s.ID

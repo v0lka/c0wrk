@@ -7,10 +7,10 @@ import (
 	"slices"
 	"strings"
 
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/oneshot"
-	sdkagent "github.com/v0lka/sp4rk/agent"
 )
 
 // Service-model override resolution (llm.service_models): the single seam that

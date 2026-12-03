@@ -16,13 +16,13 @@ import (
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/prompts"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/memory"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // The echo IsNudge flag (session/manager_execution.go) and the persisted
@@ -104,9 +104,9 @@ func finishTestResponse(answer string) *llm.ChatResponse {
 // routingTestFactory builds a real orchestrator WITH a router (the normal
 // route → execute path runs end-to-end); the same caller backs both.
 func routingTestFactory(caller agent.LLMCaller) session.OrchestratorFactory {
-	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
-		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
 				SystemPrompt: systemPrompt,
 				ModelMeta:    llm.ModelMetadata{ContextWindow: 128000, OutputLimit: 4096},

@@ -20,10 +20,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/v0lka/c0wrk/core/conductor"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/markitdown"
 	"github.com/v0lka/c0wrk/core/modelprofiles"
+	"github.com/v0lka/c0wrk/core/reflector"
 	"github.com/v0lka/c0wrk/core/research"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
 	"github.com/v0lka/fl1nt/agent"
@@ -35,10 +39,6 @@ import (
 	"github.com/v0lka/fl1nt/strutil"
 	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/fl1nt/tools/builtins"
-	sdkagent "github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/reflector"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 type planModeKeyType struct{}
@@ -302,11 +302,11 @@ type ModelProfilesSystemPromptSettings struct {
 
 // ContextManagerFactory creates a ContextManager for a new task; compactionStrategy
 // selects the strategy, pruningOverrides override the global pruning configuration.
-type ContextManagerFactory func(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, pruningOverrides ...orchestration.PruningOverride) ContextManager
+type ContextManagerFactory func(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, pruningOverrides ...conductor.PruningOverride) ContextManager
 
 // BlackboardFactory creates a Blackboard for a new task.
 // The taskID is a unique identifier for the orchestration request.
-type BlackboardFactory func(taskID string) orchestration.Blackboard
+type BlackboardFactory func(taskID string) conductor.Blackboard
 
 // Orchestrator coordinates the agent's reasoning cycle: c0wrk-specific concerns
 // (routing, PersistentBlackboard, history) around the sp4rk Plan&Execute engine.
@@ -383,7 +383,7 @@ type Orchestrator struct {
 	// Conductor dependencies (stored at construction time for runConductor).
 	reflector        *reflector.Reflector
 	providerName     string
-	stepDumpTracker  *orchestration.StepDumpTracker
+	stepDumpTracker  *conductor.StepDumpTracker
 	toolCache        *agent.ToolResultCache
 	perToolTrunc     map[string]agent.ToolTruncationConfig
 	toolResultBudget agent.ToolResultBudget
@@ -423,11 +423,11 @@ type Orchestrator struct {
 
 	// goalTurnRunner runs ONE goal-loop turn (turn 1: route→plan→Conductor; after:
 	// reused-routing ReAct→Conductor) — single test seam; nil → defaultGoalTurnRunner.
-	goalTurnRunner func(ctx context.Context, turn int, message string, bb orchestration.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, deps conductorDeps) (toolCallCount int, result *orchestration.ExecutionResult, err error)
+	goalTurnRunner func(ctx context.Context, turn int, message string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, deps conductorDeps) (toolCallCount int, result *conductor.ExecutionResult, err error)
 
 	// goalVerifier is the independent verifier re-checking a "met" verdict (isolated
 	// pass, fresh blackboard); nil → defaultGoalVerifier. See specs/domains/goal-mode.md.
-	goalVerifier func(ctx context.Context, gs *goal.GoalState, verdict *goal.Verdict, message string, lastTurnOutput string, bb orchestration.Blackboard, availableTools []sdktools.ToolDescriptor, deps conductorDeps) (*tools.VerificationOutcome, error)
+	goalVerifier func(ctx context.Context, gs *goal.GoalState, verdict *goal.Verdict, message string, lastTurnOutput string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, deps conductorDeps) (*tools.VerificationOutcome, error)
 
 	// goalSuggester is the goal-mode suitability classifier seam
 	// (SuggestGoalMode); nil → production implementation. See core/goal_suggest.go.
@@ -669,7 +669,7 @@ type OrchestratorDeps struct {
 
 	// StepDumpTracker manages per-step LLM dump files. Created by the session layer.
 	// If nil, per-step dumps are disabled.
-	StepDumpTracker *orchestration.StepDumpTracker
+	StepDumpTracker *conductor.StepDumpTracker
 
 	// ProviderName is the active provider name for DEBUG-level LLM logging
 	// in per-step callers (LoggingLLMCaller wrapping).
@@ -879,7 +879,7 @@ func (o *Orchestrator) resolveTaskMessage(message string, userSkills []string) s
 // augmentWithAttachments appends the session's attached-file list to the user
 // message so the LLM can read them via read_attachment. Only the Conductor sees the
 // section — history keeps the clean message (continuations restore from the blackboard).
-func (o *Orchestrator) augmentWithAttachments(message string, bb orchestration.Blackboard) string {
+func (o *Orchestrator) augmentWithAttachments(message string, bb conductor.Blackboard) string {
 	attachments := bb.GetAttachments()
 	if len(attachments) == 0 {
 		return message
@@ -917,7 +917,7 @@ func (o *Orchestrator) logDebug(msg string, args ...any) {
 // blackboard must be pre-loaded with its persisted state (via RestoreBlackboard).
 // Nudge landing and the error contract (ErrExecutionIncomplete partial success,
 // ErrPaused clean checkpoint): specs/domains/session-lifecycle.md ("Task Resumption").
-func (o *Orchestrator) Resume(ctx context.Context, bb orchestration.Blackboard, routing *router.RoutingDecision, plansDir string, resumeSteps []agent.Step, goalState *goal.GoalState, nudge string) (result *HandleResult, err error) {
+func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, routing *router.RoutingDecision, plansDir string, resumeSteps []agent.Step, goalState *goal.GoalState, nudge string) (result *HandleResult, err error) {
 	o.logDebug("orchestrator: resume started", "resumeSteps", len(resumeSteps), "nudge", nudge != "")
 
 	// Consume the re-route arm before any early return (see consumeResumeReroute).
@@ -1009,13 +1009,13 @@ func (o *Orchestrator) Resume(ctx context.Context, bb orchestration.Blackboard, 
 		o.logInfo("resume_task: auto-resume wave paused again — checkpointing without an LLM call")
 		o.emitSessionPaused()
 		if pbb, ok := bb.(PersistableBlackboard); ok {
-			persistTaskOutcome(pbb, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusPaused})
+			persistTaskOutcome(pbb, &conductor.ExecutionResult{Status: conductor.ExecutionStatusPaused})
 		}
 		return &HandleResult{
 			Output:          "",
 			RoutingDecision: routing,
 			Blackboard:      bb,
-			Status:          orchestration.ExecutionStatusPaused,
+			Status:          conductor.ExecutionStatusPaused,
 		}, nil
 	}
 
@@ -1118,7 +1118,7 @@ func (o *Orchestrator) Resume(ctx context.Context, bb orchestration.Blackboard, 
 		err = nil
 	}
 	var incompleteErr error
-	if err != nil && !errors.Is(err, orchestration.ErrExecutionIncomplete) {
+	if err != nil && !errors.Is(err, conductor.ErrExecutionIncomplete) {
 		if pbb, ok := bb.(PersistableBlackboard); ok {
 			pbb.FailTask()
 		}
@@ -1126,7 +1126,7 @@ func (o *Orchestrator) Resume(ctx context.Context, bb orchestration.Blackboard, 
 	}
 	incompleteErr = err
 	if execResult == nil {
-		execResult = &orchestration.ExecutionResult{}
+		execResult = &conductor.ExecutionResult{}
 	}
 
 	result = &HandleResult{
@@ -1150,7 +1150,7 @@ func (o *Orchestrator) Resume(ctx context.Context, bb orchestration.Blackboard, 
 // before routing completed (RequestResumeReroute): classify, activate skills, apply
 // domain/complexity, return the refreshed context. Request TEXT only — an explicit
 // /-mention ref is NOT re-applied (conductor.md, "Never-routed exception").
-func (o *Orchestrator) rerouteResumedTask(ctx context.Context, bb orchestration.Blackboard, availableTools []sdktools.ToolDescriptor) (context.Context, *router.RoutingDecision, error) {
+func (o *Orchestrator) rerouteResumedTask(ctx context.Context, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor) (context.Context, *router.RoutingDecision, error) {
 	o.logInfo("resume_task: no persisted routing decision — re-running the routing stage")
 	routedCtx, decision, _, _, err := o.routeAndActivateSkills(ctx, bb.GetOriginalRequest(), HandleOptions{}, bb, availableTools)
 	if err != nil {
@@ -1177,14 +1177,14 @@ const waveSummaryOutputCap = 300
 // resumed task's first LLM call everything paused settles formally — no model
 // decision involved. Outcome contract: specs/domains/session-lifecycle.md
 // (unified recovery ledger) + specs/decisions/048-unified-recovery-ledger.md.
-func (o *Orchestrator) resumePausedWork(ctx context.Context, bb orchestration.Blackboard, nudge string) (resumeWaveOutcome, error) {
+func (o *Orchestrator) resumePausedWork(ctx context.Context, bb conductor.Blackboard, nudge string) (resumeWaveOutcome, error) {
 	// Context parity with the Conductor path: the wave relaunches subagents DIRECTLY
-	// through the launcher, bypassing orchestration.Conductor.Run — the sole place the
+	// through the launcher, bypassing conductor.Conductor.Run — the sole place the
 	// executor context gains the BB-backed stores; without them the fact tools fail.
-	ctx = agent.WithStepOutputStore(ctx, orchestration.NewStepOutputStore(bb))
-	ctx = agent.WithFactStore(ctx, orchestration.NewFactStore(bb))
-	ctx = agent.WithAttachmentStore(ctx, orchestration.NewAttachmentStore(bb))
-	ctx = agent.WithFinalResultStore(ctx, orchestration.NewFinalResultStore(bb))
+	ctx = agent.WithStepOutputStore(ctx, conductor.NewStepOutputStore(bb))
+	ctx = agent.WithFactStore(ctx, conductor.NewFactStore(bb))
+	ctx = agent.WithAttachmentStore(ctx, conductor.NewAttachmentStore(bb))
+	ctx = agent.WithFinalResultStore(ctx, conductor.NewFinalResultStore(bb))
 
 	// One funnel, one enumeration: every in-flight unit (all kinds/depths/namespaces,
 	// including the goal verifier's) lifts from the durable unit ledger and settles below.
@@ -1305,7 +1305,7 @@ func (u resumeUnit) paused() bool {
 // the durable ledger's mainline units merged with legacy specs (ledger wins by
 // id); isolated-context units are excluded (the owning loop re-derives them); an
 // unreadable ledger is not fatal — resume proceeds with legacy specs + plan arm.
-func (o *Orchestrator) resumeUnitsForBlackboard(bb orchestration.Blackboard) []resumeUnit {
+func (o *Orchestrator) resumeUnitsForBlackboard(bb conductor.Blackboard) []resumeUnit {
 	ledger := resumeLedgerFromBlackboard(bb)
 	unitsToSettle, err := resumeUnitsFromLedger(ledger, bb)
 	if err != nil {
@@ -1321,7 +1321,7 @@ func (o *Orchestrator) resumeUnitsForBlackboard(bb orchestration.Blackboard) []r
 
 // resumeLedgerFromBlackboard derives the mainline unit ledger (nil without a durable
 // unit store); blackboard-cached so the funnel reads what the prior run wrote.
-func resumeLedgerFromBlackboard(bb orchestration.Blackboard) units.Ledger {
+func resumeLedgerFromBlackboard(bb conductor.Blackboard) units.Ledger {
 	if pbb, ok := bb.(PersistableBlackboard); ok {
 		return NewBlackboardLedger(pbb)
 	}
@@ -1330,7 +1330,7 @@ func resumeLedgerFromBlackboard(bb orchestration.Blackboard) units.Ledger {
 
 // resumeUnitsFromLedger enumerates the ledger's MAINLINE units into resumeUnits.
 // Skip list: specs/domains/orchestration/delegation.md ("One funnel on Resume").
-func resumeUnitsFromLedger(ledger units.Ledger, bb orchestration.Blackboard) ([]resumeUnit, error) {
+func resumeUnitsFromLedger(ledger units.Ledger, bb conductor.Blackboard) ([]resumeUnit, error) {
 	if ledger == nil {
 		return nil, nil
 	}
@@ -1421,7 +1421,7 @@ func relaunchableUnitKind(kind units.UnitKind) bool {
 // legacyResumeUnits lifts legacy delegation specs into resume units so a pre-ledger
 // task still resumes; ids covered by the ledger are skipped (ledger is
 // authoritative). No step result = no checkpoint: crash-interrupted, fresh relaunch.
-func legacyResumeUnits(specs []tools.DelegationSpec, bb orchestration.Blackboard, seen map[string]bool) []resumeUnit {
+func legacyResumeUnits(specs []tools.DelegationSpec, bb conductor.Blackboard, seen map[string]bool) []resumeUnit {
 	var out []resumeUnit
 	for _, spec := range specs {
 		if spec.Task.ID == "" || seen[spec.Task.ID] {
@@ -1457,7 +1457,7 @@ func legacyResumeUnits(specs []tools.DelegationSpec, bb orchestration.Blackboard
 // specs/domains/orchestration/delegation.md ("One funnel on Resume").
 func (o *Orchestrator) resumeUnits(
 	ctx context.Context,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	launcher *conductorLauncher,
 	unitsToSettle []resumeUnit,
 	nudge string,
@@ -1563,7 +1563,7 @@ func (o *Orchestrator) resumeUnits(
 
 // childDelegationOutcomes builds a bounded factual digest of the settled
 // sub-delegations of the given parent unit, for the parent's resumed task text.
-func childDelegationOutcomes(bb orchestration.Blackboard, unitsToSettle []resumeUnit, parentID string) string {
+func childDelegationOutcomes(bb conductor.Blackboard, unitsToSettle []resumeUnit, parentID string) string {
 	var sb strings.Builder
 	for _, u := range unitsToSettle {
 		if u.parentID != parentID {
@@ -1622,7 +1622,7 @@ func waveDetail(output string, execErr error) string {
 
 // delegationSpecsFromBlackboard reads the task's persisted delegation specs via the
 // optional DelegationSpecReader capability (absent → no resumable delegates).
-func delegationSpecsFromBlackboard(bb orchestration.Blackboard) []tools.DelegationSpec {
+func delegationSpecsFromBlackboard(bb conductor.Blackboard) []tools.DelegationSpec {
 	reader, ok := bb.(DelegationSpecReader)
 	if !ok {
 		return nil
@@ -1634,7 +1634,7 @@ func delegationSpecsFromBlackboard(bb orchestration.Blackboard) []tools.Delegati
 // a step lacking a successful StepResult — a plan worth continuing; it seeds the
 // resumed run's planRunState (execute_plan without a re-declare). Completed/absent
 // returns false — restarting a completed task must not re-enter the plan workflow.
-func planHasUnreachedSteps(bb orchestration.Blackboard) bool {
+func planHasUnreachedSteps(bb conductor.Blackboard) bool {
 	if bb == nil {
 		return false
 	}
@@ -1653,7 +1653,7 @@ func planHasUnreachedSteps(bb orchestration.Blackboard) bool {
 
 // lastReasoningContent extracts the last non-empty reasoning content from the
 // blackboard's step results (reasoning models require the field, e.g. DeepSeek).
-func lastReasoningContent(bb orchestration.Blackboard) string {
+func lastReasoningContent(bb conductor.Blackboard) string {
 	var last string
 	for _, sr := range bb.GetAllStepResults() {
 		for _, step := range sr.Steps {
@@ -2367,7 +2367,7 @@ func (o *Orchestrator) recordConversationOutcome(ctx context.Context, message st
 	// message is replaced, not duplicated (persisted-store collapse parity).
 
 	switch {
-	case err == nil || errors.Is(err, orchestration.ErrExecutionIncomplete):
+	case err == nil || errors.Is(err, conductor.ErrExecutionIncomplete):
 		if result == nil {
 			o.appendHistory(message, userMsg)
 			return
@@ -2400,9 +2400,9 @@ func (o *Orchestrator) recordConversationOutcome(ctx context.Context, message st
 // recordResumeOutcome appends a resumed execution's outcome to the in-memory
 // history. Only the assistant side is appended (the user message was recorded on
 // first run or restored); on failure appendResumeFailure re-anchors the exchange.
-func (o *Orchestrator) recordResumeOutcome(ctx context.Context, bb orchestration.Blackboard, result *HandleResult, err error) {
+func (o *Orchestrator) recordResumeOutcome(ctx context.Context, bb conductor.Blackboard, result *HandleResult, err error) {
 	switch {
-	case (err == nil || errors.Is(err, orchestration.ErrExecutionIncomplete)) && result != nil:
+	case (err == nil || errors.Is(err, conductor.ErrExecutionIncomplete)) && result != nil:
 		assistantContent := result.Output
 		if sdkagent.DetectToolCallSyntaxInContent(assistantContent) {
 			assistantContent = HistoryNoteFailed("task ended in failure-mode: model printed tool-call syntax as text instead of using tool_use blocks")
@@ -2653,7 +2653,7 @@ func (o *Orchestrator) HandleMessage(ctx context.Context, message, sessionID str
 		err = nil
 	}
 	// C-5: propagate ErrExecutionIncomplete alongside best-effort result.
-	if err != nil && !errors.Is(err, orchestration.ErrExecutionIncomplete) {
+	if err != nil && !errors.Is(err, conductor.ErrExecutionIncomplete) {
 		// Mark the task failed so it cannot become a silent-resume candidate;
 		// mirrors the Resume and routing-error paths.
 		if pbb, ok := bb.(PersistableBlackboard); ok {
@@ -2664,7 +2664,7 @@ func (o *Orchestrator) HandleMessage(ctx context.Context, message, sessionID str
 	incompleteErr := err
 
 	if execResult == nil {
-		execResult = &orchestration.ExecutionResult{}
+		execResult = &conductor.ExecutionResult{}
 	}
 
 	// Conversation history is updated by the recordConversationOutcome defer.

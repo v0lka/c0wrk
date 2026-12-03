@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // spyEmitter records all method calls for assertion.
@@ -58,7 +58,7 @@ func (s *spyEmitter) ExecutorDiagnostic(n int, e string, d map[string]any) {
 	s.record("ExecutorDiagnostic", n, e, d)
 }
 func (s *spyEmitter) Routing(m, d, c string) { s.record("Routing", m, d, c) }
-func (s *spyEmitter) PlanGenerated(n int, steps []orchestration.PlanStepEvent) {
+func (s *spyEmitter) PlanGenerated(n int, steps []conductor.PlanStepEvent) {
 	s.record("PlanGenerated", n, steps)
 }
 func (s *spyEmitter) PlanStepStart(id, desc, summary, model string) {
@@ -70,7 +70,7 @@ func (s *spyEmitter) PlanStepComplete(id string, ok bool, d time.Duration, errMs
 func (s *spyEmitter) PlanStepPaused(id string, d time.Duration, errMsg string) {
 	s.record("PlanStepPaused", id, d, errMsg)
 }
-func (s *spyEmitter) Reflection(r *orchestration.Reflection, a, m int) {
+func (s *spyEmitter) Reflection(r *conductor.Reflection, a, m int) {
 	s.record("Reflection", r, a, m)
 }
 func (s *spyEmitter) Retry(a, m int)                             { s.record("Retry", a, m) }
@@ -140,7 +140,7 @@ func TestLoggingEmitter_DelegatesToInner(t *testing.T) {
 	dur := 42 * time.Millisecond
 	meta := map[string]any{"k": "v"}
 	details := map[string]any{"d": 1}
-	steps := []orchestration.PlanStepEvent{{ID: "s1"}}
+	steps := []conductor.PlanStepEvent{{ID: "s1"}}
 
 	tests := []struct {
 		name   string
@@ -166,7 +166,7 @@ func TestLoggingEmitter_DelegatesToInner(t *testing.T) {
 		{"PlanStepStart", func(e Emitter) { e.PlanStepStart("s1", "do it", "summary", "") }, "PlanStepStart"},
 		{"PlanStepComplete", func(e Emitter) { e.PlanStepComplete("s1", true, dur, "") }, "PlanStepComplete"},
 		{"PlanStepPaused", func(e Emitter) { e.PlanStepPaused("s1", dur, "") }, "PlanStepPaused"},
-		{"Reflection", func(e Emitter) { e.Reflection(&orchestration.Reflection{Summary: "sum"}, 1, 3) }, "Reflection"},
+		{"Reflection", func(e Emitter) { e.Reflection(&conductor.Reflection{Summary: "sum"}, 1, 3) }, "Reflection"},
 		{"Retry", func(e Emitter) { e.Retry(1, 3) }, "Retry"},
 		{"StepRetry", func(e Emitter) { e.StepRetry("s1", 1, 3) }, "StepRetry"},
 		{"Service", func(e Emitter) { e.Service("msg") }, "Service"},

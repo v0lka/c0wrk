@@ -13,15 +13,15 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/prompts"
+	"github.com/v0lka/c0wrk/core/router"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/memory"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // scriptedLLM returns scripted responses in order, then repeats the last one
@@ -88,7 +88,7 @@ func finishResponse(answer string) *llm.ChatResponse {
 // ConversationHistory) after execution.
 func capturingFunctionalFactory(caller agent.LLMCaller, out **core.Orchestrator) OrchestratorFactory {
 	inner := functionalOrchestratorFactory(caller)
-	return func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, tracker *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	return func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, tracker *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		orch, err := inner(emitter, logger, workspacePath, "", bbFactory, dumpWriter, tracker)
 		if err == nil && out != nil {
 			*out = orch
@@ -102,9 +102,9 @@ func capturingFunctionalFactory(caller agent.LLMCaller, out **core.Orchestrator)
 // execute path can run end-to-end in tests. The same caller backs the router
 // and the executor.
 func routingFunctionalFactory(caller agent.LLMCaller) OrchestratorFactory {
-	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
-		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
 				SystemPrompt: systemPrompt,
 				ModelMeta:    llm.ModelMetadata{ContextWindow: 128000, OutputLimit: 4096},
@@ -515,9 +515,9 @@ func (a *attachmentsTrackingResumeStore) SaveAttachments(_ context.Context, _ st
 // not needed (and a nil Router is safe because routeOrContinue/routeAndActivate
 // Skills are never reached on this path).
 func overrideFunctionalFactory(caller agent.LLMCaller, switcher *llm.Router) OrchestratorFactory {
-	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
-		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
 				SystemPrompt: systemPrompt,
 				ModelMeta:    llm.ModelMetadata{ContextWindow: 128000, OutputLimit: 4096},
@@ -643,7 +643,7 @@ func TestSendMessage_ResumePath_AppliesOverridesAndFlushesAttachments(t *testing
 
 	// Stage a pending attachment directly on the session (mirrors what
 	// AttachFiles leaves behind before the next SendMessage consumes it).
-	attachment := orchestration.Attachment{
+	attachment := conductor.Attachment{
 		ID:              "att-resume-1",
 		OriginalName:    attName,
 		Format:          "md",
@@ -1115,11 +1115,11 @@ func TestSendMessage_GoalIntoPausedSession_AbandonsAndRunsFreshGoal(t *testing.T
 // turn finish) — the empty default registry fails those calls
 // and the loop exits before activation, emitting no goal_status at all.
 func goalBudgetTestFactory(caller agent.LLMCaller) OrchestratorFactory {
-	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
 		registry.Register(coretools.NewProposeGoalTool())
 		registry.Register(coretools.NewDeclareVerificationTool())
-		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
 				SystemPrompt: systemPrompt,
 				ModelMeta:    llm.ModelMetadata{ContextWindow: 128000, OutputLimit: 4096},

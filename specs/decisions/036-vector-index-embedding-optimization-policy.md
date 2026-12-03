@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted — amended 2026-12-03 by the Ф3 embedding consolidation (the fl1nt-extraction program, [ADR-140](./140-fl1nt-extraction.md)): the generic ONNX logic of decision point 4 now lives in c0wrk's `core/vectorindex/embedding` — a verbatim code+tests copy of `sp4rk/embedding`, which stays published and untouched for sp4rk's external consumers (the embedder deliberately did NOT go to fl1nt). The layering intent is unchanged and now package-level instead of repository-level: inference logic stays out of the persistence package (`core/vectorindex` proper still never imports the ONNX runtime directly), and every other decision point stays in force.
 
 ## Context
 

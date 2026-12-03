@@ -5,9 +5,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
-	sdkagent "github.com/v0lka/sp4rk/agent"
 )
 
 // #7 regression: verify-on-edit must be suppressed for the subagent executors

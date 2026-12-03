@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/embedding"
+	"github.com/v0lka/c0wrk/core/vectorindex/embedding"
 )
 
 // This file is the retrieval-quality gate for chunking defaults. It builds a

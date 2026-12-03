@@ -11,10 +11,10 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // judgeFakeCaller answers every judge request with a strict-judge ALLOW and
@@ -164,7 +164,7 @@ func TestEvaluateJudgeForSession(t *testing.T) {
 		t.Fatal("failed to build session judge from fake caller")
 	}
 
-	factory := session.OrchestratorFactory(func(_ core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := session.OrchestratorFactory(func(_ core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		reg := coretools.NewToolRegistry()
 		reg.SetJudge(judge)
 		return core.NewOrchestrator(core.OrchestratorConfig{Model: "session-model"}, core.OrchestratorDeps{CoreToolRegistry: reg}), nil

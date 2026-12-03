@@ -6,9 +6,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/fl1nt/llm"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // ---------------------------------------------------------------------------
@@ -437,8 +437,8 @@ var _ PersistableBlackboard = (*routedPersistableTestBB)(nil)
 func TestRouteOrContinue_RestoredFastPathPrecedesAndNotes(t *testing.T) {
 	o, caller, _ := newFastPathOrchestrator(fastPathRoutingJSON)
 
-	mb := orchestration.NewMapBlackboard()
-	mb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1", Summary: "step one"}}})
+	mb := conductor.NewMapBlackboard()
+	mb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1", Summary: "step one"}}})
 	bb := &routedPersistableTestBB{
 		testPersistableBlackboard: testPersistableBlackboard{MapBlackboard: mb, taskID: "task-1"},
 		routing:                   &router.RoutingDecision{Domain: "code", Complexity: 3},

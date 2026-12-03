@@ -4,9 +4,9 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core/embeddedllm"
-	"github.com/v0lka/c0wrk/core/proxy"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/proxy"
 	sdktools "github.com/v0lka/fl1nt/tools"
 )
 

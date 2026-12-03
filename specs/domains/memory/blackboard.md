@@ -2,21 +2,21 @@
 
 ## Role
 
-c0wrk persists and restores task state — plan, step results, reflections, facts, and attachments — across sessions on top of the sp4rk `Blackboard` abstraction. The `Blackboard` interface, the in-memory `MapBlackboard`, and the step-output / fact / final-result / attachment store adapters are **sp4rk engine** primitives; c0wrk adds SQLite-backed persistence and restore. See [the sp4rk blackboard spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/blackboard.md) for the canonical interface and adapters.
+c0wrk persists and restores task state — plan, step results, reflections, facts, and attachments — across sessions on top of the engine’s `Blackboard` abstraction — c0wrk.s own forked `core/conductor` ([ADR-141](../../decisions/141-engine-fork-c0wrk-sp4rk.md)). The `Blackboard` interface, the in-memory `MapBlackboard`, and the step-output / fact / final-result / attachment store adapters are **c0wrk engine** primitives (forked verbatim from sp4rk’s orchestration); c0wrk adds SQLite-backed persistence and restore on top. See [the sp4rk blackboard spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/blackboard.md) — sp4rk’s canon for external consumers — for the pre-fork interface and adapters.
 
 ## Key Files
 
-- `backend/session/persistent_blackboard.go` — `PersistentBlackboard` (wraps sp4rk `MapBlackboard` + SQLite store; auto-saves on writes, supports restore)
+- `backend/session/persistent_blackboard.go` — `PersistentBlackboard` (wraps the forked `core/conductor` `MapBlackboard` + SQLite store; auto-saves on writes, supports restore)
 - `core/persistent_blackboard.go` — `PersistableBlackboard` interface + `TaskPersistence` store interface (persistence contract types the orchestrator uses for BB restoration)
 - `core/orchestrator.go` / `core/orchestrator_handle.go` — Blackboard lifecycle: create per first message, restore for continuations (`opts.TaskID != ""`)
 
-Engine files (`github.com/v0lka/sp4rk/orchestration/blackboard.go` `MapBlackboard`, `interfaces.go` `Blackboard`, `stepoutput_adapter.go` / `factstore_adapter.go` / `finalresult_adapter.go` / `attachmentstore_adapter.go`) are documented in [the sp4rk blackboard spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/blackboard.md).
+Engine files (`core/conductor/blackboard.go` `MapBlackboard`, `interfaces.go` `Blackboard`, `stepoutput_adapter.go` / `factstore_adapter.go` / `finalresult_adapter.go` / `attachmentstore_adapter.go`) are documented in [the sp4rk blackboard spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/blackboard.md).
 
 ## c0wrk Persistence & Restore
 
 ### PersistentBlackboard
 
-Wraps sp4rk `MapBlackboard` with SQLite persistence:
+Wraps the engine (`core/conductor`) `MapBlackboard` with SQLite persistence:
 
 - Non-finalizing write methods are serialized through a single background worker goroutine (`persistSafe`, with a timeout and per-op panic recovery): `SetOriginalRequest`, `SetPlan`, `SetStepResult`, `AddReflection`, `StoreFact`, `AddAttachment`, `RemoveAttachment`, `SetRouting`, `ReactivateTask`
 - Finalizing writes (`CompleteTask`, `FailTask`, `CancelTask`) run synchronously (`persistSynchronously`) so the status change is guaranteed persisted before the method returns; they also shut down the background worker
@@ -60,9 +60,9 @@ See [../goal-mode.md](../goal-mode.md) for the full goal-mode lifecycle.
 
 ## c0wrk Usage of Blackboard State
 
-c0wrk exposes Blackboard state to the agent through built-in tools — sp4rk builtins (`github.com/v0lka/sp4rk/tools/builtins`) registered by `core/tools/builtin_registration.go` (`RegisterBuiltinTools`), each backed by a sp4rk store adapter:
+c0wrk exposes Blackboard state to the agent through built-in tools — sp4rk builtins (`github.com/v0lka/fl1nt/tools/builtins`) registered by `core/tools/builtin_registration.go` (`RegisterBuiltinTools`), each backed by a sp4rk store adapter:
 
-| Tool | Backing adapter (sp4rk) | Purpose |
+| Tool | Backing adapter (`core/conductor`) | Purpose |
 | ---- | ----------------------- | ------- |
 | `store_fact` / `search_facts` | `FactStore` | Inter-step/inter-delegation fact memory |
 | `read_step_output` / `list_step_outputs` | `StepOutputStore` | Read completed delegation outputs |
@@ -99,7 +99,7 @@ Committed attachments survive app restart: `PersistentBlackboard.AddAttachment` 
 ## Invariants
 
 - A Blackboard is created once per task (first message) and restored for continuations; it is never shared across tasks
-- All Blackboard methods are safe for concurrent use (sp4rk `MapBlackboard` uses `sync.RWMutex`)
+- All Blackboard methods are safe for concurrent use (the engine `MapBlackboard` uses `sync.RWMutex`)
 - Step results use replace semantics: writing a step ID that already has a result overwrites it (summary regenerated, trajectory replaced), and persistence upserts in lockstep (`SaveTaskStep` → `INSERT OR REPLACE INTO task_steps`). Re-execution paths — retry after failure, resume from a paused checkpoint or restart, re-run plan waves — rely on the latest execution's result winning
 - Facts accumulate monotonically (no deletion during a task)
 - Non-finalizing writes are serialized through a single background worker goroutine (with timeout + panic recovery); finalizing writes (`CompleteTask`/`FailTask`/`CancelTask`) run synchronously so the status change is persisted before returning, and `PauseTask` writes synchronously while keeping the worker running

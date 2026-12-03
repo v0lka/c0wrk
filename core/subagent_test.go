@@ -7,10 +7,11 @@ import (
 	"testing"
 	"time"
 
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
+	"github.com/v0lka/c0wrk/core/subagent"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	tools "github.com/v0lka/fl1nt/tools"
-	sdkagent "github.com/v0lka/sp4rk/agent"
 )
 
 // Tests use shared mock types from testhelpers_test.go:
@@ -58,7 +59,7 @@ func TestRunSubAgent_Successful(t *testing.T) {
 	task := TaskDefinition{Task: "Test task"}
 
 	// Run SubAgent
-	ch := sdkagent.RunSubAgent(context.Background(), "step_1", executor, mockCM, task.Tools, task.Task, "", nil, nil)
+	ch := subagent.RunSubAgent(context.Background(), "step_1", executor, mockCM, task.Tools, task.Task, "", nil, nil)
 
 	// Wait for result with timeout
 	select {
@@ -95,7 +96,7 @@ func TestRunSubAgent_ContextCancellation(t *testing.T) {
 	task := TaskDefinition{Task: "Test task"}
 
 	// Run SubAgent with cancelled context
-	ch := sdkagent.RunSubAgent(ctx, "step_cancel", executor, mockCM, task.Tools, task.Task, "", nil, nil)
+	ch := subagent.RunSubAgent(ctx, "step_cancel", executor, mockCM, task.Tools, task.Task, "", nil, nil)
 
 	// Wait for result with timeout
 	select {
@@ -136,7 +137,7 @@ func TestRunSubAgentsParallel_MultipleAgents(t *testing.T) {
 		return sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 	}
 
-	agents := []sdkagent.SubAgentTask{
+	agents := []subagent.SubAgentTask{
 		{
 			StepID:   "step_1",
 			Executor: createMockExecutor("Result 1"),
@@ -158,7 +159,7 @@ func TestRunSubAgentsParallel_MultipleAgents(t *testing.T) {
 	}
 
 	// Run all agents in parallel
-	results := sdkagent.RunSubAgentsParallel(context.Background(), agents)
+	results := subagent.RunSubAgentsParallel(context.Background(), agents)
 
 	// Verify we got 3 results
 	if len(results) != 3 {
@@ -194,7 +195,7 @@ func TestRunSubAgentsParallel_MultipleAgents(t *testing.T) {
 }
 
 func TestRunSubAgentsParallel_EmptyInput(t *testing.T) {
-	results := sdkagent.RunSubAgentsParallel(context.Background(), []sdkagent.SubAgentTask{})
+	results := subagent.RunSubAgentsParallel(context.Background(), []subagent.SubAgentTask{})
 	if results != nil {
 		t.Errorf("expected nil for empty input, got %v", results)
 	}
@@ -211,7 +212,7 @@ func TestRunSubAgentsParallel_WithContextCancellation(t *testing.T) {
 		return sdkagent.NewExecutor(mockLLM, mockTools, 10, sdkagent.WithCircuitBreaker(defaultCircuitBreakerConfig))
 	}
 
-	agents := []sdkagent.SubAgentTask{
+	agents := []subagent.SubAgentTask{
 		{
 			StepID:   "step_1",
 			Executor: createMockExecutor(),
@@ -226,7 +227,7 @@ func TestRunSubAgentsParallel_WithContextCancellation(t *testing.T) {
 		},
 	}
 
-	results := sdkagent.RunSubAgentsParallel(ctx, agents)
+	results := subagent.RunSubAgentsParallel(ctx, agents)
 
 	// All results should have errors
 	if len(results) != 2 {

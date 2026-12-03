@@ -4,13 +4,13 @@ package core
 import (
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // NoProjectID is the well-known identifier for the "No Project" pseudo-project.
@@ -19,11 +19,11 @@ import (
 const NoProjectID = "__no_project__"
 
 // ---------------------------------------------------------------------------
-// ContextManager — extends github.com/v0lka/sp4rk/agent.ContextManager with c0wrk-specific SetTask
+// ContextManager — extends github.com/v0lka/fl1nt/agent.ContextManager with c0wrk-specific SetTask
 // ---------------------------------------------------------------------------
 
 // ContextManager is the interface Executor and Orchestrator need for context window management.
-// It extends github.com/v0lka/sp4rk/agent.ContextManager with SetTask for c0wrk-specific task support.
+// It extends github.com/v0lka/fl1nt/agent.ContextManager with SetTask for c0wrk-specific task support.
 type ContextManager interface {
 	agent.ContextManager
 	// SetTask sets the user's task into the context window.
@@ -37,12 +37,12 @@ type ContextManager interface {
 // Emitter defines the interface for emitting agent execution events.
 // Implementations must be nil-safe (all methods are no-ops when receiver is nil).
 type Emitter interface {
-	// Embed generic agent events from github.com/v0lka/sp4rk/agent
+	// Embed generic agent events from github.com/v0lka/fl1nt/agent
 	agent.Events
 
 	// c0wrk-specific orchestration events
 	Routing(mode, domain, complexity string)
-	PlanGenerated(stepCount int, steps []orchestration.PlanStepEvent)
+	PlanGenerated(stepCount int, steps []conductor.PlanStepEvent)
 	// PlanStepStart emits a plan_step_start event. model carries the
 	// honored model pin for a delegated step ("" for inline steps and
 	// synthesized starts) — the UI renders a model badge only when the
@@ -55,7 +55,7 @@ type Emitter interface {
 	// a later Resume re-enters it from its checkpoint.
 	// Payload contract: specs/contracts/event-catalog.md ("plan_step_paused").
 	PlanStepPaused(stepID string, duration time.Duration, errMsg string)
-	Reflection(reflection *orchestration.Reflection, attempt, maxAttempts int)
+	Reflection(reflection *conductor.Reflection, attempt, maxAttempts int)
 	Retry(attempt, maxAttempts int)
 	StepRetry(stepID string, attempt, maxAttempts int)
 	// Service emits a general service message without metadata.
@@ -195,11 +195,11 @@ type noopEmitter struct {
 var _ Emitter = (*noopEmitter)(nil)
 
 func (n *noopEmitter) Routing(_, _, _ string)                                       {}
-func (n *noopEmitter) PlanGenerated(_ int, _ []orchestration.PlanStepEvent)         {}
+func (n *noopEmitter) PlanGenerated(_ int, _ []conductor.PlanStepEvent)             {}
 func (n *noopEmitter) PlanStepStart(_, _, _, _ string)                              {}
 func (n *noopEmitter) PlanStepComplete(_ string, _ bool, _ time.Duration, _ string) {}
 func (n *noopEmitter) PlanStepPaused(_ string, _ time.Duration, _ string)           {}
-func (n *noopEmitter) Reflection(_ *orchestration.Reflection, _, _ int)             {}
+func (n *noopEmitter) Reflection(_ *conductor.Reflection, _, _ int)                 {}
 func (n *noopEmitter) Retry(_, _ int)                                               {}
 func (n *noopEmitter) StepRetry(_ string, _, _ int)                                 {}
 func (n *noopEmitter) Service(_ string)                                             {}
@@ -231,12 +231,12 @@ type TaskDefinition struct {
 
 // HandleResult — result of Orchestrator.Handle.
 type HandleResult struct {
-	Output          string                        `json:"output"`
-	RoutingDecision *router.RoutingDecision       `json:"routing_decision"`
-	Plan            *orchestration.Plan           `json:"plan,omitempty"`
-	Blackboard      orchestration.Blackboard      `json:"-"`
-	Reflections     []orchestration.Reflection    `json:"reflections,omitempty"`
-	Status          orchestration.ExecutionStatus `json:"status,omitempty"`
+	Output          string                    `json:"output"`
+	RoutingDecision *router.RoutingDecision   `json:"routing_decision"`
+	Plan            *conductor.Plan           `json:"plan,omitempty"`
+	Blackboard      conductor.Blackboard      `json:"-"`
+	Reflections     []conductor.Reflection    `json:"reflections,omitempty"`
+	Status          conductor.ExecutionStatus `json:"status,omitempty"`
 	// Err is the typed terminal cause of a DEGRADED outcome — non-nil only
 	// when the run returned a best-effort result with a nil error (today: the
 	// goal loop's errored-turn halt). It preserves the error VALUE so the
@@ -249,15 +249,15 @@ type HandleResult struct {
 
 // HandleOptions controls how a message is processed by HandleMessage.
 type HandleOptions struct {
-	TaskID             string                     // non-empty = continuation of existing task
-	UserSkills         []string                   // explicitly requested by user via /skill refs (bypass router)
-	UserAgents         []string                   // explicitly requested by user via /-mentions (plain or /agent:-qualified; drives the "Requested Subagents" prompt directive)
-	UserMCPServers     []string                   // MCP servers explicitly mentioned by user via /-mentions (plain or /mcp:-qualified); enables manual-mode servers task-wide and drives the soft "Requested MCP Servers" prompt directive
-	ModelOverride      string                     // non-empty → use this model for all LLM calls; empty → router default
-	ReasoningEffort    string                     // non-empty → native reasoning value for all LLM calls; empty → use family default
-	SessionPlansDir    string                     // directory for session-scoped plan files (used by declare_plan tool)
-	PendingAttachments []orchestration.Attachment // attachments staged by AttachFiles, flushed into the blackboard before execution
-	PendingImages      []llm.ContentBlock         // image attachments staged by AttachFiles, passed to the context window as image content blocks
+	TaskID             string                 // non-empty = continuation of existing task
+	UserSkills         []string               // explicitly requested by user via /skill refs (bypass router)
+	UserAgents         []string               // explicitly requested by user via /-mentions (plain or /agent:-qualified; drives the "Requested Subagents" prompt directive)
+	UserMCPServers     []string               // MCP servers explicitly mentioned by user via /-mentions (plain or /mcp:-qualified); enables manual-mode servers task-wide and drives the soft "Requested MCP Servers" prompt directive
+	ModelOverride      string                 // non-empty → use this model for all LLM calls; empty → router default
+	ReasoningEffort    string                 // non-empty → native reasoning value for all LLM calls; empty → use family default
+	SessionPlansDir    string                 // directory for session-scoped plan files (used by declare_plan tool)
+	PendingAttachments []conductor.Attachment // attachments staged by AttachFiles, flushed into the blackboard before execution
+	PendingImages      []llm.ContentBlock     // image attachments staged by AttachFiles, passed to the context window as image content blocks
 
 	// ReviewMode marks a message as carrying code review feedback: the user's
 	// message holds the review comments, and the system prompt gains a

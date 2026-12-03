@@ -21,6 +21,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/markitdown"
 	"github.com/v0lka/c0wrk/core/toolmanager"
 	"github.com/v0lka/fl1nt/appendcodec"
@@ -28,7 +29,6 @@ import (
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/safeio"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 type contextKey string
@@ -83,27 +83,27 @@ type Session struct {
 	// site — deletion, shutdown, promotion). Codec is resolved per file at
 	// open time: an existing file keeps its own codec (magic sniff), a new
 	// one uses session_artifacts.compression (ADR-121).
-	logFile             io.WriteCloser                 // session log file handle, closed on deletion
-	dumpFile            io.WriteCloser                 // LLM dump file handle (DEBUG mode only), closed on deletion
-	stepDumpTracker     *orchestration.StepDumpTracker // per-plan-step dump files (DEBUG mode only); CloseAll'd on deletion and shutdown — the orchestrator's Cleanup deliberately does not own it (session-layer resource), so without this every executed step leaks one open *os.File until process exit (and blocks Windows session-dir removal)
-	cancel              context.CancelFunc             // cancel for current task
-	active              bool                           // is currently processing
-	pausing             bool                           // pause requested: the running task is on its way to a cooperative pause checkpoint (guarded by mu)
-	pauseOwner          pauseOwner                     // who requested the in-flight/latest pause: the user or the manual-compaction flow (guarded by mu); the flow's auto-resume resumes only its own pause
-	stopRequestedAt     time.Time                      // when a user-visible stop (CancelTask) was requested for the running task (guarded by mu); zero when none is pending. Reset when the task settles and when a new task launches. ActiveSessions uses it to flag a session that has not answered the stop as hung, so "quit anyway" is an informed choice.
-	terminalEmitted     bool                           // the run's single terminal emission has been claimed (guarded by mu): forceTerminateStuckTask sets it when it emits the forced task_cancelled so the stuck goroutine, when it finally settles, skips its own duplicate emission. Reset when a NEW task launches (SendMessage/ResumeTask), not on settle — so a late force-terminate after the goroutine's own emission still observes the claim and cannot double-emit.
-	forceTerminated     bool                           // this run was force-terminated by forceTerminateStuckTask (guarded by mu): its terminal event was emitted while the stuck goroutine was still running, so the goroutine has NOT yet run its own deferred deactivateSessionTask. A live message the user sends into that window arrived AFTER the cancel was reported and so belongs to the NEXT task — deactivateSessionTask keeps it queued instead of discarding it with the dead run. Cleared when the goroutine settles (deactivateSessionTask) and when a NEW task launches.
-	done                chan struct{}                  // closed when task goroutine finishes
-	compacting          bool                           // manual context compaction in flight: sends/resumes rejected, UI locked (guarded by mu)
-	compactCancel       context.CancelFunc             // cancels the in-flight manual compaction (guarded by mu)
-	compactDone         chan struct{}                  // closed when the manual-compaction flow goroutine exits (guarded by mu); joined by Shutdown and DeleteSession
-	deleting            bool                           // deletion has begun: the compaction flow's tail must not auto-resume or touch the session after teardown (guarded by mu); set by DeleteSession before it cancels/joins the flow
-	lastCompletedTaskID string                         // tracks last completed task for continuations
+	logFile             io.WriteCloser             // session log file handle, closed on deletion
+	dumpFile            io.WriteCloser             // LLM dump file handle (DEBUG mode only), closed on deletion
+	stepDumpTracker     *conductor.StepDumpTracker // per-plan-step dump files (DEBUG mode only); CloseAll'd on deletion and shutdown — the orchestrator's Cleanup deliberately does not own it (session-layer resource), so without this every executed step leaks one open *os.File until process exit (and blocks Windows session-dir removal)
+	cancel              context.CancelFunc         // cancel for current task
+	active              bool                       // is currently processing
+	pausing             bool                       // pause requested: the running task is on its way to a cooperative pause checkpoint (guarded by mu)
+	pauseOwner          pauseOwner                 // who requested the in-flight/latest pause: the user or the manual-compaction flow (guarded by mu); the flow's auto-resume resumes only its own pause
+	stopRequestedAt     time.Time                  // when a user-visible stop (CancelTask) was requested for the running task (guarded by mu); zero when none is pending. Reset when the task settles and when a new task launches. ActiveSessions uses it to flag a session that has not answered the stop as hung, so "quit anyway" is an informed choice.
+	terminalEmitted     bool                       // the run's single terminal emission has been claimed (guarded by mu): forceTerminateStuckTask sets it when it emits the forced task_cancelled so the stuck goroutine, when it finally settles, skips its own duplicate emission. Reset when a NEW task launches (SendMessage/ResumeTask), not on settle — so a late force-terminate after the goroutine's own emission still observes the claim and cannot double-emit.
+	forceTerminated     bool                       // this run was force-terminated by forceTerminateStuckTask (guarded by mu): its terminal event was emitted while the stuck goroutine was still running, so the goroutine has NOT yet run its own deferred deactivateSessionTask. A live message the user sends into that window arrived AFTER the cancel was reported and so belongs to the NEXT task — deactivateSessionTask keeps it queued instead of discarding it with the dead run. Cleared when the goroutine settles (deactivateSessionTask) and when a NEW task launches.
+	done                chan struct{}              // closed when task goroutine finishes
+	compacting          bool                       // manual context compaction in flight: sends/resumes rejected, UI locked (guarded by mu)
+	compactCancel       context.CancelFunc         // cancels the in-flight manual compaction (guarded by mu)
+	compactDone         chan struct{}              // closed when the manual-compaction flow goroutine exits (guarded by mu); joined by Shutdown and DeleteSession
+	deleting            bool                       // deletion has begun: the compaction flow's tail must not auto-resume or touch the session after teardown (guarded by mu); set by DeleteSession before it cancels/joins the flow
+	lastCompletedTaskID string                     // tracks last completed task for continuations
 	mu                  sync.RWMutex
 	// mu guards the mutable session fields below and the orchestrator/emitter
 	// references; an RWMutex so read-mostly accessors can take a read lock.
-	pendingAttachments      []orchestration.Attachment // user-attached files staged via AttachFiles, flushed into the blackboard on the next SendMessage (guarded by mu)
-	pendingImageAttachments []ImageAttachment          // user-attached images staged via AttachFiles, snapshotted into ContentBlocks on the next SendMessage (guarded by mu)
+	pendingAttachments      []conductor.Attachment // user-attached files staged via AttachFiles, flushed into the blackboard on the next SendMessage (guarded by mu)
+	pendingImageAttachments []ImageAttachment      // user-attached images staged via AttachFiles, snapshotted into ContentBlocks on the next SendMessage (guarded by mu)
 }
 
 // pauseOwner distinguishes who armed the shared pausing mechanism (user vs
@@ -142,7 +142,7 @@ func sessionTempDir(agentDir, projectID, sessionID string) string {
 // root the checkout-local SDD operator DSL (specs.yaml) is read from, which is
 // repository data and must not follow the session tree. A nil bbFactory means
 // an in-memory MapBlackboard.
-type OrchestratorFactory func(emitter core.Emitter, logger *slog.Logger, workspacePath string, sddCheckoutPath string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, stepDumpTracker *orchestration.StepDumpTracker) (*core.Orchestrator, error)
+type OrchestratorFactory func(emitter core.Emitter, logger *slog.Logger, workspacePath string, sddCheckoutPath string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, stepDumpTracker *conductor.StepDumpTracker) (*core.Orchestrator, error)
 
 // TokenPersistFunc is called with cumulative session token totals after each
 // LLM call; fillPercent is the conductor's context-window fill percent (0-100).
@@ -376,7 +376,7 @@ func (m *Manager) trackBlackboard(pb *PersistentBlackboard) {
 // restoreBlackboardTracked restores a persisted blackboard and registers it
 // with the manager; every manager-side RestoreBlackboard must go through here
 // or an abandoned task leaks its persistence worker past Shutdown.
-func (m *Manager) restoreBlackboardTracked(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, opts ...orchestration.MapBlackboardOption) (*PersistentBlackboard, error) {
+func (m *Manager) restoreBlackboardTracked(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, opts ...conductor.MapBlackboardOption) (*PersistentBlackboard, error) {
 	pbb, err := RestoreBlackboard(taskID, sessionID, store, logger, opts...)
 	if pbb != nil {
 		m.trackBlackboard(pbb)
@@ -870,10 +870,10 @@ func (m *Manager) getOrRestoreSession(id string) (*Session, error) {
 		adapter.SetImagesDirRoot(m.agentDir)
 		sessionID := id // capture for closure
 		emitFunc := m.emitFunc
-		bbFactory = func(taskID string) orchestration.Blackboard {
+		bbFactory = func(taskID string) conductor.Blackboard {
 			var pbb *PersistentBlackboard
 			if maxSumLen > 0 {
-				pbb = NewPersistentBlackboard(taskID, sessionID, adapter, logger, orchestration.WithMaxSummaryLen(maxSumLen))
+				pbb = NewPersistentBlackboard(taskID, sessionID, adapter, logger, conductor.WithMaxSummaryLen(maxSumLen))
 			} else {
 				pbb = NewPersistentBlackboard(taskID, sessionID, adapter, logger)
 			}
@@ -917,7 +917,7 @@ func (m *Manager) getOrRestoreSession(id string) (*Session, error) {
 		orchestrator.SetTaskStore(adapter)
 		emitFn := m.emitFunc
 		capturedSessionID := id
-		orchestrator.SetBlackboardRestoreFunc(func(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, opts ...orchestration.MapBlackboardOption) (core.PersistableBlackboard, error) {
+		orchestrator.SetBlackboardRestoreFunc(func(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, opts ...conductor.MapBlackboardOption) (core.PersistableBlackboard, error) {
 			pbb, err := m.restoreBlackboardTracked(taskID, sessionID, store, logger, opts...)
 			if pbb != nil {
 				pbb.SetOnChanged(func(changeType string) {
@@ -1242,10 +1242,10 @@ func (m *Manager) CreateSessionFromDraft(draft SessionDraft, repositoryPath stri
 		adapter.SetImagesDirRoot(m.agentDir)
 		sessionID := id // capture for closure
 		emitFunc := m.emitFunc
-		bbFactory = func(taskID string) orchestration.Blackboard {
+		bbFactory = func(taskID string) conductor.Blackboard {
 			var pbb *PersistentBlackboard
 			if maxSumLen > 0 {
-				pbb = NewPersistentBlackboard(taskID, sessionID, adapter, logger, orchestration.WithMaxSummaryLen(maxSumLen))
+				pbb = NewPersistentBlackboard(taskID, sessionID, adapter, logger, conductor.WithMaxSummaryLen(maxSumLen))
 			} else {
 				pbb = NewPersistentBlackboard(taskID, sessionID, adapter, logger)
 			}
@@ -1290,7 +1290,7 @@ func (m *Manager) CreateSessionFromDraft(draft SessionDraft, repositoryPath stri
 		orchestrator.SetTaskStore(adapter)
 		emitFn := m.emitFunc
 		capturedSessionID := id
-		orchestrator.SetBlackboardRestoreFunc(func(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, opts ...orchestration.MapBlackboardOption) (core.PersistableBlackboard, error) {
+		orchestrator.SetBlackboardRestoreFunc(func(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, opts ...conductor.MapBlackboardOption) (core.PersistableBlackboard, error) {
 			pbb, err := m.restoreBlackboardTracked(taskID, sessionID, store, logger, opts...)
 			if pbb != nil {
 				pbb.SetOnChanged(func(changeType string) {
@@ -1400,7 +1400,7 @@ func (m *Manager) createSessionLogger(projectID, sessionID string) (*slog.Logger
 // (nil) instead of failing the session. The dump file is opened through
 // appendcodec (O_NOFOLLOW — plain safeio.OpenFile would follow a final-
 // component symlink before its regularity fstat could catch the redirection).
-func (m *Manager) openDumpArtifacts(projectID, sessionID string) (io.WriteCloser, *orchestration.StepDumpTracker) {
+func (m *Manager) openDumpArtifacts(projectID, sessionID string) (io.WriteCloser, *conductor.StepDumpTracker) {
 	if !strings.EqualFold(m.logLevelValue(), "DEBUG") {
 		return nil, nil
 	}
@@ -1428,15 +1428,15 @@ func (m *Manager) openDumpArtifacts(projectID, sessionID string) (io.WriteCloser
 	// the current extension; appendcodec's same-descriptor magic check still
 	// refuses any mismatch at the exact path.
 	algorithm, windowLog := m.compressionValues()
-	trackerOpts := make([]orchestration.StepDumpOption, 0, 2)
+	trackerOpts := make([]conductor.StepDumpOption, 0, 2)
 	if codec, perr := appendcodec.ParseCodec(algorithm); perr == nil {
-		trackerOpts = append(trackerOpts, orchestration.WithCodec(codec))
+		trackerOpts = append(trackerOpts, conductor.WithCodec(codec))
 	} else {
 		m.log().Warn("failed to resolve session_artifacts.compression.algorithm; step dumps stay plain",
 			"session_id", sessionID, "algorithm", algorithm, "error", perr)
 	}
-	trackerOpts = append(trackerOpts, orchestration.WithCodecWindowLog(windowLog))
-	return dumpFile, orchestration.NewStepDumpTracker(stepDumpDir, m.log().With("session_id", sessionID), trackerOpts...)
+	trackerOpts = append(trackerOpts, conductor.WithCodecWindowLog(windowLog))
+	return dumpFile, conductor.NewStepDumpTracker(stepDumpDir, m.log().With("session_id", sessionID), trackerOpts...)
 }
 
 // openSessionArtifact opens one session artifact file (session log, LLM dump)

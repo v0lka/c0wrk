@@ -2,7 +2,7 @@ package core
 
 // Regression test for the auto-resume wave's context parity: the wave
 // relaunches paused subagents DIRECTLY through the launcher, bypassing
-// orchestration.Conductor.Run — the sole place the mainline executor context
+// conductor.Conductor.Run — the sole place the mainline executor context
 // gains the blackboard-backed stores. Before resumePausedWork injected them
 // itself, a relaunched subagent ran with a nil FactStore, so store_fact /
 // search_facts returned "Fact store not available".
@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // factProbeCaller records, per LLM call, whether the call context carries a
@@ -113,7 +113,7 @@ func TestResumeWave_SubagentsCarryFactStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 

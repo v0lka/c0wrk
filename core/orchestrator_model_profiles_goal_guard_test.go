@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // modelProfilesNarrowingOn / modelProfilesNarrowingOff are the two ModelProfilesSettings shapes the goal
@@ -93,7 +93,7 @@ func TestResumeGoalLoop_BlockedByModelProfiles(t *testing.T) {
 	}
 
 	result, err := o.resumeGoalLoop(
-		context.Background(), "resume the goal", orchestration.NewMapBlackboard(), nil, "",
+		context.Background(), "resume the goal", conductor.NewMapBlackboard(), nil, "",
 		&router.RoutingDecision{Domain: "general", Complexity: 3}, pausedGS, nil, "", "",
 	)
 	if !errors.Is(err, ErrGoalBlockedByModelProfiles) {
@@ -124,7 +124,7 @@ func TestResumeGoalLoop_NarrowingOff_Proceeds(t *testing.T) {
 		CreatedAt:    time.Now(),
 	}
 	if _, err := o.resumeGoalLoop(
-		context.Background(), "resume the goal", orchestration.NewMapBlackboard(), nil, "",
+		context.Background(), "resume the goal", conductor.NewMapBlackboard(), nil, "",
 		nil, pausedGS, nil, "", "",
 	); err != nil {
 		t.Fatalf("resumeGoalLoop failed: %v", err)
@@ -151,7 +151,7 @@ func TestResumeGoalLoop_EssentialToolsOff_Proceeds(t *testing.T) {
 		CreatedAt:    time.Now(),
 	}
 	if _, err := o.resumeGoalLoop(
-		context.Background(), "resume the goal", orchestration.NewMapBlackboard(), nil, "",
+		context.Background(), "resume the goal", conductor.NewMapBlackboard(), nil, "",
 		nil, pausedGS, nil, "", "",
 	); err != nil {
 		t.Fatalf("resumeGoalLoop failed: %v", err)
@@ -183,7 +183,7 @@ func TestOrchestrator_SetModelProfilesSettings_OverridesBuildTimeSnapshot(t *tes
 	}
 	pausedGS := &goal.GoalState{Condition: "x", Status: goal.StatusActive, CreatedAt: time.Now()}
 	if _, err := o.resumeGoalLoop(
-		context.Background(), "resume", orchestration.NewMapBlackboard(), nil, "",
+		context.Background(), "resume", conductor.NewMapBlackboard(), nil, "",
 		nil, pausedGS, nil, "", "",
 	); !errors.Is(err, ErrGoalBlockedByModelProfiles) {
 		t.Fatalf("resumeGoalLoop error = %v, want ErrGoalBlockedByModelProfiles after runtime narrowing ON", err)
@@ -288,12 +288,12 @@ func (r *goalToolListRecorder) run(
 	ctx context.Context,
 	_ int,
 	_ string,
-	_ orchestration.Blackboard,
+	_ conductor.Blackboard,
 	toolList []sdktools.ToolDescriptor,
 	_ string,
 	_ []llm.Message,
 	_ conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	r.mu.Lock()
 	r.turns++
 	if r.turns == 1 {
@@ -304,7 +304,7 @@ func (r *goalToolListRecorder) run(
 		slices.Sort(r.names)
 	}
 	r.mu.Unlock()
-	return 2, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "goal met"}, nil
+	return 2, &conductor.ExecutionResult{Status: conductor.ExecutionStatusSuccess, Output: "goal met"}, nil
 }
 
 // assertGoalToolList checks the recorded first-turn tool list against the
@@ -386,7 +386,7 @@ func TestResumeGoalLoop_WaitToolsKnobOff_StripsWaitTools(t *testing.T) {
 			pausedGS := &goal.GoalState{Condition: "ship it", VerifyClause: "go test ./...", Status: goal.StatusActive, CreatedAt: time.Now()}
 
 			if _, err := o.resumeGoalLoop(
-				context.Background(), "resume the goal", orchestration.NewMapBlackboard(), goalWaitStripInput(), "",
+				context.Background(), "resume the goal", conductor.NewMapBlackboard(), goalWaitStripInput(), "",
 				nil, pausedGS, nil, "", "",
 			); err != nil {
 				t.Fatalf("resumeGoalLoop failed: %v", err)
@@ -428,7 +428,7 @@ func TestRunGoalLoopRouted_WaitToolsKnobOff_StripsWaitTools(t *testing.T) {
 				ModelProfiles: ModelProfilesSettings{Enabled: true, EssentialTools: ModelProfilesEssentialSettings{Enabled: false, WaitTools: tc.waitTools}},
 				GoalLoop:      GoalLoopSettings{Verification: "off"},
 			}, OrchestratorDeps{
-				Router:         newCoreRouter(mockLLM, 5),
+				Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 				LLM:            mockLLM,
 				ToolExec:       registry,
 				ToolRegistry:   registry,
@@ -443,7 +443,7 @@ func TestRunGoalLoopRouted_WaitToolsKnobOff_StripsWaitTools(t *testing.T) {
 
 			ctx := sdktools.WithWorkspacePath(context.Background(), t.TempDir())
 			if _, _, err := o.runGoalLoopRouted(
-				ctx, "ship it", HandleOptions{}, orchestration.NewMapBlackboard(), goalWaitStripInput(), "",
+				ctx, "ship it", HandleOptions{}, conductor.NewMapBlackboard(), goalWaitStripInput(), "",
 				&router.RoutingDecision{Domain: "general", Complexity: 3}, false,
 			); err != nil {
 				t.Fatalf("runGoalLoopRouted failed: %v", err)

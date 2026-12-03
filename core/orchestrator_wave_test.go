@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // launchRecorder is a mockEmitter that records every SubAgentLaunch step ID.
@@ -66,7 +66,7 @@ func (b *delegSpecBB) DelegationSpecs() []coretools.DelegationSpec { return b.sp
 
 func newDelegSpecBB(taskID string, store TaskPersistence) *delegSpecBB {
 	return &delegSpecBB{testPersistableBlackboard: testPersistableBlackboard{
-		MapBlackboard: orchestration.NewMapBlackboard(),
+		MapBlackboard: conductor.NewMapBlackboard(),
 		taskID:        taskID,
 		store:         store,
 	}}
@@ -81,7 +81,7 @@ func newWaveOrchestrator(t *testing.T, caller agent.LLMCaller, emitter Emitter, 
 	registry.Register(coretools.NewDeclarePlanTool(nil))
 	registry.Register(coretools.NewExecutePlanTool())
 	registry.Register(coretools.NewDelegateTool())
-	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		cm := &seedableRecordingCM{mockContextManager: mockContextManager{systemPrompt: systemPrompt}}
 		if rec != nil {
 			rec.add(cm)
@@ -146,7 +146,7 @@ func TestResumeWave_PlanSettledBeforeFirstLLMCall(t *testing.T) {
 	deps1 := o.buildConductorDeps(nil, nil)
 
 	type runOutcome struct {
-		result *orchestration.ExecutionResult
+		result *conductor.ExecutionResult
 		err    error
 	}
 	outCh := make(chan runOutcome, 1)
@@ -186,7 +186,7 @@ func TestResumeWave_PlanSettledBeforeFirstLLMCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 
@@ -293,7 +293,7 @@ func TestResumeWave_DelegateSameIdSeeded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 
@@ -413,7 +413,7 @@ func TestResumeWave_RepauseMidWaveZeroLLMCalls(t *testing.T) {
 		if err := <-errCh; err != nil {
 			t.Fatalf("Resume error: %v", err)
 		}
-		if res == nil || res.Status != orchestration.ExecutionStatusPaused {
+		if res == nil || res.Status != conductor.ExecutionStatusPaused {
 			t.Fatalf("Resume result = %+v, want paused", res)
 		}
 	case <-time.After(5 * time.Second):
@@ -515,7 +515,7 @@ func TestResumeWave_NestedChildSettlesBeforeParent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 
@@ -572,16 +572,16 @@ func (r *goalTurnMessageRecorder) run(
 	ctx context.Context,
 	_ int,
 	message string,
-	_ orchestration.Blackboard,
+	_ conductor.Blackboard,
 	_ []sdktools.ToolDescriptor,
 	_ string,
 	_ []llm.Message,
 	_ conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	r.mu.Lock()
 	r.messages = append(r.messages, message)
 	r.mu.Unlock()
-	return 0, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "goal turn done"}, nil
+	return 0, &conductor.ExecutionResult{Status: conductor.ExecutionStatusSuccess, Output: "goal turn done"}, nil
 }
 
 // TestResumeWave_GoalLoopPathSettlesDelegateFirst: a paused goal task with a
@@ -651,7 +651,7 @@ func TestResumeWave_GoalLoopPathSettlesDelegateFirst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res == nil || res.Status != orchestration.ExecutionStatusSuccess {
+	if res == nil || res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume result = %+v, want success", res)
 	}
 
@@ -775,7 +775,7 @@ func TestResumeWave_AsyncDelegateSettlesInWave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 	if sr, ok := bb.GetStepResult("del_1"); !ok || sr.Error != nil || sr.FullOutput != "del_1 done" {

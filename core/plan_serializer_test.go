@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // TestSerializePlan_HeaderIncludesStepID verifies that each step header
@@ -15,8 +15,8 @@ import (
 // the step's dependencies comma-separated, or exactly "Depends on: (none)"
 // when the step has none, making the flattened plan's edges explicit.
 func TestSerializePlan_HeaderIncludesStepID(t *testing.T) {
-	plan := &orchestration.Plan{
-		Steps: []orchestration.PlanStep{
+	plan := &conductor.Plan{
+		Steps: []conductor.PlanStep{
 			{
 				ID:          "step_1_nudge_cache",
 				Summary:     "Warm the compile cache",
@@ -58,8 +58,8 @@ func TestSerializePlan_HeaderIncludesStepID(t *testing.T) {
 // (which upstream validation is expected to reject) still renders its header
 // with empty parentheses instead of silently hiding the gap from the reviewer.
 func TestSerializePlan_EmptyIDStaysVisible(t *testing.T) {
-	plan := &orchestration.Plan{
-		Steps: []orchestration.PlanStep{
+	plan := &conductor.Plan{
+		Steps: []conductor.PlanStep{
 			{ID: "", Summary: "Nameless step", Description: "Description."},
 		},
 	}
@@ -76,7 +76,7 @@ func TestSerializePlan_NilAndEmpty(t *testing.T) {
 	if got := SerializePlan(nil); got != "" {
 		t.Errorf("SerializePlan(nil) = %q, want \"\"", got)
 	}
-	if got := SerializePlan(&orchestration.Plan{}); got != "" {
+	if got := SerializePlan(&conductor.Plan{}); got != "" {
 		t.Errorf("SerializePlan(empty) = %q, want \"\"", got)
 	}
 }

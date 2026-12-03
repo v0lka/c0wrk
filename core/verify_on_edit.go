@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	sdkagent "github.com/v0lka/sp4rk/agent"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 
 	"github.com/v0lka/c0wrk/core/tools"
 

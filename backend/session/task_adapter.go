@@ -10,13 +10,13 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/e2s"
 	"github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
 	"github.com/v0lka/fl1nt/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // Adapts a TaskStore to core.TaskPersistence, handling JSON serialization of
@@ -141,7 +141,7 @@ func (a *TaskStoreAdapter) LoadMCPMentions(ctx context.Context, taskID string) (
 	return a.store.LoadMCPMentions(ctx, taskID)
 }
 
-func (a *TaskStoreAdapter) PersistPlan(taskID string, plan *orchestration.Plan) error {
+func (a *TaskStoreAdapter) PersistPlan(taskID string, plan *conductor.Plan) error {
 	data, err := json.Marshal(plan)
 	if err != nil {
 		return fmt.Errorf("marshal plan: %w", err)
@@ -179,7 +179,7 @@ func (a *TaskStoreAdapter) PersistStepResult(taskID, stepID, summary, fullOutput
 	})
 }
 
-func (a *TaskStoreAdapter) PersistReflection(taskID string, r orchestration.Reflection) error {
+func (a *TaskStoreAdapter) PersistReflection(taskID string, r conductor.Reflection) error {
 	data, err := json.Marshal(r)
 	if err != nil {
 		return fmt.Errorf("marshal reflection: %w", err)
@@ -221,7 +221,7 @@ func (a *TaskStoreAdapter) ReactivateTask(taskID string) error {
 	return a.store.ReactivateTask(ctx, taskID)
 }
 
-func (a *TaskStoreAdapter) PersistFacts(taskID string, facts []orchestration.Fact) error {
+func (a *TaskStoreAdapter) PersistFacts(taskID string, facts []conductor.Fact) error {
 	data, err := json.Marshal(facts)
 	if err != nil {
 		return fmt.Errorf("marshal facts: %w", err)
@@ -231,7 +231,7 @@ func (a *TaskStoreAdapter) PersistFacts(taskID string, facts []orchestration.Fac
 	return a.store.SaveFacts(ctx, taskID, data)
 }
 
-func (a *TaskStoreAdapter) PersistAttachments(taskID string, attachments []orchestration.Attachment) error {
+func (a *TaskStoreAdapter) PersistAttachments(taskID string, attachments []conductor.Attachment) error {
 	data, err := json.Marshal(attachments)
 	if err != nil {
 		return fmt.Errorf("marshal attachments: %w", err)
@@ -397,7 +397,7 @@ func (a *TaskStoreAdapter) LoadTaskState(taskID string) (*core.TaskState, error)
 	}
 
 	if len(rec.Plan) > 0 && string(rec.Plan) != "{}" {
-		var plan orchestration.Plan
+		var plan conductor.Plan
 		if err := json.Unmarshal(rec.Plan, &plan); err != nil {
 			return nil, fmt.Errorf("unmarshal plan: %w", err)
 		}
@@ -417,14 +417,14 @@ func (a *TaskStoreAdapter) LoadTaskState(taskID string) (*core.TaskState, error)
 		return nil, fmt.Errorf("load task steps: %w", err)
 	}
 
-	state.StepResults = make(map[string]orchestration.StepResult, len(stepRecords))
+	state.StepResults = make(map[string]conductor.StepResult, len(stepRecords))
 	for _, sr := range stepRecords {
 		var errVal error
 		if sr.ErrorText != "" {
 			errVal = errors.New(sr.ErrorText)
 		}
 
-		result := orchestration.StepResult{
+		result := conductor.StepResult{
 			StepID:     sr.StepID,
 			Summary:    sr.Summary,
 			FullOutput: sr.FullOutput,

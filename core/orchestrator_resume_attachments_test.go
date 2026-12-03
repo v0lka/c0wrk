@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/skills"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // The attachment-augmentation family (#79) plus the goal-branch task-message
@@ -27,8 +27,8 @@ import (
 // (possibly emptied-by-skill-stripping) message.
 
 // testAttachments returns a single non-image attachment fixture.
-func testAttachments() []orchestration.Attachment {
-	return []orchestration.Attachment{{
+func testAttachments() []conductor.Attachment {
+	return []conductor.Attachment{{
 		ID:           "att-1",
 		OriginalName: "data.csv",
 		Format:       "text/csv",
@@ -56,7 +56,7 @@ func TestResume_PlainConductorCarriesAttachmentAugmentation(t *testing.T) {
 	}
 	orchestrator := newHistoryTestOrchestrator(mockLLM)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("analyze the attached export")
 	bb.SetAttachments(testAttachments())
 
@@ -83,18 +83,18 @@ func (r *msgCapturingGoalTurnRunner) run(
 	ctx context.Context,
 	turn int,
 	msg string,
-	_ orchestration.Blackboard,
+	_ conductor.Blackboard,
 	_ []sdktools.ToolDescriptor,
 	_ string,
 	_ []llm.Message,
 	_ conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	r.mu.Lock()
 	if r.turnMsg == "" {
 		r.turnMsg = msg
 	}
 	r.mu.Unlock()
-	return 1, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "met on first turn"}, nil
+	return 1, &conductor.ExecutionResult{Status: conductor.ExecutionStatusSuccess, Output: "met on first turn"}, nil
 }
 
 // TestResumeGoalLoop_CarriesAttachmentAugmentation: a resumed goal task's turn
@@ -114,7 +114,7 @@ func TestResumeGoalLoop_CarriesAttachmentAugmentation(t *testing.T) {
 		Status:       goal.StatusActive,
 		CreatedAt:    time.Now(),
 	}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("analyze the attached export")
 	bb.SetAttachments(testAttachments())
 
@@ -215,7 +215,7 @@ func TestHandleMessage_GoalBranchUsesResolvedTaskMessage(t *testing.T) {
 	registry.Register(coretools.NewProposeGoalTool())
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{GoalLoop: GoalLoopSettings{Verification: "off"}}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,

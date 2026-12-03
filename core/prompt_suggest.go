@@ -10,11 +10,11 @@ import (
 	"time"
 	"unicode"
 
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/c0wrk/core/prompts"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/oneshot"
-	sdkagent "github.com/v0lka/sp4rk/agent"
 )
 
 // Prompt-suggestion generation (ADR-088): after a full/partial task finish,

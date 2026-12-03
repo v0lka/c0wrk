@@ -5,7 +5,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/v0lka/sp4rk/agent/router"
+	"github.com/v0lka/c0wrk/core/router"
 )
 
 // Heuristic continuation fast-path: c0wrk orchestration policy layered on top

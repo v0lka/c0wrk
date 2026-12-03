@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // ---------------------------------------------------------------------------
@@ -72,7 +72,7 @@ func TestBuildWorkStateSummary_SectionsAndBounds(t *testing.T) {
 	)
 
 	// Restored plan: 5 steps, the first two reached (successful step results).
-	plan := &orchestration.Plan{Steps: []orchestration.PlanStep{
+	plan := &conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "step_1", Summary: "explore"},
 		{ID: "step_2", Summary: "design"},
 		{ID: "step_3", Summary: "PLAN-REMAINING-MARKER implement"},
@@ -287,7 +287,7 @@ func TestBuildWorkStateSummary_SizeCap(t *testing.T) {
 			Observation: "Checklist updated: 0/1 done.",
 		},
 	}
-	plan := &orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1", Summary: huge}}}
+	plan := &conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1", Summary: huge}}}
 
 	got := buildWorkStateSummary(steps, plan, nil)
 	if len(got) > workStateSummaryMaxBytes {

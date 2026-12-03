@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/tools"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // descriptorSet converts a descriptor list to a name set for membership checks.
@@ -255,7 +255,7 @@ func TestResolveGoalVerifier_Injectable(t *testing.T) {
 	o := &Orchestrator{}
 
 	called := false
-	injected := func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	injected := func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		called = true
 		return &tools.VerificationOutcome{Confirmed: true, Reason: "mock verifier"}, nil
 	}
@@ -263,7 +263,7 @@ func TestResolveGoalVerifier_Injectable(t *testing.T) {
 
 	got := o.resolveGoalVerifier()
 	// The injected verifier is returned verbatim and is callable end-to-end.
-	outcome, err := got(context.Background(), &goal.GoalState{}, &goal.Verdict{}, "msg", "", orchestration.NewMapBlackboard(), nil, conductorDeps{})
+	outcome, err := got(context.Background(), &goal.GoalState{}, &goal.Verdict{}, "msg", "", conductor.NewMapBlackboard(), nil, conductorDeps{})
 	if err != nil {
 		t.Fatalf("injected verifier returned error: %v", err)
 	}
@@ -458,7 +458,7 @@ func TestDefaultGoalVerifier_ModelProfiles_Lite_Directive(t *testing.T) {
 		VerificationMode: goal.VerificationModeExecutable,
 	}
 
-	outcome, err := o.defaultGoalVerifier(ctx, gs, nil, "verify the goal", "", orchestration.NewMapBlackboard(), nil, conductorDeps{})
+	outcome, err := o.defaultGoalVerifier(ctx, gs, nil, "verify the goal", "", conductor.NewMapBlackboard(), nil, conductorDeps{})
 	if err != nil {
 		t.Fatalf("defaultGoalVerifier returned error: %v", err)
 	}
@@ -516,7 +516,7 @@ func TestDeriveGoal_ModelProfiles_Lite_Directive(t *testing.T) {
 
 	// The run's outcome is irrelevant here (the stub yields no approved goal);
 	// only the assembled system prompt matters.
-	_, _ = o.deriveGoal(ctx, "derive a goal", orchestration.NewMapBlackboard(), nil, deps)
+	_, _ = o.deriveGoal(ctx, "derive a goal", conductor.NewMapBlackboard(), nil, deps)
 
 	if captured == "" {
 		t.Fatal("derivation system prompt was not captured via the ContextFactory seam")

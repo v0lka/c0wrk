@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/fl1nt/llm"
-	sdkagent "github.com/v0lka/sp4rk/agent"
 )
 
 // captureLogger builds a slog.Logger that writes DEBUG-and-above records to a
@@ -23,9 +23,9 @@ func captureLogger(buf *bytes.Buffer) *slog.Logger {
 }
 
 // loggingCallerTypeName is the concrete type produced by sdkagent.NewLoggingLLMCaller
-// (*agent.loggingCaller). It is unexported in the agent package, so tests detect
+// (*executor.loggingCaller). It is unexported in the agent package, so tests detect
 // the wrapper via reflection on the fully-qualified type name.
-const loggingCallerTypeName = "*agent.loggingCaller"
+const loggingCallerTypeName = "*executor.loggingCaller"
 
 // TestCallerForStep_LoggingIndependentOfStepDump is the regression test for the
 // bug where callerForStep gated the LoggingLLMCaller on stepDumpTracker != nil.
@@ -149,8 +149,8 @@ func TestCallerForConductor_WritesSessionDumpOnError(t *testing.T) {
 
 	// The returned caller must be the dump-wrapped caller (deps.llm), not a
 	// rebuild that omits the dump layer.
-	if got := reflect.TypeOf(caller).String(); got != "*agent.dumpCaller" {
-		t.Fatalf("expected callerForConductor to return the dump-wrapped caller (*agent.dumpCaller); got %s", got)
+	if got := reflect.TypeOf(caller).String(); got != "*executor.dumpCaller" {
+		t.Fatalf("expected callerForConductor to return the dump-wrapped caller (*executor.dumpCaller); got %s", got)
 	}
 
 	// Drive a failing LLM call through the main-loop caller.

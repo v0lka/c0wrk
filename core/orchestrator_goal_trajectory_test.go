@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	sdkagent "github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // ----------------------------------------------------------------------------
@@ -32,7 +32,7 @@ import (
 // buildConductorDeps threads into ConductorConfig.ConversationHistory — the
 // LLM request's prior dialogue).
 type historyRecordingRunner struct {
-	inner     func(ctx context.Context, turn int, message string, bb orchestration.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, deps conductorDeps) (toolCallCount int, result *orchestration.ExecutionResult, err error)
+	inner     func(ctx context.Context, turn int, message string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, deps conductorDeps) (toolCallCount int, result *conductor.ExecutionResult, err error)
 	histories [][]llm.Message
 }
 
@@ -40,12 +40,12 @@ func (r *historyRecordingRunner) run(
 	ctx context.Context,
 	turn int,
 	message string,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	plansDir string,
 	conversationHistory []llm.Message,
 	deps conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	r.histories = append(r.histories, deps.conversationHistory)
 	return r.inner(ctx, turn, message, bb, availableTools, plansDir, conversationHistory, deps)
 }
@@ -69,7 +69,7 @@ func historyText(hist []llm.Message) string {
 func TestRunGoalTurns_SecondIterationSeesFirstAnswerAndVerdict(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	verifierCalls := 0
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		verifierCalls++
 		if verifierCalls == 1 {
 			return &tools.VerificationOutcome{
@@ -88,7 +88,7 @@ func TestRunGoalTurns_SecondIterationSeesFirstAnswerAndVerdict(t *testing.T) {
 	}
 	runner := &historyRecordingRunner{inner: mock.run}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -137,7 +137,7 @@ func TestRunGoalTurns_SecondIterationSeesFirstAnswerAndVerdict(t *testing.T) {
 func TestRunGoalTurns_StepLimitIterationContinuesAccumulatedContext(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	verifierCalls := 0
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		verifierCalls++
 		if verifierCalls == 1 {
 			return &tools.VerificationOutcome{Confirmed: false, Reason: "not done yet", DeclaredAt: time.Now()}, nil
@@ -160,7 +160,7 @@ func TestRunGoalTurns_StepLimitIterationContinuesAccumulatedContext(t *testing.T
 	// TestRunGoalTurns_StepLimitPartialOutputAccumulates below with a custom
 	// runner.
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -199,15 +199,15 @@ func TestRunGoalTurns_StepLimitPartialOutputAccumulates(t *testing.T) {
 
 	// Custom runner: two working step-limited turns each carrying a partial
 	// output, then a finish.
-	runner := &historyRecordingRunner{inner: func(_ context.Context, n int, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ string, _ []llm.Message, _ conductorDeps) (int, *orchestration.ExecutionResult, error) {
+	runner := &historyRecordingRunner{inner: func(_ context.Context, n int, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ string, _ []llm.Message, _ conductorDeps) (int, *conductor.ExecutionResult, error) {
 		if n < 3 {
-			return 2, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusPartial, Output: "partial " + string(rune('A'+n))}, nil
+			return 2, &conductor.ExecutionResult{Status: conductor.ExecutionStatusPartial, Output: "partial " + string(rune('A'+n))}, nil
 		}
-		return 2, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "done"}, nil
+		return 2, &conductor.ExecutionResult{Status: conductor.ExecutionStatusSuccess, Output: "done"}, nil
 	}}
 
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -270,7 +270,7 @@ func TestRunGoalTurns_ResumeRestoresTrajectoryAndJournal(t *testing.T) {
 		turnCalls:    []int{0},
 	}
 	runner := &historyRecordingRunner{inner: mock.run}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, restored, runner.run)
 
@@ -343,7 +343,7 @@ func TestRunGoalTurns_BlockedVerdictHaltsResumableWithMessage(t *testing.T) {
 	emitter := &goalStatusCaptureEmitter{}
 	o := newVerificationTestOrchestrator()
 	o.emitter = emitter
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		return &tools.VerificationOutcome{
 			Blocked:    true,
 			Reason:     "the condition requires deploying to an external cluster the workspace cannot reach",
@@ -358,7 +358,7 @@ func TestRunGoalTurns_BlockedVerdictHaltsResumableWithMessage(t *testing.T) {
 	}
 	runner := &historyRecordingRunner{inner: mock.run}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "deploy to prod"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -454,7 +454,7 @@ func TestRunGoalTurns_BlockedVerdictHaltsResumableWithMessage(t *testing.T) {
 func TestRunGoalTurns_RejectContinuesThenBlockedHalts(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	verifierCalls := 0
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		verifierCalls++
 		if verifierCalls == 1 {
 			return &tools.VerificationOutcome{Confirmed: false, Reason: "the deploy never happened", DeclaredAt: time.Now()}, nil
@@ -469,7 +469,7 @@ func TestRunGoalTurns_RejectContinuesThenBlockedHalts(t *testing.T) {
 	runner := &historyRecordingRunner{inner: mock.run}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "deploy to prod"}
 
-	result, _ := o.runGoalTurns(context.Background(), "msg", orchestration.NewMapBlackboard(), nil, "", nil, gs, runner.run)
+	result, _ := o.runGoalTurns(context.Background(), "msg", conductor.NewMapBlackboard(), nil, "", nil, gs, runner.run)
 
 	if result.Status != goal.StatusBlockedIdle {
 		t.Fatalf("Status = %q, want blocked_idle", result.Status)
@@ -504,7 +504,7 @@ func TestRunGoalTurns_RejectionEmitsPersistentVerdictMessage(t *testing.T) {
 	emitter := &goalVerdictCaptureEmitter{}
 	o := newVerificationTestOrchestrator()
 	o.emitter = emitter
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		return &tools.VerificationOutcome{
 			Confirmed:  false,
 			Reason:     "the build is red",
@@ -523,7 +523,7 @@ func TestRunGoalTurns_RejectionEmitsPersistentVerdictMessage(t *testing.T) {
 		Budget:    goal.GoalBudget{MaxTurns: 1},
 		CreatedAt: time.UnixMilli(1724073600000),
 	}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
 	if len(emitter.verdicts) != 1 {
@@ -572,13 +572,13 @@ func TestRunGoalTurns_VerifyOnEditArmedOnGoalTurns(t *testing.T) {
 		turnCalls:    []int{2},
 	}
 	base := runner.run
-	runner2 := func(ctx context.Context, turn int, msg string, bb orchestration.Blackboard, tl []sdktools.ToolDescriptor, pd string, hist []llm.Message, deps conductorDeps) (int, *orchestration.ExecutionResult, error) {
+	runner2 := func(ctx context.Context, turn int, msg string, bb conductor.Blackboard, tl []sdktools.ToolDescriptor, pd string, hist []llm.Message, deps conductorDeps) (int, *conductor.ExecutionResult, error) {
 		armed = append(armed, deps.verifyOnEdit != nil)
 		return base(ctx, turn, msg, bb, tl, pd, hist, deps)
 	}
 
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	o.runGoalTurns(context.Background(), "msg", orchestration.NewMapBlackboard(), nil, "", nil, gs, runner2)
+	o.runGoalTurns(context.Background(), "msg", conductor.NewMapBlackboard(), nil, "", nil, gs, runner2)
 
 	if len(armed) == 0 {
 		t.Fatal("no goal turn ran")
@@ -594,7 +594,7 @@ func TestRunGoalTurns_VerifyOnEditArmedOnGoalTurns(t *testing.T) {
 // the claimed verdict's evidence when the verifier supplied none.
 func TestGoalRejectionEvidenceFallback(t *testing.T) {
 	o := newVerificationTestOrchestrator()
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		// A rejected outcome with no reason and no evidence.
 		return &tools.VerificationOutcome{Confirmed: false, DeclaredAt: time.Now()}, nil
 	}
@@ -607,7 +607,7 @@ func TestGoalRejectionEvidenceFallback(t *testing.T) {
 		Condition: "ship it",
 		Budget:    goal.GoalBudget{MaxTurns: 1},
 	}
-	o.runGoalTurns(context.Background(), "msg", orchestration.NewMapBlackboard(), nil, "", nil, gs, runner.run)
+	o.runGoalTurns(context.Background(), "msg", conductor.NewMapBlackboard(), nil, "", nil, gs, runner.run)
 
 	if len(gs.Rejections) != 1 {
 		t.Fatalf("Rejections = %+v, want one entry", gs.Rejections)

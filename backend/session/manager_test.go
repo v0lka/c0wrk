@@ -17,7 +17,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // testManager creates a Manager with a mock factory for testing.
@@ -38,7 +38,7 @@ func testManager(t *testing.T) (manager *Manager, events chan Event, agentDir st
 	}
 
 	// Create factory that returns nil orchestrator with no error (we'll patch sessions manually)
-	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		return nil, nil
 	}
 
@@ -1370,7 +1370,7 @@ func TestManager_CreateSession_FactoryError(t *testing.T) {
 	}
 
 	// Factory that always fails
-	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		return nil, errors.New("factory error")
 	}
 
@@ -1630,10 +1630,10 @@ func TestTaskCompletionInfo(t *testing.T) {
 	}{
 		{name: "nil result", result: nil, wantSuccess: true, wantCompletion: "full"},
 		{name: "empty status (legacy)", result: &core.HandleResult{}, wantSuccess: true, wantCompletion: "full"},
-		{name: "success", result: &core.HandleResult{Status: orchestration.ExecutionStatusSuccess}, wantSuccess: true, wantCompletion: "full"},
-		{name: "partial", result: &core.HandleResult{Status: orchestration.ExecutionStatusPartial}, wantSuccess: false, wantCompletion: "partial"},
-		{name: "failed", result: &core.HandleResult{Status: orchestration.ExecutionStatusFailed}, wantSuccess: false, wantCompletion: "failed"},
-		{name: "aborted", result: &core.HandleResult{Status: orchestration.ExecutionStatusAborted}, wantSuccess: false, wantCompletion: "aborted"},
+		{name: "success", result: &core.HandleResult{Status: conductor.ExecutionStatusSuccess}, wantSuccess: true, wantCompletion: "full"},
+		{name: "partial", result: &core.HandleResult{Status: conductor.ExecutionStatusPartial}, wantSuccess: false, wantCompletion: "partial"},
+		{name: "failed", result: &core.HandleResult{Status: conductor.ExecutionStatusFailed}, wantSuccess: false, wantCompletion: "failed"},
+		{name: "aborted", result: &core.HandleResult{Status: conductor.ExecutionStatusAborted}, wantSuccess: false, wantCompletion: "aborted"},
 	}
 
 	for _, tt := range tests {
@@ -1673,7 +1673,7 @@ func TestEmitTaskComplete_SuccessEmitsTypedContract(t *testing.T) {
 
 	manager.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "done",
-		Status: orchestration.ExecutionStatusSuccess,
+		Status: conductor.ExecutionStatusSuccess,
 	}, nil)
 
 	events := collectEvents(eventChan, 2)
@@ -1705,7 +1705,7 @@ func TestEmitTaskComplete_SuccessDoesNotEmitResumeBadge(t *testing.T) {
 
 	manager.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "done",
-		Status: orchestration.ExecutionStatusSuccess,
+		Status: conductor.ExecutionStatusSuccess,
 	}, nil)
 
 	// Only task_complete should be emitted — no task_failed_resumable.
@@ -1737,7 +1737,7 @@ func TestEmitTaskComplete_PartialEmitsResumable(t *testing.T) {
 
 	manager.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "partial output",
-		Status: orchestration.ExecutionStatusPartial,
+		Status: conductor.ExecutionStatusPartial,
 	}, nil)
 
 	events := collectEvents(eventChan, 2)
@@ -1772,7 +1772,7 @@ func TestEmitTaskComplete_DegradedWithoutSafetyNetEmitsWarning(t *testing.T) {
 
 	manager.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "partial output",
-		Status: orchestration.ExecutionStatusPartial,
+		Status: conductor.ExecutionStatusPartial,
 	}, nil)
 
 	events := collectEvents(eventChan, 2)
@@ -1821,7 +1821,7 @@ func TestEmitTaskComplete_DegradedEmitsExactlyOneAgentMetrics(t *testing.T) {
 	drainEvents(eventChan)
 	manager.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "partial output",
-		Status: orchestration.ExecutionStatusPartial,
+		Status: conductor.ExecutionStatusPartial,
 	}, nil)
 
 	events := collectEvents(eventChan, 5)
@@ -2320,7 +2320,7 @@ func TestSendMessage_StoresTaskIDForContinuation(t *testing.T) {
 
 	// Track whether Handle or ContinueTask was called via the mock orchestrator behavior
 	callCount := 0
-	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		callCount++
 		// Return nil - we'll test the session's lastCompletedTaskID field directly
 		return nil, nil
@@ -2370,7 +2370,7 @@ func TestSendMessage_LastTaskIDClearedOnContinuationError(t *testing.T) {
 		}
 	}
 
-	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		return nil, nil
 	}
 
@@ -2606,7 +2606,7 @@ func restoreTestManager(t *testing.T) (*Manager, chan Event, *mockSessionStoreFo
 		}
 	}
 
-	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		return nil, nil
 	}
 
@@ -2930,7 +2930,7 @@ func TestRestoreSession_NoProjectResolver(t *testing.T) {
 		}
 	}
 
-	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		return nil, nil
 	}
 
@@ -3154,7 +3154,7 @@ func TestRestoreSession_ProjectResolverError(t *testing.T) {
 		}
 	}
 
-	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, _ string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		return nil, nil
 	}
 
@@ -3187,7 +3187,7 @@ func TestManager_LastToolCallID_WiredByEmitterSink(t *testing.T) {
 	emitFunc := func(Event) {}
 
 	var capturedEmitter core.Emitter
-	factory := func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		capturedEmitter = emitter
 		return nil, nil
 	}

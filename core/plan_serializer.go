@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // RandomSuffix generates a 6-character random hex suffix for plan filenames.
@@ -24,7 +24,7 @@ func RandomSuffix() string {
 // summary" header, its "Depends on:" line, then the description — the
 // reviewer-facing edges of ADR-047/069 (specs/decisions/047-plan-step-dependencies.md).
 // Only ID, Summary, DependsOn, and Description are rendered; other fields hidden.
-func SerializePlan(plan *orchestration.Plan) string {
+func SerializePlan(plan *conductor.Plan) string {
 	if plan == nil || len(plan.Steps) == 0 {
 		return ""
 	}

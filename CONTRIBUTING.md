@@ -36,7 +36,7 @@ High-level layers and responsibilities:
 - **`core/`** — orchestration logic: planner, router, reflector, tool registry, MCP gateway, security policy application.
 - **`frontend/`** — React + TypeScript UI; communicates with Go via generated Wails bindings (`frontend/wailsjs/go/desktop/App`).
 
-> **Important layering rule:** `backend/` and `desktop/` import `core` directly. `core/` remains the primary consumer of [sp4rk](https://github.com/v0lka/sp4rk). No convenience re-export layers exist — all types are imported from their source packages. See [`specs/decisions/008-backend-sp4rk-direct-import.md`](specs/decisions/008-backend-sp4rk-direct-import.md).
+> **Important layering rule:** `backend/` and `desktop/` import `core` directly. `core/` remains the primary consumer of [fl1nt](https://github.com/v0lka/fl1nt) and owns its forked engine packages ([ADR-141](specs/decisions/141-engine-fork-c0wrk-sp4rk.md)); the sp4rk SDK is no longer a dependency. No convenience re-export layers exist — all types are imported from their source packages. See [`specs/decisions/008-backend-sp4rk-direct-import.md`](specs/decisions/008-backend-sp4rk-direct-import.md).
 
 Detailed system specs live in [`specs/`](specs/) — start with [`specs/INDEX.md`](specs/INDEX.md) to find the right document for your task.
 
@@ -120,8 +120,8 @@ Install once per machine. Every version below is pinned to what CI uses
   `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0`.
   `winget install GolangCI.golangci-lint` also works but currently installs a
   newer minor — pin v2.14.0 to match CI exactly.
-- **A C toolchain (MinGW-w64 gcc)** — **required.** `onnxruntime_go` (transitive
-  via sp4rk) is CGO-dependent, so `go build`, `go test`, `golangci-lint`, and
+- **A C toolchain (MinGW-w64 gcc)** — **required.** `onnxruntime_go` (direct
+  via `core/vectorindex/embedding`) is CGO-dependent, so `go build`, `go test`, `golangci-lint`, and
   `wails build` all need a working C compiler. Install MSYS2 (from
   [msys2.org](https://www.msys2.org/)) and add the `mingw-w64-x86_64-gcc`
   package (`pacman -S mingw-w64-x86_64-gcc`), or an equivalent MinGW-w64
@@ -279,7 +279,7 @@ Key points:
 - MCP servers are configured under `mcp.servers`. Per-capability activation modes live under `capabilities.{skills,agents,mcp}.<name>.{chat_mode,code_mode}` (`auto` | `manual` | `disabled`, independently per CHAT/CODE context; empty = `auto`) — see [`specs/domains/capabilities.md`](specs/domains/capabilities.md) and ADR-084. The legacy `mcp.servers.<name>.mode` key is folded into `capabilities.mcp` at load and erased, so it disappears at the next save.
 - Security policy is configured exclusively by capability group under `security.groups`; the legacy `security.default_policy` and `security.tool_policies` keys are inert. The `execute` group alone supports a command blocklist — **empty by default**: c0wrk ships no predefined patterns, and the deterministic floor is the flowsh shell-analysis criteria C1–C10 rather than a pattern list. See [`specs/decisions/024-group-policies.md`](specs/decisions/024-group-policies.md) and [`specs/decisions/052-flowsh-command-analysis.md`](specs/decisions/052-flowsh-command-analysis.md).
 - `experimental.enabled` (default off) is an all-or-nothing master switch for three things: the E2S execution mode, the embedded local model's FRONTEND surfaces (a frontend-only gate — the backend keeps serving the subsystem's RPCs, ADR-068), and the browser web-access sidecar (a compound gate: it mounts only while `experimental.enabled && web_access.enabled`, and a mid-session flip of either switch mounts or stops it live). RESEARCH and Model Profiles are NOT gated by it — RESEARCH is always on for every real project (its own `research.enabled` sidebar gate defaults on), and Model Profiles has its own `model_profiles.enabled` master toggle. `executor.verify_on_edit` is opt-in and runs only a config-authored command through the unattended hard-safety path.
-- Main agent calls carry a request budget resolved per request: by default the adaptive per-model request budgets (`core/llmbudget`, ADR-071; kill-switch `timeouts.adaptive_budget.enabled`, default on), while a positive `timeouts.llmRequestTimeout` is a fixed override that is never escalated (0 = "no opinion"; the kill-switch off restores the legacy fixed regime, where 0 behaves as 600 s). One-shot title, commit-message, and prompt-optimization calls use `timeouts.serviceLLMRequestTimeout`.
+- Main agent calls carry a request budget resolved per request: by default the adaptive per-model request budgets (`fl1nt/llmbudget`, ADR-071; kill-switch `timeouts.adaptive_budget.enabled`, default on), while a positive `timeouts.llmRequestTimeout` is a fixed override that is never escalated (0 = "no opinion"; the kill-switch off restores the legacy fixed regime, where 0 behaves as 600 s). One-shot title, commit-message, and prompt-optimization calls use `timeouts.serviceLLMRequestTimeout`.
 - Runtime limits are configurable under `toolLimits`, `timeouts`, `executor`, and `vector_index`; update checks use the `updates` section.
 - The SQLite database is always stored at `~/.c0wrk/database.db` (the `memory.database` config key has been retired).
 
@@ -299,7 +299,7 @@ make dev-desktop     # full desktop hot-reload loop (wails dev + platform tags)
 make dev-frontend    # frontend Vite dev server only (no Go bridge)
 make build           # versioned wails build + ONNX runtime + embedding model
 make vulncheck       # Go dependency vulnerability gate (pinned govulncheck + reviewed allowlist)
-make bump            # update the pinned sp4rk revision with GOWORK=off (release point only)
+make bump            # update the pinned fl1nt revision with GOWORK=off (release point only)
 make clean           # remove build/bin, .cache, frontend/dist
 ```
 
@@ -322,9 +322,9 @@ make fetch-onnx-openvino   # OpenVINO EP flavor, Linux x64 only — additive plu
 - Single test: `go test ./core -run TestOrchestrator_HandleResultContainsRoutingDecision -v`
 - Tests use in-package style (`package agent`, not `agent_test`); many packages have a `testhelpers_test.go`.
 
-### Cross-repository sp4rk workflow
+### Cross-repository fl1nt workflow
 
-`c0wrk` remains a single published Go module with no checked-in `go.work` or `replace` directive. During a cross-cutting c0wrk/sp4rk development cycle, a developer may use a gitignored `go.work` at the c0wrk repository root (`use . ../sp4rk`). At the release point, publish the sp4rk change first, then run `make bump` to update `go.mod`/`go.sum` from the remote with `GOWORK=off`; verify the standalone module with `GOWORK=off` before release. See [`specs/decisions/031-gowork-repo-root.md`](specs/decisions/031-gowork-repo-root.md).
+`c0wrk` remains a single published Go module with no checked-in `go.work` or `replace` directive. During a cross-cutting c0wrk/fl1nt development cycle, a developer may use a gitignored `go.work` at the c0wrk repository root (`use . ../fl1nt ../flowsh`). At the release point, publish the flowsh change first (if any), then the fl1nt change (advancing its flowsh pin if needed), then run `make bump` to update `go.mod`/`go.sum` from the remote with `GOWORK=off`; verify the standalone module with `GOWORK=off` before release. See [`specs/decisions/031-gowork-repo-root.md`](specs/decisions/031-gowork-repo-root.md).
 
 ### Frontend-only workflows
 

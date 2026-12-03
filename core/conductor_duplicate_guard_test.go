@@ -16,9 +16,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // guardTestCaller answers every LLM call with a no-tool-call finish response,
@@ -37,12 +37,12 @@ func (c *guardTestCaller) Call(_ context.Context, _ llm.ChatRequest) (*llm.ChatR
 
 // newGuardLauncher builds a conductorLauncher over bb whose context factory
 // records every invocation (each invocation means a subagent was built).
-func newGuardLauncher(bb orchestration.Blackboard, caller *guardTestCaller, factoryCalls *atomic.Int32) *conductorLauncher {
+func newGuardLauncher(bb conductor.Blackboard, caller *guardTestCaller, factoryCalls *atomic.Int32) *conductorLauncher {
 	return &conductorLauncher{
 		deps: conductorDeps{
 			llm:          caller,
 			tokenCounter: llm.NewSimpleTokenCounter(),
-			contextFactory: func(_ string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+			contextFactory: func(_ string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 				factoryCalls.Add(1)
 				return &mockContextManager{}
 			},
@@ -68,7 +68,7 @@ func runDelegateTool(t *testing.T, launcher *conductorLauncher, registry *coreto
 // StepResult for del_1 → the tool refuses the re-delegation factually and
 // never builds a subagent (context factory untouched, no LLM call).
 func TestDelegate_DuplicateGuard_RefusesSettledDelegation(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetStepResult("del_1", "already done output", nil, nil)
 
 	var factoryCalls atomic.Int32
@@ -103,7 +103,7 @@ func TestDelegate_DuplicateGuard_RefusesSettledDelegation(t *testing.T) {
 // guard must not cascade "dependencies could not be satisfied" onto it. The
 // dependent itself launches (subagent built) and completes.
 func TestDelegate_DuplicateGuard_DependantStillRuns(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetStepResult("del_1", "already done output", nil, nil)
 
 	var factoryCalls atomic.Int32

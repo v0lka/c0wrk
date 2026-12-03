@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted — amended 2026-12-03 by the descend wave (release window №2): c0wrk's own transport primitives — `core/llmbudget` (c0wrk ADR-071), `core/llmtls` (c0wrk ADR-054) and `core/proxy` — descended into fl1nt as `fl1nt/llmbudget`, `fl1nt/llmtls` and `fl1nt/proxy` (see "Descend waves" below). Amended again 2026-12-03 by the spec split (release window №3, Ф5): the canonical specs for every primitive domain moved into fl1nt's spec system (see "Spec split" below).
 
 ## Context
 
@@ -74,6 +74,32 @@ ADR-031's rules carry over unchanged and now cover three modules: the file stays
 ### 6. Repository bootstrap (wave 0 — this decision)
 
 fl1nt starts as: `go mod init github.com/v0lka/fl1nt` (Go 1.27.4); `.golangci.yml`, `Makefile` and `.github/workflows/ci.yml` (build + lint + test on linux, macOS and Windows, golangci-lint v2.14.0, toolchain pinned in lockstep with `go.mod`) modeled on sp4rk; a root `doc.go` package carrying the module's mission; a `README.md` (mission: low-level LLM/agent-loop and security primitives, dependency direction, wave criteria); an `AGENTS.md` (project shape, dependency floor, commands, conventions); a `SECURITY.md` skeleton (threat model sketch, hard constraints, reporting); and a spec system — `specs/META.md` + `specs/INDEX.md` using the same format rules as c0wrk's `specs/META.md`. ADRs for fl1nt-internal decisions live in fl1nt's own `specs/decisions/` (numbering restarts at `001` there); cross-repository decisions like this one stay in c0wrk, where the go.work cycle is owned. The go.work change (adding `../fl1nt`) is local-only and never committed, per ADR-031.
+
+### 7. Descend waves (c0wrk → fl1nt) — the reverse direction
+
+The extraction waves above flow sp4rk → fl1nt. A second, reverse direction exists by the same leaf-level criteria: a c0wrk `core/` package that is a reusable **transport** primitive — no router, no tool registry, no session or UI knowledge — may **descend** into fl1nt, so any host (and optionally sp4rk) can stand on it. The descend set executed in release window №2:
+
+| c0wrk package (former) | fl1nt package   | Contents                                                                                                    |
+| ---------------------- | --------------- | ----------------------------------------------------------------------------------------------------------- |
+| `core/llmbudget`       | `fl1nt/llmbudget` | adaptive per-model LLM request budgets (c0wrk ADR-071): the sample table, the estimator, the classes and the arming `Transport` |
+| `core/llmtls`          | `fl1nt/llmtls`  | per-provider TLS pinning (c0wrk ADR-054): `DialPolicy`, the resolvers, SPKI fingerprints, the probe         |
+| `core/proxy`           | `fl1nt/proxy`   | HTTP proxy infrastructure: transport/client builders, the bypass matcher, the CA pool, the env export, URL masking |
+
+Descend rules, mirroring §3's wave rules in the reverse direction:
+
+1. The code lands in fl1nt with c0wrk-specifics cleaned into parameters and interfaces: the host's config keys (`timeouts.*`, `llm.models.*`, `proxy.*`) stay host-side and are fed in through `llmbudget.TransportOptions`, `llmtls.DialPolicy` and `proxy.Config`; doc comments keep design-record provenance only ("c0wrk ADR-NNN"), never live spec paths.
+2. Code and tests move together, behavior verbatim — the host's suite is the regression surface (the embedded-LLM seam of ADR-066 D13 and the ADR-071 kill-switch included).
+3. c0wrk switches its imports to fl1nt and deletes the core copies. sp4rk may adopt the descended packages at its own discretion — it is not obliged; its engine keeps its own transport wiring.
+4. The publishing order shortens to **fl1nt → c0wrk** (no sp4rk step): fl1nt publishes, c0wrk advances its `go.mod` pin. Mid-cycle, the gitignored go.work keeps local builds green exactly as in §4.
+
+### 8. Spec split (release window №3 — Ф5)
+
+The waves above moved code; the spec systems lagged behind them, and Ф1 deliberately left a drift-ledger: every sp4rk spec of a moved primitive domain carried a "retained as a pointer; the full transfer to fl1nt's spec system is Phase 5 (Ф5)" banner, and c0wrk's integration specs kept linking the sp4rk copies as "canonical". Ф5 closes that ledger:
+
+1. **fl1nt/specs becomes the canonical documentation of every primitive domain.** The 19 sp4rk specs of the moved domains (llm-providers domain + contract, tools contract, agents, appendcodec, ignore, memory README + compaction, oneshot, pathutil, prompt-building, safeio, skills, strutil, sysproc, tool-system README/builtins/mcp-gateway/websearch) were transferred into fl1nt's spec system — same formats (fl1nt's `specs/META.md` mirrors c0wrk's), package paths rewritten to the fl1nt layout, engine references reworded to consumer-neutral provenance — and five new specs were created: `domains/llmbudget.md`, `domains/llmtls.md`, `domains/proxy.md` (the descended trio, provenance c0wrk ADR-071/054), `domains/agent.md` (the shared loop-type floor both engines stand on, per ADR-141) and `domains/security.md` (the untrusted-content wrapping primitive).
+2. **sp4rk's copies are retained as historical origin.** Each banner flipped from "full transfer is Ф5" to a link to the canonical fl1nt file; sp4rk's `specs/INDEX.md` marks the moved entries. The engine domains (orchestration, framework, embedding, the agent-execution contract, architecture) stay canonical in sp4rk for its external consumers — c0wrk's engine-fork documentation (ADR-141) covers its own copies.
+3. **c0wrk's integration specs retarget their canon links** for primitive domains from sp4rk to fl1nt (the drift-ledger's "0 broken canon links" criterion), and their prose names fl1nt as the primitive owner. `make bump` resolves the fl1nt remote (the descend-window change recorded here); the SECURITY.md responsibilities are re-split across the three repositories — fl1nt's fleshed out from the bootstrap skeleton to the floor's policy, sp4rk's created for the engine side, c0wrk's Mechanism Ownership table unchanged (it was already correct).
+4. No code moved in this wave: it is documentation and navigation only. The "security does not drop" and "no sp4rk dependencies" criteria are untouched by construction.
 
 ## Consequences
 

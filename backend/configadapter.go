@@ -10,8 +10,8 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/providerauth"
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/c0wrk/core/proxy"
 	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/proxy"
 	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/fl1nt/tools/builtins"
 )

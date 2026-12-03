@@ -4,16 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/v0lka/c0wrk/core/router"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	ctools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // Keep ctools referenced (the verifier's declare_verification tool lives there)
@@ -55,11 +56,11 @@ func newVerifierTestOrchestrator(t *testing.T, toolCalls []llm.ToolCall, exec ag
 			}, nil
 		},
 	}
-	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		return &mockContextManager{systemPrompt: systemPrompt}
 	}
 	return NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       exec,
 		ToolRegistry:   createTestRegistry(),
@@ -131,7 +132,7 @@ func TestDefaultGoalVerifier_ExecutableMode_SeedsWorkProductOnFreshBlackboard(t 
 		VerifyClause:     "no error",
 		VerificationMode: goal.VerificationModeExecutable,
 	}
-	goalLoopBB := orchestration.NewMapBlackboard() // the ACTIVE goal task's bb — must stay untouched
+	goalLoopBB := conductor.NewMapBlackboard() // the ACTIVE goal task's bb — must stay untouched
 
 	deps := o.buildConductorDeps(nil, nil)
 	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met", Reason: "done"}, "msg", "THE REAL WORK PRODUCT (final answer)", goalLoopBB, available, deps)
@@ -186,7 +187,7 @@ func TestDefaultGoalVerifier_RejectsWhenNoVerdictDeclared(t *testing.T) {
 
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "x", VerifyClause: "y"}
 	deps := o.buildConductorDeps(nil, nil)
-	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "", orchestration.NewMapBlackboard(), nil, deps)
+	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "", conductor.NewMapBlackboard(), nil, deps)
 	if err != nil {
 		t.Fatalf("defaultGoalVerifier returned error: %v", err)
 	}
@@ -207,7 +208,7 @@ func TestDefaultGoalVerifier_RejectsWhenNoVerdictDeclared(t *testing.T) {
 func TestDefaultGoalVerifier_ReDerivationMode_SelectsReDerivationDirectiveAndToolset(t *testing.T) {
 	// A CM that captures the system prompt handed to RunConductor.
 	var gotSystemPrompt string
-	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		gotSystemPrompt = systemPrompt
 		return &mockContextManager{systemPrompt: systemPrompt}
 	}
@@ -227,7 +228,7 @@ func TestDefaultGoalVerifier_ReDerivationMode_SelectsReDerivationDirectiveAndToo
 		},
 	}
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       &mockToolExecutor{results: map[string]sdktools.ToolResult{}},
 		ToolRegistry:   createTestRegistry(),
@@ -246,7 +247,7 @@ func TestDefaultGoalVerifier_ReDerivationMode_SelectsReDerivationDirectiveAndToo
 		VerificationMode: goal.VerificationModeReDerivation,
 	}
 	deps := o.buildConductorDeps(nil, nil)
-	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met", Reason: "done"}, "msg", "work product", orchestration.NewMapBlackboard(), available, deps)
+	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met", Reason: "done"}, "msg", "work product", conductor.NewMapBlackboard(), available, deps)
 	if err != nil {
 		t.Fatalf("defaultGoalVerifier returned error: %v", err)
 	}
@@ -272,7 +273,7 @@ func TestDefaultGoalVerifier_ReDerivationMode_SelectsReDerivationDirectiveAndToo
 // clause").
 func TestDefaultGoalVerifier_ExecutableMode_SelectsExecutableDirective(t *testing.T) {
 	var gotSystemPrompt string
-	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		gotSystemPrompt = systemPrompt
 		return &mockContextManager{systemPrompt: systemPrompt}
 	}
@@ -291,7 +292,7 @@ func TestDefaultGoalVerifier_ExecutableMode_SelectsExecutableDirective(t *testin
 		},
 	}
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       &mockToolExecutor{results: map[string]sdktools.ToolResult{}},
 		ToolRegistry:   createTestRegistry(),
@@ -309,7 +310,7 @@ func TestDefaultGoalVerifier_ExecutableMode_SelectsExecutableDirective(t *testin
 		VerificationMode: goal.VerificationModeExecutable,
 	}
 	deps := o.buildConductorDeps(nil, nil)
-	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "", orchestration.NewMapBlackboard(), available, deps)
+	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "", conductor.NewMapBlackboard(), available, deps)
 	if err != nil {
 		t.Fatalf("defaultGoalVerifier returned error: %v", err)
 	}
@@ -350,7 +351,7 @@ func TestDefaultGoalVerifier_PausedRunReturnsPauseSentinel(t *testing.T) {
 		VerificationMode: goal.VerificationModeExecutable,
 	}
 	deps := o.buildConductorDeps(nil, nil)
-	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "work product", orchestration.NewMapBlackboard(), nil, deps)
+	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "work product", conductor.NewMapBlackboard(), nil, deps)
 
 	if !isPaused(err) {
 		t.Fatalf("err = %v, want the cooperative-pause sentinel (a paused pass must report a pause, not a reject)", err)
@@ -399,7 +400,7 @@ func TestDefaultGoalVerifier_ConfirmedWinsOverTrailingPause(t *testing.T) {
 		VerificationMode: goal.VerificationModeExecutable,
 	}
 	deps := o.buildConductorDeps(nil, nil)
-	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "work", orchestration.NewMapBlackboard(), available, deps)
+	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "work", conductor.NewMapBlackboard(), available, deps)
 
 	if err != nil {
 		t.Fatalf("err = %v, want nil (a confirmed verdict must win over a trailing pause)", err)
@@ -429,7 +430,7 @@ func TestDefaultGoalVerifier_DirectiveCarriesFullReportAndPriorRejections(t *tes
 
 	// Capture the system prompt RunConductor hands the verifier's conductor.
 	var gotSystemPrompt string
-	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		gotSystemPrompt = systemPrompt
 		return &mockContextManager{systemPrompt: systemPrompt}
 	}
@@ -466,7 +467,7 @@ func TestDefaultGoalVerifier_DirectiveCarriesFullReportAndPriorRejections(t *tes
 		},
 	}
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       exec,
 		ToolRegistry:   createTestRegistry(),
@@ -496,7 +497,7 @@ func TestDefaultGoalVerifier_DirectiveCarriesFullReportAndPriorRejections(t *tes
 		{Name: "finish", Group: sdktools.GroupSystem},
 	}
 	deps := o.buildConductorDeps(nil, nil)
-	if _, err := o.defaultGoalVerifier(context.Background(), gs, claim, "msg", fullReport, orchestration.NewMapBlackboard(), available, deps); err != nil {
+	if _, err := o.defaultGoalVerifier(context.Background(), gs, claim, "msg", fullReport, conductor.NewMapBlackboard(), available, deps); err != nil {
 		t.Fatalf("defaultGoalVerifier returned error: %v", err)
 	}
 
@@ -588,7 +589,7 @@ func TestDefaultGoalVerifier_DispatchSurfaceMatchesAdvertisedSet(t *testing.T) {
 		VerificationMode: goal.VerificationModeExecutable,
 	}
 	deps := o.buildConductorDeps(nil, nil)
-	_, _ = o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "work", orchestration.NewMapBlackboard(), available, deps)
+	_, _ = o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "work", conductor.NewMapBlackboard(), available, deps)
 
 	if !smuggledLabeled {
 		t.Fatal("smuggled write_file call carried no catalog — the verifier conduit is unlabeled and bypasses the grant mechanism")

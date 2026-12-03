@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	sdkagent "github.com/v0lka/sp4rk/agent"
 )
 
 // ---------------------------------------------------------------------------

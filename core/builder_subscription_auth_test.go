@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/c0wrk/core/proxy"
 	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/proxy"
 )
 
 // This file pins the subscription-auth seam (BuilderSubscriptionAuthConfig,

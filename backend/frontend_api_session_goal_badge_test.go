@@ -10,15 +10,15 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/prompts"
+	"github.com/v0lka/c0wrk/core/router"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/memory"
 	"github.com/v0lka/fl1nt/skills"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // The chat's Goal badge renders from the persisted user row's metadata
@@ -41,11 +41,11 @@ func (goalCapableTestProposer) Propose(_ context.Context, p coretools.GoalPropos
 // empty default registry fails the call and the loop exits before
 // activation) and the auto-approving proposer injected.
 func goalBadgeTestFactory(caller agent.LLMCaller) session.OrchestratorFactory {
-	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
 		registry.Register(coretools.NewProposeGoalTool())
 		registry.Register(coretools.NewDeclareVerificationTool())
-		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
 				SystemPrompt: systemPrompt,
 				ModelMeta:    llm.ModelMetadata{ContextWindow: 128000, OutputLimit: 4096},

@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/agents"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // --- #47 (corrected): conductorPublisher.Publish across a symlinked session
@@ -42,7 +42,7 @@ func TestConductorPublisher_Publish_RefusesEscapingSymlinkedPlansDir(t *testing.
 		t.Fatalf("symlink plans dir: %v", err)
 	}
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	publisher := &conductorPublisher{emitter: &mockEmitter{}, bb: bb, plansDir: plansDir, planState: &planRunState{}}
 
 	_, err := publisher.Publish(context.Background(), []coretools.PlanTaskInput{
@@ -73,7 +73,7 @@ func TestConductorPublisher_Publish_RefusesEscapingSymlinkedPlansDir(t *testing.
 	if err := os.Symlink(inBoundaryTarget, intentDir); err != nil {
 		t.Fatalf("symlink in-boundary plans dir: %v", err)
 	}
-	bb2 := orchestration.NewMapBlackboard()
+	bb2 := conductor.NewMapBlackboard()
 	publisher2 := &conductorPublisher{emitter: &mockEmitter{}, bb: bb2, plansDir: intentDir, planState: &planRunState{}}
 	if _, err := publisher2.Publish(context.Background(), []coretools.PlanTaskInput{
 		{ID: "s1", Summary: "Do", Description: "Do it"},

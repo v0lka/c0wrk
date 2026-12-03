@@ -12,10 +12,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // specRecordingStore records PersistDelegationSpec calls on top of the base
@@ -75,7 +75,7 @@ func TestRunConductor_DelegateCallPersistsSpec(t *testing.T) {
 	o.SetTaskStore(recStore)
 
 	bb := &testPersistableBlackboard{
-		MapBlackboard: orchestration.NewMapBlackboard(),
+		MapBlackboard: conductor.NewMapBlackboard(),
 		taskID:        "task-spec-1",
 		store:         recStore,
 	}

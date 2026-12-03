@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // The bound-and-truncate family: loggingEmitter deliberately bounds every
@@ -90,7 +90,7 @@ func TestLoggingEmitter_Reflection_BoundsProse(t *testing.T) {
 	action := secretProse()
 	cause := secretProse()
 
-	e.Reflection(&orchestration.Reflection{Summary: summary, SuggestedAction: action, RootCause: cause}, 1, 3)
+	e.Reflection(&conductor.Reflection{Summary: summary, SuggestedAction: action, RootCause: cause}, 1, 3)
 
 	assertBounded(t, buf, "summaryLen", summary)
 	assertBounded(t, buf, "suggestedActionLen", action)

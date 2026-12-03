@@ -28,10 +28,10 @@ import (
 	"github.com/v0lka/c0wrk/core/workspace"
 	"github.com/v0lka/c0wrk/internal/gittest"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/memory"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // wtHarness wires a real FrontendAPI + session manager over a real git
@@ -65,9 +65,9 @@ func (wtLLM) Call(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, erro
 // wtFactory builds a real orchestrator wired with a mock LLM (mirrors
 // functionalOrchestratorFactory from the session package tests).
 func wtFactory() session.OrchestratorFactory {
-	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
-		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
 				SystemPrompt: systemPrompt,
 				ModelMeta:    llm.ModelMetadata{ContextWindow: 128000, OutputLimit: 4096},

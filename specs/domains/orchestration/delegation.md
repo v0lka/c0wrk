@@ -1,10 +1,12 @@
 # Delegation
 
+> **Engine fork ([ADR-141](../../decisions/141-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-140).
+
 ## Role
 
 The `delegate` tool lets the Conductor launch one or more subagents to execute units of work in isolated ReAct loops, with DAG dependencies between them and a choice of blocking or async execution. It replaces the prior system-driven plan-execute pipeline (removed by [ADR-012](../../decisions/012-conductor-orchestration-pipeline.md)) with an agent-driven invocation.
 
-Delegation is an **execution** mechanism, not a planning one. It has its own UI progress tracking via `SubAgentLaunch`/`SubAgentComplete` events emitted by sp4rk's `RunSubAgent`. The Conductor should NOT call `declare_plan` to display or mirror delegated tasks — `declare_plan` is for user roadmaps and approval gates only.
+Delegation is an **execution** mechanism, not a planning one. It has its own UI progress tracking via `SubAgentLaunch`/`SubAgentComplete` events emitted by `core/subagent`'s `RunSubAgent`. The Conductor should NOT call `declare_plan` to display or mirror delegated tasks — `declare_plan` is for user roadmaps and approval gates only.
 
 `delegate` is for **plan-less** tasks only. Once a plan is declared via `declare_plan`, `delegate` is disabled (enforced by the PlanChecker guard) and `execute_plan` must be used to run the plan steps instead. The lock lasts until the plan workflow is released — a plan **abandoned** at the approval prompt re-enables `delegate` (see the abandon invariant in [conductor.md](conductor.md)). The two are orthogonal execution paths — `delegate` optimizes Conductor context; `execute_plan` executes a user-approved roadmap. See [conductor.md](conductor.md) for the `execute_plan` path and the `planStepEventTranslator` that adapts subagent events to plan-step lifecycle.
 
@@ -20,8 +22,8 @@ Delegation is an **execution** mechanism, not a planning one. It has its own UI 
 - `core/delegation_retry.go` — the transient auto-retry seam: `IsTransientProviderError` / `IsTransientNetworkClassError` (the ADR-065/ADR-128 class predicates, defined here ONCE and consumed by `backend/session/manager_auto_retry.go`), the fixed backoff, `retryTransientBlockingLeg`, the child-abandonment seam, and the result-note helpers
 - `core/unit_sink.go` — the ledger-bound sink for the goal verifier's isolated pass (namespace `goal_verification`, parent-linked under a `goal_verification` container unit)
 - `core/orchestrator.go` — `Resume` / `resumePausedWork` / `resumeUnitsForBlackboard` / `resumeUnitsFromLedger`: the ledger-driven settlement funnel
-- `github.com/v0lka/sp4rk/agent/subagent.go` — `RunSubAgent` / `RunSubAgentsParallel` (the primitive that runs an isolated executor in a goroutine)
-- `github.com/v0lka/sp4rk/orchestration/types.go` — `Plan` and `PlanStep` types (reused as delegation task descriptors). The wave loops in `core/conductor.go` (`Launch`, `Execute`) select each ready wave themselves, so the engine's `orchestration.FindReadySteps` (dag.go) stays unused in c0wrk
+- `core/subagent/subagent.go` — `RunSubAgent` / `RunSubAgentsParallel` (the primitive that runs an isolated executor in a goroutine)
+- `core/conductor/types.go` — `Plan` and `PlanStep` types (reused as delegation task descriptors). The wave loops in `core/conductor.go` (`Launch`, `Execute`) select each ready wave themselves, so the engine's `orchestration.FindReadySteps` (dag.go) stays unused in c0wrk
 
 ## Behavior
 
@@ -150,7 +152,7 @@ delegate.Execute(ctx, input)
 │     ├─ For each completed subagent:
 │     │   ├─ Store result on the blackboard (SetStepResult)
 │     │   ├─ Update the Registry: status "completed" or "failed"
-│     │   └─ SubAgentComplete emitted by RunSubAgent (sp4rk) — the sole
+│     │   └─ SubAgentComplete emitted by RunSubAgent (core/subagent) — the sole
 │     │      progress signal for delegations; no PlanStepStart/Complete
 │     └─ Newly-satisfied dependents run in the next wave of the SAME call;
 │        if no pending task's dependencies can be satisfied, the remainder
@@ -287,7 +289,7 @@ Container kinds (`task`, `goal_verification`), plan-step units (owned by the pla
 
 A **blocking** delegation whose execution error classifies **transient** is re-launched exactly ONCE after a fixed backoff, before the outcome settles anything — the failure path inserts one fresh leg between the failed attempt and the settle (`core/delegation_retry.go`: `retryTransientBlockingLeg`, reached from both `runRegularBlocking` and `runRedelegBlocking`). Async delegations and plan-step subagents never auto-retry (their outcomes settle through their own paths unchanged).
 
-**The class** is the ADR-065/ADR-128 transient provider taxonomy, defined once as `core.IsTransientProviderError` (`core/delegation_retry.go`) and consumed by the task-level auto-resend classifier (`backend/session/manager_auto_retry.go`, which adds only the interval resolution — the network-subclass discriminator behind that choice is `core.IsTransientNetworkClassError`): a terminal `*llm.Error` with HTTP 429/529 or the `rate_limit`/`overloaded` `ErrKind`, or — at `StatusCode` 0 — a wrapped chain classifying `dns`/`connect`/`reset`/`timeout` under sp4rk's `llm.TransportKind`. The carve-outs travel with the class: `tls`/`eof`/`other` never qualify, and the llmbudget transport's own-budget-expiry wrapper is excluded explicitly (`llmbudget.IsOwnBudgetExpiry` — ADR-071's ×2 escalation ladder owns that recovery; its chained `context.DeadlineExceeded` would otherwise satisfy a naive timeout predicate), while a provider-side timeout still qualifies.
+**The class** is the ADR-065/ADR-128 transient provider taxonomy, defined once as `core.IsTransientProviderError` (`core/delegation_retry.go`) and consumed by the task-level auto-resend classifier (`backend/session/manager_auto_retry.go`, which adds only the interval resolution — the network-subclass discriminator behind that choice is `core.IsTransientNetworkClassError`): a terminal `*llm.Error` with HTTP 429/529 or the `rate_limit`/`overloaded` `ErrKind`, or — at `StatusCode` 0 — a wrapped chain classifying `dns`/`connect`/`reset`/`timeout` under fl1nt's `llm.TransportKind`. The carve-outs travel with the class: `tls`/`eof`/`other` never qualify, and the llmbudget transport's own-budget-expiry wrapper is excluded explicitly (`llmbudget.IsOwnBudgetExpiry` — ADR-071's ×2 escalation ladder owns that recovery; its chained `context.DeadlineExceeded` would otherwise satisfy a naive timeout predicate), while a provider-side timeout still qualifies.
 
 **The re-launch is a fresh leg, never a resume.** The regular path rebuilds the `SubAgentTask` (a fresh ContextManager — the failed attempt's partial turns are never inherited) and re-enters the shared-slot fan-out; the redeleg path builds a fresh child registry + per-task context (`runRedelegBlocking`'s leg closure), so a retry never inherits the failed attempt's child-registry state. The registry entry stays `running` across legs: `registry.Start` and `markUnitRunning` fire on the first leg only — the retry leg skips both. The abandoned attempt's own child delegations never outlive it either — see the abandonment seam below.
 
@@ -389,7 +391,7 @@ Taking the channel **before** reading state is the lost-wakeup guard: a transiti
 
 When the Conductor calls `finish`:
 
-1. Before accepting finish, the executor consults its finish guard (`Executor.SetFinishGuard`, installed by the sp4rk Conductor), which checks the Delegation Registry for pending async delegations.
+1. Before accepting finish, the executor consults its finish guard (`Executor.SetFinishGuard`, installed by the engine Conductor), which checks the Delegation Registry for pending async delegations.
 2. If any exist and none have been cancelled via `cancel_delegation`:
    - The guard rejects finish with an error naming the pending ids and the two ways out: wait for them with `wait_for_all(ids)` / `wait_for_one(id)` (or read a settled result via `read_step_output`), or call `cancel_delegation` for each one that is no longer wanted.
    - The executor injects a nudge carrying that error and continues the loop — finish is not accepted, and nothing joins or waits.
@@ -483,11 +485,11 @@ Dependencies with an empty output contribute nothing. The **combined** context i
 - `delegate`, `cancel_delegation`, `wait_for_one`, `wait_for_all` are available to a subagent only when `allow_redelegate` is true; every launch path strips the Conductor-only tools AND the goal-loop actor tools (`stripSubagentTools` = `StripGoalModeTools(stripConductorOnlyTools(...))`), so `declare_plan`, `execute_plan`, `reflect`, `propose_goal` and `declare_verification` never reach a subagent. Plain `wait` is not conductor-only and reaches every agent.
 - Every settling registry transition (`Complete`, `CompletePaused`, `Cancel`) closes the `StateChanged()` broadcast on every exit path, and only those three do: a `wait_for_*` call parked on the channel therefore wakes exactly once per transition and always observes the settle of an id it awaits (it takes the channel before reading state). A transition added to the registry without `notifyLocked()` is a defect — it would park a waiter until its timeout.
 - `wait_for_*` report every settled delegation as a non-error: completed, failed, cancelled and paused all return `IsError: false` with the delegation's own `Status:` line; only a malformed request (`invalid_call`) or an unknown id / missing registry (zero kind) is an error result. A timeout is a non-error still-running listing, and a cancelled run is `ctx.Err()` from `Execute`.
-- The plain `wait` tool reports success only for a wait that happened: `seconds <= 0` is `invalid_call`, a cancelled context returns `ctx.Err()`, and it is never replayed from cache — not on sp4rk's short-circuit whitelist, and in `coreNonCacheableToolNames` so the eager `tool_result_read` store never hands back "Waited Ns." without the wait.
+- The plain `wait` tool reports success only for a wait that happened: `seconds <= 0` is `invalid_call`, a cancelled context returns `ctx.Err()`, and it is never replayed from cache — not on the engine's short-circuit whitelist, and in `coreNonCacheableToolNames` so the eager `tool_result_read` store never hands back "Waited Ns." without the wait.
 - Recursive delegation depth never exceeds `OrchestratorConfig.MaxRedelegationDepth`.
 - The Delegation Registry is scoped to a single Conductor run (or a single subagent run for child registries); it does not persist across sessions.
-- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, installed by the sp4rk Conductor) errors while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once each pending delegation has been cancelled or completed; there is no implicit join — waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
-- Subagent success requires `result.Finished` with NEITHER `result.Output` NOR `result.Summary` matching `DetectToolCallSyntaxInContent` (a stop-tool termination carries the model's prose in `Summary` while `Output` holds only the tool's confirmation) — defense-in-depth inside sp4rk's `RunSubAgent`.
+- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, installed by the engine Conductor) errors while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once each pending delegation has been cancelled or completed; there is no implicit join — waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
+- Subagent success requires `result.Finished` with NEITHER `result.Output` NOR `result.Summary` matching `DetectToolCallSyntaxInContent` (a stop-tool termination carries the model's prose in `Summary` while `Output` holds only the tool's confirmation) — defense-in-depth inside `core/subagent`'s `RunSubAgent`.
 
 ## Related Specs
 

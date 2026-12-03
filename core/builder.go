@@ -19,27 +19,27 @@ import (
 	oai "github.com/openai/openai-go"
 	"github.com/openai/openai-go/option"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/embeddedllm"
-	"github.com/v0lka/c0wrk/core/llmbudget"
-	"github.com/v0lka/c0wrk/core/llmtls"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	coreprompts "github.com/v0lka/c0wrk/core/prompts"
-	"github.com/v0lka/c0wrk/core/proxy"
+	"github.com/v0lka/c0wrk/core/reflector"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/sdd"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/agents"
 	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/llmbudget"
+	"github.com/v0lka/fl1nt/llmtls"
 	sdkmemory "github.com/v0lka/fl1nt/memory"
 	"github.com/v0lka/fl1nt/oneshot"
 	"github.com/v0lka/fl1nt/prompt"
+	"github.com/v0lka/fl1nt/proxy"
 	"github.com/v0lka/fl1nt/skills"
 	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/fl1nt/tools/builtins"
 	"github.com/v0lka/fl1nt/tools/mcp"
-	sdkagent "github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/reflector"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // OrchestratorBuilder owns the shared tool registry, MCP gateway, and cached LLM
@@ -480,7 +480,7 @@ func (b *OrchestratorBuilder) Build(
 	bbFactory BlackboardFactory,
 	hitlHandler agent.HITLHandler,
 	dumpWriter io.Writer,
-	stepDumpTracker *orchestration.StepDumpTracker,
+	stepDumpTracker *conductor.StepDumpTracker,
 ) (*Orchestrator, error) {
 	buildStart := time.Now()
 	waitCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -2458,8 +2458,8 @@ func (b *OrchestratorBuilder) buildCoreAgents(
 	providerName := cfg.LLM.DefaultProviderName()
 	loggedCaller := sdkagent.NewLoggingLLMCaller(caller, providerName, logger)
 	loggedCaller = sdkagent.NewDumpCaller(loggedCaller, dumpWriter, logger)
-	coreRouter := newCoreRouter(overrideWrap(loggedCaller, serviceModels, ServiceModelKeyRouter), cfg.Router.HistoryWindow)
-	coreReflector := newCoreReflector(overrideWrap(loggedCaller, serviceModels, ServiceModelKeyReflector))
+	coreRouter := router.NewCore(overrideWrap(loggedCaller, serviceModels, ServiceModelKeyRouter), cfg.Router.HistoryWindow, formatRouterContextSections)
+	coreReflector := reflector.NewCore(overrideWrap(loggedCaller, serviceModels, ServiceModelKeyReflector))
 
 	coreRouter.SetReasoningEffort(b.reasoningEffort)
 	coreReflector.SetReasoningEffort(b.reasoningEffort)
@@ -2481,7 +2481,7 @@ func (b *OrchestratorBuilder) buildContextFactory(caller *llm.TrackingCaller, cf
 	// take precedence over the tightened baseline.
 	exec := applyContextManagement(cfg.Executor, cfg.ModelProfiles)
 
-	return func(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, pruningOverrides ...orchestration.PruningOverride) ContextManager {
+	return func(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, pruningOverrides ...conductor.PruningOverride) ContextManager {
 		counter, err := llm.NewTokenCounter(modelMeta.TokenizerType)
 		if err != nil {
 			b.log().Warn("token counter fallback", "tokenizer", modelMeta.TokenizerType, "error", err)

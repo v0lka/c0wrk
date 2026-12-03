@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/backend/config"
-	"github.com/v0lka/c0wrk/core/proxy"
 	"github.com/v0lka/c0wrk/core/updater"
 	"github.com/v0lka/c0wrk/core/version"
+	"github.com/v0lka/fl1nt/proxy"
 
 	"github.com/v0lka/fl1nt/safeio"
 )

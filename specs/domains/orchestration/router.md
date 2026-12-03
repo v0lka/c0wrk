@@ -1,19 +1,21 @@
 # Router
 
+> **Engine fork ([ADR-141](../../decisions/141-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-140).
+
 ## Role
 
-c0wrk classifies each user request by domain, complexity, and matched skills, then selects a model for the Conductor. Classification itself is a **sp4rk engine** primitive (`github.com/v0lka/sp4rk/agent/router`); c0wrk wraps it via `core/router_adapter.go` and consumes the `RoutingDecision` to drive skill activation, compaction selection, and the continuation fast-path. The Router no longer determines an execution mode or triggers clarification — both are handled inside the Conductor loop via tool calls.
+c0wrk classifies each user request by domain, complexity, and matched skills, then selects a model for the Conductor. Classification itself is a **sp4rk engine** primitive (`github.com/v0lka/c0wrk/core/router`); the c0wrk constructor lives in the package itself (`core/router/core.go`, `NewCore` — ADR-141) and consumes the `RoutingDecision` to drive skill activation, compaction selection, and the continuation fast-path. The Router no longer determines an execution mode or triggers clarification — both are handled inside the Conductor loop via tool calls.
 
 The canonical classification algorithm (prompt, domain/complexity scales, skill matching, validation) is documented in [the sp4rk router spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md).
 
 ## Key Files
 
-- `core/router_adapter.go` — core adapter wrapping the sp4rk router (`newCoreRouter`: the c0wrk routing prompt, the last `router.history_window` messages (default 10) as routing context, and `formatRouterContextSections`, which appends the AGENTS.md block plus — in RESEARCH mode — the research-awareness block and the advisory intent→`research-*` skill hints)
+- `core/router/core.go` — merged c0wrk constructor (`NewCore`: the c0wrk routing prompt, the last `router.history_window` messages (default 10) as routing context, and the host-injected `formatRouterContextSections` (`core/router_context.go`), which appends the AGENTS.md block plus — in RESEARCH mode — the research-awareness block and the advisory intent→`research-*` skill hints)
 - `core/prompts/router_system.md` — routing classification prompt
 - `core/orchestrator_handle.go` — invokes the router and applies c0wrk-specific routing policy (`routeOrContinue` continuation fast-paths, `routeAndActivateSkills` skill merge + Routing event, the essential-tools parse fallback)
 - `core/continuation_fastpath.go` — the heuristic continuation fast-path: the closed continuation-phrase detector (`isContinuationStyleMessage`) and the session-scoped routing-verdict cache (`routingVerdictCache` + the `noteRoutingVerdict` / `cachedRoutingVerdict` / `invalidateRoutingVerdict` orchestrator methods)
 
-Engine file: `github.com/v0lka/sp4rk/agent/router/router.go` (Router struct, `Route` method) — see [the sp4rk router spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md).
+Engine file: `core/router/router.go` (Router struct, `Route` method) — see [the sp4rk router spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md).
 
 ## RoutingDecision (consumed by c0wrk)
 
@@ -26,11 +28,11 @@ Engine file: `github.com/v0lka/sp4rk/agent/router/router.go` (Router struct, `Ro
 }
 ```
 
-The `mode` field from the prior pipeline is removed (the Conductor decides execution granularity via `delegate` or not). The `needs_clarification` field **still exists** on the sp4rk `RoutingDecision` type, but c0wrk **ignores** it (`core/orchestrator_handle.go`: "Router.NeedsClarification is ignored: the Conductor decides when to ask") — clarification is a Conductor tool call (`ask_user`), not a routing-driven pipeline branch.
+The `mode` field from the prior pipeline is removed (the Conductor decides execution granularity via `delegate` or not). The `needs_clarification` field **still exists** on the engine `RoutingDecision` type, but c0wrk **ignores** it (`core/orchestrator_handle.go`: "Router.NeedsClarification is ignored: the Conductor decides when to ask") — clarification is a Conductor tool call (`ask_user`), not a routing-driven pipeline branch.
 
 ### Tool Matching (not used — removed)
 
-c0wrk does **not** use the sp4rk router's semantic tool matching: `coreRouter.SetToolMatching` is never called, so the `TOOL-MATCHING` and `JSON-OUTPUT-SCHEMA` prompt placeholders resolve to empty/default content and the routing output carries no `matched_tools` field. The Model Profiles essential-tools narrowing is a static selection over the profile's pins, the protected tools, and every MCP tool (see [../model-profiles.md](../model-profiles.md) and [ADR-035](../../decisions/035-remove-small-llm-tool-budget.md)); `RoutingDecision.MatchedTools` exists on the sp4rk type but stays empty and unconsumed.
+c0wrk does **not** use the router's semantic tool matching: `coreRouter.SetToolMatching` is never called, so the `TOOL-MATCHING` and `JSON-OUTPUT-SCHEMA` prompt placeholders resolve to empty/default content and the routing output carries no `matched_tools` field. The Model Profiles essential-tools narrowing is a static selection over the profile's pins, the protected tools, and every MCP tool (see [../model-profiles.md](../model-profiles.md) and [ADR-035](../../decisions/035-remove-small-llm-tool-budget.md)); `RoutingDecision.MatchedTools` exists on the engine type but stays empty and unconsumed.
 
 ### Domain → Compaction Strategy (c0wrk consumption)
 
@@ -76,7 +78,7 @@ Selected (router-matched) skills are merged with user-specified skills (from `/s
 
 **Heuristic continuation message** (`core/continuation_fastpath.go`). When the message is continuation-style — an exact match against a closed BILINGUAL phrase set (English and Russian: translations of the English entries plus common colloquial synonyms — "continue"/"продолжай", "ok"/"ок"/"хорошо", "thanks"/"спасибо", …) after normalization (lowercase, trailing sentence punctuation AND internal commas stripped — Russian politeness forms require the comma, "продолжай, пожалуйста" —, typographic apostrophes `’` folded to `'`, `ё` folded to `е`), bounded to one line and 32 runes, with question/tool/code/quoting markers (`?`, `/`, backticks, `@`, `"` and Cyrillic guillemets `«»„“”`, …) rejected outright — the orchestrator reuses the routing verdict the session last ran with instead of paying the routing round-trip. The trigger is exact-match-only: "continue step 10"/"продолжай с шага 10", "ok: run the tests", and every off-list message stay substantive and route. Goal mode never takes this fast-path (the goal loop routes its own entry); E2S never reaches routing at all.
 
-The verdict cache is a single slot on the session's own Orchestrator, stamped with the session ID and the active model. A session switch or a model switch invalidates it (a mismatched lookup clears the slot and reports a miss); every real routing stage clears the slot BEFORE the router runs, so a routing failure leaves no consultable verdict; and a substantive message always routes and re-notes the fresh verdict on success. The cache is c0wrk orchestration policy only — the sp4rk router is untouched.
+The verdict cache is a single slot on the session's own Orchestrator, stamped with the session ID and the active model. A session switch or a model switch invalidates it (a mismatched lookup clears the slot and reports a miss); every real routing stage clears the slot BEFORE the router runs, so a routing failure leaves no consultable verdict; and a substantive message always routes and re-notes the fresh verdict on success. The cache is c0wrk orchestration policy only — the router engine is untouched.
 
 **Misroute window and compaction impact.** A stale-verdict reuse is bounded to at most one task. The reused domain/complexity drives that task's compaction-strategy selection (see the Domain → Compaction Strategy table above), the Conductor step budget (complexity × 30), and matched-skill reactivation — so one misroute may run a single turn under the previous task's compaction strategy (e.g. `summarization` instead of `sliding_window`) with a step budget off by one band. The next substantive message always routes and refreshes the cache, closing the window.
 
@@ -90,7 +92,7 @@ In No Project (CHAT) mode, `SetNoProjectMode()` disables only `semantic_search` 
 - `router.ErrRoutingParse` → return error — except when the Model Profiles essential-tools variant is enabled: the orchestrator then continues with a default routing decision (`RoutingDecision{Domain: general, Complexity: defaultResumeComplexity}` = 3, logged/emitted "Routing fallback: unparseable routing JSON — continuing with default routing") and the essential-tools filter still applies its static selection (the tool set is never re-expanded to the full registry). The unprofiled path errors as documented.
 - Routing-failure verdict invalidation: the routing stage clears the heuristic fast-path's cached verdict BEFORE the router runs, so a failed routing leaves the slot empty — a follow-up continuation-style message routes (and fails) again instead of silently reusing the pre-failure verdict.
 
-(Validation rules — domain clamping, complexity range, skill dedup — are engine behavior; see the sp4rk router spec.)
+(Validation rules — domain clamping, complexity range, skill dedup — are engine behavior; see the sp4rk router spec at fork time (historical origin).)
 
 ## Invariants
 

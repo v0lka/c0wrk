@@ -16,6 +16,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/sdd"
 	"github.com/v0lka/c0wrk/core/toolmanager"
 	coretools "github.com/v0lka/c0wrk/core/tools"
@@ -23,7 +24,6 @@ import (
 	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/fl1nt/tools/builtins"
 	"github.com/v0lka/fl1nt/tools/mcp"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // ApplicationConfig holds all parameters needed to construct an Application.
@@ -345,7 +345,7 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 	})
 
 	// 5. Orchestrator factory closure for the session manager.
-	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, sddCheckoutPath string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, stepDumpTracker *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, sddCheckoutPath string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, stepDumpTracker *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		// Converted under FrontendAPI's configMu once NewFrontendAPI wires the
 		// provider (see sessionBuilderConfig): the factory runs on Wails call
 		// goroutines and must not range the live config's maps unlocked.

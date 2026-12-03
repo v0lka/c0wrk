@@ -8,10 +8,10 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // concurrencyProbe parks each call on its own release channel. The test owns
@@ -93,9 +93,9 @@ func driveLimitWaves(t *testing.T, p *concurrencyProbe, total, limit int, launch
 // defaultPlanStepWave tests use.
 func newLimitTestLauncher(probe *concurrencyProbe, limit int) *conductorLauncher {
 	return &conductorLauncher{
-		bb: orchestration.NewMapBlackboard(),
+		bb: conductor.NewMapBlackboard(),
 		deps: conductorDeps{
-			contextFactory: func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+			contextFactory: func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 				return &mockContextManager{systemPrompt: systemPrompt}
 			},
 			toolRegistry:         newSubagentTestRegistry(subagentToolSet()),
@@ -126,9 +126,9 @@ func TestDefaultPlanStepWave_HonorsMaxParallelSubagents(t *testing.T) {
 		probe := &concurrencyProbe{entered: make(chan chan struct{}, 6), abort: make(chan struct{})}
 		l := newLimitTestLauncher(probe, limit)
 
-		ready := make([]orchestration.PlanStep, steps)
+		ready := make([]conductor.PlanStep, steps)
 		for i := range ready {
-			ready[i] = orchestration.PlanStep{ID: fmt.Sprintf("s%d", i), Summary: "s", Description: "d"}
+			ready[i] = conductor.PlanStep{ID: fmt.Sprintf("s%d", i), Summary: "s", Description: "d"}
 		}
 
 		var outcomes []planStepOutcome

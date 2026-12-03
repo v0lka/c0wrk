@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // waitForCompactionEvent polls the captured events for an event of the given
@@ -669,11 +669,11 @@ func (s *resumeCompactionSpyEmitter) compactionCount() int {
 
 // c0wrk-specific Emitter methods: no-ops for this test.
 func (s *resumeCompactionSpyEmitter) Routing(_, _, _ string)                                       {}
-func (s *resumeCompactionSpyEmitter) PlanGenerated(_ int, _ []orchestration.PlanStepEvent)         {}
+func (s *resumeCompactionSpyEmitter) PlanGenerated(_ int, _ []conductor.PlanStepEvent)             {}
 func (s *resumeCompactionSpyEmitter) PlanStepStart(_, _, _, _ string)                              {}
 func (s *resumeCompactionSpyEmitter) PlanStepComplete(_ string, _ bool, _ time.Duration, _ string) {}
 func (s *resumeCompactionSpyEmitter) PlanStepPaused(_ string, _ time.Duration, _ string)           {}
-func (s *resumeCompactionSpyEmitter) Reflection(_ *orchestration.Reflection, _, _ int)             {}
+func (s *resumeCompactionSpyEmitter) Reflection(_ *conductor.Reflection, _, _ int)                 {}
 func (s *resumeCompactionSpyEmitter) Retry(_, _ int)                                               {}
 func (s *resumeCompactionSpyEmitter) StepRetry(_ string, _, _ int)                                 {}
 func (s *resumeCompactionSpyEmitter) Service(_ string)                                             {}
@@ -765,7 +765,7 @@ func TestCompactSessionContext_NoOpDefersCompactionToResume(t *testing.T) {
 		deps.Emitter = spy
 		deps.LLM = finishResumedLLM{}
 		deps.ToolRegistry = sdktools.NewToolRegistry() // Resume lists tools off the registry; nil would panic
-		deps.ContextFactory = func(_ string, _ llm.ModelMetadata, strategy string, _ ...orchestration.PruningOverride) core.ContextManager {
+		deps.ContextFactory = func(_ string, _ llm.ModelMetadata, strategy string, _ ...conductor.PruningOverride) core.ContextManager {
 			select {
 			case strategyCh <- strategy:
 			default:
@@ -880,7 +880,7 @@ func TestDiscardUnfinishedTask_ClearsDeferredResumeCompaction(t *testing.T) {
 			deps.Emitter = spy
 			deps.LLM = finishResumedLLM{}
 			deps.ToolRegistry = sdktools.NewToolRegistry() // Resume lists tools off the registry; nil would panic
-			deps.ContextFactory = func(_ string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+			deps.ContextFactory = func(_ string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 				return &stubResumeCM{}
 			}
 		})

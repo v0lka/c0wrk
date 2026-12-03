@@ -15,12 +15,12 @@
 | `HandleOptions`       | core           | backend → core | Model override, reasoning effort, user skill overrides, user agent refs (`/agent`), user MCP server refs (`/server`, ADR-077), session plans dir, pending attachments (docs), pending images, review-mode flag, goal flag + budget override, E2S flag, task ID (continuation) |
 | `Emitter`             | core           | backend → core | Event emission interface              |
 | `TaskPersistence`     | core           | backend → core | Durable task state, including context-aware `PersistMCPMentions` / `LoadMCPMentions` |
-| `Blackboard`          | github.com/v0lka/sp4rk/orchestration (direct) | core → backend | Task state (for persistence)          |
-| `RoutingDecision`     | github.com/v0lka/sp4rk/agent/router | core → backend | Routing classification                |
-| `Plan`, `PlanStep`    | github.com/v0lka/sp4rk/orchestration (direct) | core → backend | Plan structure                        |
-| `ToolPolicy`          | github.com/v0lka/sp4rk/tools      | backend → core | Security policy values                |
+| `Blackboard`          | github.com/v0lka/c0wrk/core/conductor (direct) | core → backend | Task state (for persistence)          |
+| `RoutingDecision`     | github.com/v0lka/c0wrk/core/router | core → backend | Routing classification                |
+| `Plan`, `PlanStep`    | github.com/v0lka/c0wrk/core/conductor (direct) | core → backend | Plan structure                        |
+| `ToolPolicy`          | github.com/v0lka/fl1nt/tools      | backend → core | Security policy values                |
 | `BuiltinToolsConfig`  | core/tools     | backend → core | Tool limits/config. Per-tool truncation lives in `BuilderConfig.ToolLimits.PerToolTruncation`, not `BuiltinToolsConfig`. |
-| `StepDumpTracker`     | github.com/v0lka/sp4rk/orchestration (direct) | backend → core | Per-step LLM dump file manager        |
+| `StepDumpTracker`     | github.com/v0lka/c0wrk/core/conductor (direct) | backend → core | Per-step LLM dump file manager        |
 | `Manager`             | core/vectorindex | core → backend | Vector index management (embedding, search, git monitoring) |
 | `terminal.Manager`    | core/terminal  | core → backend | PTY/ConPTY lifecycle, shell env, I/O (Unix PTY or Windows ConPTY, selected by build tag)         |
 | `Watcher`             | core/workspace | core → backend | Filesystem event watcher with debouncing |
@@ -265,7 +265,7 @@ Config Adapter exception).
 - Changing `HandleResult` fields → update session event emission in backend
 - Changing `Emitter` interface → update backend emitter implementation
 - Adding new `OrchestratorBuilder` method → update `backend/application.go` if exposed to frontend
-- Changing tool config types → update the `BuiltinToolsConfig` fields in `core/tools/builtin_registration.go` (they name the sp4rk `builtins`/`sdktools` types directly; the struct carries no re-exports, ADR-008)
+- Changing tool config types → update the `BuiltinToolsConfig` fields in `core/tools/builtin_registration.go` (they name the fl1nt `builtins`/`sdktools` types directly; the struct carries no re-exports, ADR-008)
 - `vectorindex.ManagerConfig` no longer accepts model-path fields (`ModelPath`, `TokenizerPath`, `LibraryPath`, `MaxSeqLength`, `HiddenDim`); caller is now responsible for embedder lifecycle via `EmbeddingFunc` + `CloseFn`
 - `core/tools` AskUser* types are c0wrk-specific; import directly from `core/tools`
 - Adding `SessionPlansDir` to `HandleOptions` → update session manager `HandleOptions` construction in `backend/session/manager_execution.go`

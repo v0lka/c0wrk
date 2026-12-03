@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/v0lka/c0wrk/core/llmbudget"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/llmbudget"
 )
 
 // This file owns the delegation launcher's single auto-retry for transient

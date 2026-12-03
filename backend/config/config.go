@@ -16,10 +16,10 @@ import (
 	"sync"
 
 	"github.com/v0lka/c0wrk/core/embeddedllm"
-	"github.com/v0lka/c0wrk/core/llmbudget"
 	"github.com/v0lka/c0wrk/core/vectorindex"
 	"github.com/v0lka/c0wrk/core/workspace"
 	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/llmbudget"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"

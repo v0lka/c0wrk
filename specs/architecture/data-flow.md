@@ -293,10 +293,10 @@ Background goroutines (after the "startup complete — backend ready" log):
 Executor decides to call a tool
          │
          ▼
-github.com/v0lka/sp4rk/agent/executor.go: injects ToolResultCache into context
+github.com/v0lka/c0wrk/core/executor/executor.go: injects ToolResultCache into context
          │
          ▼
-github.com/v0lka/sp4rk/agent/executor.go: calls ToolExecutor.Execute(ctx, name, input)
+github.com/v0lka/c0wrk/core/executor/executor.go: calls ToolExecutor.Execute(ctx, name, input)
          │
          ▼
 core/tools/registry.go: ToolRegistry.Execute(ctx, name, input)
@@ -351,7 +351,7 @@ core/tools/registry.go: ToolRegistry.Execute(ctx, name, input)
          ToolResult {Content, IsError}
                 │
                 ▼ (back in executor)
-github.com/v0lka/sp4rk/agent/executor.go: cache + two-stage truncation
+github.com/v0lka/c0wrk/core/executor/executor.go: cache + two-stage truncation
   │
   ├─ Skip if tool is non-cacheable (sp4rk defaults: tool_result_read, finish, batch, etc.; extended via AddNonCacheableTools)
   ├─ Store full result in ToolResultCache; key is a short hash — the shortest unique prefix (from 4 chars) of SHA256(toolName + "\x00" + content)

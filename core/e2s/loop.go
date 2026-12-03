@@ -13,11 +13,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/strutil"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	sdkagent "github.com/v0lka/sp4rk/agent"
 
 	"github.com/v0lka/c0wrk/core/modelprofiles"
 )

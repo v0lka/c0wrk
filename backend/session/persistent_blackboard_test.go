@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	coregoal "github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // ---------------------------------------------------------------------------
@@ -29,7 +29,7 @@ type newTaskCall struct {
 
 type planCall struct {
 	taskID string
-	plan   *orchestration.Plan
+	plan   *conductor.Plan
 }
 
 type routingCall struct {
@@ -44,7 +44,7 @@ type stepResultCall struct {
 
 type reflectionCall struct {
 	taskID     string
-	reflection orchestration.Reflection
+	reflection conductor.Reflection
 }
 
 type completionCall struct {
@@ -89,7 +89,7 @@ func (m *mockTaskPersistence) PersistNewTask(taskID, sessionID, originalRequest 
 	return m.persistError
 }
 
-func (m *mockTaskPersistence) PersistPlan(taskID string, plan *orchestration.Plan) error {
+func (m *mockTaskPersistence) PersistPlan(taskID string, plan *conductor.Plan) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.planCalls = append(m.planCalls, planCall{taskID, plan})
@@ -110,7 +110,7 @@ func (m *mockTaskPersistence) PersistStepResult(taskID, stepID, summary, fullOut
 	return m.persistError
 }
 
-func (m *mockTaskPersistence) PersistReflection(taskID string, r orchestration.Reflection) error {
+func (m *mockTaskPersistence) PersistReflection(taskID string, r conductor.Reflection) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reflectionCalls = append(m.reflectionCalls, reflectionCall{taskID, r})
@@ -143,7 +143,7 @@ func (m *mockTaskPersistence) PersistPause(taskID string) error {
 	return m.persistError
 }
 
-func (m *mockTaskPersistence) PersistFacts(taskID string, facts []orchestration.Fact) error {
+func (m *mockTaskPersistence) PersistFacts(taskID string, facts []conductor.Fact) error {
 	m.mu.Lock()
 	m.factCalls++
 	delay := m.factDelay
@@ -160,7 +160,7 @@ func (m *mockTaskPersistence) PersistFacts(taskID string, facts []orchestration.
 	return m.persistError
 }
 
-func (m *mockTaskPersistence) PersistAttachments(taskID string, attachments []orchestration.Attachment) error {
+func (m *mockTaskPersistence) PersistAttachments(taskID string, attachments []conductor.Attachment) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.persistError
@@ -250,7 +250,7 @@ func TestPersistentBlackboard_SetPlan(t *testing.T) {
 	mock := &mockTaskPersistence{}
 	pb := NewPersistentBlackboard("t1", "s1", mock, testLogger(os.Stderr))
 
-	plan := &orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "step_1", Description: "write code"}}}
+	plan := &conductor.Plan{Steps: []conductor.PlanStep{{ID: "step_1", Description: "write code"}}}
 	pb.SetPlan(plan)
 
 	// Verify delegation
@@ -306,7 +306,7 @@ func TestPersistentBlackboard_AddReflection(t *testing.T) {
 	mock := &mockTaskPersistence{}
 	pb := NewPersistentBlackboard("t1", "s1", mock, testLogger(os.Stderr))
 
-	r := orchestration.Reflection{Summary: "things went wrong", SuggestedAction: "retry"}
+	r := conductor.Reflection{Summary: "things went wrong", SuggestedAction: "retry"}
 	pb.AddReflection(r)
 
 	// Verify delegation
@@ -391,9 +391,9 @@ func TestPersistentBlackboard_ReadDelegation(t *testing.T) {
 
 	// Populate via MapBlackboard-level writes
 	pb.SetOriginalRequest("req")
-	pb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1"}}})
+	pb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1"}}})
 	pb.SetStepResult("s1", "output", nil, nil)
-	pb.AddReflection(orchestration.Reflection{Summary: "r1"})
+	pb.AddReflection(conductor.Reflection{Summary: "r1"})
 	pb.SetFinalResult("done")
 
 	// All reads should delegate to MapBlackboard
@@ -426,9 +426,9 @@ func TestPersistentBlackboard_BestEffortErrors(t *testing.T) {
 
 	// All write methods should NOT panic even though persistence fails
 	pb.SetOriginalRequest("req")
-	pb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1"}}})
+	pb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1"}}})
 	pb.SetStepResult("s1", "output", nil, nil)
-	pb.AddReflection(orchestration.Reflection{Summary: "r"})
+	pb.AddReflection(conductor.Reflection{Summary: "r"})
 	pb.SetRouting(&router.RoutingDecision{Domain: "code"})
 	pb.CompleteTask(1)
 	pb.FailTask()
@@ -447,7 +447,7 @@ func TestPersistentBlackboard_NilLogger(t *testing.T) {
 	pb.SetOriginalRequest("req")
 	pb.SetPlan(nil)
 	pb.SetStepResult("s1", "out", nil, nil)
-	pb.AddReflection(orchestration.Reflection{})
+	pb.AddReflection(conductor.Reflection{})
 	pb.SetRouting(&router.RoutingDecision{})
 	pb.CompleteTask(0)
 	pb.FailTask()
@@ -485,11 +485,11 @@ func TestRestoreBlackboard(t *testing.T) {
 			TaskID:          "t1",
 			SessionID:       "s1",
 			OriginalRequest: "build CLI",
-			Plan:            &orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "step_1", Description: "write code"}}},
-			StepResults: map[string]orchestration.StepResult{
+			Plan:            &conductor.Plan{Steps: []conductor.PlanStep{{ID: "step_1", Description: "write code"}}},
+			StepResults: map[string]conductor.StepResult{
 				"step_1": {StepID: "step_1", Summary: "wrote code", FullOutput: "full output"},
 			},
-			Reflections: []orchestration.Reflection{{Summary: "attempt 1 failed", Timestamp: time.Now()}},
+			Reflections: []conductor.Reflection{{Summary: "attempt 1 failed", Timestamp: time.Now()}},
 			FinalOutput: "completed output",
 			Status:      "in_progress",
 		},
@@ -562,10 +562,10 @@ func TestPersistentBlackboard_NotifyChanged(t *testing.T) {
 	})
 
 	// Each write method should trigger a notifyChanged call.
-	pb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1", Description: "d"}}})
+	pb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1", Description: "d"}}})
 	pb.SetStepResult("step_1", "output", nil, nil)
-	pb.AddReflection(orchestration.Reflection{Summary: "r1"})
-	pb.StoreFact(orchestration.Fact{Keywords: []string{"k"}, Content: "c"})
+	pb.AddReflection(conductor.Reflection{Summary: "r1"})
+	pb.StoreFact(conductor.Fact{Keywords: []string{"k"}, Content: "c"})
 	pb.CompleteTask(1)
 
 	// Wait briefly for async persistence goroutines to finish.
@@ -591,8 +591,8 @@ func TestPersistentBlackboard_NotifyChanged_NilSafe(t *testing.T) {
 	pb := NewPersistentBlackboard("t1", "s1", mock, testLogger(os.Stderr))
 
 	// No callback set — should not panic.
-	pb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1", Description: "d"}}})
-	pb.StoreFact(orchestration.Fact{Keywords: []string{"k"}, Content: "c"})
+	pb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1", Description: "d"}}})
+	pb.StoreFact(conductor.Fact{Keywords: []string{"k"}, Content: "c"})
 	pb.CompleteTask(0)
 }
 
@@ -628,7 +628,7 @@ func TestPersistentBlackboard_StoreFact_PersistsAllUnderConcurrentBurst(t *testi
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			pb.StoreFact(orchestration.Fact{Keywords: []string{"k", "burst"}, Content: fmt.Sprintf("fact %d", i)})
+			pb.StoreFact(conductor.Fact{Keywords: []string{"k", "burst"}, Content: fmt.Sprintf("fact %d", i)})
 		}()
 	}
 	wg.Wait()
@@ -661,7 +661,7 @@ func TestPersistentBlackboard_StoreFact_NoNotifyWhenPersistFails(t *testing.T) {
 		}
 	})
 
-	pb.StoreFact(orchestration.Fact{Keywords: []string{"k"}, Content: "c"})
+	pb.StoreFact(conductor.Fact{Keywords: []string{"k"}, Content: "c"})
 
 	if got := factNotifications.Load(); got != 0 {
 		t.Errorf("expected no fact notification on persist failure, got %d", got)
@@ -690,7 +690,7 @@ func TestPersistentBlackboard_StoreFact_NoNotifyWhenPersistTimesOut(t *testing.T
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		pb.StoreFact(orchestration.Fact{Keywords: []string{"k"}, Content: "c"})
+		pb.StoreFact(conductor.Fact{Keywords: []string{"k"}, Content: "c"})
 	}()
 	select {
 	case <-done:

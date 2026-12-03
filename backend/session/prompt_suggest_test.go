@@ -13,7 +13,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // This file pins the backend side of the prompt-suggestion trigger (ADR-088):
@@ -180,16 +180,16 @@ func suggestTestSession(mgr *Manager, id, projectID string) {
 func TestPromptSuggestionsOutcomeGate(t *testing.T) {
 	tests := []struct {
 		name       string
-		status     orchestration.ExecutionStatus
+		status     conductor.ExecutionStatus
 		completion string
 		wantPasses int
 	}{
-		{"full success triggers", orchestration.ExecutionStatusSuccess, "full", 1},
-		{"partial triggers", orchestration.ExecutionStatusPartial, "partial", 1},
-		{"cancelled never triggers", orchestration.ExecutionStatusCancelled, "partial", 0},
-		{"paused never triggers", orchestration.ExecutionStatusPaused, "partial", 0},
-		{"failed never triggers", orchestration.ExecutionStatusFailed, "failed", 0},
-		{"aborted never triggers", orchestration.ExecutionStatusAborted, "aborted", 0},
+		{"full success triggers", conductor.ExecutionStatusSuccess, "full", 1},
+		{"partial triggers", conductor.ExecutionStatusPartial, "partial", 1},
+		{"cancelled never triggers", conductor.ExecutionStatusCancelled, "partial", 0},
+		{"paused never triggers", conductor.ExecutionStatusPaused, "partial", 0},
+		{"failed never triggers", conductor.ExecutionStatusFailed, "failed", 0},
+		{"aborted never triggers", conductor.ExecutionStatusAborted, "aborted", 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,7 +273,7 @@ func TestPromptSuggestionsInputAssembly(t *testing.T) {
 
 	mgr.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "the final answer",
-		Status: orchestration.ExecutionStatusSuccess,
+		Status: conductor.ExecutionStatusSuccess,
 	}, nil)
 	mgr.Shutdown()
 
@@ -316,7 +316,7 @@ func TestPromptSuggestionsFinalAnswerAlreadyPersisted(t *testing.T) {
 
 	mgr.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "the final answer",
-		Status: orchestration.ExecutionStatusSuccess,
+		Status: conductor.ExecutionStatusSuccess,
 	}, nil)
 	mgr.Shutdown()
 
@@ -346,7 +346,7 @@ func TestPromptSuggestionsFinalAnswerWithoutAssistantRow(t *testing.T) {
 
 	mgr.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "the final answer",
-		Status: orchestration.ExecutionStatusSuccess,
+		Status: conductor.ExecutionStatusSuccess,
 	}, nil)
 	mgr.Shutdown()
 
@@ -401,7 +401,7 @@ func TestPromptSuggestionsProjectWindowCapsAtTen(t *testing.T) {
 
 	mgr.emitTaskComplete("s-12", &core.HandleResult{
 		Output: "the final answer",
-		Status: orchestration.ExecutionStatusSuccess,
+		Status: conductor.ExecutionStatusSuccess,
 	}, nil)
 	mgr.Shutdown()
 
@@ -457,7 +457,7 @@ func TestPromptSuggestionsEventEmitted(t *testing.T) {
 
 	mgr.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "out",
-		Status: orchestration.ExecutionStatusSuccess,
+		Status: conductor.ExecutionStatusSuccess,
 	}, nil)
 	mgr.Shutdown()
 
@@ -489,10 +489,10 @@ func TestPromptSuggestionsEventEmitted(t *testing.T) {
 func TestPromptSuggestionsDisabledCostsNothing(t *testing.T) {
 	cases := []struct {
 		name   string
-		status orchestration.ExecutionStatus
+		status conductor.ExecutionStatus
 	}{
-		{"full success", orchestration.ExecutionStatusSuccess},
-		{"partial", orchestration.ExecutionStatusPartial},
+		{"full success", conductor.ExecutionStatusSuccess},
+		{"partial", conductor.ExecutionStatusPartial},
 	}
 	for _, tc := range cases {
 		t.Run("flag off / "+tc.name, func(t *testing.T) {
@@ -505,7 +505,7 @@ func TestPromptSuggestionsDisabledCostsNothing(t *testing.T) {
 				t.Error("the readiness gate ran for a disabled feature")
 				return nil
 			})
-			if tc.status == orchestration.ExecutionStatusPartial {
+			if tc.status == conductor.ExecutionStatusPartial {
 				captureManagerDiagnostics(t, mgr, warningDiagnostic("degraded task completion without resumable safety net",
 					map[string]string{"session": "sess-1", "completion": "partial"}))
 			}
@@ -535,7 +535,7 @@ func TestPromptSuggestionsDisabledCostsNothing(t *testing.T) {
 
 		mgr.emitTaskComplete("sess-1", &core.HandleResult{
 			Output: "out",
-			Status: orchestration.ExecutionStatusSuccess,
+			Status: conductor.ExecutionStatusSuccess,
 		}, nil)
 		mgr.Shutdown()
 
@@ -561,7 +561,7 @@ func TestPromptSuggestionsGateFailureSkipsGeneration(t *testing.T) {
 
 	mgr.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "out",
-		Status: orchestration.ExecutionStatusSuccess,
+		Status: conductor.ExecutionStatusSuccess,
 	}, nil)
 	mgr.Shutdown()
 
@@ -614,7 +614,7 @@ func TestServiceLLMGateRunsBeforePromptSuggestionRequest(t *testing.T) {
 
 		mgr.maybeSpawnPromptSuggestions(id, &core.HandleResult{
 			Output: "out",
-			Status: orchestration.ExecutionStatusSuccess,
+			Status: conductor.ExecutionStatusSuccess,
 		})
 		synctest.Wait()
 		<-entered
@@ -660,7 +660,7 @@ func TestPromptSuggestionsSaveFailureStaysSilent(t *testing.T) {
 
 	mgr.emitTaskComplete("sess-1", &core.HandleResult{
 		Output: "out",
-		Status: orchestration.ExecutionStatusSuccess,
+		Status: conductor.ExecutionStatusSuccess,
 	}, nil)
 	mgr.Shutdown()
 

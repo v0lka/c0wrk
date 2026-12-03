@@ -8,14 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/agents"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/skills"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	sdkagent "github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // --- Helpers ---
@@ -29,7 +29,7 @@ func testAgentProfile(body string, md agents.AgentMetadata) *agents.Agent {
 // systemPrompt it was called with, so a test can assert the prompt handed to
 // buildSubAgentTask. It returns a mockContextManager (which is SetTask-aware).
 func captureContextFactory(captured *string) ContextManagerFactory {
-	return func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	return func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		if captured != nil {
 			*captured = systemPrompt
 		}

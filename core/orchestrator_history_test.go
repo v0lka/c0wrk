@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/v0lka/c0wrk/core/router"
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/fl1nt/llm"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // newHistoryTestOrchestrator builds an orchestrator with the standard test
@@ -16,7 +17,7 @@ import (
 func newHistoryTestOrchestrator(mockLLM *mockLLMCaller) *Orchestrator {
 	registry := createTestRegistry()
 	return NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -138,10 +139,10 @@ func TestConversationHistory_ResumeAppendsAssistant(t *testing.T) {
 		{Role: "user", Content: "long running task"},
 	})
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("long running task")
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{
 			{ID: "step_1", Summary: "Do work", Description: "What: work\nHow: work\nWhere: here\nAcceptance Criteria: done"},
 		},
 	})
@@ -170,7 +171,7 @@ func TestConversationHistory_ResumeAppendsAssistant(t *testing.T) {
 // earlier tasks in the chat session.
 func TestResume_InjectsPriorConversationHistory(t *testing.T) {
 	var capturedCM *mockContextManager
-	captureFactory := func(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, _ ...orchestration.PruningOverride) ContextManager {
+	captureFactory := func(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, _ ...conductor.PruningOverride) ContextManager {
 		cm := &mockContextManager{systemPrompt: systemPrompt}
 		capturedCM = cm
 		return cm
@@ -181,7 +182,7 @@ func TestResume_InjectsPriorConversationHistory(t *testing.T) {
 	}}
 	registry := createTestRegistry()
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -201,7 +202,7 @@ func TestResume_InjectsPriorConversationHistory(t *testing.T) {
 	}
 	orchestrator.SetConversationHistory(prior)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("failed task")
 
 	if _, err := orchestrator.Resume(context.Background(), bb, nil, "", nil, nil, ""); err != nil {
@@ -370,7 +371,7 @@ func TestDropFailedExchangeTail(t *testing.T) {
 // Earlier dialogue must survive the drop.
 func TestResume_InjectedHistoryDropsFailedExchangeTail(t *testing.T) {
 	var capturedCM *mockContextManager
-	captureFactory := func(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, _ ...orchestration.PruningOverride) ContextManager {
+	captureFactory := func(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, _ ...conductor.PruningOverride) ContextManager {
 		cm := &mockContextManager{systemPrompt: systemPrompt}
 		capturedCM = cm
 		return cm
@@ -381,7 +382,7 @@ func TestResume_InjectedHistoryDropsFailedExchangeTail(t *testing.T) {
 	}}
 	registry := createTestRegistry()
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -398,7 +399,7 @@ func TestResume_InjectedHistoryDropsFailedExchangeTail(t *testing.T) {
 	}
 	orchestrator.SetConversationHistory(prior)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("failed task")
 
 	if _, err := orchestrator.Resume(context.Background(), bb, nil, "", nil, nil, ""); err != nil {

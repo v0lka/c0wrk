@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // sweepableTaskStore is a TaskStore mock for the stale-task sweep tests: it
@@ -100,7 +100,7 @@ func TestEmitTaskComplete_SuccessSweepsStaleUnfinishedTasks(t *testing.T) {
 	// A successful result whose blackboard belongs to the completed task.
 	result := &core.HandleResult{
 		Output:     "done",
-		Status:     orchestration.ExecutionStatusSuccess,
+		Status:     conductor.ExecutionStatusSuccess,
 		Blackboard: NewPersistentBlackboard("task-done", "sess-1", NewTaskStoreAdapter(store), testLogger(os.Stderr)),
 	}
 	manager.emitTaskComplete("sess-1", result, nil)
@@ -153,7 +153,7 @@ func TestEmitTaskComplete_SuccessNoSweepWithoutOrphans(t *testing.T) {
 
 	result := &core.HandleResult{
 		Output:     "done",
-		Status:     orchestration.ExecutionStatusSuccess,
+		Status:     conductor.ExecutionStatusSuccess,
 		Blackboard: NewPersistentBlackboard("task-done", "sess-1", NewTaskStoreAdapter(store), testLogger(os.Stderr)),
 	}
 	manager.emitTaskComplete("sess-1", result, nil)
@@ -185,7 +185,7 @@ func TestEmitTaskComplete_SuccessNoPersistableBlackboardSkipsSweep(t *testing.T)
 
 	result := &core.HandleResult{
 		Output: "done",
-		Status: orchestration.ExecutionStatusSuccess,
+		Status: conductor.ExecutionStatusSuccess,
 	}
 	manager.emitTaskComplete("sess-1", result, nil)
 
@@ -214,7 +214,7 @@ func TestEmitTaskComplete_DegradedKeepsResumableNoSweep(t *testing.T) {
 
 	result := &core.HandleResult{
 		Output: "partial output",
-		Status: orchestration.ExecutionStatusPartial,
+		Status: conductor.ExecutionStatusPartial,
 	}
 	manager.emitTaskComplete("sess-1", result, nil)
 

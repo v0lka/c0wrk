@@ -12,11 +12,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // recordingUnitStore is an in-memory units.Store that records every write so a
@@ -84,7 +84,7 @@ var _ UnitStoreProvider = (*unitRecordingBB)(nil)
 func newUnitRecordingBB(taskID string, store TaskPersistence) *unitRecordingBB {
 	return &unitRecordingBB{
 		testPersistableBlackboard: testPersistableBlackboard{
-			MapBlackboard: orchestration.NewMapBlackboard(),
+			MapBlackboard: conductor.NewMapBlackboard(),
 			taskID:        taskID,
 			store:         store,
 		},
@@ -167,7 +167,7 @@ type ledgerWaveStub struct {
 	outcomes map[string]planStepOutcome
 }
 
-func (w *ledgerWaveStub) dispatch(_ context.Context, ready []orchestration.PlanStep, registry *coretools.DelegationRegistry) []planStepOutcome {
+func (w *ledgerWaveStub) dispatch(_ context.Context, ready []conductor.PlanStep, registry *coretools.DelegationRegistry) []planStepOutcome {
 	out := make([]planStepOutcome, 0, len(ready))
 	for _, s := range ready {
 		registry.Start(s.ID, nil)
@@ -197,7 +197,7 @@ func newDeclaredPlanLauncher(bb *unitRecordingBB, wave *ledgerWaveStub) *conduct
 // step blocked by an upstream failure is settled failed without launching.
 func TestUnitLedger_PlanStepLifecycle(t *testing.T) {
 	bb := newUnitRecordingBB("task-unit-plan", nil)
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "s1", Summary: "one", Description: "d1"},
 		{ID: "s2", Summary: "two", Description: "d2", DependsOn: []string{"s1"}},
 		{ID: "s3", Summary: "three", Description: "d3", DependsOn: []string{"s2"}},
@@ -243,7 +243,7 @@ func TestUnitLedger_PlanStepLifecycle(t *testing.T) {
 // paused WITH its resume checkpoint (the partial trajectory) in the ledger.
 func TestUnitLedger_PlanStepPaused(t *testing.T) {
 	bb := newUnitRecordingBB("task-unit-pause", nil)
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "p1", Summary: "pause me", Description: "d1"},
 	}})
 

@@ -12,16 +12,16 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/e2s"
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/prompts"
+	"github.com/v0lka/c0wrk/core/router"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/memory"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // finishLLM is a minimal agent.LLMCaller that always returns a finish tool
@@ -176,9 +176,9 @@ func (s *resumeTaskStore) ReactivateTask(_ context.Context, _ string) error {
 // executes end-to-end. The factory closes over the LLM so each session gets a
 // fresh orchestrator backed by the same mock.
 func functionalOrchestratorFactory(llmCaller agent.LLMCaller) OrchestratorFactory {
-	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
-		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
 				SystemPrompt: systemPrompt,
 				ModelMeta:    llm.ModelMetadata{ContextWindow: 128000, OutputLimit: 4096},
@@ -622,7 +622,7 @@ func TestResumeTask_ModelSwitchRebasesContextWindow(t *testing.T) {
 	// receives (the compaction basis) while building a real ContextWindow.
 	var factoryMu sync.Mutex
 	var factoryWindows []int
-	cf := func(systemPrompt string, meta llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+	cf := func(systemPrompt string, meta llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 		factoryMu.Lock()
 		factoryWindows = append(factoryWindows, meta.ContextWindow)
 		factoryMu.Unlock()
@@ -633,7 +633,7 @@ func TestResumeTask_ModelSwitchRebasesContextWindow(t *testing.T) {
 		return core.NewCoreContextManager(cw)
 	}
 
-	factory := func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
 		return core.NewOrchestrator(core.OrchestratorConfig{Model: bigModel}, core.OrchestratorDeps{
 			LLM:            &finishLLM{answer: "resumed-window-done"},
@@ -767,7 +767,7 @@ func TestResumeTask_ModelSwitchToCatalogModel_WindowFollowsCatalog(t *testing.T)
 
 	var factoryMu sync.Mutex
 	var factoryWindows []int
-	cf := func(systemPrompt string, meta llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+	cf := func(systemPrompt string, meta llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 		factoryMu.Lock()
 		factoryWindows = append(factoryWindows, meta.ContextWindow)
 		factoryMu.Unlock()
@@ -781,7 +781,7 @@ func TestResumeTask_ModelSwitchToCatalogModel_WindowFollowsCatalog(t *testing.T)
 	caller := &gatingLLM{started: make(chan struct{}), release: make(chan struct{})}
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(caller.release) }) }
-	factory := func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
 		return core.NewOrchestrator(core.OrchestratorConfig{Model: unknownModel}, core.OrchestratorDeps{
 			LLM:            caller,
@@ -1599,12 +1599,12 @@ func (t *passthroughTool) Execute(_ context.Context, _ json.RawMessage) (sdktool
 // stub bash_exec, so the complete declare → execute → pause → resume plan
 // workflow runs end-to-end through the manager.
 func planWorkflowFactory(caller agent.LLMCaller, bash *passthroughTool) OrchestratorFactory {
-	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, bbFactory core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
 		registry.Register(bash)
 		registry.Register(coretools.NewDeclarePlanTool(nil))
 		registry.Register(coretools.NewExecutePlanTool())
-		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
 				SystemPrompt: systemPrompt,
 				ModelMeta:    llm.ModelMetadata{ContextWindow: 128000, OutputLimit: 4096},

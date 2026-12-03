@@ -18,13 +18,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // ----------------------------------------------------------------------------
@@ -249,7 +249,7 @@ func TestRunConductor_UnitSinkWinsOverBlackboard(t *testing.T) {
 
 	// A NON-persistable blackboard: the blackboard-derived wiring would persist
 	// nothing, so the only way del_1 lands durably is the deps sink.
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	availableTools := createTestRegistryWithDelegate(t).ListFiltered(nil)
 	ctx := WithComplexity(WithDomain(context.Background(), "general"), 1)
 
@@ -330,7 +330,7 @@ func TestDefaultGoalVerifier_PersistsUnitsWithVerifierParent(t *testing.T) {
 	// The goal loop's blackboard is the live task's — it must stay untouched by
 	// the verifier's run (isolation).
 	goalBB := &testPersistableBlackboard{
-		MapBlackboard: orchestration.NewMapBlackboard(),
+		MapBlackboard: conductor.NewMapBlackboard(),
 		taskID:        taskID,
 		store:         taskStore,
 	}
@@ -387,7 +387,7 @@ func TestDefaultGoalVerifier_NoSinkWithoutTaskID(t *testing.T) {
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "x", VerifyClause: "y"}
 	deps := o.buildConductorDeps(nil, nil)
 	var _ sdktools.ToolDescriptor // keep sdktools imported for the fixture type
-	if _, err := o.defaultGoalVerifier(context.Background(), gs, nil, "msg", "", orchestration.NewMapBlackboard(), verifierFixtureDescriptors(), deps); err != nil {
+	if _, err := o.defaultGoalVerifier(context.Background(), gs, nil, "msg", "", conductor.NewMapBlackboard(), verifierFixtureDescriptors(), deps); err != nil {
 		t.Fatalf("defaultGoalVerifier: %v", err)
 	}
 }
@@ -413,7 +413,7 @@ func TestPersistUnitOutcome_PausedDelegationCheckpointIsDurable(t *testing.T) {
 		t.Fatalf("RegisterTask: %v", err)
 	}
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	l := &conductorLauncher{bb: bb, deps: conductorDeps{unitSink: sink}}
 
 	checkpoint := []agent.Step{

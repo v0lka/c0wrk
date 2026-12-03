@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 func TestMCPModes_PublicationBeforeFailedReconciliationAndImmutableSnapshot(t *testing.T) {
@@ -55,7 +55,7 @@ func TestHandleMessageMCP_ReadAndWriteFailuresBeforeExecution(t *testing.T) {
 				store.writeErr = errors.New("write unavailable")
 			}
 			o.SetTaskStore(store)
-			o.bbFactory = func(id string) orchestration.Blackboard { return newDelegSpecBB(id, store) }
+			o.bbFactory = func(id string) conductor.Blackboard { return newDelegSpecBB(id, store) }
 			o.config.E2S.Enabled = true
 			if _, err := o.HandleMessage(context.Background(), "work", "session", HandleOptions{E2S: true, UserMCPServers: []string{"srv"}}); !errors.Is(err, ErrMCPAuthorizationState) {
 				t.Fatalf("HandleMessage(%s failure) = %v, want authorization error", failure, err)

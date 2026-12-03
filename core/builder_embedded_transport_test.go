@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core/embeddedllm"
-	"github.com/v0lka/c0wrk/core/llmtls"
-	"github.com/v0lka/c0wrk/core/proxy"
 	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/llmtls"
+	"github.com/v0lka/fl1nt/proxy"
 )
 
 // This file pins the wiring of the embedded provider's three ProviderEntry

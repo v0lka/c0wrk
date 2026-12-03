@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/agents"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/skills"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/agent/router"
 
 	"github.com/v0lka/c0wrk/core/tools"
 )
@@ -383,7 +383,7 @@ func newCapabilityRoutingOrchestrator(t *testing.T, skillModes map[string]Capabi
 	registry := createTestRegistry()
 	emitter := &spyEmitter{}
 	o := NewOrchestrator(OrchestratorConfig{SkillModes: skillModes}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,

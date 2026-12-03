@@ -5,9 +5,9 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/c0wrk/core/router"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // Event type constants for backend-to-frontend communication.
@@ -84,11 +84,11 @@ type MessageReceivedData struct {
 
 // TaskCompleteData is the payload for "task_complete" events.
 type TaskCompleteData struct {
-	SessionID       string                     `json:"session_id"`
-	Output          string                     `json:"output"`
-	RoutingDecision *router.RoutingDecision    `json:"routing_decision"`
-	Plan            *orchestration.Plan        `json:"plan,omitempty"`
-	Reflections     []orchestration.Reflection `json:"reflections,omitempty"`
+	SessionID       string                  `json:"session_id"`
+	Output          string                  `json:"output"`
+	RoutingDecision *router.RoutingDecision `json:"routing_decision"`
+	Plan            *conductor.Plan         `json:"plan,omitempty"`
+	Reflections     []conductor.Reflection  `json:"reflections,omitempty"`
 	// Success is false for partial/failed/aborted executions still delivered
 	// as task_complete so the best-effort output reaches the user.
 	Success    bool   `json:"success"`

@@ -24,11 +24,11 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/llm"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // unitLedgerBB is a PersistableBlackboard whose durable unit ledger is backed
@@ -54,7 +54,7 @@ func (b *unitLedgerBB) UnitLedger() units.Ledger {
 func newUnitLedgerBB(taskID string, store TaskPersistence) *unitLedgerBB {
 	return &unitLedgerBB{
 		testPersistableBlackboard: testPersistableBlackboard{
-			MapBlackboard: orchestration.NewMapBlackboard(),
+			MapBlackboard: conductor.NewMapBlackboard(),
 			taskID:        taskID,
 			store:         store,
 		},
@@ -139,7 +139,7 @@ func TestResumeFunnel_InterruptedUnitRelaunchedFresh(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 	if n := emitter.launchCount("del_1"); n != 1 {
@@ -184,7 +184,7 @@ func TestResumeFunnel_VerifierUnitNotRelaunchedByMainlineFunnel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 	if n := emitter.launchCount(verifierUnitID); n != 0 {
@@ -234,7 +234,7 @@ func TestResumeFunnel_TerminalUnitReplayedNotRerun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 	if n := emitter.launchCount("del_child"); n != 0 {
@@ -274,7 +274,7 @@ func TestResumeFunnel_LegacyInterruptedSpecRelaunched(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 	if n := emitter.launchCount("del_1"); n != 1 {
@@ -310,7 +310,7 @@ func TestResumeFunnel_BlackboardOutcomeWinsOverLedgerStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 	if n := emitter.launchCount("del_1"); n != 0 {
@@ -352,7 +352,7 @@ func TestResumeFunnel_CheckpointWithoutSettleResumesPaused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 	if n := emitter.launchCount("del_1"); n != 1 {
@@ -404,7 +404,7 @@ func TestResumeFunnel_InterruptedCheckpointResumedPaused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 	if n := emitter.launchCount("del_1"); n != 1 {

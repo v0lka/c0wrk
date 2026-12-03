@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/c0wrk/core/llmtls"
-	"github.com/v0lka/c0wrk/core/proxy"
+	"github.com/v0lka/fl1nt/llmtls"
+	"github.com/v0lka/fl1nt/proxy"
 )
 
 // pinFixture is a well-formed (base64 of 32 bytes) pin that matches no real

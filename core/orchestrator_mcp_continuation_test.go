@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/fl1nt/llm"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 func TestHandleMessageMCP_RestartContinuationUnionAndFreshIsolation(t *testing.T) {
@@ -29,8 +29,8 @@ func TestHandleMessageMCP_RestartContinuationUnionAndFreshIsolation(t *testing.T
 		o, _, _, _ := newFunnelOrchestrator(t, caller)
 		o.SetTaskStore(store)
 		o.config.E2S.Enabled = true
-		o.bbFactory = func(id string) orchestration.Blackboard { bb := newDelegSpecBB(id, store); boards[id] = bb; return bb }
-		o.SetBlackboardRestoreFunc(func(id, _ string, _ TaskPersistence, _ *slog.Logger, _ ...orchestration.MapBlackboardOption) (PersistableBlackboard, error) {
+		o.bbFactory = func(id string) conductor.Blackboard { bb := newDelegSpecBB(id, store); boards[id] = bb; return bb }
+		o.SetBlackboardRestoreFunc(func(id, _ string, _ TaskPersistence, _ *slog.Logger, _ ...conductor.MapBlackboardOption) (PersistableBlackboard, error) {
 			return boards[id], nil
 		})
 		return o

@@ -16,16 +16,16 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	e2spkg "github.com/v0lka/c0wrk/core/e2s"
 	goalpkg "github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/ignore"
 	"github.com/v0lka/fl1nt/pathutil"
 	sdktools "github.com/v0lka/fl1nt/tools"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // ErrNoActiveTask is returned by CancelTask when no task is running; callers
@@ -1108,7 +1108,7 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 			ReviewMode:         reviewMode,
 		})
 
-		incomplete := err != nil && errors.Is(err, orchestration.ErrExecutionIncomplete) && result != nil
+		incomplete := err != nil && errors.Is(err, conductor.ErrExecutionIncomplete) && result != nil
 		if incomplete {
 			m.log().Warn("task completed with incomplete execution", "session_id", id, "task_id", lastTaskID, "error", err)
 			err = nil
@@ -1140,7 +1140,7 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 				E2S:                e2s,
 				ReviewMode:         reviewMode,
 			})
-			if err != nil && errors.Is(err, orchestration.ErrExecutionIncomplete) && result != nil {
+			if err != nil && errors.Is(err, conductor.ErrExecutionIncomplete) && result != nil {
 				m.log().Warn("task completed with incomplete execution (after fallback)", "session_id", id, "error", err)
 				err = nil
 			}
@@ -1196,7 +1196,7 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 		// A cooperative pause is a clean checkpoint: session_paused (unlocked
 		// input, Resume/Stop), not a failed/resumable banner; the task persists
 		// as paused. Deactivate BEFORE the terminal event (deactivateSessionTask).
-		if result != nil && result.Status == orchestration.ExecutionStatusPaused {
+		if result != nil && result.Status == conductor.ExecutionStatusPaused {
 			leftover := m.deactivateSessionTask(session, action)
 			finished = true
 			m.emitFunc(Event{SessionID: id, Type: "session_paused"})
@@ -1259,7 +1259,7 @@ func (m *Manager) tryContinueInterruptedTask(
 	session *Session,
 	message string,
 	modelOverride, reasoningEffort string,
-	pendingAttachments []orchestration.Attachment,
+	pendingAttachments []conductor.Attachment,
 ) bool {
 	m.mu.RLock()
 	ts := m.taskStore
@@ -1383,7 +1383,7 @@ func (m *Manager) tryContinueInterruptedTask(
 
 	result, err := session.orchestrator.Resume(ctx, bb, routing, config.SessionPlansDir(m.agentDir, session.ProjectID, id), resumeSteps, goalState, "")
 
-	if err != nil && errors.Is(err, orchestration.ErrExecutionIncomplete) && result != nil {
+	if err != nil && errors.Is(err, conductor.ErrExecutionIncomplete) && result != nil {
 		m.log().Warn("continued task completed with incomplete execution", "session_id", id, "error", err)
 		err = nil
 	}
@@ -1417,7 +1417,7 @@ func (m *Manager) tryContinueInterruptedTask(
 	// A cooperative pause during resume is a clean checkpoint: session_paused,
 	// not a degraded completion. Checked before the task-ID store (a paused
 	// result is not completed); deactivate BEFORE the terminal event.
-	if result != nil && result.Status == orchestration.ExecutionStatusPaused {
+	if result != nil && result.Status == conductor.ExecutionStatusPaused {
 		m.deactivateSessionTask(session, liveActionNone)
 		m.emitFunc(Event{SessionID: id, Type: "session_paused"})
 		return true
@@ -1730,7 +1730,7 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 
 		// Treat partial execution like the SendMessage path — deliver best-effort
 		// output and rely on emitResumableIfUnfinished to expose resumability.
-		if err != nil && errors.Is(err, orchestration.ErrExecutionIncomplete) && result != nil {
+		if err != nil && errors.Is(err, conductor.ErrExecutionIncomplete) && result != nil {
 			m.log().Warn("resumed task completed with incomplete execution", "session_id", id, "error", err)
 			err = nil
 		}
@@ -1779,7 +1779,7 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 		// session_paused, not a degraded task_complete; the task stays
 		// resumable. Checked before the task-ID store (a paused result is not
 		// completed); deactivate BEFORE the terminal event.
-		if result != nil && result.Status == orchestration.ExecutionStatusPaused {
+		if result != nil && result.Status == conductor.ExecutionStatusPaused {
 			leftover := m.deactivateSessionTask(session, action)
 			finished = true
 			m.emitFunc(Event{SessionID: id, Type: "session_paused"})
@@ -2664,11 +2664,11 @@ func taskCompletionInfo(result *core.HandleResult) (success bool, completion str
 		return true, "full"
 	}
 	switch result.Status {
-	case orchestration.ExecutionStatusPartial, orchestration.ExecutionStatusCancelled, orchestration.ExecutionStatusPaused:
+	case conductor.ExecutionStatusPartial, conductor.ExecutionStatusCancelled, conductor.ExecutionStatusPaused:
 		return false, "partial"
-	case orchestration.ExecutionStatusFailed:
+	case conductor.ExecutionStatusFailed:
 		return false, "failed"
-	case orchestration.ExecutionStatusAborted:
+	case conductor.ExecutionStatusAborted:
 		return false, "aborted"
 	default:
 		return true, "full"
@@ -2679,7 +2679,7 @@ func taskCompletionInfo(result *core.HandleResult) (success bool, completion str
 // contract and guarantees degraded-outcome surfacing: task_failed_resumable
 // or a visible service warning — never a silent visual success. See
 // specs/domains/session-lifecycle.md.
-func (m *Manager) emitTaskComplete(sessionID string, result *core.HandleResult, plan *orchestration.Plan) {
+func (m *Manager) emitTaskComplete(sessionID string, result *core.HandleResult, plan *conductor.Plan) {
 	success, completion := taskCompletionInfo(result)
 	data := TaskCompleteData{
 		SessionID:  sessionID,
