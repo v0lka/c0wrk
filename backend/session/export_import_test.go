@@ -885,6 +885,72 @@ func TestImportRenamesDanglingHistoryBookmarks(t *testing.T) {
 	}
 }
 
+// TestImportRejectsCollidingBookmarkKeys pins the (session_id, event_key)
+// unique-index guard: two archive rows resolving to the same final key after
+// the remap — a duplicated key, a duplicated transferred history-<id>, or a
+// dangling history-<id> colliding with a verbatim history-unmapped-<id> row
+// — must fail closed with an archive-row label, not a bare driver error at
+// insert time.
+func TestImportRejectsCollidingBookmarkKeys(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name      string
+		messages  []sessionexport.MessageRow
+		bookmarks []sessionexport.BookmarkRow
+		wantErr   string
+	}{
+		{
+			name: "verbatim duplicate",
+			bookmarks: []sessionexport.BookmarkRow{
+				{EventKey: "routing-42", Title: "a", CreatedAt: ts20260102},
+				{EventKey: "routing-42", Title: "b", CreatedAt: ts20260102},
+			},
+			wantErr: `bookmarks[1] event key "routing-42"`,
+		},
+		{
+			name: "two rows for the same transferred message",
+			messages: []sessionexport.MessageRow{
+				{SourceID: 5, Role: "user", Content: "x", CreatedAt: ts20260102},
+			},
+			bookmarks: []sessionexport.BookmarkRow{
+				{EventKey: "history-5", Title: "a", CreatedAt: ts20260102},
+				{EventKey: "history-5", Title: "b", CreatedAt: ts20260102},
+			},
+			wantErr: `bookmarks[1] event key "history-5"`,
+		},
+		{
+			name: "dangling key collides with a verbatim unmapped row",
+			bookmarks: []sessionexport.BookmarkRow{
+				{EventKey: "history-99999", Title: "dangling", CreatedAt: ts20260102},
+				{EventKey: "history-unmapped-99999", Title: "crafted", CreatedAt: ts20260102},
+			},
+			wantErr: `bookmarks[1] event key "history-unmapped-99999"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := &sessionexport.Snapshot{
+				Session: sessionexport.SessionRow{
+					Name: "Bookmark dup", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+				},
+				Messages:  tc.messages,
+				Bookmarks: tc.bookmarks,
+			}
+			_, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+				return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+			})
+			if err == nil {
+				t.Fatal("expected the colliding bookmark keys to fail the import")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error should name the archive row: %v", err)
+			}
+		})
+	}
+}
+
 // TestImportWarnsAndDropsInvalidReviewStatus pins the review-state guard: a
 // status outside the review_state CHECK ('active','submitted','approved')
 // must warn and drop the state row instead of aborting the whole import

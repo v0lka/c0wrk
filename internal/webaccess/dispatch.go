@@ -45,7 +45,10 @@ var deniedMethods = map[string]string{
 	// path-taking file-overwrite primitive running with the app user's
 	// permissions (SECURITY.md ASI04). ImportSessionArchive stays exposed —
 	// its ADR-140 trade-off is append-only into app-managed directories;
-	// export keeps its consent gate desktop-side.
+	// export keeps its consent gate desktop-side. InspectSessionArchive
+	// stays exposed with it: the path-taking but read-only manifest probe
+	// leaks only "is this path a valid session archive" (a low-value oracle,
+	// and the import dialog needs it over the web surface too).
 	"ExportSessionToFile": "arbitrary-path file writes are not exposed to the browser (the native save dialog is the consent gate)",
 }
 

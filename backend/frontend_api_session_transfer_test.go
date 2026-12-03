@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -299,8 +300,8 @@ func TestImportSessionArchiveEndToEnd(t *testing.T) {
 	}
 
 	// The sessions-changed event fired so open UIs refresh.
-	if len(h.events) == 0 {
-		t.Fatal("sessions-changed event not emitted")
+	if !slices.Contains(h.events, EventSessionsChanged) {
+		t.Fatalf("sessions-changed event not emitted, got %v", h.events)
 	}
 }
 
@@ -374,8 +375,8 @@ func TestImportSessionArchiveIntoNoProject(t *testing.T) {
 		t.Fatalf("imported session %q missing from No Project", result.SessionID)
 	}
 
-	if len(h.events) == 0 {
-		t.Fatal("sessions-changed event not emitted")
+	if !slices.Contains(h.events, EventSessionsChanged) {
+		t.Fatalf("sessions-changed event not emitted, got %v", h.events)
 	}
 }
 

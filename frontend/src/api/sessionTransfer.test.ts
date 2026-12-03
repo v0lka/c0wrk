@@ -101,6 +101,7 @@ describe('importSessionArchive', () => {
     try {
       rpcApp.ImportSessionArchive.mockResolvedValue({ session_id: '' })
       await expect(importSessionArchive('/tmp/x.zip', 'p1', defaultExportOptions)).rejects.toThrow('invalid data')
+      expect(logSpy).toHaveBeenCalled()
     } finally {
       logSpy.mockRestore()
     }

@@ -313,7 +313,14 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
                 <select
                   id="session-import-target"
                   value={targetId}
-                  onChange={(e) => setTargetId(e.target.value)}
+                  onChange={(e) => {
+                    setTargetId(e.target.value)
+                    // Switching back to "Create new project…" after a failed
+                    // attempt abandons the created project's id (ADR-140 §6):
+                    // the retry must honor the field's current name instead
+                    // of silently reusing the stale project.
+                    if (e.target.value === NEW_PROJECT_CHOICE) setCreatedProjectId(null)
+                  }}
                   disabled={phase === 'importing'}
                   className="h-8 w-full rounded-md border border-border bg-transparent px-2 text-sm"
                 >

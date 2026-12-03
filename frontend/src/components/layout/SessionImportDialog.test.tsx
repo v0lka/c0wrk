@@ -243,6 +243,75 @@ describe('SessionImportDialog', () => {
     expect(onImported).toHaveBeenCalledWith('new-s', 'p-new')
   })
 
+  it('a failed inline create returns to review and the retry re-creates', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue({ ...INSPECT, source_project_name: 'Brand New' })
+    createProjectMock.mockRejectedValueOnce(new Error('name taken')).mockResolvedValueOnce({ id: 'p-new', name: 'Brand New' })
+    importMock.mockResolvedValue({ session_id: 'new-s' })
+    const onImported = vi.fn()
+    renderDialog({ onImported })
+    await settle()
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(document.body.textContent).toContain('name taken')
+    expect(importMock).not.toHaveBeenCalled()
+    // Back in the review phase: Import is active again, not wedged in
+    // "importing".
+    const importBtn = findButton('Import') as HTMLButtonElement | undefined
+    expect(importBtn).toBeDefined()
+    expect(importBtn!.disabled).toBe(false)
+    await act(async () => {
+      importBtn!.click()
+      await Promise.resolve()
+    })
+    expect(createProjectMock).toHaveBeenCalledTimes(2)
+    expect(createProjectMock).toHaveBeenLastCalledWith('Brand New', '')
+    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p-new', INSPECT.options)
+    expect(onImported).toHaveBeenCalledWith('new-s', 'p-new')
+  })
+
+  it('switching back to create-new after a failed import honors the edited name', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue({ ...INSPECT, source_project_name: 'Brand New' })
+    createProjectMock.mockResolvedValueOnce({ id: 'p-new', name: 'Brand New' })
+    importMock.mockRejectedValueOnce(new Error('disk full')).mockResolvedValueOnce({ session_id: 'new-s' })
+    const onImported = vi.fn()
+    renderDialog({ onImported })
+    await settle()
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(document.body.textContent).toContain('disk full')
+
+    // The user changes their mind about the target: back to create-new with
+    // a different name — the failed attempt's project must be abandoned, so
+    // the retry creates under the field's current name (ADR-140 §6).
+    const setSelectValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
+    await act(async () => {
+      const select = findSelect()!
+      setSelectValue.call(select, '__new_project__')
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const setInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      const nameInput = document.querySelector<HTMLInputElement>('#session-import-new-name')!
+      setInputValue.call(nameInput, 'Renamed')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    createProjectMock.mockResolvedValueOnce({ id: 'p-renamed', name: 'Renamed' })
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(createProjectMock).toHaveBeenLastCalledWith('Renamed', '')
+    expect(importMock).toHaveBeenLastCalledWith('/tmp/a.zip', 'p-renamed', INSPECT.options)
+    expect(onImported).toHaveBeenCalledWith('new-s', 'p-renamed')
+  })
+
   it('a failed inspect offers picking another file', async () => {
     pickMock.mockRejectedValueOnce(new Error('dialog failed'))
     renderDialog({})

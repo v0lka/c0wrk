@@ -22,8 +22,11 @@ import (
 // WriteArchive serializes snap into w as the ADR-140 ZIP layout, mirroring
 // the on-disk subtrees named in dirs (images/, dumps/, temp/, plans/, logs/,
 // workspace/) when the manifest's options request them and the source
-// directories are non-empty. Source files are read no-follow; a symlink
-// entry is skipped with a warning, never dereferenced (the fork's
+// directories are non-empty. Source files are read no-follow and STREAMED
+// into their zip entries in bounded chunks — a mirrored file is never
+// buffered whole, so peak memory stays chunk-sized regardless of file size —
+// and a source file beyond MaxMirrorFileSize fails the whole write; a
+// symlink entry is skipped with a warning, never dereferenced (the fork's
 // image-copy rule). Mirrored bytes travel verbatim — compressed log/dump
 // artifacts are never re-encoded. Returns the uncompressed bytes written
 // plus non-fatal warnings; a cap breach fails the whole write.
@@ -218,13 +221,22 @@ func WriteArchive(w io.Writer, snap *Snapshot, dirs SourceDirs) (written int64, 
 }
 
 // appendMirror mirrors one directory subtree into the archive under prefix,
-// returning the count of mirrored files alongside the warnings.
+// returning the count of mirrored files alongside the warnings. Each file
+// streams into its zip entry through a bounded copy — mirrorTree's size
+// precheck plus this limit keep a file growing between the two from
+// silently passing the cap.
 func appendMirror(warnings []string, src, prefix string, writeEntry func(name string, encode func(io.Writer) error) error) (warningsOut []string, count int, err error) {
-	more, mirrorErr := mirrorTree(src, func(rel string, data []byte) error {
+	more, mirrorErr := mirrorTree(src, func(rel string, r io.ReadCloser) error {
 		count++
 		return writeEntry(prefix+"/"+rel, func(w io.Writer) error {
-			_, werr := w.Write(data)
-			return werr
+			n, werr := io.Copy(w, io.LimitReader(r, maxMirrorFileSize+1))
+			if werr != nil {
+				return werr
+			}
+			if n > maxMirrorFileSize {
+				return fmt.Errorf("%s/%s exceeds the %d byte mirror cap", prefix, rel, maxMirrorFileSize)
+			}
+			return nil
 		})
 	})
 	return append(warnings, more...), count, mirrorErr
@@ -441,6 +453,11 @@ func classifyEntry(name string) (kind entryKind, rel string) {
 // the cap-breach test can shrink it; production never writes it — the
 // enforced value is MaxTotalUncompressed.
 var maxTotalUncompressed = MaxTotalUncompressed
+
+// maxMirrorFileSize is the per-file cap of the mirrored-subtree walk and the
+// restore path. It is a variable only so the cap-breach test can shrink it;
+// production never writes it — the enforced value is MaxMirrorFileSize.
+var maxMirrorFileSize = MaxMirrorFileSize
 
 // readEntry decompresses one entry, bounded by limit (limit+1 read catches a
 // stream that overruns the per-entry cap). Two untrusted-input guards sit on
@@ -720,9 +737,13 @@ func (a *Archive) Snapshot() (snapshot *Snapshot, err error) {
 // PlansDirName, LogsDirName, WorkspaceDirName). Destinations are created on
 // demand and contained by root; a missing or empty destination skips its
 // subtree — the import side's selectivity mechanism (an archive may carry a
-// workspace/ subtree a CODE target has no destination for). Per-entry
-// failures warn and continue — restore degrades to placeholders, matching
-// the fork's best-effort image copy.
+// workspace/ subtree a CODE target has no destination for). Each subtree
+// entry STREAMS from the zip reader to its destination file — a mirrored
+// file never materializes in memory, so the import's peak memory does not
+// grow with the biggest entry; the per-entry/total caps and the declared/
+// actual size check apply to the streamed bytes. Per-entry failures warn and
+// continue — restore degrades to placeholders, matching the fork's
+// best-effort image copy.
 func (a *Archive) RestoreFiles(root string, dsts map[string]string) (restored int, warnings []string, err error) {
 	for _, f := range a.zr.File {
 		if strings.HasSuffix(f.Name, "/") {
@@ -746,17 +767,8 @@ func (a *Archive) RestoreFiles(root string, dsts map[string]string) (restored in
 		if err != nil || !within {
 			return restored, warnings, fmt.Errorf("%w: %q escapes %s", ErrEntryName, name, dst)
 		}
-		data, err := a.readFile(name)
-		if err != nil {
+		if err := a.restoreEntry(f, root, target); err != nil {
 			warnings = append(warnings, fmt.Sprintf("entry %s skipped: %v", name, err))
-			continue
-		}
-		if err := safeio.MkdirAllRealWithin(root, filepath.Dir(target), 0o755); err != nil {
-			warnings = append(warnings, fmt.Sprintf("entry %s skipped: create dir: %v", name, err))
-			continue
-		}
-		if err := safeio.WriteFile(target, data, 0o644); err != nil {
-			warnings = append(warnings, fmt.Sprintf("entry %s skipped: write: %v", name, err))
 			continue
 		}
 		restored++
@@ -764,19 +776,63 @@ func (a *Archive) RestoreFiles(root string, dsts map[string]string) (restored in
 	return restored, warnings, nil
 }
 
-func (a *Archive) readFile(name string) ([]byte, error) {
-	f, err := a.entry(name)
-	if err != nil {
-		return nil, err
+// restoreEntry streams one mirrored entry to disk: zip reader → bounded copy
+// → destination file created no-follow. A breach of the per-entry or total
+// cap, or a declared/actual size mismatch, removes the truncated
+// destination — a skipped entry never leaves partial bytes behind.
+func (a *Archive) restoreEntry(f *zip.File, root, target string) error {
+	if f.UncompressedSize64 > uint64(maxMirrorFileSize) {
+		return fmt.Errorf("entry %q exceeds the %d byte limit", f.Name, maxMirrorFileSize)
 	}
-	return readEntry(f, MaxEntryUncompressed, &a.total)
+	rc, err := f.Open()
+	if err != nil {
+		return fmt.Errorf("open entry %q: %w", f.Name, err)
+	}
+	defer func() { _ = rc.Close() }()
+	if err := safeio.MkdirAllRealWithin(root, filepath.Dir(target), 0o755); err != nil {
+		return fmt.Errorf("create dir: %w", err)
+	}
+	dst, err := safeio.OpenFileNoFollow(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	n, copyErr := io.Copy(dst, io.LimitReader(rc, maxMirrorFileSize+1))
+	if err := dst.Close(); err != nil && copyErr == nil {
+		copyErr = err
+	}
+	if copyErr != nil {
+		_ = os.Remove(target)
+		if int64(n) > maxMirrorFileSize {
+			return fmt.Errorf("entry %q exceeds the %d byte limit", f.Name, maxMirrorFileSize)
+		}
+		return fmt.Errorf("write %q: %w", f.Name, copyErr)
+	}
+	if int64(n) > maxMirrorFileSize {
+		_ = os.Remove(target)
+		return fmt.Errorf("entry %q exceeds the %d byte limit", f.Name, maxMirrorFileSize)
+	}
+	if declared := f.UncompressedSize64; declared != uint64(n) {
+		_ = os.Remove(target)
+		return fmt.Errorf("entry %q declares %d bytes but decompressed to %d — corrupted or crafted archive",
+			f.Name, declared, n)
+	}
+	a.total += int64(n)
+	if a.total > maxTotalUncompressed {
+		_ = os.Remove(target)
+		return fmt.Errorf("archive decompresses to %d bytes, over the %d total cap",
+			a.total, maxTotalUncompressed)
+	}
+	return nil
 }
 
-// mirrorTree walks src (recursively, sorted) and calls write for every
-// regular file with its slash-relative name under src. Symlinks are skipped
-// with a warning; the read itself is kernel-side no-follow, so a link swapped
-// in after the listing is refused rather than dereferenced.
-func mirrorTree(src string, write func(rel string, data []byte) error) ([]string, error) {
+// mirrorTree walks src (recursively, sorted) and hands write one open
+// no-follow reader per regular file, keyed by the file's slash-relative name
+// under src — the bytes stream through it, never a whole-file buffer.
+// Symlinks are skipped with a warning; the open itself is kernel-side
+// no-follow, so a link swapped in after the listing is refused rather than
+// dereferenced. A file whose size is already over maxMirrorFileSize refuses
+// before any bytes are archived.
+func mirrorTree(src string, write func(rel string, r io.ReadCloser) error) ([]string, error) {
 	var warnings []string
 	if src == "" {
 		return warnings, nil
@@ -819,12 +875,19 @@ func mirrorTree(src string, write func(rel string, data []byte) error) ([]string
 			warnings = append(warnings, "non-regular file skipped: "+rel)
 			continue
 		}
-		data, err := safeio.ReadFileNoFollow(p)
+		if entry.Size() > maxMirrorFileSize {
+			return warnings, &safeio.TooLargeError{Path: p, Limit: maxMirrorFileSize}
+		}
+		f, err := safeio.OpenFileNoFollow(p, os.O_RDONLY, 0)
 		if err != nil {
 			return warnings, fmt.Errorf("read %s: %w", p, err)
 		}
-		if err := write(filepath.ToSlash(rel), data); err != nil {
-			return warnings, err
+		werr := func() error {
+			defer func() { _ = f.Close() }()
+			return write(filepath.ToSlash(rel), f)
+		}()
+		if werr != nil {
+			return warnings, werr
 		}
 	}
 	return warnings, nil

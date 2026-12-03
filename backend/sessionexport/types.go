@@ -37,6 +37,12 @@ const (
 	// MaxManifestBytes bounds manifest.json alone (it is parsed before any
 	// table entry, so its own cap is tighter than MaxEntryUncompressed).
 	MaxManifestBytes = 1 << 20
+	// MaxMirrorFileSize bounds ONE mirrored-subtree file, on both sides: the
+	// write side refuses a larger source file, the read side bounds one
+	// subtree entry's restore. Matched to MaxEntryUncompressed so the
+	// archive can carry any entry it is able to restore — mirrored files
+	// stream in bounded chunks, so the cap bounds archive size, not memory.
+	MaxMirrorFileSize = MaxEntryUncompressed
 )
 
 // Errors returned by the archive reader; errors.Is-able sentinels so the RPC

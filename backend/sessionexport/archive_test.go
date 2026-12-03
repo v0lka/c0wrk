@@ -6,11 +6,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/v0lka/sp4rk/safeio"
 )
 
 // fullOptions turns every optional part on.
@@ -585,6 +588,102 @@ func TestRestoreFilesWritesSubtrees(t *testing.T) {
 	}
 }
 
+// TestMirrorStreamsLargeFileRoundtrip pins the streaming rule the whole
+// mirror path exists for: an 11 MiB workspace file — past safeio's
+// accidental whole-file read cap — archives and restores byte-for-byte,
+// with no whole-file buffering on either side.
+func TestMirrorStreamsLargeFileRoundtrip(t *testing.T) {
+	big := make([]byte, 11<<20)
+	for i := range big {
+		big[i] = byte('a' + i%26)
+	}
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "big.bin"), big, 0o644); err != nil {
+		t.Fatalf("write big.bin: %v", err)
+	}
+
+	snap := fullSnapshot(t)
+	buf, warnings := writeArchiveToBuffer(t, snap, SourceDirs{Workspace: workspace})
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+
+	a, _ := openSnapshot(t, buf)
+	base := t.TempDir()
+	root := filepath.Join(base, "agent")
+	dstWorkspace := filepath.Join(root, "projects", "p", "s", WorkspaceDirName)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("mkdir root: %v", err)
+	}
+	restored, warnings, err := a.RestoreFiles(root, map[string]string{
+		WorkspaceDirName: dstWorkspace,
+	})
+	if err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	if len(warnings) != 0 || restored != 1 {
+		t.Fatalf("restored=%d warnings=%v, want 1 entry, no warnings", restored, warnings)
+	}
+	got, err := os.ReadFile(filepath.Join(dstWorkspace, "big.bin"))
+	if err != nil {
+		t.Fatalf("read restored big.bin: %v", err)
+	}
+	if !bytes.Equal(got, big) {
+		t.Fatal("restored big.bin differs from the source bytes")
+	}
+}
+
+// TestMirrorCapBreachesTheWrite keeps the "a cap breach fails the whole
+// write" contract on the streamed path: a source file over the per-file
+// mirror cap refuses the archive with safeio's TooLarge error.
+func TestMirrorCapBreachesTheWrite(t *testing.T) {
+	old := maxMirrorFileSize
+	maxMirrorFileSize = 4
+	t.Cleanup(func() { maxMirrorFileSize = old })
+
+	workspace := writeTree(t, map[string]string{"big.txt": "0123456789"})
+	var out bytes.Buffer
+	_, _, err := WriteArchive(&out, fullSnapshot(t), SourceDirs{Workspace: workspace})
+	if err == nil {
+		t.Fatal("WriteArchive accepted a file over the mirror cap")
+	}
+	if !errors.Is(err, safeio.ErrTooLarge) {
+		t.Fatalf("error is not a TooLarge refusal: %v", err)
+	}
+}
+
+// TestRestoreFilesSkipsOversizedEntry exercises the read side of the mirror
+// cap: an entry beyond it is skipped with a warning, leaves nothing on disk,
+// and restores nothing.
+func TestRestoreFilesSkipsOversizedEntry(t *testing.T) {
+	workspace := writeTree(t, map[string]string{"f.bin": "0123456789"})
+	buf, _ := writeArchiveToBuffer(t, fullSnapshot(t), SourceDirs{Workspace: workspace})
+	a, _ := openSnapshot(t, buf)
+
+	old := maxMirrorFileSize
+	maxMirrorFileSize = 4
+	t.Cleanup(func() { maxMirrorFileSize = old })
+
+	base := t.TempDir()
+	root := filepath.Join(base, "agent")
+	dstWorkspace := filepath.Join(root, "projects", "p", "s", WorkspaceDirName)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("mkdir root: %v", err)
+	}
+	restored, warnings, err := a.RestoreFiles(root, map[string]string{
+		WorkspaceDirName: dstWorkspace,
+	})
+	if err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	if restored != 0 || len(warnings) != 1 {
+		t.Fatalf("restored=%d warnings=%v, want 0 restored, 1 warning", restored, warnings)
+	}
+	if _, err := os.Lstat(filepath.Join(dstWorkspace, "f.bin")); !os.IsNotExist(err) {
+		t.Fatalf("oversized entry left bytes behind: %v", err)
+	}
+}
+
 func TestMirrorTreeSkipsSymlinks(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "real.png"), []byte("R"), 0o644); err != nil {
@@ -595,7 +694,7 @@ func TestMirrorTreeSkipsSymlinks(t *testing.T) {
 	}
 
 	var written []string
-	warnings, err := mirrorTree(dir, func(rel string, data []byte) error {
+	warnings, err := mirrorTree(dir, func(rel string, r io.ReadCloser) error {
 		written = append(written, rel)
 		return nil
 	})

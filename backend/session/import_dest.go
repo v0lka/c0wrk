@@ -374,6 +374,39 @@ func validateSnapshotConstraints(snap *sessionexport.Snapshot) error {
 			seen[id] = struct{}{}
 		}
 	}
+	// The (session_id, event_key) unique index on session_bookmarks aborts
+	// the import transaction on a duplicate final key — refused here by
+	// name instead. The store-level remap (remapBookmarkKey) runs later,
+	// against fresh ids validation cannot know, so the final-key space is
+	// simulated: history-<id> of a transferred message becomes that fresh
+	// id (pairwise distinct exactly when the source ids are — the \x00
+	// token cannot equal any verbatim key), a dangling history-<id> lands
+	// under history-unmapped-<id> (where a verbatim row CAN collide with
+	// it), anything else passes verbatim.
+	transferred := make(map[int64]struct{}, len(snap.Messages))
+	for i := range snap.Messages {
+		if id := snap.Messages[i].SourceID; id != 0 {
+			transferred[id] = struct{}{}
+		}
+	}
+	finalKeys := make(map[string]struct{}, len(snap.Bookmarks))
+	for i := range snap.Bookmarks {
+		key := snap.Bookmarks[i].EventKey
+		final := key
+		if rest, ok := strings.CutPrefix(key, "history-"); ok {
+			if old, err := strconv.ParseInt(rest, 10, 64); err == nil {
+				if _, live := transferred[old]; live {
+					final = "\x00mapped:" + rest
+				} else {
+					final = "history-unmapped-" + rest
+				}
+			}
+		}
+		if _, dup := finalKeys[final]; dup {
+			return fmt.Errorf("archive bookmarks[%d] event key %q resolves to %q after remap — the (session, event_key) unique index collides", i, key, final)
+		}
+		finalKeys[final] = struct{}{}
+	}
 	if snap.Review != nil {
 		general := false
 		files := make(map[string]struct{}, len(snap.Review.Comments))
