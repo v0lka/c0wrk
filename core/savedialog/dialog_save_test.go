@@ -125,3 +125,87 @@ func TestResolveWritePath(t *testing.T) {
 		}
 	})
 }
+
+// TestEnsureZipExtension verifies that the .zip guarantee holds for every
+// filename shape the native dialog can return during session export.
+func TestEnsureZipExtension(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "already .zip", in: "/tmp/export.zip", want: "/tmp/export.zip"},
+		{name: "uppercase .ZIP preserved", in: "/tmp/export.ZIP", want: "/tmp/export.ZIP"},
+		{name: "no extension gets .zip", in: "/tmp/export", want: "/tmp/export.zip"},
+		{name: "other extension gets .zip appended", in: "/tmp/export.tar", want: "/tmp/export.tar.zip"},
+		{name: "trailing dot gets .zip", in: "/tmp/export.", want: "/tmp/export..zip"},
+		{name: "directory-like name", in: "/tmp/dir/file", want: "/tmp/dir/file.zip"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ensureZipExtension(tt.in); got != tt.want {
+				t.Errorf("ensureZipExtension(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestResolveZipWritePath verifies the .zip normalization plus the same
+// fail-closed overwrite guard as the .md resolver: the native dialog's
+// overwrite confirmation covers only the literal name the user typed, so
+// when normalization changes that name, an existing normalized file must
+// fail closed instead of being silently overwritten.
+func TestResolveZipWritePath(t *testing.T) {
+	dir := t.TempDir()
+
+	existingZip := filepath.Join(dir, "session.zip")
+	if err := os.WriteFile(existingZip, []byte("original"), 0o600); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	existingTarZip := filepath.Join(dir, "session.tar.zip")
+	if err := os.WriteFile(existingTarZip, []byte("original"), 0o600); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+
+	t.Run("verbatim .zip name passes through even when it exists", func(t *testing.T) {
+		// The dialog's own overwrite prompt covered this exact name.
+		got, err := resolveZipWritePath(existingZip)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != existingZip {
+			t.Errorf("got %q, want %q", got, existingZip)
+		}
+	})
+
+	t.Run("extensionless name normalizes to a free .zip path", func(t *testing.T) {
+		want := filepath.Join(dir, "fresh.zip")
+		got, err := resolveZipWritePath(filepath.Join(dir, "fresh"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("existing normalized target fails closed and stays untouched", func(t *testing.T) {
+		if _, err := resolveZipWritePath(filepath.Join(dir, "session")); err == nil {
+			t.Fatal("expected an error when the .zip-normalized target exists")
+		}
+		data, err := os.ReadFile(existingZip)
+		if err != nil {
+			t.Fatalf("read back: %v", err)
+		}
+		if string(data) != "original" {
+			t.Errorf("existing file was modified: %q", data)
+		}
+	})
+
+	t.Run("other extension with existing normalized target fails closed", func(t *testing.T) {
+		if _, err := resolveZipWritePath(filepath.Join(dir, "session.tar")); err == nil {
+			t.Fatal("expected an error when the .zip-normalized target exists")
+		}
+	})
+}

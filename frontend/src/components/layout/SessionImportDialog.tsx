@@ -5,12 +5,52 @@ import {
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { NO_PROJECT_ID } from '@/types/models'
 import { useProjectStore } from '@/stores/projectStore'
 import { createProject } from '@/api/projects'
 import {
   inspectSessionArchive, importSessionArchive, pickSessionArchive,
-  type SessionArchiveInspect,
+  defaultExportOptions, type SessionArchiveInspect, type SessionExportOptions,
 } from '@/api/sessionTransfer'
+
+interface ImportFieldSpec {
+  key: keyof SessionExportOptions
+  label: string
+  /** Whether the archive actually carries this part (manifest-only signals:
+   *  the inspect RPC stays manifest-only). Absent parts render no checkbox —
+   *  there is nothing to select. */
+  present: (inspect: SessionArchiveInspect) => boolean
+  /** Row/file counter rendered from the manifest counts; undefined for parts
+   *  whose archives carry no count (images/dumps predate the counters). */
+  counter?: (inspect: SessionArchiveInspect) => string
+}
+
+// The optional parts offered as checkboxes in the review phase (ADR-140).
+// Presence comes from the manifest alone: table rows from their counts,
+// mirrored subtrees from their *_files counts, images/dumps from the export
+// flags (older v1.0 manifests carry no per-subtree counts for them). The
+// fork-parity core (messages, tasks + children, work dirs, review) is
+// deliberately absent — it always imports and is not selectable.
+const IMPORT_FIELDS: ImportFieldSpec[] = [
+  { key: 'include_images', label: 'Images', present: (i) => i.options.include_images },
+  { key: 'include_terminal', label: 'Terminal history', present: (i) => (i.counts['terminal'] ?? 0) > 0, counter: (i) => `${i.counts['terminal'] ?? 0} commands` },
+  { key: 'include_bookmarks', label: 'Bookmarks', present: (i) => (i.counts['bookmarks'] ?? 0) > 0, counter: (i) => `${i.counts['bookmarks'] ?? 0}` },
+  { key: 'include_suggestions', label: 'Prompt suggestions', present: (i) => (i.counts['suggestions'] ?? 0) > 0, counter: (i) => `${i.counts['suggestions'] ?? 0}` },
+  { key: 'include_dumps', label: 'LLM dumps', present: (i) => i.options.include_dumps },
+  { key: 'include_temp', label: 'Temp files', present: (i) => (i.counts['temp_files'] ?? 0) > 0, counter: (i) => `${i.counts['temp_files'] ?? 0} files` },
+  { key: 'include_plans', label: 'Orchestrator plans', present: (i) => (i.counts['plans_files'] ?? 0) > 0, counter: (i) => `${i.counts['plans_files'] ?? 0} files` },
+  { key: 'include_logs', label: 'Session log', present: (i) => (i.counts['logs_files'] ?? 0) > 0, counter: (i) => `${i.counts['logs_files'] ?? 0} files` },
+]
+
+// The workspace subtree is CHAT-only: it restores only into a No Project
+// target, so the checkbox renders only when the effective import target is
+// No Project AND the archive actually carries workspace files.
+const WORKSPACE_FIELD: ImportFieldSpec = {
+  key: 'include_workspace',
+  label: 'Workspace files',
+  present: (i) => (i.counts['workspace_files'] ?? 0) > 0,
+  counter: (i) => `${i.counts['workspace_files'] ?? 0} files`,
+}
 
 interface SessionImportDialogProps {
   open: boolean
@@ -59,9 +99,32 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
   const [createdProjectId, setCreatedProjectId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [warnings, setWarnings] = useState<string[]>([])
+  // Which optional parts the import carries. Initialized from the archive's
+  // own pre-check state (the export-time selection) the moment it is
+  // inspected; the user then unchecks what to skip. Re-initialized on every
+  // newly picked archive.
+  const [selection, setSelection] = useState<SessionExportOptions>(defaultExportOptions)
 
   // Normalized fixed target — an empty string counts as "no fixed target".
   const fixedTarget = fixedProjectId || null
+
+  // Effective target of the pending import: the caller-fixed project or the
+  // picker choice. The picker only lists real (CODE) projects, so No
+  // Project is reachable exactly through a fixed CHAT target.
+  const effectiveTarget = fixedTarget ?? targetId
+  const workspaceApplicable = effectiveTarget === NO_PROJECT_ID
+
+  // The checkbox block: the archive's optional parts ∩ the parts it actually
+  // carries (∩ the target can accept). The workspace row appears only for a
+  // No Project target.
+  const selectionFields = useMemo(() => {
+    if (!inspect) return []
+    const fields = IMPORT_FIELDS.filter((f) => f.present(inspect))
+    if (workspaceApplicable && WORKSPACE_FIELD.present(inspect)) {
+      fields.push(WORKSPACE_FIELD)
+    }
+    return fields
+  }, [inspect, workspaceApplicable])
 
   // Preselect the project whose NAME matches the archive's source project;
   // no match → the new-project choice with the source name prefilled. A
@@ -91,6 +154,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
     setCreatedProjectId(null)
     setError(null)
     setWarnings([])
+    setSelection(defaultExportOptions)
   }, [])
 
   const handleClose = (o: boolean) => {
@@ -111,6 +175,9 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
       const summary = await inspectSessionArchive(path)
       setArchivePath(path)
       setInspect(summary)
+      // The archive's own pre-check state seeds the selection — the user
+      // unchecks from there (reset on re-picking another archive).
+      setSelection(summary.options)
       setPhase('review')
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -145,7 +212,14 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
           projectId = created.id
         }
       }
-      const result = await importSessionArchive(archivePath, projectId)
+      // The workspace flag can only take effect for a No Project target; on
+      // any other target it is forced off in the payload so the backend
+      // never even warns about it (the checkbox itself is not rendered).
+      const payloadSelection: SessionExportOptions = {
+        ...selection,
+        include_workspace: selection.include_workspace && workspaceApplicable,
+      }
+      const result = await importSessionArchive(archivePath, projectId, payloadSelection)
       // Switch to the imported session first (the caller's callback), then
       // either close quietly or hold the dialog open in the done phase so
       // the backend's aggregated warnings stay visible — setWarnings alone
@@ -245,6 +319,27 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
                   disabled={phase === 'importing'}
                   placeholder={inspect.source_project_name || 'Project name'}
                 />
+              </div>
+            )}
+
+            {selectionFields.length > 0 && (
+              <div className="space-y-2 rounded-md border border-border p-3" data-testid="import-selection">
+                {selectionFields.map(({ key, label, counter }) => (
+                  <label key={key} className="flex cursor-pointer items-center gap-2.5 select-none">
+                    <input
+                      type="checkbox"
+                      checked={selection[key]}
+                      disabled={phase === 'importing'}
+                      onChange={() => setSelection((prev) => ({ ...prev, [key]: !prev[key] }))}
+                      className="size-4 rounded border-border accent-[rgb(var(--primary-rgb))]"
+                    />
+                    <span className="text-sm text-foreground">{label}</span>
+                    {counter && <span className="ml-auto text-xs text-muted-foreground">{counter(inspect)}</span>}
+                  </label>
+                ))}
+                <p className="text-xs text-muted-foreground">
+                  Uncheck parts to skip them — messages, tasks and review always import.
+                </p>
               </div>
             )}
 

@@ -17,6 +17,13 @@ import (
 // refuses a different major version fail-closed and warns on a higher minor.
 const SchemaVersion = 1
 
+// SchemaMinor is the forward-compatible minor version this build writes.
+// v1.1 added the temp/, plans/, logs/ and workspace/ subtree mirrors and
+// their manifest file counts; OpenArchive warns on a higher minor and
+// ignores the additions it does not know. Archives from older builds carry
+// no minor (0) and open without a warning.
+const SchemaMinor = 1
+
 // Archive size/entry caps — the whole-file bound of the "bounded untrusted
 // sizes" rule (SECURITY.md, Secure Coding Guidelines); an archive beyond a
 // cap is refused as a whole, never partially imported.
@@ -65,6 +72,10 @@ const (
 	ReviewFileName      = "review.json"
 	ImagesDirName       = "images"
 	DumpsDirName        = "dumps"
+	TempDirName         = "temp"
+	PlansDirName        = "plans"
+	LogsDirName         = "logs"
+	WorkspaceDirName    = "workspace"
 )
 
 // Options selects the optional parts of a snapshot. The fork-parity core
@@ -75,6 +86,24 @@ type Options struct {
 	IncludeBookmarks   bool `json:"include_bookmarks"`
 	IncludeSuggestions bool `json:"include_suggestions"`
 	IncludeDumps       bool `json:"include_dumps"`
+	IncludeTemp        bool `json:"include_temp"`
+	IncludePlans       bool `json:"include_plans"`
+	IncludeLogs        bool `json:"include_logs"`
+	IncludeWorkspace   bool `json:"include_workspace"`
+}
+
+// SourceDirs names the on-disk subtrees WriteArchive mirrors into the
+// archive, one per mirrored prefix (images/, dumps/, temp/, plans/, logs/,
+// workspace/). An empty member simply mirrors nothing — the RPC layer only
+// fills the ones the exporting session actually has (e.g. the isolated
+// workspace exists for a No Project session, never for a CODE session).
+type SourceDirs struct {
+	Images    string
+	Dumps     string
+	Temp      string
+	Plans     string
+	Logs      string
+	Workspace string
 }
 
 // AppInfo identifies the producing build; informational only.

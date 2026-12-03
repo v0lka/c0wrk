@@ -13,6 +13,7 @@ import (
 	"github.com/v0lka/sp4rk/safeio"
 
 	"github.com/v0lka/c0wrk/backend/config"
+	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/backend/sessionexport"
 	"github.com/v0lka/c0wrk/core/version"
@@ -144,14 +145,25 @@ func (f *FrontendAPI) ExportSessionToFile(sessionID string, opts sessionexport.O
 		// row can vanish underneath us (user deleted it mid-export).
 		return fmt.Errorf("source session %q not found (deleted during export?)", sessionID)
 	}
-	imagesDir := config.SessionImagesDir(f.agentDir, src.ProjectID, sessionID)
-	dumpsDir := filepath.Join(config.SessionDir(f.agentDir, src.ProjectID, sessionID), "dumps")
+	dirs := sessionexport.SourceDirs{
+		Images: config.SessionImagesDir(f.agentDir, src.ProjectID, sessionID),
+		Dumps:  filepath.Join(config.SessionDir(f.agentDir, src.ProjectID, sessionID), "dumps"),
+		Temp:   config.SessionTempDir(f.agentDir, src.ProjectID, sessionID),
+		Plans:  config.SessionPlansDir(f.agentDir, src.ProjectID, sessionID),
+		Logs:   config.SessionLogsDir(f.agentDir, src.ProjectID, sessionID),
+	}
+	// The isolated per-session workspace exists only for a No Project (CHAT)
+	// source; a CODE session's workspace is the real project tree and is
+	// never mirrored.
+	if src.ProjectID == project.NoProjectID {
+		dirs.Workspace = config.NoProjectSessionWorkspace(f.agentDir, sessionID)
+	}
 
 	out, err := safeio.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return fmt.Errorf("open archive destination: %w", err)
 	}
-	written, warnings, writeErr := sessionexport.WriteArchive(out, snap, imagesDir, dumpsDir)
+	written, warnings, writeErr := sessionexport.WriteArchive(out, snap, dirs)
 	if closeErr := out.Close(); writeErr == nil {
 		writeErr = closeErr
 	}
@@ -192,12 +204,20 @@ func (f *FrontendAPI) InspectSessionArchive(archivePath string) (*SessionArchive
 
 // ImportSessionArchive imports archivePath as a NEW session of projectID
 // (fresh ids, rebind, status normalization per ADR-140) and restores the
-// archive's images/dumps entries into the new session's on-disk store.
-// A No Project (CHAT) target is allowed too: the store-direct import
+// archive's mirrored file subtrees into the new session's on-disk store
+// (images/dumps/temp/plans/logs, plus workspace/ for a No Project target).
+// selection filters the optional parts: the fork-parity core (messages,
+// tasks + children, work_dirs, review) always imports; an unchecked
+// optional table is dropped from the snapshot before the transaction and an
+// unchecked subtree gets no restore destination, so its entries are never
+// written to disk. The isolated workspace is a No Project (CHAT) concept —
+// selecting it against a real-project target skips the workspace subtree
+// with a warning instead of materializing archive files inside the project
+// tree. A No Project (CHAT) target is allowed too: the store-direct import
 // bypasses Manager.CreateSession, which is what eagerly creates a CHAT
 // session's isolated workspace, so the RPC creates it itself (see the
 // target.IsNoProject branch below).
-func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string) (*SessionImportResult, error) {
+func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string, selection sessionexport.Options) (*SessionImportResult, error) {
 	if err := f.sessionTransferGate(); err != nil {
 		return nil, err
 	}
@@ -221,6 +241,19 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string) (*Sess
 	if err != nil {
 		return nil, err
 	}
+	// Selective import: unchecked optional tables are dropped from the
+	// snapshot BEFORE the transaction — ImportSnapshot writes exactly the
+	// slices it is handed, so a nil slice lands zero rows. The core tables
+	// are never filterable.
+	if !selection.IncludeTerminal {
+		imported.Terminal = nil
+	}
+	if !selection.IncludeBookmarks {
+		imported.Bookmarks = nil
+	}
+	if !selection.IncludeSuggestions {
+		imported.Suggestions = nil
+	}
 
 	ctx, cancel := f.transferOpCtx()
 	defer cancel()
@@ -237,9 +270,39 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string) (*Sess
 		return nil, fmt.Errorf("failed to import session: %w", err)
 	}
 
-	dstImages := config.SessionImagesDir(f.agentDir, projectID, result.SessionID)
-	dstDumps := filepath.Join(config.SessionDir(f.agentDir, projectID, result.SessionID), "dumps")
-	restored, restoreWarnings, restoreErr := a.RestoreFiles(f.agentDir, dstImages, dstDumps)
+	// Restore the mirrored subtrees the selection asks for into the fresh
+	// session's on-disk store. An empty destination skips its subtree —
+	// RestoreFiles' selectivity mechanism — so an unchecked part is never
+	// restored to disk. The isolated workspace destination exists only for
+	// a No Project (CHAT) target: a workspace/ subtree imported into a CODE
+	// project is skipped (with a warning when the archive actually carried
+	// entries) rather than materialized inside the real project tree.
+	dsts := make(map[string]string, 6)
+	if selection.IncludeImages {
+		dsts[sessionexport.ImagesDirName] = config.SessionImagesDir(f.agentDir, projectID, result.SessionID)
+	}
+	if selection.IncludeDumps {
+		dsts[sessionexport.DumpsDirName] = filepath.Join(config.SessionDir(f.agentDir, projectID, result.SessionID), "dumps")
+	}
+	if selection.IncludeTemp {
+		dsts[sessionexport.TempDirName] = config.SessionTempDir(f.agentDir, projectID, result.SessionID)
+	}
+	if selection.IncludePlans {
+		dsts[sessionexport.PlansDirName] = config.SessionPlansDir(f.agentDir, projectID, result.SessionID)
+	}
+	if selection.IncludeLogs {
+		dsts[sessionexport.LogsDirName] = config.SessionLogsDir(f.agentDir, projectID, result.SessionID)
+	}
+	var selectionWarnings []string
+	if selection.IncludeWorkspace {
+		if target.IsNoProject {
+			dsts[sessionexport.WorkspaceDirName] = config.NoProjectSessionWorkspace(f.agentDir, result.SessionID)
+		} else if a.HasSubtree(sessionexport.WorkspaceDirName) {
+			selectionWarnings = append(selectionWarnings,
+				"workspace entries skipped: project sessions have no isolated workspace")
+		}
+	}
+	restored, restoreWarnings, restoreErr := a.RestoreFiles(f.agentDir, dsts)
 	if restoreErr != nil {
 		f.log().Warn("session archive file restore failed", "error", restoreErr, "session", result.SessionID)
 	} else if restored > 0 {
@@ -248,12 +311,15 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string) (*Sess
 
 	// CHAT target: the store-direct ImportSnapshot never runs
 	// Manager.CreateSession, so the per-session isolated workspace no one
-	// else created eagerly must be created here — before the
-	// sessions-changed event makes the session visible to open UIs. Same
-	// MkdirAllReal discipline as CreateSession (refuse a dangling or
-	// swapped-in symlink, review finding #101); fail-soft like
-	// getOrRestoreSession, whose next run recreates the workspace, because
-	// the session row is already committed.
+	// else created eagerly must be created here — after the restore above
+	// (a selected workspace/ subtree lands first: RestoreFiles creates the
+	// directory on demand, and MkdirAllReal is idempotent on the real
+	// directory it already made — EEXIST on a real dir is tolerated, a
+	// swapped-in symlink is refused), and before the sessions-changed event
+	// makes the session visible to open UIs. Same MkdirAllReal discipline
+	// as CreateSession (refuse a dangling or swapped-in symlink, review
+	// finding #101); fail-soft like getOrRestoreSession, whose next run
+	// recreates the workspace, because the session row is already committed.
 	if target.IsNoProject {
 		ws := config.NoProjectSessionWorkspace(f.agentDir, result.SessionID)
 		if mkErr := safeio.MkdirAllReal(ws, 0o755); mkErr != nil {
@@ -265,6 +331,7 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string) (*Sess
 
 	warnings := append(append([]string{}, a.Warnings()...), result.Warnings...)
 	warnings = append(warnings, restoreWarnings...)
+	warnings = append(warnings, selectionWarnings...)
 	f.emitSessionsChanged()
 	return &SessionImportResult{SessionID: result.SessionID, Warnings: warnings}, nil
 }

@@ -18,6 +18,10 @@ func fullOptions() Options {
 		IncludeBookmarks:   true,
 		IncludeSuggestions: true,
 		IncludeDumps:       true,
+		IncludeTemp:        true,
+		IncludePlans:       true,
+		IncludeLogs:        true,
+		IncludeWorkspace:   true,
 	}
 }
 
@@ -93,10 +97,10 @@ func writeTree(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-func writeArchiveToBuffer(t *testing.T, snap *Snapshot, imagesDir, dumpsDir string) (buf *bytes.Buffer, warnings []string) {
+func writeArchiveToBuffer(t *testing.T, snap *Snapshot, dirs SourceDirs) (buf *bytes.Buffer, warnings []string) {
 	t.Helper()
 	var out bytes.Buffer
-	written, warnings, err := WriteArchive(&out, snap, imagesDir, dumpsDir)
+	written, warnings, err := WriteArchive(&out, snap, dirs)
 	if err != nil {
 		t.Fatalf("WriteArchive: %v", err)
 	}
@@ -125,7 +129,7 @@ func TestWriteOpenRoundtrip(t *testing.T) {
 	dumps := writeTree(t, map[string]string{"session_s_llm_dump.jsonl.zst": "ZSTD", "steps/st1.jsonl.zst": "Z2"})
 	snap := fullSnapshot(t)
 
-	buf, warnings := writeArchiveToBuffer(t, snap, images, dumps)
+	buf, warnings := writeArchiveToBuffer(t, snap, SourceDirs{Images: images, Dumps: dumps})
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)
 	}
@@ -133,7 +137,8 @@ func TestWriteOpenRoundtrip(t *testing.T) {
 	a, got := openSnapshot(t, buf)
 
 	m := a.Manifest()
-	if m.SchemaVersion != SchemaVersion || m.SourceProject.Name != "Proj" || m.Session.Name != "S" {
+	if m.SchemaVersion != SchemaVersion || m.SchemaMinor != SchemaMinor ||
+		m.SourceProject.Name != "Proj" || m.Session.Name != "S" {
 		t.Fatalf("unexpected manifest: %+v", m)
 	}
 	if m.Counts["messages"] != 2 || m.Counts["tasks"] != 1 || m.Counts["task_steps"] != 2 {
@@ -181,10 +186,12 @@ func TestWriteOpenRoundtrip(t *testing.T) {
 
 func TestOptionsGateOptionalTables(t *testing.T) {
 	snap := fullSnapshot(t)
-	snap.Manifest.Options = Options{IncludeImages: false, IncludeTerminal: false, IncludeBookmarks: false, IncludeSuggestions: false, IncludeDumps: false}
+	snap.Manifest.Options = Options{IncludeImages: false, IncludeTerminal: false, IncludeBookmarks: false,
+		IncludeSuggestions: false, IncludeDumps: false, IncludeTemp: false, IncludePlans: false,
+		IncludeLogs: false, IncludeWorkspace: false}
 	snap.Review = nil
 
-	buf, warnings := writeArchiveToBuffer(t, snap, t.TempDir(), t.TempDir())
+	buf, warnings := writeArchiveToBuffer(t, snap, SourceDirs{Images: t.TempDir(), Dumps: t.TempDir()})
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)
 	}
@@ -197,8 +204,16 @@ func TestOptionsGateOptionalTables(t *testing.T) {
 		if f.Name == TerminalFileName || f.Name == BookmarksFileName || f.Name == SuggestionsFileName || f.Name == ReviewFileName {
 			t.Fatalf("opted-out entry present: %s", f.Name)
 		}
-		if strings.HasPrefix(f.Name, ImagesDirName+"/") || strings.HasPrefix(f.Name, DumpsDirName+"/") {
+		if strings.HasPrefix(f.Name, ImagesDirName+"/") || strings.HasPrefix(f.Name, DumpsDirName+"/") ||
+			strings.HasPrefix(f.Name, TempDirName+"/") || strings.HasPrefix(f.Name, PlansDirName+"/") ||
+			strings.HasPrefix(f.Name, LogsDirName+"/") || strings.HasPrefix(f.Name, WorkspaceDirName+"/") {
 			t.Fatalf("opted-out subtree present: %s", f.Name)
+		}
+	}
+	aGated, _ := openSnapshot(t, buf)
+	for _, key := range []string{"temp_files", "plans_files", "logs_files", "workspace_files"} {
+		if _, ok := aGated.Manifest().Counts[key]; ok {
+			t.Fatalf("opted-out subtree count %s present in manifest", key)
 		}
 	}
 
@@ -329,7 +344,10 @@ func TestOpenWarnsOnUnknownEntry(t *testing.T) {
 func TestRestoreFilesWritesSubtrees(t *testing.T) {
 	images := writeTree(t, map[string]string{"tool-a.png": "PNGA", "sub/b.jpg": "JPGB"})
 	dumps := writeTree(t, map[string]string{"session_s_llm_dump.jsonl.zst": "ZSTD"})
-	buf, _ := writeArchiveToBuffer(t, fullSnapshot(t), images, dumps)
+	// temp is mirrored into the archive but given NO destination below:
+	// RestoreFiles must skip it (the selectivity mechanism).
+	temp := writeTree(t, map[string]string{"scratch.bin": "\x00\x01"})
+	buf, _ := writeArchiveToBuffer(t, fullSnapshot(t), SourceDirs{Images: images, Dumps: dumps, Temp: temp})
 	a, _ := openSnapshot(t, buf)
 
 	// The containment root mirrors production: the destination directories
@@ -342,7 +360,10 @@ func TestRestoreFilesWritesSubtrees(t *testing.T) {
 		t.Fatalf("mkdir root: %v", err)
 	}
 
-	restored, warnings, err := a.RestoreFiles(root, dstImg, dstDumps)
+	restored, warnings, err := a.RestoreFiles(root, map[string]string{
+		ImagesDirName: dstImg,
+		DumpsDirName:  dstDumps,
+	})
 	if err != nil {
 		t.Fatalf("RestoreFiles: %v", err)
 	}
@@ -364,6 +385,10 @@ func TestRestoreFilesWritesSubtrees(t *testing.T) {
 		if string(data) != want {
 			t.Fatalf("restored %s body mismatch: %q want %q", path, data, want)
 		}
+	}
+	// The dst-less temp subtree was skipped, not materialized under root.
+	if _, err := os.Lstat(filepath.Join(root, "projects", "p", "s", "temp")); !os.IsNotExist(err) {
+		t.Fatalf("temp subtree restored despite an empty destination: %v", err)
 	}
 }
 
@@ -404,5 +429,164 @@ func TestValidateEntryName(t *testing.T) {
 		if _, err := validateEntryName(name); err == nil {
 			t.Errorf("validateEntryName(%q) = nil, want error", name)
 		}
+	}
+}
+
+func TestClassifyEntryNewSubtrees(t *testing.T) {
+	cases := []struct {
+		name string
+		kind entryKind
+	}{
+		{"temp/scratch.bin", kindTemp},
+		{"plans/plan-1.json", kindPlans},
+		{"logs/session_s.log.zst", kindLogs},
+		{"workspace/out/result.txt", kindWorkspace},
+		{"tempish/x", kindUnknown},      // prefix is not a path component boundary
+		{"workspace_only", kindUnknown}, // no slash: root-level unknown file
+	}
+	for _, tc := range cases {
+		kind, _ := classifyEntry(tc.name)
+		if kind != tc.kind {
+			t.Errorf("classifyEntry(%q) kind = %v, want %v", tc.name, kind, tc.kind)
+		}
+		if got := kindDirName(kind); tc.kind != kindUnknown && got != strings.SplitN(tc.name, "/", 2)[0] {
+			t.Errorf("kindDirName(%v) = %q, want the subtree prefix", kind, got)
+		}
+	}
+	if got := kindDirName(kindUnknown); got != "" {
+		t.Errorf("kindDirName(kindUnknown) = %q, want empty", got)
+	}
+	if got := kindDirName(kindKnownFile); got != "" {
+		t.Errorf("kindDirName(kindKnownFile) = %q, want empty", got)
+	}
+}
+
+func TestWriteMirrorsNewSubtreesByteForByte(t *testing.T) {
+	bodies := map[string]string{ // archive entry name → body
+		"images/i.png":             "IMG",
+		"dumps/d.jsonl.zst":        "\x28\xb5\x2f\xfdraw-zstd",
+		"temp/scratch.bin":         "\x00\x01binary",
+		"temp/nested/a.txt":        "A",
+		"plans/plan-1.json":        `{"steps":[]}`,
+		"logs/session_s.log.zst":   "\x28\xb5\x2f\xfdraw-zstd-log",
+		"workspace/out/result.txt": "agent wrote this",
+	}
+	dirs := SourceDirs{
+		Images:    writeTree(t, map[string]string{"i.png": bodies["images/i.png"]}),
+		Dumps:     writeTree(t, map[string]string{"d.jsonl.zst": bodies["dumps/d.jsonl.zst"]}),
+		Temp:      writeTree(t, map[string]string{"scratch.bin": bodies["temp/scratch.bin"], "nested/a.txt": bodies["temp/nested/a.txt"]}),
+		Plans:     writeTree(t, map[string]string{"plan-1.json": bodies["plans/plan-1.json"]}),
+		Logs:      writeTree(t, map[string]string{"session_s.log.zst": bodies["logs/session_s.log.zst"]}),
+		Workspace: writeTree(t, map[string]string{"out/result.txt": bodies["workspace/out/result.txt"]}),
+	}
+
+	buf, warnings := writeArchiveToBuffer(t, fullSnapshot(t), dirs)
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	a, _ := openSnapshot(t, buf)
+	if len(a.Warnings()) != 0 {
+		t.Fatalf("new subtree entries must be known, got warnings: %v", a.Warnings())
+	}
+
+	m := a.Manifest()
+	if m.SchemaMinor != SchemaMinor {
+		t.Fatalf("manifest schema_minor = %d, want %d", m.SchemaMinor, SchemaMinor)
+	}
+	if m.Counts["temp_files"] != 2 || m.Counts["plans_files"] != 1 || m.Counts["logs_files"] != 1 || m.Counts["workspace_files"] != 1 {
+		t.Fatalf("subtree counts mismatch: %+v", m.Counts)
+	}
+
+	// Restore into fresh destinations under one containment root and compare
+	// byte-for-byte: mirrored payloads are raw bytes, never re-encoded.
+	root := t.TempDir()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("mkdir root: %v", err)
+	}
+	dst := func(sub string) string { return filepath.Join(root, "s", sub) }
+	restored, warnings, err := a.RestoreFiles(root, map[string]string{
+		ImagesDirName:    dst(ImagesDirName),
+		DumpsDirName:     dst(DumpsDirName),
+		TempDirName:      dst(TempDirName),
+		PlansDirName:     dst(PlansDirName),
+		LogsDirName:      dst(LogsDirName),
+		WorkspaceDirName: dst(WorkspaceDirName),
+	})
+	if err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected restore warnings: %v", warnings)
+	}
+	if restored != len(bodies) {
+		t.Fatalf("restored %d entries, want %d", restored, len(bodies))
+	}
+	for name, want := range bodies {
+		prefix, rel, _ := strings.Cut(name, "/")
+		got, err := os.ReadFile(filepath.Join(dst(prefix), filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read restored %s: %v", name, err)
+		}
+		if string(got) != want {
+			t.Fatalf("restored %s is not byte-identical: %q want %q", name, got, want)
+		}
+	}
+}
+
+// writeBareArchive builds a minimal archive carrying just a manifest and
+// session.json with the given manifest JSON — the open-time version-gate
+// tests' fixture.
+func writeBareArchive(t *testing.T, manifest string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	writeFile := func(name, body string) {
+		t.Helper()
+		f, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		if _, err := f.Write([]byte(body)); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	writeFile(ManifestFileName, manifest)
+	writeFile(SessionFileName, `{"name":"S","created_at":"2026-01-01T00:00:00Z"}`)
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestOpenAcceptsLegacyManifestWithoutMinor(t *testing.T) {
+	data := writeBareArchive(t, `{"schema_version":1,"counts":{}}`)
+	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	if m := a.Manifest(); m.SchemaMinor != 0 {
+		t.Fatalf("legacy manifest minor = %d, want 0", m.SchemaMinor)
+	}
+	for _, w := range a.Warnings() {
+		if strings.Contains(w, "newer than this build") {
+			t.Fatalf("legacy archive must not warn about the schema minor: %v", a.Warnings())
+		}
+	}
+}
+
+func TestOpenWarnsOnNewerMinor(t *testing.T) {
+	data := writeBareArchive(t, `{"schema_version":1,"schema_minor":2,"counts":{}}`)
+	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	found := false
+	for _, w := range a.Warnings() {
+		if strings.Contains(w, "minor 2") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("newer-minor warning missing: %v", a.Warnings())
 	}
 }

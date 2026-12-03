@@ -82,22 +82,42 @@ describe('inspectSessionArchive', () => {
       logSpy.mockRestore()
     }
   })
+
+  it('rejects an options block missing a v1.1 subtree flag', async () => {
+    const logSpy = vi.spyOn(logger, 'error').mockImplementation(() => {})
+    try {
+      const legacyOptions = { ...defaultExportOptions }
+      delete (legacyOptions as Record<string, unknown>).include_temp
+      rpcApp.InspectSessionArchive.mockResolvedValue({ ...VALID_INSPECT, options: legacyOptions })
+      await expect(inspectSessionArchive('/tmp/x.zip')).rejects.toThrow('invalid data')
+      expect(logSpy).toHaveBeenCalled()
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
 })
 
 describe('importSessionArchive', () => {
   it('passes a valid result through with warnings', async () => {
     rpcApp.ImportSessionArchive.mockResolvedValue({ session_id: 's-new', warnings: ['w1'] })
-    await expect(importSessionArchive('/tmp/x.zip', 'p1')).resolves.toEqual({ session_id: 's-new', warnings: ['w1'] })
-    expect(rpcApp.ImportSessionArchive).toHaveBeenCalledWith('/tmp/x.zip', 'p1')
+    await expect(importSessionArchive('/tmp/x.zip', 'p1', defaultExportOptions)).resolves.toEqual({ session_id: 's-new', warnings: ['w1'] })
+    expect(rpcApp.ImportSessionArchive).toHaveBeenCalledWith('/tmp/x.zip', 'p1', defaultExportOptions)
   })
 
   it('rejects a result without a session id', async () => {
     const logSpy = vi.spyOn(logger, 'error').mockImplementation(() => {})
     try {
       rpcApp.ImportSessionArchive.mockResolvedValue({ session_id: '' })
-      await expect(importSessionArchive('/tmp/x.zip', 'p1')).rejects.toThrow('invalid data')
+      await expect(importSessionArchive('/tmp/x.zip', 'p1', defaultExportOptions)).rejects.toThrow('invalid data')
     } finally {
       logSpy.mockRestore()
     }
+  })
+
+  it('refuses a selection missing an optional-part flag before any RPC', async () => {
+    const incomplete = { ...defaultExportOptions }
+    delete (incomplete as Record<string, unknown>).include_bookmarks
+    await expect(importSessionArchive('/tmp/x.zip', 'p1', incomplete)).rejects.toThrow('every optional-part flag')
+    expect(rpcApp.ImportSessionArchive).not.toHaveBeenCalled()
   })
 })

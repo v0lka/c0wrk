@@ -17,6 +17,8 @@ vi.mock('@/api/sessionTransfer', () => ({
   defaultExportOptions: {
     include_images: true, include_terminal: false, include_bookmarks: false,
     include_suggestions: false, include_dumps: false,
+    include_temp: false, include_plans: true, include_logs: false,
+    include_workspace: true,
   },
 }))
 vi.mock('@/api/projects', () => ({
@@ -50,6 +52,8 @@ const INSPECT = {
   options: {
     include_images: true, include_terminal: false, include_bookmarks: false,
     include_suggestions: false, include_dumps: false,
+    include_temp: false, include_plans: true, include_logs: false,
+    include_workspace: false,
   },
 }
 
@@ -138,7 +142,7 @@ describe('SessionImportDialog', () => {
       findButton('Import')!.click()
       await Promise.resolve()
     })
-    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p2')
+    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p2', INSPECT.options)
     expect(onImported).toHaveBeenCalledWith('new-s', 'p2')
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
@@ -161,7 +165,7 @@ describe('SessionImportDialog', () => {
       await Promise.resolve()
     })
     expect(createProjectMock).toHaveBeenCalledWith('Brand New', '')
-    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p-new')
+    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p-new', INSPECT.options)
     expect(onImported).toHaveBeenCalledWith('new-s', 'p-new')
   })
 
@@ -199,7 +203,7 @@ describe('SessionImportDialog', () => {
     // The first attempt's project is reused — no second create call.
     expect(createProjectMock).toHaveBeenCalledTimes(1)
     expect(addProjectMock).toHaveBeenCalledTimes(1)
-    expect(importMock).toHaveBeenLastCalledWith('/tmp/a.zip', 'p-new')
+    expect(importMock).toHaveBeenLastCalledWith('/tmp/a.zip', 'p-new', INSPECT.options)
     expect(onImported).toHaveBeenCalledWith('new-s', 'p-new')
   })
 
@@ -266,7 +270,7 @@ describe('SessionImportDialog', () => {
       findButton('Import')!.click()
       await Promise.resolve()
     })
-    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', '__no_project__')
+    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', '__no_project__', INSPECT.options)
     expect(createProjectMock).not.toHaveBeenCalled()
     expect(addProjectMock).not.toHaveBeenCalled()
     expect(onImported).toHaveBeenCalledWith('new-s', '__no_project__')
@@ -307,5 +311,144 @@ describe('SessionImportDialog', () => {
       await Promise.resolve()
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('review shows checkboxes only for the parts the archive carries', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue({
+      ...INSPECT,
+      counts: { messages: 3, tasks: 1, terminal: 2, bookmarks: 1, temp_files: 4 },
+      options: { ...INSPECT.options, include_terminal: true, include_bookmarks: true, include_temp: true },
+    })
+    renderDialog({})
+    await settle()
+
+    const block = document.querySelector('[data-testid="import-selection"]')!
+    const labels = Array.from(block.querySelectorAll('span.text-sm')).map((s) => s.textContent)
+    // Present parts render: tables via their counts, temp via temp_files.
+    expect(labels).toContain('Images')
+    expect(labels).toContain('Terminal history')
+    expect(labels).toContain('Bookmarks')
+    expect(labels).toContain('Temp files')
+    // Parts the archive does not carry render no checkbox.
+    expect(labels).not.toContain('LLM dumps')
+    expect(labels).not.toContain('Prompt suggestions')
+    expect(labels).not.toContain('Orchestrator plans')
+    expect(labels).not.toContain('Session log')
+    expect(labels).not.toContain('Workspace files')
+    // Counters render from the manifest counts; the core (messages/tasks)
+    // stays in the summary card, never a checkbox.
+    expect(block.textContent).toContain('2 commands')
+    expect(block.textContent).toContain('4 files')
+    expect(labels).not.toContain('Messages')
+    expect(labels).not.toContain('Tasks')
+  })
+
+  it('unchecking a part drops it from the import payload', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue({
+      ...INSPECT,
+      counts: { messages: 3, tasks: 1, terminal: 2 },
+      options: { ...INSPECT.options, include_terminal: true },
+    })
+    importMock.mockResolvedValue({ session_id: 'new-s' })
+    renderDialog({})
+    await settle()
+
+    // The archive's pre-check state seeds the checkboxes — terminal on.
+    const terminalBox = Array.from(document.querySelectorAll('input[type="checkbox"]')).find(
+      (el) => el.closest('label')?.textContent?.includes('Terminal history'),
+    ) as HTMLInputElement | undefined
+    expect(terminalBox?.checked).toBe(true)
+
+    await act(async () => {
+      terminalBox!.click()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p2', { ...INSPECT.options, include_terminal: false })
+  })
+
+  it('archive workspace files stay hidden on a real-project target and never ride the payload', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue({
+      ...INSPECT,
+      counts: { messages: 3, tasks: 1, workspace_files: 2 },
+      options: { ...INSPECT.options, include_workspace: true },
+    })
+    importMock.mockResolvedValue({ session_id: 'new-s' })
+    renderDialog({})
+    await settle()
+
+    // The picker flow targets real projects only — no workspace row.
+    expect(document.body.textContent).not.toContain('Workspace files')
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p2', { ...INSPECT.options, include_workspace: false })
+  })
+
+  it('a CHAT fixed target shows the workspace checkbox and honors unchecking', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue({
+      ...INSPECT,
+      counts: { messages: 3, tasks: 1, workspace_files: 2 },
+      options: { ...INSPECT.options, include_workspace: true },
+    })
+    importMock.mockResolvedValue({ session_id: 'new-s' })
+    renderDialog({ fixedProjectId: '__no_project__' })
+    await settle()
+
+    const block = document.querySelector('[data-testid="import-selection"]')!
+    expect(block.textContent).toContain('Workspace files')
+    expect(block.textContent).toContain('2 files')
+    const workspaceBox = Array.from(block.querySelectorAll('input[type="checkbox"]')).find(
+      (el) => el.closest('label')?.textContent?.includes('Workspace files'),
+    ) as HTMLInputElement | undefined
+    expect(workspaceBox?.checked).toBe(true)
+
+    await act(async () => {
+      workspaceBox!.click()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', '__no_project__', { ...INSPECT.options, include_workspace: false })
+  })
+
+  it('a re-picked archive re-seeds the selection from its own manifest', async () => {
+    pickMock.mockRejectedValueOnce(new Error('dialog failed'))
+    renderDialog({})
+    await settle()
+    expect(document.body.textContent).toContain('dialog failed')
+
+    pickMock.mockResolvedValue('/tmp/b.zip')
+    inspectMock.mockResolvedValue({
+      ...INSPECT,
+      session_name: 'Second Archive',
+      counts: { messages: 2, tasks: 0, terminal: 1, logs_files: 3 },
+      options: { ...INSPECT.options, include_terminal: true, include_logs: true },
+    })
+    await act(async () => {
+      findButton('Choose another file…')!.click()
+      await Promise.resolve()
+    })
+    await settle()
+
+    // The second archive's manifest seeds the selection: terminal renders
+    // CHECKED (the shared defaults keep it off), logs appears via its
+    // logs_files count.
+    const terminalBox = Array.from(document.querySelectorAll('input[type="checkbox"]')).find(
+      (el) => el.closest('label')?.textContent?.includes('Terminal history'),
+    ) as HTMLInputElement | undefined
+    expect(terminalBox?.checked).toBe(true)
+    expect(document.body.textContent).toContain('3 files')
+    expect(document.body.textContent).toContain('Second Archive')
   })
 })

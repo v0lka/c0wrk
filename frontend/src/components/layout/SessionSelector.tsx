@@ -369,6 +369,8 @@ export function SessionSelector() {
         onConfirm={actions.confirmBlockedDelete}
         onCancel={actions.cancelBlockedDelete}
       />
+      {/* No chatSurface here: the workspace mirror is CHAT-only and a CODE
+          session has no isolated workspace to export. */}
       <SessionExportDialog
         sessionId={exportTarget?.id ?? null}
         sessionName={exportTarget?.name ?? ""}

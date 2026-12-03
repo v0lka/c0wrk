@@ -13,6 +13,10 @@ export interface SessionExportOptions {
   include_bookmarks: boolean
   include_suggestions: boolean
   include_dumps: boolean
+  include_temp: boolean
+  include_plans: boolean
+  include_logs: boolean
+  include_workspace: boolean
 }
 
 export const defaultExportOptions: SessionExportOptions = {
@@ -21,6 +25,10 @@ export const defaultExportOptions: SessionExportOptions = {
   include_bookmarks: false,
   include_suggestions: false,
   include_dumps: false,
+  include_temp: false,
+  include_plans: true,
+  include_logs: false,
+  include_workspace: true,
 }
 
 /** The import dialog's summary card (backend SessionArchiveInspect). */
@@ -50,7 +58,11 @@ function isSessionExportOptions(v: unknown): v is SessionExportOptions {
     typeof o.include_terminal === 'boolean' &&
     typeof o.include_bookmarks === 'boolean' &&
     typeof o.include_suggestions === 'boolean' &&
-    typeof o.include_dumps === 'boolean'
+    typeof o.include_dumps === 'boolean' &&
+    typeof o.include_temp === 'boolean' &&
+    typeof o.include_plans === 'boolean' &&
+    typeof o.include_logs === 'boolean' &&
+    typeof o.include_workspace === 'boolean'
   )
 }
 
@@ -117,9 +129,18 @@ export async function inspectSessionArchive(archivePath: string): Promise<Sessio
   return result
 }
 
-export async function importSessionArchive(archivePath: string, projectId: string): Promise<SessionImportResult> {
+/** Import selection: the same optional-parts flags the export dialog uses.
+ *  The fork-parity core (messages, tasks, work_dirs, review) has no flag —
+ *  it always imports; everything unchecked here is skipped (optional tables
+ *  land zero rows, mirrored subtrees are never written to disk). */
+export type SessionImportSelection = SessionExportOptions
+
+export async function importSessionArchive(archivePath: string, projectId: string, selection: SessionExportOptions): Promise<SessionImportResult> {
+  if (!isSessionExportOptions(selection)) {
+    throw new Error('importSessionArchive: selection must carry every optional-part flag')
+  }
   const app = getApp()
-  const result = await app.ImportSessionArchive(archivePath, projectId)
+  const result = await app.ImportSessionArchive(archivePath, projectId, selection)
   if (!isSessionImportResult(result)) {
     logger.error('importSessionArchive: unexpected response shape', result)
     throw new Error('importSessionArchive: backend returned invalid data')

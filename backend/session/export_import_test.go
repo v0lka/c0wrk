@@ -154,7 +154,7 @@ func exportImportRoundtrip(ctx context.Context, t *testing.T, store *SQLiteSessi
 		t.Fatalf("ExportSnapshot: %v", err)
 	}
 	var buf bytes.Buffer
-	if _, warnings, err := sessionexport.WriteArchive(&buf, snap, imagesDir, dumpsDir); err != nil {
+	if _, warnings, err := sessionexport.WriteArchive(&buf, snap, sessionexport.SourceDirs{Images: imagesDir, Dumps: dumpsDir}); err != nil {
 		t.Fatalf("WriteArchive: %v", err)
 	} else if len(warnings) != 0 {
 		t.Fatalf("unexpected archive warnings: %v", warnings)

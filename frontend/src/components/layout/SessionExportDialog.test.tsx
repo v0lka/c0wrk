@@ -16,13 +16,20 @@ import { defaultExportOptions } from '@/api/sessionTransfer'
 
 const mountedRoots: Root[] = []
 
-function renderDialog(open: boolean, onOpenChange: (o: boolean) => void): Root {
+function renderDialog(open: boolean, onOpenChange: (o: boolean) => void, chatSurface = true): Root {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   mountedRoots.push(root)
   act(() => {
-    root.render(<SessionExportDialog sessionId={open ? 's1' : null} sessionName="My Session" onOpenChange={onOpenChange} />)
+    root.render(
+      <SessionExportDialog
+        sessionId={open ? 's1' : null}
+        sessionName="My Session"
+        chatSurface={chatSurface}
+        onOpenChange={onOpenChange}
+      />,
+    )
   })
   return root
 }
@@ -48,12 +55,35 @@ afterEach(() => {
 })
 
 describe('SessionExportDialog', () => {
-  it('renders five option checkboxes with images on and the rest off', () => {
+  it('renders nine option checkboxes on the CHAT surface with the documented defaults', () => {
     renderDialog(true, () => {})
     const boxes = checkboxes()
-    expect(boxes).toHaveLength(5)
-    const states = boxes.map((b) => b.checked)
-    expect(states).toEqual([defaultExportOptions.include_images, false, false, false, false])
+    expect(boxes).toHaveLength(9)
+    // images, orchestrator plans and the CHAT workspace default on; the
+    // rest off.
+    expect(boxes.map((b) => b.checked)).toEqual([
+      defaultExportOptions.include_images,
+      defaultExportOptions.include_terminal,
+      defaultExportOptions.include_bookmarks,
+      defaultExportOptions.include_suggestions,
+      defaultExportOptions.include_dumps,
+      defaultExportOptions.include_temp,
+      defaultExportOptions.include_plans,
+      defaultExportOptions.include_logs,
+      defaultExportOptions.include_workspace,
+    ])
+    // The four subtree mirrors render with their hints.
+    const body = document.body.textContent ?? ''
+    for (const label of ['Temp files', 'Orchestrator plans', 'Session log', 'Workspace files']) {
+      expect(body).toContain(label)
+    }
+    expect(body).toContain('isolated workspace')
+  })
+
+  it('hides the workspace checkbox off the CHAT surface', () => {
+    renderDialog(true, () => {}, false)
+    expect(checkboxes()).toHaveLength(8)
+    expect(document.body.textContent ?? '').not.toContain('Workspace files')
   })
 
   it('exports with the chosen options and closes after a successful write', async () => {
@@ -78,6 +108,16 @@ describe('SessionExportDialog', () => {
       findButton('Close')!.click()
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('forces the hidden workspace option off on a CODE-surface export', async () => {
+    exportMock.mockResolvedValue('/tmp/session.zip')
+    renderDialog(true, () => {}, false)
+    await act(async () => {
+      findButton('Export…')!.click()
+      await Promise.resolve()
+    })
+    expect(exportMock).toHaveBeenCalledWith('s1', { ...defaultExportOptions, include_workspace: false })
   })
 
   it('closes quietly when the native save dialog is cancelled', async () => {

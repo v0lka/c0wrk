@@ -19,17 +19,20 @@ import (
 )
 
 // WriteArchive serializes snap into w as the ADR-140 ZIP layout, mirroring
-// the images/ and dumps/ subtrees when the manifest's options request them
-// and the source directories are non-empty. Source files are read no-follow;
-// a symlink entry is skipped with a warning, never dereferenced (the fork's
-// image-copy rule). Returns the uncompressed bytes written plus non-fatal
-// warnings; a cap breach fails the whole write.
-func WriteArchive(w io.Writer, snap *Snapshot, imagesDir, dumpsDir string) (written int64, warnings []string, err error) {
+// the on-disk subtrees named in dirs (images/, dumps/, temp/, plans/, logs/,
+// workspace/) when the manifest's options request them and the source
+// directories are non-empty. Source files are read no-follow; a symlink
+// entry is skipped with a warning, never dereferenced (the fork's
+// image-copy rule). Mirrored bytes travel verbatim — compressed log/dump
+// artifacts are never re-encoded. Returns the uncompressed bytes written
+// plus non-fatal warnings; a cap breach fails the whole write.
+func WriteArchive(w io.Writer, snap *Snapshot, dirs SourceDirs) (written int64, warnings []string, err error) {
 	if snap == nil {
 		return 0, nil, errors.New("snapshot is required")
 	}
 	opts := snap.Manifest.Options
 	snap.Manifest.SchemaVersion = SchemaVersion
+	snap.Manifest.SchemaMinor = SchemaMinor
 	snap.Manifest.ExportedAt = time.Now().UTC().Format(time.RFC3339)
 	snap.Manifest.Counts = map[string]int{
 		"messages":    len(snap.Messages),
@@ -42,6 +45,25 @@ func WriteArchive(w io.Writer, snap *Snapshot, imagesDir, dumpsDir string) (writ
 	}
 	if snap.Review != nil {
 		snap.Manifest.Counts["review_comments"] = len(snap.Review.Comments)
+	}
+	// Mirrored-subtree file counts (the import dialog's availability hints)
+	// must be in the manifest entry, which is written first, so they are
+	// pre-counted with the same regular-file/no-symlink rule mirrorTree
+	// applies. A file that vanishes between count and mirror fails the whole
+	// write, so a successful archive carries exact counts.
+	for _, c := range []struct {
+		requested bool
+		src       string
+		key       string
+	}{
+		{opts.IncludeTemp, dirs.Temp, "temp_files"},
+		{opts.IncludePlans, dirs.Plans, "plans_files"},
+		{opts.IncludeLogs, dirs.Logs, "logs_files"},
+		{opts.IncludeWorkspace, dirs.Workspace, "workspace_files"},
+	} {
+		if c.requested {
+			snap.Manifest.Counts[c.key] = countTreeFiles(c.src)
+		}
 	}
 
 	zw := zip.NewWriter(w)
@@ -160,16 +182,25 @@ func WriteArchive(w io.Writer, snap *Snapshot, imagesDir, dumpsDir string) (writ
 		}
 	}
 
-	if opts.IncludeImages {
-		var werr error
-		warnings, werr = appendMirror(warnings, imagesDir, ImagesDirName, writeEntry)
-		if werr != nil {
-			return written, warnings, werr
+	// Mirrored subtrees, gated by their options: each is mirrored only when
+	// its option is on (appendMirror no-ops on an empty source path).
+	for _, m := range []struct {
+		requested bool
+		src       string
+		prefix    string
+	}{
+		{opts.IncludeImages, dirs.Images, ImagesDirName},
+		{opts.IncludeDumps, dirs.Dumps, DumpsDirName},
+		{opts.IncludeTemp, dirs.Temp, TempDirName},
+		{opts.IncludePlans, dirs.Plans, PlansDirName},
+		{opts.IncludeLogs, dirs.Logs, LogsDirName},
+		{opts.IncludeWorkspace, dirs.Workspace, WorkspaceDirName},
+	} {
+		if !m.requested {
+			continue
 		}
-	}
-	if opts.IncludeDumps {
 		var werr error
-		warnings, werr = appendMirror(warnings, dumpsDir, DumpsDirName, writeEntry)
+		warnings, _, werr = appendMirror(warnings, m.src, m.prefix, writeEntry)
 		if werr != nil {
 			return written, warnings, werr
 		}
@@ -181,15 +212,40 @@ func WriteArchive(w io.Writer, snap *Snapshot, imagesDir, dumpsDir string) (writ
 	return written, warnings, nil
 }
 
-// appendMirror mirrors one directory subtree into the archive under prefix.
-func appendMirror(warnings []string, src, prefix string, writeEntry func(name string, encode func(io.Writer) error) error) ([]string, error) {
-	more, err := mirrorTree(src, func(rel string, data []byte) error {
+// appendMirror mirrors one directory subtree into the archive under prefix,
+// returning the count of mirrored files alongside the warnings.
+func appendMirror(warnings []string, src, prefix string, writeEntry func(name string, encode func(io.Writer) error) error) (warningsOut []string, count int, err error) {
+	more, mirrorErr := mirrorTree(src, func(rel string, data []byte) error {
+		count++
 		return writeEntry(prefix+"/"+rel, func(w io.Writer) error {
 			_, werr := w.Write(data)
 			return werr
 		})
 	})
-	return append(warnings, more...), err
+	return append(warnings, more...), count, mirrorErr
+}
+
+// countTreeFiles counts the regular, non-symlink files mirrorTree would
+// mirror under src, without reading their contents. A missing or empty
+// directory counts zero; symlinks are excluded exactly like mirrorTree
+// skips them (WalkDir never follows symlinks, and a symlinked root yields a
+// non-regular entry). Walk errors are tolerated: the count is advisory, and
+// any file mirrorTree itself cannot read fails the whole write below.
+func countTreeFiles(src string) int {
+	if src == "" {
+		return 0
+	}
+	if _, err := os.Lstat(src); err != nil {
+		return 0
+	}
+	n := 0
+	_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Type().IsRegular() {
+			n++
+		}
+		return nil
+	})
+	return n
 }
 
 type countingWriter struct {
@@ -298,8 +354,32 @@ const (
 	kindKnownFile entryKind = iota // manifest/table files at the archive root
 	kindImages                     // images/<rel> — the session images store
 	kindDumps                      // dumps/<rel> — the LLM dump subtree
+	kindTemp                       // temp/<rel> — the session temp subtree
+	kindPlans                      // plans/<rel> — the orchestrator plan dumps
+	kindLogs                       // logs/<rel> — the session log subtree
+	kindWorkspace                  // workspace/<rel> — a CHAT session's isolated workspace
 	kindUnknown                    // tolerated at open, warned, ignored on import
 )
+
+// kindDirName maps a mirrored-subtree kind back to its archive prefix
+// ("" for kinds that are not mirrored subtrees).
+func kindDirName(kind entryKind) string {
+	switch kind {
+	case kindImages:
+		return ImagesDirName
+	case kindDumps:
+		return DumpsDirName
+	case kindTemp:
+		return TempDirName
+	case kindPlans:
+		return PlansDirName
+	case kindLogs:
+		return LogsDirName
+	case kindWorkspace:
+		return WorkspaceDirName
+	}
+	return ""
+}
 
 func classifyEntry(name string) (kind entryKind, rel string) {
 	if !strings.Contains(name, "/") {
@@ -311,11 +391,20 @@ func classifyEntry(name string) (kind entryKind, rel string) {
 		}
 		return kindUnknown, name
 	}
-	if r, ok := strings.CutPrefix(name, ImagesDirName+"/"); ok {
-		return kindImages, r
-	}
-	if r, ok := strings.CutPrefix(name, DumpsDirName+"/"); ok {
-		return kindDumps, r
+	for _, m := range []struct {
+		prefix string
+		kind   entryKind
+	}{
+		{ImagesDirName + "/", kindImages},
+		{DumpsDirName + "/", kindDumps},
+		{TempDirName + "/", kindTemp},
+		{PlansDirName + "/", kindPlans},
+		{LogsDirName + "/", kindLogs},
+		{WorkspaceDirName + "/", kindWorkspace},
+	} {
+		if r, ok := strings.CutPrefix(name, m.prefix); ok {
+			return m.kind, r
+		}
 	}
 	return kindUnknown, name
 }
@@ -397,7 +486,7 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 		return nil, fmt.Errorf("%w: archive schema %d, build schema %d",
 			ErrUnsupportedSchema, a.manifest.SchemaVersion, SchemaVersion)
 	}
-	if a.manifest.SchemaMinor > 0 {
+	if a.manifest.SchemaMinor > SchemaMinor {
 		a.warnings = append(a.warnings, fmt.Sprintf(
 			"archive schema minor %d is newer than this build understands; unknown additions are ignored",
 			a.manifest.SchemaMinor))
@@ -418,6 +507,20 @@ func (a *Archive) Manifest() Manifest { return a.manifest }
 
 // Warnings returns the non-fatal observations collected at open/parse time.
 func (a *Archive) Warnings() []string { return a.warnings }
+
+// HasSubtree reports whether the archive carries at least one entry under
+// the named mirrored-subtree prefix (ImagesDirName, DumpsDirName, …). The
+// import RPC uses it to warn about a skipped subtree only when the archive
+// actually carried content for it.
+func (a *Archive) HasSubtree(dir string) bool {
+	prefix := dir + "/"
+	for _, f := range a.zr.File {
+		if strings.HasPrefix(f.Name, prefix) {
+			return true
+		}
+	}
+	return false
+}
 
 func (a *Archive) entry(name string) (*zip.File, error) {
 	for _, f := range a.zr.File {
@@ -559,11 +662,15 @@ func (a *Archive) Snapshot() (snapshot *Snapshot, err error) {
 	return snap, nil
 }
 
-// RestoreFiles writes the archive's images/ and dumps/ entries under the
-// given destination directories (created on demand, contained by root).
-// Per-entry failures warn and continue — restore degrades to placeholders,
-// matching the fork's best-effort image copy.
-func (a *Archive) RestoreFiles(root, dstImagesDir, dstDumpsDir string) (restored int, warnings []string, err error) {
+// RestoreFiles writes the archive's mirrored subtrees under the destinations
+// in dsts, keyed by subtree name (ImagesDirName, DumpsDirName, TempDirName,
+// PlansDirName, LogsDirName, WorkspaceDirName). Destinations are created on
+// demand and contained by root; a missing or empty destination skips its
+// subtree — the import side's selectivity mechanism (an archive may carry a
+// workspace/ subtree a CODE target has no destination for). Per-entry
+// failures warn and continue — restore degrades to placeholders, matching
+// the fork's best-effort image copy.
+func (a *Archive) RestoreFiles(root string, dsts map[string]string) (restored int, warnings []string, err error) {
 	for _, f := range a.zr.File {
 		if strings.HasSuffix(f.Name, "/") {
 			continue
@@ -573,13 +680,7 @@ func (a *Archive) RestoreFiles(root, dstImagesDir, dstDumpsDir string) (restored
 			return restored, warnings, err
 		}
 		kind, rel := classifyEntry(name)
-		if kind != kindImages && kind != kindDumps {
-			continue
-		}
-		dst := dstImagesDir
-		if kind == kindDumps {
-			dst = dstDumpsDir
-		}
+		dst := dsts[kindDirName(kind)]
 		if dst == "" {
 			continue
 		}

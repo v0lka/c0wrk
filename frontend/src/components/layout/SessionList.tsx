@@ -249,6 +249,7 @@ export function SessionList() {
       <SessionExportDialog
         sessionId={exportTarget?.id ?? null}
         sessionName={exportTarget?.name ?? ""}
+        chatSurface
         onOpenChange={(o) => {
           if (!o) setExportTarget(null);
         }}

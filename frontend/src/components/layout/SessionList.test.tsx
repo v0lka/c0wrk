@@ -63,6 +63,8 @@ const { transferMocks } = vi.hoisted(() => ({
     defaultExportOptions: {
       include_images: true, include_terminal: false, include_bookmarks: false,
       include_suggestions: false, include_dumps: false,
+      include_temp: false, include_plans: true, include_logs: false,
+      include_workspace: true,
     },
   },
 }))
@@ -142,6 +144,8 @@ const INSPECT = {
   options: {
     include_images: true, include_terminal: false, include_bookmarks: false,
     include_suggestions: false, include_dumps: false,
+    include_temp: false, include_plans: true, include_logs: false,
+    include_workspace: false,
   },
 }
 
@@ -337,7 +341,9 @@ describe('SessionList export/import (experimental gate, ADR-140)', () => {
     await settle()
     // The import lands in No Project — the caller-fixed target, not the
     // name-matched real project — and the fresh session becomes active.
-    expect(transferMocks.importSessionArchive).toHaveBeenCalledWith('/tmp/a.zip', '__no_project__')
+    // The archive carries no workspace part, so the selection payload is
+    // exactly the archive's manifest options.
+    expect(transferMocks.importSessionArchive).toHaveBeenCalledWith('/tmp/a.zip', '__no_project__', INSPECT.options)
     expect(sessionMocks.selectSession).toHaveBeenCalledWith('imp-1', '__no_project__')
   })
 })

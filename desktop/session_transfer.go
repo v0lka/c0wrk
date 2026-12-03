@@ -12,8 +12,9 @@ import (
 )
 
 // ExportSession opens the native save dialog (the SaveMessageAsMarkdown
-// contract: default directory, ResolveWritePath overwrite guard, "" on
-// cancel) and writes the session archive to the chosen path. This must
+// contract: default directory, overwrite guard, "" on cancel), resolving the
+// chosen path through ResolveZipWritePath so the archive keeps its .zip name
+// instead of gaining the markdown extension. This must
 // remain on App — it requires the Wails context, and the native dialog is
 // itself the user's consent for the write; the experimental gate lives on
 // the backend writer. See specs/decisions/140-session-export-import.md.
@@ -45,7 +46,7 @@ func (a *App) ExportSession(sessionID string, opts sessionexport.Options) (strin
 		return "", nil
 	}
 
-	path, err = savedialog.ResolveWritePath(path)
+	path, err = savedialog.ResolveZipWritePath(path)
 	if err != nil {
 		return "", err
 	}

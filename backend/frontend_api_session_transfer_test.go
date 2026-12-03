@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"database/sql"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/review"
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/backend/sessionexport"
+	"github.com/v0lka/c0wrk/core"
 )
 
 // transferHarness wires a FrontendAPI with real stores for the export/import
@@ -132,18 +134,61 @@ func (h *transferHarness) seedDumpsDir(t *testing.T) string {
 	return dir
 }
 
+// seedSubtreeDir creates a subtree under the source session's on-disk store
+// with one real file; name is one of the sessionexport subtree constants.
+func (h *transferHarness) seedSubtreeDir(t *testing.T, name string) string {
+	t.Helper()
+	var dir string
+	switch name {
+	case sessionexport.TempDirName:
+		dir = config.SessionTempDir(h.api.agentDir, h.projectID, h.sessionID)
+	case sessionexport.PlansDirName:
+		dir = config.SessionPlansDir(h.api.agentDir, h.projectID, h.sessionID)
+	case sessionexport.LogsDirName:
+		dir = config.SessionLogsDir(h.api.agentDir, h.projectID, h.sessionID)
+	default:
+		t.Fatalf("unsupported subtree %q", name)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir %s dir: %v", name, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+"-file.bin"), []byte(name+"-payload"), 0o644); err != nil {
+		t.Fatalf("write test %s file: %v", name, err)
+	}
+	return dir
+}
+
+// seedOptionalTables writes one terminal command, one bookmark and one prompt
+// suggestion into the source session.
+func (h *transferHarness) seedOptionalTables(t *testing.T) {
+	t.Helper()
+	if err := h.api.store.SaveTerminalCommand(h.ctx, h.sessionID, "go test ./backend"); err != nil {
+		t.Fatalf("SaveTerminalCommand: %v", err)
+	}
+	if _, err := h.api.store.SaveBookmark(h.ctx, session.SessionBookmark{
+		SessionID: h.sessionID, EventKey: "history-1", Title: "kept",
+	}); err != nil {
+		t.Fatalf("SaveBookmark: %v", err)
+	}
+	if _, err := h.api.store.SavePromptSuggestions(h.ctx, []core.PromptSuggestion{{
+		SessionID: h.sessionID, Kind: core.SuggestionKindNextTask, Text: "follow up",
+	}}); err != nil {
+		t.Fatalf("SavePromptSuggestions: %v", err)
+	}
+}
+
 func TestSessionTransferRefusesWhenGateClosed(t *testing.T) {
 	h := newTransferHarness(t, false)
 
 	if _, err := h.api.InspectSessionArchive("whatever.zip"); err == nil {
 		t.Fatal("inspect must refuse while the experimental gate is off")
 	}
-	if _, err := h.api.ImportSessionArchive("whatever.zip", h.projectID); err == nil {
+	if _, err := h.api.ImportSessionArchive("whatever.zip", h.projectID, sessionexport.Options{}); err == nil {
 		t.Fatal("import must refuse while the experimental gate is off")
 	}
 	// The newly-permitted No Project target is gated identically — the gate
 	// fires before any project resolution (ADR-140 Decision 8).
-	if _, err := h.api.ImportSessionArchive("whatever.zip", project.NoProjectID); err == nil {
+	if _, err := h.api.ImportSessionArchive("whatever.zip", project.NoProjectID, sessionexport.Options{}); err == nil {
 		t.Fatal("import into No Project must refuse while the experimental gate is off")
 	}
 	if _, err := h.api.SessionExportFileName(h.sessionID); err == nil {
@@ -207,7 +252,7 @@ func TestImportSessionArchiveEndToEnd(t *testing.T) {
 		t.Fatalf("ExportSessionToFile: %v", err)
 	}
 
-	result, err := h.api.ImportSessionArchive(dest, h.secondID)
+	result, err := h.api.ImportSessionArchive(dest, h.secondID, sessionexport.Options{IncludeImages: true})
 	if err != nil {
 		t.Fatalf("ImportSessionArchive: %v", err)
 	}
@@ -265,7 +310,7 @@ func TestImportSessionArchiveIntoNoProject(t *testing.T) {
 	if _, err := h.api.projectManager.EnsureNoProject(); err != nil {
 		t.Fatalf("EnsureNoProject: %v", err)
 	}
-	result, err := h.api.ImportSessionArchive(dest, project.NoProjectID)
+	result, err := h.api.ImportSessionArchive(dest, project.NoProjectID, sessionexport.Options{IncludeImages: true, IncludeDumps: true})
 	if err != nil {
 		t.Fatalf("ImportSessionArchive into No Project: %v", err)
 	}
@@ -366,7 +411,7 @@ func TestSessionExportChatSourceImages(t *testing.T) {
 	// The export collected the CHAT session's images from
 	// projects/__no_project__/<id>/images: importing the archive into a
 	// real project restores their bytes.
-	result, err := h.api.ImportSessionArchive(dest, h.secondID)
+	result, err := h.api.ImportSessionArchive(dest, h.secondID, sessionexport.Options{IncludeImages: true})
 	if err != nil {
 		t.Fatalf("ImportSessionArchive: %v", err)
 	}
@@ -386,7 +431,7 @@ func TestImportSessionArchiveRejectsUnknownProject(t *testing.T) {
 	if err := h.api.ExportSessionToFile(h.sessionID, sessionexport.Options{}, dest); err != nil {
 		t.Fatalf("ExportSessionToFile: %v", err)
 	}
-	_, err := h.api.ImportSessionArchive(dest, "no-such-project")
+	_, err := h.api.ImportSessionArchive(dest, "no-such-project", sessionexport.Options{})
 	if err == nil {
 		t.Fatal("expected unknown-project refusal")
 	}
@@ -440,5 +485,241 @@ func TestSessionExportSanitizesFileName(t *testing.T) {
 	}
 	if !utf8.ValidString(name) {
 		t.Fatalf("truncated name is not valid UTF-8: %q", name)
+	}
+}
+
+// TestImportSessionArchiveSelectionFiltersTables verifies the store-level
+// effect of the import selection: unchecked optional tables land zero rows
+// while checked ones transfer, and the fork-parity core is never filterable
+// (it has no selection flag at all).
+func TestImportSessionArchiveSelectionFiltersTables(t *testing.T) {
+	h := newTransferHarness(t, true)
+	h.seedOptionalTables(t)
+
+	dest := filepath.Join(t.TempDir(), "session.zip")
+	opts := sessionexport.Options{
+		IncludeTerminal:    true,
+		IncludeBookmarks:   true,
+		IncludeSuggestions: true,
+	}
+	if err := h.api.ExportSessionToFile(h.sessionID, opts, dest); err != nil {
+		t.Fatalf("ExportSessionToFile: %v", err)
+	}
+	inspect, err := h.api.InspectSessionArchive(dest)
+	if err != nil {
+		t.Fatalf("InspectSessionArchive: %v", err)
+	}
+	if inspect.Counts["terminal"] != 1 || inspect.Counts["bookmarks"] != 1 || inspect.Counts["suggestions"] != 1 {
+		t.Fatalf("archive must carry one row per optional table: %+v", inspect.Counts)
+	}
+
+	// Everything unchecked: the optional tables are absent from the imported
+	// session at the store level, while the core (messages) still imports.
+	result, err := h.api.ImportSessionArchive(dest, h.secondID, sessionexport.Options{})
+	if err != nil {
+		t.Fatalf("ImportSessionArchive (nothing optional): %v", err)
+	}
+	ctx := h.ctx
+	terminal, err := h.api.store.LoadTerminalCommands(ctx, result.SessionID, 100)
+	if err != nil {
+		t.Fatalf("LoadTerminalCommands: %v", err)
+	}
+	if len(terminal) != 0 {
+		t.Fatalf("unchecked terminal table imported %d rows, want 0", len(terminal))
+	}
+	bookmarks, err := h.api.store.ListBookmarks(ctx, result.SessionID)
+	if err != nil {
+		t.Fatalf("ListBookmarks: %v", err)
+	}
+	if len(bookmarks) != 0 {
+		t.Fatalf("unchecked bookmarks table imported %d rows, want 0", len(bookmarks))
+	}
+	suggestions, err := h.api.store.ListPromptSuggestions(ctx, result.SessionID)
+	if err != nil {
+		t.Fatalf("ListPromptSuggestions: %v", err)
+	}
+	if len(suggestions) != 0 {
+		t.Fatalf("unchecked suggestions table imported %d rows, want 0", len(suggestions))
+	}
+	messages, err := h.api.store.LoadMessages(ctx, result.SessionID)
+	if err != nil {
+		t.Fatalf("LoadMessages (core must always import): %v", err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("core messages = %d, want 1 (core is never filterable)", len(messages))
+	}
+
+	// Everything checked: all three optional tables transfer.
+	result, err = h.api.ImportSessionArchive(dest, h.secondID, opts)
+	if err != nil {
+		t.Fatalf("ImportSessionArchive (all optional): %v", err)
+	}
+	terminal, err = h.api.store.LoadTerminalCommands(ctx, result.SessionID, 100)
+	if err != nil {
+		t.Fatalf("LoadTerminalCommands: %v", err)
+	}
+	if len(terminal) != 1 || terminal[0].Command != "go test ./backend" {
+		t.Fatalf("checked terminal rows = %+v, want the seeded command", terminal)
+	}
+	bookmarks, err = h.api.store.ListBookmarks(ctx, result.SessionID)
+	if err != nil {
+		t.Fatalf("ListBookmarks: %v", err)
+	}
+	if len(bookmarks) != 1 || bookmarks[0].Title != "kept" {
+		t.Fatalf("checked bookmark rows = %+v, want the seeded bookmark", bookmarks)
+	}
+	suggestions, err = h.api.store.ListPromptSuggestions(ctx, result.SessionID)
+	if err != nil {
+		t.Fatalf("ListPromptSuggestions: %v", err)
+	}
+	if len(suggestions) != 1 || suggestions[0].Text != "follow up" {
+		t.Fatalf("checked suggestion rows = %+v, want the seeded suggestion", suggestions)
+	}
+}
+
+// TestImportSessionArchiveSelectionSkipsSubtrees verifies that an unchecked
+// mirrored subtree is never restored to disk, while a checked one is.
+func TestImportSessionArchiveSelectionSkipsSubtrees(t *testing.T) {
+	h := newTransferHarness(t, true)
+	h.seedImagesDir(t)
+	for _, name := range []string{sessionexport.TempDirName, sessionexport.PlansDirName, sessionexport.LogsDirName} {
+		h.seedSubtreeDir(t, name)
+	}
+
+	dest := filepath.Join(t.TempDir(), "session.zip")
+	opts := sessionexport.Options{
+		IncludeImages: true,
+		IncludeTemp:   true,
+		IncludePlans:  true,
+		IncludeLogs:   true,
+	}
+	if err := h.api.ExportSessionToFile(h.sessionID, opts, dest); err != nil {
+		t.Fatalf("ExportSessionToFile: %v", err)
+	}
+
+	// Only images selected: temp/plans/logs entries must not materialize.
+	result, err := h.api.ImportSessionArchive(dest, h.secondID, sessionexport.Options{IncludeImages: true})
+	if err != nil {
+		t.Fatalf("ImportSessionArchive: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(config.SessionImagesDir(h.api.agentDir, h.secondID, result.SessionID), "tool-abc.png")); err != nil || string(data) != "PNGDATA" {
+		t.Fatalf("checked images subtree must restore: %v (%q)", err, data)
+	}
+	sessionDir := config.SessionDir(h.api.agentDir, h.secondID, result.SessionID)
+	for _, name := range []string{sessionexport.TempDirName, sessionexport.PlansDirName, sessionexport.LogsDirName} {
+		skipped := filepath.Join(sessionDir, name, name+"-file.bin")
+		if _, err := os.Stat(skipped); !os.IsNotExist(err) {
+			t.Fatalf("unchecked %s subtree must not restore (%s exists: %v)", name, skipped, err)
+		}
+	}
+
+	// Everything selected: all four subtrees restore.
+	result, err = h.api.ImportSessionArchive(dest, h.secondID, opts)
+	if err != nil {
+		t.Fatalf("ImportSessionArchive (all selected): %v", err)
+	}
+	sessionDir = config.SessionDir(h.api.agentDir, h.secondID, result.SessionID)
+	for _, name := range []string{sessionexport.TempDirName, sessionexport.PlansDirName, sessionexport.LogsDirName} {
+		restored := filepath.Join(sessionDir, name, name+"-file.bin")
+		data, err := os.ReadFile(restored)
+		if err != nil || string(data) != name+"-payload" {
+			t.Fatalf("checked %s subtree must restore byte-identically: %v (%q)", name, err, data)
+		}
+	}
+}
+
+// TestImportSessionArchiveWorkspaceSelection verifies the workspace special
+// case: a workspace/ subtree restores only into a No Project (CHAT) target —
+// into the fresh session's isolated workspace — while a CODE target warns
+// and skips without failing the import.
+func TestImportSessionArchiveWorkspaceSelection(t *testing.T) {
+	h := newTransferHarness(t, true)
+	if _, err := h.api.projectManager.EnsureNoProject(); err != nil {
+		t.Fatalf("EnsureNoProject: %v", err)
+	}
+	// A CHAT source session whose isolated workspace carries one file.
+	const chatID = "chat-workspace-source"
+	if err := h.api.store.SaveSession(h.ctx, session.SessionInfo{
+		ID:        chatID,
+		ProjectID: project.NoProjectID,
+		Name:      "Chat Workspace Source",
+		CreatedAt: "2026-01-03T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("failed to create CHAT session: %v", err)
+	}
+	if err := h.api.store.SaveMessage(h.ctx, session.ChatMessage{
+		SessionID: chatID, Role: "user", Content: "workspace hello",
+		Metadata: []byte("{}"), CreatedAt: "2026-01-03T00:00:01Z",
+	}); err != nil {
+		t.Fatalf("failed to save CHAT message: %v", err)
+	}
+	srcWorkspace := config.NoProjectSessionWorkspace(h.api.agentDir, chatID)
+	if err := os.MkdirAll(filepath.Join(srcWorkspace, "notes"), 0o755); err != nil {
+		t.Fatalf("mkdir source workspace: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcWorkspace, "notes", "idea.md"), []byte("IDEA"), 0o644); err != nil {
+		t.Fatalf("write workspace file: %v", err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "chat-workspace.zip")
+	if err := h.api.ExportSessionToFile(chatID, sessionexport.Options{IncludeWorkspace: true}, dest); err != nil {
+		t.Fatalf("ExportSessionToFile: %v", err)
+	}
+
+	// CODE target: the workspace selection is skipped with a warning and the
+	// archive's workspace entries never materialize in the project tree.
+	result, err := h.api.ImportSessionArchive(dest, h.secondID, sessionexport.Options{IncludeWorkspace: true})
+	if err != nil {
+		t.Fatalf("ImportSessionArchive into CODE with workspace: %v", err)
+	}
+	found := false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "workspace entries skipped: project sessions have no isolated workspace") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("CODE import must warn about skipped workspace entries, got %v", result.Warnings)
+	}
+	sessionDir := config.SessionDir(h.api.agentDir, h.secondID, result.SessionID)
+	_ = filepath.WalkDir(sessionDir, func(p string, _ fs.DirEntry, _ error) error {
+		if strings.HasSuffix(p, "idea.md") {
+			t.Fatalf("workspace entry materialized inside the CODE project tree: %s", p)
+		}
+		return nil
+	})
+
+	// CHAT target with the workspace selected: the entries land in the fresh
+	// session's isolated workspace, which the eager creation left intact.
+	result, err = h.api.ImportSessionArchive(dest, project.NoProjectID, sessionexport.Options{IncludeWorkspace: true})
+	if err != nil {
+		t.Fatalf("ImportSessionArchive into No Project with workspace: %v", err)
+	}
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "workspace entries skipped") {
+			t.Fatalf("CHAT import must not skip workspace entries, got %v", result.Warnings)
+		}
+	}
+	chatWorkspace := config.NoProjectSessionWorkspace(h.api.agentDir, result.SessionID)
+	if info, err := os.Stat(chatWorkspace); err != nil || !info.IsDir() {
+		t.Fatalf("imported CHAT workspace missing: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(chatWorkspace, "notes", "idea.md"))
+	if err != nil || string(data) != "IDEA" {
+		t.Fatalf("workspace entry must restore into the fresh CHAT workspace: %v (%q)", err, data)
+	}
+
+	// CHAT target with the workspace unchecked: no entries restore, but the
+	// session's own isolated workspace is still created eagerly.
+	result, err = h.api.ImportSessionArchive(dest, project.NoProjectID, sessionexport.Options{})
+	if err != nil {
+		t.Fatalf("ImportSessionArchive into No Project without workspace: %v", err)
+	}
+	chatWorkspace = config.NoProjectSessionWorkspace(h.api.agentDir, result.SessionID)
+	if info, err := os.Stat(chatWorkspace); err != nil || !info.IsDir() {
+		t.Fatalf("unchecked workspace must still create the session workspace: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(chatWorkspace, "notes", "idea.md")); !os.IsNotExist(err) {
+		t.Fatalf("unchecked workspace entries must not restore: %v", err)
 	}
 }
