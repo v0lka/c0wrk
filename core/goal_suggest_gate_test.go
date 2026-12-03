@@ -8,13 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/prompts"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // stubGoalSuggestionProposer records the proposal and returns scripted answers.
@@ -244,7 +244,7 @@ func TestRunGoalSuggestionGate_Outcomes(t *testing.T) {
 func TestRunGoalLoopRouted_DeriveFailureFork(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	routing := &router.RoutingDecision{Domain: router.DomainCode, Complexity: 3}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, deriveFailed, err := o.runGoalLoopRouted(
 		context.Background(), "implement the feature", HandleOptions{}, bb,
@@ -362,7 +362,7 @@ func newGoalSuggestionBiasOrchestrator(t *testing.T, capture *biasCaptureLLM) *O
 			Verification: "off",
 		},
 	}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -374,8 +374,8 @@ func newGoalSuggestionBiasOrchestrator(t *testing.T, capture *biasCaptureLLM) *O
 	o.SetGoalProposer(&mockProposer{response: tools.GoalProposalResponse{
 		Decision: "approve", Condition: "the review comes back clean", Verify: "re-run the review and find nothing",
 	}})
-	o.goalTurnRunner = func(context.Context, int, string, orchestration.Blackboard, []sdktools.ToolDescriptor, string, []llm.Message, conductorDeps) (int, *orchestration.ExecutionResult, error) {
-		return 0, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusPaused}, nil
+	o.goalTurnRunner = func(context.Context, int, string, conductor.Blackboard, []sdktools.ToolDescriptor, string, []llm.Message, conductorDeps) (int, *conductor.ExecutionResult, error) {
+		return 0, &conductor.ExecutionResult{Status: conductor.ExecutionStatusPaused}, nil
 	}
 	return o
 }
@@ -423,7 +423,7 @@ func TestDeriveGoal_NoAcceptedSuggestion_KeepsPublishedDirective(t *testing.T) {
 
 	ctx := sdktools.WithWorkspacePath(context.Background(), t.TempDir())
 	gs, err := o.deriveGoal(ctx, "polish the code until the review is clean",
-		orchestration.NewMapBlackboard(), nil, o.buildConductorDeps(nil, nil))
+		conductor.NewMapBlackboard(), nil, o.buildConductorDeps(nil, nil))
 	if err != nil {
 		t.Fatalf("deriveGoal failed: %v", err)
 	}

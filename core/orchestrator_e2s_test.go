@@ -6,16 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/v0lka/c0wrk/core/router"
 	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/e2s"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ----------------------------------------------------------------------------
@@ -89,7 +90,7 @@ func (s *e2sCheckpointStore) load(taskID string) *e2s.E2SState {
 // it, so checkpoint persistence (pause/resume) can be exercised.
 func newE2STestOrchestrator(mockLLM *mockLLMCaller, registry *sdktools.ToolRegistry, emitter Emitter, store TaskPersistence) *Orchestrator {
 	deps := OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -101,9 +102,9 @@ func newE2STestOrchestrator(mockLLM *mockLLMCaller, registry *sdktools.ToolRegis
 		deps.Emitter = emitter
 	}
 	if store != nil {
-		deps.BBFactory = func(taskID string) orchestration.Blackboard {
+		deps.BBFactory = func(taskID string) conductor.Blackboard {
 			return &testPersistableBlackboard{
-				MapBlackboard: orchestration.NewMapBlackboard(),
+				MapBlackboard: conductor.NewMapBlackboard(),
 				taskID:        taskID,
 				store:         store,
 			}
@@ -356,7 +357,7 @@ func TestHandleMessage_E2S_SkipsRoutingAndConductor(t *testing.T) {
 	})
 
 	t.Run("finish answer becomes the successful result", func(t *testing.T) {
-		if result == nil || result.Status != orchestration.ExecutionStatusSuccess {
+		if result == nil || result.Status != conductor.ExecutionStatusSuccess {
 			t.Fatalf("HandleResult.Status = %+v, want success", result)
 		}
 		if result.Output != "e2s finished the task" {
@@ -410,7 +411,7 @@ func TestHandleMessage_E2S_ErrorKindReachesHostEmitter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HandleMessage failed: %v", err)
 	}
-	if result.Status != orchestration.ExecutionStatusSuccess {
+	if result.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("HandleResult.Status = %+v, want success (the rejected action is an observation, not a run failure)", result)
 	}
 
@@ -586,8 +587,8 @@ func TestE2SStepLimitStaysResumable(t *testing.T) {
 	if !e2sStatusResumable(domain) {
 		t.Errorf("domain status %q must be resumable", domain)
 	}
-	if got := e2sExecutionStatus(&e2s.Result{Status: e2s.RunStatusStepLimit}); got != orchestration.ExecutionStatusPartial {
-		t.Errorf("step-limit execution status = %q, want %q", got, orchestration.ExecutionStatusPartial)
+	if got := e2sExecutionStatus(&e2s.Result{Status: e2s.RunStatusStepLimit}); got != conductor.ExecutionStatusPartial {
+		t.Errorf("step-limit execution status = %q, want %q", got, conductor.ExecutionStatusPartial)
 	}
 }
 
@@ -642,7 +643,7 @@ func TestRunE2SLoop_DelegateActionFailsClosed(t *testing.T) {
 	})
 
 	t.Run("run continued and finished successfully", func(t *testing.T) {
-		if result == nil || result.Status != orchestration.ExecutionStatusSuccess {
+		if result == nil || result.Status != conductor.ExecutionStatusSuccess {
 			t.Fatalf("HandleResult.Status = %+v, want success (a rejected delegation is an observation, not a fatal error)", result)
 		}
 	})
@@ -703,7 +704,7 @@ func TestRunE2SLoop_PausePersistsSigmaAndResumeContinues(t *testing.T) {
 	}
 
 	t.Run("paused at the boundary with ExecutionStatusPaused", func(t *testing.T) {
-		if paused.Status != orchestration.ExecutionStatusPaused {
+		if paused.Status != conductor.ExecutionStatusPaused {
 			t.Fatalf("HandleResult.Status = %q, want paused", paused.Status)
 		}
 		if pbb, ok := paused.Blackboard.(*testPersistableBlackboard); ok && !pbb.paused {
@@ -753,7 +754,7 @@ func TestRunE2SLoop_PausePersistsSigmaAndResumeContinues(t *testing.T) {
 	})
 
 	t.Run("resumed run finishes successfully", func(t *testing.T) {
-		if resumed.Status != orchestration.ExecutionStatusSuccess {
+		if resumed.Status != conductor.ExecutionStatusSuccess {
 			t.Fatalf("resumed HandleResult.Status = %q, want success", resumed.Status)
 		}
 		if resumed.Output != "resumed and finished" {
@@ -813,7 +814,7 @@ func TestRunE2SLoop_ResumeWithImagesKeepsSigmaReachable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HandleMessage failed: %v", err)
 	}
-	if paused.Status != orchestration.ExecutionStatusPaused {
+	if paused.Status != conductor.ExecutionStatusPaused {
 		t.Fatalf("HandleResult.Status = %q, want paused", paused.Status)
 	}
 
@@ -1010,7 +1011,7 @@ func TestHandleMessage_E2S_MCPModeGating(t *testing.T) {
 			return e2sFinishResponse("mcp-e2s", "done"), nil
 		}}
 		deps := OrchestratorDeps{
-			Router:         newCoreRouter(mockLLM, 5),
+			Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 			LLM:            mockLLM,
 			ToolExec:       reg,
 			ToolRegistry:   reg,

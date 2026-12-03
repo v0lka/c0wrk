@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // planNormalizeCase is one normalizePlanDescription table row.
@@ -458,10 +458,10 @@ func TestNormalizePlanDescription_CleanInputNoOp(t *testing.T) {
 // payloads for assertion.
 type publishNormalizeEmitter struct {
 	mockEmitter
-	steps []orchestration.PlanStepEvent
+	steps []conductor.PlanStepEvent
 }
 
-func (e *publishNormalizeEmitter) PlanGenerated(_ int, steps []orchestration.PlanStepEvent) {
+func (e *publishNormalizeEmitter) PlanGenerated(_ int, steps []conductor.PlanStepEvent) {
 	e.steps = steps
 }
 
@@ -470,7 +470,7 @@ func (e *publishNormalizeEmitter) PlanGenerated(_ int, steps []orchestration.Pla
 // the PlanGenerated events, and the blackboard plan all carry the same
 // normalized text.
 func TestPublish_NormalizesPlanDescriptions(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	emitter := &publishNormalizeEmitter{}
 	p := &conductorPublisher{emitter: emitter, bb: bb, plansDir: t.TempDir()}
 

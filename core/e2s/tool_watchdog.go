@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ErrToolTimeout — a single action's tool call exceeded Config.ToolCallTimeout
@@ -154,7 +154,7 @@ func (l *Loop) executeToolCall(ctx context.Context, name string, input json.RawM
 
 // drainToolResult non-blockingly receives an already-delivered tool result so
 // a blocking arm honours a completion ready at the same instant it fires.
-func drainToolResult(done <-chan toolCallOutcome) (sdktools.ToolResult, bool, error) {
+func drainToolResult(done <-chan toolCallOutcome) (result sdktools.ToolResult, ok bool, err error) {
 	select {
 	case out := <-done:
 		return out.result, true, out.err

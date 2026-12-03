@@ -24,14 +24,14 @@ Planning and delegation are **orthogonal** mechanisms:
 | `reflect` tool | `core/tools` | Conductor | Invoke the Reflector on the current trajectory or a sub-task trajectory |
 | `DelegationRegistry` | `core/tools` | `delegate`, `cancel_delegation`, `wait_for_one`, `wait_for_all` (via context); the `finish` join guard reads it through `orchestration.PendingDelegations` | Track active/completed delegations for one Conductor run; `StateChanged()` broadcasts every settle to the wait tools |
 | `DelegationLauncher` | `core/tools` | `delegate` tool (via context; implemented by `conductorLauncher`) | Builds and runs the subagents of a delegate call |
-| `RunSubAgent` / `RunSubAgentsParallel` | `github.com/v0lka/sp4rk/agent` | `core/conductor.go` (`conductorLauncher`) | Execute an isolated `Executor.Run` in a goroutine |
+| `RunSubAgent` / `RunSubAgentsParallel` | `github.com/v0lka/c0wrk/core/subagent` | `core/conductor.go` (`conductorLauncher`) | Execute an isolated `Executor.Run` in a goroutine |
 | `PlanStepExecutor` | `core/tools` | `execute_plan` tool (via context; implemented by `conductorLauncher`) | Execute the declared plan's steps in DAG order |
 | `PlanChecker` | `core/tools` | `delegate` tool | Reports whether a plan is declared (enforces orthogonality guard) |
 | `ReflectionRunner` | `core/tools` | `reflect` tool (via context; implemented by `conductorReflectionRunner`) | Runs a reflection over the current or a sub-task trajectory |
-| `Reflector.Reflect` | `github.com/v0lka/sp4rk/agent/reflector` | `core/conductor.go` (`conductorReflectionRunner`) | Produce a Reflection (root cause, action plan, suggested action) |
+| `Reflector.Reflect` | `github.com/v0lka/c0wrk/core/reflector` | `core/conductor.go` (`conductorReflectionRunner`) | Produce a Reflection (root cause, action plan, suggested action) |
 | `PlanPublisher` | `core/tools` | `declare_plan` tool (via context; implemented by `conductorPublisher`) | Serializes, persists, emits and blackboards the declared plan |
 | `SerializePlan` | `core` | `core/conductor.go` (`conductorPublisher.Publish`) | Serialize a Plan to markdown for UI display and plan-file persistence |
-| `Plan` / `PlanStep` | `github.com/v0lka/sp4rk/orchestration` | `core/conductor.go`, `core/plan_serializer.go` | DAG data structures; the wave loop selects ready steps itself, so `orchestration.FindReadySteps` stays unused in c0wrk |
+| `Plan` / `PlanStep` | `github.com/v0lka/c0wrk/core/conductor` | `core/conductor.go`, `core/plan_serializer.go` | DAG data structures; the wave loop selects ready steps itself, so `orchestration.FindReadySteps` stays unused in c0wrk |
 
 ## Initialization
 
@@ -320,7 +320,7 @@ Every row above except the `finish` join guard is tool-level, not a Go error ret
 - If you change paused-subagent checkpoint encoding or resume seeding, update `conductorLauncher.pausedCheckpoint` / `buildSubAgentTask`, the blackboard `StepResult` persistence, and [../domains/orchestration/delegation.md](../domains/orchestration/delegation.md).
 - If you add a new Conductor tool, tag it `ToolGroup: sdktools.GroupSystem` on its `BaseTool` (requires security review — it bypasses policy) and register it in `core/tools/builtin_registration.go`; registration alone puts it in the Conductor's tool set. Add its name to `conductorOnlyToolNames` in `core/conductor.go` when a subagent must not receive it, or to `goalModeTools` in `core/tools/registry.go` when it belongs to the goal loop only, then document it in this contract.
 - If you change the `declare_plan` event payload, the frontend plan panel ([../domains/frontend/events.md](../domains/frontend/events.md)) must be updated to match.
-- If you change the `Plan` / `PlanStep` struct in `github.com/v0lka/sp4rk/orchestration/types.go`, update `conductorPublisher.Publish` and `planStepsWellFormed` in `core/conductor.go` plus `core/plan_serializer.go` — the `core/tools` layer never imports `orchestration`, so `delegate` and `declare_plan` exchange `PlanTaskInput` and reach these types only through the injected `PlanPublisher` / `PlanStepExecutor`.
+- If you change the `Plan` / `PlanStep` struct in `github.com/v0lka/c0wrk/core/conductor/types.go`, update `conductorPublisher.Publish` and `planStepsWellFormed` in `core/conductor.go` plus `core/plan_serializer.go` — the `core/tools` layer never imports `orchestration`, so `delegate` and `declare_plan` exchange `PlanTaskInput` and reach these types only through the injected `PlanPublisher` / `PlanStepExecutor`.
 - If you change the `Reflector.Reflect` signature, update `conductorReflectionRunner` in `core/conductor.go` and the `core/tools.ReflectionRunner` shape the `reflect` tool calls.
 - If you remove or rename a system-group tool, update the "always available" invariants in [conductor.md](../domains/orchestration/conductor.md) and [delegation.md](../domains/orchestration/delegation.md).
 

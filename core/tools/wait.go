@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 const toolWaitDescription = `Purpose: pause the agent loop for a fixed number of seconds — a wall-clock wait that costs no shell call.

@@ -15,9 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ---------------------------------------------------------------------------
@@ -1756,9 +1757,9 @@ func TestRun_EditVerifyAppendedToObservation(t *testing.T) {
 	reg := &mockRegistry{}
 	loop := New(caller, reg, nil, Config{
 		Model: "m", Task: "t", Logger: slogDiscard(),
-		EditVerify: func(context.Context) agent.EditVerifyResult {
+		EditVerify: func(context.Context) sdkagent.EditVerifyResult {
 			atomic.AddInt32(&verifyRuns, 1)
-			return agent.EditVerifyResult{Output: "tests passed", ExitCode: 0}
+			return sdkagent.EditVerifyResult{Output: "tests passed", ExitCode: 0}
 		},
 	})
 	res, err := loop.Run(context.Background())

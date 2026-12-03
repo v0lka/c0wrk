@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 	wailsLogger "github.com/wailsapp/wails/v2/pkg/logger"
 )
 

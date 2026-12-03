@@ -11,7 +11,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // promptAutoWorkDirDescription is the description stamped on work-directory

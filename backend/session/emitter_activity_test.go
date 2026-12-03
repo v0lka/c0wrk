@@ -3,7 +3,7 @@ package session
 import (
 	"testing"
 
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // TestEventEmitterLastActivity_TracksLifecycleLabels verifies the activity
@@ -43,7 +43,7 @@ func TestEventEmitterLastActivity_TracksLifecycleLabels(t *testing.T) {
 		t.Errorf("after Retry: activity = %q, want %q", got, "Retrying (attempt 2/3)...")
 	}
 
-	emitter.Reflection(&orchestration.Reflection{Summary: "recovered"}, 1, 3)
+	emitter.Reflection(&conductor.Reflection{Summary: "recovered"}, 1, 3)
 	if got := emitter.LastActivity(); got != "Reflecting on results..." {
 		t.Errorf("after Reflection: activity = %q, want %q", got, "Reflecting on results...")
 	}

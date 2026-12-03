@@ -24,7 +24,7 @@ import (
 	"github.com/v0lka/c0wrk/core/updater"
 	"github.com/v0lka/c0wrk/core/vectorindex"
 	"github.com/v0lka/c0wrk/core/workspace"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // FrontendAPI holds state and methods that are exposed to the Wails frontend.

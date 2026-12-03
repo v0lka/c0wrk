@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/tools"
 )
 
 // This file holds the ModelProfiles INTEGRATION tests. Unlike the per-variant unit

@@ -15,8 +15,8 @@ Mechanical edit verification: after every successful `write_file` / `edit_file` 
 - `core/tools/registry_unattended.go` - `ToolRegistry.ExecuteUnattended` — the confirmation-free execution path with every hard security gate intact
 - `core/orchestrator.go` / `core/conductor.go` - plumbing into `OrchestratorDeps` / `conductorDeps` → sp4rk `agent.Executor.SetVerifyOnEdit`
 - `core/orchestrator_e2s.go` / `core/e2s/loop.go` - the E2S loop arms the same runner (`Config.EditVerify` / `Config.EditVerifyMaxChars`), debounced once per action whose dispatch contained a successful `write_file`/`edit_file`
-- sp4rk `agent/verify_on_edit.go` - SDK-side debounce, `EditVerifyResult`, `FormatVerifyNote` (rune-safe output truncation)
-- sp4rk `orchestration/conductor.go` - `ConductorConfig.VerifyOnEdit` wiring into the executor
+- `core/executor/verify_on_edit.go` - SDK-side debounce, `EditVerifyResult`, `FormatVerifyNote` (rune-safe output truncation)
+- `core/conductor/conductor.go` - `ConductorConfig.VerifyOnEdit` wiring into the executor
 - `core/prompts/orchestrator_system.md` / `core/prompts/orchestrator_lite.md` - the two "Edit → Verify Cycle" prompt sections instructing the model to fix failures before finishing
 
 ## Core Types

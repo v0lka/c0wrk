@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/embedding"
+	"github.com/v0lka/c0wrk/core/vectorindex/embedding"
 )
 
 // newMemFreeManager builds a Manager literal (the established test

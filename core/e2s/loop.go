@@ -13,10 +13,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/strutil"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/strutil"
+	sdktools "github.com/v0lka/fl1nt/tools"
 
 	"github.com/v0lka/c0wrk/core/modelprofiles"
 )
@@ -193,9 +194,9 @@ type Config struct {
 	// after any turn whose action (or batch sub-call) contains a successful
 	// write_file/edit_file it runs once and its note is appended to the
 	// observation (the executor's SetVerifyOnEdit hook).
-	EditVerify agent.EditVerifyRunner
+	EditVerify sdkagent.EditVerifyRunner
 	// EditVerifyMaxChars caps the injected verification output;
-	// <= 0 selects agent.DefaultVerifyOnEditCap.
+	// <= 0 selects sdkagent.DefaultVerifyOnEditCap.
 	EditVerifyMaxChars int
 	// ContextWindowTokens, when > 0, enables the flat per-request
 	// ContextFill emission (input tokens vs the window); zero disables it
@@ -331,7 +332,7 @@ type stepResult struct {
 }
 
 // Loop runs the E2S cycle on raw sp4rk primitives (llm.Caller + Registry +
-// Emitter) — deliberately without agent.Executor or the Conductor: every
+// Emitter) — deliberately without sdkagent.Executor or the Conductor: every
 // turn is a fresh one-shot dialog (O(1) in turns) and Σ evolves through the
 // domain merge operator (ApplyRawPatch). See specs/domains/e2s.md.
 type Loop struct {
@@ -813,7 +814,7 @@ func (l *Loop) dispatch(ctx context.Context, turn int, thought string, call Step
 					return agent.Step{}, dispatchErr
 				}
 				rawPreview = observation
-				editSucceeded = !isError && agent.IsFileEditTool(call.Action.Tool)
+				editSucceeded = !isError && sdkagent.IsFileEditTool(call.Action.Tool)
 			}
 		}
 	}
@@ -821,7 +822,7 @@ func (l *Loop) dispatch(ctx context.Context, turn int, thought string, call Step
 	// Verify-on-edit, debounced per action (the executor's per-response-group
 	// debounce): run once after this action's successful edit.
 	if editSucceeded && l.cfg.EditVerify != nil {
-		if note := agent.FormatVerifyNote(l.cfg.EditVerify(ctx), l.cfg.EditVerifyMaxChars); note != "" {
+		if note := sdkagent.FormatVerifyNote(l.cfg.EditVerify(ctx), l.cfg.EditVerifyMaxChars); note != "" {
 			observation += "\n\n" + note
 			if rawPreview != "" {
 				rawPreview += "\n\n" + note
@@ -839,7 +840,7 @@ func (l *Loop) dispatch(ctx context.Context, turn int, thought string, call Step
 	if l.cfg.ToolCache != nil && utf8.RuneCountInString(observation) > capChars {
 		meta := agent.ToolCacheMeta{Input: string(call.Action.Args)}
 		hash := l.cfg.ToolCache.Store(call.Action.Tool, observation, meta)
-		truncated += agent.FormatFragmentationNudge(hash, call.Action.Tool, 0)
+		truncated += sdkagent.FormatFragmentationNudge(hash, call.Action.Tool, 0)
 	}
 	// Wrapping is decided by TOOL CLASS (IsUntrusted), not result type: an
 	// untrusted tool's error diagnostic is attacker-influenceable too
@@ -1024,7 +1025,7 @@ func (l *Loop) dispatchBatch(ctx context.Context, args json.RawMessage) (batchOu
 		if subErr {
 			anyError = true
 			kind = joinBatchErrorKind(kind, subKind, true)
-		} else if agent.IsFileEditTool(sub.Tool) {
+		} else if sdkagent.IsFileEditTool(sub.Tool) {
 			editSucceeded = true
 		}
 		// Per-sub-result cache-on-truncate (ADR-083): an oversized sub-result
@@ -1037,7 +1038,7 @@ func (l *Loop) dispatchBatch(ctx context.Context, args json.RawMessage) (batchOu
 			if l.cfg.ToolCache != nil {
 				meta := agent.ToolCacheMeta{Input: string(sub.Input)}
 				hash := l.cfg.ToolCache.Store(sub.Tool, content, meta)
-				modelContent += agent.FormatFragmentationNudge(hash, sub.Tool, 0)
+				modelContent += sdkagent.FormatFragmentationNudge(hash, sub.Tool, 0)
 			}
 		}
 		if l.registry.IsToolUntrusted(sub.Tool) {

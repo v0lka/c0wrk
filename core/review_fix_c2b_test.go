@@ -19,12 +19,12 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // TestResume_RepeatedFailuresKeepFailedExchangeShape verifies finding [1]:
@@ -45,7 +45,7 @@ func TestResume_RepeatedFailuresKeepFailedExchangeShape(t *testing.T) {
 		{Role: "user", Content: "long running task"},
 		{Role: "assistant", Content: HistoryNoteFailed("first attempt failed")},
 	})
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("long running task")
 
 	for attempt := 1; attempt <= 3; attempt++ {
@@ -84,7 +84,7 @@ func TestResume_FailedResumeAfterPauseKeepsLoneUserAnchored(t *testing.T) {
 	o.SetConversationHistory([]llm.Message{
 		{Role: "user", Content: "paused task"},
 	})
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("paused task")
 
 	if _, err := o.Resume(context.Background(), bb, nil, "", nil, nil, ""); err == nil {
@@ -120,17 +120,17 @@ func (r *goalTurnVisionRecorder) run(
 	_ context.Context,
 	_ int,
 	message string,
-	_ orchestration.Blackboard,
+	_ conductor.Blackboard,
 	_ []sdktools.ToolDescriptor,
 	_ string,
 	_ []llm.Message,
 	deps conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	r.mu.Lock()
 	r.messages = append(r.messages, message)
 	r.blocks = append(r.blocks, deps.contentBlocks)
 	r.mu.Unlock()
-	return 0, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusPaused}, nil
+	return 0, &conductor.ExecutionResult{Status: conductor.ExecutionStatusPaused}, nil
 }
 
 func (r *goalTurnVisionRecorder) snapshot() (messages []string, blocks [][]llm.ContentBlock) {
@@ -247,7 +247,7 @@ func TestResumeWave_SummaryOmitsPreWaveSuccessfulSteps(t *testing.T) {
 
 	bb := newDelegSpecBB("task-wave-skip-summary", recStore)
 	bb.SetOriginalRequest("build the widget")
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "s1", Summary: "Do the groundwork", Description: "What: groundwork\nHow: tools\nWhere: repo\nAcceptance Criteria: done"},
 		{ID: "s2", Summary: "Wrap up", Description: "What: wrap\nHow: tools\nWhere: repo\nAcceptance Criteria: done", DependsOn: []string{"s1"}},
 	}})
@@ -261,7 +261,7 @@ func TestResumeWave_SummaryOmitsPreWaveSuccessfulSteps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 
@@ -335,7 +335,7 @@ func TestResumeWave_SettledReplayResolvesDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 

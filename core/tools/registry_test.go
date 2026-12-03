@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // ── Test doubles ──────────────────────────────────────────────────────────
@@ -132,12 +132,12 @@ func (p *scriptedJudgeProvider) callCount() int {
 	return p.calls
 }
 
-func newStrictJudge(response string, err error) (*sdktools.ToolJudge, *scriptedJudgeProvider) {
+func newStrictJudge(response string, err error) (*ToolJudge, *scriptedJudgeProvider) {
 	provider := &scriptedJudgeProvider{err: err}
 	if response != "" {
 		provider.response = &llm.ChatResponse{Message: llm.Message{Content: response}}
 	}
-	return sdktools.NewToolJudge(provider, nil, 1, nil), provider
+	return NewToolJudge(provider, nil, 1, nil), provider
 }
 
 // ── Registry basics ───────────────────────────────────────────────────────

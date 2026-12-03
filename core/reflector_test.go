@@ -2,9 +2,10 @@ package core
 
 import (
 	"context"
+	"github.com/v0lka/c0wrk/core/reflector"
 	"testing"
 
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // TestReflector_ImplementsInterface is kept here to ensure the adapter
@@ -19,7 +20,7 @@ func TestCoreReflector_CreatesValidReflector(t *testing.T) {
 		},
 	}
 
-	r := newCoreReflector(mock)
+	r := reflector.NewCore(mock)
 	if r == nil {
 		t.Fatal("newCoreReflector returned nil")
 	}

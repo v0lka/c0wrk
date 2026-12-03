@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/v0lka/c0wrk/backend/config"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // Manager provides high-level project lifecycle operations.

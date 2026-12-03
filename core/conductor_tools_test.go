@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agents"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agents"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // subagentToolSet builds a representative registry descriptor list spanning

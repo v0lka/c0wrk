@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // Event represents a structured event emitted during agent execution.
@@ -350,7 +350,7 @@ func (e *EventEmitter) Routing(mode, domain, complexity string) {
 }
 
 // PlanGenerated emits a plan generation event with initial progress info.
-func (e *EventEmitter) PlanGenerated(stepCount int, steps []orchestration.PlanStepEvent) {
+func (e *EventEmitter) PlanGenerated(stepCount int, steps []conductor.PlanStepEvent) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// Initialize plan progress tracking
@@ -894,7 +894,7 @@ func (e *EventEmitter) SubAgentPaused(stepID string, duration time.Duration) {
 }
 
 // Reflection emits a reflection event.
-func (e *EventEmitter) Reflection(reflection *orchestration.Reflection, attempt, maxAttempts int) {
+func (e *EventEmitter) Reflection(reflection *conductor.Reflection, attempt, maxAttempts int) {
 	e.log().Info("emitter: reflection completed",
 		"sessionID", e.sessionID,
 		"summary", reflection.Summary,

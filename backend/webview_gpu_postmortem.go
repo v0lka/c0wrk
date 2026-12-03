@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/backend/crashlog"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // Together the markers identify GDK's fatal Wayland EPROTO dispatch failure

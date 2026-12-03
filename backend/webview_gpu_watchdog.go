@@ -14,7 +14,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/crashlog"
 	"github.com/v0lka/c0wrk/core/instancelock"
 	"github.com/v0lka/c0wrk/core/shutdown"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // Set by the watchdog's relaunch on the child process; mainImpl consumes it

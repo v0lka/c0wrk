@@ -6,7 +6,7 @@ import (
 	"maps"
 	"time"
 
-	"github.com/v0lka/sp4rk/tools/mcp"
+	"github.com/v0lka/fl1nt/tools/mcp"
 )
 
 // ReconfigureMCP reconfigures the MCP gateway with the given config, starting

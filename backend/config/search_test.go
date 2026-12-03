@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/tools/builtins/websearch"
+	"github.com/v0lka/fl1nt/tools/builtins/websearch"
 )
 
 func TestValidateSearchBaseURL(t *testing.T) {

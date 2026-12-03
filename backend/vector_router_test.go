@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core/vectorindex"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // newRouterStuckManager returns a Manager whose service is never marked ready

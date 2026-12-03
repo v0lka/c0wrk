@@ -205,7 +205,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      # onnxruntime_go (transitive via sp4rk/embedding) is CGO-dependent, so the
+      # onnxruntime_go (direct via core/vectorindex/embedding) is CGO-dependent, so the
       # C toolchain (MinGW-w64 gcc, installed below) must be enabled for compile,
       # lint, test, and the wails build to succeed on Windows.
       CGO_ENABLED: "1"
@@ -322,7 +322,6 @@ jobs:
   # Dependency vulnerability gate: fails CI when a Go vulnerability from the
   # official database is reachable from this module's code. Run once, not
   # per-OS like the build/test matrix: scan results are OS/arch-independent.
-  # Mirrors the same gate in the sp4rk SDK CI.
   security:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

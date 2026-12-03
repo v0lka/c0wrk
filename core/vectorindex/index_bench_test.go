@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/embedding"
+	"github.com/v0lka/c0wrk/core/vectorindex/embedding"
 )
 
 const benchmarkCorpusFiles = 24

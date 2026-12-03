@@ -19,8 +19,8 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/core/markitdown"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // visionResolverStub returns a non-nil options resolver: the active model is

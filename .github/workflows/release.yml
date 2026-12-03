@@ -301,7 +301,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      # onnxruntime_go (transitive via sp4rk/embedding) is CGO-dependent, so the
+      # onnxruntime_go (direct via core/vectorindex/embedding) is CGO-dependent, so the
       # C toolchain (MinGW-w64 gcc, installed below) must be enabled for the
       # wails build to succeed on Windows.
       CGO_ENABLED: "1"

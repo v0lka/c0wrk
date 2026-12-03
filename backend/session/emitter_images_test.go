@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/backend/config"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // smallPNGBytes encodes a real 3×3 PNG through the standard library.

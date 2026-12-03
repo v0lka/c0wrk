@@ -7,9 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/v0lka/sp4rk/security"
-	"github.com/v0lka/sp4rk/strutil"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/security"
+	"github.com/v0lka/fl1nt/strutil"
+	sdktools "github.com/v0lka/fl1nt/tools"
 
 	"github.com/v0lka/c0wrk/core/prompts"
 )

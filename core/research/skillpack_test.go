@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/core/seedpack"
-	"github.com/v0lka/sp4rk/skills"
+	"github.com/v0lka/fl1nt/skills"
 )
 
 // expectedSkillNames is the canonical set bundled in the pack, sorted.

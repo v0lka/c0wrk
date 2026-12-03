@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/core/vectorindex/lexical"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 func largeIndexRows() []occurrenceRow {

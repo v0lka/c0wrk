@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
+	"github.com/v0lka/fl1nt/tools/builtins"
 
 	"github.com/v0lka/c0wrk/core/tools"
 )
@@ -187,8 +187,8 @@ func TestEditVerifyRunner_TimeoutClampedToBashMax(t *testing.T) {
 }
 
 func TestOrchestrator_VerifyOnEditForMode_Gates(t *testing.T) {
-	var runner agent.EditVerifyRunner = func(context.Context) agent.EditVerifyResult {
-		return agent.EditVerifyResult{}
+	var runner sdkagent.EditVerifyRunner = func(context.Context) sdkagent.EditVerifyResult {
+		return sdkagent.EditVerifyResult{}
 	}
 	o := &Orchestrator{verifyOnEdit: runner}
 

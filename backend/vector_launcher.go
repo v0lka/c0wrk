@@ -13,7 +13,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core/vectorindex"
-	"github.com/v0lka/sp4rk/embedding"
+	"github.com/v0lka/c0wrk/core/vectorindex/embedding"
 )
 
 // VectorIndexLauncherDeps carries the transport-neutral seams of the vector
@@ -191,7 +191,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	tokenizerPath := resolveModelPath("jina-v2-small-tokenizer.json", l.agentDir)
 	libraryPath := resolveONNXLibPath()
 
-	// Create embedder directly via github.com/v0lka/sp4rk/embedding.
+	// Create embedder directly via core/vectorindex/embedding.
 	if modelPath == "" || tokenizerPath == "" || libraryPath == "" {
 		log.Info("vector search disabled (model files not found)")
 		l.emit("vector_index:status", map[string]any{"available": false, "reason": "model files not found"})

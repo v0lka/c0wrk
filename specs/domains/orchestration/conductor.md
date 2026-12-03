@@ -1,18 +1,20 @@
 # Conductor
 
+> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+
 ## Role
 
 A single `Executor.Run` instance that owns a user task end-to-end, using the ReAct loop to think, call tools (including `delegate` for subagents and `declare_plan` for roadmaps), and finish. The Conductor is the only top-level execution entry point in the orchestration domain.
 
 ## Key Files
 
-- `core/conductor.go` — Conductor entry point (`RunConductor`): installs the system-prompt factory, injects the Delegation Registry + ChecklistGuard + the launcher/publisher/reflection/plan-checker handles into context, manages `inlineStepLifecycle`, and launches the sp4rk `orchestration.Conductor` that owns the `Executor.Run`; also hosts `conductorLauncher` (delegation and plan waves, `buildSubAgentTask`, `resolveTaskTools`)
+- `core/conductor.go` — Conductor entry point (`RunConductor`): installs the system-prompt factory, injects the Delegation Registry + ChecklistGuard + the launcher/publisher/reflection/plan-checker handles into context, manages `inlineStepLifecycle`, and launches the engine `conductor.Conductor` that owns the `Executor.Run`; also hosts `conductorLauncher` (delegation and plan waves, `buildSubAgentTask`, `resolveTaskTools`)
 - `core/tools/declare_step_complete.go` — `declare_step_complete` tool (inline plan-step completion signal)
 - `core/tools/execute_plan.go` — `execute_plan` tool (runs declared plan steps in DAG order)
-- `github.com/v0lka/sp4rk/agent/workspace.go` — `ChecklistGuardFunc` type + context helpers (`WithChecklistGuard`, `ChecklistGuardFromContext`)
-- `github.com/v0lka/sp4rk/tools/builtins/checklist.go` — `update_checklist` tool (consults `ChecklistGuardFunc` before emitting update)
+- `github.com/v0lka/fl1nt/agent (workspace context plumbing)` — `ChecklistGuardFunc` type + context helpers (`WithChecklistGuard`, `ChecklistGuardFromContext`)
+- `github.com/v0lka/fl1nt/tools/builtins/checklist.go` — `update_checklist` tool (consults `ChecklistGuardFunc` before emitting update)
 - `core/orchestrator_handle.go` — HandleMessage body that invokes the Conductor after routing
-- `github.com/v0lka/sp4rk/agent/executor.go` — `Executor.Run` (the ReAct loop; the Conductor is an Executor configured with Conductor-specific tools and prompt)
+- `core/executor/executor.go` — `Executor.Run` (the ReAct loop; the Conductor is an Executor configured with Conductor-specific tools and prompt)
 - `core/systemprompt.go` — `buildSystemPrompt` and Conductor-specific prompt sections
 - `core/prompts/shell_substitute.go` — `SubstituteShellTool` resolves the `{shell_tool}` placeholder in embedded prompt markdown to the active platform's shell-exec tool name (`bash_exec` on Unix, `posh_exec` on Windows); applied at each prompt-assembly call site so embedded prompts stay platform-agnostic raw templates
 - `core/tools/delegation_registry.go` — Delegation Registry injected into the Conductor context
@@ -61,16 +63,16 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │          delegate, declare_plan, execute_plan, reflect, cancel_delegation,
 │          wait_for_one, wait_for_all (delegation-settle waits, ADR-136)
 │
-├─ 3. Hand the ContextManager factory to the sp4rk Conductor
+├─ 3. Hand the ContextManager factory to the engine Conductor
 │     (ConductorConfig.ContextFactory via adaptContextFactory; the engine
 │     creates the ContextManager for the run)
 │
 ├─ 4. Inject Delegation Registry into context (both the c0wrk key and the
-│     sp4rk orchestration key the finish guard reads)
+│     engine context key the finish guard reads)
 │     (lives for the duration of this Conductor run)
 │
 ├─ 5. orchestration.NewConductor(cfg).Run(ctx, message, bb, availableTools,
-│     events, compactionStrategy) — the sp4rk Conductor creates and owns the
+│     events, compactionStrategy) — the engine Conductor creates and owns the
 │     single Executor.Run (cfg carries MaxSteps, the tool executor + registry,
 │     the context factory, ToolCache / PerToolTruncation, the circuit breaker,
 │     HITL, NonCacheableTools, ConversationHistory, ResumeSteps, PauseChecker,
@@ -91,7 +93,7 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     └─ Returns ExecutorResult { Output, Steps, Finished, AbortReason, Summary }
 │
 ├─ 6. On finish: the executor's finish guard (Executor.SetFinishGuard, set
-│     by the sp4rk Conductor) rejects finish while async delegations are
+│     by the engine Conductor) rejects finish while async delegations are
 │     pending; the executor injects a nudge and retries — finish is accepted
 │     only once each pending delegation completes or is cancelled via
 │     cancel_delegation (no implicit join: the model waits explicitly via
@@ -198,7 +200,7 @@ The Conductor's ReAct iteration limit is derived from routing complexity, not co
 
 ### Wrap-Up Nudge
 
-The Conductor inherits the engine's `handleWrapUpNudge` heuristic (`github.com/v0lka/sp4rk/agent`): as the ReAct loop approaches the step budget, a soft nudge is injected once to steer the agent toward wrapping up. It fires when `stepNum >= effectiveMaxSteps - 3` (and only when the budget is large enough: `effectiveMaxSteps > 3`), at most once per run:
+The Conductor inherits the engine's `handleWrapUpNudge` heuristic (`github.com/v0lka/c0wrk/core/executor`): as the ReAct loop approaches the step budget, a soft nudge is injected once to steer the agent toward wrapping up. It fires when `stepNum >= effectiveMaxSteps - 3` (and only when the budget is large enough: `effectiveMaxSteps > 3`), at most once per run:
 
 - **Default** (no recent productive mutations): a wrap-up message recommending the agent summarize and call `finish`, while leaving the door open to continue — if it does, `OnStepLimit` asks the user to extend the budget at the limit.
 - **Active progress** (a successful mutating tool call within a recent lookback window): a continuation-oriented variant that encourages completing the work in progress rather than abandoning it, again keeping the `OnStepLimit` path open.
@@ -229,10 +231,10 @@ The guard is consulted in `UpdateChecklistTool.Execute` after parsing succeeds a
 
 ## Error Handling
 
-- **LLM call failure** in the Conductor loop: propagated as an `Executor.Run` error; the sp4rk Conductor maps it to `ExecutionStatusFailed` and `persistTaskOutcome` marks the task failed (still resumable).
+- **LLM call failure** in the Conductor loop: propagated as an `Executor.Run` error; the engine Conductor maps it to `ExecutionStatusFailed` and `persistTaskOutcome` marks the task failed (still resumable).
 - **Delegation failure** (a subagent error, or `ExecutorResult.Finished` false): reported as TEXT inside the `delegate` tool result — a per-task `Status: failed` + `Error: <reason>` block plus a trailing note naming the failed ids — with `ToolResult.IsError` false and a nil tool error; the Conductor decides whether to retry, reflect, or finish. This replaces the prior outer retry loop.
 - **Context cancelled** (user pressed Stop): propagated immediately; pending async delegations are cancelled via context-tree cancellation.
-- **Conductor step limit reached without finish**: `ExecutorResult.Finished` is false, which the sp4rk Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (engine behavior, sp4rk [ADR-014](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/014-graceful-completion-at-budget-boundary.md)): when the boundary ends on a Deny (or an `OnStepLimit` callback failure) while a checklist-gate-intercepted finish left a guard-passed answer, the executor completes gracefully — `Finished: true` with that answer as the output and the checklist auto-closed — which maps to a normal success instead of a partial (see the sp4rk conductor spec's Error Handling and its executor spec § Checklist gate).
+- **Conductor step limit reached without finish**: `ExecutorResult.Finished` is false, which the engine Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (engine behavior, sp4rk [ADR-014](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/014-graceful-completion-at-budget-boundary.md)): when the boundary ends on a Deny (or an `OnStepLimit` callback failure) while a checklist-gate-intercepted finish left a guard-passed answer, the executor completes gracefully — `Finished: true` with that answer as the output and the checklist auto-closed — which maps to a normal success instead of a partial (see the engine conductor spec's Error Handling and its executor spec § Checklist gate).
 
 ## Invariants
 
@@ -245,12 +247,12 @@ The guard is consulted in `UpdateChecklistTool.Execute` after parsing succeeds a
 - The Model Profiles Lite swap only replaces the core directive; the injection-defense section is injected separately and UNCHANGED in both modes (strict constraint). The swap is gated on the Model Profiles master toggle (`model_profiles.enabled`) AND the active profile's `system_prompt.lite`, and never applies to specialized runs (e.g. goal derivation). See [../model-profiles.md](../model-profiles.md).
 - The Conductor context is isolated from subagent contexts: subagents carry their own `ContextManager`, and only their summaries return to the Conductor as tool results.
 - The Delegation Registry is scoped to a single Conductor run; it is injected into the context at launch and does not outlive the run.
-- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, set by the sp4rk Conductor) errors while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once each pending delegation completes or is cancelled via `cancel_delegation`; there is no implicit join — waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
+- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, set by the engine Conductor) errors while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once each pending delegation completes or is cancelled via `cancel_delegation`; there is no implicit join — waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
 - The Conductor never receives a fully-specified plan step as a task message (unlike the prior executor). Its task message is the user's original message plus routing context; decomposition is the Conductor's own decision via `delegate`.
 
 ## Related Specs
 
-- [sp4rk Conductor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md) — canonical engine Conductor (single-loop task owner)
+- [engine Conductor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md) — canonical engine Conductor (single-loop task owner)
 - [sp4rk Executor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — canonical ReAct loop primitive (circuit breakers, gates, truncation)
 - [README.md](README.md) — orchestration overview
 - [delegation.md](delegation.md) — delegate tool and Delegation Registry

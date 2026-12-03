@@ -1,16 +1,18 @@
 # Executor
 
+> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+
 ## Role
 
-The ReAct loop primitive (Thought → Action → Observation) is a **sp4rk engine** component. c0wrk does not reimplement it — `core/` launches `github.com/v0lka/sp4rk/agent.Executor.Run` in two roles: as the **Conductor** (top-level task owner) and as **subagents** (isolated loops launched by the `delegate` tool). The full loop semantics — circuit breakers, mutation/checklist gates, implicit-finish detection, two-stage truncation, `ToolResultCache`, `batch` interception — are documented canonically in [the sp4rk executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md).
+The ReAct loop primitive (Thought → Action → Observation) is a **c0wrk engine** component (forked from sp4rk, ADR-142). c0wrk does not reimplement it — `core/` launches `github.com/v0lka/c0wrk/core/executor.Executor.Run` in two roles: as the **Conductor** (top-level task owner) and as **subagents** (isolated loops launched by the `delegate` tool). The full loop semantics — circuit breakers, mutation/checklist gates, implicit-finish detection, two-stage truncation, `ToolResultCache`, `batch` interception — are documented canonically in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md).
 
 ## Key Files
 
 - `core/conductor.go` — Conductor entry point: builds system prompt + tool set, injects the Delegation Registry, launches an `Executor.Run` as the Conductor
-- `core/tools/delegate.go` — `delegate` tool: validates the batch and hands it to the `DelegationLauncher` in context; the subagent executors are built and launched by `conductorLauncher` (`core/conductor.go`) through `github.com/v0lka/sp4rk/agent.RunSubAgent`
+- `core/tools/delegate.go` — `delegate` tool: validates the batch and hands it to the `DelegationLauncher` in context; the subagent executors are built and launched by `conductorLauncher` (`core/conductor.go`) through `github.com/v0lka/c0wrk/core/executor.RunSubAgent`
 - `core/conductor.go` — `resolveTaskTools` (group-based subagent toolset resolution: `all` | `read-only` | group-token list; the `system` group is always included — ADR-024)
 
-Engine files (`github.com/v0lka/sp4rk/agent/executor.go`, `executor_run.go`, `subagent.go`, `events.go`, `github.com/v0lka/sp4rk/tools/builtins/batch.go`) are documented in [the sp4rk executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md).
+Engine files (`core/executor/executor.go`, `executor_run.go`, `subagent.go`, `events.go`, `github.com/v0lka/fl1nt/tools/builtins/batch.go`) are documented in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md).
 
 ## c0wrk Integration
 
@@ -30,7 +32,7 @@ The Executor is the same primitive in both cases. The difference is the tool set
 
 ### Non-Cacheable Meta-Tools (`AddNonCacheableTools`)
 
-c0wrk registers consumer-specific meta-tools (`delegate`, `cancel_delegation`, `declare_plan`, `execute_plan`, `reflect`, `declare_step_complete`, `ask_user`, `wait`, `wait_for_one`, `wait_for_all`) as non-cacheable via `Executor.AddNonCacheableTools`. Non-cacheable means EAGER caching is skipped (these results are small), not that they escape truncation: a non-cacheable result truncated at Stage 1 (per-tool line/byte limits) or Stage 2 (the token budget) is cached on demand and its hash rides the truncation notice, so the dropped portion stays recoverable via `tool_result_read`. The names are also passed to the sp4rk Conductor's `ConductorConfig.NonCacheableTools`. The default non-cacheable set (`tool_result_read`, `finish`, `update_checklist`, `store_fact`, `search_facts`, `read_step_output`, `list_step_outputs`, `read_final_result`, `read_attachment`, `batch`) is an engine concern — see the sp4rk executor spec.
+c0wrk registers consumer-specific meta-tools (`delegate`, `cancel_delegation`, `declare_plan`, `execute_plan`, `reflect`, `declare_step_complete`, `ask_user`, `wait`, `wait_for_one`, `wait_for_all`) as non-cacheable via `Executor.AddNonCacheableTools`. Non-cacheable means EAGER caching is skipped (these results are small), not that they escape truncation: a non-cacheable result truncated at Stage 1 (per-tool line/byte limits) or Stage 2 (the token budget) is cached on demand and its hash rides the truncation notice, so the dropped portion stays recoverable via `tool_result_read`. The names are also passed to the engine Conductor's `ConductorConfig.NonCacheableTools`. The default non-cacheable set (`tool_result_read`, `finish`, `update_checklist`, `store_fact`, `search_facts`, `read_step_output`, `list_step_outputs`, `read_final_result`, `read_attachment`, `batch`) is an engine concern — see the engine executor spec.
 
 ### Group-Based Subagent Toolsets
 
@@ -48,11 +50,11 @@ Mode-disabled tools are filtered out at selection time (`stripDisabled`): in No-
 
 The engine owns the mechanisms; c0wrk owns the wiring and the config surface:
 
-- **Per-tool-call ceiling** — `timeouts.toolCallTimeout` (seconds; default 300, `0` disables) reaches the main executor as `orchestration.ConductorConfig.ToolCallTimeout` and every subagent executor through `conductorLauncher.configureExecutor` → `Executor.SetToolCallTimeout`. An expiry ends the run with an error naming the tool that `errors.Is` matches against `agent.ErrToolTimeout` (the sp4rk Conductor maps it to `ExecutionStatusFailed`). The same value is mirrored onto the session tool registry so a user-confirmation wait is bounded just under the ceiling instead of tripping it.
-- **Exempt set** — `timeouts.toolCallTimeoutExemptTools` replaces the ceiling's exempt tool-NAME set wholesale (`Executor.SetToolCallTimeoutExempt`); leaving it unset keeps sp4rk's `agent.DefaultToolCallTimeoutExemptTools()` (`ask_user`, `declare_plan`, `execute_plan`, `propose_goal`, `delegate`, `wait`, `wait_for_one`, `wait_for_all`). The three wait tools are exempt UNCONDITIONALLY: sp4rk's `alwaysExemptWaitTools` keeps them out of the ceiling's reach regardless of the instance set, so no explicit list — not even an explicit empty "no exemptions" list — can make `wait(seconds > toolCallTimeout)` or a settle wait outliving the ceiling trip the executor watchdog; parking the loop on a wall-clock wait (up to the tools' own 600 s clamp) is their entire purpose, and a replacement set can only ADD exemptions for a host's own long-running tools. The E2S loop carries its own deliberately non-configurable exempt set (`ask_user`, `delegate`, `wait`).
+- **Per-tool-call ceiling** — `timeouts.toolCallTimeout` (seconds; default 300, `0` disables) reaches the main executor as `orchestration.ConductorConfig.ToolCallTimeout` and every subagent executor through `conductorLauncher.configureExecutor` → `Executor.SetToolCallTimeout`. An expiry ends the run with an error naming the tool that `errors.Is` matches against `agent.ErrToolTimeout` (the engine Conductor maps it to `ExecutionStatusFailed`). The same value is mirrored onto the session tool registry so a user-confirmation wait is bounded just under the ceiling instead of tripping it.
+- **Exempt set** — `timeouts.toolCallTimeoutExemptTools` replaces the ceiling's exempt tool-NAME set wholesale (`Executor.SetToolCallTimeoutExempt`); leaving it unset keeps the engine's `executor.DefaultToolCallTimeoutExemptTools()` (`ask_user`, `declare_plan`, `execute_plan`, `propose_goal`, `delegate`, `wait`, `wait_for_one`, `wait_for_all`). The three wait tools are exempt UNCONDITIONALLY: the engine's `alwaysExemptWaitTools` keeps them out of the ceiling's reach regardless of the instance set, so no explicit list — not even an explicit empty "no exemptions" list — can make `wait(seconds > toolCallTimeout)` or a settle wait outliving the ceiling trip the executor watchdog; parking the loop on a wall-clock wait (up to the tools' own 600 s clamp) is their entire purpose, and a replacement set can only ADD exemptions for a host's own long-running tools. The E2S loop carries its own deliberately non-configurable exempt set (`ask_user`, `delegate`, `wait`).
 - **Result cache and Stage-1 truncation** — one session-lifetime `agent.ToolResultCache` (TTL from `executor.tool_result_budget.cacheTTLSeconds`) is threaded as `ConductorConfig.ToolCache` and installed on subagents via `SetToolCache`; per-tool Stage-1 limits come from `toolLimits.perToolTruncation.<tool>` (`{maxLines, maxBytes}`) via `ConductorConfig.PerToolTruncation` / `SetPerToolTruncation`; the token budget rides `ConductorConfig.ToolResultBudget`.
 
-See [../tool-system/builtins.md](../tool-system/builtins.md) for the tool-side limits and [../../contracts/core-sp4rk.md](../../contracts/core-sp4rk.md) for the engine surface.
+See [../tool-system/builtins.md](../tool-system/builtins.md) for the tool-side limits and [../../contracts/core-fl1nt.md](../../contracts/core-fl1nt.md) for the engine surface.
 
 ### Model Profiles Loop Hardening (c0wrk threshold override)
 
@@ -60,15 +62,15 @@ When the active model profile's `loop_hardening` variant is on (master `model_pr
 
 ### Verify-on-Edit Mechanical Verification
 
-`executor.verify_on_edit` (see `config.example.yaml`) enables a post-write verification hook (engine primitive: sp4rk `agent/verify_on_edit.go`): after every **successful** `write_file` / `edit_file` in a CODE task, the executor runs the configured command (e.g. `go test ./...`, `npm test`) and injects its truncated output back into the agent context as a system observation — "edit → verify → result" instead of self-attested completion.
+`executor.verify_on_edit` (see `config.example.yaml`) enables a post-write verification hook (engine primitive: `core/executor/verify_on_edit.go`): after every **successful** `write_file` / `edit_file` in a CODE task, the executor runs the configured command (e.g. `go test ./...`, `npm test`) and injects its truncated output back into the agent context as a system observation — "edit → verify → result" instead of self-attested completion.
 
 - The command is ALWAYS taken from config, never from model output (hard security constraint — the model cannot choose what gets executed).
 - `ExecuteUnattended` keeps the hard security gates intact; the hook is purely observational.
 - CHAT mode and the goal loop are excluded; the hook only applies to the executor's edit path.
 
-## Engine Behavior (canonical in sp4rk)
+## Engine Behavior (canonical in c0wrk; the sp4rk spec is historical origin)
 
-The following are sp4rk engine primitives, documented in [the sp4rk executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — do not duplicate here:
+The following are sp4rk engine primitives, documented in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — do not duplicate here:
 
 - ReAct loop iteration, step limit, `HITLHandler.OnStepLimit` (AllowOnce/AllowMore/AllowAlways/Deny)
 - Circuit breakers (repeat, truncation, parse-error, schema-validation rejection, fruitless, same-tool)
@@ -81,9 +83,9 @@ The following are sp4rk engine primitives, documented in [the sp4rk executor spe
 ## Error Handling
 
 - Tool-call failure: the step records `IsError: true` with the failure text as its `Observation` (`agent.Step` carries no error value) and the loop continues; only a context error propagates out of the call.
-- Run failure (`Executor.Run` returns an error): the sp4rk Conductor maps it to `ExecutionStatusFailed` (`ExecutionStatusCancelled` on context cancellation, `ExecutionStatusPaused` on `agent.ErrPaused`); `persistTaskOutcome` marks the task failed, which stays resumable.
+- Run failure (`Executor.Run` returns an error): the engine Conductor maps it to `ExecutionStatusFailed` (`ExecutionStatusCancelled` on context cancellation, `ExecutionStatusPaused` on `agent.ErrPaused`); `persistTaskOutcome` marks the task failed, which stays resumable.
 - Context cancelled: propagates immediately; pending async delegations are cancelled via context-tree cancellation.
-- Step limit reached without finish: `ExecutorResult.Finished` is false, which the sp4rk Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (engine behavior): a budget-boundary deny/error that finds a guard-passed intercepted finish completes gracefully — `Finished: true` with that answer, mapped to a normal success (sp4rk [ADR-014](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/014-graceful-completion-at-budget-boundary.md); mechanics canonical in the sp4rk executor spec § Checklist gate).
+- Step limit reached without finish: `ExecutorResult.Finished` is false, which the engine Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (engine behavior): a budget-boundary deny/error that finds a guard-passed intercepted finish completes gracefully — `Finished: true` with that answer, mapped to a normal success (sp4rk [ADR-014](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/014-graceful-completion-at-budget-boundary.md); mechanics canonical in the engine executor spec § Checklist gate).
 
 ## Invariants
 

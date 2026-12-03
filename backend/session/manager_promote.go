@@ -8,7 +8,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // Drops the in-memory session without touching on-disk state (handles
@@ -59,7 +59,7 @@ func (m *Manager) EvictSessionCarryingAttachments(id string) (*PendingAttachment
 	// Capture staged attachments BEFORE any teardown, under the same m.mu
 	// hold that deletes the session (loss-proof ordering above).
 	snap := &PendingAttachmentSnapshot{
-		Docs:   make([]orchestration.Attachment, len(sess.pendingAttachments)),
+		Docs:   make([]conductor.Attachment, len(sess.pendingAttachments)),
 		Images: make([]ImageAttachment, len(sess.pendingImageAttachments)),
 	}
 	copy(snap.Docs, sess.pendingAttachments)

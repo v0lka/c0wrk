@@ -91,7 +91,7 @@ specs/
 │   └── workspace.md
 │
 ├── contracts/                      interfaces between layers
-│   ├── core-sp4rk.md
+│   ├── core-fl1nt.md
 │   ├── backend-core.md
 │   ├── desktop-frontend.md
 │   ├── event-catalog.md

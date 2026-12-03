@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/pathutil"
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 // noProjectID is the well-known identifier for the "No Project"

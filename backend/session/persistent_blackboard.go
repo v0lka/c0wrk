@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/fl1nt/agent"
 )
 
 // defaultPersistenceTimeout is the maximum time allowed for a single
@@ -29,16 +29,16 @@ const persistEnqueueRetryInterval = 5 * time.Millisecond
 // ---------------------------------------------------------------------------
 
 // compile-time checks
-var _ orchestration.Blackboard = (*PersistentBlackboard)(nil)
+var _ conductor.Blackboard = (*PersistentBlackboard)(nil)
 var _ core.PersistableBlackboard = (*PersistentBlackboard)(nil)
 
 // PersistentBlackboard wraps a MapBlackboard: reads delegate to the embedded
 // blackboard, writes delegate AND persist best-effort through one background
 // worker (timeout, panic recovery). See specs/domains/memory/blackboard.md.
 type PersistentBlackboard struct {
-	// *orchestration.MapBlackboard is embedded for reads; writes are
+	// *conductor.MapBlackboard is embedded for reads; writes are
 	// intercepted to persist.
-	*orchestration.MapBlackboard
+	*conductor.MapBlackboard
 	taskID             string
 	sessionID          string
 	store              core.TaskPersistence
@@ -78,16 +78,16 @@ type persistOp struct {
 
 // NewPersistentBlackboard creates a PersistentBlackboard that wraps a fresh MapBlackboard.
 // The logger is optional (nil-safe).
-func NewPersistentBlackboard(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, opts ...orchestration.MapBlackboardOption) *PersistentBlackboard {
+func NewPersistentBlackboard(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, opts ...conductor.MapBlackboardOption) *PersistentBlackboard {
 	return NewPersistentBlackboardWithTimeout(taskID, sessionID, store, logger, 0, opts...)
 }
 
 // NewPersistentBlackboardWithTimeout wraps a fresh MapBlackboard with a
 // configurable timeout (0 selects defaultPersistenceTimeout). Logger is nil-safe.
-func NewPersistentBlackboardWithTimeout(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, timeout time.Duration, opts ...orchestration.MapBlackboardOption) *PersistentBlackboard {
+func NewPersistentBlackboardWithTimeout(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, timeout time.Duration, opts ...conductor.MapBlackboardOption) *PersistentBlackboard {
 	ch := make(chan persistOp, 8)
 	pb := &PersistentBlackboard{
-		MapBlackboard:      orchestration.NewMapBlackboard(opts...),
+		MapBlackboard:      conductor.NewMapBlackboard(opts...),
 		taskID:             taskID,
 		sessionID:          sessionID,
 		store:              store,
@@ -298,7 +298,7 @@ func (pb *PersistentBlackboard) SetOriginalRequest(req string) {
 
 // SetPlan stores a plan and persists it; the notification is gated on the
 // write landing (see StoreFact).
-func (pb *PersistentBlackboard) SetPlan(plan *orchestration.Plan) {
+func (pb *PersistentBlackboard) SetPlan(plan *conductor.Plan) {
 	pb.MapBlackboard.SetPlan(plan)
 	if err := pb.persistSafe("plan", func() error {
 		return pb.store.PersistPlan(pb.taskID, plan)
@@ -316,7 +316,7 @@ func (pb *PersistentBlackboard) SetStepResult(stepID, output string, err error, 
 	if maxLen == 0 {
 		maxLen = 500
 	}
-	summary := orchestration.GenerateSummary(output, maxLen)
+	summary := conductor.GenerateSummary(output, maxLen)
 
 	var errText string
 	if err != nil {
@@ -332,7 +332,7 @@ func (pb *PersistentBlackboard) SetStepResult(stepID, output string, err error, 
 
 // AddReflection appends a reflection and persists it (notification gated on
 // the write landing, see StoreFact).
-func (pb *PersistentBlackboard) AddReflection(r orchestration.Reflection) {
+func (pb *PersistentBlackboard) AddReflection(r conductor.Reflection) {
 	pb.MapBlackboard.AddReflection(r)
 	if err := pb.persistSafe("reflection", func() error {
 		return pb.store.PersistReflection(pb.taskID, r)
@@ -345,7 +345,7 @@ func (pb *PersistentBlackboard) AddReflection(r orchestration.Reflection) {
 // fires only when the write landed — the panel refetches SQLite, so announcing
 // un-persisted state makes the fact look missing. See
 // specs/domains/memory/blackboard.md.
-func (pb *PersistentBlackboard) StoreFact(fact orchestration.Fact) {
+func (pb *PersistentBlackboard) StoreFact(fact conductor.Fact) {
 	pb.MapBlackboard.StoreFact(fact)
 	facts := pb.GetFacts()
 	if err := pb.persistSafe("facts", func() error {
@@ -357,7 +357,7 @@ func (pb *PersistentBlackboard) StoreFact(fact orchestration.Fact) {
 
 // AddAttachment appends an attachment and persists the full list (gated
 // notification, see StoreFact).
-func (pb *PersistentBlackboard) AddAttachment(a orchestration.Attachment) {
+func (pb *PersistentBlackboard) AddAttachment(a conductor.Attachment) {
 	pb.MapBlackboard.AddAttachment(a)
 	attachments := pb.GetAttachments()
 	if err := pb.persistSafe("attachments", func() error {
@@ -472,7 +472,7 @@ func (pb *PersistentBlackboard) SessionID() string {
 
 // RestoreBlackboard hydrates a PersistentBlackboard from persisted task state
 // (nil, nil when not found). See specs/domains/memory/blackboard.md.
-func RestoreBlackboard(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, opts ...orchestration.MapBlackboardOption) (*PersistentBlackboard, error) {
+func RestoreBlackboard(taskID, sessionID string, store core.TaskPersistence, logger *slog.Logger, opts ...conductor.MapBlackboardOption) (*PersistentBlackboard, error) {
 	state, err := store.LoadTaskState(taskID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load task state: %w", err)
@@ -481,7 +481,7 @@ func RestoreBlackboard(taskID, sessionID string, store core.TaskPersistence, log
 		return nil, nil
 	}
 
-	mb := orchestration.NewMapBlackboard(opts...)
+	mb := conductor.NewMapBlackboard(opts...)
 
 	// Hydrate the in-memory blackboard with restored state.
 	mb.SetOriginalRequest(state.OriginalRequest)

@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	"github.com/v0lka/c0wrk/core/sdd"
-	"github.com/v0lka/sp4rk/pathutil"
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 // Skill discovery is a SET of directories, not one:

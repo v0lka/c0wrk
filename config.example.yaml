@@ -912,7 +912,7 @@ executor:
     # the summary occupies; they seed an EWMA refined after each real
     # compaction. The forecast only affects the predicted reclaim number shown
     # in the compact menu — never strategy availability (an exact verdict).
-    # 0/unset falls back to sp4rk's defaults (0.3 / 0.15 / 0.3).
+    # 0/unset falls back to the built-in defaults (0.3 / 0.15 / 0.3).
     forecast:
       summarization_ratio: 0.3 # summarization + hierarchical middle zone
       hierarchical_distant_ratio: 0.15 # hierarchical distant zone (one aggressive summary)
@@ -1021,7 +1021,7 @@ security:
   #                            exception, where your delegation makes the
   #                            judge's ALLOW final); canonicality is matched
   #                            by typed reason codes (JudgeOutcome.ReasonCode,
-  #                            an sp4rk contract), not by prose. An ALLOW
+  #                            a fl1nt contract), not by prose. An ALLOW
   #                            verdict is overridden to CONFIRM, so the user
   #                            still decides.
   #                        deny groups are never judged (always blocked).
@@ -1338,7 +1338,7 @@ timeouts:
   # Applied to the main executor AND every subagent executor. Omit = 300; 0 = disabled.
   toolCallTimeout: 300 # Seconds; a single tool call ceiling (5 min). Omit = 300; 0 = disabled
   # Exempt tools for the ceiling above: tool NAMES (not capability groups) that
-  # are never bounded by it. Omitted = sp4rk's built-in default set:
+  # are never bounded by it. Omitted = fl1nt's built-in default set:
   # [ask_user, declare_plan, execute_plan, propose_goal, delegate, wait,
   # wait_for_one, wait_for_all] — the interactive/blocking orchestration
   # tools that wait on a human, on sub-work, or on the clock (the wait tools,
@@ -1351,10 +1351,10 @@ timeouts:
   # Use it to exempt long-running tools the default set does not know — e.g. an
   # MCP-backed tool with no internal timeout that legitimately waits on a slow
   # server instead of failing the whole run at the ceiling.
-  # Note: the omitted default is resolved from sp4rk at runtime and is never
+  # Note: the omitted default is resolved from fl1nt at runtime and is never
   # written into config.yaml; a stored list identical to the built-in default
   # may be a leftover from a save by an older build — delete the key to
-  # re-follow sp4rk's built-in set.
+  # re-follow fl1nt's built-in set.
   # Example — the ordinary defaults plus one host-specific entry, so uncommenting
   # it verbatim is safe; the wait tools need no listing (they stay exempt
   # regardless):

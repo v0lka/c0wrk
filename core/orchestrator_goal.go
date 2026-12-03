@@ -10,15 +10,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/prompts"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ErrGoalBlockedByModelProfiles is returned when a goal request — fresh
@@ -36,7 +36,7 @@ var ErrGoalBlockedByModelProfiles = errors.New("goal mode is unavailable while t
 // it here. A directive without the marker substitutes to itself, so the two
 // variants can never drift. bias = "" (no suggestion accepted — the explicit
 // /goal entry) strips the marker and keeps the published directive.
-func goalDerivationPromptFactory(bias string) orchestration.SystemPromptFactory {
+func goalDerivationPromptFactory(bias string) conductor.SystemPromptFactory {
 	verbose := prompts.GoalDerivationSubstituteBias(prompts.GoalDerivation, bias)
 	lite := prompts.GoalDerivationSubstituteBias(prompts.GoalDerivationLite, bias)
 	return func(ctx context.Context, msg string, modelMeta llm.ModelMetadata) string {
@@ -53,7 +53,7 @@ func goalDerivationPromptFactory(bias string) orchestration.SystemPromptFactory 
 func (o *Orchestrator) deriveGoal(
 	ctx context.Context,
 	message string,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	deps conductorDeps,
 ) (*goal.GoalState, error) {
@@ -271,7 +271,7 @@ func (o *Orchestrator) runGoalLoop(
 	ctx context.Context,
 	message, sessionID string,
 	opts HandleOptions,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	plansDir string,
 ) (*HandleResult, error) {
@@ -306,7 +306,7 @@ func (o *Orchestrator) runGoalLoopRouted(
 	ctx context.Context,
 	message string,
 	opts HandleOptions,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	plansDir string,
 	routing *router.RoutingDecision,
@@ -385,7 +385,7 @@ func (o *Orchestrator) runGoalLoopRouted(
 	// re-injected into the deps every turn.
 	if len(contentBlocks) > 0 {
 		inner := turnRunner
-		turnRunner = func(ctx context.Context, turn int, msg string, b orchestration.Blackboard, tl []sdktools.ToolDescriptor, pd string, hist []llm.Message, deps conductorDeps) (int, *orchestration.ExecutionResult, error) {
+		turnRunner = func(ctx context.Context, turn int, msg string, b conductor.Blackboard, tl []sdktools.ToolDescriptor, pd string, hist []llm.Message, deps conductorDeps) (int, *conductor.ExecutionResult, error) {
 			deps.contentBlocks = contentBlocks
 			return inner(ctx, turn, msg, b, tl, pd, hist, deps)
 		}
@@ -413,7 +413,7 @@ func (o *Orchestrator) runGoalLoopRouted(
 func (o *Orchestrator) resumeGoalLoop(
 	ctx context.Context,
 	message string,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	plansDir string,
 	routing *router.RoutingDecision,
@@ -480,7 +480,7 @@ func (o *Orchestrator) resumeGoalLoop(
 	seeded := false
 	nudged := false
 	forceCompacted := false
-	wrapped := func(ctx context.Context, turn int, msg string, b orchestration.Blackboard, tl []sdktools.ToolDescriptor, pd string, hist []llm.Message, deps conductorDeps) (int, *orchestration.ExecutionResult, error) {
+	wrapped := func(ctx context.Context, turn int, msg string, b conductor.Blackboard, tl []sdktools.ToolDescriptor, pd string, hist []llm.Message, deps conductorDeps) (int, *conductor.ExecutionResult, error) {
 		if !seeded && len(seed) > 0 {
 			deps.resumeSteps = seed
 			seeded = true
@@ -521,7 +521,7 @@ func (o *Orchestrator) resumeGoalLoop(
 // survives app restart. Best-effort by contract: absent store/task ID is a
 // no-op, and a persistence failure is logged, never propagated — losing the
 // checkpoint degrades only resumability. See specs/domains/goal-mode.md.
-func (o *Orchestrator) persistGoalStateBestEffort(bb orchestration.Blackboard, gs *goal.GoalState) {
+func (o *Orchestrator) persistGoalStateBestEffort(bb conductor.Blackboard, gs *goal.GoalState) {
 	if o.taskStore == nil || gs == nil {
 		return
 	}
@@ -592,12 +592,12 @@ func withResumeContinuation() goalTurnOption {
 func (o *Orchestrator) runGoalTurns(
 	ctx context.Context,
 	message string,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	plansDir string,
 	conversationHistory []llm.Message,
 	gs *goal.GoalState,
-	turnRunner func(ctx context.Context, turn int, message string, bb orchestration.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, deps conductorDeps) (toolCallCount int, result *orchestration.ExecutionResult, err error),
+	turnRunner func(ctx context.Context, turn int, message string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, deps conductorDeps) (toolCallCount int, result *conductor.ExecutionResult, err error),
 	opts ...goalTurnOption,
 ) (*goal.GoalState, bool) {
 	var cfg goalTurnConfig
@@ -672,7 +672,7 @@ func (o *Orchestrator) runGoalTurns(
 		// the checkpoint and continues the interrupted turn. Detected before
 		// the finish/anti-spin logic so a paused idle turn is never
 		// misclassified as blocked_idle.
-		if execResult != nil && execResult.Status == orchestration.ExecutionStatusPaused {
+		if execResult != nil && execResult.Status == conductor.ExecutionStatusPaused {
 			o.logInfo("goal_loop: paused by signal mid-turn (goal stays active)", "turn", gs.TurnCount)
 			paused = true
 			break
@@ -722,7 +722,7 @@ func (o *Orchestrator) runGoalTurns(
 		// non-errored outcome (a step-limit iteration, Status partial)
 		// simply hands control to the next iteration — the loop, not the
 		// agent, owns the turn boundary.
-		finished := execResult != nil && execResult.Status == orchestration.ExecutionStatusSuccess
+		finished := execResult != nil && execResult.Status == conductor.ExecutionStatusSuccess
 
 		// The anti-spin rule below needs to know whether the PRIOR
 		// iteration's claim was rejected; the rejection journal (persistent,
@@ -1026,7 +1026,7 @@ func appendGoalEvidenceRefs(b *strings.Builder, evidence []goal.GoalEvidence) {
 // the real work — the finish answer itself, never the Summary preamble that
 // precedes a stop-tool call. See specs/domains/goal-mode.md (independent
 // verification).
-func execResultOutput(r *orchestration.ExecutionResult) string {
+func execResultOutput(r *conductor.ExecutionResult) string {
 	if r == nil {
 		return ""
 	}
@@ -1045,15 +1045,15 @@ func (o *Orchestrator) defaultGoalTurnRunner(
 	ctx context.Context,
 	turn int,
 	message string,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	plansDir string,
 	conversationHistory []llm.Message,
 	deps conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	result, err := RunConductor(ctx, message, bb, availableTools, deps, plansDir)
 	if result == nil {
-		result = &orchestration.ExecutionResult{}
+		result = &conductor.ExecutionResult{}
 	}
 
 	// The wrapper is always present in the goal loop; the guard covers
@@ -1085,34 +1085,34 @@ func resolveGoalBudget(override *goal.GoalBudget) goal.GoalBudget {
 // the reason as the output and the error VALUE preserved on HandleResult.Err
 // for the manager's auto-retry classifier (ADR-065 — see
 // specs/decisions/065-auto-resend-retryable-errors.md, specs/domains/goal-mode.md).
-func (o *Orchestrator) goalLoopResult(output string, bb orchestration.Blackboard, routing *router.RoutingDecision, status goal.GoalStatus, condition string, paused bool, turnErr error) *HandleResult {
-	execResult := &orchestration.ExecutionResult{Output: output}
+func (o *Orchestrator) goalLoopResult(output string, bb conductor.Blackboard, routing *router.RoutingDecision, status goal.GoalStatus, condition string, paused bool, turnErr error) *HandleResult {
+	execResult := &conductor.ExecutionResult{Output: output}
 	var cause error
 	switch status {
 	case goal.StatusMet:
-		execResult.Status = orchestration.ExecutionStatusSuccess
+		execResult.Status = conductor.ExecutionStatusSuccess
 	case goal.StatusExhausted:
-		execResult.Status = orchestration.ExecutionStatusFailed
+		execResult.Status = conductor.ExecutionStatusFailed
 	case goal.StatusCancelled:
-		execResult.Status = orchestration.ExecutionStatusCancelled
+		execResult.Status = conductor.ExecutionStatusCancelled
 	case goal.StatusBlockedIdle:
 		// NOT a failure: the goal stays non-terminal and resumable. Surfaces
 		// as a session suspension ("Goal blocked" badge), not the misleading
 		// task_failed_resumable banner (Issue #94 AC3).
-		execResult.Status = orchestration.ExecutionStatusPaused
+		execResult.Status = conductor.ExecutionStatusPaused
 	default: // active (pause / derivation / turn-error path)
 		switch {
 		case paused:
-			execResult.Status = orchestration.ExecutionStatusPaused
+			execResult.Status = conductor.ExecutionStatusPaused
 		case turnErr != nil:
 			// Halted on a turn error: resumable failure with the concrete
 			// cause as the output (mirroring E2S's explicit-output
 			// convention); the goal stays active for Resume to retry.
-			execResult.Status = orchestration.ExecutionStatusFailed
+			execResult.Status = conductor.ExecutionStatusFailed
 			execResult.Output = fmt.Sprintf("Goal run stopped after a turn error: %s\n\nThe goal is still active — resume to retry from the checkpoint.", turnErr)
 			cause = turnErr
 		default:
-			execResult.Status = orchestration.ExecutionStatusPartial
+			execResult.Status = conductor.ExecutionStatusPartial
 		}
 	}
 	result := o.finalizeResult(bb, routing, execResult)
@@ -1452,7 +1452,7 @@ func (o *Orchestrator) defaultGoalVerifier(
 	verdict *goal.Verdict,
 	message string,
 	lastTurnOutput string,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	deps conductorDeps,
 ) (*tools.VerificationOutcome, error) {
@@ -1468,7 +1468,7 @@ func (o *Orchestrator) defaultGoalVerifier(
 	// then falls back to its blackboard-derived wiring.
 	deps.unitSink = o.verifierUnitSink(bb, gs, deps)
 
-	verifierBB := orchestration.NewMapBlackboard()
+	verifierBB := conductor.NewMapBlackboard()
 	verifierBB.SetOriginalRequest(message)
 	if lastTurnOutput != "" {
 		verifierBB.SetFinalResult(lastTurnOutput)
@@ -1566,7 +1566,7 @@ func (o *Orchestrator) defaultGoalVerifier(
 // pass, scoped to the judged goal task. Nil without a task id (an in-memory
 // run has nothing to persist under); units.StoreFrom degrades a store without
 // unit persistence to a best-effort in-memory ledger.
-func (o *Orchestrator) verifierUnitSink(bb orchestration.Blackboard, gs *goal.GoalState, deps conductorDeps) *unitSink {
+func (o *Orchestrator) verifierUnitSink(bb conductor.Blackboard, gs *goal.GoalState, deps conductorDeps) *unitSink {
 	pbb, ok := bb.(PersistableBlackboard)
 	if !ok {
 		return nil
@@ -1577,7 +1577,7 @@ func (o *Orchestrator) verifierUnitSink(bb orchestration.Blackboard, gs *goal.Go
 // resolveGoalVerifier resolves the verifier nil→default (the goal loop's
 // injection seam, mirroring goalTurnRunner): an injected verifier is honored
 // verbatim, a nil field yields defaultGoalVerifier.
-func (o *Orchestrator) resolveGoalVerifier() func(ctx context.Context, gs *goal.GoalState, verdict *goal.Verdict, message string, lastTurnOutput string, bb orchestration.Blackboard, availableTools []sdktools.ToolDescriptor, deps conductorDeps) (*tools.VerificationOutcome, error) {
+func (o *Orchestrator) resolveGoalVerifier() func(ctx context.Context, gs *goal.GoalState, verdict *goal.Verdict, message string, lastTurnOutput string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, deps conductorDeps) (*tools.VerificationOutcome, error) {
 	if o.goalVerifier != nil {
 		return o.goalVerifier
 	}

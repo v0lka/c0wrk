@@ -12,8 +12,8 @@ Manages the lifecycle of user sessions: creation, message handling, task executi
 - `backend/events.go` — `EventPlanApprovalResponse` constant (frontend → backend plan-approval decision event)
 - `backend/config/paths.go` — centralized path functions (single source of truth for ~/.c0wrk/ directory structure); codec-extension model for session artifacts (`SessionArtifactExtension`, `SessionArtifactAlgorithmsInProbeOrder`, `SessionLogPathFor`/`SessionDumpPathFor`)
 - `backend/config/session_artifacts.go` — the `session_artifacts.compression` config section ([ADR-121](../decisions/121-session-artifact-compression.md)): closed enum none|gzip|zstd, zstd window bounds 10..27, fail-soft load normalization + fail-closed save gate
-- `github.com/v0lka/sp4rk/appendcodec` — append-safe gzip/zstd codec layer behind the session artifacts (Flush-per-record durable writes, `DetectMagic` sniffing, same-descriptor TOCTOU-safe opens)
-- `github.com/v0lka/sp4rk/orchestration/step_dump_tracker.go` — StepDumpTracker (per-step LLM dump file management; takes the configured codec via `WithCodec`/`WithCodecWindowLog`)
+- `github.com/v0lka/fl1nt/appendcodec` — append-safe gzip/zstd codec layer behind the session artifacts (Flush-per-record durable writes, `DetectMagic` sniffing, same-descriptor TOCTOU-safe opens)
+- `github.com/v0lka/c0wrk/core/conductor/step_dump_tracker.go` — StepDumpTracker (per-step LLM dump file management; takes the configured codec via `WithCodec`/`WithCodecWindowLog`)
 - `backend/session/file_coherence.go` — FileCoherenceTracker (cross-session conflict detection)
 - `backend/session/persistence.go` — SessionStore (SQLite persistence including plan review state); session list queries compute effective activity (newest persisted chat message / terminal command) — see § Session Activity Semantics
 - `core/orchestrator_mcp_prepare.go` — `prepareTaskMCP`: synchronous durable mention preparation and one current-mode snapshot before any task execution or resume wave
@@ -643,7 +643,7 @@ Native file drop is the sole path-delivery mechanism for drag-and-drop. Wails em
 
 ### Agent-Read Images
 
-The session images directory (`config.SessionImagesDir` → `<session-dir>/images`) serves two producers. User attachments (above) write their processed image there via `AttachFiles`; the agent's `read_file` image branch (ADR-138, [Image Read](../tool-system/builtins.md#image-read-read_file-wrapper)) writes its normalized JPEG there too. Unlike user attachments, agent reads have no staging phase and no thumbnail: the tool writes the normalized bytes directly and returns the store path in the result caption, with the image block passed to the LLM on the `Images` channel of the tool result.
+The session images directory (`config.SessionImagesDir` → `<session-dir>/images`) serves two producers. User attachments (above) write their processed image there via `AttachFiles`; the agent's `read_file` image branch (ADR-138, [Image Read](tool-system/builtins.md#image-read-read_file-wrapper)) writes its normalized JPEG there too. Unlike user attachments, agent reads have no staging phase and no thumbnail: the tool writes the normalized bytes directly and returns the store path in the result caption, with the image block passed to the LLM on the `Images` channel of the tool result.
 
 Wiring contract: the backend computes the store path per session and injects it into every task context (`core/tools.WithImagesDir`, on both the fresh-send and resume paths in `backend/session/manager_execution.go`, mirroring the session temp dir injection) — core never imports backend/config, so the path travels through the tool context. The context carrier flows through subagent delegations like every other task-context value, so delegated reads store into the same session store. The directory itself is created on demand by the tool (`safeio.MkdirAllRealWithin` with the agent dir as the containment boundary — the attachment path's contract: only real directories are created and a pre-existing link resolving outside the boundary is refused — and atomic writes); nothing is created eagerly at session start.
 
@@ -1559,7 +1559,7 @@ Dump file creation is controlled by `Manager.logLevel`. When not `DEBUG`:
 Cross-cutting LLM calls that don't pass through the per-step `CallerForStep`
 pipeline (title generation, ToolJudge) receive the dump writer via
 `context.Context` using `agent.WithDumpWriter(ctx, w)` (backed by an
-unexported key type in `sp4rk/agent/context.go`; read back with
+unexported key type in `fl1nt/agent/context.go`; read back with
 `agent.DumpWriterFromContext`). The writers are injected at
 the call sites: `SendMessage` for title generation and
 `backend/judge.go` for ToolJudge. Both receive the session's own
@@ -1573,7 +1573,7 @@ mutex.
 The append-only session artifacts — the session log
 `logs/session_<id>.log`, the session-level LLM dump and the per-step dumps
 (the fixed scope above) — are written through
-`github.com/v0lka/sp4rk/appendcodec` under the
+`github.com/v0lka/fl1nt/appendcodec` under the
 `session_artifacts.compression` config section ([ADR-121](../decisions/121-session-artifact-compression.md)):
 
 ```
@@ -1645,7 +1645,7 @@ exactly the on-disk shape the app writes).
 
 Session file artifacts (logs, LLM/step dumps, temp dirs, No-Project workspaces)
 are created link-safe (`backend/session/manager.go`, via
-`sp4rk/safeio`): directories as chains of REAL directories
+`fl1nt/safeio`): directories as chains of REAL directories
 (`safeio.MkdirAllReal`, or `safeio.MkdirAllRealWithin` with the agent dir —
 not the session dir — as the containment boundary), the final file component
 opened `O_NOFOLLOW` (`safeio.OpenFileNoFollow`) in `Manager.createSessionLogger`,
@@ -1882,7 +1882,7 @@ operator intent (the boundary is the fully resolved root).
 - **Preprocessing pipeline**: add custom message transforms (e.g., additional filter types) before orchestrator invocation in `FrontendAPI.SendMessage()`
 - **Event persistence**: `EventPersister` is a concrete struct over the `SessionStore` interface — an alternative storage backend plugs in through `SessionStore`; the persisted-vs-transient event classification lives in `backend/session/event_persister.go`
 - **Session metadata enrichment**: add custom fields to `SessionInfo` and populate them in `Manager.CreateSessionFromDraft` (the single commit point behind both `Manager.CreateSession` and the managed fork)
-- **File coherence strategy**: replace `FileCoherenceTracker` in `backend/session/file_coherence.go` with an alternative conflict detection implementation (must satisfy `FileCoherenceChecker` interface from `github.com/v0lka/sp4rk/tools/coherence.go`)
+- **File coherence strategy**: replace `FileCoherenceTracker` in `backend/session/file_coherence.go` with an alternative conflict detection implementation (must satisfy `FileCoherenceChecker` interface from `github.com/v0lka/fl1nt/tools/coherence.go`)
 
 ## Related Specs
 

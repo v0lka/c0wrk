@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // capturingJudgeCaller snapshots every LLM request the judge issues, so
@@ -84,7 +84,7 @@ func newShellAnalysisRegistry(t *testing.T, judgeResponse string) (*ToolRegistry
 	registry := NewToolRegistry()
 	registry.SetAutonomyMode(AutonomyModeAssisted)
 	provider := &capturingJudgeProvider{response: judgeResponse}
-	registry.SetJudge(sdktools.NewToolJudge(provider, nil, 10, nil))
+	registry.SetJudge(NewToolJudge(provider, nil, 10, nil))
 
 	confirmCalled := false
 	registry.SetConfirmFunc(func(context.Context, sdktools.ConfirmationRequest) (sdktools.ConfirmationResponse, error) {
@@ -156,7 +156,7 @@ func TestSmartApproveShellAnalysis_CleanCallReachesStrictJudge(t *testing.T) {
 	if !ok {
 		t.Fatal("strict envelope lacks the analysis field: the flowsh digest must reach the strict judge for clean shell calls too")
 	}
-	if !strings.Contains(analysis, `"schemaVersion":"sp4rk-shell-analysis/v4"`) {
+	if !strings.Contains(analysis, `"schemaVersion":"`+sdktools.ShellDigestSchemaVersion+`"`) {
 		t.Errorf("analysis field is not a shell-analysis digest: %s", analysis)
 	}
 	if !strings.Contains(analysis, "outside_session_roots") {
@@ -199,7 +199,7 @@ func TestSmartApproveShellAnalysis_EscalatedShellCallReachesStrictJudge(t *testi
 	if !ok {
 		t.Fatal("strict envelope lacks the analysis field for an escalated shell call")
 	}
-	if !strings.Contains(analysis, `"schemaVersion":"sp4rk-shell-analysis/v4"`) {
+	if !strings.Contains(analysis, `"schemaVersion":"`+sdktools.ShellDigestSchemaVersion+`"`) {
 		t.Errorf("analysis field is not a shell-analysis digest: %s", analysis)
 	}
 	// The escalation reasoning must survive alongside the digest.

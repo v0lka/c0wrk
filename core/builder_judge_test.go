@@ -9,8 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/llm"
 
 	coretools "github.com/v0lka/c0wrk/core/tools"
 )
@@ -89,9 +88,9 @@ func (judgeStubCaller) Call(_ context.Context, _ llm.ChatRequest) (*llm.ChatResp
 
 // judgeStrictCall runs one strict-judge evaluation with a command unique
 // enough to never collide with the judge's decision cache across calls.
-func judgeStrictCall(t *testing.T, judge *sdktools.ToolJudge, command string) sdktools.JudgeVerdict {
+func judgeStrictCall(t *testing.T, judge *coretools.ToolJudge, command string) coretools.JudgeVerdict {
 	t.Helper()
-	verdict, _, err := judge.JudgeStrict(context.Background(), sdktools.StrictJudgeRequest{
+	verdict, _, err := judge.JudgeStrict(context.Background(), coretools.StrictJudgeRequest{
 		ToolName:    "bash_exec",
 		Input:       json.RawMessage(`{"command":"` + command + `"}`),
 		TaskContext: "test task context",
@@ -119,7 +118,7 @@ func TestNewJudgeForRouter_RidesRouterActiveModel(t *testing.T) {
 		t.Fatal("expected non-nil judge for a non-nil router")
 	}
 
-	if verdict := judgeStrictCall(t, judge, "ls"); verdict != sdktools.VerdictAllow {
+	if verdict := judgeStrictCall(t, judge, "ls"); verdict != coretools.VerdictAllow {
 		t.Fatalf("verdict = %v, want VerdictAllow", verdict)
 	}
 	if model, calls := srvA.snapshot(); model != "model-a" || calls != 1 {
@@ -136,7 +135,7 @@ func TestNewJudgeForRouter_RidesRouterActiveModel(t *testing.T) {
 	if err := router.SetModel(context.Background(), "provB/model-b"); err != nil {
 		t.Fatalf("SetModel failed: %v", err)
 	}
-	if verdict := judgeStrictCall(t, judge, "cat notes.txt"); verdict != sdktools.VerdictAllow {
+	if verdict := judgeStrictCall(t, judge, "cat notes.txt"); verdict != coretools.VerdictAllow {
 		t.Fatalf("verdict after switch = %v, want VerdictAllow", verdict)
 	}
 	if model, calls := srvB.snapshot(); model != "model-b" || calls != 1 {
@@ -176,7 +175,7 @@ func TestBindSessionJudge_BindsSessionRouterOnceAndFollowsModelSwitch(t *testing
 	}
 
 	// The session judge rides the SESSION router's active model.
-	if verdict := judgeStrictCall(t, sessionJudge, "ls"); verdict != sdktools.VerdictAllow {
+	if verdict := judgeStrictCall(t, sessionJudge, "ls"); verdict != coretools.VerdictAllow {
 		t.Fatalf("verdict = %v, want VerdictAllow", verdict)
 	}
 	if model, _ := srvA.snapshot(); model != "model-a" {
@@ -185,7 +184,7 @@ func TestBindSessionJudge_BindsSessionRouterOnceAndFollowsModelSwitch(t *testing
 
 	// A global default-model change rebuilds the SHARED registry's judge only.
 	// The live session registry must keep its own judge instance.
-	globalJudge := sdktools.NewToolJudge(judgeStubCaller{}, nil, 8, nil)
+	globalJudge := coretools.NewToolJudge(judgeStubCaller{}, nil, 8, nil)
 	b.registry.SetJudge(globalJudge)
 	if got := sessionRegistry.GetJudge(); got != sessionJudge {
 		t.Fatal("global judge rebuild leaked into the live session registry")
@@ -205,7 +204,7 @@ func TestBindSessionJudge_BindsSessionRouterOnceAndFollowsModelSwitch(t *testing
 	if got := sessionRegistry.GetJudge(); got != sessionJudge {
 		t.Fatal("the model switch must not re-bind the session judge (the judge rides the router)")
 	}
-	if verdict := judgeStrictCall(t, sessionJudge, "cat notes.txt"); verdict != sdktools.VerdictAllow {
+	if verdict := judgeStrictCall(t, sessionJudge, "cat notes.txt"); verdict != coretools.VerdictAllow {
 		t.Fatalf("verdict after switch = %v, want VerdictAllow", verdict)
 	}
 	if model, _ := srvB.snapshot(); model != "model-b" {
@@ -284,7 +283,7 @@ func TestNewJudgeForRouter_JudgeOverridePinsProviderModel(t *testing.T) {
 	}
 
 	// The router's active model is provA/model-a, but the pin forces provB/model-b.
-	if verdict := judgeStrictCall(t, judge, "ls"); verdict != sdktools.VerdictAllow {
+	if verdict := judgeStrictCall(t, judge, "ls"); verdict != coretools.VerdictAllow {
 		t.Fatalf("verdict = %v, want VerdictAllow", verdict)
 	}
 	if model, calls := srvB.snapshot(); model != "model-b" || calls != 1 {
@@ -299,13 +298,13 @@ func TestNewJudgeForRouter_JudgeOverridePinsProviderModel(t *testing.T) {
 	if err := router.SetModel(context.Background(), "provB/model-b"); err != nil {
 		t.Fatalf("SetModel failed: %v", err)
 	}
-	if verdict := judgeStrictCall(t, judge, "cat notes.txt"); verdict != sdktools.VerdictAllow {
+	if verdict := judgeStrictCall(t, judge, "cat notes.txt"); verdict != coretools.VerdictAllow {
 		t.Fatalf("verdict after switch to the pinned model = %v, want VerdictAllow", verdict)
 	}
 	if err := router.SetModel(context.Background(), "provA/model-a"); err != nil {
 		t.Fatalf("SetModel failed: %v", err)
 	}
-	if verdict := judgeStrictCall(t, judge, "cat todo.txt"); verdict != sdktools.VerdictAllow {
+	if verdict := judgeStrictCall(t, judge, "cat todo.txt"); verdict != coretools.VerdictAllow {
 		t.Fatalf("verdict after switch back to A = %v, want VerdictAllow", verdict)
 	}
 	if model, calls := srvB.snapshot(); model != "model-b" || calls != 3 {
@@ -335,7 +334,7 @@ func TestNewJudgeForRouter_JudgeOverrideCacheKeyTracksPin(t *testing.T) {
 	}
 
 	input := json.RawMessage(`{"command":"echo cache-pin-stability"}`)
-	judgeAdvisoryVerdict := func() sdktools.JudgeVerdict {
+	judgeAdvisoryVerdict := func() coretools.JudgeVerdict {
 		t.Helper()
 		verdict, _, err := judge.Judge(context.Background(), "bash_exec", input, "test task context")
 		if err != nil {
@@ -344,7 +343,7 @@ func TestNewJudgeForRouter_JudgeOverrideCacheKeyTracksPin(t *testing.T) {
 		return verdict
 	}
 
-	if verdict := judgeAdvisoryVerdict(); verdict != sdktools.VerdictAllow {
+	if verdict := judgeAdvisoryVerdict(); verdict != coretools.VerdictAllow {
 		t.Fatalf("verdict = %v, want VerdictAllow", verdict)
 	}
 	if _, calls := srvB.snapshot(); calls != 1 {
@@ -356,7 +355,7 @@ func TestNewJudgeForRouter_JudgeOverrideCacheKeyTracksPin(t *testing.T) {
 	if err := router.SetModel(context.Background(), "provB/model-b"); err != nil {
 		t.Fatalf("SetModel failed: %v", err)
 	}
-	if verdict := judgeAdvisoryVerdict(); verdict != sdktools.VerdictAllow {
+	if verdict := judgeAdvisoryVerdict(); verdict != coretools.VerdictAllow {
 		t.Fatalf("cached verdict = %v, want VerdictAllow", verdict)
 	}
 	if _, calls := srvB.snapshot(); calls != 1 {
@@ -392,7 +391,7 @@ func TestBindSessionJudgeOverride_SessionPinAndSharedFallbackResolveOwnRouters(t
 	if sessionJudge == nil {
 		t.Fatal("expected session judge bound at bind time")
 	}
-	if verdict := judgeStrictCall(t, sessionJudge, "ls"); verdict != sdktools.VerdictAllow {
+	if verdict := judgeStrictCall(t, sessionJudge, "ls"); verdict != coretools.VerdictAllow {
 		t.Fatalf("session judge verdict = %v, want VerdictAllow", verdict)
 	}
 	if model, _ := srvB1.snapshot(); model != "model-b" {
@@ -412,7 +411,7 @@ func TestBindSessionJudgeOverride_SessionPinAndSharedFallbackResolveOwnRouters(t
 	if got := sessionRegistry.GetJudge(); got != sessionJudge {
 		t.Fatal("shared rebuild leaked into the live session registry")
 	}
-	if verdict := judgeStrictCall(t, sharedJudge, "cat notes.txt"); verdict != sdktools.VerdictAllow {
+	if verdict := judgeStrictCall(t, sharedJudge, "cat notes.txt"); verdict != coretools.VerdictAllow {
 		t.Fatalf("shared judge verdict = %v, want VerdictAllow", verdict)
 	}
 	if model, _ := srvB2.snapshot(); model != "model-b" {
@@ -440,7 +439,7 @@ func TestNewJudgeForRouter_JudgeOverrideUnknownProviderFallsBackToActiveModel(t 
 		t.Fatal("expected non-nil judge")
 	}
 
-	if verdict := judgeStrictCall(t, judge, "ls"); verdict != sdktools.VerdictAllow {
+	if verdict := judgeStrictCall(t, judge, "ls"); verdict != coretools.VerdictAllow {
 		t.Fatalf("verdict = %v, want VerdictAllow", verdict)
 	}
 	if model, calls := srvA.snapshot(); model != "model-a" || calls != 1 {
@@ -478,7 +477,7 @@ func TestNewJudgeForRouter_JudgeOverrideFailureStillConfirms(t *testing.T) {
 		t.Fatal("expected non-nil judge for a valid judge pin")
 	}
 
-	verdict, reason, err := judge.JudgeStrict(context.Background(), sdktools.StrictJudgeRequest{
+	verdict, reason, err := judge.JudgeStrict(context.Background(), coretools.StrictJudgeRequest{
 		ToolName:    "bash_exec",
 		Input:       json.RawMessage(`{"command":"rm -rf /tmp/judge-pin-garbage"}`),
 		TaskContext: "test task context",
@@ -486,7 +485,7 @@ func TestNewJudgeForRouter_JudgeOverrideFailureStillConfirms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JudgeStrict failed: %v", err)
 	}
-	if verdict != sdktools.VerdictConfirm {
+	if verdict != coretools.VerdictConfirm {
 		t.Errorf("verdict = %v, want VerdictConfirm (fail-safe preserved under the pin)", verdict)
 	}
 	// Unparseable answers exhaust the nudge loop into the parse-failure

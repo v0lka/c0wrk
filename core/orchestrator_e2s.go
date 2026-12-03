@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/e2s"
 	"github.com/v0lka/c0wrk/core/prompts"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/skills"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/skills"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ErrE2SGoalConflict is returned when a send sets both E2S and Goal: the two
@@ -262,7 +262,7 @@ type e2sStatePersister interface {
 // a no-op without the persistence capability, and a persistence failure is
 // logged but never propagated (it degrades resumability only). See
 // specs/domains/e2s.md.
-func (o *Orchestrator) persistE2SStateBestEffort(bb orchestration.Blackboard, es *e2s.E2SState) {
+func (o *Orchestrator) persistE2SStateBestEffort(bb conductor.Blackboard, es *e2s.E2SState) {
 	if es == nil || o.taskStore == nil {
 		return
 	}
@@ -287,7 +287,7 @@ func (o *Orchestrator) persistE2SStateBestEffort(bb orchestration.Blackboard, es
 // nil when there is nothing to resume (no capability/task id, nothing
 // persisted, a terminal status, or a core-schema mismatch — the task resumes
 // fresh instead of being patched under new rules). See specs/domains/e2s.md.
-func (o *Orchestrator) loadE2SResumeState(bb orchestration.Blackboard) *e2s.E2SState {
+func (o *Orchestrator) loadE2SResumeState(bb conductor.Blackboard) *e2s.E2SState {
 	if o.taskStore == nil {
 		return nil
 	}
@@ -332,7 +332,7 @@ func (o *Orchestrator) runE2SLoop(
 	ctx context.Context,
 	message string,
 	opts HandleOptions,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 ) (*HandleResult, error) {
 	if ctx.Err() != nil {
@@ -366,7 +366,7 @@ func (o *Orchestrator) runE2SLoop(
 // mentions are recovered by the durable task preparation before the wave.
 func (o *Orchestrator) resumeE2SLoop(
 	ctx context.Context,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	routing *router.RoutingDecision,
 	es *e2s.E2SState,
@@ -416,7 +416,7 @@ func e2sResumeNote(nudge string) string {
 func (o *Orchestrator) runE2SWithState(
 	ctx context.Context,
 	message string,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	opts HandleOptions,
 	es *e2s.E2SState,
@@ -434,8 +434,8 @@ func (o *Orchestrator) runE2SWithState(
 	// memory) and the task context for the judge on escalations. The
 	// step-output/final-result stores are NOT wired (their readers are
 	// delegation-only and stripped).
-	ctx = agent.WithFactStore(ctx, orchestration.NewFactStore(bb))
-	ctx = agent.WithAttachmentStore(ctx, orchestration.NewAttachmentStore(bb))
+	ctx = agent.WithFactStore(ctx, conductor.NewFactStore(bb))
+	ctx = agent.WithAttachmentStore(ctx, conductor.NewAttachmentStore(bb))
 	ctx = sdktools.WithTaskContext(ctx, message)
 
 	// Effective E2S settings, resolved once for this run (the runtime
@@ -619,7 +619,7 @@ func (o *Orchestrator) runE2SWithState(
 	}
 
 	output := message
-	status := orchestration.ExecutionStatusFailed
+	status := conductor.ExecutionStatusFailed
 	if res != nil {
 		if res.Answer != "" {
 			output = res.Answer
@@ -645,7 +645,7 @@ func (o *Orchestrator) runE2SWithState(
 			}
 		}
 	}
-	execResult := &orchestration.ExecutionResult{Output: output, Status: status}
+	execResult := &conductor.ExecutionResult{Output: output, Status: status}
 
 	// Cooperative pause: clean, recoverable checkpoint — surface it, persist
 	// the task paused (finalizeResult → persistTaskOutcome), and return a nil
@@ -706,24 +706,24 @@ func (o *Orchestrator) resolveE2SSkills(names []string) ([]e2s.SkillSection, *Ac
 
 // e2sExecutionStatus maps the loop's terminal disposition onto the executor
 // status vocabulary. See specs/domains/e2s.md.
-func e2sExecutionStatus(res *e2s.Result) orchestration.ExecutionStatus {
+func e2sExecutionStatus(res *e2s.Result) conductor.ExecutionStatus {
 	if res == nil {
-		return orchestration.ExecutionStatusFailed
+		return conductor.ExecutionStatusFailed
 	}
 	switch res.Status {
 	case e2s.RunStatusFinished:
-		return orchestration.ExecutionStatusSuccess
+		return conductor.ExecutionStatusSuccess
 	case e2s.RunStatusPaused:
-		return orchestration.ExecutionStatusPaused
+		return conductor.ExecutionStatusPaused
 	case e2s.RunStatusCanceled:
-		return orchestration.ExecutionStatusCancelled
+		return conductor.ExecutionStatusCancelled
 	case e2s.RunStatusStepLimit:
 		// Budget exhaustion is execution-INCOMPLETE, not failed: the task
 		// stays resumable, and resume re-enters with the accumulated Σ plus a
 		// fresh turn budget.
-		return orchestration.ExecutionStatusPartial
+		return conductor.ExecutionStatusPartial
 	default: // spin_stop, failed
-		return orchestration.ExecutionStatusFailed
+		return conductor.ExecutionStatusFailed
 	}
 }
 

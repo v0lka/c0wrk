@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 const toolExecutePlanDescription = `Purpose: execute the approved roadmap — its tasks, in dependency order, with per-task verification.

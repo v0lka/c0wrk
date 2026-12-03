@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/llm"
-	sdkmemory "github.com/v0lka/sp4rk/memory"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
+	sdkmemory "github.com/v0lka/fl1nt/memory"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // domainKey is the context key for the routing domain.
@@ -201,9 +201,9 @@ func waitToolsAdvertised(ctx context.Context) (wait, waitForDelegations bool) {
 	return wait, waitForDelegations
 }
 
-// CoreContextManager wraps github.com/v0lka/sp4rk/memory.ContextWindow to satisfy core's
+// CoreContextManager wraps github.com/v0lka/fl1nt/memory.ContextWindow to satisfy core's
 // ContextManager (agent.ContextManager + SetTask); SetPlanFromPlan adapts a
-// *orchestration.Plan into the formatted SetPlan string.
+// *conductor.Plan into the formatted SetPlan string.
 type CoreContextManager struct {
 	*sdkmemory.ContextWindow
 }
@@ -224,7 +224,7 @@ func (c *CoreContextManager) ContextTracker() *llm.ContextTokenTracker {
 }
 
 // SetPlanFromPlan sets the plan, formatting it into a system message.
-func (c *CoreContextManager) SetPlanFromPlan(plan *orchestration.Plan) {
+func (c *CoreContextManager) SetPlanFromPlan(plan *conductor.Plan) {
 	if plan == nil || len(plan.Steps) == 0 {
 		return
 	}

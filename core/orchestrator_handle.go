@@ -7,11 +7,11 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/markitdown"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/skills"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/c0wrk/core/router"
+	"github.com/v0lka/fl1nt/skills"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // prepareRequestContext assembles the task context (plan-mode key, injection
@@ -60,14 +60,14 @@ func (o *Orchestrator) applyModelProfilesPromptProfile(ctx context.Context) cont
 // setupBlackboard creates a fresh Blackboard (first message) or restores one
 // from persistence (continuation); pending attachments are flushed in both
 // paths so they are available to the task and persisted.
-func (o *Orchestrator) setupBlackboard(message, sessionID, taskID string, pendingAttachments []orchestration.Attachment) (orchestration.Blackboard, error) {
+func (o *Orchestrator) setupBlackboard(message, sessionID, taskID string, pendingAttachments []conductor.Attachment) (conductor.Blackboard, error) {
 	if taskID == "" {
 		id := uuid.New().String()
-		var bb orchestration.Blackboard
+		var bb conductor.Blackboard
 		if o.bbFactory != nil {
 			bb = o.bbFactory(id)
 		} else {
-			bb = orchestration.NewMapBlackboard()
+			bb = conductor.NewMapBlackboard()
 		}
 		bb.SetOriginalRequest(message)
 
@@ -125,7 +125,7 @@ func (o *Orchestrator) setupBlackboard(message, sessionID, taskID string, pendin
 // continuation fails BEFORE execution starts keeps its prior terminal status
 // instead of being orphaned in_progress. No-op for fresh tasks: their
 // PersistNewTask row already starts in_progress.
-func (o *Orchestrator) reactivateContinuationTask(bb orchestration.Blackboard, taskID string) {
+func (o *Orchestrator) reactivateContinuationTask(bb conductor.Blackboard, taskID string) {
 	if taskID == "" {
 		return
 	}
@@ -138,7 +138,7 @@ func (o *Orchestrator) reactivateContinuationTask(bb orchestration.Blackboard, t
 // attachment name resolution) to the task's blackboard. The resolver closure
 // reads bb at event-emission time, so it sees attachments whether they were
 // flushed from pending or rehydrated from persistence. Nil-safe.
-func (o *Orchestrator) wireAttachmentNameResolver(bb orchestration.Blackboard) {
+func (o *Orchestrator) wireAttachmentNameResolver(bb conductor.Blackboard) {
 	if r, ok := o.emitter.(AttachmentNameResolver); ok {
 		r.SetAttachmentNameResolver(func(id string) string {
 			if a, found := bb.GetAttachment(id); found {
@@ -167,7 +167,7 @@ func (o *Orchestrator) routeOrContinue(
 	ctx context.Context,
 	message, sessionID string,
 	opts HandleOptions,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 ) (context.Context, *router.RoutingDecision, []skills.SkillDescriptor, *HandleResult, error) {
 	// Subagent roster + MCP mentions ride the context before routing —
@@ -310,7 +310,7 @@ func (o *Orchestrator) routeAndActivateSkills(
 	ctx context.Context,
 	message string,
 	opts HandleOptions,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 ) (context.Context, *router.RoutingDecision, []skills.SkillDescriptor, *HandleResult, error) {
 	o.invalidateRoutingVerdict()
@@ -331,7 +331,7 @@ func (o *Orchestrator) routeAndActivateSkills(
 	// skill context for the router only (same logic as resolveTaskMessage).
 	routingMessage := o.resolveTaskMessage(message, opts.UserSkills)
 
-	// Convert github.com/v0lka/sp4rk/skills.SkillDescriptor to github.com/v0lka/sp4rk/agent/router.SkillDescriptor
+	// Convert github.com/v0lka/fl1nt/skills.SkillDescriptor to github.com/v0lka/c0wrk/core/router.SkillDescriptor
 	routerSkills := make([]router.SkillDescriptor, len(skillDescriptors))
 	for i, sd := range skillDescriptors {
 		routerSkills[i] = router.SkillDescriptor{Name: sd.Name, Description: sd.Description}
@@ -420,7 +420,7 @@ func (o *Orchestrator) routeAndActivateSkills(
 // History updates happen centrally in recordConversationOutcome (deferred in
 // HandleMessage), keeping them uniform across terminal outcomes; execResult
 // must never be nil (callers guard with a zero-value fallback).
-func (o *Orchestrator) finalizeResult(bb orchestration.Blackboard, routing *router.RoutingDecision, execResult *orchestration.ExecutionResult) *HandleResult {
+func (o *Orchestrator) finalizeResult(bb conductor.Blackboard, routing *router.RoutingDecision, execResult *conductor.ExecutionResult) *HandleResult {
 	o.logDebug("orchestrator: persisting routing decision")
 	if pbb, ok := bb.(PersistableBlackboard); ok {
 		pbb.SetRouting(routing)
@@ -448,15 +448,15 @@ func (o *Orchestrator) finalizeResult(bb orchestration.Blackboard, routing *rout
 // persistTaskOutcome maps the typed execution status onto the persisted task
 // status: paused/partial stay resumable, failed/aborted are marked failed
 // (also resumable), and only genuine success closes the task as completed.
-func persistTaskOutcome(pbb PersistableBlackboard, execResult *orchestration.ExecutionResult) {
+func persistTaskOutcome(pbb PersistableBlackboard, execResult *conductor.ExecutionResult) {
 	switch execResult.Status {
-	case orchestration.ExecutionStatusPaused:
+	case conductor.ExecutionStatusPaused:
 		// Cooperative pause = recoverable checkpoint; the trajectory was
 		// already flushed by RunConductor, so the checkpoint is live.
 		pbb.PauseTask()
-	case orchestration.ExecutionStatusPartial, orchestration.ExecutionStatusCancelled:
+	case conductor.ExecutionStatusPartial, conductor.ExecutionStatusCancelled:
 		// Keep in_progress — resumable; the manager persists cancellation itself.
-	case orchestration.ExecutionStatusFailed, orchestration.ExecutionStatusAborted:
+	case conductor.ExecutionStatusFailed, conductor.ExecutionStatusAborted:
 		pbb.FailTask()
 	default:
 		// Success or legacy empty status: record the output as the final

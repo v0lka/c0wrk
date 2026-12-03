@@ -12,8 +12,8 @@ import (
 	"math"
 
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ExtractPayload performs the standard data[0].(map[string]any) shape check

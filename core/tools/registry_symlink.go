@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // symlinkHardReason returns a HARD confirmation reason (ReasonCodeSymlinkEscape)

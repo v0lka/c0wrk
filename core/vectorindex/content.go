@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // contentUnavailablePrefix marks the head of the placeholder string (see

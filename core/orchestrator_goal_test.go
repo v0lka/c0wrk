@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/skills"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/skills"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // mockProposer is a test double for tools.GoalProposer. It records the
@@ -387,12 +387,12 @@ func (m *mockGoalTurnRunner) run(
 	ctx context.Context,
 	turn int,
 	_ string,
-	_ orchestration.Blackboard,
+	_ conductor.Blackboard,
 	_ []sdktools.ToolDescriptor,
 	_ string,
 	_ []llm.Message,
 	_ conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	m.calls++
 	// Report the configured tool-call count (default 0 = idle).
 	toolCalls := 0
@@ -404,21 +404,21 @@ func (m *mockGoalTurnRunner) run(
 	}
 	// Simulate a turn error (an LLM/provider/transport or execution failure).
 	if m.errAllTurns {
-		return toolCalls, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusFailed}, errors.New("turn failed: provider unavailable")
+		return toolCalls, &conductor.ExecutionResult{Status: conductor.ExecutionStatusFailed}, errors.New("turn failed: provider unavailable")
 	}
 	if turn-1 < len(m.turnErrs) && m.turnErrs[turn-1] != nil {
-		return toolCalls, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusFailed}, m.turnErrs[turn-1]
+		return toolCalls, &conductor.ExecutionResult{Status: conductor.ExecutionStatusFailed}, m.turnErrs[turn-1]
 	}
 	// Simulate the conductor pausing mid-turn at the configured turn.
 	if m.pauseAtTurn > 0 && turn == m.pauseAtTurn {
-		return toolCalls, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusPaused}, nil
+		return toolCalls, &conductor.ExecutionResult{Status: conductor.ExecutionStatusPaused}, nil
 	}
 	// A configured report ends the turn via `finish` (the executor terminal);
 	// absent/empty = the turn ran out of its step budget without finishing.
 	if turn-1 < len(m.turnFinishes) && m.turnFinishes[turn-1] != "" {
-		return toolCalls, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: m.turnFinishes[turn-1]}, nil
+		return toolCalls, &conductor.ExecutionResult{Status: conductor.ExecutionStatusSuccess, Output: m.turnFinishes[turn-1]}, nil
 	}
-	return toolCalls, &orchestration.ExecutionResult{}, nil
+	return toolCalls, &conductor.ExecutionResult{}, nil
 }
 
 // TestRunGoalTurns_FinishExitsAfterTurn1 verifies the core acceptance
@@ -432,7 +432,7 @@ func TestRunGoalTurns_FinishExitsAfterTurn1(t *testing.T) {
 		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
@@ -464,7 +464,7 @@ func TestRunGoalTurns_ZeroToolTurnBlockedIdle(t *testing.T) {
 		turnCalls: []int{0}, // idle: no tools, no verdict
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "stuck"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
@@ -488,7 +488,7 @@ func TestRunGoalTurns_WorkingTurnThenFinish(t *testing.T) {
 		turnCalls:    []int{3, 2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "iterate"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
@@ -516,7 +516,7 @@ func TestRunGoalTurns_TurnBudgetExhausted(t *testing.T) {
 		Status: goal.StatusActive,
 		Budget: goal.GoalBudget{MaxTurns: 2},
 	}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
@@ -544,7 +544,7 @@ func TestRunGoalTurns_PausedMidTurnBreaks(t *testing.T) {
 		pauseAtTurn: 1,        // turn 1's conductor returns ExecutionStatusPaused
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, paused := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
@@ -581,7 +581,7 @@ func TestRunGoalTurns_FinishWithoutWorkAfterRejectIsBlockedIdle(t *testing.T) {
 		turnCalls:    []int{2, 0}, // turn 2 re-finishes with NO work between
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -600,7 +600,7 @@ func TestRunGoalTurns_FinishWithoutWorkAfterRejectIsBlockedIdle(t *testing.T) {
 func TestRunGoalTurns_FinishWithWorkAfterRejectRetriesVerification(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	verifierCalls := 0
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		verifierCalls++
 		if verifierCalls == 1 {
 			return &tools.VerificationOutcome{Confirmed: false, Reason: "condition does not hold yet", DeclaredAt: time.Now()}, nil
@@ -613,7 +613,7 @@ func TestRunGoalTurns_FinishWithWorkAfterRejectRetriesVerification(t *testing.T)
 		turnCalls:    []int{2, 3}, // turn 2 does real work before re-finishing
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -645,7 +645,7 @@ func TestRunGoalTurns_FinishWithoutWorkNoPriorRejectStillVerified(t *testing.T) 
 		turnCalls:    []int{0},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -668,7 +668,7 @@ func TestRunGoalTurns_TurnErrorHaltsAsResumableFailure(t *testing.T) {
 	// the anti-spin check would otherwise turn into blocked_idle.
 	runner := &mockGoalTurnRunner{errAllTurns: true}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, paused := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
@@ -704,7 +704,7 @@ func TestRunGoalTurns_TurnErrorRetriesThenRecovers(t *testing.T) {
 		turnCalls:    []int{0, 2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
@@ -734,7 +734,7 @@ func TestRunGoalTurns_ErroredTurnIsNotAFinish(t *testing.T) {
 		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
@@ -761,7 +761,7 @@ func TestRunGoalTurns_IdleTurnWithoutErrorIsBlockedIdle(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	runner := &mockGoalTurnRunner{turnCalls: []int{0}} // no error
 	gs := &goal.GoalState{Status: goal.StatusActive}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
@@ -793,7 +793,7 @@ func TestRunGoalTurns_ResumeToleratesIdleFirstTurn(t *testing.T) {
 		turnFinishes: []string{"", "ok now"}, // turn 2 finishes
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "x", TurnCount: 1, Budget: goal.GoalBudget{MaxTurns: 5}}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run, withResumeContinuation(),
@@ -817,7 +817,7 @@ func TestRunGoalTurns_FreshIdleFirstTurnStillBlockedIdle(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	runner := &mockGoalTurnRunner{turnCalls: []int{0}}
 	gs := &goal.GoalState{Status: goal.StatusActive, TurnCount: 1, Budget: goal.GoalBudget{MaxTurns: 5}}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run, // no resume option
@@ -846,7 +846,7 @@ func TestRunGoalTurns_ResumeContinuesInterruptedTurnWithoutRecharge(t *testing.T
 		onTurn: func(turn int) { seen = append(seen, turn) },
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "x", TurnCount: 3, Budget: goal.GoalBudget{MaxTurns: 4}}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run, withResumeContinuation(),
@@ -868,7 +868,7 @@ func TestRunGoalTurns_ResumeIdleWithNoBudgetHeadroomExhausts(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	runner := &mockGoalTurnRunner{turnCalls: []int{0}}
 	gs := &goal.GoalState{Status: goal.StatusActive, TurnCount: 2, Budget: goal.GoalBudget{MaxTurns: 2}}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run, withResumeContinuation(),
@@ -885,12 +885,12 @@ func TestRunGoalTurns_ResumeIdleWithNoBudgetHeadroomExhausts(t *testing.T) {
 // failed and no task_failed_resumable banner is produced.
 func TestGoalLoopResult_BlockedIdleIsSuspensionNotFailure(t *testing.T) {
 	o := newGoalTestOrchestrator()
-	res := o.goalLoopResult("out", orchestration.NewMapBlackboard(), nil, goal.StatusBlockedIdle, "cond", false, nil)
+	res := o.goalLoopResult("out", conductor.NewMapBlackboard(), nil, goal.StatusBlockedIdle, "cond", false, nil)
 	if res == nil {
 		t.Fatal("goalLoopResult returned nil")
 	}
-	if res.Status != orchestration.ExecutionStatusPaused {
-		t.Fatalf("Status = %q, want %q (blocked_idle is a resumable suspension, not a failure)", res.Status, orchestration.ExecutionStatusPaused)
+	if res.Status != conductor.ExecutionStatusPaused {
+		t.Fatalf("Status = %q, want %q (blocked_idle is a resumable suspension, not a failure)", res.Status, conductor.ExecutionStatusPaused)
 	}
 }
 
@@ -1014,12 +1014,12 @@ func (r *goalSeedRecorder) run(
 	_ context.Context,
 	turn int,
 	_ string,
-	_ orchestration.Blackboard,
+	_ conductor.Blackboard,
 	_ []sdktools.ToolDescriptor,
 	_ string,
 	_ []llm.Message,
 	deps conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	r.mu.Lock()
 	r.turns++
 	// Capture the deps of the FIRST resumed turn. The turn counter continues
@@ -1030,7 +1030,7 @@ func (r *goalSeedRecorder) run(
 	}
 	r.mu.Unlock()
 	// End the turn via finish so the loop exits after this turn.
-	return 2, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "resumed goal met"}, nil
+	return 2, &conductor.ExecutionResult{Status: conductor.ExecutionStatusSuccess, Output: "resumed goal met"}, nil
 }
 
 // TestResumeGoalLoop_PausedResumesAndSeedsSteps is the acceptance test: a
@@ -1054,7 +1054,7 @@ func TestResumeGoalLoop_PausedResumesAndSeedsSteps(t *testing.T) {
 		Status:       goal.StatusActive, // paused goals stay active
 		CreatedAt:    time.Now(),
 	}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	routing := &router.RoutingDecision{Domain: "general", Complexity: 3}
 
 	result, err := o.resumeGoalLoop(
@@ -1081,7 +1081,7 @@ func TestResumeGoalLoop_PausedResumesAndSeedsSteps(t *testing.T) {
 	}
 
 	// The paused goal was re-activated and then marked met by the verdict.
-	if result.Status != orchestration.ExecutionStatusSuccess {
+	if result.Status != conductor.ExecutionStatusSuccess {
 		t.Errorf("result status = %q, want success", result.Status)
 	}
 }
@@ -1098,7 +1098,7 @@ func TestResumeGoalLoop_ActiveGoalResumes(t *testing.T) {
 		Status:    goal.StatusActive,
 		CreatedAt: time.Now(),
 	}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	routing := &router.RoutingDecision{Domain: "general", Complexity: 3}
 
 	result, err := o.resumeGoalLoop(
@@ -1110,7 +1110,7 @@ func TestResumeGoalLoop_ActiveGoalResumes(t *testing.T) {
 	if recorder.turns != 1 {
 		t.Fatalf("expected turn runner called once for active goal, got %d", recorder.turns)
 	}
-	if result.Status != orchestration.ExecutionStatusSuccess {
+	if result.Status != conductor.ExecutionStatusSuccess {
 		t.Errorf("result status = %q, want success", result.Status)
 	}
 }
@@ -1130,7 +1130,7 @@ func TestResumeGoalLoop_TurnErrorSurfacesResumableFailure(t *testing.T) {
 		Status:    goal.StatusActive,
 		CreatedAt: time.Now(),
 	}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	routing := &router.RoutingDecision{Domain: "general", Complexity: 3}
 
 	result, err := o.resumeGoalLoop(
@@ -1139,8 +1139,8 @@ func TestResumeGoalLoop_TurnErrorSurfacesResumableFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resumeGoalLoop returned error: %v", err)
 	}
-	if result.Status != orchestration.ExecutionStatusFailed {
-		t.Fatalf("result.Status = %q, want %q (a resumable failure — never partial/blocked_idle)", result.Status, orchestration.ExecutionStatusFailed)
+	if result.Status != conductor.ExecutionStatusFailed {
+		t.Fatalf("result.Status = %q, want %q (a resumable failure — never partial/blocked_idle)", result.Status, conductor.ExecutionStatusFailed)
 	}
 	if !strings.Contains(result.Output, "provider unavailable") {
 		t.Errorf("result.Output = %q, want it to carry the turn error reason", result.Output)
@@ -1163,8 +1163,8 @@ func TestResumeGoalLoop_TurnErrorSurfacesResumableFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second resumeGoalLoop returned error: %v", err)
 	}
-	if recovered.Status != orchestration.ExecutionStatusSuccess {
-		t.Errorf("recovered.Status = %q, want %q (Resume must recover the errored goal)", recovered.Status, orchestration.ExecutionStatusSuccess)
+	if recovered.Status != conductor.ExecutionStatusSuccess {
+		t.Errorf("recovered.Status = %q, want %q (Resume must recover the errored goal)", recovered.Status, conductor.ExecutionStatusSuccess)
 	}
 }
 
@@ -1186,7 +1186,7 @@ func TestResume_DelegatesToGoalLoopForPausedGoal(t *testing.T) {
 		Status:    goal.StatusActive, // paused goals stay active
 		CreatedAt: time.Now(),
 	}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("resume the paused goal")
 
 	result, err := o.Resume(
@@ -1205,7 +1205,7 @@ func TestResume_DelegatesToGoalLoopForPausedGoal(t *testing.T) {
 	if len(gotDeps.resumeSteps) != len(seedSteps) {
 		t.Fatalf("expected resumeSteps seeded into turn 1, got %d", len(gotDeps.resumeSteps))
 	}
-	if result.Status != orchestration.ExecutionStatusSuccess {
+	if result.Status != conductor.ExecutionStatusSuccess {
 		t.Errorf("result status = %q, want success", result.Status)
 	}
 }
@@ -1224,7 +1224,7 @@ func TestResume_FallsThroughForTerminalGoal(t *testing.T) {
 	o.goalTurnRunner = recorder.run
 
 	metGS := &goal.GoalState{Condition: "already done", Status: goal.StatusMet, CreatedAt: time.Now()}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("a finished goal task")
 
 	// A terminal goal must NOT enter the goal loop; Resume falls through to the
@@ -1294,7 +1294,7 @@ func TestDefaultGoalTurnRunner_ReadsCountAfterRun(t *testing.T) {
 		{Name: "bash_exec", Description: "run", InputSchema: json.RawMessage(`{"type":"object"}`), Source: "test"},
 	}
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("goal task")
 	ctx := WithComplexity(WithDomain(context.Background(), "general"), 3)
 
@@ -1334,12 +1334,12 @@ func TestRunGoalTurns_LoopReadsPostRunCount(t *testing.T) {
 		_ context.Context,
 		_ int,
 		_ string,
-		_ orchestration.Blackboard,
+		_ conductor.Blackboard,
 		_ []sdktools.ToolDescriptor,
 		_ string,
 		_ []llm.Message,
 		deps conductorDeps,
-	) (int, *orchestration.ExecutionResult, error) {
+	) (int, *conductor.ExecutionResult, error) {
 		// Simulate two tool calls happening DURING the turn (what the real
 		// Conductor does via countingToolExec.Execute).
 		if ce, ok := deps.toolExec.(*countingToolExec); ok {
@@ -1351,11 +1351,11 @@ func TestRunGoalTurns_LoopReadsPostRunCount(t *testing.T) {
 			toolCalls = int(ce.counter.toolCalls.Load())
 		}
 		// End the turn via finish so the loop exits after this turn.
-		return toolCalls, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "done with tool calls"}, nil
+		return toolCalls, &conductor.ExecutionResult{Status: conductor.ExecutionStatusSuccess, Output: "done with tool calls"}, nil
 	}
 
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, countingRunner,
@@ -1469,7 +1469,7 @@ func TestRunGoalTurns_UnlimitedBudgetNotCapped(t *testing.T) {
 	calls[workingTurns] = 1
 	runner := &mockGoalTurnRunner{turnFinishes: finishes, turnCalls: calls}
 	gs := &goal.GoalState{Status: goal.StatusActive} // unlimited budget
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(
 		context.Background(), "msg", bb, nil, "", nil, gs, runner.run,
@@ -1491,7 +1491,7 @@ func TestRunGoalTurns_ContextCancelledLeavesGoalActive(t *testing.T) {
 	o := newGoalTestOrchestrator()
 	runner := &mockGoalTurnRunner{turnCalls: []int{1}}
 	gs := &goal.GoalState{Status: goal.StatusActive}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // pre-cancelled
@@ -1509,19 +1509,19 @@ func TestRunGoalTurns_ContextCancelledLeavesGoalActive(t *testing.T) {
 // execution statuses correctly.
 func TestGoalLoopResult_MapsStatus(t *testing.T) {
 	o := newGoalTestOrchestrator()
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	cases := []struct {
 		status goal.GoalStatus
-		want   orchestration.ExecutionStatus
+		want   conductor.ExecutionStatus
 	}{
-		{goal.StatusMet, orchestration.ExecutionStatusSuccess},
-		{goal.StatusExhausted, orchestration.ExecutionStatusFailed},
-		{goal.StatusCancelled, orchestration.ExecutionStatusCancelled},
-		{goal.StatusActive, orchestration.ExecutionStatusPartial},
+		{goal.StatusMet, conductor.ExecutionStatusSuccess},
+		{goal.StatusExhausted, conductor.ExecutionStatusFailed},
+		{goal.StatusCancelled, conductor.ExecutionStatusCancelled},
+		{goal.StatusActive, conductor.ExecutionStatusPartial},
 		// A blocked_idle halt is a resumable SUSPENSION, not a failure (Issue #94
 		// AC3): it maps to paused so every status surface shows a resumable
 		// session instead of the failed framing the former Partial mapping gave.
-		{goal.StatusBlockedIdle, orchestration.ExecutionStatusPaused},
+		{goal.StatusBlockedIdle, conductor.ExecutionStatusPaused},
 	}
 	for _, tc := range cases {
 		result := o.goalLoopResult("out", bb, nil, tc.status, "cond", false, nil)
@@ -1534,16 +1534,16 @@ func TestGoalLoopResult_MapsStatus(t *testing.T) {
 	// default so the task is persisted as paused (resumable) and the manager
 	// emits session_paused instead of a degraded task_complete/resumable banner.
 	pausedResult := o.goalLoopResult("out", bb, nil, goal.StatusActive, "cond", true, nil)
-	if pausedResult.Status != orchestration.ExecutionStatusPaused {
-		t.Errorf("goalLoopResult(active, paused=true).Status = %q, want %q", pausedResult.Status, orchestration.ExecutionStatusPaused)
+	if pausedResult.Status != conductor.ExecutionStatusPaused {
+		t.Errorf("goalLoopResult(active, paused=true).Status = %q, want %q", pausedResult.Status, conductor.ExecutionStatusPaused)
 	}
 
 	// A turn error (turnErr non-empty) on a non-terminal goal overrides the
 	// active→partial default to a RESUMABLE FAILURE (failed), never "partial",
 	// and carries the concrete cause as the task output.
 	errResult := o.goalLoopResult("out", bb, nil, goal.StatusActive, "cond", false, errors.New("provider unavailable"))
-	if errResult.Status != orchestration.ExecutionStatusFailed {
-		t.Errorf("goalLoopResult(active, turnErr set).Status = %q, want %q", errResult.Status, orchestration.ExecutionStatusFailed)
+	if errResult.Status != conductor.ExecutionStatusFailed {
+		t.Errorf("goalLoopResult(active, turnErr set).Status = %q, want %q", errResult.Status, conductor.ExecutionStatusFailed)
 	}
 	if !strings.Contains(errResult.Output, "provider unavailable") {
 		t.Errorf("goalLoopResult(active, turnErr set).Output = %q, want it to carry the error reason", errResult.Output)
@@ -1872,12 +1872,12 @@ func (s *goalRoutingSpyTurnRunner) run(
 	ctx context.Context,
 	_ int,
 	_ string,
-	_ orchestration.Blackboard,
+	_ conductor.Blackboard,
 	_ []sdktools.ToolDescriptor,
 	_ string,
 	_ []llm.Message,
 	_ conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	s.mu.Lock()
 	s.calls++
 	s.gotCtx = ctx
@@ -1885,8 +1885,8 @@ func (s *goalRoutingSpyTurnRunner) run(
 	// Report a non-zero tool-call count so the anti-spin guard sees a
 	// productive turn (the finish already terminates the loop, but this keeps
 	// the assertion faithful to a real turn).
-	return 2, &orchestration.ExecutionResult{
-		Status: orchestration.ExecutionStatusSuccess,
+	return 2, &conductor.ExecutionResult{
+		Status: conductor.ExecutionStatusSuccess,
 		Output: "routing-before-derivation wiring verified end-to-end",
 	}, nil
 }
@@ -1994,7 +1994,7 @@ func TestRunGoalLoop_RoutingBeforeDerivation(t *testing.T) {
 	emitter := &spyEmitter{}
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -2088,12 +2088,12 @@ func TestRunGoalLoop_RoutingBeforeDerivation(t *testing.T) {
 		if calls != 1 {
 			t.Errorf("expected spy turn runner called exactly once (met verdict on turn 1 terminates the loop), got %d", calls)
 		}
-		if result == nil || result.Status != orchestration.ExecutionStatusSuccess {
-			got := orchestration.ExecutionStatus("")
+		if result == nil || result.Status != conductor.ExecutionStatusSuccess {
+			got := conductor.ExecutionStatus("")
 			if result != nil {
 				got = result.Status
 			}
-			t.Errorf("HandleResult.Status = %q, want %q (StatusMet maps to success)", got, orchestration.ExecutionStatusSuccess)
+			t.Errorf("HandleResult.Status = %q, want %q (StatusMet maps to success)", got, conductor.ExecutionStatusSuccess)
 		}
 	})
 }
@@ -2144,7 +2144,7 @@ func TestRunGoalLoop_DerivationFailurePreservesRouting(t *testing.T) {
 	emitter := &spyEmitter{}
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -2209,27 +2209,27 @@ const (
 type goalContinuationSpyTurnRunner struct {
 	mu    sync.Mutex
 	calls int
-	gotBB orchestration.Blackboard
+	gotBB conductor.Blackboard
 }
 
 func (s *goalContinuationSpyTurnRunner) run(
 	_ context.Context,
 	_ int,
 	_ string,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	_ []sdktools.ToolDescriptor,
 	_ string,
 	_ []llm.Message,
 	_ conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	s.mu.Lock()
 	s.calls++
 	s.gotBB = bb
 	s.mu.Unlock()
 	// Report a non-zero tool-call count so the anti-spin guard sees a
 	// productive turn (the finish already terminates the loop).
-	return 2, &orchestration.ExecutionResult{
-		Status: orchestration.ExecutionStatusSuccess,
+	return 2, &conductor.ExecutionResult{
+		Status: conductor.ExecutionStatusSuccess,
 		Output: "continuation goal loop saw the inherited blackboard",
 	}, nil
 }
@@ -2260,12 +2260,12 @@ func TestRunGoalLoop_ContinuationInheritsRestoredBlackboard(t *testing.T) {
 		SessionID:       "session-goal-cont",
 		OriginalRequest: "prior task that stored a fact",
 		Status:          "completed",
-		Plan: &orchestration.Plan{
-			Steps: []orchestration.PlanStep{
+		Plan: &conductor.Plan{
+			Steps: []conductor.PlanStep{
 				{ID: "step_1", Description: "prior step"},
 			},
 		},
-		Facts: []orchestration.Fact{
+		Facts: []conductor.Fact{
 			{Keywords: []string{"inherited", "fact"}, Content: goalContinuationFactMarker, Author: "step_1"},
 		},
 	}}
@@ -2319,7 +2319,7 @@ func TestRunGoalLoop_ContinuationInheritsRestoredBlackboard(t *testing.T) {
 	emitter := &spyEmitter{}
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -2394,12 +2394,12 @@ func TestRunGoalLoop_ContinuationInheritsRestoredBlackboard(t *testing.T) {
 		if calls != 1 {
 			t.Errorf("expected spy turn runner called exactly once (met verdict on turn 1 terminates the loop), got %d", calls)
 		}
-		got := orchestration.ExecutionStatus("")
+		got := conductor.ExecutionStatus("")
 		if result != nil {
 			got = result.Status
 		}
-		if got != orchestration.ExecutionStatusSuccess {
-			t.Errorf("HandleResult.Status = %q, want %q (StatusMet maps to success)", got, orchestration.ExecutionStatusSuccess)
+		if got != conductor.ExecutionStatusSuccess {
+			t.Errorf("HandleResult.Status = %q, want %q (StatusMet maps to success)", got, conductor.ExecutionStatusSuccess)
 		}
 	})
 }
@@ -2446,7 +2446,7 @@ func TestRunConductor_FinishEndsGoalTurn(t *testing.T) {
 	}
 
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -2462,7 +2462,7 @@ func TestRunConductor_FinishEndsGoalTurn(t *testing.T) {
 
 	deps := o.buildConductorDeps(nil, nil)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	result, err := RunConductor(ctx, "work the goal", bb, registry.ListFiltered(nil), deps, "")
 	if err != nil {
 		t.Fatalf("RunConductor: %v", err)
@@ -2470,8 +2470,8 @@ func TestRunConductor_FinishEndsGoalTurn(t *testing.T) {
 	if llmCalls != 1 {
 		t.Errorf("LLM called %d times, want 1 — the run must end on finish, not continue to another step", llmCalls)
 	}
-	if result == nil || result.Status != orchestration.ExecutionStatusSuccess {
-		t.Fatalf("result = %+v, want Status=%q (a finish call terminates the run as a success)", result, orchestration.ExecutionStatusSuccess)
+	if result == nil || result.Status != conductor.ExecutionStatusSuccess {
+		t.Fatalf("result = %+v, want Status=%q (a finish call terminates the run as a success)", result, conductor.ExecutionStatusSuccess)
 	}
 	if !strings.Contains(result.Output, "the goal work is done") {
 		t.Errorf("result.Output = %q, want it to carry the finish answer", result.Output)
@@ -2486,22 +2486,22 @@ func TestRunConductor_FinishEndsGoalTurn(t *testing.T) {
 func TestExecResultOutput_PrefersFinishAnswer(t *testing.T) {
 	tests := []struct {
 		name string
-		in   *orchestration.ExecutionResult
+		in   *conductor.ExecutionResult
 		want string
 	}{
 		{"nil result yields empty", nil, ""},
 		// The finish answer IS the work product: a non-empty Output wins even
 		// when a Summary is present — the Summary is the preamble text that
 		// precedes a stop-tool call, never a substitute for the final report.
-		{"finish answer wins over a summary preamble", &orchestration.ExecutionResult{
+		{"finish answer wins over a summary preamble", &conductor.ExecutionResult{
 			Output:  "FINAL REPORT: the flake is fixed; go test exits 0 across three runs",
 			Summary: "I think I fixed the flake, running the tests now",
 		}, "FINAL REPORT: the flake is fixed; go test exits 0 across three runs"},
-		{"falls back to summary when output is empty (host stop-tool run)", &orchestration.ExecutionResult{
+		{"falls back to summary when output is empty (host stop-tool run)", &conductor.ExecutionResult{
 			Output:  "",
 			Summary: "the model's own final text on a stop-tool run",
 		}, "the model's own final text on a stop-tool run"},
-		{"bare output passes through (finish path)", &orchestration.ExecutionResult{
+		{"bare output passes through (finish path)", &conductor.ExecutionResult{
 			Output: "the finish answer",
 		}, "the finish answer"},
 	}

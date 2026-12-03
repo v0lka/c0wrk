@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 const toolReflectDescription = `Purpose: pause and re-evaluate the strategy — replan instead of repeating a failing approach.

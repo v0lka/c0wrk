@@ -10,10 +10,11 @@ import (
 	"time"
 	"unicode"
 
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/c0wrk/core/prompts"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/oneshot"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/oneshot"
 )
 
 // Prompt-suggestion generation (ADR-088): after a full/partial task finish,
@@ -406,8 +407,8 @@ func (b *OrchestratorBuilder) GeneratePromptSuggestions(ctx context.Context, kin
 
 	var caller oneshot.Caller = llmRouter
 	if dw := agent.DumpWriterFromContext(ctx); dw != nil {
-		caller = agent.NewLoggingLLMCaller(caller, llmRouter.ActiveProviderName(), b.logger)
-		caller = agent.NewDumpCaller(caller, dw, b.logger)
+		caller = sdkagent.NewLoggingLLMCaller(caller, llmRouter.ActiveProviderName(), b.logger)
+		caller = sdkagent.NewDumpCaller(caller, dw, b.logger)
 	}
 	return suggestPromptsWithCaller(ctx, caller, b.serviceMetrics, bareActiveModel(llmRouter), serviceModels, b.log(), kind, in)
 }

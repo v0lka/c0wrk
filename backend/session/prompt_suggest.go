@@ -10,7 +10,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // Backend half of the prompt-suggestion trigger (ADR-088): on full/partial
@@ -87,7 +87,7 @@ func promptSuggestOutcomeTriggers(result *core.HandleResult) bool {
 		return true
 	}
 	switch result.Status {
-	case orchestration.ExecutionStatusSuccess, orchestration.ExecutionStatusPartial:
+	case conductor.ExecutionStatusSuccess, conductor.ExecutionStatusPartial:
 		return true
 	default:
 		return false

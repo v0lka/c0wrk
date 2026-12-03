@@ -7,11 +7,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // TestIsPaused verifies the cooperative-pause detection tolerates both the
@@ -47,22 +48,22 @@ func TestPausedRun(t *testing.T) {
 	tests := []struct {
 		name   string
 		err    error
-		result *orchestration.ExecutionResult
+		result *conductor.ExecutionResult
 		want   bool
 	}{
 		{"nil err and result", nil, nil, false},
 		{"sentinel error", agent.ErrPaused, nil, true},
 		{"persisted error form", errors.New(agent.ErrPaused.Error()), nil, true},
 		{"unrelated error", errors.New("boom"), nil, false},
-		{"paused status", nil, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusPaused}, true},
+		{"paused status", nil, &conductor.ExecutionResult{Status: conductor.ExecutionStatusPaused}, true},
 		{
 			"paused status with unrelated error",
 			errors.New("boom"),
-			&orchestration.ExecutionResult{Status: orchestration.ExecutionStatusPaused},
+			&conductor.ExecutionResult{Status: conductor.ExecutionStatusPaused},
 			true,
 		},
-		{"success status", nil, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess}, false},
-		{"failed status", errors.New("boom"), &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusFailed}, false},
+		{"success status", nil, &conductor.ExecutionResult{Status: conductor.ExecutionStatusSuccess}, false},
+		{"failed status", errors.New("boom"), &conductor.ExecutionResult{Status: conductor.ExecutionStatusFailed}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -76,7 +77,7 @@ func TestPausedRun(t *testing.T) {
 // TestPausedCheckpoint verifies the blackboard lookup returns a step's partial
 // trajectory only when the step carries a paused checkpoint.
 func TestPausedCheckpoint(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	steps := []agent.Step{{Thought: "prior", Action: llm.ToolCall{ID: "c1", Name: "read_file", Input: json.RawMessage(`{}`)}, Observation: "o1"}}
 	bb.SetStepResult("paused", "", agent.ErrPaused, steps)
 	bb.SetStepResult("failed", "", errors.New("boom"), nil)
@@ -127,11 +128,11 @@ func TestConfigureExecutor_WiresPauseChecker(t *testing.T) {
 	l := &conductorLauncher{deps: conductorDeps{
 		pauseChecker: func(context.Context) bool { return true },
 	}}
-	executor := agent.NewExecutor(
+	executor := sdkagent.NewExecutor(
 		&mockLLMCaller{},
 		&mockToolExecutor{},
 		5,
-		agent.WithTokenCounter(llm.NewSimpleTokenCounter()),
+		sdkagent.WithTokenCounter(llm.NewSimpleTokenCounter()),
 	)
 	l.configureExecutor(executor)
 
@@ -203,11 +204,11 @@ func TestRunRegularBlocking_PauseAbandonedSubagentSettlesPaused(t *testing.T) {
 // continues from len(checkpoint)+1).
 func TestBuildSubAgentTask_ResumesFromPausedCheckpoint(t *testing.T) {
 	checkpoint := []agent.Step{{Thought: "prior work", Action: llm.ToolCall{ID: "c1", Name: "read_file", Input: json.RawMessage(`{}`)}, Observation: "o1"}}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetStepResult("d1", "", agent.ErrPaused, checkpoint)
 
 	var captured *seedableRecordingCM
-	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		captured = &seedableRecordingCM{}
 		captured.systemPrompt = systemPrompt
 		return captured
@@ -255,13 +256,13 @@ func TestBuildSubAgentTask_ResumesFromPausedCheckpoint(t *testing.T) {
 // not implement StepSeedable is an error, not a silent incoherent resume.
 func TestBuildSubAgentTask_ResumeFailsFastWithoutStepSeedable(t *testing.T) {
 	checkpoint := []agent.Step{{Thought: "prior", Action: llm.ToolCall{ID: "c1", Name: "read_file", Input: json.RawMessage(`{}`)}, Observation: "o1"}}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetStepResult("d1", "", agent.ErrPaused, checkpoint)
 
 	l := &conductorLauncher{
 		bb: bb,
 		deps: conductorDeps{
-			contextFactory: func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+			contextFactory: func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 				return &mockContextManager{systemPrompt: systemPrompt}
 			},
 			llm:          &mockLLMCaller{},
@@ -279,13 +280,13 @@ func TestBuildSubAgentTask_ResumeFailsFastWithoutStepSeedable(t *testing.T) {
 // unchanged: without a paused checkpoint, no SeedSteps call happens.
 func TestBuildSubAgentTask_FreshStartDoesNotSeed(t *testing.T) {
 	var captured *seedableRecordingCM
-	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		captured = &seedableRecordingCM{}
 		captured.systemPrompt = systemPrompt
 		return captured
 	}
 	l := &conductorLauncher{
-		bb: orchestration.NewMapBlackboard(),
+		bb: conductor.NewMapBlackboard(),
 		deps: conductorDeps{
 			contextFactory: cf,
 			llm:            &mockLLMCaller{},

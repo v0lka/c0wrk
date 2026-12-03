@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/backend/project"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 
 	_ "modernc.org/sqlite"
 )
@@ -2442,7 +2442,7 @@ func TestSaveAndLoadAttachments(t *testing.T) {
 		t.Fatalf("SaveTask failed: %v", err)
 	}
 
-	original := []orchestration.Attachment{
+	original := []conductor.Attachment{
 		{
 			ID:              "att-1",
 			OriginalName:    "report.pdf",
@@ -2489,7 +2489,7 @@ func TestSaveAndLoadAttachments(t *testing.T) {
 	}
 
 	// Replace (INSERT OR REPLACE) should overwrite, not append.
-	updated := []orchestration.Attachment{original[0]}
+	updated := []conductor.Attachment{original[0]}
 	updatedData, err := json.Marshal(updated)
 	if err != nil {
 		t.Fatalf("marshal updated attachments: %v", err)

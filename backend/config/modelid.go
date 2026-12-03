@@ -1,12 +1,12 @@
 package config
 
 import (
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // Config-layer composite model identifier resolution. The pure string
 // helpers (CompositeModelID, ParseCompositeModelID, IsCompositeModelID,
-// BareModel) live in github.com/v0lka/sp4rk/llm and are reused here; this
+// BareModel) live in github.com/v0lka/fl1nt/llm and are reused here; this
 // file adds only the provider-set enumeration (AllModelIDs). A composite
 // identifier is "providerName/modelName" — the provider name is the config
 // key, the model name may itself contain "/", so ids split on the FIRST "/"

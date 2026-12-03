@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/agent"
-	tools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	tools "github.com/v0lka/fl1nt/tools"
 )
 
 func TestBuildGroupedToolList_AllTiers(t *testing.T) {

@@ -26,11 +26,11 @@ import (
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/vectorindex"
 	"github.com/v0lka/c0wrk/internal/gittest"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 	_ "modernc.org/sqlite"
 )
 
@@ -80,7 +80,7 @@ func newVectorWorktreeHarness(t *testing.T) *vectorWorktreeHarness {
 		t.Fatalf("register project: %v", err)
 	}
 
-	factory := session.OrchestratorFactory(func(core.Emitter, *slog.Logger, string, string, core.BlackboardFactory, io.Writer, *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := session.OrchestratorFactory(func(core.Emitter, *slog.Logger, string, string, core.BlackboardFactory, io.Writer, *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		return core.NewOrchestrator(core.OrchestratorConfig{}, core.OrchestratorDeps{}), nil
 	})
 	manager := session.NewManager(factory, func(session.Event) {}, agentDir)

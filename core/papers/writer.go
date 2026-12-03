@@ -18,8 +18,8 @@ import (
 
 	yaml "gopkg.in/yaml.v3"
 
-	"github.com/v0lka/sp4rk/pathutil"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/pathutil"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // paperFrontOut is the serialized shape of paper.md's front matter: the

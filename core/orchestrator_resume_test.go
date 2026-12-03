@@ -7,15 +7,15 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/c0wrk/core/router"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // seedableRecordingCM embeds mockContextManager and additionally implements
-// orchestration.StepSeedable so the Conductor seeds the resumed trajectory
+// conductor.StepSeedable so the Conductor seeds the resumed trajectory
 // into it. It records the seeded steps for assertions, proving end-to-end that
 // Resume → runConductor → RunConductor set ConductorConfig.ResumeSteps (the
 // Conductor only calls SeedSteps when ResumeSteps is non-empty).
@@ -43,7 +43,7 @@ func (m *seedableRecordingCM) SeededSteps() []agent.Step {
 func newResumeTestOrchestrator(t *testing.T, mockLLM *mockLLMCaller, emitter *spyEmitter, cmOut **seedableRecordingCM) *Orchestrator {
 	t.Helper()
 	registry := createTestRegistry()
-	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		cm := &seedableRecordingCM{mockContextManager: mockContextManager{systemPrompt: systemPrompt}}
 		if cmOut != nil {
 			*cmOut = cm
@@ -51,7 +51,7 @@ func newResumeTestOrchestrator(t *testing.T, mockLLM *mockLLMCaller, emitter *sp
 		return cm
 	}
 	return NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -127,7 +127,7 @@ func TestResume_ContinuesStepCounterFromTrajectory(t *testing.T) {
 	var cm *seedableRecordingCM
 	orch := newResumeTestOrchestrator(t, mockLLM, emitter, &cm)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("long running task")
 
 	const prior = 3
@@ -158,7 +158,7 @@ func TestResume_SeedsContextManagerWithTrajectory(t *testing.T) {
 	var cm *seedableRecordingCM
 	orch := newResumeTestOrchestrator(t, mockLLM, emitter, &cm)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("the task")
 
 	steps := resumeStepsFixture(2)
@@ -192,7 +192,7 @@ func TestResume_DefaultsDomainWithoutRouting(t *testing.T) {
 	emitter := &spyEmitter{}
 	orch := newResumeTestOrchestrator(t, mockLLM, emitter, nil)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("task without routing")
 
 	if _, err := orch.Resume(context.Background(), bb, nil, "", nil, nil, ""); err != nil {
@@ -214,7 +214,7 @@ func TestResume_ReusesRoutingDomain(t *testing.T) {
 	emitter := &spyEmitter{}
 	orch := newResumeTestOrchestrator(t, mockLLM, emitter, nil)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("research task")
 
 	routing := &router.RoutingDecision{Domain: "research", Complexity: 5}
@@ -240,9 +240,9 @@ func TestResume_WorksWithoutPlanAndRouting(t *testing.T) {
 
 	// Blackboard with NO plan and NO routing — just facts and the original
 	// request, exactly what RestoreBlackboard produces for a plan-less task.
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("plan-less task")
-	bb.StoreFact(orchestration.Fact{Content: "a restored fact", Keywords: []string{"restored"}})
+	bb.StoreFact(conductor.Fact{Content: "a restored fact", Keywords: []string{"restored"}})
 
 	result, err := orch.Resume(context.Background(), bb, nil, "", nil, nil, "")
 	if err != nil {
@@ -264,7 +264,7 @@ func TestResume_EmptyTrajectoryFallback(t *testing.T) {
 	var cm *seedableRecordingCM
 	orch := newResumeTestOrchestrator(t, mockLLM, emitter, &cm)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("no trajectory")
 
 	result, err := orch.Resume(context.Background(), bb, nil, "", nil, nil, "")
@@ -301,7 +301,7 @@ func TestResume_RequestResumeReroute_RunsRoutingWhenUnrouted(t *testing.T) {
 	emitter := &spyEmitter{}
 	orch := newResumeTestOrchestrator(t, mockLLM, emitter, nil)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("classify me")
 
 	orch.RequestResumeReroute()
@@ -336,7 +336,7 @@ func TestResume_RequestResumeReroute_ReusesPersistedRouting(t *testing.T) {
 	emitter := &spyEmitter{}
 	orch := newResumeTestOrchestrator(t, mockLLM, emitter, nil)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("already routed task")
 
 	routing := &router.RoutingDecision{Domain: "research", Complexity: 5}
@@ -420,7 +420,7 @@ func TestResume_AppliesModelProfilesToolFilter(t *testing.T) {
 			}
 			mockLLM := &mockLLMCaller{responses: []*llm.ChatResponse{executorFinishResponse("resumed")}}
 			o := NewOrchestrator(OrchestratorConfig{ModelProfiles: tc.profile}, OrchestratorDeps{
-				Router:         newCoreRouter(mockLLM, 5),
+				Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 				LLM:            mockLLM,
 				ToolExec:       registry,
 				ToolRegistry:   registry,
@@ -429,7 +429,7 @@ func TestResume_AppliesModelProfilesToolFilter(t *testing.T) {
 				Emitter:        &spyEmitter{},
 				CircuitBreaker: defaultCircuitBreakerConfig,
 			})
-			bb := orchestration.NewMapBlackboard()
+			bb := conductor.NewMapBlackboard()
 			bb.SetOriginalRequest("resume under a profile")
 			if _, err := o.Resume(context.Background(), bb, nil, "", nil, nil, ""); err != nil {
 				t.Fatalf("Resume failed: %v", err)

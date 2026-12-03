@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/ignore"
+	"github.com/v0lka/fl1nt/ignore"
 )
 
 // storeFakeResolver puts a finished entry with a non-nil resolver into the

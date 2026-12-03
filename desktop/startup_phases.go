@@ -19,9 +19,9 @@ import (
 	core "github.com/v0lka/c0wrk/core"
 	"github.com/v0lka/c0wrk/core/toolmanager"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/safeio"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/safeio"
+	sdktools "github.com/v0lka/fl1nt/tools"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )

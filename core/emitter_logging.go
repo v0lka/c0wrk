@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/strutil"
-	"github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/strutil"
+	"github.com/v0lka/fl1nt/tools"
 )
 
 // loggingEmitter wraps an Emitter to log all events via a session-specific
@@ -237,7 +237,7 @@ func (l *loggingEmitter) Routing(mode, domain, complexity string) {
 	l.inner.Routing(mode, domain, complexity)
 }
 
-func (l *loggingEmitter) PlanGenerated(stepCount int, steps []orchestration.PlanStepEvent) {
+func (l *loggingEmitter) PlanGenerated(stepCount int, steps []conductor.PlanStepEvent) {
 	l.logger.Info("plan generated", "stepCount", stepCount)
 	l.inner.PlanGenerated(stepCount, steps)
 }
@@ -266,7 +266,7 @@ func (l *loggingEmitter) PlanStepPaused(stepID string, duration time.Duration, e
 	l.inner.PlanStepPaused(stepID, duration, errMsg)
 }
 
-func (l *loggingEmitter) Reflection(reflection *orchestration.Reflection, attempt, maxAttempts int) {
+func (l *loggingEmitter) Reflection(reflection *conductor.Reflection, attempt, maxAttempts int) {
 	summary, action, cause := "", "", ""
 	if reflection != nil {
 		summary, action, cause = reflection.Summary, reflection.SuggestedAction, reflection.RootCause

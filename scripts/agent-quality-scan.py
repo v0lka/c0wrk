@@ -81,14 +81,14 @@ def parse_ts(ts: str) -> datetime | None:
 # ---------------------------------------------------------------------------
 
 # Each category matches a verbatim content marker emitted by the engine
-# (sp4rk agent/executor_run.go renders, tools/* error results). Order matters:
+# (c0wrk core/executor executor_run.go renders, fl1nt tools/* error results). Order matters:
 # first match wins. MODEL_* = the model produced a call the engine refused or the
 # user rejected; TOOL_* = the tool ran but failed on its own terms. Predicates are
 # kept semantically identical to the original one-off investigation scan so weekly
 # runs stay comparable.
 CATEGORIES: list[tuple[str, object]] = [
     ("MODEL_PARSE", lambda c: 'failed to parse input' in c),
-    # sp4rk *tools.InputValidationError render; the "input for \"" marker alone is
+    # fl1nt *tools.InputValidationError render; the "input for \"" marker alone is
     # NOT sufficient — the discriminator suffix is required (an MCP echo, CLI
     # stderr or quoted web content may contain the tool-name fragment without it).
     ("MODEL_VALIDATION", lambda c: 'input for "' in c

@@ -16,14 +16,14 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/sdd"
 	"github.com/v0lka/c0wrk/core/toolmanager"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
-	"github.com/v0lka/sp4rk/tools/mcp"
+	"github.com/v0lka/fl1nt/agent"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
+	"github.com/v0lka/fl1nt/tools/mcp"
 )
 
 // ApplicationConfig holds all parameters needed to construct an Application.
@@ -345,7 +345,7 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 	})
 
 	// 5. Orchestrator factory closure for the session manager.
-	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, sddCheckoutPath string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, stepDumpTracker *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(emitter core.Emitter, logger *slog.Logger, workspacePath string, sddCheckoutPath string, bbFactory core.BlackboardFactory, dumpWriter io.Writer, stepDumpTracker *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		// Converted under FrontendAPI's configMu once NewFrontendAPI wires the
 		// provider (see sessionBuilderConfig): the factory runs on Wails call
 		// goroutines and must not range the live config's maps unlocked.
@@ -476,17 +476,17 @@ func (a *Application) TitleGenerator() *session.TitleGenerator {
 // confirmation using the SHARED registry's judge (bound to the builder's
 // global active provider/model). Prefer EvaluateJudgeForSession for live
 // sessions — see specs/decisions/028-session-pinned-judge.md.
-func (a *Application) EvaluateJudge(ctx context.Context, toolName string, input json.RawMessage, taskContext string) (verdict sdktools.JudgeVerdict, reasoning string, err error) {
+func (a *Application) EvaluateJudge(ctx context.Context, toolName string, input json.RawMessage, taskContext string) (verdict coretools.JudgeVerdict, reasoning string, err error) {
 	if err := a.builder.WaitReady(ctx); err != nil {
-		return sdktools.VerdictConfirm, "", fmt.Errorf("judge not available: %w", err)
+		return coretools.VerdictConfirm, "", fmt.Errorf("judge not available: %w", err)
 	}
 	registry := a.builder.ToolRegistry()
 	if registry == nil {
-		return sdktools.VerdictConfirm, "", ErrJudgeNotAvailable
+		return coretools.VerdictConfirm, "", ErrJudgeNotAvailable
 	}
 	judge := registry.GetJudge()
 	if judge == nil {
-		return sdktools.VerdictConfirm, "", ErrJudgeNotAvailable
+		return coretools.VerdictConfirm, "", ErrJudgeNotAvailable
 	}
 	tool, _ := registry.Get(toolName)
 	return evaluateJudgeWith(ctx, judge, tool, toolName, input, taskContext)
@@ -498,7 +498,7 @@ func (a *Application) EvaluateJudge(ctx context.Context, toolName string, input 
 // on, exactly like automatic escalations (ADR-028). Falls back to the shared
 // registry's judge when the session is unknown or unbound.
 // See specs/decisions/028-session-pinned-judge.md.
-func (a *Application) EvaluateJudgeForSession(ctx context.Context, sessionID, toolName string, input json.RawMessage, taskContext string) (verdict sdktools.JudgeVerdict, reasoning string, err error) {
+func (a *Application) EvaluateJudgeForSession(ctx context.Context, sessionID, toolName string, input json.RawMessage, taskContext string) (verdict coretools.JudgeVerdict, reasoning string, err error) {
 	if sessionID != "" && a.manager != nil {
 		if sess, ok := a.manager.GetSession(sessionID); ok {
 			if orch := sess.GetOrchestrator(); orch != nil {
@@ -526,16 +526,16 @@ func (a *Application) EvaluateJudgeForSession(ctx context.Context, sessionID, to
 // consume); the registered tool instance rides along so an operator-configured
 // shell invocation override picks the analysis dialect. Evidence, never a
 // verdict override.
-func evaluateJudgeWith(ctx context.Context, judge *sdktools.ToolJudge, tool sdktools.Tool, toolName string, input json.RawMessage, taskContext string) (sdktools.JudgeVerdict, string, error) {
+func evaluateJudgeWith(ctx context.Context, judge *coretools.ToolJudge, tool sdktools.Tool, toolName string, input json.RawMessage, taskContext string) (coretools.JudgeVerdict, string, error) {
 	ctx = coretools.AttachShellAnalysisForTool(ctx, tool, toolName, input, nil)
 	verdict, reasoning, err := judge.Judge(ctx, toolName, input, taskContext)
 	if err != nil {
 		return verdict, reasoning, err
 	}
 	switch verdict {
-	case sdktools.VerdictAllow:
+	case coretools.VerdictAllow:
 		reasoning = "SAFE: " + reasoning
-	case sdktools.VerdictDeny:
+	case coretools.VerdictDeny:
 		reasoning = "UNSAFE: " + reasoning
 	}
 	return verdict, reasoning, nil

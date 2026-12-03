@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // stubPlanPublisher records Publish calls without touching the filesystem.

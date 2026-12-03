@@ -18,7 +18,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // c0wrk's own Linux notification transport: the org.freedesktop.Notifications

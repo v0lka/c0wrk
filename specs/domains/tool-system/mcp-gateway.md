@@ -2,7 +2,7 @@
 
 ## Role
 
-c0wrk wires sp4rk's MCP (Model Context Protocol) gateway into the orchestration builder: it starts configured MCP servers at startup, discovers their tools, and registers them into the core tool registry. The `Gateway`, `Server`, and `mcp.Tool` lifecycle, transports, and schema sanitization are **sp4rk engine** primitives — see [the sp4rk mcp-gateway spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/mcp-gateway.md).
+c0wrk wires fl1nt's MCP (Model Context Protocol) gateway into the orchestration builder: it starts configured MCP servers at startup, discovers their tools, and registers them into the core tool registry. The `Gateway`, `Server`, and `mcp.Tool` lifecycle, transports, and schema sanitization are **fl1nt** primitives — see [the fl1nt mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md).
 
 ## Key Files
 
@@ -16,9 +16,9 @@ c0wrk wires sp4rk's MCP (Model Context Protocol) gateway into the orchestration 
 - `core/tools/mcp_gate.go` — `WithGatedMCPServers` / `GatedMCPServersFromContext`: the gated-complement carrier consulted by dispatch Gate 2b
 - `core/orchestrator_capabilities.go` — the skill/agent half of the same per-entry capability-snapshot machinery (`attachCapabilitySnapshots`, the mention filters); the MCP projection the gate consumes lives in `core/orchestrator_mcp.go`
 - `backend/session/persistence_mcp.go` — transactional monotonic name union and ordered load; adapter and fork preserve task ownership
-- `core/tools/registry.go` — exposes the wrapped sp4rk `ToolRegistry` (via `r.ToolRegistry`) on which the sp4rk gateway registers MCP tools (see below)
+- `core/tools/registry.go` — exposes the wrapped fl1nt `ToolRegistry` (via `r.ToolRegistry`) on which the fl1nt gateway registers MCP tools (see below)
 
-Engine files (`github.com/v0lka/sp4rk/tools/mcp/gateway.go` `Gateway`, `server.go` `Server`, `mcptool.go` `mcp.Tool`) are documented in [the sp4rk mcp-gateway spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/mcp-gateway.md).
+Engine files (`github.com/v0lka/fl1nt/tools/mcp/gateway.go` `Gateway`, `server.go` `Server`, `mcptool.go` `mcp.Tool`) are documented in [the fl1nt mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md).
 
 ## c0wrk Wiring
 
@@ -44,7 +44,7 @@ NewOrchestratorBuilder()
 
 ### Registration into the Core Registry
 
-MCP tools are wrapped in sp4rk `mcp.Tool` (implements the `Tool` interface) and registered by the sp4rk gateway via `RegisterWithSourceCategory(mcpTool, serverName, SourceCategoryMCP)` on the embedded sp4rk `ToolRegistry` (`b.registry.ToolRegistry`):
+MCP tools are wrapped in fl1nt `mcp.Tool` (implements the `Tool` interface) and registered by the fl1nt gateway via `RegisterWithSourceCategory(mcpTool, serverName, SourceCategoryMCP)` on the embedded fl1nt `ToolRegistry` (`b.registry.ToolRegistry`):
 
 - `DefaultPolicy()` → `PolicyUserConfirm` (external tools, conservative default)
 - `IsUntrusted()` → `true` (all MCP tool output is wrapped in `&lt;untrusted-content>` tags)
@@ -86,7 +86,7 @@ mcp:
         Authorization: "Bearer ${MCP_TOKEN}"
 ```
 
-Env vars are expanded as `${VAR}`. Transport types (stdio/http), schema sanitization, and server connection behavior are engine concerns — see [the sp4rk mcp-gateway spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/mcp-gateway.md).
+Env vars are expanded as `${VAR}`. Transport types (stdio/http), schema sanitization, and server connection behavior are engine concerns — see [the fl1nt mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md).
 
 ### Per-server timeouts
 
@@ -95,7 +95,7 @@ Each server entry accepts two optional duration keys (Go duration strings — a 
 - `timeout` — bounds the server's **initialization handshake** (`initialize` + `tools/list`) and is the **default bound for every `tools/call`** on that server. Default **60s**.
 - `call_timeout` — optional **per-call override** for a single `tools/call`; unset inherits `timeout`, so a per-call wire timeout is always in effect.
 
-A key that is omitted, empty, unparseable, or non-positive resolves to its fallback: `timeout` to the built-in **60s** default, and `call_timeout` to the resolved `timeout` (so a bad `call_timeout` under `timeout: 5m` yields 5m, not 60s; 60s only when `timeout` is itself unset). The UI save path rejects an invalid value up front; on the load path a bad value **fails soft** to that fallback with a load warning — surfaced through the config load-warnings channel (`configLoadErrors`) and logged at WARN — so it never prevents the server from starting. The resolved bounds are captured at connect time, so editing a timeout re-applies it by reconnecting that server (a timeout-only change is reconnect-worthy). The bound mechanics and the unhealthy flag are engine concerns — see [the sp4rk mcp-gateway spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/mcp-gateway.md).
+A key that is omitted, empty, unparseable, or non-positive resolves to its fallback: `timeout` to the built-in **60s** default, and `call_timeout` to the resolved `timeout` (so a bad `call_timeout` under `timeout: 5m` yields 5m, not 60s; 60s only when `timeout` is itself unset). The UI save path rejects an invalid value up front; on the load path a bad value **fails soft** to that fallback with a load warning — surfaced through the config load-warnings channel (`configLoadErrors`) and logged at WARN — so it never prevents the server from starting. The resolved bounds are captured at connect time, so editing a timeout re-applies it by reconnecting that server (a timeout-only change is reconnect-worthy). The bound mechanics and the unhealthy flag are engine concerns — see [the fl1nt mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md).
 
 ### Per-context capability modes
 
@@ -259,7 +259,7 @@ unchanged and still applies **on top** of the server gate.
 
 ## Related Specs
 
-- [sp4rk mcp-gateway](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/mcp-gateway.md) — canonical Gateway/Server/mcp.Tool lifecycle, transports, schema sanitization
+- [fl1nt mcp-gateway](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md) — canonical Gateway/Server/mcp.Tool lifecycle, transports, schema sanitization
 - [ADR-084](../../decisions/084-per-capability-chat-code-activation-modes.md) — the per-context capability-mode decision governing the modes this page documents
 - [ADR-077](../../decisions/077-explicit-mcp-server-mentions.md) — the superseded single-mode decision; its mention grammar, task-scoped mention durability, and gated-complement mechanics carry over unchanged
 - [ADR-063](../../decisions/063-mcp-tool-timeouts.md) — the per-server `timeout` / `call_timeout` decision and its unhealthy-mark policy

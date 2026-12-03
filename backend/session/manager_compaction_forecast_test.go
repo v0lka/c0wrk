@@ -9,7 +9,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // forecastCtxStore records the contexts its app_state methods were called
@@ -40,7 +40,7 @@ func (s *forecastCtxStore) SaveAppState(ctx context.Context, key, value string) 
 // forecast load parks the lazy restore (and its restoreInFlight waiters), an
 // unbounded save stalls the compaction-finish path.
 func TestCompactionForecastStoreCallsAreBounded(t *testing.T) {
-	factory := func(core.Emitter, *slog.Logger, string, string, core.BlackboardFactory, io.Writer, *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := func(core.Emitter, *slog.Logger, string, string, core.BlackboardFactory, io.Writer, *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		return nil, nil
 	}
 	m := NewManager(factory, func(Event) {}, runtimeTempDir(t))

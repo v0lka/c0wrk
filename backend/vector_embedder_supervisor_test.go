@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/embedding"
+	"github.com/v0lka/c0wrk/core/vectorindex/embedding"
 )
 
 // Virtual-time tests for the embedder supervisor (backend/vector_embedder_supervisor.go):

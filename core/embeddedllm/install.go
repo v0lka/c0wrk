@@ -21,10 +21,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/v0lka/sp4rk/pathutil"
-	"github.com/v0lka/sp4rk/sysproc"
+	"github.com/v0lka/fl1nt/pathutil"
+	"github.com/v0lka/fl1nt/sysproc"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // Progress stages reported through InstallProgressFunc. One component walks

@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/router"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 func TestTaskStoreAdapter_RoundTrip(t *testing.T) {
@@ -26,8 +26,8 @@ func TestTaskStoreAdapter_RoundTrip(t *testing.T) {
 	}
 
 	// 2. PersistPlan
-	plan := &orchestration.Plan{
-		Steps: []orchestration.PlanStep{
+	plan := &conductor.Plan{
+		Steps: []conductor.PlanStep{
 			{ID: "step_1", Description: "write code"},
 			{ID: "step_2", Description: "run tests", DependsOn: []string{"step_1"}},
 		},
@@ -52,7 +52,7 @@ func TestTaskStoreAdapter_RoundTrip(t *testing.T) {
 	}
 
 	// 5. PersistReflection
-	reflection := orchestration.Reflection{
+	reflection := conductor.Reflection{
 		Summary:         "first attempt analysis",
 		SuggestedAction: "retry",
 		Timestamp:       time.Now().Truncate(time.Second),

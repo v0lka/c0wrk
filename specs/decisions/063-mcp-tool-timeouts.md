@@ -71,4 +71,4 @@ Bound every MCP operation at the **sp4rk gateway layer** with two per-server dur
 - `backend/configadapter.go` — `parseMCPDuration` (fail-soft to the default)
 - `backend/config/mcp_timeout.go` — `ParseMCPDuration` (shared duration rule) and `normalizeMCPTimeouts` (load warning, so a bad value is reported on the production load path)
 - [specs/domains/tool-system/mcp-gateway.md](../domains/tool-system/mcp-gateway.md) — c0wrk MCP wiring (timeouts + invariants)
-- [sp4rk mcp-gateway spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/mcp-gateway.md) — canonical engine behavior
+- [sp4rk mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md) — canonical engine behavior

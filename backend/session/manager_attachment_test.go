@@ -6,13 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
-// TestToAttachmentInfos_MapsFields verifies that orchestration.Attachment
+// TestToAttachmentInfos_MapsFields verifies that conductor.Attachment
 // records are correctly mapped to the metadata-only AttachmentInfo view.
 func TestToAttachmentInfos_MapsFields(t *testing.T) {
-	attachments := []orchestration.Attachment{
+	attachments := []conductor.Attachment{
 		{
 			ID:              "att-1",
 			OriginalName:    "report.pdf",
@@ -56,7 +56,7 @@ func TestToAttachmentInfos_MapsFields(t *testing.T) {
 // TestToAttachmentInfos_DefensiveCopy verifies that mutating the returned
 // slice does not affect a subsequent call (each call returns a fresh slice).
 func TestToAttachmentInfos_DefensiveCopy(t *testing.T) {
-	attachments := []orchestration.Attachment{
+	attachments := []conductor.Attachment{
 		{ID: "a1", OriginalName: "a.txt", Format: "txt", SizeBytes: 1},
 	}
 	first := toAttachmentInfos(attachments)
@@ -84,7 +84,7 @@ func TestToAttachmentInfos_Empty(t *testing.T) {
 // optimistic user-message metadata (StoredImageMetadata) at send time, and
 // that document entries omit both fields.
 func TestCombinedAttachmentInfos_ImageCarriesPathAndMediaType(t *testing.T) {
-	docs := []orchestration.Attachment{
+	docs := []conductor.Attachment{
 		{ID: "d1", OriginalName: "report.pdf", Format: "pdf", SizeBytes: 100},
 	}
 	images := []ImageAttachment{
@@ -146,7 +146,7 @@ func TestPendingAttachments_CarryAcrossEviction(t *testing.T) {
 		t.Fatal("session not found after creation")
 	}
 	sess.mu.Lock()
-	sess.pendingAttachments = append(sess.pendingAttachments, orchestration.Attachment{
+	sess.pendingAttachments = append(sess.pendingAttachments, conductor.Attachment{
 		ID: "att-1", OriginalName: "spec.md", Format: "md", MarkdownContent: "# Spec",
 	})
 	sess.pendingImageAttachments = append(sess.pendingImageAttachments, ImageAttachment{
@@ -225,8 +225,8 @@ func TestPendingAttachments_ConcurrentStageSurvivesEviction(t *testing.T) {
 		t.Fatalf("EvictSession: %v", err)
 	}
 
-	doc := orchestration.Attachment{ID: "late-1", OriginalName: "late.md", Format: "md", MarkdownContent: "# Late"}
-	infos, live, stageErr := mgr.appendPendingAttachments(info.ID, orphaned, []orchestration.Attachment{doc}, nil)
+	doc := conductor.Attachment{ID: "late-1", OriginalName: "late.md", Format: "md", MarkdownContent: "# Late"}
+	infos, live, stageErr := mgr.appendPendingAttachments(info.ID, orphaned, []conductor.Attachment{doc}, nil)
 	if stageErr != nil {
 		t.Fatalf("appendPendingAttachments across eviction: %v", stageErr)
 	}
@@ -251,8 +251,8 @@ func TestPendingAttachments_ConcurrentStageSurvivesEviction(t *testing.T) {
 	}
 
 	// The no-eviction path stages in place: same object, correct infos.
-	doc2 := orchestration.Attachment{ID: "in-place-1", OriginalName: "now.md", Format: "md", MarkdownContent: "# Now"}
-	infos2, live2, stageErr := mgr.appendPendingAttachments(info.ID, live, []orchestration.Attachment{doc2}, nil)
+	doc2 := conductor.Attachment{ID: "in-place-1", OriginalName: "now.md", Format: "md", MarkdownContent: "# Now"}
+	infos2, live2, stageErr := mgr.appendPendingAttachments(info.ID, live, []conductor.Attachment{doc2}, nil)
 	if stageErr != nil {
 		t.Fatalf("appendPendingAttachments in place: %v", stageErr)
 	}
@@ -287,8 +287,8 @@ func TestPendingAttachments_RaceDedupe(t *testing.T) {
 	if !ok {
 		t.Fatal("session not found after creation")
 	}
-	doc := orchestration.Attachment{ID: "race-1", OriginalName: "race.md", Format: "md", MarkdownContent: "# Race"}
-	snap := &PendingAttachmentSnapshot{Docs: []orchestration.Attachment{doc}}
+	doc := conductor.Attachment{ID: "race-1", OriginalName: "race.md", Format: "md", MarkdownContent: "# Race"}
+	snap := &PendingAttachmentSnapshot{Docs: []conductor.Attachment{doc}}
 
 	countStaged := func() int {
 		s, _ := mgr.GetSessionAttachments(info.ID)
@@ -303,7 +303,7 @@ func TestPendingAttachments_RaceDedupe(t *testing.T) {
 	if err := mgr.RestorePendingAttachments(info.ID, snap); err != nil {
 		t.Fatalf("RestorePendingAttachments: %v", err)
 	}
-	if _, _, stageErr := mgr.appendPendingAttachments(info.ID, sess, []orchestration.Attachment{doc}, nil); stageErr != nil {
+	if _, _, stageErr := mgr.appendPendingAttachments(info.ID, sess, []conductor.Attachment{doc}, nil); stageErr != nil {
 		t.Fatalf("appendPendingAttachments after restore: %v", stageErr)
 	}
 	if got := countStaged(); got != 1 {
@@ -315,7 +315,7 @@ func TestPendingAttachments_RaceDedupe(t *testing.T) {
 	if err := mgr.EvictSession(info.ID); err != nil {
 		t.Fatalf("EvictSession: %v", err)
 	}
-	if _, _, stageErr := mgr.appendPendingAttachments(info.ID, sess, []orchestration.Attachment{doc}, nil); stageErr != nil {
+	if _, _, stageErr := mgr.appendPendingAttachments(info.ID, sess, []conductor.Attachment{doc}, nil); stageErr != nil {
 		t.Fatalf("appendPendingAttachments after eviction: %v", stageErr)
 	}
 	if err := mgr.RestorePendingAttachments(info.ID, snap); err != nil {
@@ -359,7 +359,7 @@ func TestPendingAttachments_RestoreSurvivesRacingEviction(t *testing.T) {
 	}
 
 	snap := &PendingAttachmentSnapshot{
-		Docs: []orchestration.Attachment{{ID: "late-doc-1", OriginalName: "late.md", Format: "md", MarkdownContent: "# Late"}},
+		Docs: []conductor.Attachment{{ID: "late-doc-1", OriginalName: "late.md", Format: "md", MarkdownContent: "# Late"}},
 		Images: []ImageAttachment{{
 			ID: "late-img-1", OriginalName: "late.png", MediaType: "image/png", FilePath: "/tmp/late.png",
 		}},
@@ -387,7 +387,7 @@ func TestPendingAttachments_RestoreSurvivesRacingEviction(t *testing.T) {
 
 	// The no-eviction path restores in place: same object, snapshot applied.
 	snap2 := &PendingAttachmentSnapshot{
-		Docs: []orchestration.Attachment{{ID: "in-place-doc-1", OriginalName: "now.md", Format: "md"}},
+		Docs: []conductor.Attachment{{ID: "in-place-doc-1", OriginalName: "now.md", Format: "md"}},
 	}
 	if err := mgr.restorePendingAttachments(info.ID, got, snap2); err != nil {
 		t.Fatalf("restorePendingAttachments in place: %v", err)
@@ -426,7 +426,7 @@ func TestPendingAttachments_CapturedByEviction(t *testing.T) {
 	if !ok {
 		t.Fatal("session not found after creation")
 	}
-	doc := orchestration.Attachment{ID: "cap-1", OriginalName: "cap.md", Format: "md", MarkdownContent: "# Cap"}
+	doc := conductor.Attachment{ID: "cap-1", OriginalName: "cap.md", Format: "md", MarkdownContent: "# Cap"}
 	img := ImageAttachment{ID: "cap-img", OriginalName: "cap.png", MediaType: "image/png", FilePath: "/tmp/cap.png"}
 	sess.mu.Lock()
 	sess.pendingAttachments = append(sess.pendingAttachments, doc)

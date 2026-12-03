@@ -2,18 +2,18 @@
 
 ## Role
 
-c0wrk registers sp4rk's built-in tools plus the c0wrk-specific `ask_user` tool at startup via `RegisterBuiltinTools`. This spec documents c0wrk's tool catalog, registration order, and configuration. The tool implementations (filesystem, search, web, agent-infrastructure), file-safety judging, and file-coherence checking are **sp4rk engine** behavior — see [the sp4rk builtins spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/builtins.md).
+c0wrk registers fl1nt's built-in tools plus the c0wrk-specific `ask_user` tool at startup via `RegisterBuiltinTools`. This spec documents c0wrk's tool catalog, registration order, and configuration. The tool implementations (filesystem, search, web, agent-infrastructure), file-safety judging, and file-coherence checking are **fl1nt** behavior — see [the fl1nt builtins spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/builtins.md).
 
 ## Key Files
 
 - `core/tools/builtin_registration.go` — `RegisterBuiltinTools(registry, cfg)` + `BuiltinToolsConfig`; passes the config `ShellBlocklist` to the platform-specific `newShellExecTool`
-- `core/tools/shelltool_unix.go` / `core/tools/shelltool_windows.go` — build-tag split for the shell-exec tool constructor (`builtins.NewBashExecToolWithInvocation` on Unix, `builtins.NewPoshExecToolWithInvocation` on Windows); sp4rk's `bash.go`/`posh.go` are mutually exclusive per OS
-- `core/tools/read_file_doc.go` — c0wrk `ReadFileDocTool` wrapper over sp4rk `ReadFileTool` that converts document formats (pdf, docx, pptx, xlsx, odt, html, htm) to markdown via `core/markitdown`; implements sp4rk's `ContentBackedReader` so converted results are content-backed cached
-- `core/tools/read_file_image.go` — the image branch of the same wrapper (png, jpg, jpeg, gif, webp): normalization via sp4rk's shared imageutil, the session images store (`WithImagesDir`/`ImagesDirFrom` context carrier), and the per-call vision gate over the markitdown vision resolver (ADR-138)
+- `core/tools/shelltool_unix.go` / `core/tools/shelltool_windows.go` — build-tag split for the shell-exec tool constructor (`builtins.NewBashExecToolWithInvocation` on Unix, `builtins.NewPoshExecToolWithInvocation` on Windows); fl1nt's `bash.go`/`posh.go` are mutually exclusive per OS
+- `core/tools/read_file_doc.go` — c0wrk `ReadFileDocTool` wrapper over fl1nt `ReadFileTool` that converts document formats (pdf, docx, pptx, xlsx, odt, html, htm) to markdown via `core/markitdown`; implements fl1nt's `ContentBackedReader` so converted results are content-backed cached
+- `core/tools/read_file_image.go` — the image branch of the same wrapper (png, jpg, jpeg, gif, webp): normalization via fl1nt's shared imageutil, the session images store (`WithImagesDir`/`ImagesDirFrom` context carrier), and the per-call vision gate over the markitdown vision resolver (ADR-138)
 - `core/tools/askuser.go` / `core/tools/askuser_types.go` — c0wrk-specific `ask_user` tool + AskUser request/response types (moved out of sp4rk per ADR-011)
 - `core/toolmanager/` — manages external binaries (`rg`, `uv`, `markitdown`), auto-downloaded on first run to `~/.c0wrk/tools/bin/`, PATH-prepended at startup (ADR-010)
 
-Engine files (`github.com/v0lka/sp4rk/tools/builtins/*.go`, including `file_reader.go`, `ripgrep.go`, `tool_result_read.go`, `websearch/`, `batch.go`, `checklist.go`, `coherence_format.go`) are documented in [the sp4rk builtins spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/builtins.md).
+Engine files (`github.com/v0lka/fl1nt/tools/builtins/*.go`, including `file_reader.go`, `ripgrep.go`, `tool_result_read.go`, `websearch/`, `batch.go`, `checklist.go`, `coherence_format.go`) are documented in [the fl1nt builtins spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/builtins.md).
 
 ## Behavior
 
@@ -60,13 +60,13 @@ c0wrk's registered tools, their capability group (ADR-024 — drives policy and 
 | `declare_plan`        | Agent     | `system` | no        | Publish a plan for user sign-off (`core/tools/declare_plan.go`) |
 | `execute_plan`        | Agent     | `system` | no        | Execute a declared plan inline (`core/tools/execute_plan.go`) |
 
-These agent-infrastructure tools are tagged `ToolGroup: sdktools.GroupSystem` on their constructors — the **reserved `system` group** bypasses policy/judge checks during execution (membership is declared on the tool, not an out-of-band name set; the group cannot appear in `security.groups`). `batch` is additionally intercepted at the executor level before reaching the registry; the executor pre-flights every sub-call input against the target tool's schema and rejects the whole batch with ONE aggregated error — nothing executes — when any sub-call input is invalid (whole-batch repeat and validation circuit breakers watch the rejection pattern; see the sp4rk `specs/domains/tool-system/builtins.md` and `specs/domains/orchestration/executor.md`).
+These agent-infrastructure tools are tagged `ToolGroup: sdktools.GroupSystem` on their constructors — the **reserved `system` group** bypasses policy/judge checks during execution (membership is declared on the tool, not an out-of-band name set; the group cannot appear in `security.groups`). `batch` is additionally intercepted at the executor level before reaching the registry; the executor pre-flights every sub-call input against the target tool's schema and rejects the whole batch with ONE aggregated error — nothing executes — when any sub-call input is invalid (whole-batch repeat and validation circuit breakers watch the rejection pattern; see the fl1nt `specs/domains/tool-system/builtins.md` and `specs/domains/orchestration/executor.md`).
 
 Two system-group tools are **goal-mode-only** (`goalModeTools`, gated by `IsGoalModeTool`/`StripGoalModeTools`): `propose_goal` and `declare_verification`. They are offered to the agent **only** when the session is running a goal loop — a non-goal Conductor run strips them from the available-tool list so the agent never sees goal-specific tools when goal mode is off. The goal loop and the independent verifier receive the unstripped list. The agent-side self-evaluation channel (`declare_goal_status`) was removed by [ADR-139](../../decisions/139-goal-generator-verifier-cycle.md) — the working agent ends an iteration with the ordinary `finish` tool. See [../goal-mode.md](../goal-mode.md).
 
 ### Shell-Execution Tool (`bash_exec` / `posh_exec`)
 
-The shell-execution tool is platform-specific: sp4rk's `bash.go` is `//go:build !windows` and `posh.go` is `//go:build windows`, and they are mutually exclusive per OS. A single unconditional constructor call would fail to compile on the other OS, so the registration path is split behind build tags:
+The shell-execution tool is platform-specific: fl1nt's `bash.go` is `//go:build !windows` and `posh.go` is `//go:build windows`, and they are mutually exclusive per OS. A single unconditional constructor call would fail to compile on the other OS, so the registration path is split behind build tags:
 
 - `core/tools/shelltool_unix.go` → `builtins.NewBashExecToolWithInvocation` → registers `bash_exec`
 - `core/tools/shelltool_windows.go` → `builtins.NewPoshExecToolWithInvocation` → registers `posh_exec`
@@ -94,7 +94,7 @@ The declared kind reaches the engine as `sdktools.ShellInvocation` (`backend/con
 RegisterBuiltinTools(registry, cfg):
   1. shell-exec tool — `bash_exec` on Unix, `posh_exec` on Windows (with the user blocklist + timeouts; constructor call split by build tag in `core/tools/shelltool_{unix,windows}.go`)
   2. File tools (read, write, edit, list, mkdir, rmdir, rm)
-     — read_file is registered as `NewReadFileDocTool`, a wrapper over sp4rk `ReadFileTool` that transparently converts document formats to markdown and returns image formats as vision blocks (plain-text files delegate to the inner tool unchanged)
+     — read_file is registered as `NewReadFileDocTool`, a wrapper over fl1nt `ReadFileTool` that transparently converts document formats to markdown and returns image formats as vision blocks (plain-text files delegate to the inner tool unchanged)
   3. finish
   4. web_fetch
   5. web_search (optional: needs search provider config — API key, SearXNG base_url, or duckduckgo; recommended: the API-backed providers, see docs/search-providers.md)
@@ -126,7 +126,7 @@ Each option has a `label`, a `value`, and an optional display-only `description`
 
 ### Error Classes (c0wrk tools, ADR-137)
 
-The c0wrk-specific tools follow the sp4rk [tools contract](https://github.com/v0lka/sp4rk/blob/main/specs/contracts/tools.md) for the typed `ToolResult.ErrorKind` — the class says *which stage* failed so the executor's emitters, `Step.ErrorKind`, the `tool_result` event, the quality metrics and the tool card can tell a fix-your-arguments failure from an execution failure without parsing the prose:
+The c0wrk-specific tools follow the fl1nt [tools contract](https://github.com/v0lka/fl1nt/blob/main/specs/contracts/tools.md) for the typed `ToolResult.ErrorKind` — the class says *which stage* failed so the executor's emitters, `Step.ErrorKind`, the `tool_result` event, the quality metrics and the tool card can tell a fix-your-arguments failure from an execution failure without parsing the prose:
 
 - **`invalid_call` — `sdktools.InvalidCallResult("…")`, the argument contract.** Every check a tool runs on its OWN input before doing any work: `ask_user` (empty `questions`, empty/duplicate question id, empty text, no options, option-level `recommended`, empty/duplicate option value/label), `declare_plan` (`validatePlanTasks` — missing id/summary/description/`depends_on`, unknown or empty dependency, duplicate id, cycle; empty `tasks`; unknown `mode`), `delegate` (empty `tasks`; every `validateDelegationTasks` failure — missing fields, duplicate/existing id, unknown agent, bad model override, unknown tool group, self/unknown/async `depends_on`, cycle — and the plan-declared refusal, all BEFORE any launch), `cancel_delegation` (empty `id`), `declare_step_complete` (empty `step_id`), `reflect` (unknown `scope`, missing `delegation_id` for `scope=delegation`), `propose_goal` (empty `condition`/`verify`, unknown verification mode), `declare_verification` (`confirmed` without complete evidence, `confirmed` and `blocked` together, `blocked` without a non-empty reason), `execute_plan` (a malformed envelope; an unknown `step` id — the Conductor wraps `tools.ErrUnknownPlanStep` and the tool classifies it with `errors.Is`), the `read_file` document wrapper's inverted/invalid line ranges, and the waiting tools' malformed input (above). A JSON decode failure is `sdktools.ParseInputError` — the same class.
 - **Zero kind — `sdktools.ErrorResult`, the execution class.** Everything where the request was well-formed and the environment could not serve it or the work failed: a missing registry/launcher/publisher/sink/proposer/executor in context ("not running inside a Conductor"), a publish/approval/proposer/reflect failure, `delegate` registration failure, `cancel_delegation`/`wait_for_*` on an unknown id, a `read_file` whose path does not exist. A **user** decision (`declare_plan` abandoned, `propose_goal` cancelled) is also the zero kind — it is not the model's call that was wrong.
@@ -147,13 +147,13 @@ Three `system`-group tools give an agent a sanctioned way to pause or await a de
 
 **Terminal states.** A wait treats `completed`, `failed`, `cancelled` and `paused` as settled (`paused` is a recoverable checkpoint the Conductor must see, not something to wait through). The settled result carries one `### <id>` block per delegation with `Status:` and either `Output:` (completed / paused) or `Error:` (failed); `cancelled` renders `Status: cancelled` only. `IsError` is **false** for every settled outcome — a failed delegation is an observation about the subagent, not a failure of the wait.
 
-**Error classes** (the typed `ToolResult.ErrorKind`, [sp4rk `specs/contracts/tools.md`](https://github.com/v0lka/sp4rk/blob/main/specs/contracts/tools.md)): malformed input, non-positive `seconds`/`timeout` and an empty `delegates` array are `invalid_call` (the model's own request is unusable); a missing registry and unknown ids are plain `ErrorResult` with the **zero** kind (execution class — the request was well-formed, the environment could not serve it). A cancelled context is a Go error from `Execute`, not a tool result.
+**Error classes** (the typed `ToolResult.ErrorKind`, [fl1nt `specs/contracts/tools.md`](https://github.com/v0lka/fl1nt/blob/main/specs/contracts/tools.md)): malformed input, non-positive `seconds`/`timeout` and an empty `delegates` array are `invalid_call` (the model's own request is unusable); a missing registry and unknown ids are plain `ErrorResult` with the **zero** kind (execution class — the request was well-formed, the environment could not serve it). A cancelled context is a Go error from `Execute`, not a tool result.
 
 **Wake-up signal.** `DelegationRegistry.StateChanged()` returns a broadcast channel that the registry closes on every `Complete`, `CompletePaused` and `Cancel` exit path (and on no other transition — `Register`/`Start` never signal). The wait loop takes the channel **before** reading state, so a transition can never land between the state read and the channel grab ([delegation.md](../orchestration/delegation.md) § Registry wake-up signal).
 
-**Breaker and timeout exemptions.** Blocking is the tools' job, so all three names are exempt by name from the executor's circuit breaker and repeat-identical-call breaker (`circuitBreakerExemptTools` / `repeatExemptTools`) and — unconditionally — from the per-call tool timeout in sp4rk (`alwaysExemptWaitTools`: no replaced or cleared exemption set can ever hand them to the ceiling; they also sit in the default `defaultToolCallTimeoutExemptTools` the config knob replaces), and from the E2S tool-call ceiling (`core/e2s/tool_watchdog.go` — `wait` only, the other two never reach E2S), and all three are in `coreNonCacheableToolNames` (the eager tool-result cache behind `tool_result_read`) so a later read can never hand back a stale "Waited 5s." or a `wait_for_*` listing describing a registry state that has moved on; the sp4rk short-circuit replay is a whitelist the waits are not on, so a replay can never skip the wait itself. The `batch` pre-flight treats them like any other tool.
+**Breaker and timeout exemptions.** Blocking is the tools' job, so all three names are exempt by name from the executor's circuit breaker and repeat-identical-call breaker (`circuitBreakerExemptTools` / `repeatExemptTools`) and — unconditionally — from the per-call tool timeout in fl1nt (`alwaysExemptWaitTools`: no replaced or cleared exemption set can ever hand them to the ceiling; they also sit in the default `defaultToolCallTimeoutExemptTools` the config knob replaces), and from the E2S tool-call ceiling (`core/e2s/tool_watchdog.go` — `wait` only, the other two never reach E2S), and all three are in `coreNonCacheableToolNames` (the eager tool-result cache behind `tool_result_read`) so a later read can never hand back a stale "Waited 5s." or a `wait_for_*` listing describing a registry state that has moved on; the fl1nt short-circuit replay is a whitelist the waits are not on, so a replay can never skip the wait itself. The `batch` pre-flight treats them like any other tool.
 
-**Prompt guidance.** `orchestrator_system.md` / `orchestrator_lite.md` and `e2s.md` / `e2s-lite.md` carry placeholders rendered by `prompts.SubstituteWaitingDirective` from the advertised tool set. The guidance names only the available waiting tools and is omitted when none are available (see [Model Profiles](../model-profiles.md)). The `delegate` tool's async result names `wait_for_one(delegate_id=…)` / `wait_for_all` ahead of `read_step_output`, and the sp4rk finish guard's pending-delegations nudge names them ahead of `read_step_output` too.
+**Prompt guidance.** `orchestrator_system.md` / `orchestrator_lite.md` and `e2s.md` / `e2s-lite.md` carry placeholders rendered by `prompts.SubstituteWaitingDirective` from the advertised tool set. The guidance names only the available waiting tools and is omitted when none are available (see [Model Profiles](../model-profiles.md)). The `delegate` tool's async result names `wait_for_one(delegate_id=…)` / `wait_for_all` ahead of `read_step_output`, and the fl1nt finish guard's pending-delegations nudge names them ahead of `read_step_output` too.
 
 ## Goal-Mode Tools (`propose_goal`, `declare_verification`)
 
@@ -177,15 +177,15 @@ Discovery tools honour the project's ignore files via an `ignore.IgnoreChecker` 
 - When no checker is plumbed through the context (e.g., No Project with no workspace and no work directories), the tools keep their unfiltered behaviour.
 - `read_file` deliberately does **not** consult the checker: ignore filtering governs *discovery*, not *access*.
 
-See [ADR-016](../../decisions/016-aiignore.md) for the rationale and the engine primitive (`github.com/v0lka/sp4rk/ignore`).
+See [ADR-016](../../decisions/016-aiignore.md) for the rationale and the engine primitive (`github.com/v0lka/fl1nt/ignore`).
 
 ## Document Conversion (`read_file` wrapper)
 
-`read_file` is registered as `NewReadFileDocTool` (`core/tools/read_file_doc.go`), a wrapper that embeds sp4rk's `ReadFileTool`. Plain-text files delegate to the inner streaming reader unchanged. Document formats — pdf, docx, pptx, xlsx, odt, html, htm — are converted to markdown via `core/markitdown` (the managed markitdown CLI, ADR-010; the same converter used by the attachment flow in [../session-lifecycle.md](../session-lifecycle.md)).
+`read_file` is registered as `NewReadFileDocTool` (`core/tools/read_file_doc.go`), a wrapper that embeds fl1nt's `ReadFileTool`. Plain-text files delegate to the inner streaming reader unchanged. Document formats — pdf, docx, pptx, xlsx, odt, html, htm — are converted to markdown via `core/markitdown` (the managed markitdown CLI, ADR-010; the same converter used by the attachment flow in [../session-lifecycle.md](../session-lifecycle.md)).
 
 **Vision assistance** — when the managed venv is installed and the model active at the moment of the read is vision-capable, the conversion runs through the markitdown Python API (embedded driver) instead of the CLI, so images embedded in the document are captioned by that model. The vision parameters are resolved PER DOCUMENT from a resolver the Orchestrator attaches to the task context — a mid-task model switch applies to the next read. Any failure degrades to the plain CLI path. **Note the egress implication**: embedded document images are sent to the active LLM provider's endpoint (see [Vision-assisted Document Conversion — Data Egress](../session-lifecycle.md#vision-assisted-document-conversion--data-egress)); there is no separate config toggle.
 
-**Caching** — the wrapper implements sp4rk's optional `ContentBackedReader` interface (`IsContentBacked` returns true only for document extensions). The executor therefore stores converted results in memory (content-backed, paginatable via `tool_result_read`) instead of treating the file on disk as the backing store. Converted markdown is additionally persisted under `<session-temp>/conversions/<sha256(path+mtime+size+vision-identity)>.md`, so paginated reads and re-reads don't re-run the subprocess; the key changes when the source file is modified **or when the vision configuration differs** (a document converted without captions is never served from cache after switching to a vision-capable model, and vice versa). Writes are atomic (temp file + rename) so concurrent readers never observe a half-written entry.
+**Caching** — the wrapper implements fl1nt's optional `ContentBackedReader` interface (`IsContentBacked` returns true only for document extensions). The executor therefore stores converted results in memory (content-backed, paginatable via `tool_result_read`) instead of treating the file on disk as the backing store. Converted markdown is additionally persisted under `<session-temp>/conversions/<sha256(path+mtime+size+vision-identity)>.md`, so paginated reads and re-reads don't re-run the subprocess; the key changes when the source file is modified **or when the vision configuration differs** (a document converted without captions is never served from cache after switching to a vision-capable model, and vice versa). Writes are atomic (temp file + rename) so concurrent readers never observe a half-written entry.
 
 **Fallback** — on conversion failure, or when markitdown is unavailable, the wrapper falls back to the inner streaming reader with a warning prepended (`[Warning: document conversion failed …; showing raw file content.]`).
 
@@ -199,7 +199,7 @@ Image files — png, jpg, jpeg, gif, webp (case-insensitive extension match) —
 
 - **Path gates first, identical to the inner read_file.** Resolution goes through the SDK resolver (`builtins.ResolvePath`, the same symlink handling and workspace containment); a relative spelling that POSIX-resolves outside the workspace, an escaping relative symlink, or an unresolvable workspace root delegates to the inner tool and surfaces the inner tool's exact error. The judge policy is untouched — the wrapper inherits `local_read` (reads outside the session roots keep the registry's confirmation flow).
 - **Vision gate after resolution.** The ACTIVE model's vision capability resolves PER CALL through the same `markitdown.VisionResolverFrom(ctx)` resolver the Orchestrator attaches to the task context (a mid-task model switch applies to the next read). A missing resolver or nil options — not vision-capable, no usable provider surface, or no credentials — refuses with an execution-class error naming the remedy ("switch to a vision-capable model") **before any bytes are read or any provider is called**; the refusal carries no image blocks.
-- **Normalization** rides sp4rk's shared imageutil (`tools/builtins/imageutil.go`, exported for host wrappers alongside web_fetch's image mode): magic-byte sniff (an image extension whose payload sniffs as non-image is refused), bounded decode (payload cap 10 MiB, header-dimension decode ceiling 8000px), white compositing, downscale to a 1568px long side, re-encode to RGB JPEG q90. The result is exactly one `llm.ContentBlock{Type: "image", MediaType: "image/jpeg"}`.
+- **Normalization** rides fl1nt's shared imageutil (`tools/builtins/imageutil.go`, exported for host wrappers alongside web_fetch's image mode): magic-byte sniff (an image extension whose payload sniffs as non-image is refused), bounded decode (payload cap 10 MiB, header-dimension decode ceiling 8000px), white compositing, downscale to a 1568px long side, re-encode to RGB JPEG q90. The result is exactly one `llm.ContentBlock{Type: "image", MediaType: "image/jpeg"}`.
 - **Session images store.** The normalized bytes are written into the per-session images directory (`config.SessionImagesDir` → `<session-dir>/images`, the same store user-attached images use). The path is delivered through the tool context — the backend injects `core/tools.WithImagesDir` on every task context (fresh send and resume alike, mirroring `sdktools.WithTempDir`); core never imports backend/config. The store file name is deterministic (`read_<sha256(path+mtime+size)[:16]>.jpg`), so re-reading an unchanged file rewrites the same entry instead of accumulating duplicates; the directory is created on demand with `safeio.MkdirAllRealWithin` — `WithImagesDir` carries the agent-dir containment root alongside the store path (both injected by the backend), mirroring the attachment path: only real directories are created and a pre-existing link resolving outside the root is refused, so a planted link can never divert the persisted images out of the operator tree — and writes are atomic (temp file + rename). A missing store path or root in the context is an explicit execution-class failure, never a silent skip.
 - **Result shape.** `ToolResult{Content, Images}` — the caption names the source file, source dimensions, normalized media type and the stored path; the image block rides the `Images` channel (it is NOT written to the executor's textual `ToolResultCache` — replay of the content-backed entry reproduces the caption text only). `IsContentBacked` returns true for image extensions: the caption caches in memory like converted markdown.
 - **Line-range parameters** are ignored for images (the image is returned whole) with an explicit note in the caption; malformed ranges (negative, inverted) keep the inner tool's `invalid_call` class (ADR-137). Every failure past path resolution is execution-class (zero `ErrorKind`): missing file, oversize payload, undecodable/mismatched payload, store failures.
@@ -215,7 +215,7 @@ Image files — png, jpg, jpeg, gif, webp (case-insensitive extension match) —
 
 Per-tool output truncation is centralized in the executor's two-stage pipeline (see [../orchestration/executor.md](../orchestration/executor.md)). No individual tool performs per-tool output truncation; all truncation happens in Stage 1 → Stage 2 after the full result is cached.
 
-**`read_file` is special**: for plain-text files it uses a streaming line-range reader (sp4rk `ReadFileRange`) that reads only the requested window from disk — O(1) memory. The file on disk serves as the cache backing store (file-backed cache entry), so `ToolResultCache` stores zero bytes of content for plain-text `read_file` results. Document formats and image files are the exceptions — converted markdown and the image caption are content-backed cached (see [Document Conversion](#document-conversion-read_file-wrapper) and [Image Read](#image-read-read_file-wrapper)).
+**`read_file` is special**: for plain-text files it uses a streaming line-range reader (fl1nt `ReadFileRange`) that reads only the requested window from disk — O(1) memory. The file on disk serves as the cache backing store (file-backed cache entry), so `ToolResultCache` stores zero bytes of content for plain-text `read_file` results. Document formats and image files are the exceptions — converted markdown and the image caption are content-backed cached (see [Document Conversion](#document-conversion-read_file-wrapper) and [Image Read](#image-read-read_file-wrapper)).
 
 | Config                              | Affects                    | Default            |
 | ----------------------------------- | -------------------------- | ------------------ |
@@ -254,7 +254,7 @@ matches already collected with a warning suffix (a non-error result) rather than
 discarding them. An explicit `0` on any field disables that bound; a completely
 zero `GlobLimits` (e.g. a zero-value `BuiltinToolsConfig`) falls back to
 `DefaultGlobLimits()` so an unpopulated struct cannot register an unbounded walk.
-See the sp4rk builtins spec for the engine-level detail.
+See the fl1nt builtins spec for the engine-level detail.
 
 `GlobLimitsExplicit` (`core/builderconfig.go`, mirrored into
 `core/tools.BuiltinToolsConfig`) is the cross-layer contract between the
@@ -262,11 +262,11 @@ backend config resolution and the `core/tools` glob constructor: it selects
 the no-fallback glob constructor when the operator explicitly customized any
 glob knob post-`ApplyDefaults`. An explicit all-zero config (`0 disables` on
 entries/results/timeout) must be honored verbatim, not silently replaced by
-sp4rk's zero-struct→defaults fallback; `false` keeps that fallback.
+fl1nt's zero-struct→defaults fallback; `false` keeps that fallback.
 
-## Engine Behavior (canonical in sp4rk)
+## Engine Behavior (canonical in fl1nt)
 
-The following are sp4rk engine primitives, documented in [the sp4rk builtins spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/builtins.md) — do not duplicate here:
+The following are fl1nt engine primitives, documented in [the fl1nt builtins spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/builtins.md) — do not duplicate here:
 
 - Tool implementations (file_reader streaming, ripgrep `--json` parsing, web_search provider abstraction, batch interception, checklist validation)
 - File-safety judging (`judgeReadInSessionRoots` / `judgeWriteInSessionRoots`, the 11 `ToolJudger` implementations) — c0wrk's session-root/auto-approval layer on top is in [../../architecture/security-model.md](../../architecture/security-model.md)
@@ -275,13 +275,13 @@ The following are sp4rk engine primitives, documented in [the sp4rk builtins spe
 
 ## Adding a New Built-in Tool — Checklist
 
-1. Create the tool file: sp4rk builtins go in `github.com/v0lka/sp4rk/tools/builtins/<name>.go`; c0wrk-specific tools (like `ask_user`) go in `core/tools/`
-2. Implement the sp4rk `Tool` interface; add constructor `NewXxxTool(...)` with relevant limits/config
+1. Create the tool file: fl1nt builtins go in `github.com/v0lka/fl1nt/tools/builtins/<name>.go`; c0wrk-specific tools (like `ask_user`) go in `core/tools/`
+2. Implement the fl1nt `Tool` interface; add constructor `NewXxxTool(...)` with relevant limits/config
 3. Register in `core/tools/builtin_registration.go` → `RegisterBuiltinTools()`
 4. If the tool needs config, add a field to `BuiltinToolsConfig`
 5. If config comes from `config.yaml`, update `core/builder.go` → `configToBuiltinToolsConfig()`
 6. If the tool reads data from external sources (filesystem, web, subprocess), set `Untrusted: true` on `BaseTool` so output is wrapped before entering the LLM context
-7. Declare the tool's **capability group** — set `ToolGroup` on `BaseTool` (sp4rk builtins: pick from `tools/group.go`; c0wrk orchestration/infra tools: `sdktools.GroupSystem`, which requires security review). The group drives the tool's policy (`security.groups`), subagent budgets, and verifier sets; an undeclared group fails closed everywhere (ADR-024)
+7. Declare the tool's **capability group** — set `ToolGroup` on `BaseTool` (fl1nt builtins: pick from `tools/group.go`; c0wrk orchestration/infra tools: `sdktools.GroupSystem`, which requires security review). The group drives the tool's policy (`security.groups`), subagent budgets, and verifier sets; an undeclared group fails closed everywhere (ADR-024)
 8. If the tool is mutating (writes files, runs commands), it belongs to a mutating group (`local_write`, `execute`, `local_mcp`, `remote_mcp`, `remote_write`) whose default policy is `user_confirm`
 9. **Classify every error result** (ADR-137, see *Error Classes* above): an argument-contract check the tool runs on its own input returns `sdktools.InvalidCallResult("validation error: …")` (`invalid_call`); a decode failure returns `sdktools.ParseInputError(err)`; only a tool that ran and failed — or an environment that could not serve a well-formed request — uses `sdktools.ErrorResult` (zero kind). Never report a malformed call through a plain `ErrorResult` (the package's `go/parser` guard test rejects it)
 
@@ -293,7 +293,7 @@ The following are sp4rk engine primitives, documented in [the sp4rk builtins spe
 
 ## Related Specs
 
-- [sp4rk builtins](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/builtins.md) — canonical tool implementations, file-safety judging, coherence checking
+- [fl1nt builtins](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/builtins.md) — canonical tool implementations, file-safety judging, coherence checking
 - [README.md](README.md) — tool system overview
 - [../../architecture/security-model.md](../../architecture/security-model.md) — policy enforcement and session-root auto-approval
-- [../../contracts/core-sp4rk.md](../../contracts/core-sp4rk.md) — tool interface boundary
+- [../../contracts/core-fl1nt.md](../../contracts/core-fl1nt.md) — tool interface boundary

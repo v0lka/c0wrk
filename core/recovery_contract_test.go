@@ -27,13 +27,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ledgerUnitStatus reads the durable status of one unit from the ledger the
@@ -82,7 +82,7 @@ func TestRecoveryContract_InterruptedDelegateRelaunch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if res.Status != orchestration.ExecutionStatusSuccess {
+	if res.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("Resume status = %q, want success", res.Status)
 	}
 	if n := emitter.launchCount("del_1"); n != 1 {
@@ -105,7 +105,7 @@ func TestRecoveryContract_InterruptedDelegateRelaunch(t *testing.T) {
 func TestRecoveryContract_VerifierPauseSuspendsInsteadOfRejecting(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	verifierCalls := 0
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		verifierCalls++
 		// The pass was interrupted: no confirm, no reject.
 		return nil, agent.ErrPaused
@@ -116,7 +116,7 @@ func TestRecoveryContract_VerifierPauseSuspendsInsteadOfRejecting(t *testing.T) 
 		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, paused := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -140,8 +140,8 @@ func TestRecoveryContract_VerifierPauseSuspendsInsteadOfRejecting(t *testing.T) 
 	}
 	// The contract maps a verifier pause to a resumable PAUSE task outcome.
 	mapped := o.goalLoopResult("", bb, nil, result.Status, gs.Condition, paused, result.LastErrorTyped)
-	if mapped.Status != orchestration.ExecutionStatusPaused {
-		t.Fatalf("mapped task status = %q, want %q (session_paused, resumable)", mapped.Status, orchestration.ExecutionStatusPaused)
+	if mapped.Status != conductor.ExecutionStatusPaused {
+		t.Fatalf("mapped task status = %q, want %q (session_paused, resumable)", mapped.Status, conductor.ExecutionStatusPaused)
 	}
 }
 
@@ -155,15 +155,15 @@ func TestRecoveryContract_GoalTurnErrorIsResumableFailure(t *testing.T) {
 	o.goalTurnRunner = (&mockGoalTurnRunner{errAllTurns: true}).run
 
 	gs := &goal.GoalState{Condition: "ship it", Status: goal.StatusActive, CreatedAt: time.Now()}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	routing := &router.RoutingDecision{Domain: "general", Complexity: 3}
 
 	result, err := o.resumeGoalLoop(context.Background(), "continue", bb, nil, "", routing, gs, nil, "", "")
 	if err != nil {
 		t.Fatalf("resumeGoalLoop: %v", err)
 	}
-	if result.Status != orchestration.ExecutionStatusFailed {
-		t.Fatalf("result.Status = %q, want %q (a resumable failure — never partial/blocked_idle)", result.Status, orchestration.ExecutionStatusFailed)
+	if result.Status != conductor.ExecutionStatusFailed {
+		t.Fatalf("result.Status = %q, want %q (a resumable failure — never partial/blocked_idle)", result.Status, conductor.ExecutionStatusFailed)
 	}
 	if !strings.Contains(result.Output, "provider unavailable") {
 		t.Errorf("result.Output = %q, want it to carry the turn error reason", result.Output)
@@ -179,7 +179,7 @@ func TestRecoveryContract_GoalTurnErrorIsResumableFailure(t *testing.T) {
 	// number of times and never misclassified as an idle (blocked_idle) turn.
 	runner := &mockGoalTurnRunner{errAllTurns: true}
 	gs2 := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	loopResult, paused := o.runGoalTurns(context.Background(), "msg", orchestration.NewMapBlackboard(), nil, "", nil, gs2, runner.run)
+	loopResult, paused := o.runGoalTurns(context.Background(), "msg", conductor.NewMapBlackboard(), nil, "", nil, gs2, runner.run)
 	if loopResult.Status != goal.StatusActive || paused {
 		t.Fatalf("runGoalTurns status = %q, paused = %v, want %q / false", loopResult.Status, paused, goal.StatusActive)
 	}
@@ -187,8 +187,8 @@ func TestRecoveryContract_GoalTurnErrorIsResumableFailure(t *testing.T) {
 		t.Errorf("turn attempts = %d, want %d (bounded retry)", runner.calls, want)
 	}
 	mapped := o.goalLoopResult("", bb, nil, loopResult.Status, "ship it", paused, loopResult.LastErrorTyped)
-	if mapped.Status != orchestration.ExecutionStatusFailed {
-		t.Errorf("mapped task status = %q, want %q", mapped.Status, orchestration.ExecutionStatusFailed)
+	if mapped.Status != conductor.ExecutionStatusFailed {
+		t.Errorf("mapped task status = %q, want %q", mapped.Status, conductor.ExecutionStatusFailed)
 	}
 
 	// Resume recovers: with a healthy turn runner the loop re-enters (the goal
@@ -198,8 +198,8 @@ func TestRecoveryContract_GoalTurnErrorIsResumableFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second resumeGoalLoop: %v", err)
 	}
-	if recovered.Status != orchestration.ExecutionStatusSuccess {
-		t.Errorf("recovered.Status = %q, want %q (Resume must recover the errored goal)", recovered.Status, orchestration.ExecutionStatusSuccess)
+	if recovered.Status != conductor.ExecutionStatusSuccess {
+		t.Errorf("recovered.Status = %q, want %q (Resume must recover the errored goal)", recovered.Status, conductor.ExecutionStatusSuccess)
 	}
 }
 
@@ -216,7 +216,7 @@ func TestRecoveryContract_GoalTurnErrorRespectsTurnBudget(t *testing.T) {
 		Status: goal.StatusActive, Condition: "ship it",
 		Budget: goal.GoalBudget{MaxTurns: 2},
 	}
-	loopResult, paused := o.runGoalTurns(context.Background(), "msg", orchestration.NewMapBlackboard(), nil, "", nil, gs, runner.run)
+	loopResult, paused := o.runGoalTurns(context.Background(), "msg", conductor.NewMapBlackboard(), nil, "", nil, gs, runner.run)
 	if loopResult.Status != goal.StatusActive || paused {
 		t.Fatalf("runGoalTurns status = %q, paused = %v, want %q / false", loopResult.Status, paused, goal.StatusActive)
 	}
@@ -242,15 +242,15 @@ func TestRecoveryContract_GoalCancelIsNotATurnError(t *testing.T) {
 	runner.onTurn = func(int) { cancel() }
 
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	loopResult, paused := o.runGoalTurns(ctx, "msg", orchestration.NewMapBlackboard(), nil, "", nil, gs, runner.run)
+	loopResult, paused := o.runGoalTurns(ctx, "msg", conductor.NewMapBlackboard(), nil, "", nil, gs, runner.run)
 	if paused {
 		t.Fatal("paused = true, want false (a cancel is not a pause)")
 	}
 	if gs.LastError != "" {
 		t.Errorf("gs.LastError = %q, want it cleared on a cancel", gs.LastError)
 	}
-	mapped := o.goalLoopResult("", orchestration.NewMapBlackboard(), nil, loopResult.Status, gs.Condition, paused, gs.LastErrorTyped)
-	if mapped.Status == orchestration.ExecutionStatusFailed {
+	mapped := o.goalLoopResult("", conductor.NewMapBlackboard(), nil, loopResult.Status, gs.Condition, paused, gs.LastErrorTyped)
+	if mapped.Status == conductor.ExecutionStatusFailed {
 		t.Errorf("mapped task status = %q, want a cancel/partial — never the turn-error failure", mapped.Status)
 	}
 }

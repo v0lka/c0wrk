@@ -6,18 +6,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // newAbandonHarness wires the production plan plumbing around a fresh run: a
 // shared planRunState, a conductorPublisher (the declare_plan sink), and a
 // conductorLauncher (the PlanChecker + execute_plan executor). This mirrors the
 // wiring in RunConductor closely enough to exercise the abandon path end-to-end.
-func newAbandonHarness(t *testing.T) (*conductorPublisher, *conductorLauncher, *planRunState, orchestration.Blackboard) {
+func newAbandonHarness(t *testing.T) (*conductorPublisher, *conductorLauncher, *planRunState, conductor.Blackboard) {
 	t.Helper()
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	planState := newPlanRunState(false)
 	publisher := &conductorPublisher{
 		emitter:   &mockEmitter{},
@@ -106,7 +106,7 @@ func TestAbandon_ReleasesPlanWorkflow(t *testing.T) {
 // so no step was started: no PlanStepStart may be emitted.
 func TestAbandon_SettlesPlanStepsAsTerminal(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	planState := newPlanRunState(false)
 	publisher := &conductorPublisher{
 		emitter:   emitter,

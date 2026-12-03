@@ -5,7 +5,7 @@ package tools
 import (
 	"testing"
 
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // TestShellExecToolName_Windows verifies that on Windows the platform-split

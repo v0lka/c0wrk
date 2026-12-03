@@ -4,7 +4,7 @@ import (
 	"context"
 
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
 )
 
 // defaultAutonomyPolicy derives the deciding sub-policy for a decision that

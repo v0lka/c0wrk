@@ -36,7 +36,7 @@ EMBEDDING_TEST_LIBRARY_PATH=... go test ./core/vectorindex -run '^$' \
 Optional controls:
 
 ```sh
-BENCHTIME=1x COUNT=3 SP4RK_ROOT=../sp4rk scripts/benchmark-vector-index.sh
+BENCHTIME=1x COUNT=3 scripts/benchmark-vector-index.sh
 ```
 
 The ADR-104 store-protocol section runs in every invocation (deterministic
@@ -86,7 +86,8 @@ files.
 
 The host-pipeline benchmark uses a deterministic in-process embedder so it runs
 on every developer/CI machine without ONNX assets. The ONNX benchmark uses the
-real sp4rk embedder and reports tokenizer and inference costs.
+real ONNX embedder (`core/vectorindex/embedding`) and reports tokenizer and
+inference costs.
 
 ## Metrics
 
@@ -172,7 +173,7 @@ whole-batch output allocation produces unacceptable mixed-corpus RSS.
 
 ### Parallel ONNX sessions grid (2026-09-09): NO-GO
 
-`BenchmarkEmbedderMultiSessionGrid` (sp4rk, benchmark-only harness) evaluates
+`BenchmarkEmbedderMultiSessionGrid` (`core/vectorindex/embedding`, benchmark-only harness) evaluates
 `workers × intra-op threads × batch × sequence bucket` in an isolated process
 per case. Every worker owns one session plus its session options and closes
 them exactly once; a bounded dispatcher feeds two queues with strict query

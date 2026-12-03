@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/v0lka/sp4rk/tools/builtins/websearch"
+	"github.com/v0lka/fl1nt/tools/builtins/websearch"
 )
 
 // ValidateSearchBaseURL checks search.base_url against the RAW config value

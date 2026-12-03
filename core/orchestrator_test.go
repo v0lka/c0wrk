@@ -12,16 +12,16 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/prompt"
-	"github.com/v0lka/sp4rk/skills"
-	tools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/prompt"
+	"github.com/v0lka/fl1nt/skills"
+	tools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // mockTool implements tools.Tool for testing.
@@ -64,7 +64,7 @@ func createTestRegistry() *tools.ToolRegistry {
 }
 
 // Helper to create a context factory for tests
-func testContextFactory(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, _ ...orchestration.PruningOverride) ContextManager {
+func testContextFactory(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, _ ...conductor.PruningOverride) ContextManager {
 	return &mockContextManager{
 		systemPrompt:   systemPrompt,
 		taskDefinition: "",
@@ -102,7 +102,7 @@ func TestOrchestrator_HandleResultContainsRoutingDecision(t *testing.T) {
 	counter := llm.NewSimpleTokenCounter()
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -170,24 +170,24 @@ func (m *mockTaskStore) PersistNewTask(taskID, sessionID, originalRequest string
 	return nil
 }
 
-func (m *mockTaskStore) PersistPlan(taskID string, plan *orchestration.Plan) error { return nil }
+func (m *mockTaskStore) PersistPlan(taskID string, plan *conductor.Plan) error { return nil }
 func (m *mockTaskStore) PersistRouting(taskID string, routing *router.RoutingDecision) error {
 	return nil
 }
 func (m *mockTaskStore) PersistStepResult(taskID, stepID, summary, fullOutput, errorText string, steps []agent.Step) error {
 	return nil
 }
-func (m *mockTaskStore) PersistReflection(taskID string, r orchestration.Reflection) error {
+func (m *mockTaskStore) PersistReflection(taskID string, r conductor.Reflection) error {
 	return nil
 }
 func (m *mockTaskStore) PersistCompletion(taskID, finalOutput string, attemptCount int) error {
 	return nil
 }
-func (m *mockTaskStore) PersistFailure(taskID string) error                           { return nil }
-func (m *mockTaskStore) PersistCancellation(taskID string) error                      { return nil }
-func (m *mockTaskStore) PersistPause(taskID string) error                             { return nil }
-func (m *mockTaskStore) PersistFacts(taskID string, facts []orchestration.Fact) error { return nil }
-func (m *mockTaskStore) PersistAttachments(taskID string, attachments []orchestration.Attachment) error {
+func (m *mockTaskStore) PersistFailure(taskID string) error                       { return nil }
+func (m *mockTaskStore) PersistCancellation(taskID string) error                  { return nil }
+func (m *mockTaskStore) PersistPause(taskID string) error                         { return nil }
+func (m *mockTaskStore) PersistFacts(taskID string, facts []conductor.Fact) error { return nil }
+func (m *mockTaskStore) PersistAttachments(taskID string, attachments []conductor.Attachment) error {
 	return nil
 }
 func (m *mockTaskStore) SaveTrajectory(taskID string, steps []agent.Step) error   { return nil }
@@ -256,7 +256,7 @@ func TestHandleMessage_ReactivatesTask(t *testing.T) {
 	registry := createTestRegistry()
 	counter := llm.NewSimpleTokenCounter()
 
-	r := newCoreRouter(mockLLM, 5)
+	r := router.NewCore(mockLLM, 5, formatRouterContextSections)
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         r,
@@ -274,12 +274,12 @@ func TestHandleMessage_ReactivatesTask(t *testing.T) {
 			SessionID:       "session-456",
 			OriginalRequest: "original task",
 			Status:          "completed",
-			Plan: &orchestration.Plan{
-				Steps: []orchestration.PlanStep{
+			Plan: &conductor.Plan{
+				Steps: []conductor.PlanStep{
 					{ID: "step_1", Description: "First step"},
 				},
 			},
-			StepResults: map[string]orchestration.StepResult{
+			StepResults: map[string]conductor.StepResult{
 				"step_1": {StepID: "step_1", FullOutput: "output 1"},
 			},
 		},
@@ -327,7 +327,7 @@ func TestHandleMessage_RoutingFailureDoesNotReactivateTask(t *testing.T) {
 	}
 
 	registry := createTestRegistry()
-	r := newCoreRouter(mockLLM, 5)
+	r := router.NewCore(mockLLM, 5, formatRouterContextSections)
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         r,
@@ -388,7 +388,7 @@ func TestHandleMessage_RoutingFailureFailsFreshTask(t *testing.T) {
 	}
 
 	registry := createTestRegistry()
-	r := newCoreRouter(mockLLM, 5)
+	r := router.NewCore(mockLLM, 5, formatRouterContextSections)
 
 	mockStore := &mockTaskStoreWithReactivate{
 		failFn: func(string) error {
@@ -408,9 +408,9 @@ func TestHandleMessage_RoutingFailureFailsFreshTask(t *testing.T) {
 		// Fresh task: setupBlackboard uses the factory, so the blackboard is
 		// a PersistableBlackboard wired to the mock store (FailTask →
 		// PersistFailure).
-		BBFactory: func(taskID string) orchestration.Blackboard {
+		BBFactory: func(taskID string) conductor.Blackboard {
 			return &testPersistableBlackboard{
-				MapBlackboard: orchestration.NewMapBlackboard(),
+				MapBlackboard: conductor.NewMapBlackboard(),
 				taskID:        taskID,
 				store:         mockStore,
 			}
@@ -441,7 +441,7 @@ type mockTaskStoreWithReactivate struct {
 func (m *mockTaskStoreWithReactivate) PersistNewTask(taskID, sessionID, originalRequest string) error {
 	return nil
 }
-func (m *mockTaskStoreWithReactivate) PersistPlan(taskID string, plan *orchestration.Plan) error {
+func (m *mockTaskStoreWithReactivate) PersistPlan(taskID string, plan *conductor.Plan) error {
 	return nil
 }
 func (m *mockTaskStoreWithReactivate) PersistRouting(taskID string, routing *router.RoutingDecision) error {
@@ -450,7 +450,7 @@ func (m *mockTaskStoreWithReactivate) PersistRouting(taskID string, routing *rou
 func (m *mockTaskStoreWithReactivate) PersistStepResult(taskID, stepID, summary, fullOutput, errorText string, steps []agent.Step) error {
 	return nil
 }
-func (m *mockTaskStoreWithReactivate) PersistReflection(taskID string, r orchestration.Reflection) error {
+func (m *mockTaskStoreWithReactivate) PersistReflection(taskID string, r conductor.Reflection) error {
 	return nil
 }
 func (m *mockTaskStoreWithReactivate) PersistCompletion(taskID, finalOutput string, attemptCount int) error {
@@ -464,10 +464,10 @@ func (m *mockTaskStoreWithReactivate) PersistFailure(taskID string) error {
 }
 func (m *mockTaskStoreWithReactivate) PersistCancellation(taskID string) error { return nil }
 func (m *mockTaskStoreWithReactivate) PersistPause(taskID string) error        { return nil }
-func (m *mockTaskStoreWithReactivate) PersistFacts(taskID string, facts []orchestration.Fact) error {
+func (m *mockTaskStoreWithReactivate) PersistFacts(taskID string, facts []conductor.Fact) error {
 	return nil
 }
-func (m *mockTaskStoreWithReactivate) PersistAttachments(taskID string, attachments []orchestration.Attachment) error {
+func (m *mockTaskStoreWithReactivate) PersistAttachments(taskID string, attachments []conductor.Attachment) error {
 	return nil
 }
 func (m *mockTaskStoreWithReactivate) SaveTrajectory(taskID string, steps []agent.Step) error {
@@ -636,7 +636,7 @@ func TestHandleMessage_EmptySkillMessage_PropagatesNonEmptyTaskToConductor(t *te
 	// the task each one received via SetTask (the Conductor calls SetTask on
 	// the CM it builds).
 	var createdCMs []*mockContextManager
-	captureFactory := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	captureFactory := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		cm := &mockContextManager{systemPrompt: systemPrompt}
 		createdCMs = append(createdCMs, cm)
 		return cm
@@ -675,7 +675,7 @@ func TestHandleMessage_EmptySkillMessage_PropagatesNonEmptyTaskToConductor(t *te
 	counter := llm.NewSimpleTokenCounter()
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -1025,7 +1025,7 @@ func TestOrchestrator_VectorSearchHints_NilFunc(t *testing.T) {
 	counter := llm.NewSimpleTokenCounter()
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -1496,7 +1496,7 @@ func TestOrchestrator_AgentsMD_RouterPromptInjection(t *testing.T) {
 	registry := createTestRegistry()
 	counter := llm.NewSimpleTokenCounter()
 
-	r := newCoreRouter(mockLLM, 5)
+	r := router.NewCore(mockLLM, 5, formatRouterContextSections)
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         r,
@@ -1555,7 +1555,7 @@ func TestOrchestrator_AgentsMD_RouterPromptAbsentWhenNoWorkspace(t *testing.T) {
 	registry := createTestRegistry()
 	counter := llm.NewSimpleTokenCounter()
 
-	r := newCoreRouter(mockLLM, 5)
+	r := router.NewCore(mockLLM, 5, formatRouterContextSections)
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         r,
@@ -1623,7 +1623,7 @@ func TestOrchestrator_Research_RouterPromptInjection(t *testing.T) {
 
 	registry := createTestRegistry()
 	counter := llm.NewSimpleTokenCounter()
-	r := newCoreRouter(mockLLM, 5)
+	r := router.NewCore(mockLLM, 5, formatRouterContextSections)
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         r,
 		LLM:            mockLLM,
@@ -1737,7 +1737,7 @@ func TestConversationHistory_NoTruncation(t *testing.T) {
 	registry := createTestRegistry()
 	counter := llm.NewSimpleTokenCounter()
 
-	r := newCoreRouter(mockLLM, 5)
+	r := router.NewCore(mockLLM, 5, formatRouterContextSections)
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         r,
@@ -1755,20 +1755,20 @@ func TestConversationHistory_NoTruncation(t *testing.T) {
 		SessionID:       "session-1",
 		OriginalRequest: "write REST API",
 		Status:          "completed",
-		Plan: &orchestration.Plan{
-			Steps: []orchestration.PlanStep{
+		Plan: &conductor.Plan{
+			Steps: []conductor.PlanStep{
 				{ID: "step_1", Description: "Create REST API"},
 			},
 		},
-		StepResults: map[string]orchestration.StepResult{
+		StepResults: map[string]conductor.StepResult{
 			"step_1": {StepID: "step_1", FullOutput: "REST API created"},
 		},
 	}
 	mockStore := &mockTaskStore{taskState: taskState}
 	orchestrator.SetTaskStore(mockStore)
 	orchestrator.SetBlackboardRestoreFunc(testBlackboardRestoreFunc())
-	orchestrator.bbFactory = func(id string) orchestration.Blackboard {
-		return &testPersistableBlackboard{MapBlackboard: orchestration.NewMapBlackboard(), taskID: id, store: mockStore}
+	orchestrator.bbFactory = func(id string) conductor.Blackboard {
+		return &testPersistableBlackboard{MapBlackboard: conductor.NewMapBlackboard(), taskID: id, store: mockStore}
 	}
 
 	// First message.
@@ -1845,7 +1845,7 @@ func TestConversationHistory_RouterHistoryUnchanged(t *testing.T) {
 	counter := llm.NewSimpleTokenCounter()
 
 	// Router with HistoryWindow=2 (only last 2 messages).
-	r := newCoreRouter(mockLLM, 2)
+	r := router.NewCore(mockLLM, 2, formatRouterContextSections)
 
 	orchestrator := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         r,
@@ -1925,7 +1925,7 @@ func TestHandleMessage_ModelOverride_BareRejected(t *testing.T) {
 	orchestrator := NewOrchestrator(OrchestratorConfig{
 		Model: "default-model",
 	}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ModelSwitcher:  llmRouter,
 		ToolExec:       registry,
@@ -2065,7 +2065,7 @@ func TestHandleMessage_ModelOverride_CompositeID_UpdatesConfigModel(t *testing.T
 	orchestrator := NewOrchestrator(OrchestratorConfig{
 		Model: "deepseek-v4-pro",
 	}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ModelSwitcher:  llmRouter,
 		ToolExec:       registry,
@@ -2096,7 +2096,7 @@ func TestAugmentWithAttachments(t *testing.T) {
 	o := new(Orchestrator)
 
 	t.Run("no attachments leaves message unchanged", func(t *testing.T) {
-		bb := orchestration.NewMapBlackboard()
+		bb := conductor.NewMapBlackboard()
 		got := o.augmentWithAttachments("do something", bb)
 		if got != "do something" {
 			t.Errorf("expected unchanged message, got %q", got)
@@ -2104,14 +2104,14 @@ func TestAugmentWithAttachments(t *testing.T) {
 	})
 
 	t.Run("attachments appended with read_attachment guidance", func(t *testing.T) {
-		bb := orchestration.NewMapBlackboard()
-		bb.AddAttachment(orchestration.Attachment{
+		bb := conductor.NewMapBlackboard()
+		bb.AddAttachment(conductor.Attachment{
 			ID:           "att-1",
 			OriginalName: "report.pdf",
 			Format:       "pdf",
 			SizeBytes:    2048,
 		})
-		bb.AddAttachment(orchestration.Attachment{
+		bb.AddAttachment(conductor.Attachment{
 			ID:           "att-2",
 			OriginalName: "data.csv",
 			Format:       "csv",
@@ -2137,8 +2137,8 @@ func TestAugmentWithAttachments(t *testing.T) {
 	})
 
 	t.Run("empty message gets attachment section only", func(t *testing.T) {
-		bb := orchestration.NewMapBlackboard()
-		bb.AddAttachment(orchestration.Attachment{ID: "x", OriginalName: "x.md", Format: "md", SizeBytes: 1})
+		bb := conductor.NewMapBlackboard()
+		bb.AddAttachment(conductor.Attachment{ID: "x", OriginalName: "x.md", Format: "md", SizeBytes: 1})
 		got := o.augmentWithAttachments("", bb)
 		if !strings.HasPrefix(got, "## Attached files") {
 			t.Errorf("expected attachment header at start for empty message, got %q", got)

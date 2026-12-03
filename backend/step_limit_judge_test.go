@@ -9,9 +9,8 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/session"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // stepLimitFakeCaller is a scripted llm.Caller for the loop judge. It
@@ -33,8 +32,8 @@ func (p *stepLimitFakeProvider) Call(_ context.Context, req llm.ChatRequest) (*l
 	return &llm.ChatResponse{Message: llm.Message{Content: p.response}}, nil
 }
 
-func newStepLimitJudge(p llm.Caller) *sdktools.ToolJudge {
-	return sdktools.NewToolJudge(p, nil, 0, nil)
+func newStepLimitJudge(p llm.Caller) *coretools.ToolJudge {
+	return coretools.NewToolJudge(p, nil, 0, nil)
 }
 
 func autoSilentMode() coretools.SilentModeState {
@@ -46,7 +45,7 @@ func autoSilentMode() coretools.SilentModeState {
 func TestResolveSilentStepLimitDecision_NotHandledWhenSilentDisabled(t *testing.T) {
 	sm := coretools.SilentModeState{StepLimit: config.SilentStepLimitAuto}
 	resp, _, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeStandard, sm,
-		newStepLimitJudge(&stepLimitFakeProvider{response: "VERDICT: ALLOW_ALWAYS"}), sdktools.StepLimitJudgeRequest{})
+		newStepLimitJudge(&stepLimitFakeProvider{response: "VERDICT: ALLOW_ALWAYS"}), coretools.StepLimitJudgeRequest{})
 	if handled {
 		t.Fatalf("silent mode disabled must NOT be handled autonomously (got resp %v)", resp)
 	}
@@ -55,7 +54,7 @@ func TestResolveSilentStepLimitDecision_NotHandledWhenSilentDisabled(t *testing.
 func TestResolveSilentStepLimitDecision_NotHandledWhenSubPolicyStop(t *testing.T) {
 	sm := coretools.SilentModeState{StepLimit: config.SilentStepLimitStop}
 	_, _, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, sm,
-		newStepLimitJudge(&stepLimitFakeProvider{response: "VERDICT: ALLOW_ALWAYS"}), sdktools.StepLimitJudgeRequest{})
+		newStepLimitJudge(&stepLimitFakeProvider{response: "VERDICT: ALLOW_ALWAYS"}), coretools.StepLimitJudgeRequest{})
 	if handled {
 		t.Fatal("step_limit=stop must NOT be handled autonomously (non-silent behavior preserved)")
 	}
@@ -77,7 +76,7 @@ func TestResolveSilentStepLimitDecision_FixedModes(t *testing.T) {
 		// A judge is present but MUST NOT be consulted for a fixed mode.
 		provider := &stepLimitFakeProvider{response: "VERDICT: DENY\nREASON: ignored"}
 		sm := coretools.SilentModeState{StepLimit: tc.mode}
-		resp, reason, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, sm, newStepLimitJudge(provider), sdktools.StepLimitJudgeRequest{})
+		resp, reason, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, sm, newStepLimitJudge(provider), coretools.StepLimitJudgeRequest{})
 		if !handled {
 			t.Fatalf("%s: a fixed mode must be handled (no card)", tc.mode)
 		}
@@ -96,7 +95,7 @@ func TestResolveSilentStepLimitDecision_FixedModes(t *testing.T) {
 // --- fail-closed: silent+auto with a missing or failing judge must DENY ---
 
 func TestResolveSilentStepLimitDecision_MissingJudgeFailsClosed(t *testing.T) {
-	resp, reason, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, autoSilentMode(), nil, sdktools.StepLimitJudgeRequest{})
+	resp, reason, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, autoSilentMode(), nil, coretools.StepLimitJudgeRequest{})
 	if !handled {
 		t.Fatal("silent+auto must be handled (autonomous)")
 	}
@@ -110,7 +109,7 @@ func TestResolveSilentStepLimitDecision_MissingJudgeFailsClosed(t *testing.T) {
 
 func TestResolveSilentStepLimitDecision_JudgeErrorFailsClosed(t *testing.T) {
 	judge := newStepLimitJudge(&stepLimitFakeProvider{err: errors.New("provider down")})
-	resp, reason, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, autoSilentMode(), judge, sdktools.StepLimitJudgeRequest{})
+	resp, reason, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, autoSilentMode(), judge, coretools.StepLimitJudgeRequest{})
 	if !handled || resp != agent.StepLimitDeny {
 		t.Errorf("judge error: resp=%v handled=%v, want deny/true", resp, handled)
 	}
@@ -121,7 +120,7 @@ func TestResolveSilentStepLimitDecision_JudgeErrorFailsClosed(t *testing.T) {
 
 func TestResolveSilentStepLimitDecision_UnparseableFailsClosed(t *testing.T) {
 	judge := newStepLimitJudge(&stepLimitFakeProvider{response: "no idea"})
-	resp, _, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, autoSilentMode(), judge, sdktools.StepLimitJudgeRequest{})
+	resp, _, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, autoSilentMode(), judge, coretools.StepLimitJudgeRequest{})
 	if !handled || resp != agent.StepLimitDeny {
 		t.Errorf("unparseable verdict: resp=%v handled=%v, want deny/true", resp, handled)
 	}
@@ -141,7 +140,7 @@ func TestResolveSilentStepLimitDecision_VerdictMapping(t *testing.T) {
 	}
 	for _, tc := range cases {
 		judge := newStepLimitJudge(&stepLimitFakeProvider{response: tc.content})
-		resp, reason, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, autoSilentMode(), judge, sdktools.StepLimitJudgeRequest{})
+		resp, reason, handled := resolveSilentStepLimitDecision(context.Background(), coretools.AutonomyModeSilent, autoSilentMode(), judge, coretools.StepLimitJudgeRequest{})
 		if !handled {
 			t.Fatalf("%q: expected handled", tc.content)
 		}
@@ -158,16 +157,16 @@ func TestResolveSilentStepLimitDecision_VerdictMapping(t *testing.T) {
 
 func TestBuildStepLimitJudgeRequest_BudgetVsCircuitBreaker(t *testing.T) {
 	budget := buildStepLimitJudgeRequest("task", session.ExecutionWindowSnapshot{}, 5, 5, "")
-	if budget.AbortCategory != sdktools.LoopBoundaryBudget {
-		t.Errorf("empty reason: category = %q, want %q", budget.AbortCategory, sdktools.LoopBoundaryBudget)
+	if budget.AbortCategory != coretools.LoopBoundaryBudget {
+		t.Errorf("empty reason: category = %q, want %q", budget.AbortCategory, coretools.LoopBoundaryBudget)
 	}
 	if budget.AbortReason != "" {
 		t.Errorf("budget boundary must carry no abort reason, got %q", budget.AbortReason)
 	}
 
 	breaker := buildStepLimitJudgeRequest("task", session.ExecutionWindowSnapshot{}, 5, 5, "  repeated identical tool calls  ")
-	if breaker.AbortCategory != sdktools.LoopBoundaryCircuitBreaker {
-		t.Errorf("non-empty reason: category = %q, want %q", breaker.AbortCategory, sdktools.LoopBoundaryCircuitBreaker)
+	if breaker.AbortCategory != coretools.LoopBoundaryCircuitBreaker {
+		t.Errorf("non-empty reason: category = %q, want %q", breaker.AbortCategory, coretools.LoopBoundaryCircuitBreaker)
 	}
 	if strings.TrimSpace(breaker.AbortReason) == "" {
 		t.Error("circuit-breaker boundary must carry the abort reason")
@@ -267,7 +266,7 @@ func TestRecentStepDigests_CapsToLimit(t *testing.T) {
 }
 
 func TestStepLimitResponseFromVerdict_UnknownIsDeny(t *testing.T) {
-	if got := stepLimitResponseFromVerdict(sdktools.LoopVerdict(99)); got != agent.StepLimitDeny {
+	if got := stepLimitResponseFromVerdict(coretools.LoopVerdict(99)); got != agent.StepLimitDeny {
 		t.Errorf("unknown verdict maps to %v, want deny", got)
 	}
 }

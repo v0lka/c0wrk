@@ -12,9 +12,9 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/core/markitdown"
-	"github.com/v0lka/sp4rk/safeio"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/safeio"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // --- IsContentBacked extension matrix ---

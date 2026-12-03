@@ -17,7 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/v0lka/c0wrk/internal/sysproc"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // Install progress stages. Every attempt opens with an indeterminate 0/0

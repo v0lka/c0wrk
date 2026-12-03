@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // --- Helpers ---
@@ -22,7 +22,7 @@ import (
 // was built with, so a test can assert which window a subagent CM was sized
 // against.
 func captureMetaContextFactory(meta *llm.ModelMetadata) ContextManagerFactory {
-	return func(systemPrompt string, m llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	return func(systemPrompt string, m llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		if meta != nil {
 			*meta = m
 		}

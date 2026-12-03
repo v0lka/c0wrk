@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/core"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // containsRoot reports whether the cleaned want path is a member of roots.

@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	tools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/c0wrk/core/router"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	tools "github.com/v0lka/fl1nt/tools"
 )
 
 // mockLLMCaller is a unified mock implementation of agent.LLMCaller for testing.
@@ -266,8 +266,8 @@ type mockEmitter struct {
 	eventOrder        []string // records event type names ("plan_step_start", "step_todo_update", ...) in call order
 }
 
-func (m *mockEmitter) Routing(_, _, _ string)                               {}
-func (m *mockEmitter) PlanGenerated(_ int, _ []orchestration.PlanStepEvent) {}
+func (m *mockEmitter) Routing(_, _, _ string)                           {}
+func (m *mockEmitter) PlanGenerated(_ int, _ []conductor.PlanStepEvent) {}
 func (m *mockEmitter) PlanStepStart(stepID, description, summary, model string) {
 	m.eventOrder = append(m.eventOrder, "plan_step_start")
 	m.planStepStarts = append(m.planStepStarts, struct{ stepID, description, summary, model string }{stepID, description, summary, model})
@@ -297,10 +297,10 @@ func (m *mockEmitter) StepComplete(_ int, _ time.Duration)                      
 func (m *mockEmitter) SubAgentLaunch(_, _, _ string)                                {}
 func (m *mockEmitter) SubAgentComplete(_ string, _ bool, _ time.Duration, _ string) {}
 
-func (m *mockEmitter) SubAgentPaused(_ string, _ time.Duration)         {}
-func (m *mockEmitter) Reflection(_ *orchestration.Reflection, _, _ int) {}
-func (m *mockEmitter) Retry(_, _ int)                                   {}
-func (m *mockEmitter) StepRetry(_ string, _, _ int)                     {}
+func (m *mockEmitter) SubAgentPaused(_ string, _ time.Duration)     {}
+func (m *mockEmitter) Reflection(_ *conductor.Reflection, _, _ int) {}
+func (m *mockEmitter) Retry(_, _ int)                               {}
+func (m *mockEmitter) StepRetry(_ string, _, _ int)                 {}
 func (m *mockEmitter) AssistantChunk(content string) {
 	m.assistantChunks = append(m.assistantChunks, content)
 }
@@ -345,7 +345,7 @@ func (m *mockEmitter) SetCurrentStepID(id string) {
 // testPersistableBlackboard wraps a MapBlackboard and records persistence calls.
 // Used by orchestrator tests that exercise continuation/restore flows.
 type testPersistableBlackboard struct {
-	*orchestration.MapBlackboard
+	*conductor.MapBlackboard
 	taskID string
 	store  TaskPersistence
 
@@ -399,7 +399,7 @@ func (t *testPersistableBlackboard) TaskID() string { return t.taskID }
 // testBlackboardRestoreFunc returns a BlackboardRestoreFunc that creates
 // a testPersistableBlackboard from the mock store.
 func testBlackboardRestoreFunc() BlackboardRestoreFunc {
-	return func(taskID, sessionID string, store TaskPersistence, _ *slog.Logger, opts ...orchestration.MapBlackboardOption) (PersistableBlackboard, error) {
+	return func(taskID, sessionID string, store TaskPersistence, _ *slog.Logger, opts ...conductor.MapBlackboardOption) (PersistableBlackboard, error) {
 		state, err := store.LoadTaskState(taskID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load task state: %w", err)
@@ -408,7 +408,7 @@ func testBlackboardRestoreFunc() BlackboardRestoreFunc {
 			return nil, nil
 		}
 
-		mb := orchestration.NewMapBlackboard(opts...)
+		mb := conductor.NewMapBlackboard(opts...)
 		mb.SetOriginalRequest(state.OriginalRequest)
 		if state.Plan != nil {
 			mb.SetPlan(state.Plan)
