@@ -1,0 +1,201 @@
+// Rehype plugin that marks every search hit inside the parsed hast tree.
+//
+// The chat search (stores/searchStore.ts) computes match offsets over the RAW
+// message text; the rendered markdown needs its own pass: after the remark →
+// rehype pipeline has produced elements, this plugin walks every TEXT node,
+// splits it at each query occurrence and wraps the hit in
+// `<mark data-search-mark="hit|active">`. The active occurrence (browser-find
+// semantics: the match the user navigated to) is marked `active` so the UI can
+// style it brighter.
+//
+// Ordering contract: the plugin MUST run BEFORE rehype-sanitize. Sanitize
+// strips unknown elements/attributes, so `customSanitizeSchema`
+// (lib/markdownPlugins.ts) explicitly allows `mark` + `dataSearchMark`; the
+// before-sanitize order is pinned by tests (markdownConfig.test.tsx).
+//
+// Pure data transform: no React, no stores. The plugin receives its state via
+// unified plugin settings — one parse per distinct highlight state, cached by
+// the markdown parse cache (markdownCache.ts).
+
+import type { Plugin } from 'unified'
+import type { Element, ElementContent, Root } from 'hast'
+
+// --- Public types ---
+
+/** Plugin settings: what to mark and which occurrence is the active one. */
+export interface SearchMarkOptions {
+  /** The search query. Empty/overlong/invalid (regex mode) disables marking. */
+  query: string
+  /** Case-sensitive matching (default false — matches runSearch). */
+  caseSensitive?: boolean
+  /** Treat `query` as a regular expression (default false). */
+  regex?: boolean
+  /** 0-based index (document order) of the occurrence to mark `active`;
+   *  out-of-range/negative means "no active occurrence here". */
+  activeOccurrence?: number
+}
+
+/** hast property of the marker attribute (serializes to `data-search-mark`). */
+export const SEARCH_MARK_PROPERTY = 'dataSearchMark'
+
+/** HTML attribute written on every inserted mark. */
+export const SEARCH_MARK_ATTRIBUTE = 'data-search-mark'
+
+/** Attribute value of a regular hit. */
+export const SEARCH_MARK_HIT = 'hit'
+
+/** Attribute value of the currently navigated hit. */
+export const SEARCH_MARK_ACTIVE = 'active'
+
+/** Hard cap on marks inserted per document — mirrors MAX_MATCHES of the
+ *  search matcher so a pathological document cannot blow up the tree. */
+export const MAX_SEARCH_MARKS = 5000
+
+// --- Highlight token (cache-key payload) ---
+//
+// The `searchHighlight` prop of `Markdown` carries a token STRING encoding the
+// full highlight state. A string keeps React memo comparators trivially
+// value-stable (no per-render object identity), and the markdownCache key
+// appends the token verbatim — so only documents whose highlight state
+// actually changed get a new cache entry (re-parse).
+
+interface TokenPayload {
+  q: string
+  c: boolean
+  r: boolean
+  a: number
+}
+
+/** Serialize highlight state into an opaque, deterministic token string. */
+export function buildSearchHighlightToken(options: SearchMarkOptions): string {
+  const payload: TokenPayload = {
+    q: options.query,
+    c: options.caseSensitive === true,
+    r: options.regex === true,
+    a: typeof options.activeOccurrence === 'number' ? options.activeOccurrence : -1,
+  }
+  return JSON.stringify(payload)
+}
+
+/** Parse a token produced by {@link buildSearchHighlightToken}. Returns null
+ *  for malformed input (defensive: a corrupt token degrades to "no mark"
+ *  options, never a throw inside the parse factory). */
+export function parseSearchHighlightToken(token: string): SearchMarkOptions | null {
+  if (token.length === 0) return null
+  let payload: unknown
+  try {
+    payload = JSON.parse(token)
+  } catch {
+    return null
+  }
+  if (typeof payload !== 'object' || payload === null) return null
+  const { q, c, r, a } = payload as Record<string, unknown>
+  if (typeof q !== 'string') return null
+  return {
+    query: q,
+    caseSensitive: c === true,
+    regex: r === true,
+    activeOccurrence: typeof a === 'number' && Number.isFinite(a) ? a : -1,
+  }
+}
+
+// --- Plugin internals ---
+
+/** Matches runSearch (lib/chatSearch.ts): literal mode reuses the regex
+ *  engine over an escaped query (correct case-insensitive index mapping),
+ *  case-insensitive unless requested. */
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** Compile the matcher for `options`; null disables marking entirely
+ *  (empty/overlong query, invalid regex — the same typed-failure states
+ *  runSearch reports, degraded to a silent no-op here because the search
+ *  surface already shows the error). */
+function compileMatcher(options: SearchMarkOptions): RegExp | null {
+  const query = options.query
+  if (query.length === 0 || query.length > 200) return null
+  const source = options.regex === true ? query : escapeRegExp(query)
+  try {
+    return new RegExp(source, options.caseSensitive === true ? 'g' : 'gi')
+  } catch {
+    return null
+  }
+}
+
+/** Split one text node at every match. Returns the replacement node list
+ *  (text/element interleaved), or null when the node has no matches.
+ *  `occurrence` is a mutable counter over the whole document so the
+ *  `activeOccurrence` index addresses matches across nodes/elements. */
+function splitTextNode(
+  value: string,
+  re: RegExp,
+  activeOccurrence: number,
+  occurrence: { n: number },
+): Array<ElementContent> | null {
+  const nodes: Array<ElementContent> = []
+  let last = 0
+  let m: RegExpExecArray | null
+  re.lastIndex = 0
+  while ((m = re.exec(value)) !== null) {
+    const hit = m[0]
+    // Zero-length regex matches are skipped with a lastIndex advance (same
+    // guard as runSearch) — `x*` must neither hang nor mark every position.
+    if (hit.length === 0) {
+      re.lastIndex++
+      continue
+    }
+    const start = m.index
+    if (start > last) nodes.push({ type: 'text', value: value.slice(last, start) })
+    const isActive = occurrence.n === activeOccurrence
+    occurrence.n++
+    nodes.push({
+      type: 'element',
+      tagName: 'mark',
+      properties: {
+        [SEARCH_MARK_PROPERTY]: isActive ? SEARCH_MARK_ACTIVE : SEARCH_MARK_HIT,
+      },
+      children: [{ type: 'text', value: hit }],
+    })
+    last = start + hit.length
+    if (occurrence.n >= MAX_SEARCH_MARKS) break
+  }
+  if (nodes.length === 0) return null
+  if (last < value.length) nodes.push({ type: 'text', value: value.slice(last) })
+  return nodes
+}
+
+/**
+ * The rehype plugin. Depth-walks the hast tree and splits every text node at
+ * query occurrences; inserted marks are never re-scanned (the walker advances
+ * past the replacement nodes), so exactly one mark exists per occurrence.
+ */
+export const rehypeSearchMark: Plugin<[SearchMarkOptions?], Root> = (options) => {
+  const opts: SearchMarkOptions = options ?? { query: '' }
+  const re = compileMatcher(opts)
+  const activeOccurrence = typeof opts.activeOccurrence === 'number' ? opts.activeOccurrence : -1
+  const occurrence = { n: 0 }
+
+  return (tree) => {
+    if (!re) return
+    const walk = (parent: Root | Element): void => {
+      const children = parent.children
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i]
+        if (!child) continue
+        if (child.type === 'element') {
+          walk(child)
+          continue
+        }
+        if (child.type !== 'text') continue
+        const replacement = splitTextNode(child.value, re, activeOccurrence, occurrence)
+        if (!replacement) continue
+        children.splice(i, 1, ...replacement)
+        // Skip past the inserted nodes: their text payloads are already fully
+        // consumed (re-scanning would re-find the same matches forever).
+        i += replacement.length - 1
+      }
+    }
+    walk(tree)
+  }
+}

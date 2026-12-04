@@ -347,3 +347,36 @@ describe('isSameTabUI', () => {
     expect(isSameTabUI(base, base)).toBe(true)
   })
 })
+
+describe('input-mode union (search)', () => {
+  it('captures and restores the search mode as a valid snapshot value', () => {
+    const searchSource: TabUISource = {
+      ...liveSource(),
+      inputMode: { mode: 'search', height: 420, collapsedHeight: 380, isExpanded: false },
+    }
+    const captured = captureTabUI(searchSource)
+    expect(captured.inputMode.mode).toBe('search')
+
+    // A restore against a different live state still honors the snapshot's
+    // search mode (valid values pass through unchanged).
+    const restored = restoreTabUI(captured, {
+      inputMode: { mode: 'chat', height: 555, collapsedHeight: 444, isExpanded: true },
+      sidebar: { collapsed: false, width: 333 },
+      viewer: { pinned: false, collapsed: true, width: 444 },
+      chatSessionListRatio: 0.75,
+      showSessionStats: false,
+    })
+    expect(restored.inputMode.mode).toBe('search')
+    expect(isSameTabUI(captured, restored)).toBe(true)
+  })
+
+  it('still fails closed on an unknown mode after the union grew', () => {
+    const polluted = {
+      ...liveSource(),
+      inputMode: { mode: 'bogus', height: 420, collapsedHeight: 380, isExpanded: false },
+    } as unknown as TabUISource
+    // Garbage modes fall back to the documented default, not to a sibling
+    // live value or the new union member.
+    expect(captureTabUI(polluted).inputMode.mode).toBe('chat')
+  })
+})

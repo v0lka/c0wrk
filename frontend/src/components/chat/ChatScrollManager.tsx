@@ -36,6 +36,20 @@ interface ChatScrollManagerProps {
 // the new-activity pill and the restored-position re-check.
 const AT_BOTTOM_THRESHOLD_PX = 50
 
+// DOM scan for a `[data-bookmark-id]` anchor by exact key. Bookmark keys and
+// chat-search match itemKeys can contain arbitrary characters (message ids,
+// plan step ids), so the match goes through getAttribute rather than a CSS
+// attribute selector (which would need escaping and could break on unusual
+// ids). Shared by the bookmark and search-match navigation contracts — a
+// match's itemKey lives in the same key space as the bookmarkKey the rows
+// render (lib/bookmarks.ts ↔ lib/chatSearch.ts itemKeyOf).
+function findBookmarkAnchor(viewport: HTMLElement, key: string): Element | null {
+  for (const el of Array.from(viewport.querySelectorAll('[data-bookmark-id]'))) {
+    if (el.getAttribute('data-bookmark-id') === key) return el
+  }
+  return null
+}
+
 export function ChatScrollManager({
   sessionId,
   messages,
@@ -43,7 +57,7 @@ export function ChatScrollManager({
   scrollRef,
   children,
 }: ChatScrollManagerProps) {
-  const { setScrollToStep, setScrollToBookmark, setScrollViewport, setIsAtBottom } = useScrollContext()
+  const { setScrollToStep, setScrollToBookmark, setScrollToMatch, setScrollViewport, setIsAtBottom } = useScrollContext()
   const isAtBottomRef = useRef(true)
   const viewportRef = useRef<HTMLElement | null>(null)
   // The component remounts per session (key={activeSessionId} in ChatArea), so a
@@ -418,23 +432,34 @@ export function ChatScrollManager({
     return () => setScrollToStep(null)
   }, [setScrollToStep, navigateWithCollapsedReveal])
 
-  // Register scroll-to-bookmark callback. Unlike steps, a bookmark key can
-  // contain arbitrary characters (plan step ids, tool ids), so match via
-  // getAttribute rather than a CSS attribute selector (which would need
-  // escaping and could break on unusual ids). The block-start scroll accounts
-  // for the floating sticky user-message bar covering the scrollport top.
+  // Register scroll-to-bookmark callback. A bookmark key can contain
+  // arbitrary characters (plan step ids, tool ids), so the match goes through
+  // the getAttribute scan in findBookmarkAnchor (see there). The block-start
+  // scroll accounts for the floating sticky user-message bar covering the
+  // scrollport top.
   useEffect(() => {
     const scrollToBookmarkFn = (key: string) => {
-      navigateWithCollapsedReveal(key, (viewport) => {
-        for (const el of Array.from(viewport.querySelectorAll('[data-bookmark-id]'))) {
-          if (el.getAttribute('data-bookmark-id') === key) return el
-        }
-        return null
-      })
+      navigateWithCollapsedReveal(key, (viewport) => findBookmarkAnchor(viewport, key))
     }
     setScrollToBookmark(scrollToBookmarkFn)
     return () => setScrollToBookmark(null)
   }, [setScrollToBookmark, navigateWithCollapsedReveal])
+
+  // Register scroll-to-search-match callback. The chat search navigates by
+  // itemKey — the same key space as the bookmark ids the rows render — so
+  // this is the bookmark navigation verbatim (find → reveal-and-retry →
+  // scroll): a match inside a COLLAPSED TurnWorkBlock (or a collapsed
+  // plan/subagent child region) has no DOM anchor until the owning block is
+  // expanded, which navigateWithCollapsedReveal handles via the
+  // turnWorkOwners/collapsibleRegistry pair and a double-rAF re-scan, and the
+  // scroll carries the same stick-to-bottom suppression as every other nav.
+  useEffect(() => {
+    const scrollToMatchFn = (key: string) => {
+      navigateWithCollapsedReveal(key, (viewport) => findBookmarkAnchor(viewport, key))
+    }
+    setScrollToMatch(scrollToMatchFn)
+    return () => setScrollToMatch(null)
+  }, [setScrollToMatch, navigateWithCollapsedReveal])
 
   return (
     <div className="flex-1 min-w-0 overflow-auto custom-scrollbar" ref={scrollRef}>

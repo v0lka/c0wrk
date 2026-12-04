@@ -105,3 +105,21 @@ describe('inputModeStore persistence', () => {
     expect(parsed.state.e2sEnabled).toBe(false)
   })
 })
+
+describe('inputModeStore search mode', () => {
+  it('accepts the search mode and persists it (the tab snapshot whitelist mirrors the union)', () => {
+    useInputModeStore.getState().setMode('search')
+    expect(useInputModeStore.getState().mode).toBe('search')
+
+    const raw = localStorage.getItem(PERSIST_KEY)
+    expect(raw).not.toBeNull()
+    const parsed = JSON.parse(raw as string) as { state: { mode: string } }
+    expect(parsed.state.mode).toBe('search')
+  })
+
+  it('switches back to chat from search', () => {
+    useInputModeStore.getState().setMode('search')
+    useInputModeStore.getState().setMode('chat')
+    expect(useInputModeStore.getState().mode).toBe('chat')
+  })
+})

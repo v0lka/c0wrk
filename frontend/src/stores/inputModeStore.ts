@@ -1,7 +1,13 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-export type InputMode = 'chat' | 'terminal'
+/**
+ * The input panel's bottom-plate modes: the chat editor (CodeMirror), the
+ * embedded terminal, and the transcript search panel. Search is a READ-ONLY
+ * overlay — it never sends, so the toolbar's send/optimize cluster (gated on
+ * `mode === 'chat'`) stays hidden while it is active.
+ */
+export type InputMode = 'chat' | 'terminal' | 'search'
 
 interface InputModeState {
   mode: InputMode

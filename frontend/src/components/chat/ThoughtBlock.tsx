@@ -2,6 +2,8 @@ import React, { useState } from 'react'
 import { BrainCircuit } from 'lucide-react'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { bookmarkKey } from '@/lib/bookmarks'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
 import { Markdown } from '@/lib/markdownConfig'
 import type { DisplayItem } from '@/types/messages'
 
@@ -18,6 +20,13 @@ export const ThoughtBlock = React.memo(function ThoughtBlock({ item }: { item: T
     ? (!showFull && isLong ? item.reasoning!.slice(0, MAX_CHARS) + '...' : item.reasoning!)
     : ''
 
+  // Search highlight per corpus field of this thought. While the reasoning
+  // preview is TRUNCATED the rendered text no longer matches the corpus text
+  // the match offsets were computed on — highlight only the full display.
+  const reasoningHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'reasoning')
+  const contentHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'content')
+  const shownReasoningHighlight = isLong && !showFull ? null : reasoningHighlight
+
   return (
     <div>
       {hasReasoning && (
@@ -27,7 +36,7 @@ export const ThoughtBlock = React.memo(function ThoughtBlock({ item }: { item: T
           revealId={bookmarkKey(item)}
         >
           <div className="mt-2 pl-3 border-l-2 border-muted min-w-0">
-            <Markdown content={displayReasoning} compact />
+            <Markdown content={displayReasoning} compact searchHighlight={shownReasoningHighlight} />
             {isLong && (
               <button
                 onClick={(e) => { e.stopPropagation(); setShowFull(!showFull) }}
@@ -42,7 +51,7 @@ export const ThoughtBlock = React.memo(function ThoughtBlock({ item }: { item: T
       )}
       {item.content && item.content.trim() !== '' && (
         <div className={hasReasoning ? 'mt-3' : ''}>
-          <Markdown content={item.content} compact />
+          <Markdown content={item.content} compact searchHighlight={contentHighlight} />
         </div>
       )}
     </div>

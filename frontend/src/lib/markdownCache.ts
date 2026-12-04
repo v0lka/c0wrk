@@ -58,3 +58,25 @@ export function resetMarkdownCache(): void {
   hits = 0
   misses = 0
 }
+
+// --- Cache key construction ---
+
+/**
+ * Composite cache key for one parsed document. Two different documents must
+ * never share a node (relative image / local-file resolution depend on the
+ * base paths), so the resolution variant and content are always part of the
+ * key; when a search-highlight token is present it is appended too, so only
+ * documents whose highlight state actually changed occupy a second cache
+ * entry (a no-highlight render keeps the exact pre-feature key and hit path).
+ */
+export function markdownCacheKey(parts: {
+  content: string
+  baseFilePath?: string | null
+  workspaceRoot?: string | null
+  /** Search-highlight token (lib/rehypeSearchMark.ts); absent → base key. */
+  searchHighlight?: string | null
+}): string {
+  let key = `${parts.baseFilePath ?? ''}\u0000${parts.workspaceRoot ?? ''}\u0001${parts.content}`
+  if (parts.searchHighlight) key += `\u0002${parts.searchHighlight}`
+  return key
+}

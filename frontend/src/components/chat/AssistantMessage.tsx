@@ -1,7 +1,9 @@
 import React from 'react'
 import type { DisplayItem } from '@/types/messages'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
+import { itemKeyOf } from '@/lib/chatSearch'
 import { MarkdownViewer } from '@/components/MarkdownViewer'
+import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
 import { MessageFooter } from '@/components/chat/MessageFooter'
 
 interface AssistantMessageProps {
@@ -16,6 +18,11 @@ interface AssistantMessageProps {
  * comparator compares the item's stable payload (`item.message` identity) and
  * the plain `content`/`isStreaming` props instead of the item object identity,
  * which `groupMessages` rebuilds on every store change.
+ *
+ * Chat search: the highlight token is derived from the search context
+ * (NOT a prop), so a search-state change re-renders only the consumers;
+ * a message without matches in its content derives the same null token and
+ * its memoized Markdown subtree bails out (identical element).
  */
 export const AssistantMessage = React.memo(function AssistantMessage({
   item,
@@ -30,10 +37,13 @@ export const AssistantMessage = React.memo(function AssistantMessage({
   // The copy affordance is only relevant for finished messages that actually
   // carry answer text — not the in-progress streaming bubble.
   const canCopy = !isStreaming && text.trim().length > 0
+  // Highlight the message content document ('content' corpus field of this
+  // item). A streaming bubble has no corpus identity yet — never highlighted.
+  const searchHighlight = useMarkdownSearchHighlight(item ? itemKeyOf(item) : null, 'content')
 
   return (
     <div className="group flex-1 min-w-0 overflow-hidden">
-      <MarkdownViewer content={text} />
+      <MarkdownViewer content={text} searchHighlight={searchHighlight} />
       {isStreaming && (
         <span className="inline-block w-2 h-4 bg-primary ml-1 animate-pulse" />
       )}

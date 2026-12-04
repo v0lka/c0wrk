@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { Play, Pause, Square, MessageSquare, Terminal, Sparkles, Loader2, FolderPlus, Paperclip } from 'lucide-react'
+import { Play, Pause, Square, MessageSquare, Terminal, Search, Sparkles, Loader2, FolderPlus, Paperclip } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { GOAL_BLOCKED_BY_MODEL_PROFILES_REASON } from '@/lib/goalGate'
 import type { ChatInputController } from '@/hooks/useChatInputController'
@@ -24,9 +24,10 @@ interface ChatInputToolbarProps {
 }
 
 /**
- * ChatInputToolbar renders the bottom toolbar of the chat input: chat/terminal
- * mode toggles, blocking message, optimize-prompt error display, and the
- * optimize/send/cancel buttons.
+ * ChatInputToolbar renders the bottom toolbar of the chat input: chat/terminal/
+ * search mode toggles, blocking message, optimize-prompt error display, and the
+ * optimize/send/cancel buttons. The send/optimize cluster renders only in chat
+ * mode — search is a read-only transcript overlay and never sends.
  *
  * All state lives in `controller` (see useChatInputController). This component
  * is purely presentational so it stays small and easy to test in isolation.
@@ -151,6 +152,12 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
             icon: <Terminal className="size-3.5" />,
             title: 'Terminal mode',
             testId: 'input-mode-terminal',
+          },
+          {
+            value: 'search',
+            icon: <Search className="size-3.5" />,
+            title: 'Search mode',
+            testId: 'input-mode-search',
           },
         ]}
         value={mode}

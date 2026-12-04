@@ -16,14 +16,16 @@ import type { ChatMessageUI } from '@/types/messages'
 let root: Root | null = null
 
 // Context callbacks captured by the probe so tests can trigger navigation the
-// same way BookmarksPanel / plan panels do.
+// same way BookmarksPanel / plan panels / the chat search do.
 let navigateBookmark: ((key: string) => void) | null = null
 let navigateStep: ((stepId: string) => void) | null = null
+let navigateMatch: ((key: string) => void) | null = null
 
 function Probe() {
   const ctx = useScrollContext()
   navigateBookmark = ctx.scrollToBookmark
   navigateStep = ctx.scrollToStep
+  navigateMatch = ctx.scrollToMatch
   return null
 }
 
@@ -88,6 +90,7 @@ beforeEach(() => {
   vi.restoreAllMocks()
   navigateBookmark = null
   navigateStep = null
+  navigateMatch = null
 })
 
 afterEach(() => {
@@ -118,6 +121,17 @@ describe('ChatScrollManager bookmark/step navigation under the floating bar', ()
     const { scrollTo } = renderWithChatStream({ viewportTop: 100, barHeight: 80, targetTop: 3000, scrollTop: 500 })
 
     navigateStep!('step-9')
+
+    expect(scrollTo).toHaveBeenCalledWith({ top: 3400 - 80, behavior: 'smooth' })
+  })
+
+  it('navigates to a search match exactly like a bookmark (same key space, same bar offset)', () => {
+    // A chat-search match's itemKey is the item's bookmarkKey, so the match
+    // contract resolves the same [data-bookmark-id] anchors — and must land
+    // below the floating bar identically.
+    const { scrollTo } = renderWithChatStream({ viewportTop: 100, barHeight: 80, targetTop: 3000, scrollTop: 500 })
+
+    navigateMatch!('evt-1')
 
     expect(scrollTo).toHaveBeenCalledWith({ top: 3400 - 80, behavior: 'smooth' })
   })
@@ -396,6 +410,32 @@ describe('ChatScrollManager navigation suppresses auto-scroll', () => {
       const { scrollTo } = renderCollapsedWorkBookmark({ viewportTop: 100, barHeight: 80, scrollTop: 500 })
 
       act(() => navigateBookmark!('no-such-key'))
+      flushFrame()
+      flushFrame()
+
+      expect(scrollTo).not.toHaveBeenCalled()
+    })
+
+    // Chat-search matches navigate the same bookmark-key space: a match on a
+    // work item inside a COLLAPSED TurnWorkBlock must reveal the owner via
+    // the same registry pair and scroll once the anchor mounts.
+    it('expands the owning block for a search match and scrolls to the freshly-mounted anchor', () => {
+      const { scrollTo, viewport } = renderCollapsedWorkBookmark({ viewportTop: 100, barHeight: 80, scrollTop: 500 })
+
+      act(() => navigateMatch!('evt-1'))
+      expect(scrollTo).not.toHaveBeenCalled() // still collapsed
+      expect(viewport.querySelector('[data-bookmark-id="evt-1"]')).not.toBeNull() // expanded
+
+      flushFrame()
+      flushFrame()
+
+      expect(scrollTo).toHaveBeenCalledWith({ top: 3400 - 80, behavior: 'smooth' })
+    })
+
+    it('is a no-op for a search match with no owner and no DOM anchor', () => {
+      const { scrollTo } = renderCollapsedWorkBookmark({ viewportTop: 100, barHeight: 80, scrollTop: 500 })
+
+      act(() => navigateMatch!('no-such-key'))
       flushFrame()
       flushFrame()
 
