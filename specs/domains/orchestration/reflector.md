@@ -4,13 +4,13 @@
 
 ## Role
 
-The Reflector analyzes an execution trajectory (`[]agent.Step`) and produces a structured self-correction insight — the `Reflection` (summary, root cause, suggested action: retry / replan / abort) that drives the Conductor's retry policy and the `reflect` tool. It is an engine primitive living in `core/reflector` (forked from `sp4rk/agent/reflector`); the package-level compile-time check asserts `*Reflector` implements `conductor.Reflector` (the interface in `core/conductor/types.go`).
+The Reflector analyzes an execution trajectory (`[]agent.Step`) and produces a structured self-correction insight — the `Reflection` (summary, root cause, suggested action: retry / replan / abort) that drives the Conductor's retry policy and the `reflect` tool. It is an engine primitive living in `core/reflector` (forked from `sp4rk/agent/reflector`); the package-level compile-time check asserts `*Reflector` implements `conductor.Reflector` (the interface in `core/conductor/interfaces.go`).
 
 ## Key Files
 
-- `core/reflector/reflector.go` — the engine: `New(caller, Config)`, `Reflect(ctx, task, steps)` → `*conductor.Reflection`, the structured-JSON output contract with its two-nudge repair policy (`errReflectionUnparseable` / `reflectionParseError`), `SetReasoningEffort`
+- `core/reflector/reflector.go` — the engine: `New(caller, Config)`, `Reflect(ctx, trajectory, plan, prevReflections)` → `(*conductor.Reflection, error)`, the structured-JSON output contract with its two-nudge repair policy (`errReflectionUnparseable` / `reflectionParseError`), `SetReasoningEffort`
 - `core/reflector/core.go` — `NewCore`: the merged c0wrk constructor with `prompts.ReflectorSystem` (the former `core/reflector_adapter.go`, deleted — ADR-142)
-- `core/conductor/types.go` — the `Reflector` interface + `Reflection` types the engine implements
+- `core/conductor/interfaces.go` — the `Reflector` interface; `core/conductor/types.go` — the `Reflection` types the engine implements
 
 ## Config
 

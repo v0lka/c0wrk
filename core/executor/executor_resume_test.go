@@ -70,7 +70,7 @@ func resumeTestSteps() []Step {
 }
 
 // newResumingExecutor builds an Executor configured with the given resume
-// steps, mirroring the option set used by the sp4rk Conductor.
+// steps, mirroring the option set used by the Conductor.
 func newResumingExecutor(llmCaller LLMCaller, toolRegistry ToolExecutor, counter llm.TokenCounter, maxSteps int, emitter Events, resumeSteps []Step) *Executor {
 	opts := []Option{
 		WithTokenCounter(counter),

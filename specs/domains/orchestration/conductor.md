@@ -71,7 +71,7 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     engine context key the finish guard reads)
 │     (lives for the duration of this Conductor run)
 │
-├─ 5. orchestration.NewConductor(cfg).Run(ctx, message, bb, availableTools,
+├─ 5. conductor.NewConductor(cfg).Run(ctx, message, bb, availableTools,
 │     events, compactionStrategy) — the engine Conductor creates and owns the
 │     single Executor.Run (cfg carries MaxSteps, the tool executor + registry,
 │     the context factory, ToolCache / PerToolTruncation, the circuit breaker,
@@ -99,7 +99,7 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     cancel_delegation (no implicit join: the model waits explicitly via
 │     wait_for_one / wait_for_all, ADR-136, or polls read_step_output)
 │
-└─ 7. Return orchestration.ExecutionResult { Output, Summary, Steps, Plan,
+└─ 7. Return conductor.ExecutionResult { Output, Summary, Steps, Plan,
       Blackboard, AttemptCount, Reflections, Status, FailedSteps }
 ```
 
@@ -252,8 +252,8 @@ The guard is consulted in `UpdateChecklistTool.Execute` after parsing succeeds a
 
 ## Related Specs
 
-- [engine Conductor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md) — canonical engine Conductor (single-loop task owner)
-- [sp4rk Executor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — canonical ReAct loop primitive (circuit breakers, gates, truncation)
+- [sp4rk Conductor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md) — historical origin of the engine Conductor (single-loop task owner; c0wrk's canonical implementation is `core/conductor`)
+- [sp4rk Executor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — historical origin of the ReAct loop primitive (circuit breakers, gates, truncation; c0wrk's canonical implementation is `core/executor`)
 - [README.md](README.md) — orchestration overview
 - [delegation.md](delegation.md) — delegate tool and Delegation Registry
 - [executor.md](executor.md) — ReAct loop (the primitive the Conductor is built on)

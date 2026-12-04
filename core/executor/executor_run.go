@@ -1475,7 +1475,7 @@ func (e *Executor) handleFinishCall(
 	state *runState,
 	cw ContextManager,
 ) loopAction {
-	// Finish guard: allow the caller (e.g. sp4rk Conductor) to reject
+	// Finish guard: allow the caller (e.g. the Conductor) to reject
 	// finish when preconditions are not met (e.g. pending async
 	// delegations). If the guard returns an error, inject a nudge and
 	// retry instead of accepting finish.

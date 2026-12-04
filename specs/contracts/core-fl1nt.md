@@ -52,7 +52,7 @@ fl1nt (module `github.com/v0lka/fl1nt`, [own repository](https://github.com/v0lk
 | ------------------ | ------------------------------------ | --------------------------------------------- | -------------------------- |
 | `Reflector`        | github.com/v0lka/c0wrk/core/conductor | core/reflector/core.go (NewCore) | Failure analysis interface |
 | `Blackboard`       | github.com/v0lka/c0wrk/core/conductor | core/types (direct)                           | Shared task state          |
-| `Conductor`       | github.com/v0lka/c0wrk/core/conductor | core/conductor (`RunConductor`)               | DAG execution engine (built via `orchestration.NewConductor(cfg ConductorConfig)`) |
+| `Conductor`       | github.com/v0lka/c0wrk/core/conductor | core/conductor (`RunConductor`)               | DAG execution engine (built via `conductor.NewConductor(cfg ConductorConfig)`) |
 | `StepSeedable`     | github.com/v0lka/c0wrk/core/conductor | core/conductor                                | Optional `ContextManager` capability (`SeedSteps`) used to resume an executor from a checkpoint |
 | `ConductorConfig.ResumeSteps` | github.com/v0lka/c0wrk/core/conductor | core/orchestrator (`runConductor`)    | Prior ReAct steps seeded into the ContextManager + Executor on resume |
 | `ConductorConfig`  | github.com/v0lka/c0wrk/core/conductor | core/conductor (`RunConductor`)           | Engine configuration (incl. `ToolCache`, `PerToolTruncation`, `NonCacheableTools`, `ResumeSteps`) |
@@ -166,7 +166,7 @@ Since the engine fork (ADR-142) there is no module boundary to bridge: the route
 - `adaptContextFactory` (`core/conductor.go`) — adapts core's `ContextManagerFactory` (returns a core `ContextManager`) to `core/conductor.ContextManagerFactory` (returns an `agent.ContextManager` — the fl1nt interface).
 - `core.Emitter` needs **no adapter**: it embeds `agent.Events` directly and is passed to the engine Conductor (which accepts `agent.Events`).
 
-> The plan-execute-reflect pipeline — including `Planner.Plan()`, the `plannerSp4rkAdapter`, and the `emitterEventsAdapter` — was removed in [ADR-012](../decisions/012-conductor-orchestration-pipeline.md). The Conductor now plans via the LLM + `declare_plan`; `Plan`/`PlanStep` survive only as DAG library types, consumed by `core/conductor.go` (`conductorPublisher.Publish`, `planStepsWellFormed`, the plan wave loop) and `core/plan_serializer.go` — c0wrk imports neither `github.com/v0lka/sp4rk/planner` nor `orchestration.FindReadySteps`.
+> The plan-execute-reflect pipeline — including `Planner.Plan()`, the `plannerSp4rkAdapter`, and the `emitterEventsAdapter` — was removed in [ADR-012](../decisions/012-conductor-orchestration-pipeline.md). The Conductor now plans via the LLM + `declare_plan`; `Plan`/`PlanStep` survive only as DAG library types, consumed by `core/conductor.go` (`conductorPublisher.Publish`, `planStepsWellFormed`, the plan wave loop) and `core/plan_serializer.go`; the package carries no planner implementation, and `conductor.FindReadySteps` has no production caller.
 
 ## Data Flow Across Boundary
 

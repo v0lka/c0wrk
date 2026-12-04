@@ -100,7 +100,7 @@ type HandleOptions struct {
     ModelOverride      string                     // non-empty → use this model for all LLM calls; empty → router default
     ReasoningEffort    string                     // non-empty → native reasoning value for all LLM calls; empty → use family default
     SessionPlansDir    string                     // directory for session-scoped plan files (used by declare_plan tool)
-    PendingAttachments []orchestration.Attachment // staged document attachments flushed into the blackboard before execution
+    PendingAttachments []conductor.Attachment     // staged document attachments flushed into the blackboard before execution
     PendingImages      []llm.ContentBlock         // staged image attachments (base64 image blocks) injected into the context window (not the blackboard)
     ReviewMode         bool                       // true = message carries code-review feedback the agent must act on (sets ReviewModeKey)
     Goal               bool                       // true = dispatch to runGoalLoop (goal mode)
@@ -112,10 +112,10 @@ type HandleOptions struct {
 type HandleResult struct {
     Output          string                        `json:"output"`
     RoutingDecision *router.RoutingDecision       `json:"routing_decision"`
-    Plan            *orchestration.Plan           `json:"plan,omitempty"`
-    Blackboard      orchestration.Blackboard      `json:"-"`
-    Reflections     []orchestration.Reflection    `json:"reflections,omitempty"`
-    Status          orchestration.ExecutionStatus `json:"status,omitempty"` // typed outcome: success | partial | failed | aborted | cancelled
+    Plan            *conductor.Plan               `json:"plan,omitempty"`
+    Blackboard      conductor.Blackboard          `json:"-"`
+    Reflections     []conductor.Reflection        `json:"reflections,omitempty"`
+    Status          conductor.ExecutionStatus     `json:"status,omitempty"` // typed outcome: success | partial | failed | aborted | cancelled
     Err             error                         `json:"-"` // typed terminal cause of a DEGRADED outcome returned alongside a nil error (today: the goal loop's errored-turn halt), preserved so the manager's auto-retry classifier can errors.As the *llm.Error chain (ADR-065); JSON-omitted — the frontend contract is unchanged
 }
 ```
@@ -595,7 +595,7 @@ User clicks Attach (Paperclip) in the chat input toolbar
       │       │     (non-vision model / unsupported endpoint / no orchestrator)
       │       ├─ os.Stat; converter.ConvertWithVision(ctx, path, vision) → markdown
       │       │     (nil/incomplete vision or driver failure degrades to plain CLI)
-      │       └─ append orchestration.Attachment to session.pendingAttachments (guarded by mu)
+      │       └─ append conductor.Attachment to session.pendingAttachments (guarded by mu)
       │           emit attachments:changed (incremental — chips appear one-by-one)
       └─ if any failures: emit attachments:changed {failed: [...]} (UI toasts names)
 
@@ -651,7 +651,7 @@ Vision gating follows the active model per call through the same resolver that d
 
 **Persistence: externalized at the boundary.** Step image blocks (`agent.Step.Images`) carry inline base64 only in memory — base64 NEVER reaches SQLite. When the task adapter marshals steps for the store (`backend/session/task_adapter.go` → `task_adapter_images.go`), each inline image block's bytes are written to the owning session's images dir as `tool-<uuid>.<ext>` (next to attachment images; the UUID is content-derived — `uuid.NewSHA1` over the bytes — so re-persisting the same step or trajectory overwrites its file instead of accumulating orphans) and the stored JSON carries the reference only: path (a basename inside the session images dir), media type, decoded dimensions, byte size. A failed write fails the persist (the blackboard's `persistSafe` logs it) rather than letting base64 slip into the row or silently dropping the image. On restore (`LoadTaskState` / `LoadTrajectory`) the adapter re-encodes the blocks from disk; legacy rows written before externalization (inline `image_b64`, no path) load unchanged, and a missing or unreadable file — a WIRED adapter whose file is gone — or a file whose byte count contradicts the persisted reference (a truncated store file would otherwise silently re-encode into a corrupt image block riding into the LLM context) degrades to a `[image unavailable — image file missing: <name>]` / `[image unavailable — stored image file is corrupt: <name>]` placeholder appended to the step's observation; restore never fails because one image went bad. Externalization engages only on adapters wired with the session's images dir (`SetImagesDir` at both session-build sites in `backend/session/manager.go`, plus the resume-plane adapters in `ResumeTask` / `tryContinueInterruptedTask`, whose restored trajectory, task state and blackboard both READ and WRITE steps); the wired adapters also carry the containment root (`SetImagesDirRoot` with the agent dir) that bounds the store's creation, so a planted link resolving outside `~/.c0wrk` fails the persist instead of diverting tool images out of the operator tree. Unwired adapters keep the legacy inline marshal byte-for-byte, and on restore they skip externalized refs at Debug — a lookup-only adapter (status polls, blackboard-state reads) has no dir to resolve the basename against, so the file is not known to be missing and neither a placeholder nor a warning is fabricated.
 
-**Live thumbnails.** The `tool_result` event carries an optional `images` payload — one entry per returned image block with media type, decoded width/height and a 64px JPEG data-URI thumbnail (the same shape as the persisted user-attachment metadata; never the full image bytes). The emitter implements sp4rk's optional `ToolResultImagesEvents` seam, which supersedes the kind-only seam when implemented (exactly one of Images → Kind → base per result), so the typed error class rides the same event (see `specs/contracts/event-catalog.md`, `tool_result`). Thumbnails are generated behind the same pre-decode bound as `image_processor.go`: the header-only `DecodeConfig` dimensions gate the full `image.Decode` at `maxDecodedPixels` (8000×8000), because tool-result image blocks — MCP-provided ones included — are untrusted and a crafted header declaring huge dimensions would otherwise allocate the full pixel buffer inside the emitter. A beyond-cap block keeps its declared dimensions and degrades to an empty thumbnail, exactly like an undecodable block; one bad block never drops the payload.
+**Live thumbnails.** The `tool_result` event carries an optional `images` payload — one entry per returned image block with media type, decoded width/height and a 64px JPEG data-URI thumbnail (the same shape as the persisted user-attachment metadata; never the full image bytes). The emitter implements fl1nt's optional `ToolResultImagesEvents` seam, which supersedes the kind-only seam when implemented (exactly one of Images → Kind → base per result), so the typed error class rides the same event (see `specs/contracts/event-catalog.md`, `tool_result`). Thumbnails are generated behind the same pre-decode bound as `image_processor.go`: the header-only `DecodeConfig` dimensions gate the full `image.Decode` at `maxDecodedPixels` (8000×8000), because tool-result image blocks — MCP-provided ones included — are untrusted and a crafted header declaring huge dimensions would otherwise allocate the full pixel buffer inside the emitter. A beyond-cap block keeps its declared dimensions and degrades to an empty thumbnail, exactly like an undecodable block; one bad block never drops the payload.
 
 ### Plan Review
 
@@ -733,7 +733,7 @@ User clicks "Resume" (after task_failed_resumable)
           └─ Conductor continues toward completion (no plan required)
 ```
 
-**Error semantics.** `orchestration.ErrExecutionIncomplete` carrying a non-nil
+**Error semantics.** `conductor.ErrExecutionIncomplete` carrying a non-nil
 `ExecutionResult` returns a valid `*HandleResult` alongside the error (partial
 success — e.g. a step limit): callers `errors.Is`-check and still consume the
 result's partial output, plan state and blackboard. Any other error is a complete
@@ -748,7 +748,7 @@ pause (`agent.ErrPaused`) is a clean checkpoint: the task persists as paused
 
 The holder's sync guard is **length-monotonic**: any sync shorter than what is already held is ignored. Subagent executors get their own holders (`subagentCtx` detaches the parent's — see [delegation.md](orchestration/delegation.md#subagent-context-narrowing)), so under normal wiring only the parent conductor syncs here; the guard is defense in depth against a mis-wired foreign executor (a resumed seed narrower than the held trajectory) erasing the task checkpoint — guarding empty syncs alone would not suffice, since a first non-empty single-step foreign sync would still shrink it.
 
-The per-Sync defensive copy is a shallow copy, safe for the async writer because the executor appends steps but never mutates an already-published step in place (the sp4rk executor's trajectory lock); the shared slice/byte backing arrays are never written after publication. If that executor invariant ever changes, the snapshot must deep-copy the backing arrays.
+The per-Sync defensive copy is a shallow copy, safe for the async writer because the executor appends steps but never mutates an already-published step in place (the engine executor's trajectory lock); the shared slice/byte backing arrays are never written after publication. If that executor invariant ever changes, the snapshot must deep-copy the backing arrays.
 
 #### Work-state summary
 
@@ -773,7 +773,7 @@ prompt like the rest of the trajectory.
   results' quoted first lines and the checklist observation fallback) is
   UNTRUSTED content — a re-echo of the previous run's tool output, which
   reached the model inside a fence originally. Each fragment is wrapped in
-  `<untrusted-content source="work-state-digest">` (sp4rk
+  `<untrusted-content source="work-state-digest">` (fl1nt
   `security.WrapUntrustedContent`: tag-escape sanitize + fence) inside the
   trusted framing lines, and the byte clamp is fence-aware — a cut never
   leaves a fence unclosed, so the spotlighting survives truncation. The
@@ -1410,7 +1410,7 @@ Persisted in SQLite (`~/.c0wrk/database.db`) — schema defined in `backend/sess
 - `tasks` — id, session_id, original_request, routing_decision (JSON), plan (JSON), reflections (JSON), final_output, attempt_count, status, created_at, completed_at
 - `task_steps` — step_id, task_id, summary, full_output, error_text, steps (JSON), created_at (PRIMARY KEY (task_id, step_id))
 - `task_facts` — task_id, facts (JSON), updated_at
-- `task_attachments` — task_id, attachments (JSON-marshaled `[]orchestration.Attachment`), updated_at
+- `task_attachments` — task_id, attachments (JSON-marshaled `[]conductor.Attachment`), updated_at
 - `task_trajectory` — task_id, steps (JSON), updated_at (persisted ReAct trajectory for resume)
 - `task_mcp_mentions` — task_id, server_name (PRIMARY KEY (task_id, server_name), task FK ON DELETE CASCADE); additive migration, monotonic name union, ordered load, independent fork copies; task/session deletion cascades rows
 - `task_goal_state` — task_id, goal_state (JSON), updated_at (goal-mode state for resume; see [goal-mode.md](goal-mode.md))
@@ -1730,7 +1730,7 @@ operator intent (the boundary is the fully resolved root).
   persists the task status as `cancelled` — never `completed` — so the
   persisted status always reflects the real outcome.
 - Task outcome persistence follows the typed execution status
-  (`orchestration.ExecutionStatus` → `core.persistTaskOutcome`):
+  (`conductor.ExecutionStatus` → `core.persistTaskOutcome`):
   `success` → `completed`; `partial` → left `in_progress` (resumable);
   `failed`/`aborted` → `failed` (resumable); `cancelled` → handled by the
   session manager's cancellation paths.

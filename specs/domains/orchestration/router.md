@@ -4,9 +4,9 @@
 
 ## Role
 
-c0wrk classifies each user request by domain, complexity, and matched skills, then selects a model for the Conductor. Classification itself is a **sp4rk engine** primitive (`github.com/v0lka/c0wrk/core/router`); the c0wrk constructor lives in the package itself (`core/router/core.go`, `NewCore` — ADR-142) and consumes the `RoutingDecision` to drive skill activation, compaction selection, and the continuation fast-path. The Router no longer determines an execution mode or triggers clarification — both are handled inside the Conductor loop via tool calls.
+c0wrk classifies each user request by domain, complexity, and matched skills, then selects a model for the Conductor. Classification itself is a **c0wrk engine** primitive (`github.com/v0lka/c0wrk/core/router`, forked from sp4rk — ADR-142); the c0wrk constructor lives in the package itself (`core/router/core.go`, `NewCore` — ADR-142) and consumes the `RoutingDecision` to drive skill activation, compaction selection, and the continuation fast-path. The Router no longer determines an execution mode or triggers clarification — both are handled inside the Conductor loop via tool calls.
 
-The canonical classification algorithm (prompt, domain/complexity scales, skill matching, validation) is documented in [the sp4rk router spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md).
+The classification algorithm (prompt, domain/complexity scales, skill matching, validation) is documented in [the sp4rk router spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md) (historical origin; c0wrk's canonical implementation is `core/router`).
 
 ## Key Files
 
@@ -15,7 +15,7 @@ The canonical classification algorithm (prompt, domain/complexity scales, skill 
 - `core/orchestrator_handle.go` — invokes the router and applies c0wrk-specific routing policy (`routeOrContinue` continuation fast-paths, `routeAndActivateSkills` skill merge + Routing event, the essential-tools parse fallback)
 - `core/continuation_fastpath.go` — the heuristic continuation fast-path: the closed continuation-phrase detector (`isContinuationStyleMessage`) and the session-scoped routing-verdict cache (`routingVerdictCache` + the `noteRoutingVerdict` / `cachedRoutingVerdict` / `invalidateRoutingVerdict` orchestrator methods)
 
-Engine file: `core/router/router.go` (Router struct, `Route` method) — see [the sp4rk router spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md).
+Engine file: `core/router/router.go` (Router struct, `Route` method) — see [the sp4rk router spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md) (historical origin).
 
 ## RoutingDecision (consumed by c0wrk)
 
@@ -108,7 +108,7 @@ In No Project (CHAT) mode, `SetNoProjectMode()` disables only `semantic_search` 
 
 ## Related Specs
 
-- [sp4rk router](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md) — canonical classification algorithm, prompt, validation
+- [sp4rk router](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md) — historical origin of the classification algorithm, prompt, validation (c0wrk's canonical implementation is `core/router`)
 - [README.md](README.md) — orchestration overview
 - [conductor.md](conductor.md) — routing decision feeds the Conductor
 - [../memory/compaction.md](../memory/compaction.md) — domain → strategy mapping

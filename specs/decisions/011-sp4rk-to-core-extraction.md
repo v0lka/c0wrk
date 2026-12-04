@@ -4,7 +4,7 @@
 
 Accepted
 
-> **Related:** the canonical, sp4rk-native version of this decision now lives in [sp4rk: specs/decisions/004-application-concept-extraction.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/004-application-concept-extraction.md). This c0wrk ADR is retained as historical decision history.
+> **Related:** the sp4rk-native version of this decision now lives in [sp4rk: specs/decisions/004-application-concept-extraction.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/004-application-concept-extraction.md). This c0wrk ADR is retained as historical decision history.
 
 > **Drift note (2026-08-25, vibespec-check):** The refactor landed asymmetrically: FormatFullEnvBlock accepts EnvFormatOptions, but FormatCompactEnvBlock (sp4rk/tools/envinfo.go) still takes no options parameter.
 
@@ -55,5 +55,5 @@ Refactor `FormatFullEnvBlock`/`FormatCompactEnvBlock` to accept explicit `EnvFor
 
 - Supersedes [ADR-009](009-backend-domain-logic-extraction.md) — vectorindex moved from sp4rk to its final `core/` home (ADR-009 placed it in sp4rk; this ADR reverses that placement)
 - Follows [ADR-008](008-backend-sp4rk-direct-import.md) — all layers import source packages directly
-- Canonical sp4rk decision: [sp4rk: specs/decisions/004-application-concept-extraction.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/004-application-concept-extraction.md)
+- Related sp4rk decision: [sp4rk: specs/decisions/004-application-concept-extraction.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/004-application-concept-extraction.md)
 - Aligned with [specs/contracts/core-fl1nt.md](../contracts/core-fl1nt.md) — updated interface tables

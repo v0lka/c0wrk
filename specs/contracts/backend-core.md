@@ -2,7 +2,7 @@
 
 ## Boundary Rule
 
-`backend` imports `core` and sp4rk directly. Desktop imports `backend`, `core`, and sp4rk directly (see ADR-008).
+`backend` imports `core` and fl1nt directly. Desktop imports `backend`, `core`, and fl1nt directly (see ADR-008).
 
 ## Interfaces
 
@@ -96,7 +96,7 @@ type OrchestratorFactory func(
     sddCheckoutPath string,
     bbFactory core.BlackboardFactory,
     dumpWriter io.Writer,
-    stepDumpTracker *orchestration.StepDumpTracker,
+    stepDumpTracker *conductor.StepDumpTracker,
 ) (*core.Orchestrator, error)
 ```
 

@@ -11,9 +11,10 @@ import (
 )
 
 // Planner generates and regenerates DAG execution plans.
-// The signatures match planner.Planner so that the reference implementation
-// satisfies this interface directly (verified by a compile-time
-// `var _ orchestration.Planner = (*Planner)(nil)` check in the planner package).
+// Nothing in this repository implements it and nothing calls it: plan-step
+// waves are scheduled by the host launcher (`conductorLauncher` in
+// `core/conductor.go`), which selects ready steps itself. The interface is a
+// declared contract with no implementation behind it.
 type Planner interface {
 	Plan(ctx context.Context, task string, availableTools []tools.ToolDescriptor, reflections []Reflection, availableSkills []skills.SkillDescriptor, singleStep bool, conversationHistory []llm.Message) (*Plan, error)
 	Replan(ctx context.Context, originalPlan *Plan, completed []CompletedStep, failedStep CompletedStep, reflection *Reflection, sessionReflections []Reflection, availableSkills []skills.SkillDescriptor) (*Plan, error)
@@ -55,7 +56,7 @@ type RetryScopable interface {
 // TaskAware is an optional capability interface for ContextManager
 // implementations that can receive the formatted task content (the user
 // message). The Conductor type-asserts the ContextManager against this
-// interface and calls SetTask when supported. sp4rk's memory.ContextWindow
+// interface and calls SetTask when supported. fl1nt's memory.ContextWindow
 // implements it.
 type TaskAware interface {
 	SetTask(task string)
@@ -66,7 +67,7 @@ type TaskAware interface {
 // alongside the task text. The Conductor type-asserts the ContextManager
 // against this interface and calls SetTaskWithBlocks when
 // ConductorConfig.ContentBlocks is non-empty, giving the blocks precedence
-// over the plain Content string. sp4rk's memory.ContextWindow implements it.
+// over the plain Content string. fl1nt's memory.ContextWindow implements it.
 type BlockTaskAware interface {
 	SetTaskWithBlocks(task string, blocks []llm.ContentBlock)
 }
@@ -75,7 +76,7 @@ type BlockTaskAware interface {
 // implementations that can receive prior conversation messages (previous
 // user/assistant exchanges) to render before the current task content. The
 // Conductor type-asserts against this interface when ConversationHistory is
-// configured. sp4rk's memory.ContextWindow implements it.
+// configured. fl1nt's memory.ContextWindow implements it.
 type ConversationAware interface {
 	SetPriorConversation(msgs []llm.Message)
 }
@@ -83,7 +84,7 @@ type ConversationAware interface {
 // TrackerProvider is an optional capability interface for ContextManager
 // implementations that expose their token tracker. The Conductor uses it to
 // wire API-reported token corrections from the LLM caller back into the
-// context window's fill accounting. sp4rk's memory.ContextWindow implements
+// context window's fill accounting. fl1nt's memory.ContextWindow implements
 // it.
 type TrackerProvider interface {
 	ContextTracker() *llm.ContextTokenTracker
@@ -93,7 +94,7 @@ type TrackerProvider interface {
 // implementations that can be seeded with pre-existing ReAct steps. The
 // Conductor type-asserts the ContextManager against this interface and calls
 // SeedSteps when ResumeSteps is configured, letting a resumed executor
-// continue from where it left off instead of starting fresh. sp4rk's
+// continue from where it left off instead of starting fresh. fl1nt's
 // memory.ContextWindow implements it.
 type StepSeedable interface {
 	SeedSteps(steps []agent.Step)
@@ -104,7 +105,7 @@ type StepSeedable interface {
 // type-asserts the ContextManager against this interface and calls
 // SetPendingUserInterjection when PendingUserInterjection is configured (the
 // resume-with-nudge path), so the user's nudge lands as the final message
-// after the seeded step history in the very next LLM call. sp4rk's
+// after the seeded step history in the very next LLM call. fl1nt's
 // memory.ContextWindow implements it.
 type InterjectionAware interface {
 	SetPendingUserInterjection(msg string)

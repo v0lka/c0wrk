@@ -23,7 +23,7 @@ Delegation is an **execution** mechanism, not a planning one. It has its own UI 
 - `core/unit_sink.go` — the ledger-bound sink for the goal verifier's isolated pass (namespace `goal_verification`, parent-linked under a `goal_verification` container unit)
 - `core/orchestrator.go` — `Resume` / `resumePausedWork` / `resumeUnitsForBlackboard` / `resumeUnitsFromLedger`: the ledger-driven settlement funnel
 - `core/subagent/subagent.go` — `RunSubAgent` / `RunSubAgentsParallel` (the primitive that runs an isolated executor in a goroutine)
-- `core/conductor/types.go` — `Plan` and `PlanStep` types (reused as delegation task descriptors). The wave loops in `core/conductor.go` (`Launch`, `Execute`) select each ready wave themselves, so the engine's `orchestration.FindReadySteps` (dag.go) stays unused in c0wrk
+- `core/conductor/types.go` — `Plan` and `PlanStep` types (reused as delegation task descriptors). The wave loops in `core/conductor.go` (`Launch`, `Execute`) select each ready wave themselves, so the engine's `conductor.FindReadySteps` (dag.go) stays unused in c0wrk
 
 ## Behavior
 
@@ -259,7 +259,7 @@ Every subagent Executor created by `conductorLauncher.configureExecutor` receive
 When the same ID is built again after session resume:
 
 1. `pausedCheckpoint(id)` accepts only a prior `StepResult` whose error is `agent.ErrPaused`; failed and never-started steps start fresh.
-2. A defensive copy of `StepResult.Steps` is seeded into the isolated ContextManager via `orchestration.StepSeedable.SeedSteps` so prior assistant/tool turns reappear in the prompt.
+2. A defensive copy of `StepResult.Steps` is seeded into the isolated ContextManager via `conductor.StepSeedable.SeedSteps` so prior assistant/tool turns reappear in the prompt.
 3. The same steps are passed to the Executor via `agent.WithResumeSteps`, so execution continues at `len(checkpoint)+1` and the returned trajectory contains both checkpoint and new steps.
 4. If the ContextManager does not implement `StepSeedable`, task construction fails before dispatch. The launcher never silently discards a cooperative-pause checkpoint.
 
@@ -493,7 +493,7 @@ Dependencies with an empty output contribute nothing. The **combined** context i
 
 ## Related Specs
 
-- [sp4rk Subagents](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/subagents.md) — canonical `RunSubAgent`/`RunSubAgentsParallel` primitive (isolated executor in a goroutine, trajectory capture, defense-in-depth)
+- [sp4rk Subagents](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/subagents.md) — historical origin of the `RunSubAgent`/`RunSubAgentsParallel` primitive (isolated executor in a goroutine, trajectory capture, defense-in-depth; c0wrk's canonical implementation is `core/subagent`)
 - [conductor.md](conductor.md) — the Conductor that invokes `delegate`
 - [executor.md](executor.md) — the ReAct loop primitive shared by Conductor and subagents
 - [README.md](README.md) — orchestration overview
