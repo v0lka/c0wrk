@@ -155,7 +155,9 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 // table is never read, while the fork-parity core always imports. Fresh
 // session/task ids are minted, in_progress tasks normalize to paused (the
 // import cannot carry a live run; ADR-143 Decision 3) and an unknown status
-// normalizes to paused with a warning, bookmark event keys of the
+// normalizes to paused with a warning, an unknown message role imports
+// verbatim with a warning (fail-open — a role a newer exporting build mints
+// must not refuse here; no reader renders it), bookmark event keys of the
 // history-<rowId> shape remap onto the fresh message row ids (a dangling key
 // is renamed under history-unmapped- so it cannot alias a fresh id), and
 // prompt suggestions remap task references. The review buffer imports on the
@@ -252,6 +254,9 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		}
 		if err := parseArchiveTimestamp(fmt.Sprintf("messages[%d].created_at", i), m.CreatedAt); err != nil {
 			return err
+		}
+		if _, known := knownMessageRoles[m.Role]; !known {
+			warn(fmt.Sprintf("archive messages[%d].role %q is not one of the roles this build persists — the row imports verbatim, no reader renders it", i, m.Role))
 		}
 		metadata := m.Metadata
 		if len(metadata) == 0 {
@@ -615,6 +620,53 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		return nil, fmt.Errorf("commit import transaction: %w", err)
 	}
 	return result, nil
+}
+
+// knownMessageRoles is the vocabulary of roles the app's own writers persist
+// into session_messages: the event→role mapping in event_persister.go,
+// SendMessage's "user" row and the context-compaction marker. The import
+// guard consults it warn-only (fail-open by design — a role minted by a
+// newer exporting build must import on an older one, the warning naming the
+// offending row), because the read path renders unknown roles as nothing:
+// the frontend groupMessages drops them. Extend it when a writer learns a
+// new role; a missing entry costs a warning, never a refusal.
+var knownMessageRoles = map[string]struct{}{
+	"ask_user":              {},
+	"assistant":             {},
+	"autonomy_decision":     {},
+	"context_compaction":    {},
+	"error":                 {},
+	"eval":                  {},
+	"event_unknown":         {},
+	"goal_proposal":         {},
+	"goal_status":           {},
+	"goal_suggestion":       {},
+	"goal_verdict":          {},
+	"memory_read":           {},
+	"plan":                  {},
+	"plan_review":           {},
+	"plan_step_complete":    {},
+	"plan_step_paused":      {},
+	"plan_step_start":       {},
+	"reflection":            {},
+	"retry":                 {},
+	"routing":               {},
+	"status":                {},
+	"step_done":             {},
+	"step_limit":            {},
+	"step_retry":            {},
+	"step_todo_update":      {},
+	"subagent_complete":     {},
+	"subagent_launch":       {},
+	"subagent_paused":       {},
+	"task_cancelled":        {},
+	"task_failed_resumable": {},
+	"task_resumed":          {},
+	"thinking":              {},
+	"thought":               {},
+	"tool_call":             {},
+	"tool_result":           {},
+	"user":                  {},
 }
 
 // checkArchiveJSON fails the import when an archive JSON payload column the

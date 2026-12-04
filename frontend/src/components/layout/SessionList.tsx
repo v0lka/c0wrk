@@ -266,6 +266,10 @@ export function SessionList() {
         onImported={(sessionId, projectId) => {
           // The backend emitted sessions:changed — the loader re-reads the
           // list; the selection pointer lands on the imported session.
+          // Fire-and-forget by contract: selectSession is synchronous and
+          // catches/logs its persist failures inside the store, so no
+          // unhandled rejection is possible — unlike the awaited project
+          // switch the selectors wrap in try/catch.
           void selectSession(sessionId, projectId);
         }}
       />

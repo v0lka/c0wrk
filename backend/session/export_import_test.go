@@ -1194,6 +1194,52 @@ func TestImportWarnsAndDropsInvalidReviewStatus(t *testing.T) {
 	}
 }
 
+// TestImportWarnsOnUnknownMessageRole pins the role guard's fail-open shape:
+// a role outside the persisted vocabulary must warn (naming the offending
+// row) and still land the row — a role minted by a newer exporting build
+// must not refuse the import on an older one, and the read path renders
+// unknown roles as nothing (groupMessages drops them).
+func TestImportWarnsOnUnknownMessageRole(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	snap := &sessionexport.Snapshot{
+		Session: sessionexport.SessionRow{
+			Name: "Unknown role", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+		},
+		Messages: []sessionexport.MessageRow{
+			{SourceID: 1, Role: "user", Content: "known", CreatedAt: ts20260102},
+			{SourceID: 2, Role: "bogus", Content: "fabricated", CreatedAt: ts20260102},
+		},
+	}
+	result, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+	})
+	if err != nil {
+		t.Fatalf("unknown role must warn, not fail the import: %v", err)
+	}
+	warned := false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, `messages[1].role "bogus"`) {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("warning should name the offending row and role: %v", result.Warnings)
+	}
+
+	// Both rows land verbatim; the known role draws no warning.
+	var n int
+	if err := store.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM session_messages WHERE session_id = ?`, result.SessionID).Scan(&n); err != nil {
+		t.Fatalf("count imported messages: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("imported message rows = %d, want 2 — the unknown role imports as is", n)
+	}
+}
+
 // TestImportSnapshotIsAtomic pins the transaction boundary: a failure after
 // rows have been inserted (the review import runs last, inside the same
 // transaction) must leave nothing behind — no session, no messages, no
