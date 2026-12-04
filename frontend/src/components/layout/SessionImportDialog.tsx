@@ -218,14 +218,14 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
           projectId = created.id
         }
       }
-      // The workspace flag can only take effect for a No Project target; on
-      // any other target it is forced off in the payload so the backend
-      // never even warns about it (the checkbox itself is not rendered).
-      const payloadSelection: SessionExportOptions = {
-        ...selection,
-        include_workspace: selection.include_workspace && workspaceApplicable,
-      }
-      const result = await importSessionArchive(archivePath, projectId, payloadSelection)
+      // The workspace checkbox renders only for a No Project target, but
+      // the flag itself rides the payload verbatim on every target: a
+      // workspace-carrying archive (a CHAT session's mirror) imported into
+      // a real project restores nothing — there is no destination — but the
+      // backend's "workspace entries skipped" warning fires and surfaces in
+      // the done phase (ADR-140 §5), instead of the files vanishing
+      // silently.
+      const result = await importSessionArchive(archivePath, projectId, selection)
       // Switch to the imported session first (the caller's callback), then
       // either close quietly or hold the dialog open in the done phase so
       // the backend's aggregated warnings stay visible — setWarnings alone

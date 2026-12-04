@@ -181,7 +181,9 @@ type MessageRow struct {
 }
 
 // TaskRow is the tasks row minus identity; Status travels verbatim and is
-// normalized at import (in_progress → paused; see ADR-140 Decision 3).
+// normalized at import (in_progress → paused, since the import cannot carry
+// a live run; an unknown value normalizes to paused with a warning; see
+// ADR-140 Decision 3).
 type TaskRow struct {
 	OriginalRequest string          `json:"original_request"`
 	RoutingDecision json.RawMessage `json:"routing_decision,omitempty"`

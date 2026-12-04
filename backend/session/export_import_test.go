@@ -356,6 +356,67 @@ func TestExportImportRoundtrip(t *testing.T) {
 	}
 }
 
+// TestImportNormalizesUnknownTaskStatus pins the status-normalization
+// contract: in_progress → paused (ADR-140 Decision 3), the known vocabulary
+// travels verbatim, and an unknown value normalizes to paused with a warning
+// — the row must land in a state the app's task queries understand, never as
+// an inert status no flow can resume or finish.
+func TestImportNormalizesUnknownTaskStatus(t *testing.T) {
+	store, _, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name   string
+		status string
+		want   string
+		warned bool
+	}{
+		{"in_progress normalizes to paused", "in_progress", "paused", false},
+		{"paused travels verbatim", "paused", "paused", false},
+		{"failed travels verbatim", "failed", "failed", false},
+		{"completed travels verbatim", "completed", "completed", false},
+		{"cancelled travels verbatim", "cancelled", "cancelled", false},
+		{"unknown normalizes to paused", "actve", "paused", true},
+		{"empty normalizes to paused", "", "paused", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := &sessionexport.Snapshot{
+				Session: sessionexport.SessionRow{
+					Name: "Status import", CreatedAt: "2026-01-02T00:00:00Z", LastActiveAt: "2026-01-02T00:00:00Z",
+				},
+				Tasks: []sessionexport.TaskSnapshot{{
+					SourceTaskID: "task-1",
+					Task:         sessionexport.TaskRow{OriginalRequest: "r", Status: tc.status, CreatedAt: ts20260102},
+				}},
+			}
+			result, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(context.Context, *sql.Tx, string) error {
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("ImportSnapshot: %v", err)
+			}
+			var status string
+			if err := store.db.QueryRowContext(ctx,
+				`SELECT status FROM tasks WHERE id = ?`, result.TaskIDs["task-1"]).Scan(&status); err != nil {
+				t.Fatalf("read imported task status: %v", err)
+			}
+			if status != tc.want {
+				t.Fatalf("imported status = %q, want %q", status, tc.want)
+			}
+			warned := false
+			for _, w := range result.Warnings {
+				if strings.Contains(w, `tasks[0].status`) {
+					warned = true
+				}
+			}
+			if warned != tc.warned {
+				t.Fatalf("status warning present = %v, want %v (warnings: %v)", warned, tc.warned, result.Warnings)
+			}
+		})
+	}
+}
+
 func TestImportDropsDanglingReferences(t *testing.T) {
 	store, reviewStore, _, cleanup := setupTransferStore(t)
 	defer cleanup()

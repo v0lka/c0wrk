@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -996,6 +997,102 @@ func TestSnapshotEnforcesTotalCapOnActualBytes(t *testing.T) {
 	if !strings.Contains(snapErr.Error(), "total cap") {
 		t.Fatalf("error should name the total cap: %v", snapErr)
 	}
+}
+
+// TestStreamingTablePassEnforcesCaps pins the streaming table readers' own
+// guards, beyond what Snapshot's corrupt-table and session.json cap tests
+// already cover: a JSONL entry decompressing past the shrunk total cap must
+// fail its pass naming the total cap, and a streamed entry whose declared
+// size lies must be refused — by the streamed declared-vs-actual check or
+// archive/zip's own mid-read cross-check (the test asserts the property, not
+// which layer fires). These caps are what keep a table entry's decompressed
+// bytes flowing through a bounded stream instead of ever materializing.
+func TestStreamingTablePassEnforcesCaps(t *testing.T) {
+	writeJSONLArchive := func(t *testing.T, rows int) []byte {
+		t.Helper()
+		// Written through a Seeker-backed zip writer so the local headers
+		// are patched in place and NO data descriptors are emitted — with a
+		// descriptor, archive/zip cross-checks the declared size itself,
+		// which would mask the guard under test (production archives are
+		// written to files exactly this way).
+		path := filepath.Join(t.TempDir(), "a.zip")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatalf("create archive file: %v", err)
+		}
+		zw := zip.NewWriter(f)
+		writeEntry := func(name, body string) {
+			t.Helper()
+			w, err := zw.Create(name)
+			if err != nil {
+				t.Fatalf("create %s: %v", name, err)
+			}
+			if _, err := w.Write([]byte(body)); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+		}
+		writeEntry(ManifestFileName, `{"schema_version":1,"counts":{}}`)
+		writeEntry(SessionFileName, `{"name":"S","created_at":"2026-01-01T00:00:00Z"}`)
+		lines := make([]string, 0, rows)
+		for i := range rows {
+			line, err := json.Marshal(MessageRow{
+				SourceID: int64(i + 1), Role: "user",
+				Content: strings.Repeat("x", 512), Metadata: json.RawMessage(`{}`),
+				CreatedAt: "2026-01-01T00:00:00Z",
+			})
+			if err != nil {
+				t.Fatalf("marshal row: %v", err)
+			}
+			lines = append(lines, string(line))
+		}
+		writeEntry(MessagesFileName, strings.Join(lines, "\n")+"\n")
+		if err := zw.Close(); err != nil {
+			t.Fatalf("close zip: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("close archive file: %v", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read archive file: %v", err)
+		}
+		return data
+	}
+
+	t.Run("total cap on streamed table bytes", func(t *testing.T) {
+		data := writeJSONLArchive(t, 64) // decompresses far past the shrunk cap
+		old := maxTotalUncompressed
+		maxTotalUncompressed = 4096
+		t.Cleanup(func() { maxTotalUncompressed = old })
+
+		a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatalf("OpenArchive (declared sums under the cap): %v", err)
+		}
+		err = a.EachMessage(func(MessageRow, int) error { return nil })
+		if err == nil {
+			t.Fatal("expected the total cap to fire on the streamed table bytes")
+		}
+		if !strings.Contains(err.Error(), "total cap") {
+			t.Fatalf("error should name the total cap: %v", err)
+		}
+	})
+
+	t.Run("declared size lie on a streamed table", func(t *testing.T) {
+		data := writeJSONLArchive(t, 8)
+		data = patchCentralDirSize(t, data, MessagesFileName, 16)
+		a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatalf("OpenArchive (declared sums under the caps): %v", err)
+		}
+		err = a.EachMessage(func(MessageRow, int) error { return nil })
+		if err == nil {
+			t.Fatal("expected the declared-size lie to fail the streaming pass")
+		}
+		if !strings.Contains(err.Error(), MessagesFileName) {
+			t.Fatalf("error should name the lying entry: %v", err)
+		}
+	})
 }
 
 // TestWriteArchiveLeavesCallerManifestUntouched pins the read-only-input

@@ -496,6 +496,47 @@ func TestSessionExportSanitizesFileName(t *testing.T) {
 	}
 }
 
+// TestSessionExportFileNameAvoidsReservedDeviceNames pins the Windows
+// reserved-name guard: a session whose pre-extension component names a
+// Win32 device (CON, PRN, AUX, NUL, COM0-9, LPT0-9 — case-insensitively)
+// gets the "session-" prefix, because some Win32 file APIs refuse to create
+// "CON.zip" outright and the suggestion must be creatable everywhere. A
+// name that merely contains a reserved word is left alone.
+func TestSessionExportFileNameAvoidsReservedDeviceNames(t *testing.T) {
+	h := newTransferHarness(t, true)
+
+	for _, tc := range []struct {
+		session string
+		want    string
+	}{
+		{"CON", "session-CON"},
+		{"con", "session-con"},
+		{"Com1", "session-Com1"},
+		{"lpt7", "session-lpt7"},
+		{"COM0", "session-COM0"},
+		{"NUL", "session-NUL"},
+		{"aux.png", "session-aux.png"},
+		{"CON.zip", "session-CON.zip"},
+		{"CONSOLE", "CONSOLE"},
+		{"my CON", "my CON"},
+		{"COM10", "COM10"},
+		{"", "session"},
+	} {
+		t.Run(tc.session, func(t *testing.T) {
+			if err := h.api.store.RenameSession(h.ctx, h.sessionID, tc.session); err != nil {
+				t.Fatalf("RenameSession: %v", err)
+			}
+			name, err := h.api.SessionExportFileName(h.sessionID)
+			if err != nil {
+				t.Fatalf("SessionExportFileName: %v", err)
+			}
+			if name != tc.want {
+				t.Fatalf("suggested name = %q, want %q", name, tc.want)
+			}
+		})
+	}
+}
+
 // TestImportSessionArchiveSelectionFiltersTables verifies the store-level
 // effect of the import selection: unchecked optional tables land zero rows
 // while checked ones transfer, and the fork-parity core is never filterable

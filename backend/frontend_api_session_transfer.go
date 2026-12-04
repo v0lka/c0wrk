@@ -98,12 +98,45 @@ func (f *FrontendAPI) SessionExportFileName(sessionID string) (string, error) {
 	if name == "" {
 		name = "session"
 	}
+	// Windows reserves a set of device names case-insensitively and
+	// independently of any extension — some Win32 file APIs refuse to create
+	// "CON.zip". A suggested default the save dialog cannot even create
+	// turns the first click into a confusing error, so a session whose
+	// pre-extension component names a device gets the "session-" prefix
+	// (the same fallback family as the empty-name case) instead.
+	if windowsReservedDeviceName(name) {
+		name = "session-" + name
+	}
 	// Cut by runes, not bytes — a truncated multi-byte rune in the
 	// suggested file name renders as garbage.
 	if runes := []rune(name); len(runes) > 80 {
 		name = string(runes[:80])
 	}
 	return name, nil
+}
+
+// windowsReservedDeviceName reports whether the name's pre-extension
+// component is a Win32 reserved device name (case-insensitive): CON, PRN,
+// AUX, NUL, COM0-9 and LPT0-9. The reserved match is on the component before
+// the first dot — the caller appends the archive extension, so "CON" here is
+// what would become "CON.zip".
+func windowsReservedDeviceName(name string) bool {
+	comp := name
+	if i := strings.IndexByte(name, '.'); i >= 0 {
+		comp = name[:i]
+	}
+	upper := strings.ToUpper(comp)
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	if len(upper) == 4 {
+		family, digit := upper[:3], upper[3]
+		if (family == "COM" || family == "LPT") && digit >= '0' && digit <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // ExportSessionToFile writes sessionID's snapshot archive to destPath (the
@@ -206,17 +239,19 @@ func (f *FrontendAPI) InspectSessionArchive(archivePath string) (*SessionArchive
 // (fresh ids, rebind, status normalization per ADR-140) and restores the
 // archive's mirrored file subtrees into the new session's on-disk store
 // (images/dumps/temp/plans/logs, plus workspace/ for a No Project target).
-// selection filters the optional parts: the fork-parity core (messages,
-// tasks + children, work_dirs, review) always imports; an unchecked
-// optional table is dropped from the snapshot before the transaction and an
-// unchecked subtree gets no restore destination, so its entries are never
-// written to disk. The isolated workspace is a No Project (CHAT) concept —
-// selecting it against a real-project target skips the workspace subtree
-// with a warning instead of materializing archive files inside the project
-// tree. A No Project (CHAT) target is allowed too: the store-direct import
-// bypasses Manager.CreateSession, which is what eagerly creates a CHAT
-// session's isolated workspace, so the RPC creates it itself (see the
-// target.IsNoProject branch below).
+// The archive STREAMS row-wise into the transaction — rows decode one at a
+// time against bounded readers, so the import's peak memory is the current
+// row and no table entry ever materializes whole. selection filters the
+// optional parts: the fork-parity core (messages, tasks + children, work
+// dirs, review) always imports; an unchecked optional table is never read
+// off the stream, and an unchecked subtree gets no restore destination, so
+// its entries are never written to disk. The isolated workspace is a No
+// Project (CHAT) concept — selecting it against a real-project target skips
+// the workspace subtree with a warning instead of materializing archive
+// files inside the project tree. A No Project (CHAT) target is allowed too:
+// the store-direct import bypasses Manager.CreateSession, which is what
+// eagerly creates a CHAT session's isolated workspace, so the RPC creates it
+// itself (see the target.IsNoProject branch below).
 func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string, selection sessionexport.Options) (*SessionImportResult, error) {
 	if err := f.sessionTransferGate(); err != nil {
 		return nil, err
@@ -237,38 +272,26 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string, select
 		return nil, err
 	}
 	defer closeFn()
-	imported, err := a.Snapshot()
-	if err != nil {
-		return nil, err
-	}
-	// Selective import: unchecked optional tables are dropped from the
-	// snapshot BEFORE the transaction — ImportSnapshot writes exactly the
-	// slices it is handed, so a nil slice lands zero rows. The core tables
-	// are never filterable.
-	if !selection.IncludeTerminal {
-		imported.Terminal = nil
-	}
-	if !selection.IncludeBookmarks {
-		imported.Bookmarks = nil
-	}
-	if !selection.IncludeSuggestions {
-		imported.Suggestions = nil
-	}
 
 	ctx, cancel := f.transferOpCtx()
 	defer cancel()
 
-	var reviewImporter func(context.Context, *sql.Tx, string) error
-	if imported.Review != nil && f.reviewStore != nil {
-		snap := imported.Review
-		reviewImporter = func(ctx context.Context, tx *sql.Tx, dst string) error {
-			return f.reviewStore.ImportReviewTx(ctx, tx, dst, snap)
+	var reviewImporter func(context.Context, *sql.Tx, string, *sessionexport.ReviewSnapshot) error
+	if f.reviewStore != nil {
+		reviewImporter = func(ctx context.Context, tx *sql.Tx, dst string, review *sessionexport.ReviewSnapshot) error {
+			return f.reviewStore.ImportReviewTx(ctx, tx, dst, review)
 		}
 	}
-	result, err := f.store.ImportSnapshot(ctx, imported, projectID, target.WorkspacePath, reviewImporter)
+	// Row-wise streaming import (see ImportStream): the selection gates the
+	// optional tables at the stream, the fork-parity core always imports,
+	// and any per-row refusal rolls the whole transaction back.
+	result, err := f.store.ImportStream(ctx, a, selection, projectID, target.WorkspacePath, reviewImporter)
 	if err != nil {
 		return nil, fmt.Errorf("failed to import session: %w", err)
 	}
+	// Manifest-count cross-check over the streamed passes — the same
+	// corruption signal the materialized Snapshot path surfaces.
+	a.CheckManifestCounts()
 
 	// Restore the mirrored subtrees the selection asks for into the fresh
 	// session's on-disk store. An empty destination skips its subtree —
@@ -314,7 +337,7 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string, select
 		f.log().Debug("session archive files restored", "session", result.SessionID, "count", restored)
 	}
 
-	// CHAT target: the store-direct ImportSnapshot never runs
+	// CHAT target: the store-direct ImportStream never runs
 	// Manager.CreateSession, so the per-session isolated workspace no one
 	// else created eagerly must be created here — after the restore above
 	// (a selected workspace/ subtree lands first: RestoreFiles creates the

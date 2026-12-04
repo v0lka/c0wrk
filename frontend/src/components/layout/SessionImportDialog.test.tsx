@@ -477,24 +477,37 @@ describe('SessionImportDialog', () => {
     expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p2', { ...INSPECT.options, include_terminal: false })
   })
 
-  it('archive workspace files stay hidden on a real-project target and never ride the payload', async () => {
+  it('a workspace-carrying archive keeps the flag in the payload on a real-project target so the backend can warn', async () => {
     pickMock.mockResolvedValue('/tmp/a.zip')
     inspectMock.mockResolvedValue({
       ...INSPECT,
       counts: { messages: 3, tasks: 1, workspace_files: 2 },
       options: { ...INSPECT.options, include_workspace: true },
     })
-    importMock.mockResolvedValue({ session_id: 'new-s' })
-    renderDialog({})
+    // The backend restores nothing (a real project has no workspace
+    // destination) but appends its "workspace entries skipped" warning
+    // (ADR-140 §5) — visible only when the flag actually rides the payload.
+    importMock.mockResolvedValue({
+      session_id: 'new-s',
+      warnings: ['workspace entries skipped: project sessions have no isolated workspace'],
+    })
+    const onOpenChange = vi.fn()
+    renderDialog({ onOpenChange })
     await settle()
 
-    // The picker flow targets real projects only — no workspace row.
+    // The picker flow targets real projects only — no workspace checkbox.
     expect(document.body.textContent).not.toContain('Workspace files')
     await act(async () => {
       findButton('Import')!.click()
       await Promise.resolve()
     })
-    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p2', { ...INSPECT.options, include_workspace: false })
+    // The flag rides verbatim — forcing it off would silence the backend's
+    // warning and the CHAT→CODE import would drop the workspace files
+    // silently.
+    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p2', { ...INSPECT.options, include_workspace: true })
+    // The warning surfaces in the done phase instead of vanishing.
+    expect(document.body.textContent).toContain('workspace entries skipped')
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
   })
 
   it('a CHAT fixed target shows the workspace checkbox and honors unchecking', async () => {

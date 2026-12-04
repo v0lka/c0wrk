@@ -2,7 +2,6 @@ package sessionexport
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -316,22 +315,20 @@ func taskEntries(tasks []TaskSnapshot) []taskArchiveEntry {
 	return out
 }
 
-func taskSnapshots(entries []taskArchiveEntry) []TaskSnapshot {
-	out := make([]TaskSnapshot, 0, len(entries))
-	for i := range entries {
-		out = append(out, TaskSnapshot{
-			SourceTaskID: entries[i].SourceTaskID,
-			Task:         entries[i].Task,
-			Facts:        entries[i].Facts,
-			Attachments:  entries[i].Attachments,
-			Trajectory:   entries[i].Trajectory,
-			GoalState:    entries[i].GoalState,
-			E2SState:     entries[i].E2SState,
-			Mentions:     entries[i].Mentions,
-			Delegations:  entries[i].Delegations,
-		})
+// taskSnapshotOf converts one streamed tasks.json row into the store-facing
+// snapshot shape; Steps stay empty — they travel only in task_steps.jsonl.
+func taskSnapshotOf(entry taskArchiveEntry) TaskSnapshot {
+	return TaskSnapshot{
+		SourceTaskID: entry.SourceTaskID,
+		Task:         entry.Task,
+		Facts:        entry.Facts,
+		Attachments:  entry.Attachments,
+		Trajectory:   entry.Trajectory,
+		GoalState:    entry.GoalState,
+		E2SState:     entry.E2SState,
+		Mentions:     entry.Mentions,
+		Delegations:  entry.Delegations,
 	}
-	return out
 }
 
 func countSteps(tasks []TaskSnapshot) int {
@@ -561,6 +558,24 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 			"archive schema minor %d is newer than this build understands; unknown additions are ignored",
 			a.manifest.SchemaMinor))
 	}
+	// A table the manifest's options requested but the archive does not
+	// carry is a corruption signal: warn at open, selection-independently —
+	// the streaming passes skip unchecked tables without reading them, so
+	// this check cannot live there.
+	for _, t := range []struct {
+		name      string
+		requested bool
+	}{
+		{TerminalFileName, a.manifest.Options.IncludeTerminal},
+		{BookmarksFileName, a.manifest.Options.IncludeBookmarks},
+		{SuggestionsFileName, a.manifest.Options.IncludeSuggestions},
+	} {
+		if t.requested {
+			if _, err := a.entry(t.name); err != nil {
+				a.warnings = append(a.warnings, "requested table missing: "+t.name)
+			}
+		}
+	}
 	return a, nil
 }
 
@@ -570,6 +585,14 @@ type Archive struct {
 	manifest Manifest
 	warnings []string
 	total    int64
+	// missingWarned deduplicates the core-table-missing warnings: the table
+	// passes may run more than once on one Archive (a materialized Snapshot
+	// plus a streaming import), and the warning must not stack.
+	missingWarned map[string]struct{}
+	// passCounts carries the row counts of the LAST table passes, for
+	// CheckManifestCounts' manifest cross-check.
+	passMessages int
+	passTasks    int
 }
 
 // Manifest returns the parsed archive manifest.
@@ -593,142 +616,436 @@ func (a *Archive) HasSubtree(dir string) bool {
 }
 
 func (a *Archive) entry(name string) (*zip.File, error) {
-	for _, f := range a.zr.File {
-		if f.Name == name {
-			return f, nil
-		}
+	f, ok := a.entryOptional(name)
+	if !ok {
+		return nil, fmt.Errorf("archive entry %q is missing", name)
 	}
-	return nil, fmt.Errorf("archive entry %q is missing", name)
+	return f, nil
 }
 
-// jsonlDecode decodes one JSONL byte slice, calling fn per decoded row.
-func jsonlDecode[T any](data []byte, fn func(T)) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	for dec.More() {
+// entryOptional finds an entry by name without treating absence as an error
+// — the shape the optional-table reads need (a missing review entry is the
+// normal no-review shape, not a failure).
+func (a *Archive) entryOptional(name string) (*zip.File, bool) {
+	for _, f := range a.zr.File {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return nil, false
+}
+
+// entryStreamReader streams one table entry's decompressed bytes under the
+// same guards readEntry applies to its buffered read: the declared size must
+// fit the limit up front, no more than limit bytes may decompress, a
+// mid-read failure carries the entry name, and close verifies the declared
+// vs. actual size. Decoding rows through it (a json.Decoder over this
+// reader) keeps peak memory at the decoder's current-row buffer instead of
+// the whole entry — an entry the caps allow to declare 2 GiB decompresses
+// through a bounded stream, never into a 2 GiB RAM buffer. Every byte read
+// adds to the Archive's running total, which must stay under the total cap.
+type entryStreamReader struct {
+	a     *Archive
+	f     *zip.File
+	rc    io.ReadCloser
+	limit int64
+	n     int64
+	// readErr / guardErr remember the first mid-stream failure this reader
+	// returned (a wrapped read failure, a per-entry cap breach, a total-cap
+	// breach). A json.Decoder driving the reader may deliver buffered bytes
+	// and end its loop before surfacing the error, so close replays it — a
+	// guard failure can never be lost to a silent decode-loop exit.
+	readErr  error
+	guardErr error
+}
+
+// boundedEntry opens one archive entry as a bounded stream; the caller must
+// run the returned reader's close.
+func (a *Archive) boundedEntry(f *zip.File, limit int64) (*entryStreamReader, error) {
+	if f.UncompressedSize64 > uint64(limit) {
+		return nil, fmt.Errorf("entry %q exceeds the %d byte limit", f.Name, limit)
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, fmt.Errorf("open entry %q: %w", f.Name, err)
+	}
+	return &entryStreamReader{a: a, f: f, rc: rc, limit: limit}, nil
+}
+
+func (r *entryStreamReader) Read(p []byte) (int, error) {
+	if r.n > r.limit {
+		return 0, fmt.Errorf("entry %q exceeds the %d byte limit", r.f.Name, r.limit)
+	}
+	if over := r.limit + 1 - r.n; int64(len(p)) > over {
+		p = p[:over] // the limit+1 read catches a stream that overruns the cap
+	}
+	n, err := r.rc.Read(p)
+	r.n += int64(n)
+	if r.n > r.limit {
+		gerr := fmt.Errorf("entry %q exceeds the %d byte limit", r.f.Name, r.limit)
+		if r.guardErr == nil {
+			r.guardErr = gerr
+		}
+		return n, gerr
+	}
+	r.a.total += int64(n)
+	if r.a.total > maxTotalUncompressed {
+		gerr := fmt.Errorf("archive decompresses to %d bytes, over the %d total cap",
+			r.a.total, maxTotalUncompressed)
+		if r.guardErr == nil {
+			r.guardErr = gerr
+		}
+		return n, gerr
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		werr := fmt.Errorf("read entry %q: %w", r.f.Name, err)
+		if r.readErr == nil {
+			r.readErr = werr
+		}
+		return n, werr
+	}
+	return n, err
+}
+
+// close releases the underlying entry reader and delivers the stream's
+// integrity verdict, in precedence order: a cap breach, a mid-stream read
+// failure, the declared-vs-actual check — the streamed counterpart of
+// readEntry's declared-vs-actual check.
+func (r *entryStreamReader) close() error {
+	cerr := r.rc.Close()
+	if r.guardErr != nil {
+		return r.guardErr
+	}
+	if r.readErr != nil {
+		return r.readErr
+	}
+	if r.n != int64(r.f.UncompressedSize64) {
+		return fmt.Errorf("entry %q declares %d bytes but decompressed to %d — corrupted or crafted archive",
+			r.f.Name, r.f.UncompressedSize64, r.n)
+	}
+	return cerr
+}
+
+// decodeJSONLStream decodes a JSONL table entry row by row, calling fn with
+// each decoded row and its 0-based index. The decoder works against the
+// bounded entry reader, so its buffer holds the current row — not the entry.
+func decodeJSONLStream[T any](r *entryStreamReader, fn func(T, int) error) error {
+	dec := json.NewDecoder(r)
+	for i := 0; dec.More(); i++ {
 		var row T
 		if err := dec.Decode(&row); err != nil {
 			return err
 		}
-		fn(row)
+		if err := fn(row, i); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// openTable opens a table entry for a streaming pass. A missing CORE table
+// warns once (the archive is damaged in a way the consumer should surface);
+// a missing optional table stays silent — OpenArchive already warned when
+// the manifest requested it, and silence is the normal shape when it did
+// not. ok=false means the pass yields no rows and is not an error.
+func (a *Archive) openTable(name string, core bool) (*entryStreamReader, bool, error) {
+	f, err := a.entry(name)
+	if err != nil {
+		if core {
+			if a.missingWarned == nil {
+				a.missingWarned = make(map[string]struct{})
+			}
+			if _, dup := a.missingWarned[name]; !dup {
+				a.missingWarned[name] = struct{}{}
+				a.warnings = append(a.warnings, "core table missing: "+name)
+			}
+		}
+		return nil, false, nil
+	}
+	r, err := a.boundedEntry(f, MaxEntryUncompressed)
+	if err != nil {
+		return nil, true, err
+	}
+	return r, true, nil
+}
+
+// finishTable closes a pass's entry reader and shapes the failure: a decode
+// failure wraps as "<name> does not parse" (the shared refusal message for
+// corrupt tables), the close-time integrity verdict (cap breach, mid-stream
+// read failure, declared-vs-actual) stays raw — those are read-integrity
+// refusals, not parse ones.
+func finishTable(r *entryStreamReader, name string, passErr error) error {
+	if passErr != nil {
+		_ = r.close() // the decode failure is the primary error; release the reader
+		return fmt.Errorf("%s does not parse: %w", name, passErr)
+	}
+	return r.close()
+}
+
+// The streaming table passes below are the only decode path for every
+// table: Snapshot materializes through them, and the store's streaming
+// import consumes rows straight out of them, so no consumer ever buffers a
+// table entry whole. Each pass streams under the per-entry and total caps;
+// a decode failure names the table, a cap breach fails the pass.
+
+// ImportSessionRow reads session.json — a single small document, buffered
+// like the manifest. A missing session.json refuses as ErrMalformedManifest.
+func (a *Archive) ImportSessionRow() (SessionRow, error) {
+	f, err := a.entry(SessionFileName)
+	if err != nil {
+		return SessionRow{}, fmt.Errorf("%w: %w", ErrMalformedManifest, err)
+	}
+	data, err := readEntry(f, MaxEntryUncompressed, &a.total)
+	if err != nil {
+		return SessionRow{}, err
+	}
+	var row SessionRow
+	if err := json.Unmarshal(data, &row); err != nil {
+		return SessionRow{}, fmt.Errorf("session.json does not parse: %w", err)
+	}
+	return row, nil
+}
+
+// EachMessage streams messages.jsonl row by row.
+func (a *Archive) EachMessage(fn func(row MessageRow, i int) error) error {
+	r, ok, err := a.openTable(MessagesFileName, true)
+	if err != nil || !ok {
+		return err
+	}
+	a.passMessages = 0
+	passErr := decodeJSONLStream[MessageRow](r, func(row MessageRow, i int) error {
+		a.passMessages++
+		return fn(row, i)
+	})
+	return finishTable(r, MessagesFileName, passErr)
+}
+
+// EachTask streams the tasks.json rows one array element at a time.
+func (a *Archive) EachTask(fn func(ts TaskSnapshot, i int) error) error {
+	r, ok, err := a.openTable(TasksFileName, true)
+	if err != nil || !ok {
+		return err
+	}
+	a.passTasks = 0
+	passErr := decodeTasksJSON(r, func(ts TaskSnapshot, i int) error {
+		a.passTasks++
+		return fn(ts, i)
+	})
+	return finishTable(r, TasksFileName, passErr)
+}
+
+// decodeTasksJSON walks the tasks.json object token by token, decoding one
+// taskArchiveEntry at a time out of the "tasks" array; unknown top-level
+// fields are skipped exactly like a json.Unmarshal into the known shape
+// would ignore them.
+func decodeTasksJSON(r *entryStreamReader, fn func(ts TaskSnapshot, i int) error) error {
+	dec := json.NewDecoder(r)
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return errors.New("top level is not a JSON object")
+	}
+	i := 0
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if key, _ := keyTok.(string); key == "tasks" {
+			tok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if d, ok := tok.(json.Delim); !ok || d != '[' {
+				return errors.New("tasks field is not a JSON array")
+			}
+			for dec.More() {
+				var entry taskArchiveEntry
+				if err := dec.Decode(&entry); err != nil {
+					return err
+				}
+				if err := fn(taskSnapshotOf(entry), i); err != nil {
+					return err
+				}
+				i++
+			}
+			if _, err := dec.Token(); err != nil { // consume ']'
+				return err
+			}
+		} else {
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = dec.Token() // consume '}'
+	return err
+}
+
+// EachTaskStep streams task_steps.jsonl row by row; fn receives the source
+// task reference the step is correlated by.
+func (a *Archive) EachTaskStep(fn func(taskRef string, step TaskStepRow, i int) error) error {
+	r, ok, err := a.openTable(TaskStepsFileName, true)
+	if err != nil || !ok {
+		return err
+	}
+	passErr := decodeJSONLStream[taskStepEntry](r, func(entry taskStepEntry, i int) error {
+		return fn(entry.TaskRef, entry.Step, i)
+	})
+	return finishTable(r, TaskStepsFileName, passErr)
+}
+
+// EachWorkDir streams work_dirs.jsonl row by row.
+func (a *Archive) EachWorkDir(fn func(row WorkDirRow, i int) error) error {
+	r, ok, err := a.openTable(WorkDirsFileName, true)
+	if err != nil || !ok {
+		return err
+	}
+	passErr := decodeJSONLStream[WorkDirRow](r, fn)
+	return finishTable(r, WorkDirsFileName, passErr)
+}
+
+// EachTerminal streams terminal_commands.jsonl row by row (optional table).
+func (a *Archive) EachTerminal(fn func(row TerminalRow, i int) error) error {
+	r, ok, err := a.openTable(TerminalFileName, false)
+	if err != nil || !ok {
+		return err
+	}
+	passErr := decodeJSONLStream[TerminalRow](r, fn)
+	return finishTable(r, TerminalFileName, passErr)
+}
+
+// EachBookmark streams bookmarks.jsonl row by row (optional table).
+func (a *Archive) EachBookmark(fn func(row BookmarkRow, i int) error) error {
+	r, ok, err := a.openTable(BookmarksFileName, false)
+	if err != nil || !ok {
+		return err
+	}
+	passErr := decodeJSONLStream[BookmarkRow](r, fn)
+	return finishTable(r, BookmarksFileName, passErr)
+}
+
+// EachSuggestion streams suggestions.jsonl row by row (optional table).
+func (a *Archive) EachSuggestion(fn func(row SuggestionRow, i int) error) error {
+	r, ok, err := a.openTable(SuggestionsFileName, false)
+	if err != nil || !ok {
+		return err
+	}
+	passErr := decodeJSONLStream[SuggestionRow](r, fn)
+	return finishTable(r, SuggestionsFileName, passErr)
+}
+
+// ImportReview reads review.json — a single small document, buffered like
+// the manifest and session row. It returns nil when the archive carries no
+// review entry, or one whose payload is empty (no state, no comments) — the
+// same empty-shape filter Snapshot has always applied.
+func (a *Archive) ImportReview() (*ReviewSnapshot, error) {
+	f, found := a.entryOptional(ReviewFileName)
+	if !found {
+		return nil, nil
+	}
+	data, err := readEntry(f, MaxEntryUncompressed, &a.total)
+	if err != nil {
+		return nil, err
+	}
+	var review ReviewSnapshot
+	if err := json.Unmarshal(data, &review); err != nil {
+		return nil, fmt.Errorf("review.json does not parse: %w", err)
+	}
+	if !review.HasState && len(review.Comments) == 0 {
+		return nil, nil
+	}
+	return &review, nil
+}
+
+// CheckManifestCounts warns when the manifest's declared messages/tasks
+// counts disagree with what the last table passes delivered. The import RPC
+// runs it after a streaming import; Snapshot runs it after its own passes.
+func (a *Archive) CheckManifestCounts() {
+	if got, want := a.passMessages, a.manifest.Counts["messages"]; got != want {
+		a.warnings = append(a.warnings, fmt.Sprintf("manifest counts messages=%d, archive carries %d", want, got))
+	}
+	if got, want := a.passTasks, a.manifest.Counts["tasks"]; got != want {
+		a.warnings = append(a.warnings, fmt.Sprintf("manifest counts tasks=%d, archive carries %d", want, got))
+	}
 }
 
 // Snapshot parses every known table entry into an in-memory Snapshot.
 // Missing optional tables warn and stay empty; a missing session.json fails
 // the parse. A table the manifest's options did not request is simply absent
-// — only core-table absence warns.
+// — only core-table absence warns. The tables decode through the streaming
+// passes, so this materialization costs no more memory than the resulting
+// value — never a second whole-entry buffer on top of it.
 func (a *Archive) Snapshot() (snapshot *Snapshot, err error) {
 	snap := &Snapshot{Manifest: a.manifest}
 
-	sessionFile, err := a.entry(SessionFileName)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrMalformedManifest, err)
-	}
-	sessionData, err := readEntry(sessionFile, MaxEntryUncompressed, &a.total)
+	sessionRow, err := a.ImportSessionRow()
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(sessionData, &snap.Session); err != nil {
-		return nil, fmt.Errorf("session.json does not parse: %w", err)
-	}
+	snap.Session = sessionRow
 
-	read := func(name string, limit int64) ([]byte, error) {
-		f, err := a.entry(name)
-		if err != nil {
-			return nil, err
-		}
-		return readEntry(f, limit, &a.total)
+	// Core tables — absence warns (openTable).
+	if err := a.EachMessage(func(row MessageRow, _ int) error {
+		snap.Messages = append(snap.Messages, row)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-
-	// Core tables — absence warns.
-	if data, err := read(MessagesFileName, MaxEntryUncompressed); err == nil {
-		err = jsonlDecode[MessageRow](data, func(row MessageRow) { snap.Messages = append(snap.Messages, row) })
-		if err != nil {
-			return nil, fmt.Errorf("messages.jsonl does not parse: %w", err)
-		}
-	} else {
-		a.warnings = append(a.warnings, "core table missing: "+MessagesFileName)
+	if err := a.EachTask(func(ts TaskSnapshot, _ int) error {
+		snap.Tasks = append(snap.Tasks, ts)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	if data, err := read(TasksFileName, MaxEntryUncompressed); err == nil {
-		var body struct {
-			Tasks []taskArchiveEntry `json:"tasks"`
-		}
-		if err := json.Unmarshal(data, &body); err != nil {
-			return nil, fmt.Errorf("tasks.json does not parse: %w", err)
-		}
-		snap.Tasks = taskSnapshots(body.Tasks)
-	} else {
-		a.warnings = append(a.warnings, "core table missing: "+TasksFileName)
-	}
-	if data, err := read(TaskStepsFileName, MaxEntryUncompressed); err == nil {
-		err = jsonlDecode[taskStepEntry](data, func(row taskStepEntry) {
-			for i := range snap.Tasks {
-				if snap.Tasks[i].SourceTaskID == row.TaskRef {
-					snap.Tasks[i].Steps = append(snap.Tasks[i].Steps, row.Step)
-					return
-				}
+	if err := a.EachTaskStep(func(taskRef string, step TaskStepRow, _ int) error {
+		for i := range snap.Tasks {
+			if snap.Tasks[i].SourceTaskID == taskRef {
+				snap.Tasks[i].Steps = append(snap.Tasks[i].Steps, step)
+				return nil
 			}
-			a.warnings = append(a.warnings, "task_steps row references unknown task: "+row.TaskRef)
-		})
-		if err != nil {
-			return nil, fmt.Errorf("task_steps.jsonl does not parse: %w", err)
 		}
-	} else {
-		a.warnings = append(a.warnings, "core table missing: "+TaskStepsFileName)
+		a.warnings = append(a.warnings, "task_steps row references unknown task: "+taskRef)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	if data, err := read(WorkDirsFileName, MaxEntryUncompressed); err == nil {
-		err = jsonlDecode[WorkDirRow](data, func(row WorkDirRow) { snap.WorkDirs = append(snap.WorkDirs, row) })
-		if err != nil {
-			return nil, fmt.Errorf("work_dirs.jsonl does not parse: %w", err)
-		}
-	} else {
-		a.warnings = append(a.warnings, "core table missing: "+WorkDirsFileName)
+	if err := a.EachWorkDir(func(row WorkDirRow, _ int) error {
+		snap.WorkDirs = append(snap.WorkDirs, row)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	// Optional tables — absence is normal when the option was off.
-	optional := []struct {
-		name    string
-		request func(Options) bool
-		parse   func([]byte) error
-	}{
-		{TerminalFileName, func(o Options) bool { return o.IncludeTerminal }, func(data []byte) error {
-			return jsonlDecode[TerminalRow](data, func(row TerminalRow) { snap.Terminal = append(snap.Terminal, row) })
-		}},
-		{BookmarksFileName, func(o Options) bool { return o.IncludeBookmarks }, func(data []byte) error {
-			return jsonlDecode[BookmarkRow](data, func(row BookmarkRow) { snap.Bookmarks = append(snap.Bookmarks, row) })
-		}},
-		{SuggestionsFileName, func(o Options) bool { return o.IncludeSuggestions }, func(data []byte) error {
-			return jsonlDecode[SuggestionRow](data, func(row SuggestionRow) { snap.Suggestions = append(snap.Suggestions, row) })
-		}},
+	if err := a.EachTerminal(func(row TerminalRow, _ int) error {
+		snap.Terminal = append(snap.Terminal, row)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	for _, t := range optional {
-		data, err := read(t.name, MaxEntryUncompressed)
-		switch {
-		case err == nil:
-			if err := t.parse(data); err != nil {
-				return nil, fmt.Errorf("%s does not parse: %w", t.name, err)
-			}
-		case t.request(a.manifest.Options):
-			a.warnings = append(a.warnings, "requested table missing: "+t.name)
-		}
+	if err := a.EachBookmark(func(row BookmarkRow, _ int) error {
+		snap.Bookmarks = append(snap.Bookmarks, row)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	if data, err := read(ReviewFileName, MaxEntryUncompressed); err == nil {
-		var review ReviewSnapshot
-		if err := json.Unmarshal(data, &review); err != nil {
-			return nil, fmt.Errorf("review.json does not parse: %w", err)
-		}
-		if review.HasState || len(review.Comments) > 0 {
-			snap.Review = &review
-		}
+	if err := a.EachSuggestion(func(row SuggestionRow, _ int) error {
+		snap.Suggestions = append(snap.Suggestions, row)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
+	review, err := a.ImportReview()
+	if err != nil {
+		return nil, err
+	}
+	snap.Review = review
 
-	if got, want := len(snap.Messages), a.manifest.Counts["messages"]; got != want {
-		a.warnings = append(a.warnings, fmt.Sprintf("manifest counts messages=%d, archive carries %d", want, got))
-	}
-	if got, want := len(snap.Tasks), a.manifest.Counts["tasks"]; got != want {
-		a.warnings = append(a.warnings, fmt.Sprintf("manifest counts tasks=%d, archive carries %d", want, got))
-	}
+	a.CheckManifestCounts()
 	return snap, nil
 }
 
@@ -802,12 +1119,12 @@ func (a *Archive) restoreEntry(f *zip.File, root, target string) error {
 	}
 	if copyErr != nil {
 		_ = os.Remove(target)
-		if int64(n) > maxMirrorFileSize {
+		if n > maxMirrorFileSize {
 			return fmt.Errorf("entry %q exceeds the %d byte limit", f.Name, maxMirrorFileSize)
 		}
 		return fmt.Errorf("write %q: %w", f.Name, copyErr)
 	}
-	if int64(n) > maxMirrorFileSize {
+	if n > maxMirrorFileSize {
 		_ = os.Remove(target)
 		return fmt.Errorf("entry %q exceeds the %d byte limit", f.Name, maxMirrorFileSize)
 	}
@@ -816,7 +1133,7 @@ func (a *Archive) restoreEntry(f *zip.File, root, target string) error {
 		return fmt.Errorf("entry %q declares %d bytes but decompressed to %d — corrupted or crafted archive",
 			f.Name, declared, n)
 	}
-	a.total += int64(n)
+	a.total += n
 	if a.total > maxTotalUncompressed {
 		_ = os.Remove(target)
 		return fmt.Errorf("archive decompresses to %d bytes, over the %d total cap",
