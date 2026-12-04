@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -770,5 +771,122 @@ func TestImportSessionArchiveWorkspaceSelection(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(chatWorkspace, "notes", "idea.md")); !os.IsNotExist(err) {
 		t.Fatalf("unchecked workspace entries must not restore: %v", err)
+	}
+}
+
+// TestSessionTransferGateErrorContract pins the shared refusal shape: every
+// gated entry returns the SAME errors.Is-comparable error (the desktop
+// dialog methods return it verbatim after their pure SessionTransferAllowed
+// check), and the pure predicate agrees with the RPC gate on both sides of
+// the switch — fail-closed on a nil config too.
+func TestSessionTransferGateErrorContract(t *testing.T) {
+	closed := newTransferHarness(t, false)
+	if _, err := closed.api.InspectSessionArchive("whatever.zip"); !errors.Is(err, ErrSessionTransferDisabled) {
+		t.Fatalf("gate refusal is not ErrSessionTransferDisabled: %v", err)
+	}
+	if SessionTransferAllowed(closed.api.config) {
+		t.Fatal("SessionTransferAllowed must be false behind a closed gate")
+	}
+	if SessionTransferAllowed(nil) {
+		t.Fatal("SessionTransferAllowed must fail closed on a nil config")
+	}
+	if err := closed.api.sessionTransferGate(); !errors.Is(err, ErrSessionTransferDisabled) {
+		t.Fatalf("sessionTransferGate behind a closed gate: %v", err)
+	}
+
+	open := newTransferHarness(t, true)
+	if !SessionTransferAllowed(open.api.config) {
+		t.Fatal("SessionTransferAllowed must be true behind an open gate")
+	}
+	if err := open.api.sessionTransferGate(); err != nil {
+		t.Fatalf("sessionTransferGate behind an open gate: %v", err)
+	}
+}
+
+// TestSessionTransferRefusesEmptyPaths pins the path guards the transfer RPCs
+// own before any file work: a blank path is a refusal naming the missing
+// path, not an os.Open error surface.
+func TestSessionTransferRefusesEmptyPaths(t *testing.T) {
+	h := newTransferHarness(t, true)
+
+	if _, err := h.api.InspectSessionArchive(""); err == nil || !strings.Contains(err.Error(), "archive path is required") {
+		t.Fatalf("empty inspect path: %v", err)
+	}
+	if _, err := h.api.InspectSessionArchive("   "); err == nil || !strings.Contains(err.Error(), "archive path is required") {
+		t.Fatalf("blank inspect path: %v", err)
+	}
+	if _, err := h.api.ImportSessionArchive("", h.projectID, sessionexport.Options{}); err == nil || !strings.Contains(err.Error(), "archive path is required") {
+		t.Fatalf("empty import path: %v", err)
+	}
+	if err := h.api.ExportSessionToFile(h.sessionID, sessionexport.Options{}, ""); err == nil || !strings.Contains(err.Error(), "destination path is required") {
+		t.Fatalf("empty destination path: %v", err)
+	}
+	if err := h.api.ExportSessionToFile(h.sessionID, sessionexport.Options{}, "   "); err == nil || !strings.Contains(err.Error(), "destination path is required") {
+		t.Fatalf("blank destination path: %v", err)
+	}
+}
+
+// TestSessionTransferRefusesNonRegularArchive pins the stat guard: a
+// directory (any non-regular file) at the archive path refuses both
+// inspect and import before OpenArchive reads a byte.
+func TestSessionTransferRefusesNonRegularArchive(t *testing.T) {
+	h := newTransferHarness(t, true)
+	dir := t.TempDir()
+
+	if _, err := h.api.InspectSessionArchive(dir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("inspect a directory: %v", err)
+	}
+	if _, err := h.api.ImportSessionArchive(dir, h.projectID, sessionexport.Options{}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("import a directory: %v", err)
+	}
+}
+
+// TestSessionExportFileNameTruncatesByRunesKeepingPrefix pins the cap order:
+// a >80-rune name that already carries the reserved "session-" prefix is cut
+// BY RUNES (no torn multi-byte tail) and the prefix survives the cut — the
+// suggestion stays in the same fallback family the device-name case relies
+// on even at the cap.
+func TestSessionExportFileNameTruncatesByRunesKeepingPrefix(t *testing.T) {
+	h := newTransferHarness(t, true)
+	ctx := context.Background()
+
+	long := "session-" + strings.Repeat("а", 90) // Cyrillic а: 2 bytes per rune
+	if err := h.api.store.SaveSession(ctx, session.SessionInfo{
+		ID: "long-name", ProjectID: h.projectID, Name: long,
+		CreatedAt: "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("save long-named session: %v", err)
+	}
+	name, err := h.api.SessionExportFileName("long-name")
+	if err != nil {
+		t.Fatalf("SessionExportFileName: %v", err)
+	}
+	if runes := []rune(name); len(runes) != 80 {
+		t.Fatalf("name length = %d runes, want 80", len(runes))
+	}
+	if !strings.HasPrefix(name, "session-") {
+		t.Fatalf("truncation dropped the reserved prefix: %q", name)
+	}
+	if !utf8.ValidString(name) {
+		t.Fatalf("truncated name is not valid UTF-8: %q", name)
+	}
+
+	// Same cap without the prefix: still a clean rune cut.
+	cyrillic := strings.Repeat("б", 90)
+	if err := h.api.store.SaveSession(ctx, session.SessionInfo{
+		ID: "cyrillic-name", ProjectID: h.projectID, Name: cyrillic,
+		CreatedAt: "2026-01-01T00:00:01Z",
+	}); err != nil {
+		t.Fatalf("save cyrillic-named session: %v", err)
+	}
+	name, err = h.api.SessionExportFileName("cyrillic-name")
+	if err != nil {
+		t.Fatalf("SessionExportFileName (cyrillic): %v", err)
+	}
+	if runes := []rune(name); len(runes) != 80 || !utf8.ValidString(name) {
+		t.Fatalf("cyrillic cut = %d runes, valid=%v, want 80/true", len(runes), utf8.ValidString(name))
+	}
+	if strings.HasPrefix(name, "session-") {
+		t.Fatalf("non-reserved name must not gain the prefix: %q", name)
 	}
 }

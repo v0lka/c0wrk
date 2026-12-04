@@ -64,10 +64,37 @@ describe('inspectSessionArchive', () => {
     await expect(inspectSessionArchive('/tmp/x.zip')).resolves.toMatchObject({ schema_version: 1 })
   })
 
+  it('passes a summary with warnings through', async () => {
+    rpcApp.InspectSessionArchive.mockResolvedValue({ ...VALID_INSPECT, warnings: ['unknown entry ignored: junk.bin'] })
+    await expect(inspectSessionArchive('/tmp/x.zip')).resolves.toMatchObject({ warnings: ['unknown entry ignored: junk.bin'] })
+  })
+
   it('rejects an invalid summary and logs it', async () => {
     const logSpy = vi.spyOn(logger, 'error').mockImplementation(() => {})
     try {
       rpcApp.InspectSessionArchive.mockResolvedValue({ schema_version: 'nope' })
+      await expect(inspectSessionArchive('/tmp/x.zip')).rejects.toThrow('invalid data')
+      expect(logSpy).toHaveBeenCalled()
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+
+  it('rejects string-shaped warnings — the review render maps over them', async () => {
+    const logSpy = vi.spyOn(logger, 'error').mockImplementation(() => {})
+    try {
+      rpcApp.InspectSessionArchive.mockResolvedValue({ ...VALID_INSPECT, warnings: 'not-an-array' })
+      await expect(inspectSessionArchive('/tmp/x.zip')).rejects.toThrow('invalid data')
+      expect(logSpy).toHaveBeenCalled()
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+
+  it('rejects warnings carrying non-string entries', async () => {
+    const logSpy = vi.spyOn(logger, 'error').mockImplementation(() => {})
+    try {
+      rpcApp.InspectSessionArchive.mockResolvedValue({ ...VALID_INSPECT, warnings: ['fine', 42] })
       await expect(inspectSessionArchive('/tmp/x.zip')).rejects.toThrow('invalid data')
       expect(logSpy).toHaveBeenCalled()
     } finally {

@@ -236,6 +236,12 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 	// bookmark remap needs. A repeated source_id is refused outright: a
 	// last-write would silently re-pin every bookmark keyed by it. Metadata
 	// empty-string rows normalize to "{}" (the LoadMessages convention).
+	// tool_calls rides the exact value shape insertMessage (SaveMessage,
+	// fork) binds — present → TEXT string, absent → NULL: a raw []byte rides
+	// the driver as a BLOB and would stamp typeof()='blob' rows into a
+	// column every other writer stores as TEXT, permanently diverging
+	// imported rows from app-created ones. reasoning_content is a *string —
+	// the driver dereferences it to TEXT (nil → NULL) by itself.
 	sourceIDs := make(map[int64]struct{})
 	if err := src.EachMessage(func(m sessionexport.MessageRow, i int) error {
 		if err := checkArchiveJSON(fmt.Sprintf("messages[%d].tool_calls", i), m.ToolCalls); err != nil {
@@ -251,10 +257,14 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		if len(metadata) == 0 {
 			metadata = []byte("{}")
 		}
+		var toolCallsVal any
+		if len(m.ToolCalls) > 0 {
+			toolCallsVal = string(m.ToolCalls)
+		}
 		res, err := tx.ExecContext(ctx, `
 			INSERT INTO session_messages (session_id, role, content, reasoning_content, tool_calls, metadata, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			newSessionID, m.Role, m.Content, m.ReasoningContent, m.ToolCalls, string(metadata), m.CreatedAt,
+			newSessionID, m.Role, m.Content, m.ReasoningContent, toolCallsVal, string(metadata), m.CreatedAt,
 		)
 		if err != nil {
 			return fmt.Errorf("insert imported message: %w", err)

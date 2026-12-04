@@ -356,6 +356,133 @@ func TestExportImportRoundtrip(t *testing.T) {
 	}
 }
 
+// TestImportMessageToolCallsStayText pins the storage-class parity of the
+// imported messages' JSON columns: SaveMessage/fork bind tool_calls as TEXT
+// (absent → NULL) and reasoning_content as TEXT (*string dereferences; nil →
+// NULL), while a raw []byte binding would ride the driver as a BLOB and
+// permanently stamp imported rows with typeof()='blob' — diverging them from
+// every app-created row in typeof()/IS NULL comparisons forever.
+func TestImportMessageToolCallsStayText(t *testing.T) {
+	store, _, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	toolCalls := json.RawMessage(`[{"id":"c1","name":"read_file","input":{"path":"a.go"}}]`)
+	reasoning := "thinking out loud"
+	if err := store.SaveSession(ctx, SessionInfo{
+		ID: "sess-cols", ProjectID: testProjectID, Name: "Cols",
+		CreatedAt: "2026-01-02T03:04:05Z",
+	}); err != nil {
+		t.Fatalf("save source session: %v", err)
+	}
+	if err := store.SaveMessage(ctx, ChatMessage{
+		SessionID: "sess-cols", Role: "assistant", Content: "with tools",
+		ReasoningContent: &reasoning, ToolCalls: &toolCalls,
+		Metadata: json.RawMessage(`{"k":"v"}`), CreatedAt: "2026-01-02T03:04:06Z",
+	}); err != nil {
+		t.Fatalf("save assistant message: %v", err)
+	}
+	if err := store.SaveMessage(ctx, ChatMessage{
+		SessionID: "sess-cols", Role: "user", Content: "plain",
+		Metadata: []byte("{}"), CreatedAt: "2026-01-02T03:04:07Z",
+	}); err != nil {
+		t.Fatalf("save plain message: %v", err)
+	}
+
+	snap, err := store.ExportSnapshot(ctx, "sess-cols", sessionexport.Options{}, nil)
+	if err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+	var buf bytes.Buffer
+	if _, warnings, err := sessionexport.WriteArchive(&buf, snap, sessionexport.SourceDirs{}); err != nil {
+		t.Fatalf("WriteArchive: %v", err)
+	} else if len(warnings) != 0 {
+		t.Fatalf("unexpected archive warnings: %v", warnings)
+	}
+	a, err := sessionexport.OpenArchive(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	imported, err := a.Snapshot()
+	if err != nil {
+		t.Fatalf("archive Snapshot: %v", err)
+	}
+	result, err := store.ImportSnapshot(ctx, imported, testProjectID, ws2(t, store), nil)
+	if err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+
+	// Storage classes must agree row-for-row with the SaveMessage-written
+	// source: tool_calls text when carried and NULL when absent,
+	// reasoning_content text on the carrying row, metadata text everywhere.
+	rows, err := store.db.QueryContext(ctx, `
+		SELECT content, typeof(tool_calls), typeof(reasoning_content), typeof(metadata)
+		FROM session_messages WHERE session_id IN (?, ?) ORDER BY created_at, session_id`,
+		"sess-cols", result.SessionID)
+	if err != nil {
+		t.Fatalf("query message storage classes: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	type rowClass struct {
+		content, toolCalls, reasoning, metadata string
+	}
+	var got []rowClass
+	for rows.Next() {
+		var r rowClass
+		if err := rows.Scan(&r.content, &r.toolCalls, &r.reasoning, &r.metadata); err != nil {
+			t.Fatalf("scan storage classes: %v", err)
+		}
+		got = append(got, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate storage classes: %v", err)
+	}
+	// Two source rows + two imported rows, source first (earlier session_id
+	// tiebreak not guaranteed) — group by content instead.
+	byContent := make(map[string][]rowClass, 4)
+	for _, r := range got {
+		byContent[r.content] = append(byContent[r.content], r)
+	}
+	if len(got) != 4 || len(byContent) != 2 {
+		t.Fatalf("expected 2 source + 2 imported rows, got %d: %v", len(got), got)
+	}
+	for _, r := range byContent["with tools"] {
+		if r.toolCalls != "text" || r.reasoning != "text" || r.metadata != "text" {
+			t.Fatalf("carrying row storage classes = %+v, want all text", r)
+		}
+	}
+	if len(byContent["with tools"]) != 2 {
+		t.Fatalf("carrying rows = %d, want source + imported", len(byContent["with tools"]))
+	}
+	for _, r := range byContent["plain"] {
+		if r.toolCalls != "null" {
+			t.Fatalf("absent tool_calls must stay NULL like SaveMessage writes, got %+v", r)
+		}
+		if r.metadata != "text" {
+			t.Fatalf("metadata storage class = %q, want text", r.metadata)
+		}
+	}
+
+	// Value fidelity: the imported assistant message carries the same
+	// tool_calls JSON and reasoning text.
+	msgs, err := store.LoadMessages(ctx, result.SessionID)
+	if err != nil {
+		t.Fatalf("load imported messages: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("imported message count = %d, want 2", len(msgs))
+	}
+	if msgs[0].ToolCalls == nil || string(*msgs[0].ToolCalls) != string(toolCalls) {
+		t.Fatalf("imported tool_calls mismatch: %v", msgs[0].ToolCalls)
+	}
+	if msgs[0].ReasoningContent == nil || *msgs[0].ReasoningContent != reasoning {
+		t.Fatalf("imported reasoning_content mismatch: %v", msgs[0].ReasoningContent)
+	}
+	if msgs[1].ToolCalls != nil || msgs[1].ReasoningContent != nil {
+		t.Fatalf("absence must read back as nil like SaveMessage rows, got %+v / %+v", msgs[1].ToolCalls, msgs[1].ReasoningContent)
+	}
+}
+
 // TestImportNormalizesUnknownTaskStatus pins the status-normalization
 // contract: in_progress → paused (ADR-143 Decision 3), the known vocabulary
 // travels verbatim, and an unknown value normalizes to paused with a warning

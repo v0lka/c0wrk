@@ -569,4 +569,103 @@ describe('SessionImportDialog', () => {
     expect(document.body.textContent).toContain('3 files')
     expect(document.body.textContent).toContain('Second Archive')
   })
+
+  it('an in-flight pick blocks closing and its resolution lands in the still-open dialog', async () => {
+    // The regression this pins: closing while the native picker is still
+    // open used to let the late resolution flip the CLOSED dialog into
+    // review, and the next open skipped the pick entirely.
+    let resolvePick!: (value: string | null) => void
+    pickMock.mockReturnValue(new Promise<string | null>((resolve) => { resolvePick = resolve }))
+    inspectMock.mockResolvedValue(INSPECT)
+    const onOpenChange = vi.fn()
+    renderDialog({ onOpenChange })
+    await settle()
+
+    // While the native dialog is open the c0wrk dialog cannot be dismissed:
+    // the footer Cancel is disabled, so the blocked state is visible and no
+    // close reaches the caller.
+    const cancel = findButton('Cancel') as HTMLButtonElement
+    expect(cancel.disabled).toBe(true)
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+
+    // The late resolution lands in the still-open dialog — review of the
+    // picked archive, never a stranded closed-dialog state.
+    await act(async () => {
+      resolvePick('/tmp/a.zip')
+      await Promise.resolve()
+    })
+    await settle()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    expect(document.body.textContent).toContain('Archived Session')
+    expect(findSelect()!.value).toBe('p2')
+    expect((findButton('Cancel') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('a cancelled pick leaves no stranded review — reopening starts a fresh pick', async () => {
+    pickMock.mockResolvedValueOnce(null)
+    const onOpenChange = vi.fn()
+    const root = renderDialog({ onOpenChange })
+    await settle()
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+
+    // The parent applies the close; the dialog's own state stays in the
+    // clean picking phase (no archive was picked).
+    await act(async () => {
+      root.render(<SessionImportDialog open={false} onImported={() => {}} onOpenChange={onOpenChange} />)
+      await Promise.resolve()
+    })
+
+    // Reopening must re-run the pick — never skip straight to a stale
+    // review of an archive nobody picked this round.
+    pickMock.mockResolvedValueOnce('/tmp/b.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    await act(async () => {
+      root.render(<SessionImportDialog open onImported={() => {}} onOpenChange={onOpenChange} />)
+      await Promise.resolve()
+    })
+    await settle()
+    expect(pickMock).toHaveBeenCalledTimes(2)
+    expect(document.body.textContent).toContain('Archived Session')
+    expect(findSelect()!.value).toBe('p2')
+    expect(importMock).not.toHaveBeenCalled()
+  })
+
+  it('caller prefill loses to the archive name match', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    renderDialog({ prefillProjectId: 'p1', prefillAsNew: true })
+    await settle()
+    // 'Archive Project' matches p2 — the match wins over the caller's row.
+    expect(findSelect()!.value).toBe('p2')
+  })
+
+  it('caller prefill applies when the archive has no name match', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue({ ...INSPECT, source_project_name: 'Brand New' })
+    importMock.mockResolvedValue({ session_id: 'new-s' })
+    const onImported = vi.fn()
+    renderDialog({ prefillProjectId: 'p1', prefillAsNew: true, onImported })
+    await settle()
+    expect(findSelect()!.value).toBe('p1')
+
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    // The prefilled existing project is the target — no inline create.
+    expect(createProjectMock).not.toHaveBeenCalled()
+    expect(addProjectMock).not.toHaveBeenCalled()
+    expect(importMock).toHaveBeenCalledWith('/tmp/a.zip', 'p1', INSPECT.options)
+    expect(onImported).toHaveBeenCalledWith('new-s', 'p1')
+  })
+
+  it('a prefill without prefillAsNew keeps the create-new fallback', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue({ ...INSPECT, source_project_name: 'Brand New' })
+    renderDialog({ prefillProjectId: 'p1' })
+    await settle()
+    expect(findSelect()!.value).toBe('__new_project__')
+    const nameInput = document.querySelector<HTMLInputElement>('#session-import-new-name')
+    expect(nameInput!.value).toBe('Brand New')
+  })
 })

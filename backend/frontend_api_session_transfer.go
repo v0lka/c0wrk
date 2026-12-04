@@ -55,12 +55,29 @@ type SessionImportResult struct {
 	Warnings  []string `json:"warnings,omitempty"`
 }
 
+// ErrSessionTransferDisabled is the refusal every gated session-transfer
+// entry returns while the experimental master gate is closed (ADR-143
+// Decision 8). Single-sourced so the backend RPCs and the desktop dialog
+// methods return the identical, errors.Is-comparable error.
+var ErrSessionTransferDisabled = errors.New("session export/import is experimental and disabled (experimental.enabled)")
+
+// SessionTransferAllowed reports whether the session export/import surface
+// is usable: the experimental master gate only (ADR-143 Decision 8). The
+// pure desktop-side form of sessionTransferGate (the WebAccessMountAllowed
+// precedent): desktop's dialog methods (ExportSession / PickSessionArchive)
+// refuse on it before any native dialog opens, without growing the
+// renderer-callable RPC surface with a gate-getter method and without the
+// seedAcquire the RPC gate performs — a pre-Startup call stays fail-fast.
+func SessionTransferAllowed(cfg *config.Config) bool {
+	return cfg != nil && cfg.Experimental.Enabled
+}
+
 // sessionTransferGate is the experimental gate: fail-closed on both transfer
 // RPCs before any file work happens (ADR-143 Decision 8).
 func (f *FrontendAPI) sessionTransferGate() error {
 	f.seedAcquire()
 	if !f.experimentalFeaturesEnabled() {
-		return errors.New("session export/import is experimental and disabled (experimental.enabled)")
+		return ErrSessionTransferDisabled
 	}
 	return nil
 }

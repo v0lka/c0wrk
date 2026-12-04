@@ -77,6 +77,10 @@ function isSessionArchiveInspect(v: unknown): v is SessionArchiveInspect {
   for (const value of Object.values(o.counts)) {
     if (typeof value !== 'number') return false
   }
+  // Warnings ride the same shape contract as the import result's: absent or
+  // a string array — anything else fails the guard before the review render
+  // calls .map on it.
+  if (o.warnings !== undefined && !isArrayOf(o.warnings, (x): x is string => typeof x === 'string')) return false
   return isSessionExportOptions(o.options)
 }
 

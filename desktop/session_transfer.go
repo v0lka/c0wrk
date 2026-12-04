@@ -16,11 +16,16 @@ import (
 // chosen path through ResolveZipWritePath so the archive keeps its .zip name
 // instead of gaining the markdown extension. This must
 // remain on App — it requires the Wails context, and the native dialog is
-// itself the user's consent for the write; the experimental gate lives on
-// the backend writer. See specs/decisions/143-session-export-import.md.
+// itself the user's consent for the write. The experimental gate runs HERE,
+// before the dialog (backend.SessionTransferAllowed, the pure desktop-side
+// form of the RPC gate), and again inside the backend writer. See
+// specs/decisions/143-session-export-import.md.
 func (a *App) ExportSession(sessionID string, opts sessionexport.Options) (string, error) {
 	if a.wailsCtx() == nil {
 		return "", errors.New("ExportSession: application context is not initialized")
+	}
+	if cfg, _ := a.configRef(); !backend.SessionTransferAllowed(cfg) {
+		return "", backend.ErrSessionTransferDisabled
 	}
 	baseName, err := a.SessionExportFileName(sessionID)
 	if err != nil {
@@ -59,10 +64,16 @@ func (a *App) ExportSession(sessionID string, opts sessionexport.Options) (strin
 // PickSessionArchive opens the native single-select file picker backing the
 // import flow; on cancel OpenFileDialog returns ("", nil) — returned as-is so
 // the frontend distinguishes "user cancelled" from a failure. Must remain on
-// App (specs/contracts/desktop-frontend.md).
+// App (specs/contracts/desktop-frontend.md). The experimental gate runs
+// HERE, before the dialog opens — the inspect/import RPCs behind it are
+// gated too, but the native modal must not appear behind a closed gate
+// (ADR-143 Decision 8: refuse before any file work, dialogs included).
 func (a *App) PickSessionArchive() (string, error) {
 	if a.wailsCtx() == nil {
 		return "", errors.New("PickSessionArchive: application context is not initialized")
+	}
+	if cfg, _ := a.configRef(); !backend.SessionTransferAllowed(cfg) {
+		return "", backend.ErrSessionTransferDisabled
 	}
 	return wailsRuntime.OpenFileDialog(a.wailsCtx(), wailsRuntime.OpenDialogOptions{
 		Title: "Import a c0wrk session archive",

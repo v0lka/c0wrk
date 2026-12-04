@@ -163,8 +163,20 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
     prefilledForRef.current = null
   }, [])
 
+  // The native archive pick is genuinely in flight: no error yet. While it
+  // lasts the dialog cannot close (see handleClose) and Cancel is disabled,
+  // so the blocked state is visible instead of a dead button.
+  const pickInFlight = phase === 'picking' && !error
+
   const handleClose = (o: boolean) => {
-    if (phase === 'importing') return
+    // Closing while the native picker or the import is still in flight would
+    // strand the awaited result: the late resolution would flip a closed
+    // dialog into review, and the next open would skip the pick entirely
+    // (the open effect only fires in a clean picking phase) — the same
+    // contract the export dialog applies to its whole submit. The only exit
+    // from an in-flight pick is cancelling it inside the native dialog; an
+    // errored pick releases the dialog again.
+    if (phase === 'importing' || pickInFlight) return
     onOpenChange(o)
     if (!o) reset()
   }
@@ -393,7 +405,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
             <Button onClick={() => handleClose(false)}>Close</Button>
           ) : (
             <>
-              <Button variant="ghost" onClick={() => handleClose(false)} disabled={phase === 'importing'}>
+              <Button variant="ghost" onClick={() => handleClose(false)} disabled={phase === 'importing' || pickInFlight}>
                 Cancel
               </Button>
               <Button onClick={handleImport} disabled={!inspect || phase !== 'review' || (fixedTarget == null && targetIsNew && !newProjectName.trim())}>
