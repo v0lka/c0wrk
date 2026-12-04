@@ -14,6 +14,11 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/sessionexport"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/c0wrk/core/e2s"
+	"github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
+	"github.com/v0lka/c0wrk/core/tools"
 )
 
 // ImportSource supplies an archive's rows one at a time to the streaming
@@ -160,7 +165,19 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 // must not refuse here; no reader renders it), bookmark event keys of the
 // history-<rowId> shape remap onto the fresh message row ids (a dangling key
 // is renamed under history-unmapped- so it cannot alias a fresh id), and
-// prompt suggestions remap task references. The review buffer imports on the
+// prompt suggestions remap task references. The JSON payload columns the
+// readers scan back as typed values (routing decision, plan, reflections,
+// facts, attachments, trajectory/step JSON, goal state, e2s state,
+// delegation specs) decode into those exact reader types and refuse on
+// error — the loaders' check made fail-closed inside the transaction, so a
+// wrong-typed payload cannot commit and later hard-error its own loader.
+// The two enforcement-input tables do NOT import: session_work_directories
+// (an archive path would become a live tool-containment root on the target)
+// and task_mcp_mentions (membership un-gates a manual-mode server) are
+// skipped with a warning naming the count — both are re-establishable only
+// through this machine's own UI and mentions. The warning channel is capped
+// per class (sessionexport.WarningCollector) with one "... and N more"
+// summary per capped class. The review buffer imports on the
 // same transaction through reviewImport; a nil reviewImport skips the review
 // buffer silently — no warning is raised, so a caller that wants the review
 // must pass an importer. See
@@ -214,7 +231,13 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		TaskIDs:    make(map[string]string, 8),
 		MessageIDs: make(map[int64]int64, 16),
 	}
-	warn := func(msg string) { result.Warnings = append(result.Warnings, msg) }
+	// The warning channel is bounded per class (sessionexport.WarningCollector):
+	// several of its sources fire once per attacker-controlled row (unknown
+	// message role, dangling step, ...), so an unbounded slice would scale a
+	// crafted archive's row count straight into the RPC payload and the
+	// import dialog's DOM.
+	warns := sessionexport.NewWarningCollector()
+	warn := func(class, msg string) { warns.Add(class, msg) }
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -256,7 +279,7 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 			return err
 		}
 		if _, known := knownMessageRoles[m.Role]; !known {
-			warn(fmt.Sprintf("archive messages[%d].role %q is not one of the roles this build persists — the row imports verbatim, no reader renders it", i, m.Role))
+			warn("unknown message role", fmt.Sprintf("archive messages[%d].role %q is not one of the roles this build persists — the row imports verbatim, no reader renders it", i, m.Role))
 		}
 		metadata := m.Metadata
 		if len(metadata) == 0 {
@@ -318,16 +341,26 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		switch status {
 		case "paused", "completed", "failed", "cancelled":
 		default:
-			warn(fmt.Sprintf("archive tasks[%d].status %q is not one of in_progress/paused/failed/completed/cancelled — imported as paused", i, ts.Task.Status))
+			warn("unknown task status", fmt.Sprintf("archive tasks[%d].status %q is not one of in_progress/paused/failed/completed/cancelled — imported as paused", i, ts.Task.Status))
 			status = "paused"
 		}
-		if err := checkArchiveJSON(fmt.Sprintf("tasks[%d].routing_decision", i), ts.Task.RoutingDecision); err != nil {
+		// The JSON payload columns below are decoded into the exact types
+		// their readers use (TaskStoreAdapter.LoadTaskState, LoadTrajectory,
+		// LoadE2SState, LoadDelegationSpecs) — the same check the loader
+		// performs, made fail-closed inside the transaction. A wrong-typed
+		// payload that json.Valid alone would admit (e.g. `"plan": "x"` or
+		// `"routing_decision": []`) would otherwise commit and hard-error
+		// every later blackboard/task-state read of this task.
+		var routing router.RoutingDecision
+		if err := checkArchiveJSONAs(fmt.Sprintf("tasks[%d].routing_decision", i), ts.Task.RoutingDecision, &routing); err != nil {
 			return err
 		}
-		if err := checkArchiveJSON(fmt.Sprintf("tasks[%d].plan", i), ts.Task.Plan); err != nil {
+		var plan conductor.Plan
+		if err := checkArchiveJSONAs(fmt.Sprintf("tasks[%d].plan", i), ts.Task.Plan, &plan); err != nil {
 			return err
 		}
-		if err := checkArchiveJSON(fmt.Sprintf("tasks[%d].reflections", i), ts.Task.Reflections); err != nil {
+		var reflections []conductor.Reflection
+		if err := checkArchiveJSONAs(fmt.Sprintf("tasks[%d].reflections", i), ts.Task.Reflections, &reflections); err != nil {
 			return err
 		}
 		if err := requireArchiveTimestamp(fmt.Sprintf("tasks[%d].task.created_at", i), ts.Task.CreatedAt); err != nil {
@@ -346,23 +379,34 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		); err != nil {
 			return fmt.Errorf("insert imported task: %w", err)
 		}
+		// Each payload decodes into the exact reader type of its column —
+		// []conductor.Fact / []conductor.Attachment via LoadTaskState,
+		// []persistedStep via LoadTrajectory/unmarshalSteps (the persisted
+		// step shape, images reified separately), goal.GoalState and
+		// e2s.E2SState via their Load* methods.
+		facts := []conductor.Fact{}
+		attachments := []conductor.Attachment{}
+		trajectory := []persistedStep{}
+		goalState := goal.GoalState{}
+		e2sState := e2s.E2SState{}
 		for _, pair := range []struct {
 			table     string
 			column    string
 			jsonLabel string
 			timeLabel string
 			row       *sessionexport.JSONRow
+			into      any
 		}{
-			{"task_facts", "facts", "task_facts.facts", "task_facts", ts.Facts},
-			{"task_attachments", "attachments", "task_attachments.attachments", "task_attachments", ts.Attachments},
-			{"task_trajectory", "steps", "task_trajectory.steps", "task_trajectory", ts.Trajectory},
-			{"task_goal_state", "goal_state", "task_goal_state.goal_state", "task_goal_state", ts.GoalState},
-			{"task_e2s_state", "e2s_state", "task_e2s_state.e2s_state", "task_e2s_state", ts.E2SState},
+			{"task_facts", "facts", "task_facts.facts", "task_facts", ts.Facts, &facts},
+			{"task_attachments", "attachments", "task_attachments.attachments", "task_attachments", ts.Attachments, &attachments},
+			{"task_trajectory", "steps", "task_trajectory.steps", "task_trajectory", ts.Trajectory, &trajectory},
+			{"task_goal_state", "goal_state", "task_goal_state.goal_state", "task_goal_state", ts.GoalState, &goalState},
+			{"task_e2s_state", "e2s_state", "task_e2s_state.e2s_state", "task_e2s_state", ts.E2SState, &e2sState},
 		} {
 			if pair.row == nil {
 				continue
 			}
-			if err := checkArchiveJSON(fmt.Sprintf("tasks[%d].%s", i, pair.jsonLabel), pair.row.Payload); err != nil {
+			if err := checkArchiveJSONAs(fmt.Sprintf("tasks[%d].%s", i, pair.jsonLabel), pair.row.Payload, pair.into); err != nil {
 				return err
 			}
 			if err := parseArchiveTimestamp(fmt.Sprintf("tasks[%d].%s.updated_at", i, pair.timeLabel), pair.row.UpdatedAt); err != nil {
@@ -375,22 +419,31 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 				return fmt.Errorf("insert imported %s: %w", pair.table, err)
 			}
 		}
-		for _, name := range ts.Mentions {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT OR IGNORE INTO task_mcp_mentions (task_id, server_name) VALUES (?, ?)`,
-				newTaskID, name,
-			); err != nil {
-				return fmt.Errorf("insert imported MCP mention: %w", err)
-			}
+		// MCP mentions do NOT import (ADR-143 review): the rows are the
+		// durable user-intent set Orchestrator.prepareTaskMCP consumes, and
+		// membership un-gates a manual-mode server — archive bytes would
+		// pre-authorize a server the user deliberately put behind
+		// "mention to use". The mention is per-conversation intent, so it
+		// must be re-issued by the user on this machine.
+		if len(ts.Mentions) > 0 {
+			warn("mcp mentions", fmt.Sprintf("archive tasks[%d] carries %d MCP server mention(s) — NOT imported (a mention is this conversation's user intent and un-gates manual-mode servers); re-mention the servers in this session", i, len(ts.Mentions)))
 		}
 		delegSeen := make(map[string]struct{}) // delegation ids accepted for THIS task (PK half)
 		for j := range ts.Delegations {
 			d := &ts.Delegations[j]
 			// Spec is a string column on the transfer shape (it embeds
-			// step ids the resume wave correlates through); validate its
-			// bytes the same way.
-			if err := checkArchiveJSON(fmt.Sprintf("tasks[%d].delegations[%d].spec", i, j), json.RawMessage(d.Spec)); err != nil {
-				return err
+			// step ids the resume wave correlates through); its reader
+			// (LoadDelegationSpecs) decodes it unconditionally into
+			// tools.DelegationSpec — mirrored here INCLUDING the empty
+			// case: the loader's json.Unmarshal hard-errors on empty
+			// bytes, so the import refuses them instead of committing a
+			// spec its own resume path can no longer decode.
+			var spec tools.DelegationSpec
+			if d.Spec == "" {
+				return fmt.Errorf("missing delegation spec in archive tasks[%d].delegations[%d]", i, j)
+			}
+			if err := json.Unmarshal([]byte(d.Spec), &spec); err != nil {
+				return fmt.Errorf("invalid JSON in archive payload tasks[%d].delegations[%d].spec: %w", i, j, err)
 			}
 			if err := requireArchiveTimestamp(fmt.Sprintf("tasks[%d].delegations[%d].created_at", i, j), d.CreatedAt); err != nil {
 				return err
@@ -420,11 +473,12 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 	if err := src.EachTaskStep(func(taskRef string, st sessionexport.TaskStepRow, i int) error {
 		newTaskID, ok := result.TaskIDs[taskRef]
 		if !ok {
-			warn(fmt.Sprintf("task_steps[%d] references unknown task: %s", i, taskRef))
+			warn("dangling task step", fmt.Sprintf("task_steps[%d] references unknown task: %s", i, taskRef))
 			return nil
 		}
 		label := fmt.Sprintf("tasks[%d].steps[%d]", taskPos[taskRef], stepPos[taskRef])
-		if err := checkArchiveJSON(label+".steps", st.Steps); err != nil {
+		var steps []persistedStep
+		if err := checkArchiveJSONAs(label+".steps", st.Steps, &steps); err != nil {
 			return err
 		}
 		if err := requireArchiveTimestamp(label+".created_at", st.CreatedAt); err != nil {
@@ -448,27 +502,30 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		return nil, err
 	}
 
-	// 4. Work directories — regenerated UUID PK per row (fork semantics);
-	// the (session_id, path) unique index is refused here by name.
-	workDirSeen := make(map[string]struct{})
-	if err := src.EachWorkDir(func(w sessionexport.WorkDirRow, i int) error {
-		if err := parseArchiveTimestamp(fmt.Sprintf("work_dirs[%d].created_at", i), w.CreatedAt); err != nil {
-			return err
-		}
-		if _, dup := workDirSeen[w.Path]; dup {
-			return fmt.Errorf("archive work_dirs[%d] repeats path %q — the (session, path) unique index collides", i, w.Path)
-		}
-		workDirSeen[w.Path] = struct{}{}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO session_work_directories (id, session_id, path, description, created_at)
-			VALUES (?, ?, ?, ?, ?)`,
-			uuid.NewString(), newSessionID, w.Path, w.Description, w.CreatedAt,
-		); err != nil {
-			return fmt.Errorf("insert imported work directory: %w", err)
-		}
+	// 4. Work directories — NOT imported (ADR-143 review): an archive row's
+	// path is a machine-local reference on the exporting side, but here it
+	// is an enforcement input — Manager.loadWorkDirectories reads the rows
+	// back and injects them into sdktools.WithAllowedRoots as the canonical
+	// containment set, and renders their descriptions into the system
+	// prompt. Importing them verbatim would hand tool containment and
+	// prompt content to untrusted archive bytes, so the table is skipped
+	// wholesale and the user re-adds the directories they actually need
+	// through the UI, whose AddWorkDirectory canonicalizes every path
+	// (absolute, cleaned, symlink-resolved, existing directory) before it
+	// feeds containment.
+	workDirs := 0
+	if err := src.EachWorkDir(func(sessionexport.WorkDirRow, int) error {
+		workDirs++
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if workDirs > 0 {
+		unit := "directories"
+		if workDirs == 1 {
+			unit = "directory"
+		}
+		warn("work directories", fmt.Sprintf("archive carries %d work %s — NOT imported (the paths are machine-local and feed tool containment on the target); re-add the ones you need via Additional Work Directories", workDirs, unit))
 	}
 
 	// 5. Optional tables — terminal history, remapped bookmarks, remapped
@@ -502,7 +559,7 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 			}
 			key, ok := remapBookmarkKey(b.EventKey, result.MessageIDs)
 			if !ok {
-				warn("bookmark event key does not reference a transferred message, renamed out of the history namespace: " + b.EventKey)
+				warn("dangling bookmark key", "bookmark event key does not reference a transferred message, renamed out of the history namespace: "+b.EventKey)
 			}
 			if _, dup := finalKeys[key]; dup {
 				return fmt.Errorf("archive bookmarks[%d] event key %q resolves to %q after remap — the (session, event_key) unique index collides", i, b.EventKey, key)
@@ -539,7 +596,7 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 			if g.SourceTaskID != "" {
 				mapped, ok := result.TaskIDs[g.SourceTaskID]
 				if !ok {
-					warn("prompt suggestion references an unknown task, dropped: " + g.SourceTaskID)
+					warn("dangling prompt suggestion", "prompt suggestion references an unknown task, dropped: "+g.SourceTaskID)
 					return nil
 				}
 				taskID = mapped
@@ -608,7 +665,7 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		switch review.Status {
 		case "active", "submitted", "approved":
 		default:
-			warn(fmt.Sprintf("archive review status %q is not one of active/submitted/approved — the review state is dropped, comments still import", review.Status))
+			warn("review status", fmt.Sprintf("archive review status %q is not one of active/submitted/approved — the review state is dropped, comments still import", review.Status))
 			review.HasState = false
 		}
 		if err := reviewImport(ctx, tx, newSessionID, review); err != nil {
@@ -616,6 +673,7 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		}
 	}
 
+	result.Warnings = warns.Slice()
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit import transaction: %w", err)
 	}
@@ -670,12 +728,34 @@ var knownMessageRoles = map[string]struct{}{
 }
 
 // checkArchiveJSON fails the import when an archive JSON payload column the
-// readers scan back as structured values is not well-formed JSON. Absent
-// (nil) payloads pass — absence is the normal sparse shape. The label names
-// the offending row so the archive author can locate it.
+// readers pass through raw (messages.tool_calls, messages.metadata — both
+// surface to the frontend as opaque JSON and have no Go loader to break) is
+// not well-formed JSON. Absent (nil) payloads pass — absence is the normal
+// sparse shape. The label names the offending row so the archive author can
+// locate it.
 func checkArchiveJSON(what string, raw json.RawMessage) error {
 	if len(raw) > 0 && !json.Valid(raw) {
 		return fmt.Errorf("invalid JSON in archive payload %s", what)
+	}
+	return nil
+}
+
+// checkArchiveJSONAs fails the import when an archive JSON payload column
+// does not decode into the Go type its reader uses — the exact check the
+// loader performs (TaskStoreAdapter.LoadTaskState, LoadTrajectory,
+// LoadE2SState, LoadDelegationSpecs), made fail-closed inside the import
+// transaction. json.Valid alone is not enough: it admits wrong-typed
+// payloads (`"plan": "x"`, `"routing_decision": []`) that commit fine and
+// then hard-error every later load of the task. Absent (nil) payloads pass
+// — absence is the normal sparse shape; `null` also passes, mirroring the
+// loader (it decodes to the zero value). The label names the offending row
+// so the archive author can locate it.
+func checkArchiveJSONAs(what string, raw json.RawMessage, into any) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("invalid JSON in archive payload %s: %w", what, err)
 	}
 	return nil
 }

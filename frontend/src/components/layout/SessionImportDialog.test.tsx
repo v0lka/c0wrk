@@ -180,7 +180,7 @@ describe('SessionImportDialog', () => {
     await settle()
     expect(document.body.textContent).toContain('unknown entry ignored: junk.bin')
     expect(document.body.textContent).toContain('2 work directories')
-    expect(document.body.textContent).toContain('exporting machine')
+    expect(document.body.textContent).toContain('not imported')
   })
 
   it('no name match falls back to create-new with the archive name prefilled', async () => {

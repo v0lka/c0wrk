@@ -540,6 +540,50 @@ func TestOpenWarnsOnUnknownEntry(t *testing.T) {
 	}
 }
 
+// TestOpenWarningsCapPerClass pins the review-#4 fix on the archive side:
+// one unknown entry warns, but MaxWarningsPerClass+10 of them must not
+// produce more than the cap's verbatim lines plus one summary — the entry
+// count is attacker-controlled and the warnings land in an RPC payload.
+func TestOpenWarningsCapPerClass(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	f, err := zw.Create(ManifestFileName)
+	if err != nil {
+		t.Fatalf("create manifest: %v", err)
+	}
+	if _, err := f.Write([]byte(`{"schema_version":1,"counts":{}}`)); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	for i := 0; i < MaxWarningsPerClass+10; i++ {
+		e, err := zw.Create(fmt.Sprintf("junk-%03d.jsonl", i))
+		if err != nil {
+			t.Fatalf("create junk entry %d: %v", i, err)
+		}
+		if _, err := e.Write([]byte("{}\n")); err != nil {
+			t.Fatalf("write junk entry %d: %v", i, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+
+	a, err := OpenArchive(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	warns := a.Warnings()
+	if want := MaxWarningsPerClass + 1; len(warns) != want {
+		t.Fatalf("warnings = %d lines, want %d (cap verbatim + 1 summary): %v", len(warns), want, warns)
+	}
+	summary := warns[len(warns)-1]
+	if !strings.Contains(summary, fmt.Sprintf("... and %d more unknown entry warnings suppressed", 10)) {
+		t.Fatalf("summary line missing or wrong: %q", summary)
+	}
+	if !strings.Contains(warns[0], "junk-000.jsonl") || !strings.Contains(warns[MaxWarningsPerClass-1], "junk-049.jsonl") {
+		t.Fatalf("the first MaxWarningsPerClass entries must keep verbatim lines: first=%q last=%q", warns[0], warns[MaxWarningsPerClass-1])
+	}
+}
+
 func TestRestoreFilesWritesSubtrees(t *testing.T) {
 	images := writeTree(t, map[string]string{"tool-a.png": "PNGA", "sub/b.jpg": "JPGB"})
 	dumps := writeTree(t, map[string]string{"session_s_llm_dump.jsonl.zst": "ZSTD"})

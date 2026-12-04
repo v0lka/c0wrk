@@ -316,8 +316,9 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
             {(inspect.counts['work_dirs'] ?? 0) > 0 && (
               <p className="text-xs text-warning" data-testid="import-work-dirs-note">
                 The archive carries {inspect.counts['work_dirs']} work{' '}
-                {inspect.counts['work_dirs'] === 1 ? 'directory' : 'directories'} — they import as-is and may
-                point at paths from the exporting machine.
+                {inspect.counts['work_dirs'] === 1 ? 'directory' : 'directories'} — they are
+                not imported (the paths are machine-local and feed tool containment here);
+                re-add the ones you need via Additional Work Directories.
               </p>
             )}
 

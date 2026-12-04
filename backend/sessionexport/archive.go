@@ -561,7 +561,7 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 		return nil, fmt.Errorf("archive carries %d entries, over the %d cap", len(zr.File), maxEntries)
 	}
 
-	a := &Archive{zr: zr}
+	a := &Archive{zr: zr, warns: NewWarningCollector()}
 	declared := int64(0)
 	seenNames := make(map[string]struct{}, len(zr.File))
 	for _, f := range zr.File {
@@ -577,7 +577,7 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 		}
 		seenNames[name] = struct{}{}
 		if !entryNamePlatformLegal(name) {
-			a.warnings = append(a.warnings, fmt.Sprintf(
+			a.warns.Add("platform-illegal entry name", fmt.Sprintf(
 				"entry %q uses a file name this platform cannot write; it will be skipped on import", name))
 		}
 		if !f.FileInfo().Mode().IsRegular() {
@@ -593,7 +593,7 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 				declared, MaxTotalUncompressed)
 		}
 		if ek, _ := classifyEntry(name); ek == kindUnknown {
-			a.warnings = append(a.warnings, "unknown entry ignored: "+name)
+			a.warns.Add("unknown entry", "unknown entry ignored: "+name)
 		}
 	}
 
@@ -613,7 +613,7 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 			ErrUnsupportedSchema, a.manifest.SchemaVersion, SchemaVersion)
 	}
 	if a.manifest.SchemaMinor > SchemaMinor {
-		a.warnings = append(a.warnings, fmt.Sprintf(
+		a.warns.Add("newer archive schema", fmt.Sprintf(
 			"archive schema minor %d is newer than this build understands; unknown additions are ignored",
 			a.manifest.SchemaMinor))
 	}
@@ -631,7 +631,7 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 	} {
 		if t.requested {
 			if _, err := a.entry(t.name); err != nil {
-				a.warnings = append(a.warnings, "requested table missing: "+t.name)
+				a.warns.Add("missing requested table", "requested table missing: "+t.name)
 			}
 		}
 	}
@@ -642,8 +642,12 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 type Archive struct {
 	zr       *zip.Reader
 	manifest Manifest
-	warnings []string
-	total    int64
+	// warns bounds the open/parse warning channel per class: entry names are
+	// attacker-controlled and one warning can fire per unknown entry up to
+	// MaxEntries, so an unbounded slice would scale with the crafted input
+	// (sessionexport.WarningCollector).
+	warns *WarningCollector
+	total int64
 	// missingWarned deduplicates the core-table-missing warnings: the table
 	// passes may run more than once on one Archive (a materialized Snapshot
 	// plus a streaming import), and the warning must not stack.
@@ -657,8 +661,16 @@ type Archive struct {
 // Manifest returns the parsed archive manifest.
 func (a *Archive) Manifest() Manifest { return a.manifest }
 
-// Warnings returns the non-fatal observations collected at open/parse time.
-func (a *Archive) Warnings() []string { return a.warnings }
+// Warnings returns the non-fatal observations collected at open/parse time,
+// capped per class (sessionexport.MaxWarningsPerClass) with one
+// "... and N more ..." summary line per capped class — the channel is fed
+// by attacker-controlled names and must not scale with the archive.
+func (a *Archive) Warnings() []string {
+	if a.warns == nil {
+		return nil
+	}
+	return a.warns.Slice()
+}
 
 // HasSubtree reports whether the archive carries at least one entry under
 // the named mirrored-subtree prefix (ImagesDirName, DumpsDirName, …). The
@@ -816,7 +828,7 @@ func (a *Archive) openTable(name string, core bool) (*entryStreamReader, bool, e
 			}
 			if _, dup := a.missingWarned[name]; !dup {
 				a.missingWarned[name] = struct{}{}
-				a.warnings = append(a.warnings, "core table missing: "+name)
+				a.warns.Add("missing core table", "core table missing: "+name)
 			}
 		}
 		return nil, false, nil
@@ -1031,10 +1043,10 @@ func (a *Archive) ImportReview() (*ReviewSnapshot, error) {
 // runs it after a streaming import; Snapshot runs it after its own passes.
 func (a *Archive) CheckManifestCounts() {
 	if got, want := a.passMessages, a.manifest.Counts["messages"]; got != want {
-		a.warnings = append(a.warnings, fmt.Sprintf("manifest counts messages=%d, archive carries %d", want, got))
+		a.warns.Add("manifest count mismatch", fmt.Sprintf("manifest counts messages=%d, archive carries %d", want, got))
 	}
 	if got, want := a.passTasks, a.manifest.Counts["tasks"]; got != want {
-		a.warnings = append(a.warnings, fmt.Sprintf("manifest counts tasks=%d, archive carries %d", want, got))
+		a.warns.Add("manifest count mismatch", fmt.Sprintf("manifest counts tasks=%d, archive carries %d", want, got))
 	}
 }
 
@@ -1073,7 +1085,7 @@ func (a *Archive) Snapshot() (snapshot *Snapshot, err error) {
 				return nil
 			}
 		}
-		a.warnings = append(a.warnings, fmt.Sprintf("task_steps[%d] references unknown task: %s", i, taskRef))
+		a.warns.Add("dangling task step", fmt.Sprintf("task_steps[%d] references unknown task: %s", i, taskRef))
 		return nil
 	}); err != nil {
 		return nil, err

@@ -74,7 +74,7 @@ func seedSourceSession(ctx context.Context, t *testing.T, store *SQLiteSessionSt
 
 	if err := store.SaveTask(ctx, TaskRecord{
 		ID: "task-1", SessionID: "sess-1", OriginalRequest: "do the thing",
-		RoutingDecision: []byte(`{"complexity":"high"}`), Plan: []byte(`{"steps":1}`),
+		RoutingDecision: []byte(`{"domain":"code","complexity":3}`), Plan: []byte(`{"steps":[{"id":"s1","summary":"do it"}]}`),
 		Status: "in_progress", CreatedAt: time.Date(2026, 1, 2, 3, 4, 9, 0, time.UTC),
 	}); err != nil {
 		t.Fatalf("save source task: %v", err)
@@ -91,7 +91,7 @@ func seedSourceSession(ctx context.Context, t *testing.T, store *SQLiteSessionSt
 	if err := store.SaveAttachments(ctx, "task-1", []byte(`[]`)); err != nil {
 		t.Fatalf("save source attachments: %v", err)
 	}
-	if err := store.SaveTrajectory(ctx, "task-1", []byte(`{"steps":[]}`)); err != nil {
+	if err := store.SaveTrajectory(ctx, "task-1", []byte(`[]`)); err != nil {
 		t.Fatalf("save source trajectory: %v", err)
 	}
 	if err := store.SaveGoalState(ctx, "task-1", []byte(`{"goal":"g"}`)); err != nil {
@@ -276,7 +276,7 @@ func TestExportImportRoundtrip(t *testing.T) {
 		t.Fatalf("imported facts mismatch: %s / %v", facts, err)
 	}
 	traj, err := store.LoadTrajectory(ctx, newTaskID)
-	if err != nil || string(traj) != `{"steps":[]}` {
+	if err != nil || string(traj) != `[]` {
 		t.Fatalf("imported trajectory mismatch: %s / %v", traj, err)
 	}
 	goal, err := store.LoadGoalState(ctx, newTaskID)
@@ -287,19 +287,35 @@ func TestExportImportRoundtrip(t *testing.T) {
 	if err != nil || string(e2s) != `{"sigma":{}}` {
 		t.Fatalf("imported e2s state mismatch: %s / %v", e2s, err)
 	}
+	// MCP mentions do NOT import (ADR-143 review #2): a mention row would
+	// un-gate a manual-mode server; the intent must be re-issued by the user
+	// on this machine. The skip is warned, naming the task and the count.
 	mentions, err := store.LoadMCPMentions(ctx, newTaskID)
-	if err != nil || len(mentions) != 2 {
-		t.Fatalf("imported mentions mismatch: %v / %v", mentions, err)
+	if err != nil || len(mentions) != 0 {
+		t.Fatalf("MCP mentions must not import, got %v / %v", mentions, err)
 	}
 	delegations, err := store.LoadDelegationSpecs(ctx, newTaskID)
 	if err != nil || len(delegations) != 1 || delegations[0].DelegationID != "del-1" {
 		t.Fatalf("imported delegations mismatch: %+v / %v", delegations, err)
 	}
 
-	// Fork-parity extras.
+	// Fork-parity extras. Work directories do NOT import either (ADR-143
+	// review #1): an archive path would become a live tool-containment root.
 	workDirs, err := store.ListSessionWorkDirs(ctx, result.SessionID)
-	if err != nil || len(workDirs) != 1 || workDirs[0].Description != "extra root" {
-		t.Fatalf("imported work dirs mismatch: %+v / %v", workDirs, err)
+	if err != nil || len(workDirs) != 0 {
+		t.Fatalf("work directories must not import, got %+v / %v", workDirs, err)
+	}
+	var mentionWarned, workDirWarned bool
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "tasks[0] carries 2 MCP server mention(s)") && strings.Contains(w, "NOT imported") {
+			mentionWarned = true
+		}
+		if strings.Contains(w, "1 work directory") && strings.Contains(w, "NOT imported") {
+			workDirWarned = true
+		}
+	}
+	if !mentionWarned || !workDirWarned {
+		t.Fatalf("skip warnings missing: mention=%v workDirs=%v (warnings: %v)", mentionWarned, workDirWarned, result.Warnings)
 	}
 	terminal, err := store.LoadTerminalCommands(ctx, result.SessionID, 10)
 	if err != nil || len(terminal) != 1 || terminal[0].Command != "go test ./..." {
@@ -1345,17 +1361,6 @@ func TestImportRejectsDuplicateKeys(t *testing.T) {
 			},
 			wantErr: `delegations[1] repeats delegation_id "d1"`,
 		},
-		{
-			name: "repeated work directory path",
-			snap: &sessionexport.Snapshot{
-				Session: sessionexport.SessionRow{Name: "Dup wd", CreatedAt: ts20260102, LastActiveAt: ts20260102},
-				WorkDirs: []sessionexport.WorkDirRow{
-					{Path: "/w", CreatedAt: ts20260102},
-					{Path: "/w", CreatedAt: ts20260102},
-				},
-			},
-			wantErr: `work_dirs[1] repeats path "/w"`,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := store.ImportSnapshot(ctx, tc.snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
@@ -1418,4 +1423,229 @@ func (d danglingStepSource) EachTaskStep(fn func(string, sessionexport.TaskStepR
 		}
 	}
 	return nil
+}
+
+// TestImportRefusesWrongTypedPayloads pins the review-#3 fix: every payload
+// column the readers decode into a typed value must decode at import — the
+// json.Valid gate alone admitted wrong-typed payloads that committed and
+// then hard-errored their own loader (LoadTaskState, LoadTrajectory,
+// LoadE2SState, LoadDelegationSpecs). Each case corrupts exactly one
+// column; the refusal names it.
+func TestImportRefusesWrongTypedPayloads(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	ts := ts20260102
+	snapWithTasks := func(mutate func(*sessionexport.TaskSnapshot)) *sessionexport.Snapshot {
+		tsk := sessionexport.TaskSnapshot{
+			SourceTaskID: "task-1",
+			Task:         sessionexport.TaskRow{OriginalRequest: "x", CreatedAt: ts},
+		}
+		mutate(&tsk)
+		return &sessionexport.Snapshot{
+			Session: sessionexport.SessionRow{Name: "Typed", CreatedAt: ts, LastActiveAt: ts},
+			Tasks:   []sessionexport.TaskSnapshot{tsk},
+		}
+	}
+	cases := []struct {
+		name    string
+		snap    *sessionexport.Snapshot
+		wantErr string
+	}{
+		{
+			name:    "plan carries a JSON string",
+			snap:    snapWithTasks(func(t *sessionexport.TaskSnapshot) { t.Task.Plan = []byte(`"x"`) }),
+			wantErr: "invalid JSON in archive payload tasks[0].plan",
+		},
+		{
+			name:    "routing decision carries a JSON array",
+			snap:    snapWithTasks(func(t *sessionexport.TaskSnapshot) { t.Task.RoutingDecision = []byte(`[]`) }),
+			wantErr: "invalid JSON in archive payload tasks[0].routing_decision",
+		},
+		{
+			name:    "reflections carry a JSON object",
+			snap:    snapWithTasks(func(t *sessionexport.TaskSnapshot) { t.Task.Reflections = []byte(`{}`) }),
+			wantErr: "invalid JSON in archive payload tasks[0].reflections",
+		},
+		{
+			name: "facts carry a JSON object",
+			snap: snapWithTasks(func(t *sessionexport.TaskSnapshot) {
+				t.Facts = &sessionexport.JSONRow{Payload: []byte(`{"a":1}`), UpdatedAt: ts}
+			}),
+			wantErr: "invalid JSON in archive payload tasks[0].task_facts.facts",
+		},
+		{
+			name: "attachments carry a JSON string",
+			snap: snapWithTasks(func(t *sessionexport.TaskSnapshot) {
+				t.Attachments = &sessionexport.JSONRow{Payload: []byte(`"x"`), UpdatedAt: ts}
+			}),
+			wantErr: "invalid JSON in archive payload tasks[0].task_attachments.attachments",
+		},
+		{
+			name: "trajectory carries the wrapped object shape",
+			snap: snapWithTasks(func(t *sessionexport.TaskSnapshot) {
+				t.Trajectory = &sessionexport.JSONRow{Payload: []byte(`{"steps":[]}`), UpdatedAt: ts}
+			}),
+			wantErr: "invalid JSON in archive payload tasks[0].task_trajectory.steps",
+		},
+		{
+			name: "goal state carries a JSON array",
+			snap: snapWithTasks(func(t *sessionexport.TaskSnapshot) {
+				t.GoalState = &sessionexport.JSONRow{Payload: []byte(`[]`), UpdatedAt: ts}
+			}),
+			wantErr: "invalid JSON in archive payload tasks[0].task_goal_state.goal_state",
+		},
+		{
+			name: "e2s state carries a JSON string",
+			snap: snapWithTasks(func(t *sessionexport.TaskSnapshot) {
+				t.E2SState = &sessionexport.JSONRow{Payload: []byte(`"s"`), UpdatedAt: ts}
+			}),
+			wantErr: "invalid JSON in archive payload tasks[0].task_e2s_state.e2s_state",
+		},
+		{
+			name: "delegation spec is empty",
+			snap: snapWithTasks(func(t *sessionexport.TaskSnapshot) {
+				t.Delegations = []sessionexport.DelegationRow{{DelegationID: "d1", Spec: "", CreatedAt: ts}}
+			}),
+			wantErr: "missing delegation spec in archive tasks[0].delegations[0]",
+		},
+		{
+			name: "delegation spec carries a JSON string",
+			snap: snapWithTasks(func(t *sessionexport.TaskSnapshot) {
+				t.Delegations = []sessionexport.DelegationRow{{DelegationID: "d1", Spec: `"x"`, CreatedAt: ts}}
+			}),
+			wantErr: "invalid JSON in archive payload tasks[0].delegations[0].spec",
+		},
+		{
+			name: "task step steps carry a JSON object",
+			snap: snapWithTasks(func(t *sessionexport.TaskSnapshot) {
+				t.Steps = []sessionexport.TaskStepRow{{StepID: "st-1", Steps: []byte(`{}`), CreatedAt: ts}}
+			}),
+			wantErr: "invalid JSON in archive payload tasks[0].steps[0].steps",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := store.ImportSnapshot(ctx, tc.snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+				return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+			})
+			if err == nil {
+				t.Fatal("expected the wrong-typed payload to fail the import")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error should name the offending archive column: %v", err)
+			}
+		})
+	}
+}
+
+// TestImportAcceptsRawPassthroughPayloads pins the boundary of the typed
+// decode: messages.tool_calls is read back raw (no Go loader can break on
+// it), so a well-formed but wrong-typed payload still imports there — the
+// syntax check is deliberately the only gate on raw-passthrough columns.
+func TestImportAcceptsRawPassthroughPayloads(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	snap := &sessionexport.Snapshot{
+		Session: sessionexport.SessionRow{Name: "Raw", CreatedAt: ts20260102, LastActiveAt: ts20260102},
+		Messages: []sessionexport.MessageRow{
+			{Role: "assistant", Content: "m", ToolCalls: json.RawMessage(`"weird but valid"`), CreatedAt: ts20260102},
+		},
+	}
+	if _, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+	}); err != nil {
+		t.Fatalf("raw-passthrough column must not be type-checked: %v", err)
+	}
+}
+
+// TestImportWarningsCapPerClass pins the review-#4 fix on the import side:
+// a warning class that fires once per attacker-controlled row keeps the
+// first MaxWarningsPerClass lines verbatim and collapses the rest into one
+// "... and N more" summary, so the channel stays bounded no matter the row
+// count the archive carries.
+func TestImportWarningsCapPerClass(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	msgs := make([]sessionexport.MessageRow, 0, sessionexport.MaxWarningsPerClass+10)
+	for i := 0; i < sessionexport.MaxWarningsPerClass+10; i++ {
+		msgs = append(msgs, sessionexport.MessageRow{Role: "zzz", Content: "m", CreatedAt: ts20260102})
+	}
+	snap := &sessionexport.Snapshot{
+		Session:  sessionexport.SessionRow{Name: "Cap", CreatedAt: ts20260102, LastActiveAt: ts20260102},
+		Messages: msgs,
+	}
+	result, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+	})
+	if err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+	if want := sessionexport.MaxWarningsPerClass + 1; len(result.Warnings) != want {
+		t.Fatalf("warnings = %d lines, want %d (cap verbatim + 1 summary): %v", len(result.Warnings), want, result.Warnings)
+	}
+	summary := result.Warnings[len(result.Warnings)-1]
+	if !strings.Contains(summary, "... and 10 more unknown message role warnings suppressed") {
+		t.Fatalf("summary line missing or wrong: %q", summary)
+	}
+	for i, w := range result.Warnings[:sessionexport.MaxWarningsPerClass] {
+		if !strings.Contains(w, "archive messages[") {
+			t.Fatalf("kept warning %d is not a verbatim role warning: %q", i, w)
+		}
+	}
+}
+
+// TestImportSkipsWorkDirsAndMentionsWithoutRefusing pins the skip semantics
+// of the two enforcement-input tables: repeated rows and arbitrary payloads
+// no longer refuse (the rows are dropped, not written), the import
+// succeeds, and one warning per table names the counts.
+func TestImportSkipsWorkDirsAndMentionsWithoutRefusing(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	ts := ts20260102
+	snap := &sessionexport.Snapshot{
+		Session: sessionexport.SessionRow{Name: "Skips", CreatedAt: ts, LastActiveAt: ts},
+		Tasks: []sessionexport.TaskSnapshot{{
+			SourceTaskID: "task-1",
+			Task:         sessionexport.TaskRow{OriginalRequest: "x", CreatedAt: ts},
+			Mentions:     []string{"github", "github", "files"},
+		}},
+		WorkDirs: []sessionexport.WorkDirRow{
+			{Path: "/w", CreatedAt: ts},
+			{Path: "/w", CreatedAt: ts}, // would collide on the unique index if written
+		},
+	}
+	result, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+	})
+	if err != nil {
+		t.Fatalf("skipped tables must not refuse the import: %v", err)
+	}
+	workDirs, err := store.ListSessionWorkDirs(ctx, result.SessionID)
+	if err != nil || len(workDirs) != 0 {
+		t.Fatalf("work directories must not import: %+v / %v", workDirs, err)
+	}
+	mentions, err := store.LoadMCPMentions(ctx, result.TaskIDs["task-1"])
+	if err != nil || len(mentions) != 0 {
+		t.Fatalf("MCP mentions must not import: %v / %v", mentions, err)
+	}
+	var workDirWarned, mentionWarned bool
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "archive carries 2 work directories") && strings.Contains(w, "NOT imported") {
+			workDirWarned = true
+		}
+		if strings.Contains(w, "carries 3 MCP server mention(s)") && strings.Contains(w, "NOT imported") {
+			mentionWarned = true
+		}
+	}
+	if !workDirWarned || !mentionWarned {
+		t.Fatalf("skip warnings missing: workDirs=%v mentions=%v (warnings: %v)", workDirWarned, mentionWarned, result.Warnings)
+	}
 }
