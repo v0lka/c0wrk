@@ -261,8 +261,20 @@ export function ProjectSelector() {
         prefillProjectId={importTarget}
         prefillAsNew={true}
         onOpenChange={setImportOpen}
-        onImported={(sessionId, projectId) => {
-          void selectSession(sessionId, projectId);
+        onImported={async (sessionId, projectId) => {
+          // The import usually lands in a non-active project (name-matched
+          // or inline-created), so switch to it — the selection pointer was
+          // already persisted as that project's saved session, and the
+          // switch's restore lands on it. Same project: the bare selection.
+          try {
+            if (projectId !== activeProjectId) {
+              await switchProjectWithState(projectId);
+            }
+            selectSession(sessionId, projectId);
+          } catch {
+            // A failed switch surfaces its own toast globally; the import
+            // itself already succeeded.
+          }
         }}
       />
     </>

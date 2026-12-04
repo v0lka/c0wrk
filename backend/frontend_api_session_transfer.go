@@ -59,7 +59,7 @@ type SessionImportResult struct {
 // RPCs before any file work happens (ADR-140 Decision 8).
 func (f *FrontendAPI) sessionTransferGate() error {
 	f.seedAcquire()
-	if f.config == nil || !f.config.Experimental.Enabled {
+	if !f.experimentalFeaturesEnabled() {
 		return errors.New("session export/import is experimental and disabled (experimental.enabled)")
 	}
 	return nil

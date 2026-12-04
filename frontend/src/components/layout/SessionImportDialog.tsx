@@ -263,7 +263,11 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
           </DialogDescription>
         </DialogHeader>
 
-        {error && <p className="text-xs text-destructive">{error}</p>}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
 
         {phase === 'done' ? (
           <div className="space-y-3">

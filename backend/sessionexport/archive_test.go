@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -461,6 +462,7 @@ func TestSnapshotRejectsCorruptTables(t *testing.T) {
 	}{
 		{"corrupt messages", MessagesFileName, "{\"role\":\"user\"\n", "messages.jsonl does not parse"},
 		{"corrupt tasks", TasksFileName, "{\"tasks\":", "tasks.json does not parse"},
+		{"trailing data after tasks", TasksFileName, "{\"tasks\":[]} junk", "trailing data after tasks.json top-level object"},
 		{"corrupt task steps", TaskStepsFileName, "{not json}\n", "task_steps.jsonl does not parse"},
 		{"corrupt work dirs", WorkDirsFileName, "[1,2\n", "work_dirs.jsonl does not parse"},
 		{"corrupt review", ReviewFileName, "{\"has_state\":", "review.json does not parse"},
@@ -1113,4 +1115,241 @@ func TestWriteArchiveLeavesCallerManifestUntouched(t *testing.T) {
 		a.Manifest().ExportedAt == "" || a.Manifest().Counts["messages"] != 2 {
 		t.Fatalf("written manifest incomplete: %+v", a.Manifest())
 	}
+}
+
+// writeRawArchive builds an archive from ordered name/body pairs — the raw
+// shape the refusal-class tests need (a map cannot carry duplicate names).
+func writeRawArchive(t *testing.T, entries [][2]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		f, err := zw.Create(e[0])
+		if err != nil {
+			t.Fatalf("create entry %q: %v", e[0], err)
+		}
+		if _, err := f.Write([]byte(e[1])); err != nil {
+			t.Fatalf("write entry %q: %v", e[0], err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// TestOpenRefusalTableCases pins the archive-level refusal classes the main
+// flow never triggers: duplicate entry names, the entry-count cap, the
+// manifest-size cap — and the drive-letter name that stays legal but is
+// never restored (unknown entry).
+func TestOpenRefusalTableCases(t *testing.T) {
+	t.Run("duplicate entry name", func(t *testing.T) {
+		data := writeRawArchive(t, [][2]string{
+			{ManifestFileName, `{"schema_version":1,"counts":{}}`},
+			{MessagesFileName, "{\"role\":\"user\"}\n"},
+			{MessagesFileName, "{\"role\":\"user\"}\n"},
+		})
+		_, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+		if err == nil {
+			t.Fatal("expected the duplicate-entry refusal")
+		}
+		if !strings.Contains(err.Error(), "duplicate entry") {
+			t.Fatalf("error should name the duplicate: %v", err)
+		}
+	})
+
+	t.Run("entry count cap", func(t *testing.T) {
+		old := maxEntries
+		maxEntries = 2
+		t.Cleanup(func() { maxEntries = old })
+		data := writeRawArchive(t, [][2]string{
+			{ManifestFileName, `{"schema_version":1,"counts":{}}`},
+			{SessionFileName, `{"name":"S"}`},
+			{MessagesFileName, "{\"role\":\"user\"}\n"},
+		})
+		_, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+		if err == nil {
+			t.Fatal("expected the entry-count refusal")
+		}
+		if !strings.Contains(err.Error(), "over the 2 cap") {
+			t.Fatalf("error should name the cap: %v", err)
+		}
+	})
+
+	t.Run("manifest size cap", func(t *testing.T) {
+		old := maxManifestBytes
+		maxManifestBytes = 8
+		t.Cleanup(func() { maxManifestBytes = old })
+		data := writeRawArchive(t, [][2]string{
+			{ManifestFileName, `{"schema_version":1,"counts":{}}`},
+		})
+		_, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+		if err == nil {
+			t.Fatal("expected the manifest-size refusal")
+		}
+		if !errors.Is(err, ErrMalformedManifest) || !strings.Contains(err.Error(), "byte limit") {
+			t.Fatalf("error should be the manifest cap breach: %v", err)
+		}
+	})
+
+	t.Run("drive letter entry stays contained", func(t *testing.T) {
+		data := writeRawArchive(t, [][2]string{
+			{ManifestFileName, `{"schema_version":1,"counts":{}}`},
+			{SessionFileName, `{"name":"S","created_at":"2026-01-01T00:00:00Z"}`},
+			{"C:/evil.txt", "x"},
+		})
+		a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatalf("drive-letter name must not refuse the archive: %v", err)
+		}
+		warned := false
+		for _, w := range a.Warnings() {
+			if strings.Contains(w, "C:/evil.txt") {
+				warned = true
+			}
+		}
+		if !warned {
+			t.Fatalf("drive-letter entry must warn as unknown: %v", a.Warnings())
+		}
+		root := t.TempDir()
+		restored, _, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+		if err != nil {
+			t.Fatalf("RestoreFiles: %v", err)
+		}
+		if restored != 0 {
+			t.Fatalf("drive-letter entry must not restore anywhere, restored %d", restored)
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatalf("read root: %v", err)
+		}
+		for _, e := range entries {
+			if strings.Contains(e.Name(), ":") {
+				t.Fatalf("drive-letter component leaked to disk: %s", e.Name())
+			}
+		}
+	})
+}
+
+// TestJSONDocCapOnActualBytes pins the buffered single-document cap: a
+// session.json or review.json entry over maxJSONDocBytes refuses at parse —
+// a row-shaped document is never legitimately near the per-entry cap, and
+// the read-then-unmarshal double buffer must not inflate one import's RSS.
+func TestJSONDocCapOnActualBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		entry string
+	}{
+		{"session.json over cap", SessionFileName},
+		{"review.json over cap", ReviewFileName},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := maxJSONDocBytes
+			maxJSONDocBytes = 16
+			t.Cleanup(func() { maxJSONDocBytes = old })
+			entries := [][2]string{{ManifestFileName, `{"schema_version":1,"counts":{}}`}}
+			if tc.entry != SessionFileName {
+				entries = append(entries, [2]string{SessionFileName, `{"name":"S","created_at":"2026-01-01T00:00:00Z"}`})
+			}
+			entries = append(entries, [2]string{tc.entry, `{"name":"` + strings.Repeat("x", 64) + `"}`})
+			data := writeRawArchive(t, entries)
+			a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				t.Fatalf("OpenArchive: %v", err)
+			}
+			_, err = a.Snapshot()
+			if err == nil {
+				t.Fatalf("expected the %s cap refusal", tc.entry)
+			}
+			if !strings.Contains(err.Error(), "exceeds the 16 byte limit") {
+				t.Fatalf("error should name the cap breach: %v", err)
+			}
+		})
+	}
+}
+
+// TestWindowsReservedDeviceNamesWarnAndSkip pins the reserved-device-name
+// half of the platform class: on Windows rules, workspace/NUL.txt must warn
+// at open and skip at restore (an os.OpenFile there would open the device
+// and the bytes would vanish); without the rules the name is an ordinary
+// file.
+func TestWindowsReservedDeviceNamesWarnAndSkip(t *testing.T) {
+	writeArchive := func(t *testing.T) []byte {
+		return writeRawArchive(t, [][2]string{
+			{ManifestFileName, `{"schema_version":1,"counts":{}}`},
+			{SessionFileName, `{"name":"S","created_at":"2026-01-01T00:00:00Z"}`},
+			{"workspace/NUL.txt", "payload"},
+			{"workspace/com1.cfg", "payload"},
+		})
+	}
+
+	t.Run("windows rules warn and skip", func(t *testing.T) {
+		old := windowsNameRules
+		windowsNameRules = true
+		t.Cleanup(func() { windowsNameRules = old })
+		data := writeArchive(t)
+
+		a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatalf("reserved names must not refuse the archive: %v", err)
+		}
+		for _, name := range []string{"workspace/NUL.txt", "workspace/com1.cfg"} {
+			found := false
+			for _, w := range a.Warnings() {
+				if strings.Contains(w, name) && strings.Contains(w, "skipped") {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("open-time warning for %s missing: %v", name, a.Warnings())
+			}
+		}
+
+		root := t.TempDir()
+		restored, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+		if err != nil {
+			t.Fatalf("RestoreFiles: %v", err)
+		}
+		if restored != 0 {
+			t.Fatalf("restored %d reserved-name entries, want 0", restored)
+		}
+		if len(warnings) != 2 {
+			t.Fatalf("restore warnings = %v, want one skip per entry", warnings)
+		}
+	})
+
+	t.Run("posix rules import verbatim", func(t *testing.T) {
+		old := windowsNameRules
+		windowsNameRules = false
+		t.Cleanup(func() { windowsNameRules = old })
+		data := writeArchive(t)
+
+		a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatalf("OpenArchive: %v", err)
+		}
+		for _, w := range a.Warnings() {
+			if strings.Contains(w, "cannot write") {
+				t.Fatalf("POSIX rules must not warn about device names: %v", a.Warnings())
+			}
+		}
+		if runtime.GOOS == "windows" {
+			// The patched rule lies about this platform: a real Windows
+			// write of NUL.txt targets the device, so the restore half of
+			// this subtest is POSIX-only by construction.
+			t.Skip("restore assertions are POSIX-only; the patched rule does not change the host")
+		}
+		root := t.TempDir()
+		restored, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+		if err != nil {
+			t.Fatalf("RestoreFiles: %v", err)
+		}
+		if restored != 2 || len(warnings) != 0 {
+			t.Fatalf("restored %d with warnings %v, want 2 clean", restored, warnings)
+		}
+		body, err := os.ReadFile(filepath.Join(root, WorkspaceDirName, "NUL.txt"))
+		if err != nil || string(body) != "payload" {
+			t.Fatalf("NUL.txt must restore byte-for-byte on POSIX: %q / %v", body, err)
+		}
+	})
 }

@@ -159,7 +159,9 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 // history-<rowId> shape remap onto the fresh message row ids (a dangling key
 // is renamed under history-unmapped- so it cannot alias a fresh id), and
 // prompt suggestions remap task references. The review buffer imports on the
-// same transaction through reviewImport. See
+// same transaction through reviewImport; a nil reviewImport skips the review
+// buffer silently — no warning is raised, so a caller that wants the review
+// must pass an importer. See
 // specs/decisions/140-session-export-import.md.
 func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource, selection sessionexport.Options, projectID, workspacePath string, reviewImport func(context.Context, *sql.Tx, string, *sessionexport.ReviewSnapshot) error) (*sessionexport.ImportResult, error) {
 	if src == nil {
@@ -231,8 +233,10 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 	}
 
 	// 2. Messages — per-row inserts record the source→fresh row id map the
-	// bookmark remap needs. Metadata empty-string rows normalize to "{}"
-	// (the LoadMessages convention).
+	// bookmark remap needs. A repeated source_id is refused outright: a
+	// last-write would silently re-pin every bookmark keyed by it. Metadata
+	// empty-string rows normalize to "{}" (the LoadMessages convention).
+	sourceIDs := make(map[int64]struct{})
 	if err := src.EachMessage(func(m sessionexport.MessageRow, i int) error {
 		if err := checkArchiveJSON(fmt.Sprintf("messages[%d].tool_calls", i), m.ToolCalls); err != nil {
 			return err
@@ -260,6 +264,10 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 			return fmt.Errorf("read imported message id: %w", err)
 		}
 		if m.SourceID != 0 {
+			if _, dup := sourceIDs[m.SourceID]; dup {
+				return fmt.Errorf("archive messages[%d] repeats source_id %d", i, m.SourceID)
+			}
+			sourceIDs[m.SourceID] = struct{}{}
 			result.MessageIDs[m.SourceID] = newID
 		}
 		return nil
@@ -277,10 +285,15 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 	// as non-null strings bind as "" when absent — the same shape SaveTask
 	// writes (string(nil) is "", never NULL).
 	taskPos := make(map[string]int)       // source task id → pass index (error labels)
+	taskSeen := make(map[string]struct{}) // source task ids already accepted (repeat refusal)
 	stepSeen := make(map[string]struct{}) // "<sourceTaskID>\x00<stepID>" of steps already accepted
 	stepPos := make(map[string]int)       // source task id → steps accepted so far (error labels)
 	if err := src.EachTask(func(ts sessionexport.TaskSnapshot, i int) error {
 		newTaskID := uuid.NewString()
+		if _, dup := taskSeen[ts.SourceTaskID]; dup {
+			return fmt.Errorf("archive tasks[%d] repeats source_id %q", i, ts.SourceTaskID)
+		}
+		taskSeen[ts.SourceTaskID] = struct{}{}
 		result.TaskIDs[ts.SourceTaskID] = newTaskID
 		taskPos[ts.SourceTaskID] = i
 		status := ts.Task.Status
@@ -355,6 +368,7 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 				return fmt.Errorf("insert imported MCP mention: %w", err)
 			}
 		}
+		delegSeen := make(map[string]struct{}) // delegation ids accepted for THIS task (PK half)
 		for j := range ts.Delegations {
 			d := &ts.Delegations[j]
 			// Spec is a string column on the transfer shape (it embeds
@@ -366,6 +380,10 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 			if err := requireArchiveTimestamp(fmt.Sprintf("tasks[%d].delegations[%d].created_at", i, j), d.CreatedAt); err != nil {
 				return err
 			}
+			if _, dup := delegSeen[d.DelegationID]; dup {
+				return fmt.Errorf("archive tasks[%d].delegations[%d] repeats delegation_id %q — the (task_id, delegation_id) key collides", i, j, d.DelegationID)
+			}
+			delegSeen[d.DelegationID] = struct{}{}
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO task_delegations (task_id, delegation_id, parent_id, depth, spec, created_at)
 				VALUES (?, ?, ?, ?, ?, ?)`,
@@ -384,10 +402,10 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 	// duplicate refuses with the archive row label instead of a bare driver
 	// error mid-transaction.
 	sqlStr := func(raw json.RawMessage) string { return string(raw) }
-	if err := src.EachTaskStep(func(taskRef string, st sessionexport.TaskStepRow, _ int) error {
+	if err := src.EachTaskStep(func(taskRef string, st sessionexport.TaskStepRow, i int) error {
 		newTaskID, ok := result.TaskIDs[taskRef]
 		if !ok {
-			warn("task_steps row references unknown task: " + taskRef)
+			warn(fmt.Sprintf("task_steps[%d] references unknown task: %s", i, taskRef))
 			return nil
 		}
 		label := fmt.Sprintf("tasks[%d].steps[%d]", taskPos[taskRef], stepPos[taskRef])
@@ -415,11 +433,17 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		return nil, err
 	}
 
-	// 4. Work directories — regenerated UUID PK per row (fork semantics).
+	// 4. Work directories — regenerated UUID PK per row (fork semantics);
+	// the (session_id, path) unique index is refused here by name.
+	workDirSeen := make(map[string]struct{})
 	if err := src.EachWorkDir(func(w sessionexport.WorkDirRow, i int) error {
 		if err := parseArchiveTimestamp(fmt.Sprintf("work_dirs[%d].created_at", i), w.CreatedAt); err != nil {
 			return err
 		}
+		if _, dup := workDirSeen[w.Path]; dup {
+			return fmt.Errorf("archive work_dirs[%d] repeats path %q — the (session, path) unique index collides", i, w.Path)
+		}
+		workDirSeen[w.Path] = struct{}{}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO session_work_directories (id, session_id, path, description, created_at)
 			VALUES (?, ?, ?, ?, ?)`,

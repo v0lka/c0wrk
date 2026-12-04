@@ -1118,3 +1118,131 @@ func TestImportSnapshotIsAtomic(t *testing.T) {
 		}
 	}
 }
+
+// TestImportRejectsDuplicateKeys pins the duplicate-key guards over the
+// source→fresh remap maps and the unique keys the remaps cannot express:
+// a repeated message or task source_id would silently re-pin every row
+// keyed by it (last-write wins in the map), and a repeated delegation id or
+// work-directory path would die as a bare driver error mid-transaction —
+// all four must refuse with an archive-row label instead.
+func TestImportRejectsDuplicateKeys(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name    string
+		snap    *sessionexport.Snapshot
+		wantErr string
+	}{
+		{
+			name: "repeated message source_id",
+			snap: &sessionexport.Snapshot{
+				Session: sessionexport.SessionRow{Name: "Dup msg", CreatedAt: ts20260102, LastActiveAt: ts20260102},
+				Messages: []sessionexport.MessageRow{
+					{SourceID: 5, Role: "user", Content: "first", CreatedAt: ts20260102},
+					{SourceID: 5, Role: "user", Content: "second", CreatedAt: ts20260102},
+				},
+			},
+			wantErr: `messages[1] repeats source_id 5`,
+		},
+		{
+			name: "repeated task source_id",
+			snap: &sessionexport.Snapshot{
+				Session: sessionexport.SessionRow{Name: "Dup task", CreatedAt: ts20260102, LastActiveAt: ts20260102},
+				Tasks: []sessionexport.TaskSnapshot{
+					{SourceTaskID: "task-1", Task: sessionexport.TaskRow{OriginalRequest: "a", CreatedAt: ts20260102}},
+					{SourceTaskID: "task-1", Task: sessionexport.TaskRow{OriginalRequest: "b", CreatedAt: ts20260102}},
+				},
+			},
+			wantErr: `tasks[1] repeats source_id "task-1"`,
+		},
+		{
+			name: "repeated delegation id",
+			snap: &sessionexport.Snapshot{
+				Session: sessionexport.SessionRow{Name: "Dup deleg", CreatedAt: ts20260102, LastActiveAt: ts20260102},
+				Tasks: []sessionexport.TaskSnapshot{{
+					SourceTaskID: "task-1",
+					Task:         sessionexport.TaskRow{OriginalRequest: "x", CreatedAt: ts20260102},
+					Delegations: []sessionexport.DelegationRow{
+						{DelegationID: "d1", Spec: "{}", CreatedAt: ts20260102},
+						{DelegationID: "d1", Spec: "{}", CreatedAt: ts20260102},
+					},
+				}},
+			},
+			wantErr: `delegations[1] repeats delegation_id "d1"`,
+		},
+		{
+			name: "repeated work directory path",
+			snap: &sessionexport.Snapshot{
+				Session: sessionexport.SessionRow{Name: "Dup wd", CreatedAt: ts20260102, LastActiveAt: ts20260102},
+				WorkDirs: []sessionexport.WorkDirRow{
+					{Path: "/w", CreatedAt: ts20260102},
+					{Path: "/w", CreatedAt: ts20260102},
+				},
+			},
+			wantErr: `work_dirs[1] repeats path "/w"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := store.ImportSnapshot(ctx, tc.snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+				return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+			})
+			if err == nil {
+				t.Fatal("expected the duplicate key to fail the import")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error should name the archive row: %v", err)
+			}
+		})
+	}
+}
+
+// TestImportDanglingStepWarningCarriesIndex pins the warning's shape: a
+// task_steps row referencing a task outside tasks.json is skipped with a
+// warning that names the row index, so several orphans are distinguishable.
+func TestImportDanglingStepWarningCarriesIndex(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	base := &sessionexport.Snapshot{
+		Session: sessionexport.SessionRow{Name: "Orphan", CreatedAt: ts20260102, LastActiveAt: ts20260102},
+		Tasks: []sessionexport.TaskSnapshot{{
+			SourceTaskID: "task-1",
+			Task:         sessionexport.TaskRow{OriginalRequest: "x", CreatedAt: ts20260102},
+		}},
+	}
+	src := danglingStepSource{snapshotImportSource{snap: base}}
+	result, err := store.ImportStream(ctx, src, sessionexport.Options{}, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string, _ *sessionexport.ReviewSnapshot) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, nil)
+	})
+	if err != nil {
+		t.Fatalf("ImportStream: %v", err)
+	}
+	found := false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "task_steps[2] references unknown task: ghost-task") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("indexed dangling-step warning missing: %v", result.Warnings)
+	}
+}
+
+// danglingStepSource feeds three step rows whose task references resolve
+// against the adapted snapshot — two known, one dangling — driving the
+// unknown-task warning path with a nonzero index.
+type danglingStepSource struct{ snapshotImportSource }
+
+func (d danglingStepSource) EachTaskStep(fn func(string, sessionexport.TaskStepRow, int) error) error {
+	refs := []string{"task-1", "task-1", "ghost-task"}
+	for i, ref := range refs {
+		st := sessionexport.TaskStepRow{StepID: strconv.Itoa(i), CreatedAt: ts20260102}
+		if err := fn(ref, st, i); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -37,6 +37,12 @@ const (
 	// MaxManifestBytes bounds manifest.json alone (it is parsed before any
 	// table entry, so its own cap is tighter than MaxEntryUncompressed).
 	MaxManifestBytes = 1 << 20
+	// MaxJSONDocBytes bounds a buffered single-document table entry
+	// (session.json, review.json) the same way: a row-shaped JSON document
+	// is never legitimately near MaxEntryUncompressed, and a crafted entry
+	// must not inflate one import's RSS through the read-then-unmarshal
+	// double buffer.
+	MaxJSONDocBytes = 16 << 20
 	// MaxMirrorFileSize bounds ONE mirrored-subtree file, on both sides: the
 	// write side refuses a larger source file, the read side bounds one
 	// subtree entry's restore. Matched to MaxEntryUncompressed so the

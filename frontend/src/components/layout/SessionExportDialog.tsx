@@ -131,7 +131,11 @@ export function SessionExportDialog({ sessionId, sessionName, onOpenChange, chat
           </div>
         )}
 
-        {error && <p className="text-xs text-destructive">{error}</p>}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
 
         <DialogFooter>
           {exportedTo ? (

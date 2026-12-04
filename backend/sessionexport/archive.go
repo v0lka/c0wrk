@@ -355,10 +355,49 @@ var platformForbiddenNameChars = func() string {
 	return ""
 }()
 
+// windowsNameRules reports whether this build runs on Windows, where the
+// DOS device names cannot be written as files. A variable like
+// platformForbiddenNameChars so the platform-class tests exercise the rule
+// deterministically on any OS; production never writes it.
+var windowsNameRules = runtime.GOOS == "windows"
+
+// windowsReservedDeviceNames are the DOS device names a Windows filesystem
+// cannot write as a file's last path component — os.OpenFile("workspace/NUL")
+// opens the device instead of creating the file, so a restore would report
+// success while the bytes vanish. Matching is case- and
+// extension-insensitive (NUL.txt is reserved too); a trailing ":stream"
+// cannot occur here because the colon is a forbidden character on Windows.
+// These names are not zip-slip — they stay contained — so they are the
+// warn-and-skip class with the platform characters above, never the refusal
+// class.
+var windowsReservedDeviceNames = map[string]struct{}{
+	"con": {}, "prn": {}, "aux": {}, "nul": {},
+	"com1": {}, "com2": {}, "com3": {}, "com4": {}, "com5": {},
+	"com6": {}, "com7": {}, "com8": {}, "com9": {},
+	"lpt1": {}, "lpt2": {}, "lpt3": {}, "lpt4": {}, "lpt5": {},
+	"lpt6": {}, "lpt7": {}, "lpt8": {}, "lpt9": {},
+}
+
 // entryNamePlatformLegal reports whether name only uses characters this
-// platform can put in a filename.
+// platform can put in a filename and carries no device name this platform
+// cannot write as a file.
 func entryNamePlatformLegal(name string) bool {
-	return !strings.ContainsAny(name, platformForbiddenNameChars)
+	if strings.ContainsAny(name, platformForbiddenNameChars) {
+		return false
+	}
+	if !windowsNameRules {
+		return true
+	}
+	last := name
+	if i := strings.LastIndexByte(name, '/'); i >= 0 {
+		last = name[i+1:]
+	}
+	if i := strings.IndexByte(last, '.'); i >= 0 {
+		last = last[:i]
+	}
+	// Windows device-name matching is case-insensitive (nul == NUL == Nul).
+	_, reserved := windowsReservedDeviceNames[strings.ToLower(last)]
+	return !reserved
 }
 
 // validateEntryName enforces the zip-slip guard: relative slash-separated
@@ -456,6 +495,21 @@ var maxTotalUncompressed = MaxTotalUncompressed
 // production never writes it — the enforced value is MaxMirrorFileSize.
 var maxMirrorFileSize = MaxMirrorFileSize
 
+// maxManifestBytes is the read-side manifest cap. It is a variable only so
+// the cap-breach test can shrink it; production never writes it — the
+// enforced value is MaxManifestBytes.
+var maxManifestBytes = int64(MaxManifestBytes)
+
+// maxJSONDocBytes is the read-side cap of the buffered single-document table
+// entries. It is a variable only so the cap-breach test can shrink it;
+// production never writes it — the enforced value is MaxJSONDocBytes.
+var maxJSONDocBytes = int64(MaxJSONDocBytes)
+
+// maxEntries is the read-side entry-count cap. It is a variable only so the
+// cap-breach test can shrink it; production never writes it — the enforced
+// value is MaxEntries.
+var maxEntries = MaxEntries
+
 // readEntry decompresses one entry, bounded by limit (limit+1 read catches a
 // stream that overruns the per-entry cap). Two untrusted-input guards sit on
 // the bytes actually decompressed: the entry must decompress to exactly its
@@ -503,12 +557,13 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: not a readable ZIP: %w", ErrMalformedManifest, err)
 	}
-	if len(zr.File) > MaxEntries {
-		return nil, fmt.Errorf("archive carries %d entries, over the %d cap", len(zr.File), MaxEntries)
+	if len(zr.File) > maxEntries {
+		return nil, fmt.Errorf("archive carries %d entries, over the %d cap", len(zr.File), maxEntries)
 	}
 
 	a := &Archive{zr: zr}
 	declared := int64(0)
+	seenNames := make(map[string]struct{}, len(zr.File))
 	for _, f := range zr.File {
 		if strings.HasSuffix(f.Name, "/") {
 			continue // directory marker
@@ -517,6 +572,10 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 		if err != nil {
 			return nil, err
 		}
+		if _, dup := seenNames[name]; dup {
+			return nil, fmt.Errorf("archive carries duplicate entry %q", name)
+		}
+		seenNames[name] = struct{}{}
 		if !entryNamePlatformLegal(name) {
 			a.warnings = append(a.warnings, fmt.Sprintf(
 				"entry %q uses a file name this platform cannot write; it will be skipped on import", name))
@@ -542,7 +601,7 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMalformedManifest, err)
 	}
-	data, err := readEntry(manifestFile, MaxManifestBytes, &a.total)
+	data, err := readEntry(manifestFile, maxManifestBytes, &a.total)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMalformedManifest, err)
 	}
@@ -795,7 +854,7 @@ func (a *Archive) ImportSessionRow() (SessionRow, error) {
 	if err != nil {
 		return SessionRow{}, fmt.Errorf("%w: %w", ErrMalformedManifest, err)
 	}
-	data, err := readEntry(f, MaxEntryUncompressed, &a.total)
+	data, err := readEntry(f, maxJSONDocBytes, &a.total)
 	if err != nil {
 		return SessionRow{}, err
 	}
@@ -882,7 +941,13 @@ func decodeTasksJSON(r *entryStreamReader, fn func(ts TaskSnapshot, i int) error
 		}
 	}
 	_, err = dec.Token() // consume '}'
-	return err
+	if err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("trailing data after tasks.json top-level object")
+	}
+	return nil
 }
 
 // EachTaskStep streams task_steps.jsonl row by row; fn receives the source
@@ -947,7 +1012,7 @@ func (a *Archive) ImportReview() (*ReviewSnapshot, error) {
 	if !found {
 		return nil, nil
 	}
-	data, err := readEntry(f, MaxEntryUncompressed, &a.total)
+	data, err := readEntry(f, maxJSONDocBytes, &a.total)
 	if err != nil {
 		return nil, err
 	}
@@ -1001,14 +1066,14 @@ func (a *Archive) Snapshot() (snapshot *Snapshot, err error) {
 	}); err != nil {
 		return nil, err
 	}
-	if err := a.EachTaskStep(func(taskRef string, step TaskStepRow, _ int) error {
+	if err := a.EachTaskStep(func(taskRef string, step TaskStepRow, i int) error {
 		for i := range snap.Tasks {
 			if snap.Tasks[i].SourceTaskID == taskRef {
 				snap.Tasks[i].Steps = append(snap.Tasks[i].Steps, step)
 				return nil
 			}
 		}
-		a.warnings = append(a.warnings, "task_steps row references unknown task: "+taskRef)
+		a.warnings = append(a.warnings, fmt.Sprintf("task_steps[%d] references unknown task: %s", i, taskRef))
 		return nil
 	}); err != nil {
 		return nil, err

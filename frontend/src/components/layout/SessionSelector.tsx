@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useSessionActions } from "@/hooks/useSessionActions";
 import { useCollapsibleSections } from "@/hooks/useCollapsibleSections";
+import { useProjectSwitchState } from "@/hooks/useProjectSwitchState";
 import { SessionItem, type SessionItemSummary } from "./SessionListItem";
 import { SessionActionConfirmDialog } from "./SessionActionConfirmDialog";
 import { SessionDeleteBlockedDialog } from "./SessionDeleteBlockedDialog";
@@ -61,6 +62,7 @@ export function SessionSelector() {
   const setSessionListGrouped = useUIStore((s) => s.setSessionListGrouped);
 
   const actions = useSessionActions();
+  const switchProjectWithState = useProjectSwitchState();
   // The GROUP-level pin (persisted in pinnedGroupsStore, keyed by the active
   // project): a pinned branch group floats above the unpinned ones — in the
   // Worktrees section AND the Archived section (the same branch name is the
@@ -381,10 +383,20 @@ export function SessionSelector() {
       <SessionImportDialog
         open={importOpen}
         onOpenChange={setImportOpen}
-        onImported={(sessionId, projectId) => {
-          // The backend emitted sessions:changed — the loader re-reads the
-          // list; the selection pointer lands on the imported session.
-          void selectSession(sessionId, projectId);
+        onImported={async (sessionId, projectId) => {
+          // The import usually lands in a non-active project (name-matched
+          // or inline-created), so switch to it — the selection pointer was
+          // already persisted as that project's saved session, and the
+          // switch's restore lands on it. Same project: the bare selection.
+          try {
+            if (projectId !== activeProjectId) {
+              await switchProjectWithState(projectId);
+            }
+            selectSession(sessionId, projectId);
+          } catch {
+            // A failed switch surfaces its own toast globally; the import
+            // itself already succeeded.
+          }
         }}
       />
     </div>

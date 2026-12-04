@@ -169,7 +169,10 @@ func (s *SQLiteSessionStore) exportMessages(ctx context.Context, tx *sql.Tx, ses
 		m.Metadata = nullJSON(metadata)
 		snap.Messages = append(snap.Messages, m)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate source messages: %w", err)
+	}
+	return nil
 }
 
 func (s *SQLiteSessionStore) exportTasks(ctx context.Context, tx *sql.Tx, sessionID string, snap *sessionexport.Snapshot) error {
@@ -355,7 +358,10 @@ func (s *SQLiteSessionStore) exportWorkDirs(ctx context.Context, tx *sql.Tx, ses
 		}
 		snap.WorkDirs = append(snap.WorkDirs, w)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate source work directories: %w", err)
+	}
+	return nil
 }
 
 func (s *SQLiteSessionStore) exportTerminal(ctx context.Context, tx *sql.Tx, sessionID string, snap *sessionexport.Snapshot) error {
@@ -377,7 +383,10 @@ func (s *SQLiteSessionStore) exportTerminal(ctx context.Context, tx *sql.Tx, ses
 		}
 		snap.Terminal = append(snap.Terminal, t)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate source terminal commands: %w", err)
+	}
+	return nil
 }
 
 func (s *SQLiteSessionStore) exportBookmarks(ctx context.Context, tx *sql.Tx, sessionID string, snap *sessionexport.Snapshot) error {
@@ -399,7 +408,10 @@ func (s *SQLiteSessionStore) exportBookmarks(ctx context.Context, tx *sql.Tx, se
 		}
 		snap.Bookmarks = append(snap.Bookmarks, b)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate source bookmarks: %w", err)
+	}
+	return nil
 }
 
 func (s *SQLiteSessionStore) exportSuggestions(ctx context.Context, tx *sql.Tx, sessionID string, snap *sessionexport.Snapshot) error {
@@ -421,5 +433,8 @@ func (s *SQLiteSessionStore) exportSuggestions(ctx context.Context, tx *sql.Tx, 
 		}
 		snap.Suggestions = append(snap.Suggestions, g)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate source prompt suggestions: %w", err)
+	}
+	return nil
 }

@@ -74,6 +74,7 @@ Negative / accepted trade-offs:
 - Fork-copied but machine-dependent state travels with known-invalid references: `session_work_directories` rows and the original attachment absolute paths inside user-message metadata point at the source machine; they are inert metadata the user can delete.
 - Exported LLM dumps are large compressed DEBUG artifacts; they are off by default and bounded by the archive size caps.
 - Synchronous RPCs hold one Wails call open for the duration of a large export/import; v1 accepts this (bounded by DB read + zip write), progress events deferred.
+- One import is one SQLite write transaction for its whole duration, so under WAL a concurrent writer (the event persister) can stall on the busy timeout until a multi-GiB archive finishes; accepted for v1 — the archive caps bound the stall, the import is a rare user-initiated operation, and the single transaction is what keeps it all-or-nothing.
 - The import dialog owns one extra piece of state — the id of the project it created inline — that lives only for the dialog's lifetime; the backend import RPC is unchanged.
 
 ## Alternatives Considered
