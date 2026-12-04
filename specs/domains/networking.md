@@ -6,8 +6,8 @@ Defines the outbound-network policy every c0wrk HTTP client obeys: proxy routing
 
 ## Key Files
 
-- `core/proxy/proxy.go` — `Config`, `BuildTransport`/`BuildClient`, `BypassMatcher` (the single authority on bypass semantics), `SetEnvVars`/`ClearEnvVars`, and `MaskURL` for safe display
-- `core/llmtls/llmtls.go` — per-provider pinning: `DialPolicy`, `Client`/`RouterEntryClient`/`DirectDialClient`, `SPKIFingerprint`, `FetchFingerprint`
+- `fl1nt/proxy/proxy.go` (descended from `core/proxy` to fl1nt — the [ADR-141](../decisions/141-fl1nt-extraction.md) descend set; fl1nt owns the package, c0wrk only wires its config) — `Config`, `BuildTransport`/`BuildClient`, `BypassMatcher` (the single authority on bypass semantics), `SetEnvVars`/`ClearEnvVars`, and `MaskURL` for safe display
+- `fl1nt/llmtls/llmtls.go` (descended from `core/llmtls` in the same set) — per-provider pinning: `DialPolicy`, `Client`/`RouterEntryClient`/`DirectDialClient`, `SPKIFingerprint`, `FetchFingerprint`
 - `internal/securehttp/securehttp.go` — the HTTPS-only download policy shared by the update and tool-manager download surfaces (`RequireHTTPS`, `SecureRedirectCheck`, `SecureHTTPClient`, `ErrNonHTTPS`, `MaxRedirects`)
 - `core/builder.go` — builds the proxy client once per builder (`proxy.BuildClient` with `timeouts.webFetchProxyTimeout`) and threads it into the router, the built-in tool HTTP client, and the model registry; applies the pin resolvers on every provider dial path
 - `core/builder_mcp.go` — hands the proxy client to the MCP gateway (`mcpCfg.HTTPClient`)
@@ -19,7 +19,7 @@ Defines the outbound-network policy every c0wrk HTTP client obeys: proxy routing
 ## Core Types
 
 ```go
-// Proxy settings for every outbound connection (core/proxy.Config).
+// Proxy settings for every outbound connection (fl1nt/proxy.Config).
 type Config struct {
     Enabled      bool
     URL          string   // scheme://user:password@host:port (scheme defaults to http)
@@ -151,5 +151,5 @@ A new outbound consumer joins the policy by composing an existing client instead
 - [updates.md](updates.md) — the update check/download surface hardened here
 - [web-access.md](web-access.md) — the inbound-facing sidecar, which is a separate trust boundary
 - [../decisions/054-per-provider-tls-pinning.md](../decisions/054-per-provider-tls-pinning.md) — the pinning decision, including the proxy-wins rule
-- [../contracts/core-sp4rk.md](../contracts/core-sp4rk.md) — the exported `core/proxy` interface table
+- [../contracts/core-fl1nt.md](../contracts/core-fl1nt.md) — the exported `fl1nt/proxy` interface table
 - [../architecture/security-model.md](../architecture/security-model.md) — the threat model this policy serves

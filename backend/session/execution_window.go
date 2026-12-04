@@ -7,8 +7,8 @@ package session
 import (
 	"sync"
 
-	"github.com/v0lka/sp4rk/strutil"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/strutil"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // executionWindowMaxEntries bounds the recent-execution ring. The window is a

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ExecuteUnattended runs a tool with no interactive-confirmation layer. It

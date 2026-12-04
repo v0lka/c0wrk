@@ -20,7 +20,7 @@ import (
 )
 
 // transferHarness wires a FrontendAPI with real stores for the export/import
-// RPC tests (the workDirsHarness shape; ADR-140 transfer surface).
+// RPC tests (the workDirsHarness shape; ADR-143 transfer surface).
 type transferHarness struct {
 	ctx       context.Context
 	db        *sql.DB
@@ -182,7 +182,7 @@ func TestSessionTransferRefusesWhenGateClosed(t *testing.T) {
 	h := newTransferHarness(t, false)
 
 	// Every refusal must be the gate's own, not an incidental lookup
-	// failure — assert the message names the experimental gate (ADR-140
+	// failure — assert the message names the experimental gate (ADR-143
 	// Decision 8), the way the unknown-project test names its refusal.
 	if _, err := h.api.InspectSessionArchive("whatever.zip"); err == nil {
 		t.Fatal("inspect must refuse while the experimental gate is off")
@@ -195,7 +195,7 @@ func TestSessionTransferRefusesWhenGateClosed(t *testing.T) {
 		t.Fatalf("import refusal should name the experimental gate: %v", err)
 	}
 	// The newly-permitted No Project target is gated identically — the gate
-	// fires before any project resolution (ADR-140 Decision 8).
+	// fires before any project resolution (ADR-143 Decision 8).
 	if _, err := h.api.ImportSessionArchive("whatever.zip", project.NoProjectID, sessionexport.Options{}); err == nil {
 		t.Fatal("import into No Project must refuse while the experimental gate is off")
 	} else if !strings.Contains(err.Error(), "experimental") {

@@ -12,7 +12,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/v0lka/c0wrk/backend/config"
-	"github.com/v0lka/sp4rk/appendcodec"
+	"github.com/v0lka/fl1nt/appendcodec"
 )
 
 // zstdCLIAvailable reports whether the system zstd CLI is installed. The CLI

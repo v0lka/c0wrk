@@ -3,7 +3,7 @@ package session
 import (
 	"strings"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // invalidToolCallPrefixes classify a tool result as an "invalid tool call"

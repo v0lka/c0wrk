@@ -10,9 +10,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // ── Silent-mode strict-judge verdict memoization (audit Track D) ───────────
@@ -75,7 +75,7 @@ func newSilentMemoRegistry(mode string, provider *sequenceJudgeProvider) (*ToolR
 	registry := NewToolRegistry()
 	setDefaultGroupPolicies(registry)
 	registry.ApplySecurityState(registry.GroupPolicies(), false, AutonomyModeSilent, SilentModeState{ToolConfirm: mode})
-	registry.SetJudge(sdktools.NewToolJudge(provider, nil, 1, nil))
+	registry.SetJudge(NewToolJudge(provider, nil, 1, nil))
 	rec := &autonomyDecisionRecorder{}
 	registry.SetAutonomyDecisionObserver(rec.observe)
 	return registry, rec
@@ -407,11 +407,11 @@ func TestSilentJudgeMemo_OutrightSubPoliciesCarrySignature(t *testing.T) {
 func TestStrictJudgeFailureReasonMarkers_Pin(t *testing.T) {
 	// Provider outage → fail-safe CONFIRM with the failure marker, no error.
 	judge, _ := newStrictJudge("", errors.New("outage"))
-	verdict, reasoning, err := judge.JudgeStrict(context.Background(), sdktools.StrictJudgeRequest{ToolName: sdktools.ToolBashExec})
+	verdict, reasoning, err := judge.JudgeStrict(context.Background(), StrictJudgeRequest{ToolName: sdktools.ToolBashExec})
 	if err != nil {
 		t.Fatalf("JudgeStrict must fail safe in-band, got err = %v", err)
 	}
-	if verdict != sdktools.VerdictConfirm || reasoning != strictJudgeFailureReason {
+	if verdict != VerdictConfirm || reasoning != strictJudgeFailureReason {
 		t.Fatalf("outage: verdict/reasoning = %d/%q, want CONFIRM/%q", verdict, reasoning, strictJudgeFailureReason)
 	}
 
@@ -419,11 +419,11 @@ func TestStrictJudgeFailureReasonMarkers_Pin(t *testing.T) {
 	// three attempts) exhausts, then fail-safe CONFIRM with the unparsed
 	// marker.
 	judge2, provider2 := newStrictJudge("probably fine", nil)
-	verdict2, reasoning2, err2 := judge2.JudgeStrict(context.Background(), sdktools.StrictJudgeRequest{ToolName: sdktools.ToolBashExec})
+	verdict2, reasoning2, err2 := judge2.JudgeStrict(context.Background(), StrictJudgeRequest{ToolName: sdktools.ToolBashExec})
 	if err2 != nil {
 		t.Fatalf("JudgeStrict must fail safe in-band, got err = %v", err2)
 	}
-	if verdict2 != sdktools.VerdictConfirm || reasoning2 != judgeUnparsedReason {
+	if verdict2 != VerdictConfirm || reasoning2 != judgeUnparsedReason {
 		t.Fatalf("unparseable: verdict/reasoning = %d/%q, want CONFIRM/%q", verdict2, reasoning2, judgeUnparsedReason)
 	}
 	if got := provider2.callCount(); got != 3 {
@@ -432,13 +432,13 @@ func TestStrictJudgeFailureReasonMarkers_Pin(t *testing.T) {
 
 	// judgeSpoke: parsed verdicts always spoke; only the two fail-safe
 	// markers mark a CONFIRM as "the judge did not speak".
-	if !judgeSpoke(sdktools.VerdictAllow, "benign") || !judgeSpoke(sdktools.VerdictDeny, "dangerous") {
+	if !judgeSpoke(VerdictAllow, "benign") || !judgeSpoke(VerdictDeny, "dangerous") {
 		t.Error("parsed ALLOW/DENY must count as spoken verdicts")
 	}
-	if !judgeSpoke(sdktools.VerdictConfirm, "borderline: manual confirmation") {
+	if !judgeSpoke(VerdictConfirm, "borderline: manual confirmation") {
 		t.Error("a parsed CONFIRM with a substantive reasoning must count as spoken")
 	}
-	if judgeSpoke(sdktools.VerdictConfirm, strictJudgeFailureReason) || judgeSpoke(sdktools.VerdictConfirm, judgeUnparsedReason) {
+	if judgeSpoke(VerdictConfirm, strictJudgeFailureReason) || judgeSpoke(VerdictConfirm, judgeUnparsedReason) {
 		t.Error("the fail-safe markers must NOT count as spoken verdicts")
 	}
 }
@@ -454,7 +454,7 @@ func TestAutonomyDecisionAssistedDenyCarriesPolicyAndSignature(t *testing.T) {
 	registry := NewToolRegistry()
 	setDefaultGroupPolicies(registry)
 	registry.SetAutonomyMode(AutonomyModeAssisted)
-	registry.SetJudge(sdktools.NewToolJudge(provider, nil, 1, nil))
+	registry.SetJudge(NewToolJudge(provider, nil, 1, nil))
 	rec := &autonomyDecisionRecorder{}
 	registry.SetAutonomyDecisionObserver(rec.observe)
 	registry.Register(newMockTool(sdktools.ToolBashExec, "mock shell exec"))

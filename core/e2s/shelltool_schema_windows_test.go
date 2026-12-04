@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // e2sShellExecSchema builds the platform's real shell-execution tool and

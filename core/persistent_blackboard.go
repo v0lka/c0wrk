@@ -4,19 +4,19 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
+	"github.com/v0lka/c0wrk/core/router"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/fl1nt/agent"
 )
 
-// PersistableBlackboard extends orchestration.Blackboard with persistence
+// PersistableBlackboard extends conductor.Blackboard with persistence
 // lifecycle methods (the concrete type lives in backend/session).
 // See specs/domains/memory/blackboard.md.
 type PersistableBlackboard interface {
-	orchestration.Blackboard
+	conductor.Blackboard
 	SetEmitter(emitter Emitter)
 	SetRouting(routing *router.RoutingDecision)
 	Routing() *router.RoutingDecision
@@ -32,7 +32,7 @@ type PersistableBlackboard interface {
 
 // BlackboardRestoreFunc restores a PersistableBlackboard from persistence;
 // nil, nil when the task is not found. See specs/domains/memory/blackboard.md.
-type BlackboardRestoreFunc func(taskID, sessionID string, store TaskPersistence, logger *slog.Logger, opts ...orchestration.MapBlackboardOption) (PersistableBlackboard, error)
+type BlackboardRestoreFunc func(taskID, sessionID string, store TaskPersistence, logger *slog.Logger, opts ...conductor.MapBlackboardOption) (PersistableBlackboard, error)
 
 // DelegationSpecReader is an optional PersistableBlackboard capability exposing
 // the task's persisted delegation specs (the Resume auto-resume wave asserts for it).
@@ -82,18 +82,18 @@ type TaskPersistence interface {
 	// LoadMCPMentions returns the ordered task intent; legacy empty state is not an error.
 	LoadMCPMentions(ctx context.Context, taskID string) ([]string, error)
 	PersistNewTask(taskID, sessionID, originalRequest string) error
-	PersistPlan(taskID string, plan *orchestration.Plan) error
+	PersistPlan(taskID string, plan *conductor.Plan) error
 	PersistRouting(taskID string, routing *router.RoutingDecision) error
 	PersistStepResult(taskID, stepID, summary, fullOutput, errorText string, steps []agent.Step) error
-	PersistReflection(taskID string, r orchestration.Reflection) error
+	PersistReflection(taskID string, r conductor.Reflection) error
 	PersistCompletion(taskID, finalOutput string, attemptCount int) error
 	PersistFailure(taskID string) error
 	PersistCancellation(taskID string) error
 	// PersistPause marks an in-progress task as paused (resumable checkpoint).
 	PersistPause(taskID string) error
-	PersistFacts(taskID string, facts []orchestration.Fact) error
+	PersistFacts(taskID string, facts []conductor.Fact) error
 	// PersistAttachments persists the full attachments list (rehydrated on continuation).
-	PersistAttachments(taskID string, attachments []orchestration.Attachment) error
+	PersistAttachments(taskID string, attachments []conductor.Attachment) error
 	// SaveTrajectory persists the Conductor's full []agent.Step trajectory (survives restart).
 	SaveTrajectory(taskID string, steps []agent.Step) error
 	// LoadTrajectory restores the task's []agent.Step trajectory; nil, nil when none persisted.
@@ -120,13 +120,13 @@ type TaskState struct {
 	SessionID       string
 	OriginalRequest string
 	RoutingDecision *router.RoutingDecision
-	Plan            *orchestration.Plan
-	StepResults     map[string]orchestration.StepResult
-	Reflections     []orchestration.Reflection
+	Plan            *conductor.Plan
+	StepResults     map[string]conductor.StepResult
+	Reflections     []conductor.Reflection
 	FinalOutput     string
-	Facts           []orchestration.Fact       // keyword-tagged facts
-	Attachments     []orchestration.Attachment // user-attached files converted to markdown
-	GoalState       *goal.GoalState            // goal-loop state (nil for non-goal tasks)
+	Facts           []conductor.Fact       // keyword-tagged facts
+	Attachments     []conductor.Attachment // user-attached files converted to markdown
+	GoalState       *goal.GoalState        // goal-loop state (nil for non-goal tasks)
 	// Delegations holds the persisted delegation specs so Resume can rebuild
 	// and auto-resume paused delegates; empty for plan-only tasks.
 	Delegations []tools.DelegationSpec

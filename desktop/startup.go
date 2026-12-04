@@ -23,8 +23,8 @@ import (
 	"github.com/v0lka/c0wrk/core/shutdown"
 	"github.com/v0lka/c0wrk/core/terminal"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // pendingConfirmData holds the state for a pending tool confirmation,

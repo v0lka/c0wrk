@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/e2s"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 type durableMCPProbe struct {
@@ -196,7 +196,7 @@ func TestResumeMCP_WaveCatalogDispatchAndCurrentSnapshot(t *testing.T) {
 				}
 			}
 			if kind == "plan" {
-				bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1", Summary: "work", Description: "work"}}})
+				bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1", Summary: "work", Description: "work"}}})
 			} else {
 				var grant []any
 				if kind == "delegate-group" {

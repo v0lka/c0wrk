@@ -68,7 +68,7 @@ export function SessionList() {
   // resets per target.
   const [promoteTarget, setPromoteTarget] = useState<SessionItemSummary | null>(null);
 
-  // Experimental export/import surfaces (ADR-140): the per-row Export action,
+  // Experimental export/import surfaces (ADR-143): the per-row Export action,
   // the header's Import entry and both dialogs render only while the gate is
   // on — the CHAT counterpart of the SessionSelector wiring. Import is fixed
   // to the No Project target: this list only exists in CHAT mode, and the

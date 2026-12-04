@@ -5,7 +5,7 @@
 // The snapshot table set is fork parity (specs/domains/session-lifecycle.md,
 // § Session Forking) plus opt-in extras; the archive is untrusted input on
 // import and passes the traversal/symlink/size guards of SECURITY.md
-// (ASI04/ASI05). Decision record: specs/decisions/140-session-export-import.md.
+// (ASI04/ASI05). Decision record: specs/decisions/143-session-export-import.md.
 package sessionexport
 
 import (
@@ -189,7 +189,7 @@ type MessageRow struct {
 // TaskRow is the tasks row minus identity; Status travels verbatim and is
 // normalized at import (in_progress → paused, since the import cannot carry
 // a live run; an unknown value normalizes to paused with a warning; see
-// ADR-140 Decision 3).
+// ADR-143 Decision 3).
 type TaskRow struct {
 	OriginalRequest string          `json:"original_request"`
 	RoutingDecision json.RawMessage `json:"routing_decision,omitempty"`
@@ -232,7 +232,7 @@ type DelegationRow struct {
 }
 
 // WorkDirRow is one session_work_directories row. Paths point at the source
-// machine and travel as inert metadata (ADR-140, accepted trade-off).
+// machine and travel as inert metadata (ADR-143, accepted trade-off).
 type WorkDirRow struct {
 	Path        string `json:"path"`
 	Description string `json:"description"`

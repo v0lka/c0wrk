@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/v0lka/sp4rk/pathutil"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/pathutil"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ManagedWorktreesSegment duplicates core.WorktreesRelativePath (core/tools

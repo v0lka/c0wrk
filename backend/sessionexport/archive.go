@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/v0lka/sp4rk/pathutil"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/pathutil"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
-// WriteArchive serializes snap into w as the ADR-140 ZIP layout, mirroring
+// WriteArchive serializes snap into w as the ADR-143 ZIP layout, mirroring
 // the on-disk subtrees named in dirs (images/, dumps/, temp/, plans/, logs/,
 // workspace/) when the manifest's options request them and the source
 // directories are non-empty. Source files are read no-follow and STREAMED

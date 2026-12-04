@@ -21,7 +21,7 @@ import (
 	"github.com/v0lka/c0wrk/core/gittrust"
 	"github.com/v0lka/c0wrk/core/workspace"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // Source values carried in a project:git_config_risk payload — what was

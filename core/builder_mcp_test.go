@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core/tools"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/mcp"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/mcp"
 )
 
 // TestConfigToGatewayConfig_MCPTimeouts verifies the per-server timeout /

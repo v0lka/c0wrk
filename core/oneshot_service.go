@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	coreprompts "github.com/v0lka/c0wrk/core/prompts"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/oneshot"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/oneshot"
 )
 
 // serviceOutputTokenBudget raises a sub-2048 positive output ceiling to 2048

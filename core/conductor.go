@@ -14,16 +14,18 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/v0lka/c0wrk/core/conductor"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
+	"github.com/v0lka/c0wrk/core/reflector"
+	"github.com/v0lka/c0wrk/core/subagent"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/reflector"
-	"github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/safeio"
-	"github.com/v0lka/sp4rk/skills"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/safeio"
+	"github.com/v0lka/fl1nt/skills"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // trajectoryHolder is a thread-safe TrajectoryStore: the executor syncs its
@@ -306,7 +308,7 @@ type conductorDeps struct {
 	logger           *slog.Logger
 	trackingCaller   *llm.TrackingCaller
 	providerName     string
-	stepDumpTracker  *orchestration.StepDumpTracker
+	stepDumpTracker  *conductor.StepDumpTracker
 	toolCache        *agent.ToolResultCache
 	perToolTrunc     map[string]agent.ToolTruncationConfig
 	toolResultBudget agent.ToolResultBudget
@@ -368,15 +370,15 @@ type conductorDeps struct {
 
 	// systemPromptOverride: specialized-run prompt factory (goal derivation),
 	// built on the shared project-context prefix (goal-mode.md); nil = standard.
-	systemPromptOverride orchestration.SystemPromptFactory
+	systemPromptOverride conductor.SystemPromptFactory
 
 	// verifyOnEdit, when non-nil, arms the mechanical edit-verification hook on
 	// the main and every subagent executor (suppressed for CHAT mode and
 	// specialized passes). See specs/domains/verify-on-edit.md.
-	verifyOnEdit agent.EditVerifyRunner
+	verifyOnEdit sdkagent.EditVerifyRunner
 
 	// verifyOnEditMaxOutputChars caps the injected verification output;
-	// 0 falls back to agent.DefaultVerifyOnEditCap.
+	// 0 falls back to sdkagent.DefaultVerifyOnEditCap.
 	verifyOnEditMaxOutputChars int
 
 	// goalProposer: desktop hook deriveGoal uses to submit {condition, verify}
@@ -421,14 +423,14 @@ type conductorDeps struct {
 // Executor + ContextManager per task and dispatching via RunSubAgent.
 type conductorLauncher struct {
 	deps conductorDeps
-	bb   orchestration.Blackboard
+	bb   conductor.Blackboard
 	// asyncBaseCtx: the RUN-scoped context async delegations are based on —
 	// the per-tool watchdog would kill a just-launched subagent otherwise.
 	// Set once in RunConductor; nil in tests (delegation.md).
 	asyncBaseCtx context.Context
 	// runPlanStepWave executes one wave of ready plan steps; default
 	// defaultPlanStepWave, overridden by tests for the DAG scheduler.
-	runPlanStepWave func(ctx context.Context, ready []orchestration.PlanStep, registry *tools.DelegationRegistry) []planStepOutcome
+	runPlanStepWave func(ctx context.Context, ready []conductor.PlanStep, registry *tools.DelegationRegistry) []planStepOutcome
 	// planState is shared with the publisher so the delegate guard reflects
 	// only plans declared in THIS run; nil only in tests.
 	planState *planRunState
@@ -557,7 +559,7 @@ func (l *conductorLauncher) Execute(ctx context.Context, stepIDs []string) ([]to
 
 	// indexByID preserves declaration order for deterministic result ordering.
 	indexByID := make(map[string]int, len(plan.Steps))
-	pending := make(map[string]orchestration.PlanStep, len(plan.Steps))
+	pending := make(map[string]conductor.PlanStep, len(plan.Steps))
 	results := make([]tools.PlanStepResult, 0, len(plan.Steps))
 
 	for i, step := range plan.Steps {
@@ -623,7 +625,7 @@ func (l *conductorLauncher) Execute(ctx context.Context, stepIDs []string) ([]to
 		}
 
 		// Find ready steps (all dependencies completed successfully).
-		var ready []orchestration.PlanStep
+		var ready []conductor.PlanStep
 		for _, step := range pending {
 			if l.planStepDepsReady(step, localReg) {
 				ready = append(ready, step)
@@ -705,10 +707,10 @@ func (l *conductorLauncher) Execute(ctx context.Context, stepIDs []string) ([]to
 // successfulStepResult returns the blackboard's successful StepResult for the
 // step, if one exists. A step with no result (never ran) or an error result
 // (failed) is not successful and therefore eligible to (re)run.
-func (l *conductorLauncher) successfulStepResult(stepID string) (orchestration.StepResult, bool) {
+func (l *conductorLauncher) successfulStepResult(stepID string) (conductor.StepResult, bool) {
 	sr, ok := l.bb.GetStepResult(stepID)
 	if !ok || sr.Error != nil {
-		return orchestration.StepResult{}, false
+		return conductor.StepResult{}, false
 	}
 	return sr, true
 }
@@ -731,7 +733,7 @@ const malformedPlanFix = "re-declare the plan with declare_plan (every task need
 // planStepsWellFormed verifies non-empty unique step IDs (Execute keys its
 // registry/deps/results off them). declare_plan validates too; this guards
 // restored/legacy plans. 1-based numbers in errors; the wrapper adds the prefix.
-func planStepsWellFormed(steps []orchestration.PlanStep) error {
+func planStepsWellFormed(steps []conductor.PlanStep) error {
 	seen := make(map[string]int, len(steps))
 	for i, step := range steps {
 		if step.ID == "" {
@@ -747,7 +749,7 @@ func planStepsWellFormed(steps []orchestration.PlanStep) error {
 
 // forcedRerunSet: explicit execute_plan step IDs force the targets plus their
 // transitive dependents to re-run (their outputs are stale).
-func forcedRerunSet(plan *orchestration.Plan, targets []string) (map[string]bool, error) {
+func forcedRerunSet(plan *conductor.Plan, targets []string) (map[string]bool, error) {
 	known := make(map[string]bool, len(plan.Steps))
 	for _, s := range plan.Steps {
 		known[s.ID] = true
@@ -828,13 +830,13 @@ func (l *conductorLauncher) releaseSubagentSlot() {
 // use the same one), so max_parallel_subagents caps all concurrent paths;
 // input order preserved. No slot-holder can itself delegate → no nested
 // deadlock. See specs/domains/orchestration/delegation.md.
-func (l *conductorLauncher) runSubAgentsParallel(ctx context.Context, tasks []agent.SubAgentTask) []agent.SubAgentResult {
+func (l *conductorLauncher) runSubAgentsParallel(ctx context.Context, tasks []subagent.SubAgentTask) []agent.SubAgentResult {
 	if len(tasks) == 0 {
 		return nil
 	}
 	slots := l.subagentSlots()
 	if slots == nil {
-		return agent.RunSubAgentsParallel(ctx, tasks)
+		return subagent.RunSubAgentsParallel(ctx, tasks)
 	}
 
 	results := make([]agent.SubAgentResult, len(tasks))
@@ -846,7 +848,7 @@ func (l *conductorLauncher) runSubAgentsParallel(ctx context.Context, tasks []ag
 			slots <- struct{}{}        // acquire a running slot
 			defer func() { <-slots }() // release it once this subagent settles
 			t := tasks[i]
-			results[i] = <-agent.RunSubAgent(ctx, t.StepID, t.Executor, t.CM, t.TaskTools, t.TaskDesc, t.Model, t.Emitter, t.TodoUpdateFunc)
+			results[i] = <-subagent.RunSubAgent(ctx, t.StepID, t.Executor, t.CM, t.TaskTools, t.TaskDesc, t.Model, t.Emitter, t.TodoUpdateFunc)
 		}(i)
 	}
 	wg.Wait()
@@ -855,12 +857,12 @@ func (l *conductorLauncher) runSubAgentsParallel(ctx context.Context, tasks []ag
 
 // defaultPlanStepWave: an isolated subagent executor per ready step, run
 // concurrently; build failures get directly-emitted terminal pairs.
-func (l *conductorLauncher) defaultPlanStepWave(ctx context.Context, ready []orchestration.PlanStep, registry *tools.DelegationRegistry) []planStepOutcome {
+func (l *conductorLauncher) defaultPlanStepWave(ctx context.Context, ready []conductor.PlanStep, registry *tools.DelegationRegistry) []planStepOutcome {
 	// Plan-step subagents run under the same narrowed context as every other
 	// launch path (see subagentCtx / delegation.md "Subagent Context
 	// Narrowing"): plan steps are plain blocking subagents.
 	ctx = subagentCtx(ctx)
-	subTasks := make([]agent.SubAgentTask, 0, len(ready))
+	subTasks := make([]subagent.SubAgentTask, 0, len(ready))
 	outcomes := make([]planStepOutcome, 0, len(ready))
 	for _, step := range ready {
 		task := tools.DelegationTask{
@@ -936,7 +938,7 @@ func (l *conductorLauncher) emitSkippedStepCompleted(stepID string) {
 
 // planStepDepsReady checks whether all dependencies of a plan step are
 // completed successfully in the local registry.
-func (l *conductorLauncher) planStepDepsReady(step orchestration.PlanStep, registry *tools.DelegationRegistry) bool {
+func (l *conductorLauncher) planStepDepsReady(step conductor.PlanStep, registry *tools.DelegationRegistry) bool {
 	for _, dep := range step.DependsOn {
 		if !registry.IsCompleted(dep) {
 			return false
@@ -1133,7 +1135,7 @@ func subagentCtx(ctx context.Context) context.Context {
 	ctx = tools.WithGoalProposer(ctx, nil)
 	ctx = tools.WithReflectionRunner(ctx, nil)
 	ctx = tools.WithPlanChecker(ctx, nil)
-	ctx = orchestration.WithDelegationRegistry(ctx, nil)
+	ctx = conductor.WithDelegationRegistry(ctx, nil)
 	// Goal-loop sink: defense in depth behind resolveTaskTools (the verifier
 	// itself does not run through subagentCtx — its re-derivation subagent
 	// SHOULD land here with the sink cleared).
@@ -1164,22 +1166,22 @@ func isPaused(err error) bool {
 // pausedRun reports a cooperative pause (sentinel or ExecutionStatusPaused) —
 // a recoverable checkpoint, so the finish fallback must not sweep plan steps
 // into terminal states.
-func pausedRun(err error, result *orchestration.ExecutionResult) bool {
+func pausedRun(err error, result *conductor.ExecutionResult) bool {
 	if isPaused(err) {
 		return true
 	}
-	return result != nil && result.Status == orchestration.ExecutionStatusPaused
+	return result != nil && result.Status == conductor.ExecutionStatusPaused
 }
 
 // pausedCheckpoint: the blackboard's pause checkpoint for a step — sentinel
 // error + partial trajectory seed (delegation.md).
-func (l *conductorLauncher) pausedCheckpoint(stepID string) (orchestration.StepResult, bool) {
+func (l *conductorLauncher) pausedCheckpoint(stepID string) (conductor.StepResult, bool) {
 	if l.bb == nil {
-		return orchestration.StepResult{}, false
+		return conductor.StepResult{}, false
 	}
 	sr, ok := l.bb.GetStepResult(stepID)
 	if !ok || !isPaused(sr.Error) {
-		return orchestration.StepResult{}, false
+		return conductor.StepResult{}, false
 	}
 	return sr, true
 }
@@ -1194,7 +1196,7 @@ func (l *conductorLauncher) persistUnitOutcome(id, output string, execErr error,
 
 func (l *conductorLauncher) runRegularBlocking(ctx context.Context, tasks []tools.DelegationTask, registry *tools.DelegationRegistry) []tools.DelegationResult {
 	subCtx := subagentCtx(ctx)
-	subTasks := make([]agent.SubAgentTask, 0, len(tasks))
+	subTasks := make([]subagent.SubAgentTask, 0, len(tasks))
 	// retryTasks[i] is the delegation task behind subTasks[i] (build failures
 	// never enter either slice) — a transient-retry leg rebuilds from it.
 	retryTasks := make([]tools.DelegationTask, 0, len(tasks))
@@ -1279,7 +1281,7 @@ func (l *conductorLauncher) relaunchRegularLeg(ctx context.Context, t tools.Dele
 	if err != nil {
 		return agent.SubAgentResult{StepID: t.ID, Error: err}
 	}
-	srs := l.runSubAgentsParallel(ctx, []agent.SubAgentTask{st})
+	srs := l.runSubAgentsParallel(ctx, []subagent.SubAgentTask{st})
 	if len(srs) == 0 {
 		return agent.SubAgentResult{StepID: t.ID, Error: fmt.Errorf("delegation %q: re-launched leg produced no result", t.ID)}
 	}
@@ -1300,7 +1302,7 @@ func (l *conductorLauncher) redelegTaskCtx(ctx context.Context, childReg *tools.
 	// Also inject into the sp4rk-level context key so the sp4rk Conductor's
 	// finish guard (executor.SetFinishGuard) can find the child registry and
 	// reject finish while sub-delegations are still pending.
-	taskCtx = orchestration.WithDelegationRegistry(taskCtx, childReg)
+	taskCtx = conductor.WithDelegationRegistry(taskCtx, childReg)
 	// Clear the Conductor-only subagent roster so the redelegating subagent
 	// does not inherit the parent's "Available Subagents"/"Requested Subagents"
 	// prompt sections (ADR-021 §4).
@@ -1386,7 +1388,7 @@ func (l *conductorLauncher) runRedelegBlocking(ctx context.Context, t tools.Dele
 			registry.Start(t.ID, nil)
 			l.markUnitRunning(t.ID)
 		}
-		return <-agent.RunSubAgent(taskCtx, t.ID, st.Executor, st.CM, redelegTools, st.TaskDesc, st.Model, st.Emitter, st.TodoUpdateFunc), nil
+		return <-subagent.RunSubAgent(taskCtx, t.ID, st.Executor, st.CM, redelegTools, st.TaskDesc, st.Model, st.Emitter, st.TodoUpdateFunc), nil
 	}
 
 	sr, buildErr := leg(true)
@@ -1485,7 +1487,7 @@ func (l *conductorLauncher) launchAsync(ctx context.Context, t tools.DelegationT
 		// blocking/plan-wave fan-out does (delegation.md).
 		l.acquireSubagentSlot()
 		defer l.releaseSubagentSlot()
-		ch := agent.RunSubAgent(asyncCtx, t.ID, subTask.Executor, subTask.CM, subTask.TaskTools, subTask.TaskDesc, subTask.Model, subTask.Emitter, subTask.TodoUpdateFunc)
+		ch := subagent.RunSubAgent(asyncCtx, t.ID, subTask.Executor, subTask.CM, subTask.TaskTools, subTask.TaskDesc, subTask.Model, subTask.Emitter, subTask.TodoUpdateFunc)
 		select {
 		case sr := <-ch:
 			if isPaused(sr.Error) {
@@ -1508,7 +1510,7 @@ func (l *conductorLauncher) launchAsync(ctx context.Context, t tools.DelegationT
 	return tools.DelegationResult{ID: t.ID, Status: tools.DelegationStatusRunning}
 }
 
-func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.DelegationTask, registry *tools.DelegationRegistry, scopedEvents agent.Events, extraAdvertised ...sdktools.ToolDescriptor) (agent.SubAgentTask, error) {
+func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.DelegationTask, registry *tools.DelegationRegistry, scopedEvents agent.Events, extraAdvertised ...sdktools.ToolDescriptor) (subagent.SubAgentTask, error) {
 	// Resolve the requested agent profile again at launch (validation checked
 	// existence earlier): a profile removed mid-run surfaces a clear error
 	// instead of a profile-less subagent.
@@ -1516,18 +1518,18 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if t.Agent != "" {
 		resolver := tools.AgentResolverFrom(ctx)
 		if resolver == nil {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: agent %q requested but no agent resolver is configured", t.ID, t.Agent)
+			return subagent.SubAgentTask{}, fmt.Errorf("delegation %q: agent %q requested but no agent resolver is configured", t.ID, t.Agent)
 		}
 		var ok bool
 		profile, ok = resolver(t.Agent)
 		if !ok {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: unknown agent %q — no Subagent Profile with that name was found", t.ID, t.Agent)
+			return subagent.SubAgentTask{}, fmt.Errorf("delegation %q: unknown agent %q — no Subagent Profile with that name was found", t.ID, t.Agent)
 		}
 		// Capability gate (fail-closed, mirrors the MCP registry gate): a
 		// "disabled" snapshot refuses the delegation; absent snapshot blocks
 		// nothing. See specs/domains/capabilities.md.
 		if agentDelegationBlocked(ctx, t.Agent) {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: agent %q is disabled by capabilities.agents and cannot be delegated to", t.ID, t.Agent)
+			return subagent.SubAgentTask{}, fmt.Errorf("delegation %q: agent %q is disabled by capabilities.agents and cannot be delegated to", t.ID, t.Agent)
 		}
 	}
 
@@ -1547,7 +1549,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if profile != nil {
 		pref, err := profile.ToolPreferenceWithError()
 		if err != nil {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: profile %q: %w", t.ID, t.Agent, err)
+			return subagent.SubAgentTask{}, fmt.Errorf("delegation %q: profile %q: %w", t.ID, t.Agent, err)
 		}
 		if pref != nil {
 			t.Tools = pref
@@ -1555,7 +1557,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	}
 	taskTools, err := l.resolveTaskTools(ctx, t)
 	if err != nil {
-		return agent.SubAgentTask{}, err
+		return subagent.SubAgentTask{}, err
 	}
 	taskDesc := l.buildTaskDescription(t, registry, maxSteps)
 
@@ -1609,7 +1611,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 			// The validator's error already names the source ("task <id>" /
 			// "profile <name>"), the model, and the rule.
 			if err := l.deps.validateModelOverride(cand.source, cand.model); err != nil {
-				return agent.SubAgentTask{}, err
+				return subagent.SubAgentTask{}, err
 			}
 		} else if bare == "" || provider == "" {
 			// Honoring a half-empty composite would silently degrade the
@@ -1640,12 +1642,12 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if profile != nil {
 		required, err := profile.RequiredSkills()
 		if err != nil {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: profile %q: %w", t.ID, t.Agent, err)
+			return subagent.SubAgentTask{}, fmt.Errorf("delegation %q: profile %q: %w", t.ID, t.Agent, err)
 		}
 		if len(required) > 0 {
 			merged, err := l.resolveProfileSkills(ctx, t, required)
 			if err != nil {
-				return agent.SubAgentTask{}, err
+				return subagent.SubAgentTask{}, err
 			}
 			ctx = WithActiveSkills(ctx, &ActiveSkills{Skills: merged})
 			profileSkills = merged
@@ -1680,15 +1682,15 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if l.deps.contextFactory != nil {
 		cm = l.deps.contextFactory(systemPrompt, modelMeta, compactionStrategy)
 	} else {
-		return agent.SubAgentTask{}, fmt.Errorf("delegation %q: context factory not configured", t.ID)
+		return subagent.SubAgentTask{}, fmt.Errorf("delegation %q: context factory not configured", t.ID)
 	}
 	if ccm, ok := cm.(interface{ SetTask(string) }); ok {
 		ccm.SetTask(taskDesc)
 	}
 	if len(resumeSteps) > 0 {
-		sscm, ok := cm.(orchestration.StepSeedable)
+		sscm, ok := cm.(conductor.StepSeedable)
 		if !ok {
-			return agent.SubAgentTask{}, fmt.Errorf("delegation %q: paused checkpoint requires a StepSeedable context manager (got %T)", t.ID, cm)
+			return subagent.SubAgentTask{}, fmt.Errorf("delegation %q: paused checkpoint requires a StepSeedable context manager (got %T)", t.ID, cm)
 		}
 		sscm.SeedSteps(resumeSteps)
 	}
@@ -1703,18 +1705,18 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	// named provider with the bare model.
 	launchModel := ""
 	if honoredModel != "" {
-		caller = agent.NewModelProviderOverrideCaller(caller, honoredProvider, honoredBare)
+		caller = sdkagent.NewModelProviderOverrideCaller(caller, honoredProvider, honoredBare)
 		launchModel = honoredModel
 	}
-	execOpts := []agent.Option{
-		agent.WithTokenCounter(l.deps.tokenCounter),
-		agent.WithEvents(scopedEvents),
-		agent.WithToolResultBudget(l.deps.toolResultBudget),
-		agent.WithCircuitBreaker(l.deps.circuitBreaker),
-		agent.WithHITL(l.deps.hitlHandler),
+	execOpts := []sdkagent.Option{
+		sdkagent.WithTokenCounter(l.deps.tokenCounter),
+		sdkagent.WithEvents(scopedEvents),
+		sdkagent.WithToolResultBudget(l.deps.toolResultBudget),
+		sdkagent.WithCircuitBreaker(l.deps.circuitBreaker),
+		sdkagent.WithHITL(l.deps.hitlHandler),
 	}
 	if len(resumeSteps) > 0 {
-		execOpts = append(execOpts, agent.WithResumeSteps(resumeSteps))
+		execOpts = append(execOpts, sdkagent.WithResumeSteps(resumeSteps))
 	}
 	toolExec := l.deps.toolExec
 	// The merged skills must also reach the TOOL execution context
@@ -1735,11 +1737,11 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	if toolExec != nil {
 		toolExec = &delegationCatalogToolExec{inner: toolExec, catalog: delegationCatalogFor(ctx, taskTools)}
 	}
-	executor := agent.NewExecutor(caller, toolExec, maxSteps, execOpts...)
+	executor := sdkagent.NewExecutor(caller, toolExec, maxSteps, execOpts...)
 	executor.SetPlanContext(t.ID, 0, 0)
 	l.configureExecutor(executor)
 
-	return agent.SubAgentTask{
+	return subagent.SubAgentTask{
 		StepID:         t.ID,
 		Executor:       executor,
 		CM:             cm,
@@ -2071,11 +2073,11 @@ func (l *conductorLauncher) callerForStep(cm agent.ContextManager, stepID string
 	// Logging stays independent of step dumps: active whenever provider+logger
 	// exist, so LLM calls are logged even when dumps are disabled.
 	if l.deps.providerName != "" && l.deps.logger != nil {
-		caller = agent.NewLoggingLLMCaller(caller, l.deps.providerName, l.deps.logger)
+		caller = sdkagent.NewLoggingLLMCaller(caller, l.deps.providerName, l.deps.logger)
 	}
 	if l.deps.stepDumpTracker != nil {
 		if w := l.deps.stepDumpTracker.OpenStepDump(stepID); w != nil {
-			caller = agent.NewDumpCaller(caller, w, l.deps.logger)
+			caller = sdkagent.NewDumpCaller(caller, w, l.deps.logger)
 		}
 	}
 	return caller
@@ -2177,7 +2179,7 @@ func (l *conductorLauncher) scopePlanStepEvents(stepID, summary string) agent.Ev
 	}
 }
 
-func (l *conductorLauncher) configureExecutor(executor *agent.Executor) {
+func (l *conductorLauncher) configureExecutor(executor *sdkagent.Executor) {
 	// Subagents observe the same universal pause signal as the Conductor —
 	// a PauseSession pauses them at their own step boundary.
 	if l.deps.pauseChecker != nil {
@@ -2341,7 +2343,7 @@ func (d *delegationCatalogToolExec) CacheStrategy(ctx context.Context, name stri
 // conductorPublisher implements tools.PlanPublisher.
 type conductorPublisher struct {
 	emitter   Emitter
-	bb        orchestration.Blackboard
+	bb        conductor.Blackboard
 	plansDir  string
 	logger    *slog.Logger
 	lastMD    string // markdown from the most recent Publish call
@@ -2349,7 +2351,7 @@ type conductorPublisher struct {
 }
 
 func (p *conductorPublisher) Publish(ctx context.Context, tasks []tools.PlanTaskInput) (string, error) {
-	plan := &orchestration.Plan{}
+	plan := &conductor.Plan{}
 	for _, t := range tasks {
 		// Normalize ids/deps (TrimSpace) exactly as validation matched them, so
 		// published steps match registered ids at execution time.
@@ -2359,7 +2361,7 @@ func (p *conductorPublisher) Publish(ctx context.Context, tasks []tools.PlanTask
 				deps = append(deps, trimmed)
 			}
 		}
-		plan.Steps = append(plan.Steps, orchestration.PlanStep{
+		plan.Steps = append(plan.Steps, conductor.PlanStep{
 			ID:          strings.TrimSpace(t.ID),
 			Summary:     t.Summary,
 			Description: normalizePlanDescription(t.Description),
@@ -2388,9 +2390,9 @@ func (p *conductorPublisher) Publish(ctx context.Context, tasks []tools.PlanTask
 
 	// Emit events / set the blackboard plan only after the file is persisted —
 	// the UI must not show a plan that cannot be reviewed.
-	planEvents := make([]orchestration.PlanStepEvent, len(plan.Steps))
+	planEvents := make([]conductor.PlanStepEvent, len(plan.Steps))
 	for i, s := range plan.Steps {
-		planEvents[i] = orchestration.PlanStepEvent{ID: s.ID, Summary: s.Summary, Description: s.Description, Status: "pending", DependsOn: s.DependsOn}
+		planEvents[i] = conductor.PlanStepEvent{ID: s.ID, Summary: s.Summary, Description: s.Description, Status: "pending", DependsOn: s.DependsOn}
 	}
 	p.emitter.PlanGenerated(len(plan.Steps), planEvents)
 	p.bb.SetPlan(plan)
@@ -2441,7 +2443,7 @@ func (p *conductorPublisher) settleAbandonedPlanSteps() {
 // conductorReflectionRunner implements tools.ReflectionRunner.
 type conductorReflectionRunner struct {
 	reflector *reflector.Reflector
-	bb        orchestration.Blackboard
+	bb        conductor.Blackboard
 	emitter   Emitter
 	logger    *slog.Logger
 	traj      agent.TrajectoryStore
@@ -2551,11 +2553,11 @@ func conductorGuidanceForComplexity(complexity int) string {
 func RunConductor(
 	ctx context.Context,
 	message string,
-	bb orchestration.Blackboard,
+	bb conductor.Blackboard,
 	availableTools []sdktools.ToolDescriptor,
 	deps conductorDeps,
 	plansDir string,
-) (*orchestration.ExecutionResult, error) {
+) (*conductor.ExecutionResult, error) {
 	// planRunState is shared by publisher/launcher/lifecycle; continuable when
 	// resuming a plan with unreached steps (restored plans set nothing).
 	planState := newPlanRunState(deps.resumedWithPlan)
@@ -2625,7 +2627,7 @@ func RunConductor(
 	// the backstop).
 	ctx = tools.WithModelOverrideValidator(ctx, deps.validateModelOverride)
 	ctx = agent.WithTrajectoryStore(ctx, trajStore)
-	ctx = orchestration.WithDelegationRegistry(ctx, registry)
+	ctx = conductor.WithDelegationRegistry(ctx, registry)
 
 	// Inline-step lifecycle for update_checklist / declare_step_complete on
 	// the CONDUCTOR's own pass. Subagents get neither: subagentCtx strips
@@ -2663,7 +2665,7 @@ func RunConductor(
 	// it checks. See specs/domains/orchestration/conductor.md ("Step Limit").
 	maxSteps := complexity * stepsPerComplexity
 
-	cfg := orchestration.ConductorConfig{
+	cfg := conductor.ConductorConfig{
 		LLM:                        callerForConductor(deps),
 		Tools:                      deps.toolExec,
 		ToolRegistry:               deps.toolRegistry,
@@ -2703,13 +2705,13 @@ func RunConductor(
 	// (async delegation lifetime — see asyncBaseCtx).
 	launcher.asyncBaseCtx = ctx
 
-	conductor := orchestration.NewConductor(cfg)
-	result, err := conductor.Run(ctx, message, bb, availableTools, events, compactionStrategy)
+	eng := conductor.NewConductor(cfg)
+	result, err := eng.Run(ctx, message, bb, availableTools, events, compactionStrategy)
 	// Finish fallback: complete inline steps the Conductor never closed via
 	// declare_step_complete; skipped on a cooperative pause (NOT terminal —
 	// the plan stays resumable). See specs/domains/orchestration/conductor.md.
 	if !pausedRun(err, result) {
-		success := err == nil && result != nil && result.Status == orchestration.ExecutionStatusSuccess
+		success := err == nil && result != nil && result.Status == conductor.ExecutionStatusSuccess
 		errMsg := ""
 		if err != nil {
 			errMsg = err.Error()
@@ -2734,12 +2736,12 @@ func callerForConductor(deps conductorDeps) agent.LLMCaller {
 
 // adaptContextFactory converts the core ContextManagerFactory to the sp4rk
 // signature (core.ContextManager embeds agent.ContextManager).
-func adaptContextFactory(cf ContextManagerFactory) orchestration.ContextManagerFactory {
+func adaptContextFactory(cf ContextManagerFactory) conductor.ContextManagerFactory {
 	if cf == nil {
 		return nil
 	}
-	return func(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, pruningOverrides ...orchestration.PruningOverride) agent.ContextManager {
-		coreOverrides := make([]orchestration.PruningOverride, len(pruningOverrides))
+	return func(systemPrompt string, modelMeta llm.ModelMetadata, compactionStrategy string, pruningOverrides ...conductor.PruningOverride) agent.ContextManager {
+		coreOverrides := make([]conductor.PruningOverride, len(pruningOverrides))
 		copy(coreOverrides, pruningOverrides)
 		return cf(systemPrompt, modelMeta, compactionStrategy, coreOverrides...)
 	}
@@ -2749,7 +2751,7 @@ func adaptContextFactory(cf ContextManagerFactory) orchestration.ContextManagerF
 // delegates to RunConductor (HandleMessage + Resume). conversationHistory is
 // the prior dialogue (nil on Resume); forceCompactionStrategy and
 // resumedWithPlan thread the one-shot resume requests (see their deps docs).
-func (o *Orchestrator) runConductor(ctx context.Context, message string, bb orchestration.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, resumeSteps []agent.Step, contentBlocks []llm.ContentBlock, nudge, forceCompactionStrategy string, resumedWithPlan bool) (*orchestration.ExecutionResult, error) {
+func (o *Orchestrator) runConductor(ctx context.Context, message string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, resumeSteps []agent.Step, contentBlocks []llm.ContentBlock, nudge, forceCompactionStrategy string, resumedWithPlan bool) (*conductor.ExecutionResult, error) {
 	deps := o.buildConductorDeps(conversationHistory, resumeSteps)
 	deps.contentBlocks = contentBlocks
 	deps.nudge = nudge
@@ -2830,7 +2832,7 @@ func (o *Orchestrator) buildConductorDeps(conversationHistory []llm.Message, res
 type inlineStepLifecycle struct {
 	emitter Emitter
 	scoper  CurrentStepScopable // nil if emitter doesn't support dynamic scoping
-	bb      orchestration.Blackboard
+	bb      conductor.Blackboard
 	// Shared planRunState: completeAll must not synthesize terminal events for
 	// a restored plan on a plan-less continuation; nil only in direct test
 	// construction (planDeclaredInRun fallback).
@@ -2841,7 +2843,7 @@ type inlineStepLifecycle struct {
 	completed map[string]bool      // stepIDs that already reached PlanStepComplete
 }
 
-func newInlineStepLifecycle(emitter Emitter, bb orchestration.Blackboard) *inlineStepLifecycle {
+func newInlineStepLifecycle(emitter Emitter, bb conductor.Blackboard) *inlineStepLifecycle {
 	scoper, _ := emitter.(CurrentStepScopable)
 	return &inlineStepLifecycle{
 		emitter:   emitter,
@@ -3084,7 +3086,7 @@ func (l *inlineStepLifecycle) completeAll(success bool, errMsg string) {
 
 // lookupStepDesc returns the description and summary for a step ID from the
 // blackboard's plan, or empty strings if the step is not found.
-func lookupStepDesc(bb orchestration.Blackboard, stepID string) (desc, summary string) {
+func lookupStepDesc(bb conductor.Blackboard, stepID string) (desc, summary string) {
 	if bb == nil {
 		return
 	}
@@ -3101,7 +3103,7 @@ func lookupStepDesc(bb orchestration.Blackboard, stepID string) (desc, summary s
 }
 
 // planStepExists reports whether stepID matches a step in the declared plan.
-func planStepExists(bb orchestration.Blackboard, stepID string) bool {
+func planStepExists(bb conductor.Blackboard, stepID string) bool {
 	if bb == nil {
 		return false
 	}

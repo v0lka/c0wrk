@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/core/goal"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // --- propose_goal tests ---

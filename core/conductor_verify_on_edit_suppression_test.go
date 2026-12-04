@@ -5,9 +5,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // #7 regression: verify-on-edit must be suppressed for the subagent executors
@@ -18,14 +18,14 @@ import (
 // while launcher.deps.verifyOnEdit stayed armed, and every delegated subagent
 // executed the user-configured verification command.
 
-// countingVerifyRunner is a spy agent.EditVerifyRunner recording invocations.
+// countingVerifyRunner is a spy sdkagent.EditVerifyRunner recording invocations.
 type countingVerifyRunner struct {
 	calls atomic.Int32
 }
 
-func (c *countingVerifyRunner) Run(ctx context.Context) agent.EditVerifyResult {
+func (c *countingVerifyRunner) Run(ctx context.Context) sdkagent.EditVerifyResult {
 	c.calls.Add(1)
-	return agent.EditVerifyResult{}
+	return sdkagent.EditVerifyResult{}
 }
 
 // specializedPromptFactory is any non-nil SystemPromptFactory — its mere

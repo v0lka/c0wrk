@@ -257,7 +257,7 @@ describe('SessionList', () => {
   })
 })
 
-describe('SessionList export/import (experimental gate, ADR-140)', () => {
+describe('SessionList export/import (experimental gate, ADR-143)', () => {
   it('gate on: every row — active and archived — offers the Export hover action', async () => {
     useExperimentalStore.setState({ enabled: true })
     useProjectStore.setState({ projects: [NO_PROJECT], activeProjectId: NO_PROJECT.id })

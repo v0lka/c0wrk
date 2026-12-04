@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // Per-kind llm.service_models override coverage for the seven one-shot service

@@ -82,14 +82,15 @@ else
 	WAILS_TAGS :=
 endif
 
-# Mid-cycle cross-repo development (ADR-031): a gitignored go.work at the repo
-# root routes sp4rk imports to the local ../sp4rk checkout. `wails build` /
-# `wails dev` run `go mod tidy` before generating bindings, and tidy IGNORES
-# the workspace — it would try to resolve packages that exist only in the
-# unpublished sp4rk tree from the module proxy and fail the build. While
-# go.work exists, skip the tidy step (wails -m); workspace resolution covers
-# the actual compile. Release flow (no go.work, sp4rk pinned in go.mod) keeps
-# the default tidy behavior, and CI (no go.work) is unaffected.
+# Mid-cycle cross-repo development (ADR-031, as amended by ADR-142 for the
+# engine fork): a gitignored go.work at the repo root routes fl1nt imports to
+# the local ../fl1nt checkout. `wails build` / `wails dev` run `go mod tidy`
+# before generating bindings, and tidy IGNORES the workspace — it would try
+# to resolve packages that exist only in the unpublished fl1nt tree from the
+# module proxy and fail the build. While go.work exists, skip the tidy step
+# (wails -m); workspace resolution covers the actual compile. Release flow
+# (no go.work, fl1nt pinned in go.mod) keeps the default tidy behavior, and
+# CI (no go.work) is unaffected.
 WAILS_MOD_FLAG := $(if $(wildcard go.work),-m,)
 
 # Application icon staged for `wails build`. Wails always reads the app icon
@@ -674,29 +675,29 @@ clean:
 	rm -rf build/bin .cache frontend/dist
 	@echo "All build artifacts removed"
 
-# --- sp4rk dependency ------------------------------------------------------------
+# --- fl1nt dependency ------------------------------------------------------------
 
-# sp4rk SDK module path and its public VCS remote. The remote is queried
+# fl1nt primitives module path and its public VCS remote. The remote is queried
 # directly (git ls-remote) to discover the latest commit WITHOUT requiring a
-# local checkout — the sibling ../sp4rk clone is optional and may be absent.
+# local checkout — the sibling ../fl1nt clone is optional and may be absent.
 # Override the remote for a fork:
-#   make bump SP4RK_REMOTE=https://github.com/yourfork/sp4rk
-SP4RK_MODULE := github.com/v0lka/sp4rk
-SP4RK_REMOTE ?= https://github.com/v0lka/sp4rk
+#   make bump FL1NT_REMOTE=https://github.com/yourfork/fl1nt
+FL1NT_MODULE := github.com/v0lka/fl1nt
+FL1NT_REMOTE ?= https://github.com/v0lka/fl1nt
 
-# Bump the sp4rk dependency pseudo-version to the latest commit of its remote
+# Bump the fl1nt dependency pseudo-version to the latest commit of its remote
 # repository. The commit is resolved directly from the remote (git ls-remote
 # HEAD), so NO local checkout is needed. GOWORK=off forces resolution from the
 # module source (proxy/VCS) instead of the local workspace replacement defined
 # in the local go.work (repo root, gitignored).
 bump:
 	@set -eu; \
-	COMMIT=$$(git ls-remote $(SP4RK_REMOTE) HEAD | awk '{print $$1}'); \
+	COMMIT=$$(git ls-remote $(FL1NT_REMOTE) HEAD | awk '{print $$1}'); \
 	if [ -z "$$COMMIT" ]; then \
-		echo "bump: could not resolve HEAD from $(SP4RK_REMOTE)" >&2; \
-		echo "      check network access or override: make bump SP4RK_REMOTE=<url>" >&2; \
+		echo "bump: could not resolve HEAD from $(FL1NT_REMOTE)" >&2; \
+		echo "      check network access or override: make bump FL1NT_REMOTE=<url>" >&2; \
 		exit 1; \
 	fi; \
-	echo "Bumping $(SP4RK_MODULE) to $$COMMIT ($(SP4RK_REMOTE) HEAD) ..."; \
-	GOWORK=off go get $(SP4RK_MODULE)@$$COMMIT; \
+	echo "Bumping $(FL1NT_MODULE) to $$COMMIT ($(FL1NT_REMOTE) HEAD) ..."; \
+	GOWORK=off go get $(FL1NT_MODULE)@$$COMMIT; \
 	GOWORK=off go mod tidy

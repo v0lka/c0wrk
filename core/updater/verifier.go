@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // ErrChecksumMismatch: the archive's digest differs from its SHA256SUMS entry —

@@ -2,7 +2,7 @@ package config
 
 import (
 	"fmt"
-	"github.com/v0lka/sp4rk/pathutil"
+	"github.com/v0lka/fl1nt/pathutil"
 	"path/filepath"
 	"testing"
 )

@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/c0wrk/core/router"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // opRecorder records the relative order of Conductor-triggered context
@@ -89,7 +89,7 @@ func (m *resumeCompactionCM) Compact(_ context.Context) *agent.CompactionResult 
 func newResumeCompactionOrchestrator(t *testing.T, rec *opRecorder, emitter *spyEmitter, cmOut **resumeCompactionCM, strategyOut *string) *Orchestrator {
 	t.Helper()
 	registry := createTestRegistry()
-	cf := func(systemPrompt string, _ llm.ModelMetadata, strategy string, _ ...orchestration.PruningOverride) ContextManager {
+	cf := func(systemPrompt string, _ llm.ModelMetadata, strategy string, _ ...conductor.PruningOverride) ContextManager {
 		cm := &resumeCompactionCM{
 			mockContextManager: mockContextManager{systemPrompt: systemPrompt},
 			rec:                rec,
@@ -108,7 +108,7 @@ func newResumeCompactionOrchestrator(t *testing.T, rec *opRecorder, emitter *spy
 		return executorFinishResponse("resumed after compaction"), nil
 	}}
 	return NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
-		Router:         newCoreRouter(mockLLM, 5),
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
 		ToolExec:       registry,
 		ToolRegistry:   registry,
@@ -133,7 +133,7 @@ func TestResume_RequestedCompaction_CompactsBeforeFirstLLMCall(t *testing.T) {
 	var strategy string
 	orch := newResumeCompactionOrchestrator(t, rec, emitter, &cm, &strategy)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("long running task")
 
 	const userStrategy = "hierarchical"
@@ -202,7 +202,7 @@ func TestResume_WithoutRequestedCompaction_NoStartCompaction(t *testing.T) {
 	emitter := &spyEmitter{}
 	orch := newResumeCompactionOrchestrator(t, rec, emitter, nil, nil)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("plain resume")
 
 	steps := resumeStepsFixture(2)
@@ -293,12 +293,12 @@ func (r *twoTurnDepsRecorder) run(
 	ctx context.Context,
 	turn int,
 	_ string,
-	_ orchestration.Blackboard,
+	_ conductor.Blackboard,
 	_ []sdktools.ToolDescriptor,
 	_ string,
 	_ []llm.Message,
 	deps conductorDeps,
-) (int, *orchestration.ExecutionResult, error) {
+) (int, *conductor.ExecutionResult, error) {
 	r.mu.Lock()
 	r.turnDeps = append(r.turnDeps, deps)
 	r.turnNums = append(r.turnNums, turn)
@@ -306,9 +306,9 @@ func (r *twoTurnDepsRecorder) run(
 	r.mu.Unlock()
 
 	if first {
-		return 2, &orchestration.ExecutionResult{}, nil // step-limited working turn
+		return 2, &conductor.ExecutionResult{}, nil // step-limited working turn
 	}
-	return 2, &orchestration.ExecutionResult{Status: orchestration.ExecutionStatusSuccess, Output: "goal met"}, nil
+	return 2, &conductor.ExecutionResult{Status: conductor.ExecutionStatusSuccess, Output: "goal met"}, nil
 }
 
 func (r *twoTurnDepsRecorder) depsPerTurn() []conductorDeps {
@@ -335,7 +335,7 @@ func TestResumeGoalLoop_ForcedCompactionFirstTurnOnly(t *testing.T) {
 		TurnCount: 1,
 		CreatedAt: time.Now(),
 	}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	routing := &router.RoutingDecision{Domain: "general", Complexity: 3}
 
 	seedSteps := resumeStepsFixture(2)

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // ErrMCPAuthorizationState marks a failed durable authorization-state
@@ -17,7 +17,7 @@ var ErrMCPAuthorizationState = errors.New("MCP authorization state unavailable; 
 
 // prepareTaskMCP resolves durable task intent and snapshots current modes
 // before execution; the context is shared by the resume wave and main loop.
-func (o *Orchestrator) prepareTaskMCP(ctx context.Context, bb orchestration.Blackboard, extra []string) (context.Context, error) {
+func (o *Orchestrator) prepareTaskMCP(ctx context.Context, bb conductor.Blackboard, extra []string) (context.Context, error) {
 	taskID := ""
 	if pbb, ok := bb.(PersistableBlackboard); ok {
 		taskID = pbb.TaskID()

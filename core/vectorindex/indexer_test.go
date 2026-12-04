@@ -17,7 +17,7 @@ import (
 
 	chromem "github.com/philippgille/chromem-go"
 
-	"github.com/v0lka/sp4rk/ignore"
+	"github.com/v0lka/fl1nt/ignore"
 )
 
 // testIgnoreChecker builds an ignore resolver for root, failing the test on

@@ -9,14 +9,14 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/prompts"
+	"github.com/v0lka/c0wrk/core/router"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/memory"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/memory"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // posturePinningFactory builds a real orchestrator whose CoreToolRegistry is
@@ -25,13 +25,13 @@ import (
 // pinned posture. A router is wired so the fresh-send path runs end-to-end;
 // the resume path never routes, so the same factory serves both tests.
 func posturePinningFactory(caller agent.LLMCaller, shared *coretools.ToolRegistry, out **coretools.ToolRegistry) OrchestratorFactory {
-	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	return func(emitter core.Emitter, _ *slog.Logger, _ string, _ string, _ core.BlackboardFactory, _ io.Writer, _ *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		registry := sdktools.NewToolRegistry()
 		coreReg := shared.Clone()
 		if out != nil {
 			*out = coreReg
 		}
-		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) core.ContextManager {
+		cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) core.ContextManager {
 			cw := memory.NewContextWindow(memory.ContextWindowConfig{
 				SystemPrompt: systemPrompt,
 				ModelMeta:    llm.ModelMetadata{ContextWindow: 128000, OutputLimit: 4096},

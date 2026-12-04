@@ -15,9 +15,9 @@ import (
 	"strings"
 
 	"github.com/v0lka/c0wrk/internal/sysproc"
-	"github.com/v0lka/sp4rk/pathutil"
+	"github.com/v0lka/fl1nt/pathutil"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // InstallResult reports the outcome of a tool installation step.

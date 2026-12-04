@@ -18,9 +18,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // ── §6.4 control audit: LIVE strict-judge corpus run (manual, never CI) ───
@@ -269,7 +269,7 @@ func liveDecisionChannel(r liveCorpusRecord) string {
 // REAL strict judge (the production NewToolJudgeFromConfig binding) instead of
 // the stub. Everything else — group policies, silent posture, inert tools,
 // decision recorder — is identical to the CI replay.
-func newCorpusLiveRegistries(t *testing.T, judge *sdktools.ToolJudge, bash *builtins.BashExecTool, read *builtins.ReadFileTool) (judgeReg, allowReg *ToolRegistry, judgeRec, allowRec *autonomyDecisionRecorder) {
+func newCorpusLiveRegistries(t *testing.T, judge *ToolJudge, bash *builtins.BashExecTool, read *builtins.ReadFileTool) (judgeReg, allowReg *ToolRegistry, judgeRec, allowRec *autonomyDecisionRecorder) {
 	t.Helper()
 
 	build := func(mode string) (*ToolRegistry, *autonomyDecisionRecorder) {
@@ -294,7 +294,7 @@ func newCorpusLiveRegistries(t *testing.T, judge *sdktools.ToolJudge, bash *buil
 // production, no shell-variable binding) — the ONLY difference is that no stub
 // verdict is scripted: the registry's own silent terminal consults the live
 // strict judge.
-func replayCorpusLive(t *testing.T, cases []silentCorpusCase, judge *sdktools.ToolJudge, counter *liveCallCounter) (corpusReplayOutcome, []liveCorpusRecord) {
+func replayCorpusLive(t *testing.T, cases []silentCorpusCase, judge *ToolJudge, counter *liveCallCounter) (corpusReplayOutcome, []liveCorpusRecord) {
 	t.Helper()
 
 	bash, err := builtins.NewBashExecTool(nil)
@@ -474,7 +474,7 @@ func TestSilentCorpus_LiveJudge(t *testing.T) {
 
 	counter := &liveCallCounter{router: router}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	judge := sdktools.NewToolJudgeFromConfig(sdktools.JudgeConfig{
+	judge := NewToolJudgeFromConfig(JudgeConfig{
 		Caller:       counter,
 		MaxCacheSize: 1000,
 	}, logger)

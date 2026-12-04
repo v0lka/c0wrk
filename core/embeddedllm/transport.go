@@ -19,7 +19,7 @@ import (
 // OpenAI-compatible endpoint, and — with the idle unload armed — that endpoint
 // is usually NOT listening. EnsureLoadedTransport is installed on that one
 // provider entry (through llm.ProviderEntry.HTTPClient, the same hook
-// core/llmtls uses) and makes the model resident before the request is sent,
+// fl1nt/llmtls uses) and makes the model resident before the request is sent,
 // then restarts the idle budget when the response completes.
 //
 // Three properties are load-bearing: the wait is BOUNDED per waiter and never

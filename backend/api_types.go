@@ -3,7 +3,7 @@ package backend
 import (
 	"github.com/v0lka/c0wrk/core/vectorindex"
 	"github.com/v0lka/c0wrk/core/workspace"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // ConfigResponse is the typed response for GetConfig, with sanitized (masked) API keys.
@@ -741,6 +741,13 @@ type VectorIndexStatus struct {
 	Branch       string   `json:"branch"`
 	Phase        string   `json:"phase"`   // "both" | "embedding" | "lexical" | "open" (the ADR-064 pre-open `loading` state)
 	Indices      []string `json:"indices"` // e.g. ["vector", "lexical"
+
+	// Legs is the search-path DEGRADE fuse state (ADR-140): the disabled
+	// lexical search legs of the focus root with the human-readable damage
+	// cause that exhausted each store's healing budget. Present only while
+	// a leg is actually disabled — absence means every leg is alive, so a
+	// healthy status stays byte-identical to the pre-ADR-140 payload.
+	Legs *vectorindex.SearchLegHealth `json:"legs,omitempty"`
 
 	// ExecutionProvider / RequestedExecutionProvider / ProviderFallbackReason /
 	// CUDAVerified / OVDevice / DeviceID mirror VectorEmbedderInfo field for

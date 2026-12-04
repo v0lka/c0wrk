@@ -8,13 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/skills"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/skills"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // --- Helpers ---
@@ -28,7 +29,7 @@ func testAgentProfile(body string, md agents.AgentMetadata) *agents.Agent {
 // systemPrompt it was called with, so a test can assert the prompt handed to
 // buildSubAgentTask. It returns a mockContextManager (which is SetTask-aware).
 func captureContextFactory(captured *string) ContextManagerFactory {
-	return func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	return func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		if captured != nil {
 			*captured = systemPrompt
 		}
@@ -318,7 +319,7 @@ func TestBuildSubAgentTask_AgentNameInTaskDesc(t *testing.T) {
 func TestModelOverrideCaller_AgentProfileModel(t *testing.T) {
 	inner := &mockLLMCaller{}
 	const override = "claude-haiku-4"
-	caller := agent.NewModelOverrideCaller(inner, override)
+	caller := sdkagent.NewModelOverrideCaller(inner, override)
 
 	// Empty request model is filled by the override.
 	if _, err := caller.Call(context.Background(), llm.ChatRequest{}); err != nil {
@@ -341,7 +342,7 @@ func TestModelOverrideCaller_AgentProfileModel(t *testing.T) {
 // empty-model behavior, not delegation's task/profile/session resolution.
 func TestModelOverrideCaller_EmptyModelIsNoOp(t *testing.T) {
 	inner := &mockLLMCaller{}
-	got := agent.NewModelOverrideCaller(inner, "")
+	got := sdkagent.NewModelOverrideCaller(inner, "")
 	if got != inner {
 		t.Fatalf("empty model must return inner unchanged (no-op)")
 	}

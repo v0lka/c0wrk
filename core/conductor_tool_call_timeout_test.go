@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdkagent "github.com/v0lka/c0wrk/core/executor"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // TestConfigureExecutor_WiresToolCallTimeout proves the configured
@@ -42,7 +43,7 @@ func TestConfigureExecutor_WiresToolCallTimeout(t *testing.T) {
 		},
 	}
 
-	executor := agent.NewExecutor(caller, blocking, 5, agent.WithTokenCounter(llm.NewSimpleTokenCounter()))
+	executor := sdkagent.NewExecutor(caller, blocking, 5, sdkagent.WithTokenCounter(llm.NewSimpleTokenCounter()))
 	l := &conductorLauncher{deps: conductorDeps{toolCallTimeout: 50 * time.Millisecond}}
 	l.configureExecutor(executor)
 

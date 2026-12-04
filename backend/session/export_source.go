@@ -15,7 +15,7 @@ import (
 // is one consistent read). Nil skips review.
 type ExportReviewReader func(ctx context.Context, tx *sql.Tx, sessionID string) (*sessionexport.ReviewSnapshot, error)
 
-// ExportSnapshot assembles the ADR-140 snapshot of one session: the
+// ExportSnapshot assembles the ADR-143 snapshot of one session: the
 // fork-parity tables always, the optional tables per opts. review supplies
 // the review-store part on the export's read transaction (nil skips review).
 // All reads run in one transaction (fork parity): the header and the
@@ -23,7 +23,7 @@ type ExportReviewReader func(ctx context.Context, tx *sql.Tx, sessionID string) 
 // not tear the export between the session row and the child tables. Row
 // identities the importer re-mints are dropped here; message source ids
 // travel for the bookmark event-key remap. See
-// specs/decisions/140-session-export-import.md.
+// specs/decisions/143-session-export-import.md.
 func (s *SQLiteSessionStore) ExportSnapshot(ctx context.Context, sessionID string, opts sessionexport.Options, review ExportReviewReader) (*sessionexport.Snapshot, error) {
 	snap := &sessionexport.Snapshot{Manifest: sessionexport.Manifest{Options: opts}}
 

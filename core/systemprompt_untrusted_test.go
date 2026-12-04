@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agents"
+	"github.com/v0lka/fl1nt/agents"
 )
 
 // The untrusted-content boundary family: every system-prompt builder that

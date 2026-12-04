@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/v0lka/sp4rk/pathutil"
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 // mntLocal mirrors Darwin's MNT_LOCAL (sys/mount.h): "filesystem is stored

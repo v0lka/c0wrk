@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/core/sdd"
-	"github.com/v0lka/sp4rk/skills"
+	"github.com/v0lka/fl1nt/skills"
 )
 
 // writeTestSkill creates <dir>/<name>/SKILL.md with a minimal valid frontmatter

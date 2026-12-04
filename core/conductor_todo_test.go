@@ -4,15 +4,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/fl1nt/agent"
 )
 
 func TestInlineStepLifecycle_OnChecklistUpdate_EmitsStepTodoUpdateAndInferredPlanStepStart(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{
 			{ID: "step_1", Summary: "Do thing", Description: "Do the thing well"},
 		},
 	})
@@ -62,9 +62,9 @@ func TestInlineStepLifecycle_OnChecklistUpdate_EmitsStepTodoUpdateAndInferredPla
 
 func TestInlineStepLifecycle_OnChecklistUpdate_PlanStepStartEmittedOncePerStep(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -84,7 +84,7 @@ func TestInlineStepLifecycle_OnChecklistUpdate_PlanStepStartEmittedOncePerStep(t
 
 func TestInlineStepLifecycle_OnChecklistUpdate_StandaloneEmitsOnlyStepTodoUpdate(t *testing.T) {
 	emitter := &mockEmitter{}
-	lc := newInlineStepLifecycle(emitter, orchestration.NewMapBlackboard())
+	lc := newInlineStepLifecycle(emitter, conductor.NewMapBlackboard())
 
 	// Empty stepID = standalone checklist (Conductor without a plan).
 	lc.onChecklistUpdate("", []agent.TodoItem{
@@ -110,9 +110,9 @@ func TestInlineStepLifecycle_OnChecklistUpdate_StandaloneEmitsOnlyStepTodoUpdate
 
 func TestInlineStepLifecycle_CompleteStep_EmitsPlanStepComplete(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_2", Summary: "Finish", Description: "Finish it"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_2", Summary: "Finish", Description: "Finish it"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -135,9 +135,9 @@ func TestInlineStepLifecycle_CompleteStep_EmitsPlanStepComplete(t *testing.T) {
 
 func TestInlineStepLifecycle_CompleteStep_StartedStepReportsNonZeroDuration(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -157,9 +157,9 @@ func TestInlineStepLifecycle_CompleteStep_StartedStepReportsNonZeroDuration(t *t
 
 func TestInlineStepLifecycle_CompleteStep_NeverStartedStepReportsZeroDuration(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -178,9 +178,9 @@ func TestInlineStepLifecycle_CompleteStep_NeverStartedStepReportsZeroDuration(t 
 
 func TestInlineStepLifecycle_CompleteAll_StartedStepReportsNonZeroDuration(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -200,7 +200,7 @@ func TestInlineStepLifecycle_CompleteAll_StartedStepReportsNonZeroDuration(t *te
 
 func TestInlineStepLifecycle_CompleteStep_UnknownStepNotInPlanIsNoop(t *testing.T) {
 	emitter := &mockEmitter{}
-	lc := newInlineStepLifecycle(emitter, orchestration.NewMapBlackboard())
+	lc := newInlineStepLifecycle(emitter, conductor.NewMapBlackboard())
 
 	// Complete a step that is not in any declared plan — should be a no-op
 	// (no plan panel entry to update, nothing to synthesize).
@@ -216,9 +216,9 @@ func TestInlineStepLifecycle_CompleteStep_UnknownStepNotInPlanIsNoop(t *testing.
 
 func TestInlineStepLifecycle_CompleteStep_NotStartedInPlanSynthesizesStartAndComplete(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_4", Summary: "Verify build", Description: "Verify build, tests, lint"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_4", Summary: "Verify build", Description: "Verify build, tests, lint"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -257,9 +257,9 @@ func TestInlineStepLifecycle_CompleteStep_NotStartedInPlanSynthesizesStartAndCom
 
 func TestInlineStepLifecycle_CompleteStep_NotStartedThenCompleteAllDoesNotDoubleComplete(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_4", Summary: "Verify", Description: "Verify"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_4", Summary: "Verify", Description: "Verify"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -277,9 +277,9 @@ func TestInlineStepLifecycle_CompleteStep_NotStartedThenCompleteAllDoesNotDouble
 
 func TestInlineStepLifecycle_CompleteAll_AutoCompletesRemainingSteps(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{
 			{ID: "step_1", Summary: "A", Description: "A"},
 			{ID: "step_2", Summary: "B", Description: "B"},
 		},
@@ -302,9 +302,9 @@ func TestInlineStepLifecycle_CompleteAll_AutoCompletesRemainingSteps(t *testing.
 
 func TestInlineStepLifecycle_CompleteAll_AfterExplicitCompleteIsNoop(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "A", Description: "A"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "A", Description: "A"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -319,9 +319,9 @@ func TestInlineStepLifecycle_CompleteAll_AfterExplicitCompleteIsNoop(t *testing.
 
 func TestInlineStepLifecycle_CompleteAll_AutoCompletesNeverStartedPlanSteps(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{
 			{ID: "step_1", Summary: "A", Description: "Desc A"},
 			{ID: "step_2", Summary: "B", Description: "Desc B"},
 			{ID: "step_3", Summary: "C", Description: "Desc C"},
@@ -362,9 +362,9 @@ func TestInlineStepLifecycle_CompleteAll_AutoCompletesNeverStartedPlanSteps(t *t
 
 func TestInlineStepLifecycle_CompleteAll_MixedStartedAndNeverStartedSteps(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{
 			{ID: "step_1", Summary: "A", Description: "A"},
 			{ID: "step_2", Summary: "B", Description: "B"},
 			{ID: "step_3", Summary: "C", Description: "C"},
@@ -399,9 +399,9 @@ func TestInlineStepLifecycle_CompleteAll_MixedStartedAndNeverStartedSteps(t *tes
 
 func TestInlineStepLifecycle_CompleteAll_PropagatesErrorMessageOnFailure(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "A", Description: "A"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "A", Description: "A"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -422,9 +422,9 @@ func TestInlineStepLifecycle_CompleteAll_PropagatesErrorMessageOnFailure(t *test
 
 func TestInlineStepLifecycle_OnChecklistUpdate_AfterCompleteDoesNotRestart(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -444,7 +444,7 @@ func TestInlineStepLifecycle_OnChecklistUpdate_AfterCompleteDoesNotRestart(t *te
 }
 
 func TestInlineStepLifecycle_NilEmitterIsSafe(t *testing.T) {
-	lc := newInlineStepLifecycle(nil, orchestration.NewMapBlackboard())
+	lc := newInlineStepLifecycle(nil, conductor.NewMapBlackboard())
 	lc.onChecklistUpdate("step_1", []agent.TodoItem{{Text: "A"}})
 	lc.completeStep("step_1", true, "")
 	lc.completeAll(true, "")
@@ -479,9 +479,9 @@ func TestSubagentTodoCallback_EmitsOnlyStepTodoUpdate(t *testing.T) {
 
 func TestInlineStepLifecycle_OnChecklistUpdate_SetsCurrentStepIDBeforePlanStepStart(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -505,9 +505,9 @@ func TestInlineStepLifecycle_OnChecklistUpdate_SetsCurrentStepIDBeforePlanStepSt
 
 func TestInlineStepLifecycle_OnChecklistUpdate_SecondUpdateDoesNotResetScope(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -523,7 +523,7 @@ func TestInlineStepLifecycle_OnChecklistUpdate_SecondUpdateDoesNotResetScope(t *
 
 func TestInlineStepLifecycle_OnChecklistUpdate_StandaloneDoesNotSetScope(t *testing.T) {
 	emitter := &mockEmitter{}
-	lc := newInlineStepLifecycle(emitter, orchestration.NewMapBlackboard())
+	lc := newInlineStepLifecycle(emitter, conductor.NewMapBlackboard())
 
 	lc.onChecklistUpdate("", []agent.TodoItem{{Text: "Standalone", Checked: false}})
 
@@ -534,9 +534,9 @@ func TestInlineStepLifecycle_OnChecklistUpdate_StandaloneDoesNotSetScope(t *test
 
 func TestInlineStepLifecycle_CompleteStep_ClearsCurrentStepID(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "S", Description: "D"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -562,9 +562,9 @@ func TestInlineStepLifecycle_CompleteStep_ClearsCurrentStepID(t *testing.T) {
 
 func TestInlineStepLifecycle_CompleteStep_NotStartedInPlanStillClearsScope(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_4", Summary: "V", Description: "V"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_4", Summary: "V", Description: "V"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -582,9 +582,9 @@ func TestInlineStepLifecycle_CompleteStep_NotStartedInPlanStillClearsScope(t *te
 
 func TestInlineStepLifecycle_CompleteAll_ClearsCurrentStepID(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{{ID: "step_1", Summary: "A", Description: "A"}},
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{{ID: "step_1", Summary: "A", Description: "A"}},
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
@@ -603,9 +603,9 @@ func TestInlineStepLifecycle_CompleteAll_ClearsCurrentStepID(t *testing.T) {
 
 func TestInlineStepLifecycle_StepTransition_UpdatesScopePerStep(t *testing.T) {
 	emitter := &mockEmitter{}
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{
-		Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{
+		Steps: []conductor.PlanStep{
 			{ID: "step_1", Summary: "A", Description: "A"},
 			{ID: "step_2", Summary: "B", Description: "B"},
 		},
@@ -732,7 +732,7 @@ func TestInlineStepLifecycle_OnChecklistUpdate_StandaloneSetsFlag(t *testing.T) 
 
 	// Empty step_id → flag set.
 	ps := newPlanRunState(false)
-	lc := newInlineStepLifecycle(emitter, orchestration.NewMapBlackboard())
+	lc := newInlineStepLifecycle(emitter, conductor.NewMapBlackboard())
 	lc.planState = ps
 	lc.onChecklistUpdate("", []agent.TodoItem{{Text: "Standalone", Checked: false}})
 	if !ps.hasStandaloneChecklist() {
@@ -741,7 +741,7 @@ func TestInlineStepLifecycle_OnChecklistUpdate_StandaloneSetsFlag(t *testing.T) 
 
 	// Step-scoped update → flag untouched.
 	ps2 := newPlanRunState(false)
-	lc2 := newInlineStepLifecycle(emitter, orchestration.NewMapBlackboard())
+	lc2 := newInlineStepLifecycle(emitter, conductor.NewMapBlackboard())
 	lc2.planState = ps2
 	lc2.onChecklistUpdate("step_1", []agent.TodoItem{{Text: "Step", Checked: false}})
 	if ps2.hasStandaloneChecklist() {
@@ -749,7 +749,7 @@ func TestInlineStepLifecycle_OnChecklistUpdate_StandaloneSetsFlag(t *testing.T) 
 	}
 
 	// Nil planState must not panic (direct construction path).
-	lc3 := newInlineStepLifecycle(emitter, orchestration.NewMapBlackboard())
+	lc3 := newInlineStepLifecycle(emitter, conductor.NewMapBlackboard())
 	lc3.onChecklistUpdate("", []agent.TodoItem{{Text: "Standalone", Checked: false}})
 }
 
@@ -762,7 +762,7 @@ func TestInlineStepLifecycle_OnChecklistUpdate_StandaloneSetsFlag(t *testing.T) 
 func TestChecklistGuard_StandaloneBeforeDeclareThenDeclareScenario(t *testing.T) {
 	emitter := &mockEmitter{}
 	ps := newPlanRunState(false)
-	lc := newInlineStepLifecycle(emitter, orchestration.NewMapBlackboard())
+	lc := newInlineStepLifecycle(emitter, conductor.NewMapBlackboard())
 	lc.planState = ps
 	guard := newChecklistGuard(ps)
 

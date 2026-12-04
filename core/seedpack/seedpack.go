@@ -24,7 +24,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // VersionFile is the sidecar marker filename whose presence identifies a

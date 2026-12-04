@@ -2,15 +2,15 @@
 
 ## Purpose
 
-c0wrk wires sp4rk's context-management engine into the orchestration cycle: it selects a compaction strategy per routing domain, configures fill thresholds, and persists blackboard state across sessions. The `ContextWindow`, compaction strategies, tool-output pruning, history mutation, and untrusted-content wrapping are **sp4rk engine** primitives — see [the sp4rk memory spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/README.md) and [the sp4rk compaction spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/compaction.md).
+c0wrk wires fl1nt's context-management engine into the orchestration cycle: it selects a compaction strategy per routing domain, configures fill thresholds, and persists blackboard state across sessions. The `ContextWindow`, compaction strategies, tool-output pruning, history mutation, and untrusted-content wrapping are **fl1nt** primitives — see [the fl1nt memory spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/memory/README.md) and [the fl1nt compaction spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/memory/compaction.md).
 
 ## Key Files
 
-- `core/builder.go` — `buildContextFactory` constructs the `ContextManagerFactory` closure: builds a `github.com/v0lka/sp4rk/agent.ContextManager` (backed by a sp4rk `ContextWindow`) per executor, selecting the compaction strategy passed in by the caller
+- `core/builder.go` — `buildContextFactory` constructs the `ContextManagerFactory` closure: builds a `github.com/v0lka/fl1nt/agent.ContextManager` (backed by a fl1nt `ContextWindow`) per executor, selecting the compaction strategy passed in by the caller
 - `core/conductor.go` — `compactionStrategyForDomain(domain, complexity)` maps the router's `routing.Domain` + complexity to a compaction strategy (see the table below); the resulting strategy is passed into the context factory
 - `backend/session/persistent_blackboard.go` — `PersistentBlackboard` (SQLite-backed Blackboard for c0wrk persistence/restore) — see [blackboard.md](blackboard.md)
 
-Engine files (`github.com/v0lka/sp4rk/memory/context.go`, `compaction*.go`, `steps.go`) and the `ContextWindow` struct are documented in [the sp4rk memory spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/README.md).
+Engine files (`github.com/v0lka/fl1nt/memory/context.go`, `compaction*.go`, `steps.go`) and the `ContextWindow` struct are documented in [the fl1nt memory spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/memory/README.md).
 
 ## Domain → Strategy Mapping (c0wrk consumption)
 
@@ -28,7 +28,7 @@ Any unrecognized domain (including `code` and `mixed`) falls back to `sliding_wi
 
 ## Flow
 
-The fill-check ladder is engine behavior (see the sp4rk memory spec); c0wrk only configures the thresholds. `CheckFill` maps the fill % to a status; `compact`, `warning` and `emergency` run the same `cw.Compact` (strategy compaction), while `reject` allows ONE reactive `cw.Compact` attempt and fails the run when the next check still rejects:
+The fill-check ladder is engine behavior (see the fl1nt memory spec); c0wrk only configures the thresholds. `CheckFill` maps the fill % to a status; `compact`, `warning` and `emergency` run the same `cw.Compact` (strategy compaction), while `reject` allows ONE reactive `cw.Compact` attempt and fails the run when the next check still rejects:
 
 ```
 Executor calls LLM → response tokens counted → ContextWindow CheckFill():
@@ -43,13 +43,13 @@ Executor calls LLM → response tokens counted → ContextWindow CheckFill():
                  compaction attempt
 ```
 
-Tool-output pruning is a SEPARATE mechanism, independent of `CheckFill`: on every `BuildPrompt`, once fill reaches `toolOutputPruning.thresholdPercent` (default 50), tool outputs beyond `keepLastN` are replaced with a placeholder (protected tools are never pruned). History mutation runs unconditionally on every `BuildPrompt`. Both advance their boundaries in K-step cohorts (`executor.historyMutation.cohortSize`, default 5): between cohort boundaries consecutive `BuildPrompt` calls keep the request prefix byte-stable, so provider prompt caches stop being invalidated every turn. Config changes apply to sessions started afterwards — each session's orchestrator snapshots the builder config at creation, so a running session keeps its cohort setting. Both are engine behavior — see the sp4rk memory spec.
+Tool-output pruning is a SEPARATE mechanism, independent of `CheckFill`: on every `BuildPrompt`, once fill reaches `toolOutputPruning.thresholdPercent` (default 50), tool outputs beyond `keepLastN` are replaced with a placeholder (protected tools are never pruned). History mutation runs unconditionally on every `BuildPrompt`. Both advance their boundaries in K-step cohorts (`executor.historyMutation.cohortSize`, default 5): between cohort boundaries consecutive `BuildPrompt` calls keep the request prefix byte-stable, so provider prompt caches stop being invalidated every turn. Config changes apply to sessions started afterwards — each session's orchestrator snapshots the builder config at creation, so a running session keeps its cohort setting. Both are engine behavior — see the fl1nt memory spec.
 
-Untrusted tool output is wrapped in `&lt;untrusted-content>` tags by the sp4rk context builder (after pruning/mutation, before the LLM call) — see [../../architecture/security-model.md](../../architecture/security-model.md) for c0wrk's session-root/auto-approval layer on top of that wrapping.
+Untrusted tool output is wrapped in `&lt;untrusted-content>` tags by the fl1nt context builder (after pruning/mutation, before the LLM call) — see [../../architecture/security-model.md](../../architecture/security-model.md) for c0wrk's session-root/auto-approval layer on top of that wrapping.
 
 ## Invariants
 
-- Staying within the model's context limit is a design goal: compaction triggers proactively and the `reject` gate aborts the run instead of sending an over-limit request, while token estimates can under-count (see the sp4rk memory spec)
+- Staying within the model's context limit is a design goal: compaction triggers proactively and the `reject` gate aborts the run instead of sending an over-limit request, while token estimates can under-count (see the fl1nt memory spec)
 - The system prompt is ALWAYS preserved (never compacted away)
 - Compaction is triggered proactively (before overflow, not after)
 - History-mutation and pruning boundaries advance in K-step cohorts; between cohort boundaries consecutive `BuildPrompt` calls keep the request prefix byte-stable (only new steps are appended)
@@ -76,9 +76,9 @@ From `config.yaml` (values are percentages, not fractions):
 | `executor.compaction.maxSummarizeTokens`               | 16000   | Max tokens for a summarization LLM call              |
 | `executor.compaction.observationTruncate`              | 500     | Characters an observation is truncated to in summaries |
 | `executor.compaction.safetyMarginPercent`              | 5       | % of the context window reserved as a safety margin  |
-| `executor.compaction.forecast.summarization_ratio`     | 0.3     | Manual-compaction reclaim seed (summarization + hierarchical middle); unset falls back to the sp4rk default |
-| `executor.compaction.forecast.hierarchical_distant_ratio` | 0.15 | Manual-compaction reclaim seed (hierarchical distant zone); unset falls back to the sp4rk default |
-| `executor.compaction.forecast.hierarchical_middle_ratio`  | 0.3  | Manual-compaction reclaim seed (hierarchical middle zone); unset falls back to the sp4rk default |
+| `executor.compaction.forecast.summarization_ratio`     | 0.3     | Manual-compaction reclaim seed (summarization + hierarchical middle); unset falls back to the fl1nt default |
+| `executor.compaction.forecast.hierarchical_distant_ratio` | 0.15 | Manual-compaction reclaim seed (hierarchical distant zone); unset falls back to the fl1nt default |
+| `executor.compaction.forecast.hierarchical_middle_ratio`  | 0.3  | Manual-compaction reclaim seed (hierarchical middle zone); unset falls back to the fl1nt default |
 | `executor.toolOutputPruning.keepLastN`                 | 3       | Recent tool outputs kept inline (older → placeholder)|
 | `executor.toolOutputPruning.protectedTools`            | `["store_fact","search_facts"]` | Tools whose outputs are never pruned       |
 | `executor.toolOutputPruning.thresholdPercent`          | 50      | Fill % below which pruning is skipped entirely (0 = always prune) |
@@ -89,14 +89,14 @@ From `config.yaml` (values are percentages, not fractions):
 
 ## Extension Points
 
-- **Custom compaction strategy**: implement `github.com/v0lka/sp4rk/agent.CompactionStrategy` and register it in the sp4rk factory; c0wrk selects it via the domain→strategy mapping.
+- **Custom compaction strategy**: implement `github.com/v0lka/fl1nt/agent.CompactionStrategy` and register it in the fl1nt factory; c0wrk selects it via the domain→strategy mapping.
 - **Custom thresholds**: override compaction trigger percentages in `config.yaml`.
-- **Alternative token counter**: swap the `github.com/v0lka/sp4rk/llm.TokenCounter` implementation for different model families.
+- **Alternative token counter**: swap the `github.com/v0lka/fl1nt/llm.TokenCounter` implementation for different model families.
 
 ## Related Specs
 
-- [sp4rk memory overview](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/README.md) — canonical `ContextWindow`, fill statuses, content wrapping
-- [sp4rk compaction](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/compaction.md) — canonical strategy implementations, tool-output pruning, history mutation
+- [fl1nt memory overview](https://github.com/v0lka/fl1nt/blob/main/specs/domains/memory/README.md) — canonical `ContextWindow`, fill statuses, content wrapping
+- [fl1nt compaction](https://github.com/v0lka/fl1nt/blob/main/specs/domains/memory/compaction.md) — canonical strategy implementations, tool-output pruning, history mutation
 - [compaction.md](compaction.md) — c0wrk strategy selection and config
 - [blackboard.md](blackboard.md) — c0wrk blackboard persistence/restore
 - [../orchestration/executor.md](../orchestration/executor.md) — executor drives compaction

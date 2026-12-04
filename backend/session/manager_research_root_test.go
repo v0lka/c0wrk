@@ -8,7 +8,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // TestResearchProjectInfo_UsesSessionWorkspace pins the session-root
@@ -21,7 +21,7 @@ import (
 // workspace-less sessions stay research-off.
 func TestResearchProjectInfo_UsesSessionWorkspace(t *testing.T) {
 	m := NewManager(
-		func(core.Emitter, *slog.Logger, string, string, core.BlackboardFactory, io.Writer, *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+		func(core.Emitter, *slog.Logger, string, string, core.BlackboardFactory, io.Writer, *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 			return nil, nil
 		},
 		func(Event) {},

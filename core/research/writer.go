@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/v0lka/sp4rk/pathutil"
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 // HypothesisUpdate is the set of optional field updates for an existing

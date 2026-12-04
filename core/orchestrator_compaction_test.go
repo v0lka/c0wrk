@@ -10,7 +10,7 @@ import (
 	"time"
 
 	coreprompts "github.com/v0lka/c0wrk/core/prompts"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // compactionSpyEmitter records the emissions the manual-compaction path must

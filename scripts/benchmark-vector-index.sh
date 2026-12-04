@@ -2,7 +2,6 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SP4RK_ROOT="${SP4RK_ROOT:-$(cd "$ROOT/../sp4rk" && pwd)}"
 BENCHTIME="${BENCHTIME:-1x}"
 COUNT="${COUNT:-1}"
 GRID_WORKERS="${GRID_WORKERS:-1 2}"
@@ -11,14 +10,9 @@ GRID_BATCHES="${GRID_BATCHES:-8 32}"
 GRID_SEQUENCES="${GRID_SEQUENCES:-64 512}"
 GRID_MEMORY_CAP_MIB="${GRID_MEMORY_CAP_MIB:-4096}"
 
-WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
-(
-  cd "$WORK_DIR"
-  GOWORK=off go work init "$ROOT" "$SP4RK_ROOT"
-)
-WORK_FILE="$WORK_DIR/go.work"
-
+# All benchmarks run in module mode (GOWORK=off): published dependency pins,
+# exactly the shipped configuration — the local go.work's fl1nt/flowsh
+# checkouts are deliberately excluded from the measurement.
 MODEL="${EMBEDDING_TEST_MODEL_PATH:-$ROOT/.cache/models/jina-v2-small.onnx}"
 TOKENIZER="${EMBEDDING_TEST_TOKENIZER_PATH:-$ROOT/.cache/models/jina-v2-small-tokenizer.json}"
 case "$(uname -s)" in
@@ -31,7 +25,7 @@ LIBRARY="${EMBEDDING_TEST_LIBRARY_PATH:-$default_library}"
 printf '## vector-index pipeline (deterministic embedder)\n'
 (
   cd "$ROOT"
-  GOWORK="$WORK_FILE" go test -run '^$' -bench '^BenchmarkIndexingPipeline$' \
+  GOWORK=off go test -run '^$' -bench '^BenchmarkIndexingPipeline$' \
     -benchtime="$BENCHTIME" -count="$COUNT" -benchmem ./core/vectorindex
 )
 
@@ -41,7 +35,7 @@ if [[ ! -f "$MODEL" || ! -f "$TOKENIZER" || ! -f "$LIBRARY" ]]; then
 else
   (
     cd "$ROOT"
-    GOWORK="$WORK_FILE" EMBEDDING_TEST_MODEL_PATH="$MODEL" \
+    GOWORK=off EMBEDDING_TEST_MODEL_PATH="$MODEL" \
     EMBEDDING_TEST_TOKENIZER_PATH="$TOKENIZER" \
     EMBEDDING_TEST_LIBRARY_PATH="$LIBRARY" \
       go test -run '^$' -bench '^BenchmarkRealONNXIndexingPersistence$' \
@@ -63,7 +57,7 @@ for scenario in $STORE_PROTOCOL_SCENARIOS; do
         printf '\n### scenario=%s branches=%s\n' "$scenario" "$branches"
         (
           cd "$ROOT"
-          GOWORK="$WORK_FILE" PROTOCOL_BRANCHES="$branches" \
+          GOWORK=off PROTOCOL_BRANCHES="$branches" \
             go test -run '^$' -bench "^BenchmarkStoreProtocol$/^sub=${scenario}$" \
               -benchtime="$BENCHTIME" -count="$COUNT" -benchmem ./core/vectorindex
         )
@@ -84,7 +78,7 @@ for scenario in $STORE_PROTOCOL_SCENARIOS; do
         printf '\n### scenario=%s roots=%s\n' "$scenario" "$roots"
         (
           cd "$ROOT"
-          GOWORK="$WORK_FILE" PROTOCOL_ROOTS="$roots" \
+          GOWORK=off PROTOCOL_ROOTS="$roots" \
             go test -run '^$' -bench "^BenchmarkStoreProtocol$/^sub=${scenario}$" \
               -benchtime="$BENCHTIME" -count="$COUNT" -benchmem ./core/vectorindex
         )
@@ -94,7 +88,7 @@ for scenario in $STORE_PROTOCOL_SCENARIOS; do
       printf '\n### scenario=%s\n' "$scenario"
       (
         cd "$ROOT"
-        GOWORK="$WORK_FILE" \
+        GOWORK=off \
           go test -run '^$' -bench "^BenchmarkStoreProtocol$/^sub=${scenario}$" \
             -benchtime="$BENCHTIME" -count="$COUNT" -benchmem ./core/vectorindex
       )
@@ -113,12 +107,12 @@ for mode in fixed buckets; do
     for batch in 8 16 32 64; do
       regex="^BenchmarkEmbedderBatch$/^mode=${mode}$/^corpus=${corpus}$/^batch=${batch}$"
       (
-        cd "$SP4RK_ROOT"
-        GOWORK="$WORK_FILE" EMBEDDING_TEST_MODEL_PATH="$MODEL" \
+        cd "$ROOT"
+        GOWORK=off EMBEDDING_TEST_MODEL_PATH="$MODEL" \
         EMBEDDING_TEST_TOKENIZER_PATH="$TOKENIZER" \
         EMBEDDING_TEST_LIBRARY_PATH="$LIBRARY" \
           go test -run '^$' -bench "$regex" -benchtime="$BENCHTIME" \
-            -count="$COUNT" -benchmem ./embedding
+            -count="$COUNT" -benchmem ./core/vectorindex/embedding
       )
     done
   done
@@ -128,12 +122,12 @@ printf '\n## ONNX dynamic-shape evaluation (isolated process per corpus)\n'
 for corpus in short mixed; do
   regex="^BenchmarkEmbedderDynamicShape$/^corpus=${corpus}$"
   (
-    cd "$SP4RK_ROOT"
-    GOWORK="$WORK_FILE" EMBEDDING_TEST_MODEL_PATH="$MODEL" \
+    cd "$ROOT"
+    GOWORK=off EMBEDDING_TEST_MODEL_PATH="$MODEL" \
     EMBEDDING_TEST_TOKENIZER_PATH="$TOKENIZER" \
     EMBEDDING_TEST_LIBRARY_PATH="$LIBRARY" \
       go test -run '^$' -bench "$regex" -benchtime="$BENCHTIME" \
-        -count="$COUNT" -benchmem ./embedding
+        -count="$COUNT" -benchmem ./core/vectorindex/embedding
   )
 done
 
@@ -144,15 +138,15 @@ for workers in $GRID_WORKERS; do
       for sequence in $GRID_SEQUENCES; do
         printf '\n### workers=%s threads=%s batch=%s sequence=%s\n' "$workers" "$threads" "$batch" "$sequence"
         (
-          cd "$SP4RK_ROOT"
-          GOWORK="$WORK_FILE" EMBEDDING_TEST_MODEL_PATH="$MODEL" \
+          cd "$ROOT"
+          GOWORK=off EMBEDDING_TEST_MODEL_PATH="$MODEL" \
           EMBEDDING_TEST_TOKENIZER_PATH="$TOKENIZER" \
           EMBEDDING_TEST_LIBRARY_PATH="$LIBRARY" \
           EMBEDDING_GRID_WORKERS="$workers" EMBEDDING_GRID_THREADS="$threads" \
           EMBEDDING_GRID_BATCH="$batch" EMBEDDING_GRID_SEQUENCE="$sequence" \
           EMBEDDING_GRID_MEMORY_CAP_MIB="$GRID_MEMORY_CAP_MIB" \
             go test -run '^$' -bench '^BenchmarkEmbedderMultiSessionGrid$' \
-              -benchtime="$BENCHTIME" -count="$COUNT" -benchmem ./embedding
+              -benchtime="$BENCHTIME" -count="$COUNT" -benchmem ./core/vectorindex/embedding
         )
       done
     done

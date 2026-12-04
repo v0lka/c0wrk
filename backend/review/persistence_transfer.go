@@ -18,12 +18,12 @@ type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// ExportReviewSnapshotTx reads one session's review buffer as the ADR-140
+// ExportReviewSnapshotTx reads one session's review buffer as the ADR-143
 // transfer shape on the caller's transaction: the export runs it on the
 // session store's read transaction so the whole snapshot is one consistent
 // read (fork parity). Field values only, row ids dropped (import regenerates
 // them under the fresh session exactly like CloneReviewTx). See
-// specs/decisions/140-session-export-import.md.
+// specs/decisions/143-session-export-import.md.
 func (s *SQLiteReviewStore) ExportReviewSnapshotTx(ctx context.Context, tx *sql.Tx, sessionID string) (*sessionexport.ReviewSnapshot, error) {
 	return s.exportReviewSnapshot(ctx, tx, sessionID)
 }

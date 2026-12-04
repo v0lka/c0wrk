@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
@@ -34,7 +34,7 @@ func (f *FrontendAPI) transferOpCtx() (context.Context, context.CancelFunc) {
 
 // SessionArchiveInspect is the import dialog's summary card: what the
 // archive carries, keyed off manifest.json alone (no table parse).
-// See specs/decisions/140-session-export-import.md.
+// See specs/decisions/143-session-export-import.md.
 type SessionArchiveInspect struct {
 	SchemaVersion     int                   `json:"schema_version"`
 	SourceProjectName string                `json:"source_project_name"`
@@ -56,7 +56,7 @@ type SessionImportResult struct {
 }
 
 // sessionTransferGate is the experimental gate: fail-closed on both transfer
-// RPCs before any file work happens (ADR-140 Decision 8).
+// RPCs before any file work happens (ADR-143 Decision 8).
 func (f *FrontendAPI) sessionTransferGate() error {
 	f.seedAcquire()
 	if !f.experimentalFeaturesEnabled() {
@@ -67,7 +67,7 @@ func (f *FrontendAPI) sessionTransferGate() error {
 
 // SessionExportFileName returns the archive's default file name: the
 // sanitized session name (or "session"), extension added by the caller.
-// Gated fail-closed like the rest of the transfer surface (ADR-140
+// Gated fail-closed like the rest of the transfer surface (ADR-143
 // Decision 8).
 func (f *FrontendAPI) SessionExportFileName(sessionID string) (string, error) {
 	if err := f.sessionTransferGate(); err != nil {
@@ -236,7 +236,7 @@ func (f *FrontendAPI) InspectSessionArchive(archivePath string) (*SessionArchive
 }
 
 // ImportSessionArchive imports archivePath as a NEW session of projectID
-// (fresh ids, rebind, status normalization per ADR-140) and restores the
+// (fresh ids, rebind, status normalization per ADR-143) and restores the
 // archive's mirrored file subtrees into the new session's on-disk store
 // (images/dumps/temp/plans/logs, plus workspace/ for a No Project target).
 // The archive STREAMS row-wise into the transaction — rows decode one at a

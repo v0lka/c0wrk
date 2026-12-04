@@ -18,9 +18,9 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/c0wrk/core/llmbudget"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/llmbudget"
 )
 
 // TestIsAutoRetryableCause pins the retryable-class taxonomy (ADR-065 +
@@ -256,7 +256,7 @@ func TestEmitTaskComplete_DegradedCauseStampsAutoRetryAt(t *testing.T) {
 
 	before := time.Now().Unix()
 	manager.emitTaskComplete("sess-1", &core.HandleResult{
-		Status: orchestration.ExecutionStatusFailed,
+		Status: conductor.ExecutionStatusFailed,
 		Err: &llm.Error{
 			Provider:   "selfhosted",
 			StatusCode: 429,

@@ -44,7 +44,7 @@ var deniedMethods = map[string]string{
 	// browser has no equivalent: over the web transport the method is a
 	// path-taking file-overwrite primitive running with the app user's
 	// permissions (SECURITY.md ASI04). ImportSessionArchive stays exposed —
-	// its ADR-140 trade-off is append-only into app-managed directories;
+	// its ADR-143 trade-off is append-only into app-managed directories;
 	// export keeps its consent gate desktop-side. InspectSessionArchive
 	// stays exposed with it: the path-taking but read-only manifest probe
 	// leaks only "is this path a valid session archive" (a low-value oracle,

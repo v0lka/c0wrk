@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // reportedCommand is the exact command a user reported as being needlessly

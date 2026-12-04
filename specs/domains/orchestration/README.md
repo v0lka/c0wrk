@@ -1,5 +1,7 @@
 # Orchestration
 
+> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+
 ## Purpose
 
 The orchestration domain coordinates the full lifecycle of a user request: classifying it, running a single ReAct loop (the Conductor) that owns the task end-to-end, and delegating subtasks to isolated subagents. The Conductor replaces the prior system-driven plan-execute-reflect pipeline with an agent-driven loop where planning, interaction, and reflection are tool calls, not pipeline phases.
@@ -19,16 +21,16 @@ The orchestration domain coordinates the full lifecycle of a user request: class
 - `core/tools/reflect.go` — `reflect` tool (invokes Reflector on trajectory)
 - `core/tools/cancel_delegation.go` — `cancel_delegation` tool (async cancellation)
 - `core/tools/delegation_registry.go` — Delegation Registry (active/completed delegations per Conductor run)
-- `github.com/v0lka/sp4rk/agent/router/router.go` — request classification (Route)
-- `core/router_adapter.go` — core adapter wrapping sp4rk router
-- `github.com/v0lka/sp4rk/agent/executor.go` — ReAct loop (Conductor and subagents are both `Executor.Run` instances)
-- `github.com/v0lka/sp4rk/agent/subagent.go` — `RunSubAgent` / `RunSubAgentsParallel` (isolated executor in goroutine)
-- `github.com/v0lka/sp4rk/agent/reflector/reflector.go` — failure analysis (Reflect), invoked via the `reflect` tool
-- `github.com/v0lka/sp4rk/orchestration/types.go` — `Plan` / `PlanStep` DAG types (declared by `declare_plan`, walked by the plan wave loop in `core/conductor.go`; the engine's `orchestration.FindReadySteps` in dag.go stays unused — c0wrk selects each ready wave itself)
+- `core/router/router.go` — request classification (Route)
+- `core/router/core.go` — the merged c0wrk router constructor (`NewCore`; the former `core/router_adapter.go`, ADR-142); the host context sections live in `core/router_context.go`
+- `core/executor/executor.go` — ReAct loop (Conductor and subagents are both `Executor.Run` instances)
+- `core/subagent/subagent.go` — `RunSubAgent` / `RunSubAgentsParallel` (isolated executor in goroutine)
+- `core/reflector/reflector.go` — failure analysis (Reflect), invoked via the `reflect` tool
+- `core/conductor/types.go` — `Plan` / `PlanStep` DAG types (declared by `declare_plan`, walked by the plan wave loop in `core/conductor.go`; the engine's `orchestration.FindReadySteps` in dag.go stays unused — c0wrk selects each ready wave itself)
 - `core/plan_serializer.go` — Plan → Markdown serialization (`SerializePlan` renders the approve-markdown, `RandomSuffix` names the plan file; called by `conductorPublisher.Publish` behind the `declare_plan` tool — no Markdown → Plan direction exists)
 - `core/systemprompt.go` — system prompt construction with skill context
-- `github.com/v0lka/sp4rk/prompt/builder.go` — fluent prompt construction with cache-break support
-- `github.com/v0lka/sp4rk/prompt/sampling.go` — family-aware temperature defaults
+- `github.com/v0lka/fl1nt/prompt/builder.go` — fluent prompt construction with cache-break support
+- `github.com/v0lka/fl1nt/prompt/sampling.go` — family-aware temperature defaults
 
 ## Core Types
 
@@ -81,7 +83,7 @@ type OrchestratorConfig struct {
     GoalLoop                    GoalLoopSettings // goal-loop settings: Verification gates the independent verifier turn ("independent" | "off"); see [../goal-mode.md](../goal-mode.md)
     ModelProfiles               ModelProfilesSettings // model profile (master toggle + essential-tools / system-prompt variants); see [../model-profiles.md](../model-profiles.md)
     ToolCallTimeout             time.Duration // per-tool-call ceiling on the Conductor and every subagent executor (0 = disabled); see [executor.md](executor.md)
-    ToolCallTimeoutExemptTools  []string      // replaces the ceiling's exempt tool-name set wholesale (nil keeps the sp4rk default; the wait tools stay exempt regardless)
+    ToolCallTimeoutExemptTools  []string      // replaces the ceiling's exempt tool-name set wholesale (nil keeps the engine default; the wait tools stay exempt regardless)
 }
 // NOTE: illustrative subset. The full struct also carries `Compaction`
 // (manual history compaction), `E2S` (`E2SSettings`), and the per-capability
@@ -90,10 +92,10 @@ type OrchestratorConfig struct {
 // `SkillModesResolver` / `AgentModesResolver`).
 
 // Routing result — domain, complexity, skills, and a clarification flag.
-// sp4rk type (`github.com/v0lka/sp4rk/agent/router`, declared in types.go);
+// engine type (`github.com/v0lka/c0wrk/core/router`, declared in types.go);
 // c0wrk consumes it by pointer.
 // No `mode` (removed): the Conductor decides execution granularity.
-// `NeedsClarification` still exists on the sp4rk type but c0wrk IGNORES it
+// `NeedsClarification` still exists on the engine type but c0wrk IGNORES it
 // (core/orchestrator_handle.go: "Router.NeedsClarification is ignored: the
 // Conductor decides when to ask") — clarification is a Conductor `ask_user`
 // decision, not a routing-driven pipeline branch.
@@ -102,7 +104,7 @@ type RoutingDecision struct {
     Complexity         int      // 1-5
     NeedsClarification bool     // present on the type; c0wrk does not branch on it
     MatchedSkills      []string
-    MatchedTools       []string // present on the sp4rk type; stays empty and unconsumed (ADR-035)
+    MatchedTools       []string // present on the engine type; stays empty and unconsumed (ADR-035)
 }
 
 // Handle options
@@ -125,7 +127,7 @@ type HandleOptions struct {
 // Handle result (core/types.go)
 type HandleResult struct {
     Output          string
-    RoutingDecision *router.RoutingDecision       // sp4rk agent/router type
+    RoutingDecision *router.RoutingDecision       // c0wrk core/router type
     Plan            *orchestration.Plan           // last plan declared via declare_plan, if any
     Blackboard      orchestration.Blackboard
     Reflections     []orchestration.Reflection    // reflect-tool outputs, if any
@@ -269,7 +271,7 @@ HandleMessage(ctx, message, sessionID, opts)
 | Complex task | Conductor calls `delegate` with one or more tasks | Subagents run isolated ReAct loops; Conductor sees only summaries. Replaces the former "advanced" multi-step DAG mode. |
 | Interactive skill | Conductor calls `ask_user` / `declare_plan` mid-loop | Skill instructions are executable because the tools are available inside the loop. No pipeline-level gate. |
 | Goal mode | Any message with `opts.Goal` (fresh task or continuation) | `runGoalLoop` replaces the single route→Conductor pass: derives a {condition, verify} goal with user sign-off, then iterates the Conductor turn-by-turn (each a fresh `Executor.Run`) until the agent declares the goal met, the budget is exhausted, the agent goes idle, or the task is paused (session-level). See [../goal-mode.md](../goal-mode.md). |
-| E2S mode | Any message with `opts.E2S` (per-message frontend toggle; gated fail-closed on `experimental.enabled` on both sides) | `runE2SLoop` replaces the route→Conductor flow entirely: its own loop on raw sp4rk primitives (no Executor, no Conductor, no router) where the model's only memory is the externalized state Σ it patches every turn via `e2s_step`; actions dispatch through the registry with every security gate intact; the mode is self-sufficient and installs no delegation wiring — `delegate` is stripped from its catalog (ADR-083). Mutually exclusive with goal mode. See [../e2s.md](../e2s.md). |
+| E2S mode | Any message with `opts.E2S` (per-message frontend toggle; gated fail-closed on `experimental.enabled` on both sides) | `runE2SLoop` replaces the route→Conductor flow entirely: its own loop on raw fl1nt/engine primitives (no Executor, no Conductor, no router) where the model's only memory is the externalized state Σ it patches every turn via `e2s_step`; actions dispatch through the registry with every security gate intact; the mode is self-sufficient and installs no delegation wiring — `delegate` is stripped from its catalog (ADR-083). Mutually exclusive with goal mode. See [../e2s.md](../e2s.md). |
 
 There is no `executionMode` toggle. The Conductor chooses its own granularity based on task complexity and its system-prompt guidance.
 
@@ -280,9 +282,9 @@ There is no `executionMode` toggle. The Conductor chooses its own granularity ba
 - Complexity is always in range [1, 5].
 - Exactly one Conductor `Executor.Run` instance owns a given task from start to finish.
 - **Goal mode is a turn-of-Conductors, not one long-lived executor.** When `opts.Goal`, `runGoalLoop` iterates: each turn launches a fresh `Executor.Run` via `RunConductor`, reusing the normal continuation-trajectory mechanism so dialogue context persists across the turn boundary. Goal mode runs on BOTH a fresh task (`opts.TaskID == ""`) and a continuation (`opts.TaskID != ""`); on a continuation the prior task's blackboard is restored and the agent derives a fresh goal against the inherited facts/history. Routing is decided once at the top of `runGoalLoop` (before derivation) and inherited unchanged by every turn; no turn re-routes. The loop holds the single-flight guard for its whole run; `PauseSession` releases it by stopping the in-flight conductor at the next step boundary (the task is persisted as paused; the goal stays `active`). See [../goal-mode.md](../goal-mode.md).
-- **E2S mode owns its loop and never mixes with the Conductor.** When `opts.E2S`, `runE2SLoop` runs on raw sp4rk primitives — no `Executor`, no Conductor, no router — with the `e2s_step` meta-tool as the model's only protocol surface. `opts.E2S` + `opts.Goal` together are rejected with `ErrE2SGoalConflict` (the E2S branch is checked first, so a conflict can never be silently swallowed by the goal branch). Plan-workflow, delegation and goal-only tools are stripped from the E2S catalog (`e2sStrippedToolNames` + `tools.StripGoalModeTools`); step-limit exhaustion maps to `ExecutionStatusPartial` (a resumable checkpoint, not a failure). See [../e2s.md](../e2s.md).
+- **E2S mode owns its loop and never mixes with the Conductor.** When `opts.E2S`, `runE2SLoop` runs on raw fl1nt/engine primitives — no `Executor`, no Conductor, no router — with the `e2s_step` meta-tool as the model's only protocol surface. `opts.E2S` + `opts.Goal` together are rejected with `ErrE2SGoalConflict` (the E2S branch is checked first, so a conflict can never be silently swallowed by the goal branch). Plan-workflow, delegation and goal-only tools are stripped from the E2S catalog (`e2sStrippedToolNames` + `tools.StripGoalModeTools`); step-limit exhaustion maps to `ExecutionStatusPartial` (a resumable checkpoint, not a failure). See [../e2s.md](../e2s.md).
 - The Conductor has `ask_user`, `declare_plan`, `execute_plan`, `reflect`, `delegate`, `cancel_delegation`, `wait`, `wait_for_one`, `wait_for_all`, `finish` available in the desktop wiring (they are `system`-group tools — bypass policy; ADR-024; the three waiting tools are ADR-136 — `wait` for every agent, the two settle waits conductor-only). `ask_user` is registered only when `core/tools.BuiltinToolsConfig.AskUserFunc` is non-nil; every other tool in that set is unconditional.
-- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, set by the sp4rk Conductor) returns an error while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once every pending delegation completes or is cancelled via `cancel_delegation` — there is no implicit join; waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
+- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, set by the engine Conductor) returns an error while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once every pending delegation completes or is cancelled via `cancel_delegation` — there is no implicit join; waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
 - `ExecutionResult.Status` is the typed success contract: success | partial | failed | aborted | cancelled | paused. Callers consult it instead of parsing Output.
 - MCP selections are durable, monotonic task-owned server names; both HandleMessage and Resume prepare names and one current mode snapshot before execution (Resume before its plan/delegate wave), sharing the gate with E2S, subagents, verifier and registry dispatch. Persistence failures preserve the task for retry, without fresh fallback. See [../tool-system/mcp-gateway.md](../tool-system/mcp-gateway.md#mention-gating-manual-mode).
 - Blackboard is created once per first message and restored for continuations.
@@ -329,7 +331,7 @@ Note: yaml key casing is mixed within and across config sections (see the struct
 
 ## Related Specs
 
-- [sp4rk orchestration overview](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/README.md) — canonical engine orchestration specs (Conductor, Executor, Router, Planner, Reflector, Subagents)
+- [sp4rk orchestration overview](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/README.md) — engine orchestration specs (historical origin) (Conductor, Executor, Router, Planner, Reflector, Subagents)
 - [conductor.md](conductor.md) — Conductor component detail
 - [delegation.md](delegation.md) — delegate tool and async delegation registry
 - [router.md](router.md) — request classification

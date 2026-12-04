@@ -6,7 +6,7 @@ import (
 	"time"
 
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
+	"github.com/v0lka/fl1nt/agent"
 )
 
 // TestEmitAutonomyDecision_StepScoping pins the transcript placement of an
@@ -14,7 +14,7 @@ import (
 // delegation/plan-step scope of the executor that took it, so the frontend
 // nests it under that executor's chat block instead of the main stream.
 //
-//   - a subagent executor's context carries its scope (agent.RunSubAgent
+//   - a subagent executor's context carries its scope (sdkagent.RunSubAgent
 //     stamps it for every subagent launch — delegated, async and plan-step
 //     waves alike);
 //   - a root executor has no context scope, but while the Conductor runs a

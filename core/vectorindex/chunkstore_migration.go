@@ -56,7 +56,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // chunkRecordMigrationReport is one run's outcome (advisory telemetry).

@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // ── Silent-mode corpus replay (deny-precision / allow-recall baseline) ────
@@ -127,8 +127,9 @@ func (p *corpusStubJudgeProvider) setVerdict(allow bool) {
 }
 
 // corpusWorkspaceVerificationMarker reads the Track-B marker from the
-// analysis digest (the workspaceScopedVerification field, landed in
-// sp4rk-shell-analysis/v2 and carried unchanged into v4, sp4rk
+// analysis digest (the workspaceScopedVerification field, introduced in
+// digest v2 and present unchanged in the current
+// `fl1nt-shell-analysis/v1` schema, fl1nt
 // tools/shellanalysis.go): the stub
 // judge ALLOWs marked verification drivers exactly as the real strict-judge
 // prompt now teaches ("sufficient grounds to ALLOW unless the command text
@@ -200,7 +201,7 @@ func newCorpusReplayRegistries(t *testing.T, provider *corpusStubJudgeProvider, 
 		registry := NewToolRegistry()
 		setDefaultGroupPolicies(registry)
 		registry.ApplySecurityState(registry.GroupPolicies(), false, AutonomyModeSilent, SilentModeState{ToolConfirm: mode})
-		registry.SetJudge(sdktools.NewToolJudge(provider, nil, 1, nil))
+		registry.SetJudge(NewToolJudge(provider, nil, 1, nil))
 		rec := &autonomyDecisionRecorder{}
 		registry.SetAutonomyDecisionObserver(rec.observe)
 		registry.Register(inertBashTool{bash})

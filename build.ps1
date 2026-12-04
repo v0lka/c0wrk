@@ -27,7 +27,7 @@
         fetch-embedding-model  download/install the jina embedding model + tokenizer
         clean-onnx             remove the fetched ONNX Runtime artifacts
         clean                  remove build/bin, .cache and frontend/dist
-        bump                   bump the sp4rk dependency to its remote HEAD
+        bump                   bump the fl1nt dependency to its remote HEAD
         ps-check               parse-check the bundled PowerShell scripts (CI parity)
         help                   show this help
 
@@ -98,10 +98,10 @@ $APP_MODELS_DIR   = "build/bin/models"
 $ONNX_CACHE_DIR   = ".cache"
 $MODELS_CACHE_DIR = ".cache/models"
 
-# sp4rk dependency (Makefile SP4RK_MODULE / SP4RK_REMOTE). Override the remote
-# for a fork via $env:SP4RK_REMOTE.
-$SP4RK_MODULE = "github.com/v0lka/sp4rk"
-$SP4RK_REMOTE = "https://github.com/v0lka/sp4rk"
+# fl1nt dependency (Makefile FL1NT_MODULE / FL1NT_REMOTE). Override the remote
+# for a fork via $env:FL1NT_REMOTE.
+$FL1NT_MODULE = "github.com/v0lka/fl1nt"
+$FL1NT_REMOTE = "https://github.com/v0lka/fl1nt"
 
 # The repository root is the directory that contains this script.
 $script:RepoRoot = $PSScriptRoot
@@ -369,7 +369,7 @@ function Target-Clean {
 }
 
 function Target-Bump {
-    $remote = if ($env:SP4RK_REMOTE) { $env:SP4RK_REMOTE } else { $SP4RK_REMOTE }
+    $remote = if ($env:FL1NT_REMOTE) { $env:FL1NT_REMOTE } else { $FL1NT_REMOTE }
     Write-Step "Resolving HEAD from $remote"
     $out = Invoke-Git -Arguments @("ls-remote", $remote, "HEAD")
     $commit = $null
@@ -379,12 +379,12 @@ function Target-Bump {
     if (-not $commit) {
         throw @"
 bump: could not resolve HEAD from $remote
-      check network access or override: `$env:SP4RK_REMOTE = '<url>'
+      check network access or override: `$env:FL1NT_REMOTE = '<url>'
 "@
     }
-    Write-Host "Bumping $SP4RK_MODULE to $commit ($remote HEAD) ..."
+    Write-Host "Bumping $FL1NT_MODULE to $commit ($remote HEAD) ..."
     $env:GOWORK = "off"
-    Invoke-Checked -Command "go" -Arguments @("get", "$SP4RK_MODULE@$commit")
+    Invoke-Checked -Command "go" -Arguments @("get", "$FL1NT_MODULE@$commit")
     Invoke-Checked -Command "go" -Arguments @("mod", "tidy")
 }
 
@@ -437,7 +437,7 @@ Targets:
   fetch-embedding-model  install the jina embedding model + tokenizer
   clean-onnx             remove ONNX Runtime artifacts
   clean                  remove build/bin, .cache, frontend/dist
-  bump                   bump the sp4rk dependency to its remote HEAD
+  bump                   bump the fl1nt dependency to its remote HEAD
   ps-check               parse-check the bundled PowerShell scripts
   help                   show this help
 

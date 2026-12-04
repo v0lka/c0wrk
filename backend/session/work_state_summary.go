@@ -7,9 +7,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/security"
+	"github.com/v0lka/c0wrk/core/conductor"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/security"
 )
 
 // Work-state summary: a compact digest of an interrupted task's persisted
@@ -60,7 +60,7 @@ type stepReachedFunc func(stepID string) bool
 
 // blackboardStepReached adapts a restored blackboard's step results into the
 // reached-predicate the work-state summary uses for plan progress.
-func blackboardStepReached(bb orchestration.Blackboard) stepReachedFunc {
+func blackboardStepReached(bb conductor.Blackboard) stepReachedFunc {
 	if bb == nil {
 		return nil
 	}
@@ -75,7 +75,7 @@ func blackboardStepReached(bb orchestration.Blackboard) stepReachedFunc {
 // results, and the checklist/plan progress. plan and stepReached are optional
 // (nil omits the plan section). Returns "" when the trajectory is empty or
 // carries nothing digestible — the caller must not inject an empty step.
-func buildWorkStateSummary(steps []agent.Step, plan *orchestration.Plan, stepReached stepReachedFunc) string {
+func buildWorkStateSummary(steps []agent.Step, plan *conductor.Plan, stepReached stepReachedFunc) string {
 	if len(steps) == 0 {
 		return ""
 	}
@@ -245,7 +245,7 @@ func digestChecklistMarkdown(md string) string {
 // planDigest summarizes the restored (persisted) plan's progress: how many
 // steps reached and, when any remain, their summaries — mirroring core's
 // planHasUnreachedSteps success rule via stepReached.
-func planDigest(plan *orchestration.Plan, stepReached stepReachedFunc) string {
+func planDigest(plan *conductor.Plan, stepReached stepReachedFunc) string {
 	if plan == nil || len(plan.Steps) == 0 {
 		return ""
 	}

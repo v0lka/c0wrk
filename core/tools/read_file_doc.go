@@ -14,10 +14,10 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core/markitdown"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // docConvertTimeout is the per-file budget for one markitdown conversion; the

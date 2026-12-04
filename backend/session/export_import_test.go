@@ -357,7 +357,7 @@ func TestExportImportRoundtrip(t *testing.T) {
 }
 
 // TestImportNormalizesUnknownTaskStatus pins the status-normalization
-// contract: in_progress → paused (ADR-140 Decision 3), the known vocabulary
+// contract: in_progress → paused (ADR-143 Decision 3), the known vocabulary
 // travels verbatim, and an unknown value normalizes to paused with a warning
 // — the row must land in a state the app's task queries understand, never as
 // an inert status no flow can resume or finish.

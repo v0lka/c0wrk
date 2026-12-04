@@ -3,7 +3,7 @@ package backend
 import (
 	"testing"
 
-	"github.com/v0lka/sp4rk/agents"
+	"github.com/v0lka/fl1nt/agents"
 )
 
 // TestRefreshAgents_ForcesRediscovery verifies that RefreshAgents bypasses

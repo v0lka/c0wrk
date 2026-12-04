@@ -2,7 +2,7 @@ package core
 
 import (
 	"github.com/v0lka/c0wrk/core/markitdown"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // OpenAI-compatible captioning endpoints and provider-type tags — markitdown

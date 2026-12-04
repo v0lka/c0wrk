@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/backend/config"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/mcp"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/mcp"
 	"gopkg.in/yaml.v3"
 )
 

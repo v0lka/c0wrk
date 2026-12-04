@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"os/exec"
 
-	"github.com/v0lka/sp4rk/embedding"
+	"github.com/v0lka/c0wrk/core/vectorindex/embedding"
 )
 
 // VerifyEmbedderOvDevice performs the one-shot external device verification

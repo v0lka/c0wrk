@@ -9,9 +9,9 @@ import (
 
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/prompts"
-	"github.com/v0lka/sp4rk/agent/router"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/oneshot"
+	"github.com/v0lka/c0wrk/core/router"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/oneshot"
 )
 
 // errGoalSuggestNoCaller is returned when the orchestrator has no LLM caller

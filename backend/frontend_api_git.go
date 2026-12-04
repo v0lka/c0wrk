@@ -18,8 +18,8 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core/workspace"
-	"github.com/v0lka/sp4rk/pathutil"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/pathutil"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 const gitCmdTimeout = 30 * time.Second

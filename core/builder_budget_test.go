@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core/embeddedllm"
-	"github.com/v0lka/c0wrk/core/llmbudget"
-	"github.com/v0lka/c0wrk/core/llmtls"
-	"github.com/v0lka/c0wrk/core/proxy"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/llmbudget"
+	"github.com/v0lka/fl1nt/llmtls"
+	"github.com/v0lka/fl1nt/proxy"
 )
 
 // This file pins the wiring of the adaptive per-model LLM request budget

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/bmatcuk/doublestar/v4"
 	chromem "github.com/philippgille/chromem-go"
@@ -166,7 +167,11 @@ func ParseQuery(raw string) (base string, mustMatch []string) {
 // returns an empty slice (or an error when no lexical index was ever
 // opened).
 func (s *Service) HybridSearch(ctx context.Context, opts SearchOptions) ([]SearchResult, error) {
-	return s.hybridSearch(ctx, opts, true)
+	res, err := s.hybridSearch(ctx, opts, true)
+	if err != nil {
+		s.healDamagedLeg(ctx, err)
+	}
+	return res, err
 }
 
 // HybridSearchNoWait never waits for readiness: it returns ErrNotReady
@@ -174,7 +179,11 @@ func (s *Service) HybridSearch(ctx context.Context, opts SearchOptions) ([]Searc
 // gate readiness themselves, so an incremental pass starting between their
 // gate and the search cannot block them until the pass finishes.
 func (s *Service) HybridSearchNoWait(ctx context.Context, opts SearchOptions) ([]SearchResult, error) {
-	return s.hybridSearch(ctx, opts, false)
+	res, err := s.hybridSearch(ctx, opts, false)
+	if err != nil {
+		s.healDamagedLeg(ctx, err)
+	}
+	return res, err
 }
 
 // hybridSearch implements HybridSearch; wait selects the blocking (WaitReady)
@@ -213,6 +222,14 @@ func (s *Service) hybridSearch(ctx context.Context, opts SearchOptions, wait boo
 
 	col := s.current.collection
 	lex := s.current.lexical
+	// A fuse-tripped overlay leg is CLOSED (the DEGRADE fuse closed its
+	// bleve index after legFuseLimit consecutive damages — see
+	// healDamagedLeg): querying a closed index is undefined, so the leg is
+	// treated as absent and the mode resolution below degrades honestly to
+	// the remaining legs.
+	if lex != nil && s.current.overlayLexDisabled.Load() {
+		lex = nil
+	}
 
 	if col == nil {
 		return nil, errors.New("no collection available; call SetProject and SwitchBranch first")
@@ -236,17 +253,29 @@ func (s *Service) hybridSearch(ctx context.Context, opts SearchOptions, wait boo
 		if lex != nil {
 			overlayCount, overlayCountErr = lex.Count()
 			if overlayCountErr != nil {
+				if errors.Is(overlayCountErr, lexical.ErrSegmentDamaged) {
+					// A count that proves segment damage is the leg's
+					// verdict too: classify it like a query-time damage so
+					// the wrapper heals the store instead of silently
+					// degrading every search on a leg nobody repairs.
+					return nil, s.damagedLegErr(QuarantineOverlayStore, "overlay-lexical", overlayCountErr, lex)
+				}
 				s.logger.Warn("lexical count failed; treating the overlay lexical leg as empty", "error", overlayCountErr)
 			}
 		}
 		corpusLexReady := false
 		var corpusCountErr error
-		if cv := s.current.corpus; cv != nil && cv.lexical != nil {
+		if cv := s.current.corpus; cv != nil && cv.lexical != nil && !s.current.corpusLexDisabled.Load() {
 			var n uint64
 			n, corpusCountErr = cv.lexical.Count()
 			if corpusCountErr == nil && n > 0 {
 				corpusLexReady = true
 			} else if corpusCountErr != nil {
+				if errors.Is(corpusCountErr, lexical.ErrSegmentDamaged) {
+					// The corpus leg's count-time twin of the overlay
+					// classification above.
+					return nil, s.damagedLegErr(QuarantineCorpusStore, "corpus-lexical", corpusCountErr, nil)
+				}
 				// The asymmetric twin of the overlay leg's Warn above: a
 				// transient DocCount failure is never silently folded into
 				// "not ready" — it is logged, and ModeLexical fails closed
@@ -331,58 +360,83 @@ func (s *Service) vectorOnlySearch(
 		return []SearchResult{}, nil
 	}
 
-	corpusResults, err := s.corpusVectorCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
-	if err != nil {
-		return nil, err
+	// The chromem legs of the vector-only path run under the same panic
+	// guards as the RRF path's (guardLeg): a chromem blow-up degrades into
+	// that leg's error instead of unwinding the process.
+	var corpusResults []chromem.Result
+	if cErr := s.guardLeg("corpus-vector", func() error {
+		var err error
+		corpusResults, err = s.corpusVectorCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
+		return err
+	}); cErr != nil {
+		return nil, cErr
 	}
-	// Same-ID dedup across the two legs (they share the DocumentID space):
-	// the corpus entry carries the root's CURRENT bytes (its visibility
-	// gate matched the sidecar hash), so a stale overlay duplicate — e.g.
-	// one left behind by a failed retirement — is dropped, not double-ranked.
-	merged := make([]chromem.Result, 0, fanout)
-	seen := make(map[string]struct{}, len(corpusResults)+count)
-	for _, r := range corpusResults {
-		seen[r.ID] = struct{}{}
-		merged = append(merged, r)
-	}
-	if count > 0 {
-		vecFanout := fanout
-		if vecFanout > count {
-			vecFanout = count
-		}
-		results, err := col.Query(ctx, query, vecFanout, nil, nil)
-		if err != nil {
-			return nil, fmt.Errorf("vector search: %w", err)
-		}
-		for _, r := range results {
-			if !passesFilters(r, filePattern, mustMatch, s.current.workspaceRoot, resolver, s.logger) {
-				continue
-			}
-			if _, dup := seen[r.ID]; dup {
-				continue
-			}
+	// The vector-only path's post-merge tail runs under the same aggregate
+	// guard the RRF path's post-fusion phase carries (mode-independent
+	// perimeter): the per-hit filter reads files through the content
+	// resolver and hydrateSearchContent reads them again after the trim.
+	// The chromem query itself keeps its own leg guard, so a query panic is
+	// still attributed to the vector leg — the inner recover wins, the
+	// aggregate guard only ever sees what the inner guards let through.
+	var out []SearchResult
+	if aErr := s.guardLeg("aggregate", func() error {
+		// Same-ID dedup across the two legs (they share the DocumentID
+		// space): the corpus entry carries the root's CURRENT bytes (its
+		// visibility gate matched the sidecar hash), so a stale overlay
+		// duplicate — e.g. one left behind by a failed retirement — is
+		// dropped, not double-ranked.
+		merged := make([]chromem.Result, 0, fanout)
+		seen := make(map[string]struct{}, len(corpusResults)+count)
+		for _, r := range corpusResults {
 			seen[r.ID] = struct{}{}
 			merged = append(merged, r)
 		}
-	}
+		if count > 0 {
+			vecFanout := fanout
+			if vecFanout > count {
+				vecFanout = count
+			}
+			var results []chromem.Result
+			if qErr := s.guardLeg("vector", func() error {
+				var err error
+				results, err = col.Query(ctx, query, vecFanout, nil, nil)
+				return err
+			}); qErr != nil {
+				return fmt.Errorf("vector search: %w", qErr)
+			}
+			for _, r := range results {
+				if !passesFilters(r, filePattern, mustMatch, s.current.workspaceRoot, resolver, s.logger) {
+					continue
+				}
+				if _, dup := seen[r.ID]; dup {
+					continue
+				}
+				seen[r.ID] = struct{}{}
+				merged = append(merged, r)
+			}
+		}
 
-	// Rank the merged candidate list by similarity BEFORE the trim — the
-	// final top-K must see every pre-fusion survivor of the view.
-	sort.SliceStable(merged, func(i, j int) bool {
-		return merged[i].Similarity > merged[j].Similarity
-	})
-	if len(merged) > topK {
-		merged = merged[:topK]
-	}
+		// Rank the merged candidate list by similarity BEFORE the trim — the
+		// final top-K must see every pre-fusion survivor of the view.
+		sort.SliceStable(merged, func(i, j int) bool {
+			return merged[i].Similarity > merged[j].Similarity
+		})
+		if len(merged) > topK {
+			merged = merged[:topK]
+		}
 
-	out := make([]SearchResult, 0, len(merged))
-	for i, r := range merged {
-		sr := resultToSearchResult(r, s.current.workspaceRoot)
-		sr.VectorScore = r.Similarity
-		sr.VectorRank = i + 1
-		out = append(out, sr)
+		out = make([]SearchResult, 0, len(merged))
+		for i, r := range merged {
+			sr := resultToSearchResult(r, s.current.workspaceRoot)
+			sr.VectorScore = r.Similarity
+			sr.VectorRank = i + 1
+			out = append(out, sr)
+		}
+		hydrateSearchContent(out, resolver)
+		return nil
+	}); aErr != nil {
+		return nil, aErr
 	}
-	hydrateSearchContent(out, resolver)
 	return out, nil
 }
 
@@ -412,9 +466,24 @@ func (s *Service) lexicalOnlySearch(
 		score  float32
 	}
 
-	corpusHits, err := s.corpusLexicalCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
-	if err != nil {
-		return nil, err
+	// The corpus leg runs under the same panic guard as the RRF path's
+	// (guardLeg): the bleve engine's own guard converts a torn segment into
+	// the sentinel before the classification below, and the leg guard
+	// catches everything else a corpus candidate can raise (a chromem
+	// enrichment panic, a resolver panic).
+	var corpusHits []corpusLexicalHit
+	if cErr := s.guardLeg("corpus-lexical", func() error {
+		var err error
+		corpusHits, err = s.corpusLexicalCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
+		return err
+	}); cErr != nil {
+		// A damaged corpus segment must heal, not wedge the search: the
+		// typed verdict routes the wrapper's self-healing at the corpus
+		// store (see healDamagedLeg).
+		if errors.Is(cErr, lexical.ErrSegmentDamaged) {
+			return nil, s.damagedLegErr(QuarantineCorpusStore, "corpus-lexical", cErr, nil)
+		}
+		return nil, cErr
 	}
 	// Same-ID dedup across the two legs (they share the DocumentID space):
 	// the corpus hit carries the root's CURRENT bytes (visibility-gated),
@@ -430,27 +499,42 @@ func (s *Service) lexicalOnlySearch(
 	}
 
 	if lex != nil {
-		hits, err := lex.Query(ctx, query, fanout)
-		if err != nil {
-			return nil, fmt.Errorf("lexical search: %w", err)
-		}
-		for _, h := range hits {
-			doc, getErr := col.GetByID(ctx, h.ID)
-			if getErr != nil {
-				// Drift between lexical and vector; reconciliation will
-				// repair on next project open.
-				s.logger.Debug("lexical hit missing in chromem", "id", h.ID, "error", getErr)
-				continue
+		// The whole overlay leg body — the bleve query AND the chromem
+		// enrichment of each hit — runs under the leg guard: the bleve
+		// engine's own guard converts a torn segment into the sentinel
+		// (classified inside), and the leg guard catches a chromem
+		// enrichment panic on top of it.
+		if lErr := s.guardLeg("lexical", func() error {
+			hits, err := lex.Query(ctx, query, fanout)
+			if err != nil {
+				// The overlay leg's twin of the corpus classification above: a
+				// damaged segment routes the healing at THIS root's overlay.
+				if errors.Is(err, lexical.ErrSegmentDamaged) {
+					return s.damagedLegErr(QuarantineOverlayStore, "overlay-lexical", err, lex)
+				}
+				return fmt.Errorf("lexical search: %w", err)
 			}
-			r := chromem.Result{ID: doc.ID, Metadata: doc.Metadata, Content: doc.Content}
-			if !passesFilters(r, filePattern, mustMatch, s.current.workspaceRoot, resolver, s.logger) {
-				continue
+			for _, h := range hits {
+				doc, getErr := col.GetByID(ctx, h.ID)
+				if getErr != nil {
+					// Drift between lexical and vector; reconciliation will
+					// repair on next project open.
+					s.logger.Debug("lexical hit missing in chromem", "id", h.ID, "error", getErr)
+					continue
+				}
+				r := chromem.Result{ID: doc.ID, Metadata: doc.Metadata, Content: doc.Content}
+				if !passesFilters(r, filePattern, mustMatch, s.current.workspaceRoot, resolver, s.logger) {
+					continue
+				}
+				if _, dup := seen[doc.ID]; dup {
+					continue
+				}
+				seen[doc.ID] = struct{}{}
+				merged = append(merged, mergedHit{result: r, score: h.Score})
 			}
-			if _, dup := seen[doc.ID]; dup {
-				continue
-			}
-			seen[doc.ID] = struct{}{}
-			merged = append(merged, mergedHit{result: r, score: h.Score})
+			return nil
+		}); lErr != nil {
+			return nil, lErr
 		}
 	}
 
@@ -481,6 +565,258 @@ type fusedEntry struct {
 	vectorRank   int
 	lexicalRank  int
 	score        float64
+}
+
+// guardLeg runs one hybrid-search leg body under a panic guard. A panic
+// raised inside the engine a leg calls into — chromem's similarity search,
+// the corpus lexical leg's bleve query, the content resolver — must
+// degrade into that leg's error, not unwind the whole process. recover()
+// only reaches panics of its own goroutine, so every leg goroutine routes
+// its body through this helper: it executes inside the panicking
+// goroutine, which is what lets the deferred recover see the panic.
+func (s *Service) guardLeg(leg string, run func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log := s.logger
+			if log == nil {
+				log = slog.Default()
+			}
+			log.Error("panic recovered in hybrid search leg", "leg", leg, "panic", r)
+			err = fmt.Errorf("panic in %s search leg: %v", leg, r)
+		}
+	}()
+	return run()
+}
+
+// legFuseLimit is the DEGRADE fuse of the search path's self-healing
+// (specs/domains/workspace.md, shared corpus): legFuseLimit consecutive
+// damages of ONE store's lexical leg within the process exhaust the store's
+// self-healing budget — quarantine #1 and #2 each scheduled a rebuild, and
+// a store whose fresh rebuild damages again proves the defect is not a
+// one-off. The leg is then closed and excluded from service until the app
+// restarts, so a defect every rebuild reproduces cannot livelock the search
+// into quarantine→rebuild→quarantine forever.
+const legFuseLimit = 2
+
+// damagedLeg is one search leg's damage verdict: the STAGE that failed
+// decides the store the repair may rebuild — the same discipline as the
+// attach path's tagging (QuarantineScopeOf): the corpus lexical leg names
+// the shared snapshot store, the overlay lexical leg names this root's
+// private overlay.
+type damagedLeg struct {
+	scope   QuarantineScope
+	snapKey string
+	rootKey string
+	leg     string
+	cause   error
+
+	// The bound store the damage came from, captured at classification
+	// time under the search's read hold: an overlay verdict names the
+	// lexical.Index the damaged query ran on, a corpus verdict the
+	// *CorpusHandle it consulted. healOneLeg counts a fuse strike only
+	// while the state still binds THIS store — two concurrent observers of
+	// one incident classify against the same doomed handle, and the heal
+	// that runs second must not burn the strike the first heal's
+	// quarantine already spent on it (one recoverable torn segment must
+	// not permanently disable a leg a single quarantine + rebuild would
+	// heal).
+	overlayLexical lexical.Index
+	corpusHandle   *CorpusHandle
+}
+
+// damagedLegError is the typed verdict of a search whose lexical leg(s)
+// returned lexical.ErrSegmentDamaged. Usually exactly one leg; when BOTH
+// lexical legs damage in one hybrid search, the verdict carries BOTH
+// entries, so a single healing pass quarantines (and, past the fuse,
+// excludes) each named store — dropping the second verdict would leave
+// that store unquarantined until further searches damage it again. The
+// error wraps every leg's cause, so errors.Is(err,
+// lexical.ErrSegmentDamaged) holds for callers, while the scope/keys let
+// the lock-free HybridSearch wrapper run QuarantineStoreView after the
+// search's read hold is released.
+type damagedLegError struct {
+	// ps is the projectState whose search proved the damage — the fuse
+	// bookkeeping targets THIS state even if a concurrent switch displaces
+	// s.current before the healing runs.
+	ps   *projectState
+	legs []damagedLeg
+}
+
+func (e *damagedLegError) Error() string {
+	parts := make([]string, 0, len(e.legs))
+	for _, l := range e.legs {
+		parts = append(parts, fmt.Sprintf("%s search leg damaged (%s store): %v", l.leg, l.scope, l.cause))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// Unwrap exposes every leg's cause: the sentinel stays matchable through
+// the verdict (errors.Is / Transient / Repairable all read through), for
+// each damaged leg independently.
+func (e *damagedLegError) Unwrap() []error {
+	out := make([]error, 0, len(e.legs))
+	for _, l := range e.legs {
+		out = append(out, l.cause)
+	}
+	return out
+}
+
+// damagedLegErr builds the typed verdict for one damaged lexical leg.
+// overlayLex is the lexical handle the damaged overlay leg ran on (nil for
+// the corpus scope — the corpus identity is captured from the state's bound
+// handle below). Caller must hold s.mu (read) — the state pointer, the
+// store keys and the bound-store identities are captured under it, so the
+// post-search healing acts on exactly the state and stores the damaged
+// search consulted. In legacy single-store mode (no view model) the working
+// store IS the overlay-equivalent, so the branch key stands in for the root
+// key.
+func (s *Service) damagedLegErr(scope QuarantineScope, leg string, cause error, overlayLex lexical.Index) *damagedLegError {
+	d := &damagedLegError{ps: s.current}
+	l := damagedLeg{scope: scope, leg: leg, cause: cause, overlayLexical: overlayLex}
+	if cv := s.current.corpus; cv != nil {
+		l.snapKey = cv.key
+		if scope == QuarantineCorpusStore {
+			l.corpusHandle = cv
+		}
+	}
+	l.rootKey = s.current.rootKey
+	if l.rootKey == "" {
+		l.rootKey = s.current.currentBranch
+	}
+	d.legs = append(d.legs, l)
+	return d
+}
+
+// healDamagedLeg runs the search path's self-healing for the damaged
+// lexical leg(s) a verdict names: each named store is quarantined (the next
+// attach or pass rebuilds it — the same ladder the attach path runs), and
+// the DEGRADE fuse trips after legFuseLimit consecutive damages of the same
+// store, closing and excluding the leg until the app restarts. A verdict
+// carrying BOTH lexical legs (one hybrid search damaged both) heals each
+// store in the same pass. Transient errors never reach here (only a
+// damagedLegError matches).
+//
+// Runs OUTSIDE s.mu — the search's read hold is released by the time the
+// HybridSearch wrapper calls here, which is what makes the quarantine's and
+// the trip's write locking legal. It serializes on the state's legFuseMu, a
+// LEAF lock (never taken while holding s.mu in any mode), so its
+// legFuseMu→s.mu order cannot invert against a reader.
+func (s *Service) healDamagedLeg(ctx context.Context, err error) {
+	var d *damagedLegError
+	if !errors.As(err, &d) {
+		return
+	}
+	ps := d.ps
+	if ps == nil {
+		return
+	}
+	log := s.logger
+	if log == nil {
+		log = slog.Default()
+	}
+
+	ps.legFuseMu.Lock()
+	defer ps.legFuseMu.Unlock()
+	for _, leg := range d.legs {
+		s.healOneLeg(ctx, ps, leg, log)
+	}
+}
+
+// healOneLeg runs the fuse bookkeeping and the store quarantine for ONE
+// damaged leg. Caller holds ps.legFuseMu (see healDamagedLeg).
+func (s *Service) healOneLeg(ctx context.Context, ps *projectState, d damagedLeg, log *slog.Logger) {
+	var streak *atomic.Int32
+	var disabled *atomic.Bool
+	var reason *string
+	switch d.scope {
+	case QuarantineCorpusStore:
+		streak, disabled, reason = &ps.corpusLexDamageStreak, &ps.corpusLexDisabled, &ps.corpusLexFuseReason
+	case QuarantineOverlayStore:
+		streak, disabled, reason = &ps.overlayLexDamageStreak, &ps.overlayLexDisabled, &ps.overlayLexFuseReason
+	default:
+		return
+	}
+	if disabled.Load() {
+		// The fuse already tripped for this store: the leg is excluded from
+		// service and cannot be damaged again — this verdict raced the trip.
+		return
+	}
+
+	// Incident dedup: only damage from the leg's CURRENTLY-BOUND store
+	// counts a strike. Two searches in flight on one project can both walk
+	// the same damaged postings and return two verdicts naming one store;
+	// the heals serialize here on legFuseMu, and the first heal's
+	// QuarantineStoreView releases the corpus binding / closes the working
+	// overlay store before the second heal runs — the second verdict names
+	// a handle the state no longer binds, so counting it would burn BOTH
+	// strikes of the fuse on ONE incident and permanently disable a leg
+	// that a single quarantine + rebuild would have healed. An ordinary
+	// rebind (branch switch, re-attach) between classification and healing
+	// lands in the same branch: the strike is not the current store's to
+	// count. The quarantine below still runs — re-quarantining an already
+	// quarantined store is idempotent, and a rebound-away store deserves
+	// the repair regardless. The bindings are read under s.mu (legFuseMu→
+	// s.mu is the sanctioned order — see the fuse fields on projectState).
+	s.mu.Lock()
+	boundOverlay, boundCorpus := ps.lexical, ps.corpus
+	s.mu.Unlock()
+	countStrike := true
+	switch d.scope {
+	case QuarantineOverlayStore:
+		countStrike = d.overlayLexical == nil || boundOverlay == d.overlayLexical
+	case QuarantineCorpusStore:
+		countStrike = d.corpusHandle == nil || boundCorpus == d.corpusHandle
+	}
+	if !countStrike {
+		log.Debug("vector search: a damaged-leg verdict names a store the state no longer binds — one incident observed twice; the fuse strike is not counted, the store is still quarantined",
+			"scope", d.scope.String(), "leg", d.leg, "snapshot", d.snapKey, "root_key", d.rootKey)
+	}
+	n := int32(0)
+	if countStrike {
+		n = streak.Add(1)
+	}
+	if n < legFuseLimit {
+		log.Warn("vector search: a lexical leg hit a damaged segment; quarantining the store so the next pass rebuilds it",
+			"scope", d.scope.String(), "leg", d.leg, "snapshot", d.snapKey, "root_key", d.rootKey,
+			"streak", n, "error", d.cause)
+		if qErr := s.QuarantineStoreView(ctx, d.snapKey, d.rootKey, d.scope); qErr != nil {
+			log.Warn("vector search: the damaged store could not be quarantined",
+				"scope", d.scope.String(), "error", qErr)
+		}
+		return
+	}
+
+	// Fuse tripped: close and exclude the leg, then run the store's second
+	// (final) quarantine — the rebuild it schedules still lands, but with
+	// the leg excluded nothing queries it again until the app restarts, and
+	// every later search serves the remaining legs (vector-only in effect).
+	*reason = fmt.Sprintf("%s lexical leg disabled after %d consecutive segment damages: %v", d.scope, n, d.cause)
+	disabled.Store(true)
+	log.Warn("vector search: the DEGRADE fuse tripped — closing the leg and excluding it from service until the app restarts",
+		"scope", d.scope.String(), "leg", d.leg, "snapshot", d.snapKey, "root_key", d.rootKey,
+		"streak", n, "error", d.cause)
+	if d.scope == QuarantineOverlayStore {
+		// Only the overlay leg is this state's own resident and can be
+		// closed here. The corpus leg's bleve handle belongs to the shared
+		// registry handle other roots read too — it is excluded per state
+		// by the flag (corpusLexicalCandidates refuses it) and closed by
+		// the handle's ordinary lifecycle, never mutated from a search.
+		s.mu.Lock()
+		if s.current == ps {
+			if lex := ps.lexical; lex != nil {
+				if cErr := lex.Close(); cErr != nil {
+					log.Warn("vector search: closing the damaged overlay lexical leg failed", "error", cErr)
+				}
+				ps.lexical = nil
+			}
+			s.publishIndexAvailabilityLocked()
+		}
+		s.mu.Unlock()
+	}
+	if qErr := s.QuarantineStoreView(ctx, d.snapKey, d.rootKey, d.scope); qErr != nil {
+		log.Warn("vector search: the damaged store could not be quarantined",
+			"scope", d.scope.String(), "error", qErr)
+	}
 }
 
 // hybridSearchRRF runs vector and lexical queries in parallel, fuses their
@@ -515,19 +851,37 @@ func (s *Service) hybridSearchRRF(
 		cLexErr    error
 		wg         sync.WaitGroup
 	)
+	// Whether a lexical leg was actually QUERIED decides its fuse streak's
+	// fate (a healthy query resets it — see after the Wait): the overlay leg
+	// runs when the caller passed an index (hybridSearch already gated a
+	// fuse-tripped one to nil), the corpus leg when the handle carries a
+	// live lexical index the fuse has not excluded.
+	overlayLexQueried := lex != nil
+	corpusLexQueried := false
+	if cv := s.current.corpus; cv != nil && cv.lexical != nil && !s.current.corpusLexDisabled.Load() {
+		corpusLexQueried = true
+	}
 
 	if vecFanout > 0 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			vecResults, vecErr = col.Query(ctx, query, vecFanout, nil, nil)
+			vecErr = s.guardLeg("vector", func() error {
+				var err error
+				vecResults, err = col.Query(ctx, query, vecFanout, nil, nil)
+				return err
+			})
 		}()
 	}
 	if lex != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			lexHits, lexErr = lex.Query(ctx, query, fanout)
+			lexErr = s.guardLeg("lexical", func() error {
+				var err error
+				lexHits, err = lex.Query(ctx, query, fanout)
+				return err
+			})
 		}()
 	}
 	// The corpus legs (ADR-104 stage 2): the shared read-only handle serves
@@ -537,14 +891,63 @@ func (s *Service) hybridSearchRRF(
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			corpusVec, cVecErr = s.corpusVectorCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
+			cVecErr = s.guardLeg("corpus-vector", func() error {
+				var err error
+				corpusVec, err = s.corpusVectorCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
+				return err
+			})
 		}()
 		go func() {
 			defer wg.Done()
-			corpusLex, cLexErr = s.corpusLexicalCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
+			cLexErr = s.guardLeg("corpus-lexical", func() error {
+				var err error
+				corpusLex, err = s.corpusLexicalCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
+				return err
+			})
 		}()
 	}
 	wg.Wait()
+
+	// A leg that served a healthy query proves its store recovered (the
+	// rebuild landed): the "consecutive" in the fuse's count means one
+	// healthy query breaks the streak — two damages with healthy service
+	// between them are two independent incidents, not one persistent
+	// defect. Lock-free atomic resets (the healing path owns the paired
+	// increments under legFuseMu); a tripped leg is never queried, so it
+	// never resets itself back into service.
+	if overlayLexQueried && lexErr == nil {
+		s.current.overlayLexDamageStreak.Store(0)
+	}
+	if corpusLexQueried && cLexErr == nil {
+		s.current.corpusLexDamageStreak.Store(0)
+	}
+
+	// Damaged legs are classified BEFORE the plain error returns: the typed
+	// verdict (see damagedLegErr) carries the quarantine scope and the store
+	// keys captured under this read hold, and routes HybridSearch's wrapper
+	// at the self-healing path instead of letting the search fail with a
+	// bare engine error nobody repairs. When BOTH lexical legs damaged in
+	// this search, ONE verdict carries both stores — a single healing pass
+	// quarantines (and, past the fuse, excludes) each; returning only the
+	// overlay verdict would leave the corpus store unquarantined until a
+	// later search damaged it again (the overlay leg heals first here, but
+	// its rebuilt store is not served until the NEXT attach, so the corpus
+	// verdict could sit unhealed across several searches).
+	var verdict *damagedLegError
+	if lexErr != nil && errors.Is(lexErr, lexical.ErrSegmentDamaged) {
+		verdict = s.damagedLegErr(QuarantineOverlayStore, "overlay-lexical", lexErr, lex)
+	}
+	if cLexErr != nil && errors.Is(cLexErr, lexical.ErrSegmentDamaged) {
+		corpusVerdict := s.damagedLegErr(QuarantineCorpusStore, "corpus-lexical", cLexErr, nil)
+		if verdict == nil {
+			verdict = corpusVerdict
+		} else {
+			verdict.legs = append(verdict.legs, corpusVerdict.legs...)
+		}
+	}
+	if verdict != nil {
+		return nil, verdict
+	}
 
 	if vecErr != nil {
 		return nil, fmt.Errorf("vector search: %w", vecErr)
@@ -586,31 +989,46 @@ func (s *Service) hybridSearchRRF(
 		return vecAll[i].Similarity > vecAll[j].Similarity
 	})
 
-	agg := make(map[string]*fusedEntry, len(vecAll)+len(lexHits)+len(corpusLex))
+	// The post-fusion aggregation + hydration runs under the leg guard too —
+	// the search-path invariant ("a leg panic becomes that leg's error; the
+	// search always completes with a verdict") has no mode-shaped holes: the
+	// aggregators enrich hits through the same engines the leg closures
+	// guard (aggregateLexicalHits' chromem GetByID per overlay hit,
+	// passesFilters' content-resolver file reads), and hydrateSearchContent
+	// reads files after the trim — the identical work the lexical-only path
+	// already runs under its leg guard, so the containment perimeter no
+	// longer differs by mode.
+	var out []SearchResult
+	if aErr := s.guardLeg("aggregate", func() error {
+		agg := make(map[string]*fusedEntry, len(vecAll)+len(lexHits)+len(corpusLex))
 
-	aggregateVectorHits(agg, vecAll, filePattern, mustMatch, s.current.workspaceRoot, s.hybridConfig, s.logger, resolver)
-	aggregateLexicalHits(ctx, col, agg, lexHits, filePattern, mustMatch, s.current.workspaceRoot, s.hybridConfig, s.logger, resolver)
-	aggregateCorpusLexicalHits(agg, corpusLex, s.hybridConfig)
+		aggregateVectorHits(agg, vecAll, filePattern, mustMatch, s.current.workspaceRoot, s.hybridConfig, s.logger, resolver)
+		aggregateLexicalHits(ctx, col, agg, lexHits, filePattern, mustMatch, s.current.workspaceRoot, s.hybridConfig, s.logger, resolver)
+		aggregateCorpusLexicalHits(agg, corpusLex, s.hybridConfig)
 
-	out := make([]SearchResult, 0, len(agg))
-	for _, e := range agg {
-		sr := resultToSearchResult(e.result, s.current.workspaceRoot)
-		sr.Score = float32(e.score)
-		sr.VectorScore = e.vectorScore
-		sr.LexicalScore = e.lexicalScore
-		sr.VectorRank = e.vectorRank
-		sr.LexicalRank = e.lexicalRank
-		out = append(out, sr)
+		out = make([]SearchResult, 0, len(agg))
+		for _, e := range agg {
+			sr := resultToSearchResult(e.result, s.current.workspaceRoot)
+			sr.Score = float32(e.score)
+			sr.VectorScore = e.vectorScore
+			sr.LexicalScore = e.lexicalScore
+			sr.VectorRank = e.vectorRank
+			sr.LexicalRank = e.lexicalRank
+			out = append(out, sr)
+		}
+
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].Score > out[j].Score
+		})
+
+		if len(out) > topK {
+			out = out[:topK]
+		}
+		hydrateSearchContent(out, resolver)
+		return nil
+	}); aErr != nil {
+		return nil, aErr
 	}
-
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].Score > out[j].Score
-	})
-
-	if len(out) > topK {
-		out = out[:topK]
-	}
-	hydrateSearchContent(out, resolver)
 	return out, nil
 }
 

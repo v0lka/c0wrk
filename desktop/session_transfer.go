@@ -17,7 +17,7 @@ import (
 // instead of gaining the markdown extension. This must
 // remain on App — it requires the Wails context, and the native dialog is
 // itself the user's consent for the write; the experimental gate lives on
-// the backend writer. See specs/decisions/140-session-export-import.md.
+// the backend writer. See specs/decisions/143-session-export-import.md.
 func (a *App) ExportSession(sessionID string, opts sessionexport.Options) (string, error) {
 	if a.wailsCtx() == nil {
 		return "", errors.New("ExportSession: application context is not initialized")

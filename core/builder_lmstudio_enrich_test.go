@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // discardWriter is an io.Writer sink used to build a debug-level slog.Logger

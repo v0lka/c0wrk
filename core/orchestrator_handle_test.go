@@ -3,14 +3,14 @@ package core
 import (
 	"testing"
 
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/c0wrk/core/conductor"
 )
 
 // newTestPersistableBlackboard builds a store-less testPersistableBlackboard for
 // unit tests that only need the in-memory blackboard surface.
 func newTestPersistableBlackboard() *testPersistableBlackboard {
 	return &testPersistableBlackboard{
-		MapBlackboard: orchestration.NewMapBlackboard(),
+		MapBlackboard: conductor.NewMapBlackboard(),
 		taskID:        "test-task",
 	}
 }
@@ -24,8 +24,8 @@ func TestPersistTaskOutcome_SuccessRecordsFinalResult(t *testing.T) {
 	pbb := newTestPersistableBlackboard()
 
 	const want = "the final answer of the task"
-	persistTaskOutcome(pbb, &orchestration.ExecutionResult{
-		Status: orchestration.ExecutionStatusSuccess,
+	persistTaskOutcome(pbb, &conductor.ExecutionResult{
+		Status: conductor.ExecutionStatusSuccess,
 		Output: want,
 	})
 
@@ -42,8 +42,8 @@ func TestPersistTaskOutcome_SuccessRecordsFinalResult(t *testing.T) {
 func TestPersistTaskOutcome_FailureDoesNotRecordFinalResult(t *testing.T) {
 	pbb := newTestPersistableBlackboard()
 
-	persistTaskOutcome(pbb, &orchestration.ExecutionResult{
-		Status: orchestration.ExecutionStatusFailed,
+	persistTaskOutcome(pbb, &conductor.ExecutionResult{
+		Status: conductor.ExecutionStatusFailed,
 		Output: "should be ignored",
 	})
 
@@ -64,8 +64,8 @@ func TestPersistTaskOutcome_FailureDoesNotRecordFinalResult(t *testing.T) {
 func TestPersistTaskOutcome_PausedStaysResumable(t *testing.T) {
 	pbb := newTestPersistableBlackboard()
 
-	persistTaskOutcome(pbb, &orchestration.ExecutionResult{
-		Status: orchestration.ExecutionStatusPaused,
+	persistTaskOutcome(pbb, &conductor.ExecutionResult{
+		Status: conductor.ExecutionStatusPaused,
 		Output: "partial work before pause",
 	})
 

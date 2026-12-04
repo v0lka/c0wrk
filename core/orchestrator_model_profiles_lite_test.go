@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/tools"
 )
 
 // TestPrepareRequestContext_ModelProfilesLite_Gating verifies the defense-in-depth

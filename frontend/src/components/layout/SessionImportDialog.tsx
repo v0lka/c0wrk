@@ -25,7 +25,7 @@ interface ImportFieldSpec {
   counter?: (inspect: SessionArchiveInspect) => string
 }
 
-// The optional parts offered as checkboxes in the review phase (ADR-140).
+// The optional parts offered as checkboxes in the review phase (ADR-143).
 // Presence comes from the manifest alone: table rows from their counts,
 // mirrored subtrees from their *_files counts, images/dumps from the export
 // flags (older v1.0 manifests carry no per-subtree counts for them). The
@@ -223,7 +223,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
       // workspace-carrying archive (a CHAT session's mirror) imported into
       // a real project restores nothing — there is no destination — but the
       // backend's "workspace entries skipped" warning fires and surfaces in
-      // the done phase (ADR-140 §5), instead of the files vanishing
+      // the done phase (ADR-143 §5), instead of the files vanishing
       // silently.
       const result = await importSessionArchive(archivePath, projectId, selection)
       // Switch to the imported session first (the caller's callback), then
@@ -320,7 +320,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
                   onChange={(e) => {
                     setTargetId(e.target.value)
                     // Switching back to "Create new project…" after a failed
-                    // attempt abandons the created project's id (ADR-140 §6):
+                    // attempt abandons the created project's id (ADR-143 §6):
                     // the retry must honor the field's current name instead
                     // of silently reusing the stale project.
                     if (e.target.value === NEW_PROJECT_CHOICE) setCreatedProjectId(null)

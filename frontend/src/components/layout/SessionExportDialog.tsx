@@ -12,7 +12,7 @@ interface ExportFieldSpec {
   hint: string
 }
 
-// The optional snapshot parts (ADR-140 Decision 1 + the v1.1 subtree
+// The optional snapshot parts (ADR-143 Decision 1 + the v1.1 subtree
 // mirrors). The fork-parity core (messages, tasks + children, work dirs,
 // review) always exports and is not a checkbox.
 const EXPORT_FIELDS: ExportFieldSpec[] = [

@@ -22,8 +22,8 @@ import (
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/backend/worktrees"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/workspace"
-	"github.com/v0lka/sp4rk/orchestration"
 )
 
 // newFreshLocalSession creates a plain local session through the production
@@ -651,7 +651,7 @@ func TestSendMessage_BindRefusalTouchesNoState(t *testing.T) {
 func TestSendMessage_BindOkDispatchFailedKeepsBinding(t *testing.T) {
 	base := wtFactory()
 	var breakRestore atomic.Bool
-	factory := session.OrchestratorFactory(func(emitter core.Emitter, log *slog.Logger, ws string, _ string, bb core.BlackboardFactory, dump io.Writer, tracker *orchestration.StepDumpTracker) (*core.Orchestrator, error) {
+	factory := session.OrchestratorFactory(func(emitter core.Emitter, log *slog.Logger, ws string, _ string, bb core.BlackboardFactory, dump io.Writer, tracker *conductor.StepDumpTracker) (*core.Orchestrator, error) {
 		if breakRestore.Load() {
 			return nil, errors.New("orchestrator restore broken for the test")
 		}

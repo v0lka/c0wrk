@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/skills"
+	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/skills"
 )
 
 // appBuilder captures the subset of *core.OrchestratorBuilder used by FrontendAPI

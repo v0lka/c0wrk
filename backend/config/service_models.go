@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // Service-model override keys: the fixed set of one-shot service LLM calls

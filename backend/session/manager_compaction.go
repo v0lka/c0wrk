@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // ErrCompactionInFlight is returned by CompactSessionContext when a manual

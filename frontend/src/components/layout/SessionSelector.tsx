@@ -152,7 +152,7 @@ export function SessionSelector() {
 
   const activeSession = sessions?.find((s) => s.id === activeSessionId);
 
-  // Experimental export/import surfaces (ADR-140): the per-row Export action
+  // Experimental export/import surfaces (ADR-143): the per-row Export action
   // and the toolbar's Import entry render only while the gate is on.
   const experimentalEnabled = useExperimentalStore((s) => s.enabled);
   const [exportTarget, setExportTarget] = useState<SessionItemSummary | null>(null);

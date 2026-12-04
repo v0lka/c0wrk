@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // ----------------------------------------------------------------------------
@@ -33,7 +33,7 @@ type recordingVerifier struct {
 	err     error
 }
 
-func (r *recordingVerifier) fn(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+func (r *recordingVerifier) fn(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 	r.called = true
 	return r.outcome, r.err
 }
@@ -45,7 +45,7 @@ func (r *recordingVerifier) fn(_ context.Context, _ *goal.GoalState, _ *goal.Ver
 // so a confirming verifier lets the met verdict pass the
 // independent-verification gate and terminate the loop exactly as it did before
 // the gate existed. Mirrors the seam injected via o.goalVerifier.
-func confirmingVerifierFn(_ context.Context, _ *goal.GoalState, v *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+func confirmingVerifierFn(_ context.Context, _ *goal.GoalState, v *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 	return &tools.VerificationOutcome{Confirmed: true, Reason: "integration test confirming verifier", DeclaredAt: time.Now()}, nil
 }
 
@@ -84,7 +84,7 @@ func TestRunGoalTurns_MetConfirmed_Terminates(t *testing.T) {
 		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -117,7 +117,7 @@ func TestRunGoalTurns_VerifierPaused_SuspendsGoal(t *testing.T) {
 	// universal pause signal produces) with a NIL outcome — the pass was
 	// interrupted, so nothing was confirmed or rejected.
 	verifierCalls := 0
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		verifierCalls++
 		return nil, agent.ErrPaused
 	}
@@ -127,7 +127,7 @@ func TestRunGoalTurns_VerifierPaused_SuspendsGoal(t *testing.T) {
 		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, paused := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -165,7 +165,7 @@ func TestRunGoalTurns_VerifierPaused_SuspendsGoal(t *testing.T) {
 func TestRunGoalTurns_VerifierPauseThenResumeSettles(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	verifierCalls := 0
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		verifierCalls++
 		if verifierCalls == 1 {
 			return nil, agent.ErrPaused // first pass pauses
@@ -180,7 +180,7 @@ func TestRunGoalTurns_VerifierPauseThenResumeSettles(t *testing.T) {
 		turnCalls:    []int{2, 2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	// First run: turn 1 declares met; the verifier pauses → goal stays active.
 	gs1, paused := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
@@ -216,7 +216,7 @@ func TestRunGoalTurns_VerifierPauseThenResumeSettles(t *testing.T) {
 func TestRunGoalTurns_MetRejected_Continues(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	verifierCalls := 0
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		verifierCalls++
 		if verifierCalls == 1 {
 			// Reject turn 1's met claim.
@@ -232,7 +232,7 @@ func TestRunGoalTurns_MetRejected_Continues(t *testing.T) {
 		turnCalls:    []int{2, 3},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -283,7 +283,7 @@ func TestRunGoalTurns_MetRejected_LastVerdictCarriesReason(t *testing.T) {
 		Condition: "ship it",
 		Budget:    goal.GoalBudget{MaxTurns: 1},
 	}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -324,7 +324,7 @@ func TestRunGoalTurns_VerificationOff_ReproducesToday(t *testing.T) {
 		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -361,7 +361,7 @@ func TestRunGoalTurns_MetRejectedNeverTerminatesAsMet(t *testing.T) {
 		Condition: "ship it",
 		Budget:    goal.GoalBudget{MaxTurns: 3},
 	}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -387,7 +387,7 @@ func TestRunGoalTurns_RejectedMetEmitsGoalStatusOnce(t *testing.T) {
 
 	o := newVerificationTestOrchestrator()
 	o.emitter = emitter
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		return &tools.VerificationOutcome{Confirmed: false, Reason: "still failing", DeclaredAt: time.Now()}, nil
 	}
 
@@ -397,7 +397,7 @@ func TestRunGoalTurns_RejectedMetEmitsGoalStatusOnce(t *testing.T) {
 		turnCalls:    []int{2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it", Budget: goal.GoalBudget{MaxTurns: 1}}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -475,7 +475,7 @@ func TestRunGoalTurns_MetRejected_VerdictMessageIsPersistent(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	// Verifier rejects turn 1's met, then confirms turn 2's met.
 	rejectCalls := 0
-	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ orchestration.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
 		rejectCalls++
 		if rejectCalls == 1 {
 			return &tools.VerificationOutcome{Confirmed: false, Reason: "first rejection", DeclaredAt: time.Now()}, nil
@@ -488,7 +488,7 @@ func TestRunGoalTurns_MetRejected_VerdictMessageIsPersistent(t *testing.T) {
 		turnCalls:    []int{2, 2},
 	}
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "ship it"}
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
 
@@ -590,7 +590,7 @@ func TestRunConductor_VerifierPassBoundedByComplexityBudget(t *testing.T) {
 		{Name: "bash_exec", Description: "run", InputSchema: json.RawMessage(`{"type":"object"}`), Source: "test"},
 	}
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	bb.SetOriginalRequest("verify the goal")
 	ctx := WithComplexity(WithDomain(context.Background(), "general"), complexity)
 

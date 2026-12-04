@@ -19,7 +19,7 @@ import (
 	"testing"
 
 	"github.com/v0lka/c0wrk/internal/gittest"
-	"github.com/v0lka/sp4rk/ignore"
+	"github.com/v0lka/fl1nt/ignore"
 )
 
 // writeFileT creates path (with parents) and writes content, failing the test

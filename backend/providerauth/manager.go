@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // DefaultExpirySkew is how long before the reported expiry a ChatGPT-style

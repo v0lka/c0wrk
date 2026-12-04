@@ -121,7 +121,7 @@ func (s snapshotImportSource) ImportReview() (*sessionexport.ReviewSnapshot, err
 // Thin wrapper over ImportStream for a materialized snapshot: the optional
 // tables present in the snapshot form the selection, and the caller's
 // two-context review callback is adapted to ImportStream's shape. See
-// specs/decisions/140-session-export-import.md.
+// specs/decisions/143-session-export-import.md.
 func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionexport.Snapshot, projectID, workspacePath string, reviewImport func(context.Context, *sql.Tx, string) error) (*sessionexport.ImportResult, error) {
 	if snap == nil {
 		return nil, errors.New("snapshot is required")
@@ -154,7 +154,7 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 // filters the optional tables (terminal/bookmarks/suggestions): an unchecked
 // table is never read, while the fork-parity core always imports. Fresh
 // session/task ids are minted, in_progress tasks normalize to paused (the
-// import cannot carry a live run; ADR-140 Decision 3) and an unknown status
+// import cannot carry a live run; ADR-143 Decision 3) and an unknown status
 // normalizes to paused with a warning, bookmark event keys of the
 // history-<rowId> shape remap onto the fresh message row ids (a dangling key
 // is renamed under history-unmapped- so it cannot alias a fresh id), and
@@ -162,7 +162,7 @@ func (s *SQLiteSessionStore) ImportSnapshot(ctx context.Context, snap *sessionex
 // same transaction through reviewImport; a nil reviewImport skips the review
 // buffer silently — no warning is raised, so a caller that wants the review
 // must pass an importer. See
-// specs/decisions/140-session-export-import.md.
+// specs/decisions/143-session-export-import.md.
 func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource, selection sessionexport.Options, projectID, workspacePath string, reviewImport func(context.Context, *sql.Tx, string, *sessionexport.ReviewSnapshot) error) (*sessionexport.ImportResult, error) {
 	if src == nil {
 		return nil, errors.New("import source is required")
@@ -183,7 +183,7 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 	// The No Project target hosts CHAT sessions, whose identity carries no
 	// workspace binding at all (specs/domains/session-worktrees.md) — a
 	// local binding would fail closed in NormalizeWorkspaceBinding. The
-	// ADR-140 §5 rebind applies to real projects only; workspacePath is
+	// ADR-143 §5 rebind applies to real projects only; workspacePath is
 	// ignored for the CHAT target.
 	sessionRow, err := src.ImportSessionRow()
 	if err != nil {
@@ -276,7 +276,7 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 	}
 
 	// 3. Tasks + child tables — fresh task id per task; in_progress → paused
-	// (the import cannot carry a live run; ADR-140 Decision 3) and an
+	// (the import cannot carry a live run; ADR-143 Decision 3) and an
 	// unknown status normalizes to paused with a warning: the row must land
 	// in a state the app's task queries understand (the unfinished probes
 	// read only in_progress/paused/failed, and nothing outside the known

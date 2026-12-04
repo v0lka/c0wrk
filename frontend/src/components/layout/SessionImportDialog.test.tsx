@@ -288,7 +288,7 @@ describe('SessionImportDialog', () => {
 
     // The user changes their mind about the target: back to create-new with
     // a different name — the failed attempt's project must be abandoned, so
-    // the retry creates under the field's current name (ADR-140 §6).
+    // the retry creates under the field's current name (ADR-143 §6).
     const setSelectValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
     await act(async () => {
       const select = findSelect()!
@@ -486,7 +486,7 @@ describe('SessionImportDialog', () => {
     })
     // The backend restores nothing (a real project has no workspace
     // destination) but appends its "workspace entries skipped" warning
-    // (ADR-140 §5) — visible only when the flag actually rides the payload.
+    // (ADR-143 §5) — visible only when the flag actually rides the payload.
     importMock.mockResolvedValue({
       session_id: 'new-s',
       warnings: ['workspace entries skipped: project sessions have no isolated workspace'],

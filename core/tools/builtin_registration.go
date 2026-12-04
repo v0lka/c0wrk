@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/v0lka/sp4rk/agent"
-	sdktools "github.com/v0lka/sp4rk/tools"
-	"github.com/v0lka/sp4rk/tools/builtins"
-	"github.com/v0lka/sp4rk/tools/builtins/websearch"
+	"github.com/v0lka/fl1nt/agent"
+	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/builtins"
+	"github.com/v0lka/fl1nt/tools/builtins/websearch"
 )
 
 // BuiltinToolsConfig holds built-in tool configuration; limit/callback types

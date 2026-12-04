@@ -4,10 +4,10 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core/embeddedllm"
-	"github.com/v0lka/c0wrk/core/proxy"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/proxy"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // BuilderConfig carries everything the OrchestratorBuilder needs, converted

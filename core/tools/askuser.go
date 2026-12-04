@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // askUserUnavailableContent is what a nil-callback ask_user returns: silent

@@ -8,11 +8,11 @@ import (
 	"github.com/v0lka/c0wrk/core/goal"
 	"github.com/v0lka/c0wrk/core/prompts"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/prompt"
-	"github.com/v0lka/sp4rk/security"
-	"github.com/v0lka/sp4rk/skills"
-	"github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/prompt"
+	"github.com/v0lka/fl1nt/security"
+	"github.com/v0lka/fl1nt/skills"
+	"github.com/v0lka/fl1nt/tools"
 )
 
 // vectorSearchHintsKeyType is the context key for auto-RAG hints.

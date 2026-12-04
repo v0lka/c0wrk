@@ -3,7 +3,7 @@ package core
 import (
 	"context"
 
-	sdkagents "github.com/v0lka/sp4rk/agents"
+	sdkagents "github.com/v0lka/fl1nt/agents"
 )
 
 // Orchestrator-side capability gating for the skill and agent catalogs — the

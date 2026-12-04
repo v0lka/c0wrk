@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // pauseScriptStep is one entry of the pause-cycle LLM script: the response to
@@ -94,7 +94,7 @@ type pauseCycleEmitter struct {
 	planGenerated int
 }
 
-func (e *pauseCycleEmitter) PlanGenerated(_ int, _ []orchestration.PlanStepEvent) {
+func (e *pauseCycleEmitter) PlanGenerated(_ int, _ []conductor.PlanStepEvent) {
 	e.planGenerated++
 }
 
@@ -144,7 +144,7 @@ func newPauseCycleOrchestrator(t *testing.T, caller agent.LLMCaller, emitter *pa
 	registry := createTestRegistry()
 	registry.Register(coretools.NewDeclarePlanTool(nil))
 	registry.Register(coretools.NewExecutePlanTool())
-	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		cm := &seedableRecordingCM{mockContextManager: mockContextManager{systemPrompt: systemPrompt}}
 		rec.add(cm)
 		return cm
@@ -196,7 +196,7 @@ func TestRunConductor_PauseMidPlan_ResumeCompletesAllStepsTerminal(t *testing.T)
 	registry.Register(coretools.NewExecutePlanTool())
 	availableTools := registry.ListFiltered(nil)
 
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	plansDir := t.TempDir()
 	ctx := WithComplexity(WithDomain(context.Background(), "general"), 2)
 
@@ -211,7 +211,7 @@ func TestRunConductor_PauseMidPlan_ResumeCompletesAllStepsTerminal(t *testing.T)
 	deps1.pauseChecker = pauseChecker
 
 	type runOutcome struct {
-		result *orchestration.ExecutionResult
+		result *conductor.ExecutionResult
 		err    error
 	}
 	outCh := make(chan runOutcome, 1)
@@ -238,8 +238,8 @@ func TestRunConductor_PauseMidPlan_ResumeCompletesAllStepsTerminal(t *testing.T)
 	if !errors.Is(out.err, agent.ErrPaused) {
 		t.Fatalf("run 1 error = %v, want ErrPaused (the pause must end the run cooperatively)", out.err)
 	}
-	if out.result == nil || out.result.Status != orchestration.ExecutionStatusPaused {
-		t.Fatalf("run 1 status = %+v, want %q", out.result, orchestration.ExecutionStatusPaused)
+	if out.result == nil || out.result.Status != conductor.ExecutionStatusPaused {
+		t.Fatalf("run 1 status = %+v, want %q", out.result, conductor.ExecutionStatusPaused)
 	}
 
 	// s1 carries the paused checkpoint with its partial trajectory; s2 was
@@ -278,7 +278,7 @@ func TestRunConductor_PauseMidPlan_ResumeCompletesAllStepsTerminal(t *testing.T)
 	if err2 != nil {
 		t.Fatalf("run 2 (resume) error = %v, want nil", err2)
 	}
-	if result2 == nil || result2.Status != orchestration.ExecutionStatusSuccess {
+	if result2 == nil || result2.Status != conductor.ExecutionStatusSuccess {
 		t.Fatalf("run 2 status = %+v, want success", result2)
 	}
 

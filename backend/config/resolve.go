@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // ResolvedConfig contains the result of config path resolution and loading.

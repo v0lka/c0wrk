@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/v0lka/c0wrk/core/proxy"
 	"github.com/v0lka/c0wrk/internal/securehttp"
+	"github.com/v0lka/fl1nt/proxy"
 	"golang.org/x/mod/semver"
 )
 

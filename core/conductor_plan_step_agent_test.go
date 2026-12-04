@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agents"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // appendCaptureContextFactory is like captureContextFactory but appends each
@@ -18,7 +18,7 @@ import (
 // prompts built for several plan steps in a single wave. It returns a working
 // mockContextManager so the produced executor can actually run.
 func appendCaptureContextFactory(captured *[]string) ContextManagerFactory {
-	return func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+	return func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		*captured = append(*captured, systemPrompt)
 		return &mockContextManager{systemPrompt: systemPrompt}
 	}
@@ -32,7 +32,7 @@ func appendCaptureContextFactory(captured *[]string) ContextManagerFactory {
 // declare_plan boundary: the `agent` field a plan author sets on a step must
 // reach the persisted/executed PlanStep.
 func TestPublish_PropagatesAgentToPlanStep(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 	p := &conductorPublisher{
 		emitter:  &mockEmitter{},
 		bb:       bb,
@@ -63,11 +63,11 @@ func TestPublish_PropagatesAgentToPlanStep(t *testing.T) {
 
 // TestPlanStep_AgentSurvivesJSONRoundTrip verifies that a declared step's Agent
 // field survives the JSON persistence used by the PersistentBlackboard
-// (json.Marshal/Unmarshal of *orchestration.Plan) and is therefore present when
+// (json.Marshal/Unmarshal of *conductor.Plan) and is therefore present when
 // a task is continued from a checkpoint. This covers the persistence/restore
 // acceptance criterion for declared plan steps.
 func TestPlanStep_AgentSurvivesJSONRoundTrip(t *testing.T) {
-	original := &orchestration.Plan{Steps: []orchestration.PlanStep{
+	original := &conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "review", Summary: "Code review", Description: "Review", Agent: "code-reviewer"},
 		{ID: "build", Summary: "Build", Description: "Build"},
 	}}
@@ -76,7 +76,7 @@ func TestPlanStep_AgentSurvivesJSONRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	var restored orchestration.Plan
+	var restored conductor.Plan
 	if err := json.Unmarshal(data, &restored); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestDefaultPlanStepWave_AgentStepProducesDifferentPrompt(t *testing.T) {
 		emitter:        &mockEmitter{},
 	}}
 
-	ready := []orchestration.PlanStep{
+	ready := []conductor.PlanStep{
 		{ID: "agent_step", Summary: "Review", Description: "Review the PR", Agent: "code-reviewer"},
 		{ID: "plain_step", Summary: "Build", Description: "Build the project"},
 	}

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted — amended 2026-12-03 by the ADR-141 descend wave (release window №2): the package `core/llmbudget` now lives in fl1nt as `fl1nt/llmbudget` — D12's location clause is superseded, while the wiring, the config keys and the kill-switch stay c0wrk-side; the decision body below keeps its historical paths.
 
 ## Context
 

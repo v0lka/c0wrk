@@ -13,10 +13,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/v0lka/c0wrk/backend/config"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/markitdown"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // attachmentConvertTimeout is the per-file budget for a single markitdown
@@ -70,7 +70,7 @@ func isImageFormat(format string) bool {
 
 // toAttachmentInfos returns a defensive metadata-only copy of the given
 // attachments, suitable for the event payload or RPC return.
-func toAttachmentInfos(attachments []orchestration.Attachment) []AttachmentInfo {
+func toAttachmentInfos(attachments []conductor.Attachment) []AttachmentInfo {
 	out := make([]AttachmentInfo, 0, len(attachments))
 	for _, a := range attachments {
 		out = append(out, AttachmentInfo{
@@ -87,7 +87,7 @@ func toAttachmentInfos(attachments []orchestration.Attachment) []AttachmentInfo 
 // combinedAttachmentInfos builds the unified metadata-only list from document
 // and image attachments; the caller must pass freshly-snapshotted slices (or
 // hold session.mu).
-func combinedAttachmentInfos(docs []orchestration.Attachment, images []ImageAttachment) []AttachmentInfo {
+func combinedAttachmentInfos(docs []conductor.Attachment, images []ImageAttachment) []AttachmentInfo {
 	out := toAttachmentInfos(docs)
 	for _, img := range images {
 		out = append(out, AttachmentInfo{
@@ -206,7 +206,7 @@ func (m *Manager) PendingMessageMetadata(sessionID string, goal bool) (json.RawM
 	session.mu.Lock()
 	images := make([]ImageAttachment, len(session.pendingImageAttachments))
 	copy(images, session.pendingImageAttachments)
-	docs := make([]orchestration.Attachment, len(session.pendingAttachments))
+	docs := make([]conductor.Attachment, len(session.pendingAttachments))
 	copy(docs, session.pendingAttachments)
 	session.mu.Unlock()
 
@@ -266,7 +266,7 @@ func (m *Manager) HasPendingAttachments(sessionID string) bool {
 // snapshot-then-evict pair: anything staged between the two calls would be
 // silently lost.
 type PendingAttachmentSnapshot struct {
-	Docs   []orchestration.Attachment
+	Docs   []conductor.Attachment
 	Images []ImageAttachment
 }
 
@@ -289,7 +289,7 @@ func (m *Manager) SnapshotPendingAttachments(sessionID string) *PendingAttachmen
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	snap := &PendingAttachmentSnapshot{
-		Docs:   make([]orchestration.Attachment, len(sess.pendingAttachments)),
+		Docs:   make([]conductor.Attachment, len(sess.pendingAttachments)),
 		Images: make([]ImageAttachment, len(sess.pendingImageAttachments)),
 	}
 	copy(snap.Docs, sess.pendingAttachments)
@@ -384,7 +384,7 @@ func pendingAttachmentIDs(sess *Session) map[string]bool {
 // a mismatch. Returns the infos captured under the append's critical section
 // plus the LIVE session, so callers derive UI feedback from what actually
 // holds the items.
-func (m *Manager) appendPendingAttachments(sessionID string, sess *Session, docs []orchestration.Attachment, images []ImageAttachment) ([]AttachmentInfo, *Session, error) {
+func (m *Manager) appendPendingAttachments(sessionID string, sess *Session, docs []conductor.Attachment, images []ImageAttachment) ([]AttachmentInfo, *Session, error) {
 	for attempt := 0; ; attempt++ {
 		var infos []AttachmentInfo
 		sess.mu.Lock()
@@ -519,7 +519,7 @@ func (m *Manager) AttachFiles(ctx context.Context, sessionID string, paths []str
 			continue
 		}
 
-		// Document path: convert via markitdown, stage as orchestration.Attachment.
+		// Document path: convert via markitdown, stage as conductor.Attachment.
 		if !markitdown.IsSupported(path) {
 			failures = append(failures, AttachmentFailure{
 				Path:  filepath.Base(path),
@@ -558,7 +558,7 @@ func (m *Manager) AttachFiles(ctx context.Context, sessionID string, paths []str
 			continue
 		}
 
-		att := orchestration.Attachment{
+		att := conductor.Attachment{
 			ID:              uuid.NewString(),
 			OriginalName:    filepath.Base(path),
 			OriginalPath:    path,
@@ -568,7 +568,7 @@ func (m *Manager) AttachFiles(ctx context.Context, sessionID string, paths []str
 			AttachedAt:      time.Now(),
 		}
 
-		infos, live, stageErr := m.appendPendingAttachments(sessionID, session, []orchestration.Attachment{att}, nil)
+		infos, live, stageErr := m.appendPendingAttachments(sessionID, session, []conductor.Attachment{att}, nil)
 		if stageErr != nil {
 			// The append lost the workspace-switch race twice (or could not
 			// re-stage): per-file failure, not a silent drop.

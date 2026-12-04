@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 const toolDeclareStepCompleteDescription = `Purpose: mark a declared plan step as completed or failed in the plan panel.

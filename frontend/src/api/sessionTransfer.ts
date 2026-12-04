@@ -1,4 +1,4 @@
-// Session export/import RPC wrappers (experimental, ADR-140). Every call
+// Session export/import RPC wrappers (experimental, ADR-143). Every call
 // goes through getApp(); responses are validated at the boundary before use.
 
 import { getApp } from './runtime'

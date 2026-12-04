@@ -2,14 +2,14 @@
 
 ## Purpose
 
-c0wrk provides tool infrastructure for the agent on top of sp4rk's `Tool`/`ToolRegistry` primitives: a policy-enforcing registry wrapper, built-in tool registration, the c0wrk-specific `ask_user` tool, and tool-manager wiring for external binaries. The `Tool` interface, `ToolPolicy`, `ToolResult`, `BaseTool`, `ToolJudger`, `ConfirmFunc`, and the basic `ToolRegistry` are **sp4rk engine** primitives — see [the sp4rk tool-system spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/README.md) and [the sp4rk tools contract](https://github.com/v0lka/sp4rk/blob/main/specs/contracts/tools.md).
+c0wrk provides tool infrastructure for the agent on top of fl1nt's `Tool`/`ToolRegistry` primitives: a policy-enforcing registry wrapper, built-in tool registration, the c0wrk-specific `ask_user` tool, and tool-manager wiring for external binaries. The `Tool` interface, `ToolPolicy`, `ToolResult`, `BaseTool`, `ToolJudger`, `ConfirmFunc`, and the basic `ToolRegistry` are **fl1nt** primitives — see [the fl1nt tool-system spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/README.md) and [the fl1nt tools contract](https://github.com/v0lka/fl1nt/blob/main/specs/contracts/tools.md).
 
 ## Key Files
 
-- `core/tools/registry.go` — core `ToolRegistry` (wraps the sp4rk registry; adds policy resolution, judge, hooks, symlink gate, disabled-tool enforcement, the canonical-reason backstop for blocklist/flowsh hard reasons — the patterns themselves are compiled and matched by the platform shell tool's judge — and the once-per-call flowsh shell analysis `AttachShellAnalysis`)
-- `core/tools/registry_canonical_reasons_test.go` — drift guard for the ADR-026 cross-repo contract: drives the real sp4rk builtin judges so a dropped/reworded `JudgeReasonCode` fails CI instead of silently making a canonical hard reason clearable
+- `core/tools/registry.go` — core `ToolRegistry` (wraps the fl1nt registry; adds policy resolution, judge, hooks, symlink gate, disabled-tool enforcement, the canonical-reason backstop for blocklist/flowsh hard reasons — the patterns themselves are compiled and matched by the platform shell tool's judge — and the once-per-call flowsh shell analysis `AttachShellAnalysis`)
+- `core/tools/registry_canonical_reasons_test.go` — drift guard for the ADR-026 cross-repo contract: drives the real fl1nt builtin judges so a dropped/reworded `JudgeReasonCode` fails CI instead of silently making a canonical hard reason clearable
 - `core/tools/registry_shellanalysis_test.go` (+ `_unix`/`_windows` platform mirrors) — the flowsh digest contract (clean and escalated shell calls carry the digest to the strict-judge envelope; non-shell calls do not) and the behavioral backstop (the five canonical flowsh codes never pass a strict ALLOW on the interactive paths — the silent `judge` terminal is the one deliberate exception, ADR-053; ⊤ does) — see [ADR-052](../../decisions/052-flowsh-command-analysis.md)
-- `core/tools/registry_symlink.go` — symlink detection/traversal integration calling sp4rk `DetectSymlinksInToolInput`
+- `core/tools/registry_symlink.go` — symlink detection/traversal integration calling fl1nt `DetectSymlinksInToolInput`
 - `core/tools/registry_worktrees.go` — managed-worktree traversal gate (`worktreeTraversalHardReason`): a tool-call path argument resolving inside a `.worktrees` container reachable from the session roots is a hard reason carrying the canonical code `managed_worktree_traversal` ([ADR-080](../../decisions/080-session-worktrees.md))
 - `core/tools/builtin_registration.go` — `RegisterBuiltinTools` function + `BuiltinToolsConfig`
 - `core/tools/registry_unattended.go` — `ExecuteUnattended(ctx, name, input)`: second execution entry point, used by verify-on-edit; enforces structural input validation (`sdktools.ValidateToolInput`), disabled tools, execute-group deny, and the **canonical** hard safety reasons (judge, symlink, managed-worktree traversal — each signal's canonicality checked independently), attaching the flowsh digest for shell tools first; never model-facing (see [../verify-on-edit.md](../verify-on-edit.md))
@@ -17,7 +17,7 @@ c0wrk provides tool infrastructure for the agent on top of sp4rk's `Tool`/`ToolR
 - `core/toolnames.go` — tool name constants, `NoProjectDisabledTools`
 - `core/toolmanager/` — manages external binary dependencies (`rg`, `uv`, `markitdown`), auto-downloaded on first run (see ADR-010)
 
-Engine files (`github.com/v0lka/sp4rk/tools/tool.go`, `safety.go`, `registry.go`, `judge.go`, `github.com/v0lka/sp4rk/security/wrap.go`, `github.com/v0lka/sp4rk/tools/mcp/gateway.go`) are documented in [the sp4rk tool-system spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/README.md).
+Engine files (`github.com/v0lka/fl1nt/tools/tool.go`, `safety.go`, `registry.go`, `judge.go`, `github.com/v0lka/fl1nt/security/wrap.go`, `github.com/v0lka/fl1nt/tools/mcp/gateway.go`) are documented in [the fl1nt tool-system spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/README.md).
 
 ## Two-Layer Registry
 
@@ -27,7 +27,7 @@ Engine files (`github.com/v0lka/sp4rk/tools/tool.go`, `safety.go`, `registry.go`
 │  (policy enforcement, judge, hooks, filters)        │
 │                                                     │
 │  ┌─────────────────────────────────────────────┐   │
-│  │  sp4rk tools.ToolRegistry (embedded)         │   │
+│  │  fl1nt tools.ToolRegistry (embedded)         │   │
 │  │  (basic store: Register, Get, List, Execute) │   │
 │  └─────────────────────────────────────────────┘   │
 │                                                     │
@@ -46,7 +46,7 @@ Engine files (`github.com/v0lka/sp4rk/tools/tool.go`, `safety.go`, `registry.go`
 └─────────────────────────────────────────────────────┘
 ```
 
-The embedded sp4rk `ToolRegistry` satisfies `github.com/v0lka/sp4rk/agent.ToolExecutor`. The fail-closed policy pipeline, `ConfirmFunc`, `ToolJudger`, and `ToolPolicy` semantics are engine behavior — see [the sp4rk tools contract](https://github.com/v0lka/sp4rk/blob/main/specs/contracts/tools.md).
+The embedded fl1nt `ToolRegistry` satisfies `github.com/v0lka/fl1nt/agent.ToolExecutor`. The fail-closed policy pipeline, `ConfirmFunc`, `ToolJudger`, and `ToolPolicy` semantics are engine behavior — see [the fl1nt tools contract](https://github.com/v0lka/fl1nt/blob/main/specs/contracts/tools.md).
 
 ## Flow (c0wrk registry pipeline)
 
@@ -162,13 +162,13 @@ Note: `security.*` keys use `snake_case`; `toolLimits.*` and `timeouts.*` keys u
 - `PostExecuteHook` — observe a non-system tool path after it completes (success or error alike), e.g. for file-change-driven index freshness
 - `ToolFilter` — reject tools during registration (e.g., filter MCP tools by server)
 - `ToolJudger` interface — per-tool safety evaluation (implement on tool struct)
-- New built-in tools: implement the sp4rk `Tool` interface, set `Untrusted: true` on `BaseTool` if output comes from external sources, register in `RegisterBuiltinTools` (c0wrk-specific tools like `ask_user` go in `core/tools/`) — see [builtins.md](builtins.md)
+- New built-in tools: implement the fl1nt `Tool` interface, set `Untrusted: true` on `BaseTool` if output comes from external sources, register in `RegisterBuiltinTools` (c0wrk-specific tools like `ask_user` go in `core/tools/`) — see [builtins.md](builtins.md)
 - To disable tools at runtime (e.g., for No Project mode): call `SetDisabledTools(names)` on the core registry; all tools including internal ones are blocked at execution time
 
 ## Related Specs
 
-- [sp4rk tool-system overview](https://github.com/v0lka/sp4rk/blob/main/specs/domains/tool-system/README.md) — canonical `Tool`/`ToolRegistry`/`ToolPolicy`/`ToolJudger`/`ConfirmFunc`
-- [sp4rk tools contract](https://github.com/v0lka/sp4rk/blob/main/specs/contracts/tools.md) — interface definitions
+- [fl1nt tool-system overview](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/README.md) — canonical `Tool`/`ToolRegistry`/`ToolPolicy`/`ToolJudger`/`ConfirmFunc`
+- [fl1nt tools contract](https://github.com/v0lka/fl1nt/blob/main/specs/contracts/tools.md) — interface definitions
 - [builtins.md](builtins.md) — catalog of built-in tools and c0wrk registration
 - [mcp-gateway.md](mcp-gateway.md) — dynamic MCP tool lifecycle
 - [../../architecture/security-model.md](../../architecture/security-model.md) — c0wrk policy/auto-approval/symlink layer

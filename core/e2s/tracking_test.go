@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/sp4rk/llm"
+	"github.com/v0lka/fl1nt/llm"
 )
 
 // timedRecord captures one TimedUsageObserver notification.

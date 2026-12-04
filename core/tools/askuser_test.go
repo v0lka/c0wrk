@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	sdkllm "github.com/v0lka/sp4rk/llm"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdkllm "github.com/v0lka/fl1nt/llm"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 func TestAskUserTool_Name(t *testing.T) {

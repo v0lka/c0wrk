@@ -643,7 +643,12 @@ type corpusLexicalHit struct {
 // pre-trim, like corpusVectorCandidates).
 func (s *Service) corpusLexicalCandidates(ctx context.Context, query string, fanout int, filePattern string, mustMatch []string, resolver *contentResolver) ([]corpusLexicalHit, error) {
 	cv := s.current.corpus
-	if cv == nil || cv.lexical == nil || fanout <= 0 {
+	// A fuse-tripped corpus leg is excluded from service (healDamagedLeg):
+	// the shared handle's bleve index stays open for other roots, but THIS
+	// state never queries it again — the nil,nil fall-through is the same
+	// shape the missing-leg case already serves, so hybridSearchRRF
+	// naturally degrades to the vector legs.
+	if cv == nil || cv.lexical == nil || s.current.corpusLexDisabled.Load() || fanout <= 0 {
 		return nil, nil
 	}
 	v2 := cv.v2
@@ -703,5 +708,45 @@ func (s *Service) corpusLexicalCandidates(ctx context.Context, query string, fan
 			return out, nil
 		}
 		limit *= 2
+	}
+}
+
+// SearchLegHealth is the status surface of the search path's self-healing
+// (the DEGRADE fuse, see healDamagedLeg): a leg that tripped reads disabled
+// with the human-readable cause of the damage that exhausted the store's
+// healing budget, so a status consumer can name WHY the lexical side is
+// degraded instead of inferring it from silent vector-only results.
+type SearchLegHealth struct {
+	// OverlayDisabled reports the root's private overlay lexical leg being
+	// closed and excluded from service; OverlayReason carries the cause
+	// (empty while healthy). The overlay leg's closure also drops the
+	// lexical availability flag (IndexAvailability).
+	OverlayDisabled bool
+	OverlayReason   string
+	// CorpusDisabled reports the shared snapshot's lexical leg being
+	// excluded from service for THIS state; CorpusReason carries the cause
+	// (empty while healthy). Other roots' views of the same corpus are
+	// unaffected — the shared handle is not mutated from the search path.
+	CorpusDisabled bool
+	CorpusReason   string
+}
+
+// SearchLegHealth reports the current fuse state of the two lexical search
+// legs. Like the lock-free status readers (GetCollection, IndexAvailability)
+// it reads s.current without the lock — status metadata must be callable
+// while a pass holds s.mu in a write window — and takes only the state's
+// leaf fuse lock for the reason strings.
+func (s *Service) SearchLegHealth() SearchLegHealth {
+	ps := s.current
+	if ps == nil {
+		return SearchLegHealth{}
+	}
+	ps.legFuseMu.Lock()
+	defer ps.legFuseMu.Unlock()
+	return SearchLegHealth{
+		OverlayDisabled: ps.overlayLexDisabled.Load(),
+		OverlayReason:   ps.overlayLexFuseReason,
+		CorpusDisabled:  ps.corpusLexDisabled.Load(),
+		CorpusReason:    ps.corpusLexFuseReason,
 	}
 }

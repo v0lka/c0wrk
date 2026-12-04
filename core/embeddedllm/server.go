@@ -23,7 +23,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/v0lka/sp4rk/sysproc"
+	"github.com/v0lka/fl1nt/sysproc"
 )
 
 // Supervisor of the one long-lived embedded-LLM process: readiness, the

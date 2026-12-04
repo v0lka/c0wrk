@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/tools"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/fl1nt/agent"
 )
 
 func TestPlanRunState_IsActive(t *testing.T) {
@@ -48,7 +48,7 @@ func TestPlanRunState_IsActive(t *testing.T) {
 // TestConductorLauncher_PlanContinuation verifies the capability declare_plan
 // consults: true only when the run was seeded as a continuable resume.
 func TestConductorLauncher_PlanContinuation(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
+	bb := conductor.NewMapBlackboard()
 
 	fresh := &conductorLauncher{bb: bb, planState: newPlanRunState(false)}
 	if fresh.PlanContinuation() {
@@ -74,8 +74,8 @@ func TestConductorLauncher_PlanContinuation(t *testing.T) {
 // a continuable resume the plan workflow is ACTIVE, so delegate stays disabled
 // exactly like after a fresh declare_plan.
 func TestHasDeclaredPlan_ContinuableResume(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1", Summary: "old"}}})
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1", Summary: "old"}}})
 
 	l := &conductorLauncher{bb: bb, planState: newPlanRunState(true)}
 	if !l.HasDeclaredPlan() {
@@ -96,8 +96,8 @@ func TestHasDeclaredPlan_ContinuableResume(t *testing.T) {
 // so the resume wave's Execute emits none) — while s2 still runs through the
 // wave dispatcher.
 func TestExecute_ContinuableResume_ProceedsWithoutRedeclare(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "s1", Summary: "done earlier"},
 		{ID: "s2", Summary: "still pending"},
 	}})
@@ -161,8 +161,8 @@ func TestExecute_ContinuableResume_ProceedsWithoutRedeclare(t *testing.T) {
 // neither declared in this run nor continuable — Execute refuses even though
 // the plan looks "fully done" (re-running would duplicate side effects).
 func TestExecute_RestoredFullyCompletedPlan_Refused(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{{ID: "s1", Summary: "old"}}})
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{{ID: "s1", Summary: "old"}}})
 	bb.SetStepResult("s1", "s1 output", nil, nil)
 
 	planState := newPlanRunState(false) // restored from a COMPLETED task
@@ -189,9 +189,9 @@ func TestExecute_RestoredFullyCompletedPlan_Refused(t *testing.T) {
 // TestPlanHasUnreachedSteps exercises the Resume-side computation that seeds
 // conductorDeps.resumedWithPlan.
 func TestPlanHasUnreachedSteps(t *testing.T) {
-	newBBWithPlan := func(steps ...orchestration.PlanStep) *orchestration.MapBlackboard {
-		bb := orchestration.NewMapBlackboard()
-		bb.SetPlan(&orchestration.Plan{Steps: steps})
+	newBBWithPlan := func(steps ...conductor.PlanStep) *conductor.MapBlackboard {
+		bb := conductor.NewMapBlackboard()
+		bb.SetPlan(&conductor.Plan{Steps: steps})
 		return bb
 	}
 
@@ -201,7 +201,7 @@ func TestPlanHasUnreachedSteps(t *testing.T) {
 		}
 	})
 	t.Run("no plan", func(t *testing.T) {
-		if planHasUnreachedSteps(orchestration.NewMapBlackboard()) {
+		if planHasUnreachedSteps(conductor.NewMapBlackboard()) {
 			t.Error("plan-less blackboard must not be continuable")
 		}
 	})
@@ -213,8 +213,8 @@ func TestPlanHasUnreachedSteps(t *testing.T) {
 	})
 	t.Run("all steps succeeded", func(t *testing.T) {
 		bb := newBBWithPlan(
-			orchestration.PlanStep{ID: "s1"},
-			orchestration.PlanStep{ID: "s2"},
+			conductor.PlanStep{ID: "s1"},
+			conductor.PlanStep{ID: "s2"},
 		)
 		bb.SetStepResult("s1", "out", nil, nil)
 		bb.SetStepResult("s2", "out", nil, nil)
@@ -224,8 +224,8 @@ func TestPlanHasUnreachedSteps(t *testing.T) {
 	})
 	t.Run("never-run step", func(t *testing.T) {
 		bb := newBBWithPlan(
-			orchestration.PlanStep{ID: "s1"},
-			orchestration.PlanStep{ID: "s2"},
+			conductor.PlanStep{ID: "s1"},
+			conductor.PlanStep{ID: "s2"},
 		)
 		bb.SetStepResult("s1", "out", nil, nil)
 		if !planHasUnreachedSteps(bb) {
@@ -233,7 +233,7 @@ func TestPlanHasUnreachedSteps(t *testing.T) {
 		}
 	})
 	t.Run("failed step", func(t *testing.T) {
-		bb := newBBWithPlan(orchestration.PlanStep{ID: "s1"})
+		bb := newBBWithPlan(conductor.PlanStep{ID: "s1"})
 		bb.SetStepResult("s1", "", context.DeadlineExceeded, nil)
 		if !planHasUnreachedSteps(bb) {
 			t.Error("plan with a failed step must be continuable")
@@ -252,8 +252,8 @@ func TestPlanHasUnreachedSteps(t *testing.T) {
 // In both cases a genuinely unreached step gets this run's terminal failure.
 func TestInlineStepLifecycle_CompleteAll_ContinuableReplaysRestoredSuccess(t *testing.T) {
 	newFixture := func() (*mockEmitter, *inlineStepLifecycle) {
-		bb := orchestration.NewMapBlackboard()
-		bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{
+		bb := conductor.NewMapBlackboard()
+		bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{
 			{ID: "s1", Summary: "done earlier", Description: "d1"},
 			{ID: "s2", Summary: "never ran", Description: "d2"},
 		}})
@@ -345,8 +345,8 @@ func TestInlineStepLifecycle_CompleteAll_ContinuableReplaysRestoredSuccess(t *te
 // late checklist update cannot re-Start the step and neither the launcher's
 // skip branch nor the finish-fallback sweep can re-announce it.
 func TestInlineStepLifecycle_SeedCompletedFromBlackboard(t *testing.T) {
-	bb := orchestration.NewMapBlackboard()
-	bb.SetPlan(&orchestration.Plan{Steps: []orchestration.PlanStep{
+	bb := conductor.NewMapBlackboard()
+	bb.SetPlan(&conductor.Plan{Steps: []conductor.PlanStep{
 		{ID: "s1", Summary: "done earlier", Description: "d1"},
 		{ID: "s2", Summary: "never ran", Description: "d2"},
 		{ID: "s3", Summary: "failed earlier", Description: "d3"},

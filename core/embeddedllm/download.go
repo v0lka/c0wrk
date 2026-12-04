@@ -20,7 +20,7 @@ import (
 
 	"github.com/shirou/gopsutil/v4/disk"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // Resumable download of ONE pinned artifact. Range resume against both pinned

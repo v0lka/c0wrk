@@ -27,12 +27,12 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/v0lka/c0wrk/core/llmbudget"
+	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/c0wrk/core/units"
-	"github.com/v0lka/sp4rk/agent"
-	"github.com/v0lka/sp4rk/llm"
-	"github.com/v0lka/sp4rk/orchestration"
+	"github.com/v0lka/fl1nt/agent"
+	"github.com/v0lka/fl1nt/llm"
+	"github.com/v0lka/fl1nt/llmbudget"
 )
 
 // ---------------------------------------------------------------------------
@@ -152,7 +152,7 @@ func (b *retryLedgerBB) UnitLedger() units.Ledger {
 func newRetryLedgerBB(taskID, watched string) *retryLedgerBB {
 	return &retryLedgerBB{
 		testPersistableBlackboard: testPersistableBlackboard{
-			MapBlackboard: orchestration.NewMapBlackboard(),
+			MapBlackboard: conductor.NewMapBlackboard(),
 			taskID:        taskID,
 		},
 		us: &settlementRecordingStore{memUnitStore: newMemUnitStore(), watched: watched},
@@ -186,11 +186,11 @@ func retryLedgerStatus(t *testing.T, bb *retryLedgerBB, id string) (units.UnitSt
 
 // newRetryTestLauncher builds a conductorLauncher over the given blackboard,
 // caller and emitter — the limit-test harness plus launch recording.
-func newRetryTestLauncher(bb orchestration.Blackboard, caller agent.LLMCaller, emitter Emitter) *conductorLauncher {
+func newRetryTestLauncher(bb conductor.Blackboard, caller agent.LLMCaller, emitter Emitter) *conductorLauncher {
 	return &conductorLauncher{
 		bb: bb,
 		deps: conductorDeps{
-			contextFactory: func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+			contextFactory: func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 				return &mockContextManager{systemPrompt: systemPrompt}
 			},
 			toolRegistry: newSubagentTestRegistry(subagentToolSet()),
@@ -635,7 +635,7 @@ func TestRunRedelegBlocking_ChildWaitingGuidanceNamesReaddedWaits(t *testing.T) 
 			responses: []*llm.ChatResponse{executorFinishResponse("done")},
 		}, &launchRecorder{})
 		l.deps.maxRedelegDepth = 1
-		l.deps.contextFactory = func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...orchestration.PruningOverride) ContextManager {
+		l.deps.contextFactory = func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 			promptMu.Lock()
 			childPrompt = systemPrompt
 			promptMu.Unlock()

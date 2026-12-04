@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/v0lka/sp4rk/tools/builtins"
+	"github.com/v0lka/fl1nt/tools/builtins"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // maxDescriptionLength is the generous guard for builtin tool descriptions,

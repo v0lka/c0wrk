@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/ignore"
-	sdktools "github.com/v0lka/sp4rk/tools"
+	"github.com/v0lka/fl1nt/ignore"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // resolvedTempDir returns a symlink-resolved temp dir so direct ignoreCache

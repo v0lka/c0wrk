@@ -16,8 +16,8 @@ import (
 	chromem "github.com/philippgille/chromem-go"
 
 	"github.com/v0lka/c0wrk/core/vectorindex/lexical"
-	"github.com/v0lka/sp4rk/pathutil"
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/pathutil"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // ensureRealDir creates dir and any missing parents as REAL directories only:
@@ -279,6 +279,30 @@ type projectState struct {
 	// contentlessCancel cancels an in-flight migrateContentless goroutine
 	// (branch switch / project switch / close / rebuild).
 	contentlessCancel context.CancelFunc
+
+	// Search-leg damage fuse (see hybrid.go's damaged-leg healing): the
+	// bookkeeping of the search path's honest degradation. The streak is
+	// the count of CONSECUTIVE lexical.ErrSegmentDamaged events of one
+	// store's lexical leg within the process — a leg that serves one
+	// healthy query breaks it (the rebuild landed, the incident is over) —
+	// and legFuseLimit consecutive events trip the DEGRADE fuse: the leg is
+	// closed (overlay) or excluded (corpus) from service until the app
+	// restarts, so a defect every rebuild reproduces cannot livelock the
+	// search into quarantine→rebuild→quarantine forever.
+	//
+	// The streak/disabled flags are ATOMICS read on every search under
+	// s.mu (read); the mutating side (healDamagedLeg) serializes on
+	// legFuseMu, which is a LEAF lock — it is never taken while holding
+	// s.mu in any mode — so the healing path's legFuseMu→s.mu order cannot
+	// invert against a reader. The reason strings are written only under
+	// legFuseMu and surface through SearchLegHealth.
+	legFuseMu              sync.Mutex
+	corpusLexDamageStreak  atomic.Int32
+	overlayLexDamageStreak atomic.Int32
+	corpusLexDisabled      atomic.Bool
+	overlayLexDisabled     atomic.Bool
+	corpusLexFuseReason    string // under legFuseMu
+	overlayLexFuseReason   string // under legFuseMu
 }
 
 // pendingNoProjectResetRequest is one queued No Project reset (see

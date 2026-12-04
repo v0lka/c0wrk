@@ -17,7 +17,7 @@ import (
 	"github.com/v0lka/c0wrk/core/papers"
 	"github.com/v0lka/c0wrk/core/toolmanager"
 
-	"github.com/v0lka/sp4rk/safeio"
+	"github.com/v0lka/fl1nt/safeio"
 )
 
 // Paper literature-neighbourhood RPC: runs the study-paper `literature.py`

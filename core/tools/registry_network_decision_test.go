@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	sdktools "github.com/v0lka/sp4rk/tools"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // TestNetworkDecision_FromDigest pins the digest→NetworkDecision mapping: the

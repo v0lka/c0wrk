@@ -17,7 +17,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/v0lka/sp4rk/pathutil"
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 func TestServiceCloseReleasesFailedPassHandles(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/sp4rk/embedding"
+	"github.com/v0lka/c0wrk/core/vectorindex/embedding"
 )
 
 // TestManagerNotifyFileChangeSerializesOverlappingPasses keeps real filesystem
