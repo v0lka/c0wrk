@@ -333,7 +333,7 @@ export function Merge(arg1:string):Promise<void>;
 
 export function MigrateResearchRoots(arg1:string):Promise<backend.ResearchStatusDTO>;
 
-export function OptimizePrompt(arg1:string):Promise<backend.OptimizePromptResponse>;
+export function OptimizePrompt(arg1:string,arg2:string):Promise<backend.OptimizePromptResponse>;
 
 export function PasteFromClipboard(arg1:string,arg2:boolean):Promise<session.PasteResult>;
 

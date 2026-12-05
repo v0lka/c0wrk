@@ -141,6 +141,9 @@ type EventEmitter struct {
 	logger *slog.Logger
 }
 
+// SessionID returns the durable dialogue ID used by the session router.
+func (e *EventEmitter) SessionID() string { return e.sessionID }
+
 // NewEventEmitter creates a new EventEmitter for a session.
 func NewEventEmitter(sessionID string, emit func(Event)) *EventEmitter {
 	return &EventEmitter{

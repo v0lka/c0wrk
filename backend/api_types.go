@@ -356,6 +356,8 @@ type ProviderModelsResponse struct {
 type ModelMetadataInfo struct {
 	ContextWindow int `json:"context_window"`
 	OutputLimit   int `json:"output_limit"`
+	// Protocol is the OpenCode Go catalog hint (specs/domains/llm-providers.md).
+	Protocol string `json:"protocol,omitempty"`
 	// Capabilities mirrors the listing's declared modalities; nil when the
 	// declaration is partial (the UI must not assert unsupported features).
 	Capabilities *llm.ModelCapabilities `json:"capabilities,omitempty"`
@@ -395,12 +397,12 @@ type ModelConfigResponse struct {
 	DefaultProtocol      string                `json:"default_protocol"`
 	DefaultCapabilities  llm.ModelCapabilities `json:"default_capabilities"`
 	HasOverride          bool                  `json:"has_override"`
+	HasProtocolOverride  bool                  `json:"has_protocol_override,omitempty"`
 }
 
-// ModelConfigRequest holds per-model overrides; only fields differing from
-// the built-in default are stored (entry removed when everything matches).
-// ""/nil string and capability fields mean "inherit" — a matching value
-// records no override entry.
+// ModelConfigRequest holds per-model settings from the Configure dialog.
+// Protocol is explicit whenever non-empty; "" means inherit.
+// See specs/domains/llm-providers.md.
 type ModelConfigRequest struct {
 	ContextWindow int                    `json:"context_window"`
 	OutputLimit   int                    `json:"output_limit"`

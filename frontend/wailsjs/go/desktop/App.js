@@ -646,8 +646,8 @@ export function MigrateResearchRoots(arg1) {
   return window['go']['desktop']['App']['MigrateResearchRoots'](arg1);
 }
 
-export function OptimizePrompt(arg1) {
-  return window['go']['desktop']['App']['OptimizePrompt'](arg1);
+export function OptimizePrompt(arg1, arg2) {
+  return window['go']['desktop']['App']['OptimizePrompt'](arg1, arg2);
 }
 
 export function PasteFromClipboard(arg1, arg2) {

@@ -158,6 +158,7 @@ function isModelMetadataInfo(v: unknown): v is import('@/types/models').ModelMet
   if (typeof v !== 'object' || v === null) return false
   const o = v as Record<string, unknown>
   if (typeof o.context_window !== 'number' || typeof o.output_limit !== 'number') return false
+  if (o.protocol !== undefined && o.protocol !== 'chat_completions' && o.protocol !== 'responses') return false
   if (o.capabilities === undefined) return true
   if (typeof o.capabilities !== 'object' || o.capabilities === null) return false
   const c = o.capabilities as Record<string, unknown>

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/v0lka/c0wrk/core"
 	"github.com/v0lka/c0wrk/core/embeddedllm"
 	"github.com/v0lka/c0wrk/core/vectorindex"
 	"github.com/v0lka/c0wrk/core/workspace"
@@ -2749,6 +2751,18 @@ func (c *LLMConfig) GetAllProviderConfigs() []ProviderWithModels {
 	return result
 }
 
+// ValidateOpenCodeGoModelIDs checks the configured model IDs before saving or loading LLM settings.
+func (c *LLMConfig) ValidateOpenCodeGoModelIDs() error {
+	providers := c.GetAllProviderConfigs()
+	entries := make([]llm.ProviderEntry, 0, len(providers))
+	for _, p := range providers {
+		entries = append(entries, llm.ProviderEntry{
+			Name: p.Name, ProviderType: p.ProviderType, BaseURL: ExpandEnvVars(p.BaseURL), Models: p.Models,
+		})
+	}
+	return core.ValidateOpenCodeGoModelIDs(entries, slices.Sorted(maps.Keys(c.Models)))
+}
+
 // ResolveDefaultModelProvider looks up the provider owning DefaultModel — a
 // full composite "provider/model" identifier (bare names are rejected,
 // ADR-122) — returning the provider config and bare model name, or an error.
@@ -2955,6 +2969,10 @@ func validate(cfg *Config) error {
 	// Validate default_model exists in some provider's models list
 	_, _, err := cfg.LLM.ResolveDefaultModelProvider()
 	if err != nil {
+		return err
+	}
+
+	if err := cfg.LLM.ValidateOpenCodeGoModelIDs(); err != nil {
 		return err
 	}
 

@@ -957,6 +957,7 @@ export interface ListProviderModelsRequest {
 export interface ModelMetadataInfo {
   context_window: number
   output_limit: number
+  protocol?: 'chat_completions' | 'responses'
   /** Present only when the listing declared a complete modality set; the
    *  detector emits nil on partial declarations (inherit instead). */
   capabilities?: ModelCapabilities
@@ -1028,6 +1029,7 @@ export interface ModelConfigResponse {
   default_protocol: string
   default_capabilities: ModelCapabilities
   has_override: boolean
+  has_protocol_override?: boolean
 }
 
 /** Per-model parameter overrides submitted from the Configure dialog.

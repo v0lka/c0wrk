@@ -1576,6 +1576,7 @@ export namespace backend {
 	    default_protocol: string;
 	    default_capabilities: llm.ModelCapabilities;
 	    has_override: boolean;
+	    has_protocol_override?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ModelConfigResponse(source);
@@ -1597,6 +1598,7 @@ export namespace backend {
 	        this.default_protocol = source["default_protocol"];
 	        this.default_capabilities = this.convertValues(source["default_capabilities"], llm.ModelCapabilities);
 	        this.has_override = source["has_override"];
+	        this.has_protocol_override = source["has_protocol_override"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -1621,6 +1623,7 @@ export namespace backend {
 	export class ModelMetadataInfo {
 	    context_window: number;
 	    output_limit: number;
+	    protocol?: string;
 	    capabilities?: llm.ModelCapabilities;
 	
 	    static createFrom(source: any = {}) {
@@ -1631,6 +1634,7 @@ export namespace backend {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.context_window = source["context_window"];
 	        this.output_limit = source["output_limit"];
+	        this.protocol = source["protocol"];
 	        this.capabilities = this.convertValues(source["capabilities"], llm.ModelCapabilities);
 	    }
 	
