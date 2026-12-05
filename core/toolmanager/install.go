@@ -114,7 +114,7 @@ func (i *FSInstaller) InstallPythonPackage(ctx context.Context, tool ToolSpec, t
 		wrapperName += ".cmd"
 	}
 	wrapperPath := filepath.Join(binDir, wrapperName)
-	if _, err := os.Stat(wrapperPath); err == nil {
+	if _, err := os.Stat(wrapperPath); err == nil && tool.pythonPin == nil {
 		return &InstallResult{ToolName: tool.Name, BinPath: wrapperPath, Installed: false}, nil
 	}
 
@@ -124,37 +124,76 @@ func (i *FSInstaller) InstallPythonPackage(ctx context.Context, tool ToolSpec, t
 
 	// Step 1: Install portable Python via uv.
 	report(DetailInterpreter)
-	installCmd := exec.CommandContext(ctx, uvBin, "python", "install", tool.PythonVersion,
-		"--install-dir", installDir)
-	sysproc.HideConsole(installCmd) // avoid flashing console windows on Windows (GUI app)
+	pin := tool.pythonPin
+	installArgs := []string{"python", "install", tool.PythonVersion}
+	if pin != nil {
+		installDir = pin.installRoot(pythonDir)
+		if err := safeio.MkdirAllReal(installDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create managed Python install directory: %w", err)
+		}
+		tmp, err := os.MkdirTemp(pythonDir, ".python-metadata-*")
+		if err != nil {
+			return nil, fmt.Errorf("stage managed Python metadata: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(tmp) }()
+		manifestPath := filepath.Join(tmp, "downloads.json")
+		if err := os.WriteFile(manifestPath, pin.manifest, 0o600); err != nil {
+			return nil, fmt.Errorf("write managed Python metadata: %w", err)
+		}
+		manifestURL, err := pythonManifestURL(manifestPath)
+		if err != nil {
+			return nil, fmt.Errorf("resolve managed Python metadata: %w", err)
+		}
+		installArgs = append(installArgs, "--no-cache", "--no-bin", "--no-registry", "--python-downloads-json-url", manifestURL)
+	}
+	uvCommand := func(args ...string) *exec.Cmd {
+		if pin != nil {
+			args = append(args, "--no-config")
+		}
+		cmd := exec.CommandContext(ctx, uvBin, args...)
+		if pin != nil {
+			cmd.Env = pinnedUVEnv(cmd.Environ())
+		}
+		sysproc.HideConsole(cmd)
+		return cmd
+	}
+	installCmd := uvCommand(append(installArgs, "--install-dir", installDir)...)
 	if out, err := installCmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("tool %q: uv python install failed: %w\n%s", tool.Name, err, out)
 	}
 
 	// Step 2: Create a virtual environment.
-	pythonBin := findPythonInDir(installDir, tool.PythonVersion, runtime.GOOS)
-	if pythonBin == "" {
+	var pythonBin string
+	venvArgs := []string{"venv", venvDir}
+	if pin != nil {
+		pythonBin = pin.interpreter(pythonDir)
+		venvArgs = append(venvArgs, "--offline", "--no-python-downloads")
+	} else {
+		pythonBin = findPythonInDir(installDir, tool.PythonVersion, runtime.GOOS)
+	}
+	if pythonBin == "" || !regularFile(pythonBin) {
 		return nil, fmt.Errorf("tool %q: python binary not found in %s after uv install", tool.Name, installDir)
 	}
 	report(DetailVenv)
-	venvCmd := exec.CommandContext(ctx, uvBin, "venv", venvDir, "--python", pythonBin)
-	sysproc.HideConsole(venvCmd) // avoid flashing console windows on Windows (GUI app)
+	venvCmd := uvCommand(append(venvArgs, "--python", pythonBin)...)
 	if out, err := venvCmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("tool %q: uv venv failed: %w\n%s", tool.Name, err, out)
 	}
 
 	// Step 3: Install the package.
-	venvPython := findPythonInDir(venvDir, tool.PythonVersion, runtime.GOOS)
-	if venvPython == "" {
-		return nil, fmt.Errorf("tool %q: python binary not found in venv %s", tool.Name, venvDir)
+	venvPython := venvInterpreter(venvDir)
+	if !regularFile(venvPython) || !pythonVenvMatches(tool, pythonDir) {
+		return nil, fmt.Errorf("tool %q: Python identity mismatch in venv %s", tool.Name, venvDir)
+	}
+	if pin != nil && tool.RequirementsLock == "" {
+		return nil, fmt.Errorf("tool %q: pinned Python bootstrap requires a hashed lock", tool.Name)
 	}
 	lockPath, err := writeRequirementsLock(tool, toolsDir)
 	if err != nil {
 		return nil, err
 	}
 	report(DetailPackages)
-	pipCmd := exec.CommandContext(ctx, uvBin, pipInstallArgs(venvPython, lockPath, tool.PipSpec)...)
-	sysproc.HideConsole(pipCmd) // avoid flashing console windows on Windows (GUI app)
+	pipCmd := uvCommand(pipInstallArgs(venvPython, lockPath, tool.PipSpec)...)
 	if out, err := pipCmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("tool %q: uv pip install failed: %w\n%s", tool.Name, err, out)
 	}
@@ -189,7 +228,7 @@ func writeRequirementsLock(tool ToolSpec, toolsDir string) (string, error) {
 func pipInstallArgs(venvPython, lockPath, pipSpec string) []string {
 	args := []string{"pip", "install", "--python", venvPython}
 	if lockPath != "" {
-		return append(args, "-r", lockPath)
+		return append(args, "--require-hashes", "--only-binary", ":all:", "--no-python-downloads", "--default-index", "https://pypi.org/simple", "-r", lockPath)
 	}
 	return append(args, pipSpec)
 }

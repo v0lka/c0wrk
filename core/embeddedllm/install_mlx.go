@@ -86,7 +86,21 @@ func (in *Installer) installMLX(ctx context.Context, opts InstallOptions) (*Inst
 	if err := in.Layout.EnsureRoots(); err != nil {
 		return nil, err
 	}
-	if err := in.checkWholeSetDiskSpaceMLX(assets); err != nil {
+	engineAssets, packAssets := splitMLXAssets(assets)
+	packDir, err := in.Layout.MLXPackDir()
+	if err != nil {
+		return nil, err
+	}
+	checksums := make(map[string]string, len(assets))
+	reusePack := in.verifyCachedMLXPack(ctx, packDir, packAssets)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	diskAssets := assets
+	if reusePack {
+		diskAssets = engineAssets
+	}
+	if err := in.checkWholeSetDiskSpaceMLX(diskAssets); err != nil {
 		return nil, err
 	}
 
@@ -118,8 +132,6 @@ func (in *Installer) installMLX(ctx context.Context, opts InstallOptions) (*Inst
 		return nil, err
 	}
 
-	engineAssets, packAssets := splitMLXAssets(assets)
-	checksums := make(map[string]string, len(assets))
 	// The Python archive is staged-extracted (the tree the wheels go into);
 	// fetchComponents emits the extracting stage.
 	if err := in.fetchComponents(ctx, opts, engineAssets[:1], workDir, checksums); err != nil {
@@ -167,53 +179,15 @@ func (in *Installer) installMLX(ctx context.Context, opts InstallOptions) (*Inst
 			BytesDone: asset.SizeBytes, BytesTotal: asset.SizeBytes})
 	}
 
-	// 7. The weight pack, staged and swapped WHOLE: its 16 files only make
-	// sense together (one revision's weights, MTP head, tokenizer stack and
-	// serving contract), so every file is fetched and hash-verified into a
-	// staging sibling before the two-rename swap below.
-	packDir, err := in.Layout.MLXPackDir()
-	if err != nil {
-		return nil, err
-	}
-	packStaging, err := in.Layout.MLXPackStagingDir()
-	if err != nil {
-		return nil, err
-	}
-	if err := in.prepareStaging(packStaging); err != nil {
-		return nil, err
-	}
-	for _, asset := range packAssets {
-		dst, derr := in.Layout.safeJoin(packStaging, asset.ArchiveName)
-		if derr != nil {
-			return nil, derr
+	// 7. Keep the verified cache in place or stage and replace the pack whole.
+	if reusePack {
+		for _, asset := range packAssets {
+			checksums[checksumKey(asset)] = asset.SHA256
+			in.emit(opts, Progress{Component: asset.Component, Stage: StageDone,
+				BytesDone: asset.SizeBytes, BytesTotal: asset.SizeBytes})
 		}
-		digest, ferr := in.fetchOneTo(ctx, opts, asset, dst)
-		if ferr != nil {
-			return nil, fmt.Errorf("embeddedllm: fetching the MLX weight pack: %w", ferr)
-		}
-		checksums[checksumKey(asset)] = digest
-		in.emit(opts, Progress{Component: asset.Component, Stage: StageDone,
-			BytesDone: asset.SizeBytes, BytesTotal: asset.SizeBytes})
-	}
-	// A failure before the swap leaves the previous pack and manifest fully
-	// consistent; a crash BETWEEN the swap and the manifest write leaves the
-	// new (complete) revision under the OLD manifest — stale, never a mixture.
-	packOld, err := in.Layout.MLXPackRetiredDir()
-	if err != nil {
-		return nil, err
-	}
-	if pathExists(packDir) {
-		if err := in.removeOwned(packOld); err != nil {
-			return nil, err
-		}
-		if err := os.Rename(packDir, packOld); err != nil {
-			return nil, fmt.Errorf("embeddedllm: retiring the previous MLX weight pack: %w", err)
-		}
-	}
-	if err := os.Rename(packStaging, packDir); err != nil {
-		return nil, fmt.Errorf("embeddedllm: promoting the staged MLX weight pack: %w", err)
-	}
-	if err := in.removeOwned(packOld); err != nil {
+		in.logger().Info("reusing the verified MLX weight pack", "path", packDir)
+	} else if err := in.installMLXPack(ctx, opts, packDir, packAssets, checksums); err != nil {
 		return nil, err
 	}
 
@@ -222,6 +196,7 @@ func (in *Installer) installMLX(ctx context.Context, opts InstallOptions) (*Inst
 		Packing:        "", // the pack ships one quantization; the reason says so
 		Backend:        BackendMetal,
 		RuntimeVersion: MTPLXVersion,
+		RuntimePinSet:  currentMLXRuntimePinSet,
 		Engine:         EngineMTPLX,
 		PythonVersion:  pythonInstallVersion,
 		PackRevision:   MLXPackRevision,
@@ -294,6 +269,78 @@ func (in *Installer) installMLX(ctx context.Context, opts InstallOptions) (*Inst
 		ModelFile:     packDir,
 		PackingReason: PackingReasonMLXPack,
 	}, nil
+}
+
+// verifyCachedMLXPack accepts only the complete pack and checks the files
+// against current pins even if a runtime-only removal cleared the manifest.
+func (in *Installer) verifyCachedMLXPack(ctx context.Context, dir string, assets []Asset) bool {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || len(assets) == 0 {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != len(assets) {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			return false
+		}
+	}
+	for _, asset := range assets {
+		if ctx.Err() != nil || asset.SizeBytes <= 0 {
+			return false
+		}
+		path, err := in.Layout.safeJoin(dir, asset.ArchiveName)
+		if err != nil {
+			return false
+		}
+		if err := VerifyFile(path, asset); err != nil {
+			in.logger().Debug("MLX weight pack cache miss", "file", asset.ArchiveName, "error", err)
+			return false
+		}
+	}
+	return true
+}
+
+// installMLXPack replaces the pack only after every staged file verifies.
+func (in *Installer) installMLXPack(ctx context.Context, opts InstallOptions, packDir string, assets []Asset, checksums map[string]string) error {
+	packStaging, err := in.Layout.MLXPackStagingDir()
+	if err != nil {
+		return err
+	}
+	if err := in.prepareStaging(packStaging); err != nil {
+		return err
+	}
+	for _, asset := range assets {
+		dst, err := in.Layout.safeJoin(packStaging, asset.ArchiveName)
+		if err != nil {
+			return err
+		}
+		digest, err := in.fetchOneTo(ctx, opts, asset, dst)
+		if err != nil {
+			return fmt.Errorf("embeddedllm: fetching the MLX weight pack: %w", err)
+		}
+		checksums[checksumKey(asset)] = digest
+		in.emit(opts, Progress{Component: asset.Component, Stage: StageDone,
+			BytesDone: asset.SizeBytes, BytesTotal: asset.SizeBytes})
+	}
+	packOld, err := in.Layout.MLXPackRetiredDir()
+	if err != nil {
+		return err
+	}
+	if pathExists(packDir) {
+		if err := in.removeOwned(packOld); err != nil {
+			return err
+		}
+		if err := os.Rename(packDir, packOld); err != nil {
+			return fmt.Errorf("embeddedllm: retiring the previous MLX weight pack: %w", err)
+		}
+	}
+	if err := os.Rename(packStaging, packDir); err != nil {
+		return fmt.Errorf("embeddedllm: promoting the staged MLX weight pack: %w", err)
+	}
+	return in.removeOwned(packOld)
 }
 
 // mlxPipInstall installs the closed wheel set into the staged interpreter,
