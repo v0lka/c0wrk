@@ -29,8 +29,8 @@ const reportedCommandWorkspace = "/Users/vkochetkov/Repositories/c0wrk"
 
 // TestShellJudgeAndSymlinkGate_ReportedCommandStaysClean is the user-visible
 // guard for the binding fix, updated to the flowsh ≥ 0.8.1 contract (adopted
-// via the sp4rk v0.18.0 bump): the reported command's $PKGS package-list
-// substitutions are statically unresolvable effect targets, so the REAL sp4rk
+// by the deterministic shell judge): the reported command's $PKGS package-list
+// substitutions are statically unresolvable effect targets, so the REAL fl1nt
 // bash judge (builtins.NewBashExecTool, driven with the flowsh analysis
 // attached exactly as the registry's Execute path does — see
 // AttachShellAnalysis) now lands the whole call on the hard NON-canonical C6 ⊤

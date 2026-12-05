@@ -8,6 +8,8 @@ Accepted
 
 > **Drift note (2026-08-25, vibespec-check):** mvdan.cc/sh/v3/syntax is confined to sp4rk/tools/symlink.go again — sp4rk/tools/shellEnvBindings.go (and with it `collectCommandEnvBindings`) was deleted by [ADR-055](./055-symlink-gate-literal-paths-only.md), removing the last other importer. The import remains inside the sp4rk `tools` package only.
 
+> **Historical scope (2026-12-06):** The status links and drift note, Decision’s parser placement and exclusivity, and the dependency consequence describe the former tool implementation only. The current shell-analysis boundary is [ADR-144](144-workspace-and-fl1nt-dependency-boundary.md); the literal-path symlink gate is [ADR-055](055-symlink-gate-literal-paths-only.md).
+
 ## Context
 
 `bash_exec` is one of c0wrk's most powerful built-in tools. With symlink traversal detection, the tool needed to parse bash commands to detect cases where an agent attempts to break out of the workspace by following symlinks (e.g., `cat /etc/passwd` via a symlink created in the workspace). The original detection approach used simple string matching, which was fragile: it couldn't distinguish `echo "../etc/passwd"` (safe, a string literal) from `cat ../etc/passwd` (dangerous, a relative path). A proper AST-based parser was needed to resolve argument paths, understand command structure, and correctly identify symlink targets.

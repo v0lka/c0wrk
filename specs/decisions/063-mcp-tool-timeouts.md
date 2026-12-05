@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The former gateway name and paths in Context, Decision, Alternatives and References (including the attribution of the default) describe decision-time implementation. The gateway is now `fl1nt/tools/mcp`; gateway-level timeout enforcement and the host’s configuration rules still apply. See [MCP gateway](../domains/tool-system/mcp-gateway.md).
+
 ## Context
 
 MCP servers are external processes (stdio) or remote endpoints (http) that c0wrk does not control. Before this decision, an MCP operation had **no timeout at all**:

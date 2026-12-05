@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The upstream implementation and decision citations in Context, Decision, Consequences, Alternatives and Related record provenance, not a current dependency or source of requirements. The caller-owned provider/model pairing still applies; see [Delegation](../domains/orchestration/delegation.md) for the current host wiring.
+
 ## Context
 
 [ADR-021](./021-subagents.md) gave Subagent Profiles a `model:` frontmatter

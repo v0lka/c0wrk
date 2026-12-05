@@ -4,6 +4,8 @@
 
 Accepted — amended by [ADR-135](135-ask-user-responses-schema.md)
 
+> **Historical scope (2026-12-06):** The pre-dispatch validator’s former owner in Context is provenance. Validation now uses `fl1nt/tools`; the ADR-135 schema amendment above still applies.
+
 ## Context
 
 The `ask_user` option schema is a closed property set: sp4rk's pre-dispatch input validation (`sdktools.ValidateToolInput`) rejects any undeclared key inside `questions[].options[]` for built-in tools, and every dispatch path funnels through it — the ToolRegistry's structural gate (Gate 1, ASI02-R2), the E2S loop's pre-dispatch check, and `ExecuteUnattended`. The validator's error is deliberately generic: it names the offending key, its path, and the declared parameter set, but it cannot know any tool-specific remediation.

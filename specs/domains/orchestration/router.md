@@ -1,12 +1,12 @@
 # Router
 
-> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+> **Engine ownership (ADR-142)**: c0wrk owns the execution and orchestration packages (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). They consume shared `fl1nt/agent` types.
 
 ## Role
 
-c0wrk classifies each user request by domain, complexity, and matched skills, then selects a model for the Conductor. Classification itself is a **c0wrk engine** primitive (`github.com/v0lka/c0wrk/core/router`, forked from sp4rk — ADR-142); the c0wrk constructor lives in the package itself (`core/router/core.go`, `NewCore` — ADR-142) and consumes the `RoutingDecision` to drive skill activation, compaction selection, and the continuation fast-path. The Router no longer determines an execution mode or triggers clarification — both are handled inside the Conductor loop via tool calls.
+c0wrk classifies each user request by domain, complexity, and matched skills, then selects a model for the Conductor. Classification itself is a **c0wrk engine** primitive (`github.com/v0lka/c0wrk/core/router`); the c0wrk constructor lives in the package itself (`core/router/core.go`, `NewCore` — ADR-142) and consumes the `RoutingDecision` to drive skill activation, compaction selection, and the continuation fast-path. The Router no longer determines an execution mode or triggers clarification — both are handled inside the Conductor loop via tool calls.
 
-The classification algorithm (prompt, domain/complexity scales, skill matching, validation) is documented in [the sp4rk router spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md) (historical origin; c0wrk's canonical implementation is `core/router`).
+`core/router/router.go` implements the classification algorithm (prompt, domain and complexity scales, skill matching, and validation).
 
 ## Key Files
 
@@ -15,7 +15,7 @@ The classification algorithm (prompt, domain/complexity scales, skill matching, 
 - `core/orchestrator_handle.go` — invokes the router and applies c0wrk-specific routing policy (`routeOrContinue` continuation fast-paths, `routeAndActivateSkills` skill merge + Routing event, the essential-tools parse fallback)
 - `core/continuation_fastpath.go` — the heuristic continuation fast-path: the closed continuation-phrase detector (`isContinuationStyleMessage`) and the session-scoped routing-verdict cache (`routingVerdictCache` + the `noteRoutingVerdict` / `cachedRoutingVerdict` / `invalidateRoutingVerdict` orchestrator methods)
 
-Engine file: `core/router/router.go` (Router struct, `Route` method) — see [the sp4rk router spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md) (historical origin).
+- `core/router/router.go` — `Router` and `Route`
 
 ## RoutingDecision (consumed by c0wrk)
 
@@ -92,7 +92,7 @@ In No Project (CHAT) mode, `SetNoProjectMode()` disables only `semantic_search` 
 - `router.ErrRoutingParse` → return error — except when the Model Profiles essential-tools variant is enabled: the orchestrator then continues with a default routing decision (`RoutingDecision{Domain: general, Complexity: defaultResumeComplexity}` = 3, logged/emitted "Routing fallback: unparseable routing JSON — continuing with default routing") and the essential-tools filter still applies its static selection (the tool set is never re-expanded to the full registry). The unprofiled path errors as documented.
 - Routing-failure verdict invalidation: the routing stage clears the heuristic fast-path's cached verdict BEFORE the router runs, so a failed routing leaves the slot empty — a follow-up continuation-style message routes (and fails) again instead of silently reusing the pre-failure verdict.
 
-(Validation rules — domain clamping, complexity range, skill dedup — are engine behavior; see the sp4rk router spec at fork time (historical origin).)
+`core/router/router.go` owns validation: domain clamping, complexity range, and skill deduplication.
 
 ## Invariants
 
@@ -108,7 +108,6 @@ In No Project (CHAT) mode, `SetNoProjectMode()` disables only `semantic_search` 
 
 ## Related Specs
 
-- [sp4rk router](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md) — historical origin of the classification algorithm, prompt, validation (c0wrk's canonical implementation is `core/router`)
 - [README.md](README.md) — orchestration overview
 - [conductor.md](conductor.md) — routing decision feeds the Conductor
 - [../memory/compaction.md](../memory/compaction.md) — domain → strategy mapping

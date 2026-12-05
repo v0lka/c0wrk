@@ -549,7 +549,7 @@ func TestKimiAuthUnavailableAndRPCShapes(t *testing.T) {
 
 func TestFetchKimiModels_LiveCatalog(t *testing.T) {
 	// Registry-unknown ids are synthetic c0wrk-namespaced names: real Kimi
-	// ids drift into the sp4rk built-in catalog over time (k3.1-pro did),
+	// ids drift into the fl1nt/llm built-in catalog over time (k3.1-pro did),
 	// which would mute the endpoint-fallback assertions below.
 	catalog := `{"object":"list","data":[
 		{"id":"c0wrk-kimi-catalog-unknown-pro","context_length":1048576,"supports_reasoning":true},

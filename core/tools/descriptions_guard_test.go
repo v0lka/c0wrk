@@ -12,7 +12,7 @@ import (
 )
 
 // maxDescriptionLength is the generous guard for builtin tool descriptions,
-// mirroring the sp4rk tools/builtins guard.
+// mirroring the fl1nt/tools/builtins guard.
 const maxDescriptionLength = 1200
 
 func builtinTools(t *testing.T) []sdktools.Tool {

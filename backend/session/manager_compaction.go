@@ -23,7 +23,7 @@ var ErrCompactionInFlight = errors.New("session compaction is already in flight"
 var ErrSessionCompacting = errors.New("session is compacting context — wait for it to finish")
 
 // validCompactionStrategies lists the strategy names accepted by
-// CompactSessionContext (mirroring sp4rk's names), so an invalid name fails
+// CompactSessionContext (mirroring fl1nt/memory's names), so an invalid name fails
 // fast before any pause/resume churn.
 var validCompactionStrategies = []string{"sliding_window", "summarization", "hierarchical"}
 

@@ -1,10 +1,10 @@
 # Executor
 
-> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+> **Engine ownership (ADR-142)**: c0wrk owns the execution and orchestration packages (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). They consume shared `fl1nt/agent` types.
 
 ## Role
 
-The ReAct loop primitive (Thought → Action → Observation) is a **c0wrk engine** component (forked from sp4rk, ADR-142). c0wrk does not reimplement it — `core/` launches `github.com/v0lka/c0wrk/core/executor.Executor.Run` in two roles: as the **Conductor** (top-level task owner) and as **subagents** (isolated loops launched by the `delegate` tool). The full loop semantics — circuit breakers, mutation/checklist gates, implicit-finish detection, two-stage truncation, `ToolResultCache`, `batch` interception — are documented in full in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) (historical origin; the c0wrk implementation in `core/executor` is canonical).
+The ReAct loop primitive (Thought → Action → Observation) is a **c0wrk engine** component. The host in `core/` launches `github.com/v0lka/c0wrk/core/executor.Executor.Run` in two roles: as the **Conductor** (top-level task owner) and as **subagents** (isolated loops launched by the `delegate` tool). See [Engine Behavior](executor.md#engine-behavior).
 
 ## Key Files
 
@@ -12,7 +12,9 @@ The ReAct loop primitive (Thought → Action → Observation) is a **c0wrk engin
 - `core/tools/delegate.go` — `delegate` tool: validates the batch and hands it to the `DelegationLauncher` in context; the subagent executors are built and launched by `conductorLauncher` (`core/conductor.go`) through `github.com/v0lka/c0wrk/core/subagent.RunSubAgent`
 - `core/conductor.go` — `resolveTaskTools` (group-based subagent toolset resolution: `all` | `read-only` | group-token list; the `system` group is always included — ADR-024)
 
-Engine files (`core/executor/executor.go`, `core/executor/executor_run.go`, `core/executor/events_emit.go`, `core/subagent/subagent.go`, `github.com/v0lka/fl1nt/tools/builtins/batch.go`) — with the loop behavior itself documented in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) (historical origin).
+- `core/executor/executor.go`, `core/executor/executor_run.go`, `core/executor/events_emit.go` — executor configuration, loop, and event emission
+- `core/subagent/subagent.go` — subagent loop setup
+- `github.com/v0lka/fl1nt/tools/builtins/batch.go` — shared `batch` tool
 
 ## c0wrk Integration
 
@@ -68,9 +70,9 @@ When the active model profile's `loop_hardening` variant is on (master `model_pr
 - `ExecuteUnattended` keeps the hard security gates intact; the hook is purely observational.
 - CHAT mode and the goal loop are excluded; the hook only applies to the executor's edit path.
 
-## Engine Behavior (canonical in c0wrk; the sp4rk spec is historical origin)
+## Engine Behavior
 
-The following are c0wrk engine primitives (forked from sp4rk), documented in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) (historical origin) — do not duplicate here:
+The c0wrk executor implements these loop mechanisms:
 
 - ReAct loop iteration, step limit, `HITLHandler.OnStepLimit` (AllowOnce/AllowMore/AllowAlways/Deny)
 - Circuit breakers (repeat, truncation, parse-error, schema-validation rejection, fruitless, same-tool)
@@ -85,7 +87,7 @@ The following are c0wrk engine primitives (forked from sp4rk), documented in [th
 - Tool-call failure: the step records `IsError: true` with the failure text as its `Observation` (`agent.Step` carries no error value) and the loop continues; only a context error propagates out of the call.
 - Run failure (`Executor.Run` returns an error): the engine Conductor maps it to `ExecutionStatusFailed` (`ExecutionStatusCancelled` on context cancellation, `ExecutionStatusPaused` on `agent.ErrPaused`); `persistTaskOutcome` marks the task failed, which stays resumable.
 - Context cancelled: propagates immediately; pending async delegations are cancelled via context-tree cancellation.
-- Step limit reached without finish: `ExecutorResult.Finished` is false, which the engine Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (engine behavior): a budget-boundary deny/error that finds a guard-passed intercepted finish completes gracefully — `Finished: true` with that answer, mapped to a normal success (sp4rk [ADR-014](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/014-graceful-completion-at-budget-boundary.md); mechanics detailed in the engine executor spec § Checklist gate — historical origin).
+- Step limit reached without finish: `ExecutorResult.Finished` is false, which the engine Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (engine behavior): a budget-boundary deny/error that finds a guard-passed intercepted finish completes gracefully — `Finished: true` with that answer, mapped to a normal success.
 
 ## Invariants
 
@@ -97,7 +99,6 @@ The following are c0wrk engine primitives (forked from sp4rk), documented in [th
 
 ## Related Specs
 
-- [sp4rk executor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — historical origin of the ReAct loop, circuit breakers, gates, truncation, caching, batch interception (c0wrk's canonical implementation is `core/executor`)
 - [conductor.md](conductor.md) — Conductor (top-level Executor caller)
 - [delegation.md](delegation.md) — subagent launch via the `delegate` tool
 - [../memory/compaction.md](../memory/compaction.md) — compaction strategies

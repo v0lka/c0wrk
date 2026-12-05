@@ -49,7 +49,7 @@ func (p *capturingJudgeProvider) callCount() int {
 
 // strictEnvelopeField extracts a string field from the strict-judge envelope
 // captured by the provider: the envelope is a JSON-object user message (see
-// marshalStrictEnvelope in sp4rk); other messages (system prompt, prose) do
+// marshalStrictEnvelope in core/tools/judge.go); other messages (system prompt, prose) do
 // not decode as flat objects and are skipped. The returned value is the
 // UNQUOTED string (boundary wrappers stay verbatim). Returns ok=false when
 // the field is absent in every message (omitempty contract).

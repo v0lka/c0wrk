@@ -13,7 +13,7 @@ c0wrk provides tool infrastructure for the agent on top of fl1nt's `Tool`/`ToolR
 - `core/tools/registry_worktrees.go` — managed-worktree traversal gate (`worktreeTraversalHardReason`): a tool-call path argument resolving inside a `.worktrees` container reachable from the session roots is a hard reason carrying the canonical code `managed_worktree_traversal` ([ADR-080](../../decisions/080-session-worktrees.md))
 - `core/tools/builtin_registration.go` — `RegisterBuiltinTools` function + `BuiltinToolsConfig`
 - `core/tools/registry_unattended.go` — `ExecuteUnattended(ctx, name, input)`: second execution entry point, used by verify-on-edit; enforces structural input validation (`sdktools.ValidateToolInput`), disabled tools, execute-group deny, and the **canonical** hard safety reasons (judge, symlink, managed-worktree traversal — each signal's canonicality checked independently), attaching the flowsh digest for shell tools first; never model-facing (see [../verify-on-edit.md](../verify-on-edit.md))
-- `core/tools/askuser.go` / `core/tools/askuser_types.go` — c0wrk-specific `ask_user` tool + AskUser request/response types (moved out of sp4rk per ADR-011)
+- `core/tools/askuser.go` / `core/tools/askuser_types.go` — c0wrk-specific `ask_user` tool + AskUser request/response types
 - `core/toolnames.go` — tool name constants, `NoProjectDisabledTools`
 - `core/toolmanager/` — manages external binary dependencies (`rg`, `uv`, `markitdown`), auto-downloaded on first run (see ADR-010)
 

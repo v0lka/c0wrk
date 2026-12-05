@@ -1306,7 +1306,7 @@ func TestWriteFile_NoProject_CrossSessionRejected(t *testing.T) {
 func TestWriteFile_RefusesSymlinkAtFinalComponent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		// safeio.OpenFileNoFollow still follows the final symlink on Windows
-		// (sp4rk safeio parity limitation); the refusal this pins is
+		// (fl1nt/safeio parity limitation); the refusal this pins is
 		// unix-specific.
 		t.Skip("no-follow symlink refusal is unix-specific")
 	}

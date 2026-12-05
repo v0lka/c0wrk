@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The former routing primitive attribution and upstream decision citations in Context, Decision and Related record provenance. Caller-owned pairing and the c0wrk per-task precedence rules still apply; see [Delegation](../domains/orchestration/delegation.md).
+
 ## Context
 
 [ADR-122](./122-subagent-model-provider-override.md) gave Subagent Profiles a

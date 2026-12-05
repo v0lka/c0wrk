@@ -110,7 +110,7 @@ const (
 	incrementalFailureBreakerThreshold = 5
 )
 
-// DefaultEmbeddingBatchSize mirrors sp4rk's embedding.DefaultBatchSize — the
+// DefaultEmbeddingBatchSize mirrors embedding.DefaultBatchSize — the
 // fixed row capacity of the embedder's persistent batch ONNX session
 // (vector_index.embedding_batch_size). Assigned, not duplicated, so the two
 // can never drift.
@@ -137,7 +137,7 @@ type ManagerConfig struct {
 	BatchEmbedder BatchEmbedder         // Optional: batched document embedding; nil = legacy per-doc path via chromem
 	CloseFn       func() error          // Optional: called in Shutdown (e.g., embedder.Close)
 	// EmbedderWedged is the authoritative liveness probe of the process-wide
-	// ONNX inference thread (sp4rk embedding.Embedder.Wedged): true when a
+	// ONNX inference thread (embedding.Embedder.Wedged): true when a
 	// job has been running on that thread long enough that no healthy call
 	// could still be in flight. Shutdown consults it when the drain grace
 	// expires so the stuck-goroutine diagnosis names the actual culprit
@@ -185,7 +185,7 @@ type ManagerConfig struct {
 	IncludeSubmodules bool
 
 	// EmbeddingBatchSize is the fixed row capacity of the embedder's batch
-	// ONNX session (sp4rk embedding.EmbedderConfig.BatchSize); the embedder
+	// ONNX session (embedding.EmbedderConfig.BatchSize); the embedder
 	// is constructed by the caller (desktop startup) with the same value,
 	// and the Manager forwards it to the Service. 0 →
 	// DefaultEmbeddingBatchSize (32).

@@ -25,14 +25,14 @@ rejected); `TOOL_*` categories are tools that ran and failed on their own terms;
 
 | Category | Content marker (verbatim) | Engine origin |
 | --- | --- | --- |
-| `MODEL_PARSE` | `failed to parse input` | executor failed to decode tool-call arguments (sp4rk `agent/executor_run.go`) |
-| `MODEL_VALIDATION` | `input for "` **plus** discriminator ` is invalid: ` / ` is invalid at ` | sp4rk `*tools.InputValidationError` render (`tools/inputvalidate.go`) — top-level and nested `at <path>` forms |
+| `MODEL_PARSE` | `failed to parse input` | fl1nt `tools.ParseInputError` render, recognized by c0wrk's executor (`core/executor/executor.go`) |
+| `MODEL_VALIDATION` | `input for "` **plus** discriminator ` is invalid: ` / ` is invalid at ` | fl1nt `*tools.InputValidationError` render (`tools/inputvalidate.go`) — top-level and nested `at <path>` forms |
 | `MODEL_NOT_FOUND` | line starts `tool not found: ` | unknown tool name |
 | `MODEL_POLICY` | `blocked by security policy` | `applySecurityPolicies` / group policy refusal |
 | `MODEL_USER_DENY` | `Tool execution denied by user.` | HITL denial |
 | `MODEL_HITL_ERR` | `HITL handler error` | HITL handler failure |
 | `MODEL_BATCH_SUB` | line starts `error executing "` | per-sub-call failure inside an executed batch |
-| `batch pre-flight` (renders inside `MODEL_VALIDATION`/`MODEL_BATCH_SUB` content) | `batch rejected:` | batch pre-flight aggregate embedding per-sub-call renders (sp4rk `agent/executor_run.go`) |
+| `batch pre-flight` (renders inside `MODEL_VALIDATION`/`MODEL_BATCH_SUB` content) | `batch rejected:` | batch pre-flight aggregate embedding per-sub-call renders (c0wrk `core/executor/executor_run.go`) |
 | `TOOL_VALIDATION` | line starts `validation error: ` | tool-level runtime validation |
 | `TOOL_COHERENCE` | `File conflict: ` + `modified since your last read` | edit coherence guard |
 | `TOOL_EDIT_UNIQ` | `old_string is not unique` / `must appear exactly once` | `edit_file` uniqueness rule |
@@ -103,6 +103,9 @@ and exits 0 for any successful scan.
 
 ## This week's report (2026-11-13 → 2026-11-20) and its reproduction
 
+> **Historical snapshot.** Repository names and implementation references in this section
+> reflect the original investigation.
+
 Run the frozen-window command above over the current data; expected output:
 
 | Signal | Value |
@@ -135,11 +138,12 @@ Two accounting notes versus the original one-off scan, both fixed in the script:
 
 ## Maintenance notes
 
-- **Marker drift.** The render strings live in sp4rk (`agent/executor_run.go`,
-  `tools/inputvalidate.go`) and reach c0wrk as an external dependency. During dual-repo
-  development cycles c0wrk builds against a local sp4rk checkout via the repo-root
-  `go.work` ([ADR-031](../../specs/decisions/031-gowork-repo-root.md)); after a sp4rk
-  bump, re-verify the taxonomy markers verbatim before trusting a diff between weekly runs.
+- **Marker drift.** fl1nt renders tool schema validation errors (`tools/inputvalidate.go`);
+  c0wrk renders the batch pre-flight aggregate (`core/executor/executor_run.go`). For local
+  cross-repository development, use a repo-root `go.work` with `.` and `../fl1nt`
+  ([ADR-144](../../specs/decisions/144-workspace-and-fl1nt-dependency-boundary.md)).
+  After executor changes or a fl1nt bump, re-verify the taxonomy markers verbatim before
+  trusting a diff between weekly runs.
 - **Classifier sync.** If you add a category here, mirror it in
   `backend/session/tool_result_classify.go` and the [`agent_metrics`
   row](../../specs/contracts/event-catalog.md#L155); if you change the runtime

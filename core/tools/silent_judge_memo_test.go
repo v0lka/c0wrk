@@ -402,7 +402,7 @@ func TestSilentJudgeMemo_OutrightSubPoliciesCarrySignature(t *testing.T) {
 // TestStrictJudgeFailureReasonMarkers_Pin behaviorally pins the mirrored
 // fail-safe reason markers: JudgeStrict NEVER returns a non-nil error, so the
 // memo's judgeSpoke predicate must recognize infrastructure failures by these
-// exact reason strings. If sp4rk ever rewords them, this pin fails instead of
+// exact reason strings. If ToolJudge ever rewords them, this pin fails instead of
 // the memo silently caching failures as verdicts.
 func TestStrictJudgeFailureReasonMarkers_Pin(t *testing.T) {
 	// Provider outage → fail-safe CONFIRM with the failure marker, no error.
@@ -415,7 +415,7 @@ func TestStrictJudgeFailureReasonMarkers_Pin(t *testing.T) {
 		t.Fatalf("outage: verdict/reasoning = %d/%q, want CONFIRM/%q", verdict, reasoning, strictJudgeFailureReason)
 	}
 
-	// Twice-unparseable response → the unified sp4rk nudge loop (two nudges,
+	// Twice-unparseable response → the unified oneshot nudge loop (two nudges,
 	// three attempts) exhausts, then fail-safe CONFIRM with the unparsed
 	// marker.
 	judge2, provider2 := newStrictJudge("probably fine", nil)

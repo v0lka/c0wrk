@@ -411,7 +411,7 @@ export interface VectorIndexStatus {
    * "cpu", "cuda" or "openvino" — never "auto" ("auto" is resolved once,
    * at embedder creation; the winner is reported here). Absent when no
    * embedder exists (model files missing or creation failed). Also updated
-   * by a runtime degradation (sp4rk ADR-011): an "auto" embedder that came
+   * by a runtime degradation in c0wrk's embedder: an "auto" embedder that came
    * up on "cuda"/"openvino" and started failing mid-flight slides to "cpu"
    * for the rest of the embedder's life, and this field follows. Comparing
    * it with requested_execution_provider classifies the outcome: an
@@ -426,8 +426,8 @@ export interface VectorIndexStatus {
    * with. Diverges from execution_provider for every "auto" request (auto
    * is resolved to the winner), for an explicit "cuda" or "openvino"
    * degrading to CPU after init failure (WARN + toast), and after a
-   * runtime degradation of an "auto" embedder's hardware winner (sp4rk
-   * ADR-011) — only the explicit-provider cases are fallbacks.
+   * runtime degradation of an "auto" embedder's hardware winner. Only
+   * the explicit-provider cases are fallbacks.
    */
   requested_execution_provider?: string
   /**
@@ -455,12 +455,10 @@ export interface VectorIndexStatus {
   /**
    * Why the effective provider deviates from the requested one: the
    * init-failure text of an explicit-provider fallback, or the runtime
-   * inference-failure cause after a mid-flight hardware→CPU degradation
-   * (sp4rk ADR-011). On the auto→cpu pair a non-empty reason is the
-   * runtime-slide marker (the init-time ladder loss carries none — the
-   * two are rendered differently). Absent/empty when the requested
-   * provider was honored (an "auto" init-time degradation is WARN-logged
-   * at the sp4rk layer and carries no reason here).
+   * inference-failure cause after a mid-flight hardware→CPU degradation.
+   * On the auto→cpu pair a non-empty reason marks a runtime slide. An
+   * "auto" init-time degradation is WARN-logged by the c0wrk embedder and
+   * carries no reason here. Also absent/empty when the provider was honored.
    */
   provider_fallback_reason?: string
   /**
@@ -532,7 +530,7 @@ export interface VectorIndexDiagnosticsDump {
 /**
  * One GPU visible to a driver stack, for the vector-index settings UI
  * (populating the execution-provider device picker). Mirrors the backend's
- * GPUDeviceResponse (which mirrors sp4rk's embedding.GPUDevice): `index`
+ * GPUDeviceResponse (from c0wrk's embedding.GPUDevice): `index`
  * is the driver-assigned ordinal ("0" is the primary GPU — the ONNX device
  * index used by vector_index.device_id); `name` is the informational
  * product name ("NVIDIA GeForce RTX 5060 Ti", "Intel(R) Graphics (ARL)").
@@ -654,7 +652,7 @@ export interface SkillDescriptor {
 export interface AgentDescriptor {
   name: string
   description: string
-  /** The profile's `model:` frontmatter override (sp4rk AgentDescriptor.Model).
+  /** The profile's `model:` frontmatter override (fl1nt AgentDescriptor.Model).
    *  Absent/empty when the profile pins none — the roster and the SubAgentBlock
    *  badge render it only when present. */
   model?: string

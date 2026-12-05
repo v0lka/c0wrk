@@ -8,6 +8,8 @@ Accepted
 
 > **Drift note (2026-09-09):** The Essential Tools variant's `max_tools` budget, semantic router tool matching, and the `tools_assigned` / over-budget diagnostics have been removed — see [ADR-035](./035-remove-small-llm-tool-budget.md), which partially supersedes this decision. With the Essential Tools variant active the assigned set is now a static union (`always_present` ∪ protected orchestration tools ∪ every MCP tool ∪ turn-scoped extra guarantees) with no budget and no router matching. The remaining ADR-022 decisions (master/sub-toggle gating, pure selection, Lite directive, sampling, loop hardening, context management) stand unchanged.
 
+> **Historical scope (2026-12-06):** The provider attribution in the status drift note and the unwired-TopP consequence are implementation history, not a pending requirement. Current sampling configuration is in [Model profiles](../domains/model-profiles.md).
+
 ## Context
 
 c0wrk is designed around frontier-class models with large context windows, dense tool schemas, verbose system prompts, and loose sampling. When an operator points it at a "small" (low-capacity / cheaper) LLM — a local model on LM Studio, a lightweight hosted model, or a budget tier — the same configuration actively hurts: every prompt carries the full JSON schema of every advertised tool, the verbose orchestrator directive exceeds what an SLM can hold in working memory, default sampling drifts into repetition, and the baseline circuit-breaker thresholds let a looping small model burn the token budget before it is caught.

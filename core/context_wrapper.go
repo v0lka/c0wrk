@@ -208,7 +208,7 @@ type CoreContextManager struct {
 	*sdkmemory.ContextWindow
 }
 
-// NewCoreContextManager wraps a sp4rk ContextWindow into a core ContextManager.
+// NewCoreContextManager wraps a fl1nt/memory ContextWindow into a core ContextManager.
 func NewCoreContextManager(cw *sdkmemory.ContextWindow) *CoreContextManager {
 	return &CoreContextManager{ContextWindow: cw}
 }

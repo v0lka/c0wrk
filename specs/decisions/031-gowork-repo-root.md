@@ -4,6 +4,8 @@
 
 Accepted — the workspace location stands; the historical sp4rk workspace and publication recipe is superseded by [ADR-144](144-workspace-and-fl1nt-dependency-boundary.md) for current c0wrk/fl1nt development.
 
+> **Historical scope (2026-12-06):** The sample `use` block, mid-cycle pin and publishing checklist, old-checkout `GOWORK` advice, and old engine-related reasoning in Context, Consequences and Alternatives are not current instructions. The root placement and gitignore/no-`replace` rules stand under [ADR-144](144-workspace-and-fl1nt-dependency-boundary.md).
+
 ## Context
 
 [ADR-025](025-dual-repo-dev-flow.md) established the dual-repo development flow (c0wrk consumes unpublished sp4rk APIs mid-cycle while `go.mod` pins the last published commit) and placed the bridging workspace file in the repositories' **shared parent directory** (`Repositories/go.work`).

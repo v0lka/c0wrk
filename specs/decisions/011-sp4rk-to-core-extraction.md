@@ -8,6 +8,8 @@ Accepted
 
 > **Drift note (2026-08-25, vibespec-check):** The refactor landed asymmetrically: FormatFullEnvBlock accepts EnvFormatOptions, but FormatCompactEnvBlock (sp4rk/tools/envinfo.go) still takes no options parameter.
 
+> **Historical scope (2026-12-06):** The title, status notes and body record the original extraction, not current import or ownership instructions. The vector index remains c0wrk-owned; [ADR-141](141-fl1nt-extraction.md) records the later move of transport primitives, including proxy support, into fl1nt. The app-specific `ask_user` tool remains host-owned.
+
 ## Context
 
 ADR-009 placed `vectorindex/` in sp4rk (then the `sdk/` directory) as part of the backend domain logic extraction. Subsequent architectural review identified that both the `vectorindex/` and `proxy/` packages violate two core sp4rk constraints:

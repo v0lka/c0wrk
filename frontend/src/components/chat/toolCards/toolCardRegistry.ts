@@ -69,7 +69,7 @@ const EXEC_CONFIG: CardConfig = {
 }
 
 // posh_exec — the Windows twin of bash_exec: the same `command` arg shape
-// (sp4rk tools/shell_invocation.go), so the same title/hint extractors and
+// (fl1nt tools/shell_invocation.go), so the same title/hint extractors and
 // the same result body apply; only the tooltip's highlight dialect differs.
 const POSH_EXEC_CONFIG: CardConfig = {
   icon: Terminal, verb: 'Executed',

@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The former SDK locations of session options, `EmbedderConfig`, fallback logging and `ortRunner` in Context, Decision points 1, 2 and 4, and Alternatives are not current ownership. The ONNX implementation is local to `core/vectorindex/embedding` under [ADR-036](036-vector-index-embedding-optimization-policy.md); this relocation does not change the provider rules.
+
 ## Context
 
 The vector-index embedder runs on ONNX Runtime with a local, quantized model. Historically it always executed on the CPU execution provider — indexing loaded the CPU while an NVIDIA GPU sat idle, and nothing in the logs indicated a problem. A research pass (`docs/development/cuda-embedding-research.md`, PoC verified 2026-09-09/10 on an RTX 5060 Ti, CUDA 13.3) established three facts that shape this decision:

@@ -685,8 +685,8 @@ func (e *EventEmitter) ToolResult(stepNum, callIdx, resultLen int, preview strin
 }
 
 // ToolResultWithKind emits a tool result event carrying the result's typed
-// error class. It implements sp4rk's optional agent.ToolResultKindEvents
-// seam: the executor routes EVERY result through it when the emitter has it
+// error class. Via fl1nt/agent.ToolResultKindEvents, the executor routes
+// every result through this method when the emitter implements it
 // (and then never calls the base ToolResult for that result), so the live
 // event, the quality metrics and the persisted tool-card metadata all see
 // the engine's own classification instead of parsing the preview prose
@@ -697,8 +697,8 @@ func (e *EventEmitter) ToolResultWithKind(stepNum, callIdx, resultLen int, previ
 
 // ToolResultWithImages emits a tool result event carrying the typed error
 // class AND per-image UI payloads (64px JPEG data-URI thumbnails + media
-// type + dimensions — never the full image bytes). It implements sp4rk's
-// optional agent.ToolResultImagesEvents seam, which supersedes
+// type + dimensions — never the full image bytes). The optional
+// fl1nt/agent.ToolResultImagesEvents interface supersedes
 // ToolResultKindEvents when implemented: the executor routes EVERY result
 // through exactly one of the three seams (Images > Kind > base), so this
 // emitter keeps receiving the kind on the same call it receives images.

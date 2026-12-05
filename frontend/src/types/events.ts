@@ -385,7 +385,7 @@ export interface AgentMetricsCounters {
   readonly fruitless: number
   readonly parse: number
   readonly truncation: number
-  /** Schema-validation rejections (sp4rk `input for "…` renders and the
+  /** Schema-validation rejections (fl1nt `input for "…` renders and c0wrk's
    *  batch pre-flight aggregate); serialized by Go even when zero. */
   readonly validation: number
 }

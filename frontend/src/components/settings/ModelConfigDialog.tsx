@@ -28,7 +28,7 @@ interface ModelConfigDialogProps {
 }
 
 // Curated dropdown option lists. The backend validates against the same sets —
-// these mirror the sp4rk llm.Family*/Protocol* constants and the NewTokenCounter
+// these mirror the fl1nt llm.Family*/Protocol* constants and the NewTokenCounter
 // switch. No free text is permitted.
 const TOKENIZER_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'approximate', label: 'Approximate (~4 chars/token)' },
@@ -102,7 +102,7 @@ export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, 
     protocol: '',
     capabilities: { attachment: false, reasoning: false, temperature: false, tool_call: false },
   })
-  // Sorted names of the sp4rk built-in model registry, for the "The same as…"
+  // Sorted names from fl1nt's built-in model registry, for the "The same as…"
   // prefills: picking one copies that model's built-in defaults into the
   // fields. Loading is soft — a failure leaves the combobox empty without
   // blocking the rest of the dialog.

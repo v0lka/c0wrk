@@ -28,7 +28,7 @@ c0wrk enforces a strict layered architecture. Each layer has a single responsibi
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │  core/              Orchestration engine + domain services          │
-│                     Engine cycle (forked from sp4rk, ADR-142):      │
+│                     Engine cycle (owned by c0wrk, ADR-142):         │
 │                     executor, router, reflector, subagent,          │
 │                     conductor + Orchestrator, tool registry         │
 │                     (policy), vector index, workspace watcher,      │
@@ -45,7 +45,7 @@ c0wrk enforces a strict layered architecture. Each layer has a single responsibi
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-> fl1nt (module `github.com/v0lka/fl1nt`) lives in its [own repository](https://github.com/v0lka/fl1nt); c0wrk consumes it as an external dependency (ADR-141) and is shown here as the lowest layer. The agent engine itself is **c0wrk's own** — `core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`, the deliberate fork of ADR-142 — so `sp4rk` is no longer a dependency of this module.
+> fl1nt (module `github.com/v0lka/fl1nt`) lives in its [own repository](https://github.com/v0lka/fl1nt); c0wrk consumes it as an external dependency (ADR-141) and is shown here as the lowest layer. The agent engine itself is **c0wrk's own** — `core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`, the deliberate fork of ADR-142.
 
 ## Repository Layout
 
@@ -71,7 +71,7 @@ Top-level entries outside the layer stack:
 > **`internal/` hygiene** is pinned for the sidecar by `internal/webaccess/nodeps_test.go`: no file in that package — tests included — may import `desktop` or Wails.
 | fl1nt (ext. repo) | External libs only                | `core`, `backend`, `desktop` |
 
-> **Module boundary** (ADR-015, as succeeded by ADR-141): fl1nt is a separate Go module (`github.com/v0lka/fl1nt`) living in its [own repository](https://github.com/v0lka/fl1nt). The root module (`github.com/v0lka/c0wrk`) depends on it as a normal external dependency (`require github.com/v0lka/fl1nt`, no `replace` directive). The import prohibition on fl1nt is enforced at the repository level — fl1nt cannot import `core/`, `backend/`, or `desktop/` because they live in a different repository (and fl1nt never imports `github.com/v0lka/sp4rk` or `.../c0wrk` either).
+> **Module boundary** (ADR-015, as succeeded by ADR-141): fl1nt is a separate Go module (`github.com/v0lka/fl1nt`) living in its [own repository](https://github.com/v0lka/fl1nt). The root module (`github.com/v0lka/c0wrk`) depends on it as a normal external dependency (`require github.com/v0lka/fl1nt`, no `replace` directive). The import prohibition on fl1nt is enforced at the repository level — fl1nt cannot import `core/`, `backend/`, or `desktop/` because they live in a different repository.
 
 > **depguard enforcement** (`.golangci.yml`): the linter enforces one layering rule here — `core` may not import `backend`. fl1nt isolation is enforced at the repository level (fl1nt lives in a separate repo, ADR-141), so no fl1nt-targeted depguard rule remains. All other prohibitions (`→desktop`) are maintained by convention (and by the import cycles they would create), not by the linter.
 
@@ -79,7 +79,7 @@ Top-level entries outside the layer stack:
 
 ### fl1nt (external repository) — Primitive Floor
 
-The lowest layer (ADR-141). The leaf primitives both engines and the host stand on: the agent-loop types (`fl1nt/agent` — Step, LLMCaller, ToolExecutor, Events, HITL, sentinels, the finish tool, watchdog exemption sets), LLM provider abstraction and router (`fl1nt/llm`), the tool interface/registry/builtins/MCP gateway (`fl1nt/tools`), memory and compaction (`fl1nt/memory`), skills, Subagent Profiles, prompt builders, untrusted-content wrapping (`fl1nt/security`), hardened I/O and path/process primitives (`safeio`, `pathutil`, `sysproc`, `strutil`, `appendcodec`, `ignore`), and the descended transport trio (`llmbudget`, `llmtls`, `proxy`). Nothing in fl1nt knows it serves an agent. The agent engine itself is c0wrk's own (the ADR-142 fork inside `core/`); sp4rk keeps its own engine for external consumers and is no longer a dependency of this module.
+The lowest layer (ADR-141). The leaf primitives the c0wrk engine and host stand on: the agent-loop types (`fl1nt/agent` — Step, LLMCaller, ToolExecutor, Events, HITL, sentinels, the finish tool, watchdog exemption sets), LLM provider abstraction and router (`fl1nt/llm`), the tool interface/registry/builtins/MCP gateway (`fl1nt/tools`), memory and compaction (`fl1nt/memory`), skills, Subagent Profiles, prompt builders, untrusted-content wrapping (`fl1nt/security`), hardened I/O and path/process primitives (`safeio`, `pathutil`, `sysproc`, `strutil`, `appendcodec`, `ignore`), and the descended transport trio (`llmbudget`, `llmtls`, `proxy`). Nothing in fl1nt knows it serves an agent. The agent engine itself is c0wrk's own (the ADR-142 fork inside `core/`).
 
 ### `core/` — c0wrk Orchestration + Domain Services
 
@@ -119,7 +119,7 @@ Also owns domain services:
 
 ### `backend/` — Application ViewModel
 
-The "app layer" that the desktop UI interacts with. Owns the `Application` struct, configuration loading/resolution, session lifecycle management (create, handle message, persist, resume), SQLite persistence, and project lifecycle management. Exposes `FrontendAPI` methods split by concern area (`frontend_api_*.go`). Also owns the transport-neutral subsystem engines extracted from the GUI host: the web-access sidecar service (`frontend_api_webaccess.go`), the tool judge (`judge.go`), the vector-index launcher (`vector_launcher.go`), the startup phase bodies (`startup_phases.go`), the event batcher (`event_batcher.go`), the webview GPU watchdog and post-mortem (`webview_gpu_watchdog.go`, `webview_gpu_postmortem.go`), and the dialog/window state persistence (`dialog_state.go`, `window_state.go`). Wraps `core.OrchestratorBuilder` and imports `core/` and sp4rk directly for domain types and orchestrator integration. Delegates workspace watching, vector indexing, terminal management, and git operations to `core/` domain services. Contains `backend/config/paths.go` as the single source of truth for all `~/.c0wrk/` filesystem paths.
+The "app layer" that the desktop UI interacts with. Owns the `Application` struct, configuration loading/resolution, session lifecycle management (create, handle message, persist, resume), SQLite persistence, and project lifecycle management. Exposes `FrontendAPI` methods split by concern area (`frontend_api_*.go`). Also owns the transport-neutral subsystem engines extracted from the GUI host: the web-access sidecar service (`frontend_api_webaccess.go`), the tool judge (`judge.go`), the vector-index launcher (`vector_launcher.go`), the startup phase bodies (`startup_phases.go`), the event batcher (`event_batcher.go`), the webview GPU watchdog and post-mortem (`webview_gpu_watchdog.go`, `webview_gpu_postmortem.go`), and the dialog/window state persistence (`dialog_state.go`, `window_state.go`). Wraps `core.OrchestratorBuilder` and imports `core/` and fl1nt directly for domain types and orchestrator integration. Delegates workspace watching, vector indexing, terminal management, and git operations to `core/` domain services. Contains `backend/config/paths.go` as the single source of truth for all `~/.c0wrk/` filesystem paths.
 
 ### `desktop/` — Wails Bindings & Lifecycle
 
@@ -183,4 +183,3 @@ Outside the stack: every Go layer may import `internal/`, and `internal/` import
 - [contracts/core-fl1nt.md](../contracts/core-fl1nt.md) - Detailed interface table
 - [contracts/backend-core.md](../contracts/backend-core.md) - Config adapter pattern
 - [contracts/desktop-frontend.md](../contracts/desktop-frontend.md) - Wails binding surface
-- [sp4rk package layers](https://github.com/v0lka/sp4rk/blob/main/specs/architecture/layers.md) - the sp4rk engine’s own package layout and import graph (the fork’s historical origin; sp4rk’s canon for external consumers)

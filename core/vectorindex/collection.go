@@ -1477,7 +1477,7 @@ func (s *Service) RebuildCollection(ctx context.Context) error {
 	return nil
 }
 
-// BatchEmbedder embeds documents in one internally-chunked inference pass (sp4rk's
+// BatchEmbedder embeds documents in one internally-chunked inference pass (the embedder's
 // embedding.Embedder). Wiring it into AddDocuments embeds before the commit so chromem
 // skips per-document embedding (a pre-populated Document.Embedding is final); queries
 // keep using the chromem EmbeddingFunc (specs/decisions/036-vector-index-embedding-optimization-policy.md).

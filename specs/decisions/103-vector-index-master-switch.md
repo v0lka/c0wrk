@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The embedded registry’s former attribution in Decision point 2 is provenance. The registry primitive is now in `fl1nt/tools`, with c0wrk’s host policy wrapper; live tool withdrawal remains part of the decision.
+
 ## Context
 
 The vector-index subsystem was historically always on: every launch loaded the ONNX embedder in the background, indexed every workspace root, registered the `semantic_search` tool and RAG hint injection into every session, and rendered search surfaces (the workspace panel's Search tab, the status-bar indexing indicator, the viewer's Find similar action). Operators who do not want semantic search — machines that cannot afford the embedder's RAM/VRAM footprint, privacy-restricted environments, or users of the lexical `glob` tool only — had no way to turn any of it off; the indexer's cost was paid on every project unconditionally.

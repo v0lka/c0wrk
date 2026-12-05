@@ -353,7 +353,7 @@ core/tools/registry.go: ToolRegistry.Execute(ctx, name, input)
                 ▼ (back in executor)
 github.com/v0lka/c0wrk/core/executor/executor.go: cache + two-stage truncation
   │
-  ├─ Skip if tool is non-cacheable (sp4rk defaults: tool_result_read, finish, batch, etc.; extended via AddNonCacheableTools)
+  ├─ Skip if tool is non-cacheable (c0wrk executor defaults: tool_result_read, finish, batch, etc.; extended via AddNonCacheableTools)
   ├─ Store full result in ToolResultCache; key is a short hash — the shortest unique prefix (from 4 chars) of SHA256(toolName + "\x00" + content)
   │    ├─ File-backed entries (file tools): hash is SHA256(toolName + "\x00" + filePath + "\x00" + mtime + "\x00" + size) — derived from file metadata, not content
   │    └─ Metadata: file path+mtime+size (file tools) or TTL (MCP tools)
@@ -397,13 +397,13 @@ Orchestrator.HandleMessage()
 
 ## Anti-Patterns
 
-### ❌ Frontend directly calling sp4rk packages
+### ❌ Frontend bypassing the backend
 
-The data flow requires all requests to go through Wails RPC → backend → core → sp4rk. Skipping layers breaks security, event tracking, and session isolation.
+The data flow requires all requests to go through Wails RPC → backend → core (which consumes fl1nt primitives). Skipping layers breaks security, event tracking, and session isolation.
 
 ### ❌ Bypassing config adapter
 
-Never read `config.yaml` directly from core or sp4rk packages. All config flows through `backend/configadapter.go → core.BuilderConfig`. Adding a field to config requires updates to all three layers.
+Never read `config.yaml` directly from core or fl1nt packages. All config flows through `backend/configadapter.go → core.BuilderConfig`. Adding a field to config requires updates to all three layers.
 
 ### ❌ Emitting events without persisting
 

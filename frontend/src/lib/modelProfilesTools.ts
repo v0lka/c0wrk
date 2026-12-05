@@ -31,7 +31,7 @@ export const GROUP_VALUE_PREFIX = 'group:'
 
 /**
  * Rubric section labels that every built-in tool description leads a line with
- * (enforced by `core/tools/descriptions_guard_test.go` and the sp4rk
+ * (enforced by `core/tools/descriptions_guard_test.go` and the fl1nt
  * `tools/builtins` guard). Kept in one place so the parser and the rendered
  * labels can never drift.
  */

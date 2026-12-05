@@ -31,7 +31,7 @@ func (m *scopableMockEmitter) WithPlanStepID(id string) Emitter {
 }
 
 // kindScopableMockEmitter is a scopableMockEmitter whose host side implements
-// sp4rk's optional ToolResultKindEvents seam, like backend/session.EventEmitter
+// fl1nt/agent's optional ToolResultKindEvents seam, like backend/session.EventEmitter
 // does; it records the kind-bearing calls and the base calls separately so a
 // test can tell a forwarded class from a degraded base call.
 type kindScopableMockEmitter struct {

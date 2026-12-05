@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The former short-circuit replay owner and companion implementation in Decision’s Wiring paragraph, and the old engine attribution and source path in the per-call-ceiling amendment, are provenance. The executor now enforces the exemption in `core/executor` using the shared wait-name set from `fl1nt/agent`. The amendment’s unconditional exemption still governs; the earlier replaceable-default behavior remains historical.
+
 ## Context
 
 The agent had no sanctioned way to wait. When a dev server needed a few seconds to come up, the only tool that could pause the loop was the shell: `bash_exec("sleep N")`. That costs a shell call per pause, renders as a command in the UI (indistinguishable from real work), runs under the shell policy/judge and the executor's per-call timeout, and says nothing about *what* was being waited for. For async delegations the situation was worse: `delegate(mode: async)` returns immediately with an id and pointed at `read_step_output`, so a Conductor that needed the result either polled `read_step_output` in a loop (burning iterations and possibly reading a partial result), slept through the shell and hoped, or called `finish` and bounced off the finish guard — which named `read_step_output` as the only way to wait for a result that `read_step_output` cannot wait for.

@@ -42,7 +42,7 @@ func (m *mockTool) Execute(ctx context.Context, input json.RawMessage) (tools.To
 	return m.result, nil
 }
 
-// createTestRegistry creates a sp4rk ToolRegistry with mock tools for
+// createTestRegistry creates a fl1nt/tools ToolRegistry with mock tools for
 // testing (the plain SDK registry — no c0wrk policy layer involved).
 func createTestRegistry() *tools.ToolRegistry {
 	reg := tools.NewToolRegistry()

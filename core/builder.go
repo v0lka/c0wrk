@@ -45,8 +45,7 @@ import (
 
 // OrchestratorBuilder owns the shared tool registry, MCP gateway, and cached LLM
 // router: Build() creates per-session Orchestrators and the Rebuild*/Reconfigure*
-// methods apply runtime reconfiguration; sp4rk imports stay confined to core
-// (specs/architecture/layers.md).
+// methods apply runtime reconfiguration (specs/architecture/layers.md).
 type OrchestratorBuilder struct {
 	mu       sync.RWMutex
 	mcpModes map[string]CapabilityModes // immutable snapshots published under mu
@@ -616,8 +615,8 @@ func (b *OrchestratorBuilder) Build(
 		// ToolCallTimeout bounds a SINGLE tool call in the ReAct loop (0 = disabled),
 		// threaded to the Conductor and every subagent executor.
 		ToolCallTimeout: time.Duration(cfg.Timeouts.ToolCallTimeout) * time.Second,
-		// The ceiling's exempt tool-name set (nil = sp4rk's built-in default; an explicit
-		// list replaces it wholesale — but sp4rk's alwaysExemptWaitTools keeps the
+		// The ceiling's exempt tool-name set (nil = fl1nt/agent's built-in default; an explicit
+		// list replaces it wholesale — but fl1nt/agent's alwaysExemptWaitTools keeps the
 		// wait tools exempt regardless). Rides the same path as ToolCallTimeout.
 		ToolCallTimeoutExemptTools: cfg.Timeouts.ToolCallTimeoutExemptTools,
 		// Model is for METADATA resolution (ModelRegistry.Resolve keys on the bare name),
@@ -712,7 +711,7 @@ func (b *OrchestratorBuilder) Build(
 	sessionAgentMgr := b.buildSessionAgentManager(workspacePath, logger)
 
 	// Per-session ToolRegistry clone: runtime policy mutations must not leak across
-	// sessions; the clone shares the sp4rk registry but has its own groupPolicies view,
+	// sessions; the clone shares the fl1nt/tools registry but has its own groupPolicies view,
 	// and registerSessionRegistry records it as live for the security push
 	// (specs/architecture/security-model.md).
 	sessionRegistry := b.registerSessionRegistry()
@@ -794,7 +793,7 @@ func (b *OrchestratorBuilder) Build(
 		VisionResolver:        newMarkitdownVisionResolver(llmRouter, modelReg, cfg),
 		ValidateModelOverride: modelOverrideValidator(llmRouter),
 		ToolExec:              sessionRegistry,         // ToolExecutor (per-session policy view)
-		ToolRegistry:          b.registry.ToolRegistry, // sp4rk ToolRegistry (shared)
+		ToolRegistry:          b.registry.ToolRegistry, // fl1nt/tools ToolRegistry (shared)
 		TokenCounter:          tokenCounter,
 		ContextFactory:        contextFactory,
 		Reflector:             coreReflector,
@@ -994,7 +993,7 @@ func (b *OrchestratorBuilder) UpdateWebTools(cfg *BuilderConfig) error {
 }
 
 // GenerateTitle generates a concise conversation title via the cached LLM router under
-// the sp4rk oneshot service policy (specs/domains/llm-providers.md): the parse never
+// the one-shot service policy (specs/domains/llm-providers.md): the parse never
 // fails — an empty title is valid (the backend replaces it with fallback text), so no
 // nudge loop engages; transport errors pass through as-is.
 func (b *OrchestratorBuilder) GenerateTitle(ctx context.Context, userMessage string, activeSkills []string) (string, error) {
@@ -1550,7 +1549,7 @@ func (b *OrchestratorBuilder) RegisterVectorSearch(searchFunc builtins.VectorSea
 // (UpdateIndexingSettings / a config that boots with indexing off).
 //
 // enabled=false unregisters the semantic_search tool from the shared
-// registry — the sp4rk registry underneath is shared by every per-session
+// registry — the fl1nt/tools registry underneath is shared by every per-session
 // clone, so live sessions lose the tool too, not just future ones — and
 // clears vectorSearchFunc/vectorSearchWaitFunc, which Build() forwards as
 // nil OrchestratorDeps fields, disabling the RAG-hint injection for every
@@ -1579,7 +1578,7 @@ func (b *OrchestratorBuilder) SetVectorSearchEnabled(enabled bool) {
 	}
 	// Unregister even when nothing was stashed (a startup-disabled builder
 	// has no closures to stash, but the tool — if any third party
-	// registered one — still comes off): sp4rk's Unregister is a no-op for
+	// registered one — still comes off): the shared registry’s Unregister is a no-op for
 	// an absent name.
 	b.registry.Unregister("semantic_search")
 	if b.vectorSearchFunc == nil {
@@ -2820,7 +2819,7 @@ func (b *OrchestratorBuilder) applySecurityPolicies(cfg *BuilderConfig) {
 		r.ApplyGroupPolicies(groupPolicies, autoApprove)
 		r.ApplyAutonomyPostureIfTightening(autonomyMode, silentMode)
 	}
-	// ask_user lives in the shared sp4rk registry the clones embed, so re-registering
+	// ask_user lives in the shared fl1nt/tools registry the clones embed, so re-registering
 	// reaches live sessions immediately — a runtime silent-mode toggle must not require
 	// an app restart.
 	b.reconcileAskUser(cfg)

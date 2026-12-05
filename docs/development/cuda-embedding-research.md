@@ -1,7 +1,8 @@
 # Embedder GPU inference: investigation and working PoC
 
 > **Ported into the product on 2026-09-10 — see [ADR-045](../specs/decisions/045-gpu-embedding-provider.md).**
-> This document remains the research journal (measurements, dead ends, reproduction);
+> **Historical snapshot.** The measurements, repository paths, and reproduction commands
+> describe the original PoC, not the current build workflow;
 > product decisions — configuration knobs, fallback semantics, packaging, stamps — are described
 > in the ADR and in `specs/domains/workspace.md` (Embedding Execution Provider section).
 

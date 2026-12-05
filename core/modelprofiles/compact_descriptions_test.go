@@ -101,7 +101,7 @@ func c0wrkBuiltinDescriptors(t *testing.T) []tools.ToolDescriptor {
 	return out
 }
 
-// allRealBuiltinDescriptors is the union of sp4rk builtins and c0wrk
+// allRealBuiltinDescriptors is the union of fl1nt built-ins and c0wrk
 // orchestration tools.
 func allRealBuiltinDescriptors(t *testing.T) []tools.ToolDescriptor {
 	t.Helper()

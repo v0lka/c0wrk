@@ -10,7 +10,7 @@ c0wrk registers fl1nt's built-in tools plus the c0wrk-specific `ask_user` tool a
 - `core/tools/shelltool_unix.go` / `core/tools/shelltool_windows.go` — build-tag split for the shell-exec tool constructor (`builtins.NewBashExecToolWithInvocation` on Unix, `builtins.NewPoshExecToolWithInvocation` on Windows); fl1nt's `bash.go`/`posh.go` are mutually exclusive per OS
 - `core/tools/read_file_doc.go` — c0wrk `ReadFileDocTool` wrapper over fl1nt `ReadFileTool` that converts document formats (pdf, docx, pptx, xlsx, odt, html, htm) to markdown via `core/markitdown`; implements fl1nt's `ContentBackedReader` so converted results are content-backed cached
 - `core/tools/read_file_image.go` — the image branch of the same wrapper (png, jpg, jpeg, gif, webp): normalization via fl1nt's shared imageutil, the session images store (`WithImagesDir`/`ImagesDirFrom` context carrier), and the per-call vision gate over the markitdown vision resolver (ADR-138)
-- `core/tools/askuser.go` / `core/tools/askuser_types.go` — c0wrk-specific `ask_user` tool + AskUser request/response types (moved out of sp4rk per ADR-011)
+- `core/tools/askuser.go` / `core/tools/askuser_types.go` — c0wrk-specific `ask_user` tool + AskUser request/response types
 - `core/toolmanager/` — manages external binaries (`rg`, `uv`, `markitdown`), auto-downloaded on first run to `~/.c0wrk/tools/bin/`, PATH-prepended at startup (ADR-010)
 
 Engine files (`github.com/v0lka/fl1nt/tools/builtins/*.go`, including `file_reader.go`, `ripgrep.go`, `tool_result_read.go`, `websearch/`, `batch.go`, `checklist.go`, `coherence_format.go`) are documented in [the fl1nt builtins spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/builtins.md).
@@ -118,7 +118,7 @@ Note: `read_skill_resource` is registered separately in `NewOrchestratorBuilder`
 
 ## `ask_user` (c0wrk-specific)
 
-The `ask_user` tool and its UI types (`AskUserFunc`, `AskUserRequest`, `AskUserResponse`, `AskUserQuestion`, `AskUserAnswer`, `AskUserOption`) live in `core/tools/` — they were moved out of sp4rk per ADR-011 because they are host-application UI concerns. The tool is registered only when an `ask_user` func is provided.
+The `ask_user` tool and its UI types (`AskUserFunc`, `AskUserRequest`, `AskUserResponse`, `AskUserQuestion`, `AskUserAnswer`, `AskUserOption`) live in `core/tools/` — c0wrk owns these host-application UI concerns. The tool is registered only when an `ask_user` func is provided.
 
 Each option has a `label`, a `value`, and an optional display-only `description`. The question-level `recommended` array contains the values of recommended options. The closed option schema rejects misplaced `recommended` keys during pre-dispatch validation. See [ADR-133](../../decisions/133-ask-user-option-descriptions.md) and [ADR-135](../../decisions/135-ask-user-responses-schema.md).
 

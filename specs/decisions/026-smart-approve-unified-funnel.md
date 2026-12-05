@@ -4,6 +4,8 @@
 
 Accepted — amended by [ADR-052](./052-flowsh-command-analysis.md): the canonical hard set is extended with the flowsh controls (`command_exfil_flow`, `command_privilege_escalation`, `command_system_write`, `command_destructive_outside_roots`, `command_download_cradle`) and the fail-closed `command_analysis_unavailable` (the shell Judge now fails closed when the analyzer cannot run) alongside `command_blacklist`; `unresolvable_path_token` is no longer fired by any built-in judge (the flowsh `command_unbounded_analysis` is its non-canonical successor). The unified-funnel architecture itself stands unchanged. Amended by [ADR-053](./053-silent-mode.md): the funnel is now the autonomy-mode gate (`security.autonomy_mode`: `standard`/`assisted`/`silent`; "Smart Approve" is the `assisted` value, the legacy `security.smart_approve` key migrates to the enum), the strict judge gained a `VerdictDeny` terminal in `assisted` mode, and the deterministic backstop below is **scoped to the interactive paths** (see the scope note in §3). Amended by [ADR-055](./055-symlink-gate-literal-paths-only.md): `symlink_suspicious` is retained in the sp4rk reason-code contract but is no longer fired by any built-in path (the symlink gate is a pure literal-path extractor).
 
+> **Historical scope (2026-12-06):** The former SDK attribution in the ADR-055 status amendment and the reason-code contract and real-judge test discussion in Decision are historical locations. The typed reason-code rule, use of real judges in tests and non-emission of `symlink_suspicious` stand; see the [security model](../architecture/security-model.md).
+
 ## Context
 
 The tool-policy pipeline resolves every tool call to an effective

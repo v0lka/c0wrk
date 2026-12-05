@@ -36,7 +36,7 @@ High-level layers and responsibilities:
 - **`core/`** — orchestration logic: planner, router, reflector, tool registry, MCP gateway, security policy application.
 - **`frontend/`** — React + TypeScript UI; communicates with Go via generated Wails bindings (`frontend/wailsjs/go/desktop/App`).
 
-> **Important layering rule:** `backend/` and `desktop/` import `core` directly. `core/` remains the primary consumer of [fl1nt](https://github.com/v0lka/fl1nt) and owns its forked engine packages ([ADR-142](specs/decisions/142-engine-fork-c0wrk-sp4rk.md)); the sp4rk SDK is no longer a dependency. No convenience re-export layers exist — all types are imported from their source packages. See [`specs/decisions/008-backend-sp4rk-direct-import.md`](specs/decisions/008-backend-sp4rk-direct-import.md).
+> **Important layering rule:** `backend/` and `desktop/` import `core` directly. `core/` owns the engine packages and is the primary consumer of [fl1nt](https://github.com/v0lka/fl1nt). No convenience re-export layers exist — all types are imported from their source packages. See the [core–fl1nt contract](specs/contracts/core-fl1nt.md).
 
 Detailed system specs live in [`specs/`](specs/) — start with [`specs/INDEX.md`](specs/INDEX.md) to find the right document for your task.
 
@@ -324,7 +324,7 @@ make fetch-onnx-openvino   # OpenVINO EP flavor, Linux x64 only — additive plu
 
 ### Cross-repository fl1nt workflow
 
-`c0wrk` remains a single published Go module with no checked-in `go.work`, `go.work.sum`, or `replace` directive. For a fresh local c0wrk/fl1nt workspace, run `go work init . ../fl1nt` from the c0wrk repository root. Add `../flowsh` or `../sp4rk` with `go work use` only for a cycle involving that checkout.
+`c0wrk` remains a single published Go module with no checked-in `go.work`, `go.work.sum`, or `replace` directive. For a fresh local c0wrk/fl1nt workspace, run `go work init . ../fl1nt` from the c0wrk repository root. Add `../flowsh` with `go work use` only for a cycle involving that checkout.
 
 At the release point, publish Flowsh first if it changed, then publish fl1nt (advancing its Flowsh pin if needed). Run `make bump` to update c0wrk's `go.mod`/`go.sum` from the remote with `GOWORK=off` and verify the standalone module with `GOWORK=off` before release. See [ADR-144](specs/decisions/144-workspace-and-fl1nt-dependency-boundary.md).
 
@@ -475,7 +475,7 @@ What happens next:
 
 1. Pushing a tag named `v*` triggers the **Release** workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
 2. The workflow builds the app for **4 targets** (macOS arm64, Linux amd64/arm64, Windows amd64) plus two opt-in flavors of Linux amd64 — a CUDA-13 GPU one and an OpenVINO one — injects the release tag plus commit/build time into `core/version`, and bundles the ONNX Runtime shared library and embedding models.
-3. It verifies the c0wrk license and [third-party notices](THIRD_PARTY_NOTICES.md) byte-for-byte inside all six archives, then generates `SHA256SUMS` and publishes the GitHub Release tied to that tag with auto-generated release notes.
+3. It bundles the c0wrk `LICENSE` in all six archives, generates `SHA256SUMS`, and publishes the GitHub Release tied to that tag with auto-generated release notes.
 
 Verify the result under **Releases** → your tag, then promote / announce the release URL.
 

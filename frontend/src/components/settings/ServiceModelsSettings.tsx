@@ -46,9 +46,9 @@ import type { ModelRef } from '@/lib/modelId'
  * (ADR-131): a router/reflector pin re-stamps the pin's own tier-Off spelling
  * onto every call (overrideWrap in core/model_overrides.go), so the session's
  * reasoning-effort setting is inert on the wire for those two; the judge's
- * reasoning-off is its fixed verdict policy with or without a pin (sp4rk
- * tools/judge.go judgeReasoningEffort), so its pin changes the model, not the
- * policy. Keep the wording in lockstep with those sources.
+ * reasoning-off is fixed with or without a pin (judgeReasoningEffort in
+ * core/tools/judge.go), so its pin changes the model, not the policy.
+ * Keep the wording in lockstep with those sources.
  */
 const SERVICE_MODEL_ROWS: ReadonlyArray<{
   key: string

@@ -93,7 +93,7 @@ type ServiceConfig struct {
 	MaxChunksPerFile int
 
 	// EmbeddingBatchSize is the fixed row capacity of the embedder's batch
-	// ONNX session (sp4rk embedding.EmbedderConfig.BatchSize), forwarded
+	// ONNX session (embedding.EmbedderConfig.BatchSize), forwarded
 	// from ManagerConfig; the embedder is constructed by the caller with the
 	// same value. 0 → DefaultEmbeddingBatchSize (32).
 	EmbeddingBatchSize int

@@ -1,6 +1,6 @@
 # Orchestration
 
-> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+> **Engine ownership (ADR-142)**: c0wrk owns the execution and orchestration packages (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). They consume shared `fl1nt/agent` types.
 
 ## Purpose
 
@@ -331,7 +331,6 @@ Note: yaml key casing is mixed within and across config sections (see the struct
 
 ## Related Specs
 
-- [sp4rk orchestration overview](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/README.md) — engine orchestration specs (historical origin) (Conductor, Executor, Router, Planner, Reflector, Subagents)
 - [conductor.md](conductor.md) — Conductor component detail
 - [delegation.md](delegation.md) — delegate tool and async delegation registry
 - [router.md](router.md) — request classification

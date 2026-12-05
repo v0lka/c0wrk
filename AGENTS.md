@@ -42,7 +42,7 @@ core/      Orchestrator / planner / router / reflector / tool registry / MCP gat
 frontend/  React UI; talks to Go via `frontend/wailsjs/go/desktop/App` (generated)
 ```
 
-Rule enforced by layout: `backend/` and `desktop/` import `core` directly. `core/` remains the primary consumer of fl1nt (the engine cycle code is c0wrk’s own fork, ADR-142). No convenience re-export layers exist — all types are imported from their source packages. See ADR-008.
+Rule enforced by layout: `backend/` and `desktop/` import `core` directly. `core/` owns the engine packages and is the primary consumer of fl1nt. No convenience re-export layers exist — all types are imported from their source packages. See the [core–fl1nt contract](specs/contracts/core-fl1nt.md).
 
 ## Commands
 
@@ -57,7 +57,7 @@ Use the Makefile; it handles platform-specific ONNX Runtime bootstrap across the
 - `make dev-desktop` — full desktop hot-reload loop (`wails dev` with the platform build tags; on Linux `-tags webkit2_41` is mandatory or the cgo build fails against webkit2gtk-4.0 and `wails dev` hangs without a window)
 - `make dev-frontend` — Vite dev server only (`cd frontend && npm run dev`); no Go bridge, so the UI stays on the startup splash
 - `make fetch-onnx` — downloads the ONNX Runtime native library (1.28.1, from the npmmirror binary mirror of the official release archives — the microsoft/onnxruntime GitHub release channel was removed on 2026-11-17, and the mirror serves the same archives byte-identically, digest-pinned from both channels) into `.cache/` and copies it into the platform build output. **Required after every direct `wails build`** or the app won't launch.
-- `make bump` — resolves the latest `github.com/v0lka/fl1nt` remote commit and updates the module with `GOWORK=off`; use only at the release point of a cross-repo development cycle (the descend-wave publishing order fl1nt → c0wrk, ADR-141 §7)
+- `make bump` — resolves the latest `github.com/v0lka/fl1nt` remote commit and updates the module with `GOWORK=off`; run it after publishing fl1nt, then verify the standalone build, following the [release sequence in ADR-144, decision 2](specs/decisions/144-workspace-and-fl1nt-dependency-boundary.md#decision).
 - `make clean` — removes `build/bin`, `.cache`, `frontend/dist`
 
 Frontend-only: `cd frontend && npm run lint | build | dev | test`. Frontend tests use **vitest** (`npm test` / `npm run test:watch`); test files live alongside source (`*.test.ts`).
@@ -148,7 +148,7 @@ The identifier is derived from the repository's **absolute path**: replace every
 
 ## Things NOT to do
 
-- Don't commit `go.work`, `go.work.sum`, or a `replace` directive. For local c0wrk/fl1nt development, initialize a gitignored workspace at the c0wrk root with `go work init . ../fl1nt`. Add `../flowsh` or `../sp4rk` with `go work use` only for cycles involving that checkout. `go.mod` keeps the published fl1nt pin until release; follow the [contributor workflow](CONTRIBUTING.md#cross-repository-fl1nt-workflow) and verify the standalone build with `GOWORK=off`. See [ADR-144](specs/decisions/144-workspace-and-fl1nt-dependency-boundary.md).
+- Don't commit `go.work`, `go.work.sum`, or a `replace` directive. For local c0wrk/fl1nt development, initialize a gitignored workspace at the c0wrk root with `go work init . ../fl1nt`. Add `../flowsh` with `go work use` only for cycles involving that checkout. `go.mod` keeps the published fl1nt pin until release; follow the [contributor workflow](CONTRIBUTING.md#cross-repository-fl1nt-workflow) and verify the standalone build with `GOWORK=off`. See [ADR-144](specs/decisions/144-workspace-and-fl1nt-dependency-boundary.md).
 - Don't add `vendor/` or change the module path.
 - Don't add a new frontend test framework; vitest is already configured. Add tests as `*.test.ts` alongside the source file.
 - Don't `go install` the ONNX runtime differently per-machine — always go through `make fetch-onnx` so `.cache/` stays consistent.

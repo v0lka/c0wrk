@@ -319,7 +319,7 @@ func TestValidateDelegationTasks_RejectsOversizedBatch(t *testing.T) {
 // delegate tool teaches async-delegation handling (the `tasks[].depends_on`
 // description, the `tasks[].tools` description's always-included system group,
 // and the depends_on→async validation error) to the wait-first wording the
-// async result line and the sp4rk finish guard already use (ADR-136): the
+// async result line and the c0wrk finish guard already use (ADR-136): the
 // settle waits are named first, read_step_output is the fallback for a toolset
 // the Model Profiles strip left without them, and plain `wait` is listed among
 // the system tools every subagent holds. The schema is in the model's context

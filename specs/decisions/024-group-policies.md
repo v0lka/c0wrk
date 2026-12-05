@@ -8,6 +8,8 @@ Accepted — amended by [ADR-052](./052-flowsh-command-analysis.md): the `securi
 > - §1's "Group() is a required method of the sp4rk Tool interface" — Group() is exposed through the OPTIONAL GroupProvider interface (sp4rk/tools/tool.go), read via ToolGroupOf, fail-closed to "" when unimplemented; BaseTool.ToolGroup remains the declaration point and the fail-closed invariant still holds.
 > - §3/§4's "hard reasons never pass Smart Approve (DisableJudge=true)" — superseded by ADR-026: allow-policy hard reasons now route through the strict judge, with a deterministic backstop that auto-approval is denied for canonical hard reason codes only.
 
+> **Historical scope (2026-12-06):** The old digest identifier in the ADR-061 status amendment, the former SDK ownership and paths in the status drift note, Context, Decision and Related, and the original required-method form of `Group()` are non-normative. The current digest is `fl1nt-shell-analysis/v1`; the C1–C10 floor and the other policy amendments above remain in force. See the [security model](../architecture/security-model.md) for enforcement.
+
 ## Context
 
 Until now, security policy was configured **per tool name**. `config.yaml` carried

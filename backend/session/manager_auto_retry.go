@@ -73,7 +73,7 @@ var networkAutoRetryScheduleSeconds = [4]int{15, 30, 60, 90}
 // retryAfterSeconds extracts the provider-signposted Retry-After window from
 // a rate-limit failure (ADR-134). The openai-compatible transport is the only
 // one whose error type carries the HTTP response (openai-go's *Error keeps a
-// *http.Response in the errors.As chain sp4rk preserves by wrapping with %w),
+// *http.Response in the errors.As chain fl1nt/llm preserves by wrapping with %w),
 // so it is the only transport whose header is reachable here — the anthropic
 // and google transports carry no response on their error types and simply
 // report absent, which is the documented fallback to the configured interval.

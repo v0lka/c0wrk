@@ -9,7 +9,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 )
 
-// In-week schema-rejection observation texts, byte-faithful to the sp4rk
+// In-week schema-rejection observation texts, byte-faithful to the tool and batch
 // renderers: *tools.InputValidationError.Error (nested unknown-parameter form,
 // `input for "TOOL" is invalid at <path>: …`) and the executor's batch
 // pre-flight aggregate (`batch rejected: …`, embedding per-sub-call renders) —
@@ -22,7 +22,7 @@ const (
 
 // TestAgentMetrics_ExecutorDiagnosticsToPayload feeds the emitter with the
 // executor diagnostic stream of a representative task run (all loop-detector
-// nudges and aborts from the sp4rk agent.Executor, plus step/token/session
+// nudges and aborts from the c0wrk executor, plus step/token/session
 // events) and verifies the aggregated agent_metrics payload produced for the
 // finish emission. This is the contract the "metrics" layer relies on:
 // executor events → session aggregator → agent_metrics payload on finish.
@@ -37,7 +37,7 @@ func TestAgentMetrics_ExecutorDiagnosticsToPayload(t *testing.T) {
 		Variants:    []string{"essential_tools", "system_prompt_lite"},
 	})
 
-	// Executor loop-detector diagnostics (as emitted by sp4rk agent.Executor).
+	// Executor loop-detector diagnostics (as emitted by the c0wrk executor).
 	emitter.ExecutorDiagnostic(1, "repeated_tool_call_nudge", nil)
 	emitter.ExecutorDiagnostic(2, "same_tool_repeat_nudge", nil)
 	emitter.ExecutorDiagnostic(3, "fruitless_nudge", nil)
@@ -321,8 +321,8 @@ func TestIsInvalidToolCall(t *testing.T) {
 		"batch parse error: unexpected end of JSON",
 		"batch: no calls provided (empty calls array)",
 		"error: batch cannot be nested inside another batch call",
-		// The two real in-week schema-rejection texts (sp4rk
-		// *tools.InputValidationError render + batch pre-flight aggregate).
+		// The two real in-week schema-rejection texts from *tools.InputValidationError
+		// and batch pre-flight validation.
 		obsAskUserOptionsDescriptionReject,
 		obsBatchGlobMissingPatternReject,
 	}
@@ -342,11 +342,11 @@ func TestIsInvalidToolCall(t *testing.T) {
 		"user confirmation required",
 		"error: something went wrong at runtime", // generic "error:" prefix must not match
 		// Validation-flavored text WITHOUT the `input for "` discriminator must
-		// not count (mirrors sp4rk's own isValidationError discriminator rule):
+		// not count (mirrors the c0wrk executor's own isValidationError discriminator rule):
 		`{"error": "payload is invalid: missing id"}`,                                      // MCP server echoing a validation-flavored error
 		"error: value is invalid: expected one of a, b, c",                                 // CLI stderr with the joint but no discriminator
 		`request failed: upstream page said "this field is invalid at line 42" (HTTP 400)`, // web content quoting the joint
-		// The discriminator WITHOUT the joint must not count either — sp4rk's
+		// The discriminator WITHOUT the joint must not count either — the c0wrk executor's
 		// tracker test pins exactly this negative (a user-rejection render
 		// sharing the `input for "` prefix but no "is invalid" joint):
 		`input for "x" was rejected by the user`,

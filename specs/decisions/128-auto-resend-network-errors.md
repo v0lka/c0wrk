@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The former classifier and router attributions in Decision, Alternatives and Related are provenance. The transport taxonomy is in `fl1nt/llm` and in-flight retries are host routing; the four transient classes and the exclusions remain in force.
+
 ## Context
 
 [ADR-065](065-auto-resend-retryable-errors.md) gave a failed task an automatic re-send, but scoped it tightly: the retryable class is `ErrKind` `rate_limit` / `overloaded` (HTTP 429/529) only, and the interval is a **per-provider** knob (`auto_retry_seconds`) carried per provider entry — at ADR-065's writing only by the compatible configs, with the fixed providers (`anthropic`, `chatgpt`, `kimi`) resolving 0 ([ADR-127](127-fixed-provider-auto-resend.md) later extended the *same per-provider key* to those fixed entries; that is a provider-scope change, not a class change, and it leaves the network class untouched — see commitment 3). ADR-065 recorded the resulting invariant explicitly: **network errors (`StatusCode` 0) and every non-listed status never surface a deadline.**

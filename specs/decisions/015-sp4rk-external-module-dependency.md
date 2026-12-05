@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The title and all external engine dependency, pin, ownership and publication statements below record the intermediate topology; the engine pin was removed by ADR-142. The root module, published pins, and prohibition on committed workspace files and replacement directives stand. [ADR-144](144-workspace-and-fl1nt-dependency-boundary.md) supersedes the no-local-workspace guidance.
+
 ## Context
 
 ADR-014 split sp4rk into a separate Go module held in the in-repo `sdk/` directory, with the root module depending on it through `require github.com/v0lka/sp4rk` + `replace github.com/v0lka/sp4rk => ./sdk`.

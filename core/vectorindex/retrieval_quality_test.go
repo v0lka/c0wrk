@@ -299,7 +299,7 @@ func truncationAudit(t *testing.T, maxSize, overlap int) (truncatedShare float64
 			t.Fatalf("ChunkFile(%s): %v", f.name, perr)
 		}
 		for _, c := range parsed {
-			// The pinned sp4rk version exposes Encode (padded/truncated to
+			// The tokenizer exposes Encode (padded/truncated to
 			// maxLen with an attention mask); counting attended positions
 			// yields the actual length without the newer EncodeWithLength.
 			_, mask, _, eerr := tk.Encode(c.Content, 512)

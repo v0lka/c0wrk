@@ -4,6 +4,8 @@
 
 Superseded in part by [127](./127-fixed-provider-auto-resend.md) (the compatible-only provider scope only; every other decision below — UI-owned countdown, the absent backend timer, the `auto_retry_live` discriminator and the stop-on-manual-click rule — stands unchanged)
 
+> **Historical scope (2026-12-06):** The former error classifier and router locations in Context, Decision, Alternatives and Historical Note are provenance only. Classification is now in `fl1nt/llm`, with host routing in `core/router`; read eligibility with the provider amendment above and [ADR-128](128-auto-resend-network-errors.md).
+
 ## Context
 
 sp4rk's LLM router already retries **inside** a single in-flight LLM call — backoff against classified `*llm.Error` values, bounded per request. But the router's retry budget is finite and the failure can outlive it: against a self-hosted gateway (LM Studio, vLLM, an aggressive proxy) hammered with rate limits, the whole executor loop dies on a 429/529, the task lands in the `failed`/resumable state, and the session ends at the manual resume banner. The user's only recourse is to watch the chat and click Resume — for a local endpoint the user owns, that babysitting is exactly what a machine should do.

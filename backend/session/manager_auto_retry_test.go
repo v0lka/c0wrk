@@ -35,7 +35,7 @@ import (
 // transient-but-unclassified 5xx (500/503/504), the excluded TransportKind
 // labels (tls/eof/other), the llmbudget budget-death wrapper, empty ErrKind
 // on a non-matching status — never arms the auto-resend. Real error chains
-// are used for the network rows so the sp4rk TransportKind classification is
+// are used for the network rows so the fl1nt/llm TransportKind classification is
 // exercised, not restated.
 func TestIsAutoRetryableCause(t *testing.T) {
 	budgetDeath := fmt.Errorf(

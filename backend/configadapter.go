@@ -426,11 +426,11 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 			GlobTimeout:     derefInt(cfg.Timeouts.GlobTimeout, int(builtins.DefaultGlobLimits().Timeout/time.Second)),
 			ToolCallTimeout: derefInt(cfg.Timeouts.ToolCallTimeout, int(agent.DefaultToolCallTimeout/time.Second)),
 			// The ceiling's exempt tool-name set: nil (knob absent — the
-			// normal load path) keeps sp4rk's built-in default set, resolved
+			// normal load path) keeps fl1nt/agent's built-in default set, resolved
 			// at execution time and never persisted; an explicit list —
 			// including empty ("no exemptions") — replaces it wholesale.
 			// The three wait tools are exempt unconditionally regardless
-			// (sp4rk's alwaysExemptWaitTools) — a replacement can only add
+			// (fl1nt/agent's alwaysExemptWaitTools) — a replacement can only add
 			// exemptions, never remove the waits'.
 			ToolCallTimeoutExemptTools: []string(cfg.Timeouts.ToolCallTimeoutExemptTools),
 			WebFetchTimeout:            cfg.Timeouts.WebFetchTimeout,
@@ -469,8 +469,8 @@ func capabilityModesToCore(entries map[string]config.CapabilityModes) map[string
 }
 
 // parseMCPDuration resolves an MCP server duration string (timeout /
-// call_timeout) into a time.Duration for the sp4rk ServerEntry. Empty
-// resolves to 0 (the sp4rk default); unparseable or non-positive fails soft
+// call_timeout) into a time.Duration for the fl1nt/tools/mcp.ServerEntry. Empty
+// resolves to 0 (the fl1nt MCP gateway default); unparseable or non-positive fails soft
 // to 0, so a bad duration can never prevent a server from starting. It
 // deliberately logs nothing — config.LoadWithResult is the single surfacing
 // point for an invalid value, and the UI save path rejects one up front, so

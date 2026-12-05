@@ -917,7 +917,7 @@ func (idx *Indexer) processFile(filePath, root string, budget *readSkipBudget) (
 
 	hash := idx.hashFn(content)
 
-	// The embedding tokenizer (via sp4rk) panics on invalid UTF-8, and such
+	// The embedding tokenizer panics on invalid UTF-8, and such
 	// bytes pass the NUL-header check above, so sanitize before chunking
 	// (see sanitizeChunkContent for the hash-raw-first protocol this shares
 	// with the sidecar-driven lexical rebuild).

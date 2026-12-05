@@ -689,7 +689,7 @@ type ToolInfo struct {
 // VectorEmbedderInfo carries the embedder's execution-provider facts from
 // the one-shot background init (ADR-045/089/090), written once — then
 // mutated only by ApplyVectorProviderDegrade, when the "auto" embedder
-// degrades to the CPU provider at runtime (sp4rk ADR-011).
+// degrades to the CPU provider at runtime.
 type VectorEmbedderInfo struct {
 	// EffectiveProvider is what inference runs on ("cpu" | "cuda" |
 	// "openvino") — "auto" is resolved at creation, never leaks here.
@@ -699,14 +699,13 @@ type VectorEmbedderInfo struct {
 	// RequestedProvider is the config value; it diverges from
 	// EffectiveProvider for every "auto" request (always resolved), for an
 	// explicit provider's init-time CPU fallback, and after a runtime
-	// hardware→CPU slide (sp4rk ADR-011) — those last two are what set
+	// hardware→CPU slide — those last two are what set
 	// FallbackReason.
 	RequestedProvider string
 
 	// FallbackReason is the cause of the requested→effective divergence:
 	// the init-failure text of an explicit cuda/openvino→cpu degradation,
-	// or the last inference-failure text after a runtime slide (the
-	// "auto" degradation itself stays WARN-logged at the sp4rk layer).
+	// or the last inference-failure text after a runtime slide.
 	FallbackReason string
 
 	// CUDAVerified is the nvidia-smi verdict; nil when the probe did not
@@ -933,7 +932,7 @@ type SkillDescriptorDTO struct {
 // AgentDescriptorDTO is a lightweight Subagent Profile descriptor for the
 // /-autocomplete (ADR-076: `#` is no longer a trigger). Mirrors
 // SkillDescriptorDTO. Model carries the profile's `model:` frontmatter
-// override (sp4rk AgentDescriptor.Model) so the roster and SubAgentBlock can
+// override (fl1nt/agents AgentDescriptor.Model) so the roster and SubAgentBlock can
 // badge the forced model; empty when the profile pins none.
 type AgentDescriptorDTO struct {
 	Name        string `json:"name"`

@@ -275,13 +275,13 @@ func replayCorpus(t *testing.T, cases []silentCorpusCase) corpusReplayOutcome {
 			ctx = sdktools.WithTempDir(ctx, temp)
 		}
 		// Production fidelity: bash_exec validates working_directory against
-		// the session roots ∪ os.TempDir() BEFORE execution (sp4rk builtins
+		// the session roots ∪ os.TempDir() BEFORE execution (fl1nt builtins
 		// validateWorkDir), so a recorded call's workdir was either already
 		// inside a session root (workspace/temp — nothing to mirror), an
 		// os.TempDir() path (allowed for execution but NOT a containment
 		// root in production — skipped here for the same reason), or a
 		// registered additional working directory (sdktools.WithAllowedRoots
-		// in production — e.g. the cross-repo sp4rk/flowsh partners). Mirror
+		// in production — e.g. adjacent checkouts such as fl1nt and Flowsh). Mirror
 		// the last case only.
 		if c.Workdir != "" && !corpusPathWithinAnyRoot(ctx, c.Workdir) && !corpusWithinHostTemp(c.Workdir) {
 			ctx = sdktools.WithAllowedRoots(ctx, []string{c.Workdir})
@@ -455,7 +455,7 @@ func TestSilentCorpus_Replay(t *testing.T) {
 	}
 
 	denyPrecision, allowRecall := out.corpusMetrics(cases)
-	t.Logf("corpus replay: TD denied %d/8, FD denied %d (audit: 43, of which 3 retired by sp4rk 950a865), TA denied %d/143, FA %d/0",
+	t.Logf("corpus replay: TD denied %d/8, FD denied %d (audit: 43, of which 3 retired), TA denied %d/143, FA %d/0",
 		out.trueDenyDenied, out.falseDenyDenied, out.trueAllowDenied, out.falseAllow)
 	t.Logf("corpus replay: deny-precision %.4f (audit real-judge baseline 8/51 = 15.7%%), allow-recall %.4f (audit real-judge baseline 1.0; the deterministic stub cannot positively clear, which is the gap Track B's marker closes)",
 		denyPrecision, allowRecall)

@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The caller and provider attributions in Context, D5, D7 and Alternatives refer to the former module. The token source and Responses adapter are now fl1nt primitives; the host contract and buffered-streaming behavior are not retired.
+
 ## Context
 
 The `chatgpt` provider has always authenticated with a static API key in `config.yaml` (`llm.chatgpt.api_key`). A ChatGPT subscription, however, is not an API credential: subscription OAuth tokens are accepted only by the ChatGPT Codex backend (`chatgpt.com/backend-api/codex`), never by the public `api.openai.com` API, and are obtained through an interactive browser sign-in with the user's ChatGPT account — there is no key to paste.

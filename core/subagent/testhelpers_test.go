@@ -370,7 +370,7 @@ func newExecutorDefaultHITL(llmCaller agent.LLMCaller, toolRegistry agent.ToolEx
 	return agent.NewExecutor(llmCaller, toolRegistry, maxSteps, opts...)
 }
 
-// defaultCircuitBreakerConfig mirrors the engine test default (sp4rk
+// defaultCircuitBreakerConfig mirrors the engine test default (core/executor
 // agent/executor_test.go): thresholds tuned to avoid tripping in tests.
 var defaultCircuitBreakerConfig = agent.CircuitBreakerConfig{
 	RepeatNudgeThreshold:         3,

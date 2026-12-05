@@ -8,7 +8,7 @@ import (
 )
 
 // newShellExecTool registers posh_exec (bash_exec on Unix); the constructor
-// call is build-tag split because sp4rk's posh.go/bash.go are mutually exclusive
+// call is build-tag split because posh.go/bash.go in fl1nt/tools/builtins are mutually exclusive
 // per OS. Blocklist passes through unchanged. See specs/domains/tool-system/builtins.md.
 func newShellExecTool(blocklist []string, timeouts builtins.BashTimeouts, bashInvocation, poshInvocation *tools.ShellInvocation) (tools.Tool, error) {
 	invocation := tools.DefaultPoshInvocation()

@@ -1701,8 +1701,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	// UI badge shows the model the subagent actually runs on; no honored
 	// override stays "". The honored composite was validated (or warn-skipped
 	// as dishonorable) in the resolution above, so here it only pins: the
-	// per-request provider override inherited from the fork (sp4rk ADR-011)
-	// routes every call to the named provider with the bare model.
+	// executor's per-request provider override routes every call to the named provider with the bare model.
 	launchModel := ""
 	if honoredModel != "" {
 		caller = sdkagent.NewModelProviderOverrideCaller(caller, honoredProvider, honoredBare)

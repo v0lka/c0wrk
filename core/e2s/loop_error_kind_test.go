@@ -15,7 +15,7 @@ import (
 // class"): the loop carries the action's typed error class to the host
 // through the optional ToolResultKindEmitter seam AND stamps Step.ErrorKind,
 // so the E2S trajectory and a live emitter always agree — exactly as the
-// sp4rk executor does for the Conductor.
+// c0wrk executor does for the Conductor.
 
 // kindEmitter implements the optional kind seam and records every emission's
 // class; it must receive ONLY the kind-bearing call (never the base call).

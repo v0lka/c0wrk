@@ -6244,7 +6244,7 @@ func TestGetConfig_NoEmbeddedProviderWhenNotInstalled(t *testing.T) {
 // TestGetConfig_EmbeddedReasoningCombobox pins the end-to-end data the
 // reasoning-effort combobox renders for the embedded model. The override shape
 // is the real one: SyncEmbeddedProvider writes ONLY the resolved RAM-tier
-// context_window, so before the sp4rk catalog carried the checkpoint the
+// context_window, so before the fl1nt/llm catalog carried the checkpoint the
 // resolved family fell back to DetectFamily's "default" and collectAllModels
 // emitted Reasoning=nil — the picker showed no effort control at all for a
 // model whose chat template natively accepts reasoning_effort.
@@ -6298,7 +6298,7 @@ func TestGetConfig_EmbeddedReasoningCombobox(t *testing.T) {
 	// through a registry that carries NO c0wrk override at all.
 	bare, _ := llm.NewModelRegistry(nil).ResolveLocal(config.EmbeddedLLMModelName)
 	if bare.Family == "" {
-		t.Fatal("the sp4rk catalog resolves no family for the embedded model — the assertion below would be vacuous")
+		t.Fatal("the fl1nt/llm catalog resolves no family for the embedded model — the assertion below would be vacuous")
 	}
 	if got.Family != bare.Family {
 		t.Errorf("Family = %q, want %q (the catalog's, inherited through a context-window-only override)", got.Family, bare.Family)

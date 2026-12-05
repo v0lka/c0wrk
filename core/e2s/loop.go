@@ -66,7 +66,7 @@ type Result struct {
 }
 
 // Emitter is the event surface the E2S loop requires: a structural subset of
-// sp4rk's agent.Events, declared locally to avoid the core import cycle —
+// fl1nt's agent.Events, declared locally to avoid the core import cycle —
 // every host emitter satisfies it. A nil emitter is a no-op.
 type Emitter interface {
 	StepStart(stepNum int)
@@ -96,7 +96,7 @@ type StateEmitter interface {
 // own class for a result it produced, execution for a loop-synthesised
 // failure — so the host can sort failures by stage without parsing the
 // preview prose; a kind-less emitter keeps receiving the base ToolResult call
-// exactly as before. Mirrors sp4rk's agent.ToolResultKindEvents, declared
+// exactly as before. Mirrors fl1nt's agent.ToolResultKindEvents, declared
 // locally to avoid the core import cycle (ADR-137).
 type ToolResultKindEmitter interface {
 	ToolResultWithKind(stepNum, callIdx, resultLen int, preview string, isError bool, kind sdktools.ToolErrorKind)
@@ -331,7 +331,7 @@ type stepResult struct {
 	fatal error
 }
 
-// Loop runs the E2S cycle on raw sp4rk primitives (llm.Caller + Registry +
+// Loop runs the E2S cycle on raw fl1nt primitives (llm.Caller + Registry +
 // Emitter) — deliberately without sdkagent.Executor or the Conductor: every
 // turn is a fresh one-shot dialog (O(1) in turns) and Σ evolves through the
 // domain merge operator (ApplyRawPatch). See specs/domains/e2s.md.

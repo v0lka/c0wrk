@@ -4,6 +4,8 @@
 
 Accepted — amended 2026-12-03 by the ADR-141 descend wave (release window №2): the package `core/llmtls` now lives in fl1nt as `fl1nt/llmtls`; the decision body below keeps its historical paths.
 
+> **Historical scope (2026-12-06):** The former client consumer in Consequences is provenance only. The host still chooses policy and wires the client; the TLS mechanism lives in `fl1nt/llmtls` as described above.
+
 ## Context
 
 Self-hosted LLM endpoints (vLLM, llama.cpp, LM Studio, an internal gateway)

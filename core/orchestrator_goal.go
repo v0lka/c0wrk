@@ -1316,8 +1316,7 @@ var verifierMutatingToolNames = map[string]struct{}{
 // by proxy (plan-step subagents carry full toolsets). The delegation-settle
 // waits go with delegate: a verifier never launches async work, so a wait on
 // the registry would either error or park on nothing. See specs/domains/goal-mode.md
-// (read-only mandate) and ADR-136. Names without a core constant are sp4rk
-// builtins the SDK does not export constants for.
+// (read-only mandate) and ADR-136.
 var verifierExcludedToolNames = map[string]struct{}{
 	// Goal-control / coordination tools.
 	ToolDeclareStepComplete: {},

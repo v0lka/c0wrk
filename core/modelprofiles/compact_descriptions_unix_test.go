@@ -10,7 +10,7 @@ import (
 )
 
 // platformShellTool constructs the Unix shell tool (bash_exec) for the
-// real-descriptor set: sp4rk's bash.go is //go:build !windows, so the
+// real-descriptor set: bash.go in fl1nt/tools/builtins is //go:build !windows, so the
 // constructor cannot be called from the platform-neutral test file (it would
 // fail to compile on Windows with "undefined: builtins.NewBashExecTool").
 // On Windows the counterpart in compact_descriptions_windows_test.go returns

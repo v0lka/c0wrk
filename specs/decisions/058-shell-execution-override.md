@@ -4,6 +4,8 @@
 
 Accepted — the shell-execution override is unchanged; after [ADR-061](./061-package-runner-resolution-exec-scope.md) the flowsh criteria references read **C1–C10** and the digest is `sp4rk-shell-analysis/v4`.
 
+> **Historical scope (2026-12-06):** The digest literal in Status and completed upstream release cycle and pin in Consequences are historical. The current digest is `fl1nt-shell-analysis/v1`; the override behavior and C1–C10 amendment are unchanged.
+
 ## Context
 
 The shell-execution tool is launched with a hardcoded invocation: `bash -c <command>` on Unix (`bash_exec`) and `powershell.exe -NoProfile -NonInteractive -Command <command>` on Windows (`posh_exec`). Operators who run a different shell — a Homebrew bash 5 on macOS where `/bin/bash` is 3.2, a login zsh, or `pwsh` on Windows — cannot point the tool at it: every agent command runs under the compiled-in shell. Beyond preference, the hardcoded wrapper also locks the tool to a possibly stale or non-default binary path.

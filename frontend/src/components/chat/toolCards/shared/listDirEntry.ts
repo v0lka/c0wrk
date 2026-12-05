@@ -1,7 +1,6 @@
 /**
- * Pure parser for list_directory result lines (sp4rk
- * tools/builtins/file_list.go). Kept out of the ListDirBody component file so
- * that file only exports components — required for React Fast Refresh.
+ * Parses list_directory result lines (fl1nt tools/builtins/file_list.go).
+ * Kept separate so ListDirBody exports only components for React Fast Refresh.
  */
 
 /** One parsed `name<TAB>kind<TAB>size` listing line. */

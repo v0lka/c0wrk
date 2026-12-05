@@ -4,6 +4,8 @@
 
 Accepted — amended by [139](./139-goal-generator-verifier-cycle.md) (classifier calibration: `verification_shape`, the re_derivation-only offer, the derivation bias)
 
+> **Historical scope (2026-12-06):** The former owner of `RoutingDecision` in Context and the first rejected alternative is provenance. The decision shape is host-owned in `core/router`; the ADR-139 calibration amendment stands.
+
 ## Context
 
 Goal mode (ADR-019) is a multi-turn loop that pursues a user-approved success condition to completion. Its only entry points are explicit: a leading `/goal` command or the manual toggle in the chat input. Users who do not know the mode exists — or do not recognize that their request fits it — never reach it, even when their message describes exactly the kind of checkable, multi-step objective the loop is built for.

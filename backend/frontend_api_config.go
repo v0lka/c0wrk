@@ -2301,7 +2301,7 @@ func (f *FrontendAPI) GetModelConfig(model string) (ModelConfigResponse, error) 
 	return resp, nil
 }
 
-// GetBuiltinModelNames returns the sorted model names of the sp4rk built-in
+// GetBuiltinModelNames returns the sorted model names of the fl1nt/llm built-in
 // model registry (llm.BuiltInModelNames with the empty tokenizer filter = all
 // entries). Pure in-memory catalog data: no config access, no network — the
 // receiver is not consulted at all, so the call is safe before the config

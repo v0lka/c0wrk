@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The dependency named in the Related entry for ADR-008 is historical. That link is retained for the direct-source-import rule; the desktop layer-scope rule is unchanged.
+
 ## Context
 
 The layer audit of `desktop/` (issue #42) found that roughly a third of the package's non-test lines (~3,200, ≈37% — the audit's own estimate with a stated ±15% error bar) carried no Wails dependency: the web-access sidecar orchestration with its TLS policy, the startup composition root, the tool judge's LLM evaluation, the GC memory-limit policy, dialog/window state persistence, the CSP policy, the event-coalescing machine, and the webview-GPU failure state machine. The migration plan that moved this code down-layer (issue #42, items P-01…P-14, executed on `refactor/desktop-layering`) is done, but nothing recorded the *criterion* by which a symbol's home is decided. `specs/architecture/layers.md` describes where things live now — it is a state map, not a decision rule — and that criterion gap is how the debt formed: "GUI-adjacent" was treated as "belongs in `desktop/`".

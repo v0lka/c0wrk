@@ -4,6 +4,8 @@
 
 Accepted — amended 2026-12-03 by the ADR-141 descend wave (release window №2): the package `core/llmbudget` now lives in fl1nt as `fl1nt/llmbudget` — D12's location clause is superseded, while the wiring, the config keys and the kill-switch stay c0wrk-side; the decision body below keeps its historical paths.
 
+> **Historical scope (2026-12-06):** The former SDK attribution in Context, D1, D9, D12, D13′, Consequences, Alternatives and Related is not current ownership or release guidance. Timed usage and error classification are fl1nt primitives, in-flight retries are host routing, and the estimator and transport follow the descend-wave amendment above. Live-traffic-only learning, bounded escalation and the deferral of phase-aware budgets are unchanged by this relocation.
+
 ## Context
 
 Every main-agent LLM call runs under one fixed deadline: `timeouts.llmRequestTimeout` (default 600 s; `backend/config/config.go`). The fleet that deadline must cover spans three very different speed regimes — remote hosted providers, mid-size local models served over loopback (`openai_compatible` endpoints such as Ollama or LM Studio), and the backend-owned embedded model (`embedded` / `Bonsai 2 27B` supervised on `127.0.0.1`). One constant is wrong everywhere at once, in opposite directions:

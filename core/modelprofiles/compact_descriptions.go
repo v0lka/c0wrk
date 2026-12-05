@@ -9,7 +9,7 @@ import (
 // "vs neighbor" disambiguation, drop the long rubric); unknown tools (e.g.
 // MCP) keep their full description. See specs/domains/model-profiles.md.
 var compactDescriptions = map[string]string{
-	// sp4rk builtins — files
+	// fl1nt built-ins — files
 	"read_file":        "Read a file by path (paginated; pdf/docx/html convert to markdown). Use once the exact path is known — find paths with glob/list_directory first.",
 	"write_file":       "Create a file or replace its full content (parents auto-created). For partial changes to an existing file use edit_file.",
 	"edit_file":        "Replace exactly one occurrence of a substring in an existing file. Fails on zero/multiple matches. For whole-file rewrites use write_file.",
@@ -18,21 +18,21 @@ var compactDescriptions = map[string]string{
 	"delete_file":      "Delete a single regular file (fails on directories). Destructive — verify the path first.",
 	"delete_directory": "Delete a directory; recursive=true removes all contents (rm -rf). Default requires empty — escalate to recursive only after verifying contents.",
 
-	// sp4rk builtins — search
+	// fl1nt built-ins — search
 	"glob":            "Find files/dirs by name pattern ('*' one level, '**' recursive, e.g. **/*.go). For content search use ripgrep; for one dir's entries use list_directory.",
 	"ripgrep":         "Regex/literal content search across files (file:line: matches, respects .gitignore). For meaning-based search use semantic_search; for names use glob.",
 	"semantic_search": "Hybrid (vector+BM25) code search by meaning ('retry with backoff'). For exact identifiers/strings use ripgrep; for file names use glob.",
 
-	// sp4rk builtins — execution & shell
+	// fl1nt built-ins — execution & shell
 	"bash_exec": "Run a shell command via bash -c — fallback for builds/tests/git when no dedicated tool fits. Prefer read_file/edit_file/glob/ripgrep over cat/sed/find/grep.",
 	"posh_exec": "Run a PowerShell command — Windows fallback for builds/tests/git when no dedicated tool fits. Prefer dedicated file/search tools over shell equivalents.",
 	"batch":     "Run several independent tool calls in one round-trip (calls: [{tool, input}]). All run in order even if some fail; dependent calls must NOT be batched.",
 
-	// sp4rk builtins — web
+	// fl1nt built-ins — web
 	"web_fetch":  "Fetch one known HTTP(S) URL as markdown (paginated). Only user-given or search-result URLs; to discover URLs use web_search.",
 	"web_search": "Web search returning {title, URL, snippet} results. For reading a known URL use web_fetch; never paste secrets into a query.",
 
-	// sp4rk builtins — memory & workspace
+	// fl1nt built-ins — memory & workspace
 	"store_fact":          "Persist a durable fact (3-10 keywords) for later retrieval across steps. Store early — before context grows; retrieve via search_facts.",
 	"search_facts":        "Recall previously stored facts by keywords (ranked by relevance). For new information search the codebase instead; never reconstruct from memory.",
 	"read_step_output":    "Read the full raw output of one completed plan step by ID, when its summary is insufficient.",
@@ -43,7 +43,7 @@ var compactDescriptions = map[string]string{
 	"read_attachment":     "Read a user-attached file's markdown by attachment_id (from the message). Not for workspace files — those go through read_file.",
 	"read_skill_resource": "Read a resource file bundled with an active skill (skill + path). Only active skills resolve; for workspace files use read_file.",
 
-	// sp4rk agent-loop tool (protected, always present)
+	// fl1nt/agent loop tool (protected, always present)
 	"finish": "Signal task completion and deliver the final answer — call exactly once, only after verifying every acceptance criterion; if any is unmet, keep working.",
 
 	// c0wrk orchestration tools

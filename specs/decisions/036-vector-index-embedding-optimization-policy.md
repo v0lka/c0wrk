@@ -4,6 +4,8 @@
 
 Accepted — amended 2026-12-03 by the Ф3 embedding consolidation (the fl1nt-extraction program, [ADR-141](./141-fl1nt-extraction.md)): the generic ONNX logic of decision point 4 now lives in c0wrk's `core/vectorindex/embedding` — a verbatim code+tests copy of `sp4rk/embedding`, which stays published and untouched for sp4rk's external consumers (the embedder deliberately did NOT go to fl1nt). The layering intent is unchanged and now package-level instead of repository-level: inference logic stays out of the persistence package (`core/vectorindex` proper still never imports the ONNX runtime directly), and every other decision point stays in force.
 
+> **Historical scope (2026-12-06):** The copy source and former upstream audience in the status amendment, SDK defaults and ownership attributions in Context and Decision points 2, 4 and 5, and the old release and test ownership statements in Consequences are decision-time provenance. The amended local package boundary and the configuration and layering rules remain in force.
+
 ## Context
 
 The 2026-09 vector-index optimization cycle evaluated a series of candidate optimizations across both repositories, each behind a checked-in benchmark gate (`core/vectorindex/BENCHMARKS.md` in c0wrk, benchmark-decision sections of `specs/domains/embedding.md` in sp4rk):

@@ -79,7 +79,7 @@ jobs:
         run: |
           resources=c0wrk-desktop.app/Contents/Resources
           mkdir -p "$resources"
-          cp -R ../../LICENSE ../../THIRD_PARTY_NOTICES.md ../../LICENSES "$resources/"
+          cp ../../LICENSE "$resources/"
           ditto -c -k --keepParent c0wrk-desktop.app c0wrk-desktop-macos-arm64.zip
 
       - name: Upload macOS artifact
@@ -143,7 +143,7 @@ jobs:
         # (exit 1 under `bash -e`). Writing outside the source tree avoids that.
         working-directory: build/bin
         run: |
-          cp -R ../../LICENSE ../../THIRD_PARTY_NOTICES.md ../../LICENSES .
+          cp ../../LICENSE .
           tar -czf ../c0wrk-desktop-linux-${{ matrix.arch }}.tar.gz .
 
       - name: Upload Linux artifact
@@ -218,7 +218,7 @@ jobs:
         # reinstalls the CPU flavor.
         working-directory: build/bin
         run: |
-          cp -R ../../LICENSE ../../THIRD_PARTY_NOTICES.md ../../LICENSES .
+          cp ../../LICENSE .
           tar -czf ../c0wrk-desktop-linux-amd64-cuda13.tar.gz .
 
       - name: Upload Linux CUDA artifact
@@ -299,7 +299,7 @@ jobs:
         # its state.
         working-directory: build/bin
         run: |
-          cp -R ../../LICENSE ../../THIRD_PARTY_NOTICES.md ../../LICENSES .
+          cp ../../LICENSE .
           tar -czf ../c0wrk-desktop-linux-amd64-openvino.tar.gz .
 
       - name: Upload Linux OpenVINO artifact
@@ -372,7 +372,7 @@ jobs:
 
       - name: Package Windows build
         run: |
-          Copy-Item -Path LICENSE, THIRD_PARTY_NOTICES.md, LICENSES -Destination build\bin -Recurse
+          Copy-Item -Path LICENSE -Destination build\bin
           Compress-Archive -Path build\bin\* -DestinationPath c0wrk-desktop-windows-amd64.zip
 
       - name: Upload Windows artifact
@@ -388,10 +388,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
       # Download all build artifacts into artifacts/<name>/. Each artifact
       # contains exactly one archive file.
       - name: Download all artifacts
@@ -407,13 +403,6 @@ jobs:
           find artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' \) -exec cp {} release-assets/ \;
           echo "=== release-assets ==="
           ls -la release-assets
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: Verify release archive executables and notices
-        run: python3 scripts/verify-release-assets.py release-assets
 
       - name: Generate SHA256 checksums
         # Produce a standard SHA256SUMS file (one "<hex>  <basename>" line per

@@ -134,7 +134,7 @@ func (l *loggingEmitter) ToolResult(stepNum, callIdx, resultLen int, preview str
 }
 
 // ToolResultWithKind forwards the result's typed error class when the inner
-// emitter implements sp4rk's optional kind seam, and degrades to the base
+// emitter implements fl1nt/agent's optional kind seam, and degrades to the base
 // ToolResult call otherwise. The wrapper itself must implement the seam: the
 // executor checks the OUTERMOST emitter, so a class-less wrapper would make
 // every result fall back to the base call and the class would never reach the
@@ -149,7 +149,7 @@ func (l *loggingEmitter) ToolResultWithKind(stepNum, callIdx, resultLen int, pre
 }
 
 // ToolResultWithImages forwards the result's typed class AND per-image UI
-// payloads when the inner emitter implements sp4rk's richest result seam,
+// payloads when the inner emitter implements fl1nt/agent's richest result seam,
 // degrading to the kind seam and then the base call. The wrapper itself must
 // implement the richest seam: the executor checks the OUTERMOST emitter, so
 // a wrapper carrying only the kind seam silently starves the host's

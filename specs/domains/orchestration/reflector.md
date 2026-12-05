@@ -1,10 +1,10 @@
 # Reflector
 
-> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+> **Engine ownership (ADR-142)**: c0wrk owns the execution and orchestration packages (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). They consume shared `fl1nt/agent` types.
 
 ## Role
 
-The Reflector analyzes an execution trajectory (`[]agent.Step`) and produces a structured self-correction insight — the `Reflection` (summary, root cause, suggested action: retry / replan / abort) that drives the Conductor's retry policy and the `reflect` tool. It is an engine primitive living in `core/reflector` (forked from `sp4rk/agent/reflector`); the package-level compile-time check asserts `*Reflector` implements `conductor.Reflector` (the interface in `core/conductor/interfaces.go`).
+The Reflector analyzes an execution trajectory (`[]agent.Step`) and produces a structured self-correction insight — the `Reflection` (summary, root cause, suggested action: retry / replan / abort) that drives the Conductor's retry policy and the `reflect` tool. It is an engine primitive living in `core/reflector`; the package-level compile-time check asserts `*Reflector` implements `conductor.Reflector` (the interface in `core/conductor/interfaces.go`).
 
 ## Key Files
 

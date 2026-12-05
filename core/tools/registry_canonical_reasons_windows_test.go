@@ -13,7 +13,7 @@ import (
 )
 
 // platformShellJudgeCases drives the REAL posh_exec judge for the canonical
-// hard-reason drift guard: sp4rk's posh.go is //go:build windows, mirroring
+// hard-reason drift guard: posh.go in fl1nt/tools/builtins is //go:build windows, mirroring
 // the bash.go split, so the platform-neutral test file never references a
 // platform-only constructor. The blacklist match proves the fired operator
 // control carries the canonical ReasonCodeCommandBlacklist the Smart Approve
