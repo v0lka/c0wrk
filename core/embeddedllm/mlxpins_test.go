@@ -180,11 +180,43 @@ func TestPythonArchivePin(t *testing.T) {
 	if a.Component != ComponentPython {
 		t.Fatalf("component = %q, want %q", a.Component, ComponentPython)
 	}
-	if a.SHA256 != "ba32036ad8f4c434d97a1ee7feef8b7edc0fac16777639b97e39c74a108e4440" || a.SizeBytes != 25180390 {
-		t.Fatalf("python pin = (%s, %d), want the captured 20261013 values", a.SHA256, a.SizeBytes)
+	if a.SHA256 != "0e261d16dc690890b864c7e4895dd353b2b90d53177822ad3c16c5949e1417c2" || a.SizeBytes != 25406868 {
+		t.Fatalf("python pin = (%s, %d), want the captured 20261201 values", a.SHA256, a.SizeBytes)
 	}
-	if !strings.Contains(a.ArchiveName, "cpython-3.12.15") || !strings.HasSuffix(a.ArchiveName, "aarch64-apple-darwin-install_only.tar.gz") {
-		t.Fatalf("archive name %q is not the aarch64-apple-darwin 3.12 install_only build", a.ArchiveName)
+	if a.ArchiveName != "cpython-3.12.16+20261201-aarch64-apple-darwin-install_only.tar.gz" ||
+		a.URL != "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-aarch64-apple-darwin-install_only.tar.gz" {
+		t.Fatalf("Python archive = %q at %q, want the official 3.12.16+20261201 arm64 Darwin install_only release asset", a.ArchiveName, a.URL)
+	}
+}
+
+func TestOpenTelemetryAPIPin(t *testing.T) {
+	w, ok := EngineWheel("opentelemetry-api")
+	if !ok || w.Version != "1.45.2" || w.Asset.ArchiveName != "opentelemetry_api-1.45.2-py3-none-any.whl" ||
+		w.Asset.URL != "https://files.pythonhosted.org/packages/a9/2d/610db864d7513158cebb8f36cc88e67e73bd6c7aa1905ef18d89e1281c81/opentelemetry_api-1.45.2-py3-none-any.whl" ||
+		w.Asset.SHA256 != "2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34" || w.Asset.SizeBytes != 60335 {
+		t.Fatalf("EngineWheel(opentelemetry-api) = %+v, want the official PyPI 1.45.2 wheel pin", w)
+	}
+}
+
+func TestMLXRuntimePinSet(t *testing.T) {
+	python, _ := PythonArchiveAsset()
+	wheels := EngineWheels()
+	original := mlxRuntimePinSet(python, wheels)
+	if !validSHA256Hex(original) {
+		t.Fatalf("mlxRuntimePinSet = %q, want a SHA256 identity", original)
+	}
+	wheels[0], wheels[1] = wheels[1], wheels[0]
+	if got := mlxRuntimePinSet(python, wheels); got != original {
+		t.Errorf("mlxRuntimePinSet with reordered wheels = %q, want %q", got, original)
+	}
+	updatePython := python
+	updatePython.SizeBytes++
+	if got := mlxRuntimePinSet(updatePython, wheels); got == original {
+		t.Error("mlxRuntimePinSet failed to distinguish different Python pins")
+	}
+	wheels[0].Version += ".1"
+	if got := mlxRuntimePinSet(python, wheels); got == original {
+		t.Error("mlxRuntimePinSet failed to distinguish different wheel pins")
 	}
 }
 

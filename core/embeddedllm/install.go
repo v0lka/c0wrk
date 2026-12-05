@@ -70,6 +70,7 @@ type Manifest struct {
 	// the llama family, whose pin is RuntimeVersion + the per-asset checksums).
 	PythonVersion string `json:"python_version,omitempty"`
 	PackRevision  string `json:"pack_revision,omitempty"`
+	RuntimePinSet string `json:"runtime_pin_set,omitempty"` // MTPLX runtime directory identity; empty on legacy records
 
 	// ContextSize is the LAST KNOWN EFFECTIVE context — install writes the
 	// planner's figure (FitMinContext for a fit-sized plan, never 0); every
