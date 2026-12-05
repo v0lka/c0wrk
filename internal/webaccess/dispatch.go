@@ -168,8 +168,16 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("method %q expects %d argument(s), got %d", method, mt.NumIn(), len(rawArgs)))
 		return
 	}
+	// json.Unmarshal accepts null into a string without setting it.
+	// Keep the Specs string contract local; see specs/contracts/desktop-frontend.md.
+	specsRPC := method == "GetSpecsStatus" || method == "SetActiveSDD"
 	args := make([]reflect.Value, len(rawArgs))
 	for i, raw := range rawArgs {
+		if specsRPC && string(raw) == "null" {
+			writeJSONError(w, http.StatusBadRequest,
+				fmt.Sprintf("argument %d of %q: expected a JSON string", i+1, method))
+			return
+		}
 		ptr := reflect.New(mt.In(i))
 		if err := json.Unmarshal(raw, ptr.Interface()); err != nil {
 			writeJSONError(w, http.StatusBadRequest,

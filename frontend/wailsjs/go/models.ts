@@ -3082,6 +3082,7 @@ export namespace backend {
 	    root: string;
 	    workspace: string;
 	    detected: SDDFrameworkDTO[];
+	    selectable_ids: string[];
 	    active_id?: string;
 	    active?: SDDFrameworkDTO;
 	    selector_needed: boolean;
@@ -3105,6 +3106,7 @@ export namespace backend {
 	        this.root = source["root"];
 	        this.workspace = source["workspace"];
 	        this.detected = this.convertValues(source["detected"], SDDFrameworkDTO);
+	        this.selectable_ids = source["selectable_ids"];
 	        this.active_id = source["active_id"];
 	        this.active = this.convertValues(source["active"], SDDFrameworkDTO);
 	        this.selector_needed = source["selector_needed"];

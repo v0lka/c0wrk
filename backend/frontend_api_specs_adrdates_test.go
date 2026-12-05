@@ -269,7 +269,7 @@ func TestGetSpecsStatus_ADRDatesCommittedAndUncommitted(t *testing.T) {
 	writeSpecsFile(t, ws, "specs/decisions/002-uncommitted.md",
 		"# ADR-002: Uncommitted\n\n## Status\n\nAccepted\n")
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -335,7 +335,7 @@ func TestGetSpecsStatus_ADRDatesNonGitWorkspace(t *testing.T) {
 	api, ws := sddDatesFrontend(t)
 	writeSpecsTree(t, ws)
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (non-git workspace): %v", err)
 	}
@@ -361,7 +361,7 @@ func TestGetSpecsStatus_ADRDatesUnbornHEAD(t *testing.T) {
 	writeSpecsTree(t, ws)
 	initSpecsFixtureRepo(t, ws) // git init, no commits — HEAD is unborn
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (unborn HEAD): %v", err)
 	}

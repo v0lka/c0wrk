@@ -89,6 +89,7 @@ function fullPayload(): Record<string, unknown> {
     root: '/ws/p1/specs',
     workspace: '/ws/p1',
     detected: [validFramework],
+    selectable_ids: ['sdd'],
     active_id: 'sdd',
     active: validFramework,
     selector_needed: false,
@@ -113,12 +114,25 @@ beforeEach(() => {
 })
 
 describe('getSpecsStatus boundary validation', () => {
+  it('normalizes selectable IDs without losing unrelated detected frameworks', async () => {
+    const other = { ...validFramework, id: 'openspec' }
+    mockApp.GetSpecsStatus = vi.fn(async () => ({
+      ...fullPayload(),
+      detected: [validFramework, other],
+      selectable_ids: ['sdd', 123, null, 'unknown', 'sdd'],
+    }))
+
+    const res = await getSpecsStatus('p1', 's1')
+    expect(res.detected).toEqual([validFramework, other])
+    expect(res.selectable_ids).toEqual(['sdd'])
+  })
+
   it('passes a well-formed framework-aware payload through', async () => {
     mockApp.GetSpecsStatus = vi.fn(() => Promise.resolve(fullPayload()))
 
-    const res = await getSpecsStatus('p1')
+    const res = await getSpecsStatus('p1', 's1')
 
-    expect(mockApp.GetSpecsStatus).toHaveBeenCalledWith('p1')
+    expect(mockApp.GetSpecsStatus).toHaveBeenCalledWith('p1', 's1')
     expect(res.present).toBe(true)
     expect(res.tree_present).toBe(true)
     expect(res.workspace).toBe('/ws/p1')
@@ -156,7 +170,7 @@ describe('getSpecsStatus boundary validation', () => {
       }),
     )
 
-    const res = await getSpecsStatus('p1')
+    const res = await getSpecsStatus('p1', 's1')
 
     expect(res.counts).toEqual({
       documents: 1,
@@ -200,7 +214,7 @@ describe('getSpecsStatus boundary validation', () => {
       }),
     )
 
-    const res = await getSpecsStatus('p1')
+    const res = await getSpecsStatus('p1', 's1')
 
     expect(res.detected).toEqual([validFramework])
     expect(res.roots).toEqual([validRoot])
@@ -237,7 +251,7 @@ describe('getSpecsStatus boundary validation', () => {
       }),
     )
 
-    const res = await getSpecsStatus('p1')
+    const res = await getSpecsStatus('p1', 's1')
 
     expect(res.nodes).toEqual([
       { id: 'n1', kind: 'folder', path: 'n1', label: 'n1', name: 'n1', children: [] },
@@ -257,7 +271,7 @@ describe('getSpecsStatus boundary validation', () => {
       Promise.resolve({ ...fullPayload(), findings: [validFinding, foreign] }),
     )
 
-    const res = await getSpecsStatus('p1')
+    const res = await getSpecsStatus('p1', 's1')
 
     expect(res.findings.map((f) => f.kind)).toEqual(['INDEX_STALE', 'DELTA_SECTION_MISSING'])
     expect(res.counts.findings).toBe(2)
@@ -273,7 +287,7 @@ describe('getSpecsStatus boundary validation', () => {
       }),
     )
 
-    const res = await getSpecsStatus('p1')
+    const res = await getSpecsStatus('p1', 's1')
 
     // The detection list carries the matching record, so the stale one is
     // replaced rather than shown beside a different active id.
@@ -300,7 +314,7 @@ describe('getSpecsStatus boundary validation', () => {
       }),
     )
 
-    const res = await getSpecsStatus('p1')
+    const res = await getSpecsStatus('p1', 's1')
 
     expect(res.detected).toEqual([])
     expect(res.roots).toEqual([])
@@ -342,14 +356,14 @@ describe('getSpecsStatus boundary validation', () => {
     ]
     for (const payload of cases) {
       mockApp.GetSpecsStatus = vi.fn(() => Promise.resolve(payload))
-      await expect(getSpecsStatus('p1')).rejects.toThrow(/Invalid specs status/)
+      await expect(getSpecsStatus('p1', 's1')).rejects.toThrow(/Invalid specs status/)
     }
   })
 
   it('propagates binding failures', async () => {
     mockApp.GetSpecsStatus = vi.fn(() => Promise.reject(new Error('rpc down')))
 
-    await expect(getSpecsStatus('p1')).rejects.toThrow('rpc down')
+    await expect(getSpecsStatus('p1', 's1')).rejects.toThrow('rpc down')
   })
 })
 
@@ -357,9 +371,9 @@ describe('setActiveSDD', () => {
   it('persists the selection through the binding', async () => {
     mockApp.SetActiveSDD = vi.fn(() => Promise.resolve())
 
-    await setActiveSDD('p1', 'openspec')
+    await setActiveSDD('p1', 's1', 'openspec')
 
-    expect(mockApp.SetActiveSDD).toHaveBeenCalledWith('p1', 'openspec')
+    expect(mockApp.SetActiveSDD).toHaveBeenCalledWith('p1', 's1', 'openspec')
   })
 
   it('propagates a rejected selection (an undetected framework)', async () => {
@@ -367,6 +381,6 @@ describe('setActiveSDD', () => {
       Promise.reject(new Error('SDD framework "nope" is not detected for project "p1"')),
     )
 
-    await expect(setActiveSDD('p1', 'nope')).rejects.toThrow(/not detected/)
+    await expect(setActiveSDD('p1', 's1', 'nope')).rejects.toThrow(/not detected/)
   })
 })

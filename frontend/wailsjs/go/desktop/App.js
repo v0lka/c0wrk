@@ -502,8 +502,8 @@ export function GetShellExecSettings() {
   return window['go']['desktop']['App']['GetShellExecSettings']();
 }
 
-export function GetSpecsStatus(arg1) {
-  return window['go']['desktop']['App']['GetSpecsStatus'](arg1);
+export function GetSpecsStatus(arg1, arg2) {
+  return window['go']['desktop']['App']['GetSpecsStatus'](arg1, arg2);
 }
 
 export function GetStepOutput(arg1, arg2) {
@@ -878,8 +878,8 @@ export function SetActiveResearch(arg1, arg2) {
   return window['go']['desktop']['App']['SetActiveResearch'](arg1, arg2);
 }
 
-export function SetActiveSDD(arg1, arg2) {
-  return window['go']['desktop']['App']['SetActiveSDD'](arg1, arg2);
+export function SetActiveSDD(arg1, arg2, arg3) {
+  return window['go']['desktop']['App']['SetActiveSDD'](arg1, arg2, arg3);
 }
 
 export function SetEmbeddedLLMAutoUnload(arg1, arg2) {

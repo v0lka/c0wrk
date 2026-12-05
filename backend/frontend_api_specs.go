@@ -1,38 +1,42 @@
 package backend
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/v0lka/c0wrk/backend/project"
+	"github.com/v0lka/c0wrk/backend/session"
 )
 
-// Workspace resolution for the SDD (spec-driven development) surface.
-//
-// The SDD subsystem is framework-aware: what the Specs panel shows depends on
-// which SDD framework the workspace has installed (skill detection), and the
-// tree is parsed through that framework's declarative definition (core/sdd).
-// Two roots are involved and they deliberately differ:
-//
-//	active-session workspace   the TREE — where the agent writes specs
-//	project checkout           the operator DSL file (<checkout>/.c0wrk/specs.yaml)
-//
-// The tree follows the active session (ADR-116, ADR-099's protocol), because an
-// agent writes specifications inside its session tree; the operator's c0wrk
-// metadata file travels with the repository, so it is always read from the
-// checkout. See specs/domains/specs.md.
-
-// sddWorkspace resolves the workspace the SDD tree is read from: the active
-// session's workspace when one resolves and belongs to the project, the
-// project checkout otherwise. "" for nil, No Project, or a workspace-less
-// project.
-func (f *FrontendAPI) sddWorkspace(p *project.ProjectInfo) string {
-	if p == nil || p.IsNoProject || p.WorkspacePath == "" {
-		return ""
+// sddWorkspace resolves the explicitly supplied session without restoring it.
+// See specs/domains/specs.md.
+func (f *FrontendAPI) sddWorkspace(p *project.ProjectInfo, sessionID string) (string, error) {
+	checkout := sddCheckout(p)
+	if sessionID == "" {
+		return checkout, nil
 	}
-	if ws, ok := f.activeSessionWorkspace(p.ID); ok {
-		return ws
+	if strings.TrimSpace(sessionID) == "" {
+		return "", errors.New("invalid Specs session ID")
 	}
-	return p.WorkspacePath
+	if f.store == nil {
+		return "", errors.New("session subsystem not initialized")
+	}
+	ctx, cancel := f.storeOpCtx()
+	defer cancel()
+	info, err := f.store.LoadSession(ctx, sessionID)
+	if err != nil {
+		return "", fmt.Errorf("failed to load Specs session: %w", err)
+	}
+	if info == nil || info.ProjectID != p.ID || info.Archived {
+		return "", errors.New("session is missing, archived, or does not belong to the Specs project")
+	}
+	binding, err := session.NormalizeWorkspaceBinding(p.ID, checkout, info.WorkspaceBinding)
+	if err != nil {
+		return "", fmt.Errorf("invalid Specs session workspace: %w", err)
+	}
+	return binding.WorkspacePath, nil
 }
 
 // sddCheckout returns the project checkout path — the root the checkout-local

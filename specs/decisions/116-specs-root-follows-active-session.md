@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted. Amends [ADR-106](./106-specs-sidebar-panel.md) by reference — decision 2's "unconditionally `<workspace>/specs`" root now resolves through the ACTIVE SESSION's workspace with the project checkout as fallback; the wire shape, the read-only rule, the tolerant-parser contract and every other ADR-106 decision stand unchanged. [ADR-126](./126-sdd-framework-dsl.md) reuses the session-following protocol and redefines the root itself: it is now the active framework's first declared root instead of the fixed `<workspace>/specs`, still resolved session-workspace-first with the checkout as fallback (the DSL parse behind `GetSpecsStatus`).
+Accepted. As originally adopted, this ADR amended [ADR-106](./106-specs-sidebar-panel.md) by reference: decision 2's fixed `<workspace>/specs` root followed the active session's workspace, with the project checkout as fallback. The wire shape, read-only rule, tolerant-parser contract and other ADR-106 decisions were unchanged. [ADR-126](./126-sdd-framework-dsl.md) retained the session-following behavior and redefined the root as the active framework's first declared root.
+
+The workspace still follows the active session, but Specs no longer infers it from saved navigation state. The frontend now supplies the session ID to both Specs RPCs. Only an explicit empty `sessionID` selects the checkout directly; an unresolved non-empty `sessionID` returns an error. See the [desktop–frontend contract](../contracts/desktop-frontend.md). The decision below records the original resolver.
 
 ## Context
 

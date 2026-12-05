@@ -36,7 +36,7 @@ interface SddState {
   /** The last server-confirmed selection (the payload's `active_id`) — what
    *  a failed switch reverts to. */
   confirmedActiveId: string
-  /** More than one framework detected and no persisted choice yet. */
+  /** More than one selectable framework and no valid persisted choice. */
   selectorNeeded: boolean
   /** The payload's visibility answer: gate on AND at least one framework
    *  detected. */
@@ -77,6 +77,8 @@ interface SddActions {
    *  ended in an error has still ENDED, and the selector must unlock (the
    *  error banner carries the message). A superseded attempt is a no-op. */
   endSwitch: (seq: number) => void
+  /** Drop local selection state when the active context changes. */
+  invalidateSwitch: () => void
   /** Clear everything (project switch away, tests). */
   reset: () => void
 }
@@ -125,7 +127,8 @@ export const useSddStore = create<SddStore>()((set, get) => ({
     // Same project: the pending choice settles as soon as the server reports
     // it; until then the selector keeps showing the operator's intent.
     const target = previous.pendingActiveId
-    const settled = target === null || target === serverActive
+    const settled = target === null || target === serverActive ||
+      (target !== '' && !status.selectable_ids.includes(target))
     set({
       frameworks: status.detected,
       activeId: settled ? serverActive : target,
@@ -174,5 +177,14 @@ export const useSddStore = create<SddStore>()((set, get) => ({
     })
   },
 
-  reset: () => set(initialState),
+  invalidateSwitch: () => set((s) => ({
+    switchSeq: s.switchSeq + 1,
+    known: false,
+    activeId: s.confirmedActiveId,
+    pendingActiveId: null,
+    switching: false,
+    error: null,
+  })),
+
+  reset: () => set((s) => ({ ...initialState, switchSeq: s.switchSeq + 1 })),
 }))

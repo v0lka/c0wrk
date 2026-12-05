@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -172,7 +173,7 @@ func assertSDDWireShape(t *testing.T, dto *SpecsStatusDTO) {
 		t.Fatalf("unmarshal wire: %v", err)
 	}
 	for _, key := range []string{
-		"present", "tree_present", "root", "workspace", "detected",
+		"present", "tree_present", "root", "workspace", "detected", "selectable_ids",
 		"selector_needed", "roots", "documents", "nodes", "views", "findings",
 		"actions", "counts", "warnings",
 	} {
@@ -180,7 +181,7 @@ func assertSDDWireShape(t *testing.T, dto *SpecsStatusDTO) {
 			t.Errorf("wire missing key %q", key)
 		}
 	}
-	for _, key := range []string{"detected", "roots", "documents", "nodes", "views", "findings", "actions", "warnings"} {
+	for _, key := range []string{"detected", "selectable_ids", "roots", "documents", "nodes", "views", "findings", "actions", "warnings"} {
 		if string(wire[key]) == "null" {
 			t.Errorf("wire key %q is null — the DTO must serialize stable non-nil collections", key)
 		}
@@ -218,7 +219,7 @@ func TestGetSpecsStatus_DetectsInstalledFrameworks(t *testing.T) {
 	seedProjectSkill(t, ws, "openspec-apply-change")
 	writeSpecsTree(t, ws)
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -228,16 +229,17 @@ func TestGetSpecsStatus_DetectsInstalledFrameworks(t *testing.T) {
 	if got := detectedIDs(status); len(got) != 2 || got[0] != "openspec" || got[1] != "vibespec" {
 		t.Fatalf("detected ids = %v, want [openspec vibespec]", got)
 	}
-	// The vibespec tree exists, so tree-present outranks OpenSpec's stronger skill
-	// scope — vibespec is the default active framework.
 	if status.ActiveID != "vibespec" {
-		t.Errorf("active_id = %q, want %q (tree present wins the default order)", status.ActiveID, "vibespec")
+		t.Errorf("active_id = %q, want the confirmed vibespec format", status.ActiveID)
 	}
 	if status.Active == nil || status.Active.ID != "vibespec" || !status.Active.TreePresent {
 		t.Errorf("active = %+v, want the vibespec detection with tree present", status.Active)
 	}
-	if !status.SelectorNeeded {
-		t.Error("selector_needed = false, want true (two frameworks, no persisted choice)")
+	if status.SelectorNeeded || !slices.Equal(status.SelectableIDs, []string{"vibespec"}) {
+		t.Errorf("selectable_ids = %v, selector_needed = %v; want only vibespec, no selector", status.SelectableIDs, status.SelectorNeeded)
+	}
+	if err := api.SetActiveSDD("proj-1", "", "openspec"); err == nil {
+		t.Error("SetActiveSDD accepted a detected but incompatible framework")
 	}
 	if len(status.Roots) != 1 || status.Roots[0].Path != "specs" || !status.Roots[0].Present {
 		t.Errorf("roots = %+v, want the present specs root", status.Roots)
@@ -306,7 +308,7 @@ func TestGetSpecsStatus_NoDetectionHidesSurface(t *testing.T) {
 	api, workspaces, _ := sddTestFrontend(t, project.ProjectInfo{ID: "proj-1", Name: "P"})
 	writeSpecsTree(t, workspaces["proj-1"])
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -349,7 +351,7 @@ func TestGetSpecsStatus_ActionSkillResolvesToInstalled(t *testing.T) {
 		getSkillDescriptorsRes: []skills.SkillDescriptor{{Name: "vibespec-check", Description: "test"}},
 	}
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -421,7 +423,7 @@ func TestGetSpecsStatus_LegacySpecPrefixIsNotEvidence(t *testing.T) {
 	seedGlobalSkill(t, agentDir, "spec-check")
 	writeSpecsTree(t, ws)
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -503,7 +505,7 @@ func TestGetSpecsStatus_MissingRootsIsEmptyTree(t *testing.T) {
 	api, _, agentDir := sddTestFrontend(t, project.ProjectInfo{ID: "proj-1", Name: "P"})
 	seedGlobalSkill(t, agentDir, "vibespec-check")
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -538,7 +540,7 @@ func TestGetSpecsStatus_NoProjectIsNeutral(t *testing.T) {
 		Name: "No Project",
 	})
 
-	status, err := api.GetSpecsStatus(project.NoProjectID)
+	status, err := api.GetSpecsStatus(project.NoProjectID, "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (No Project): %v", err)
 	}
@@ -558,16 +560,16 @@ func TestGetSpecsStatus_NoProjectIsNeutral(t *testing.T) {
 func TestGetSpecsStatus_Guards(t *testing.T) {
 	api, _, _ := sddTestFrontend(t, project.ProjectInfo{ID: "proj-1", Name: "P"})
 
-	if _, err := api.GetSpecsStatus(""); err == nil {
+	if _, err := api.GetSpecsStatus("", ""); err == nil {
 		t.Error("empty project_id: got no error, want one")
 	}
-	if _, err := api.GetSpecsStatus("no-such-project"); err == nil {
+	if _, err := api.GetSpecsStatus("no-such-project", ""); err == nil {
 		t.Error("unknown project: got no error, want one")
 	}
 
 	bare := &FrontendAPI{}
 	bare.seedPublished.Store(true)
-	if _, err := bare.GetSpecsStatus("proj-1"); err == nil {
+	if _, err := bare.GetSpecsStatus("proj-1", ""); err == nil {
 		t.Error("nil project manager: got no error, want one")
 	}
 }
@@ -578,7 +580,7 @@ func TestGetSpecsStatus_Guards(t *testing.T) {
 func TestGetSpecsStatus_RereadsSkillsEveryCall(t *testing.T) {
 	api, _, agentDir := sddTestFrontend(t, project.ProjectInfo{ID: "proj-1", Name: "P"})
 
-	before, err := api.GetSpecsStatus("proj-1")
+	before, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (before): %v", err)
 	}
@@ -588,7 +590,7 @@ func TestGetSpecsStatus_RereadsSkillsEveryCall(t *testing.T) {
 
 	seedGlobalSkill(t, agentDir, "vibespec-check")
 
-	after, err := api.GetSpecsStatus("proj-1")
+	after, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (after): %v", err)
 	}
@@ -611,7 +613,7 @@ func TestSetSpecsEnabled_TogglesVisibilityWithoutTouchingDisk(t *testing.T) {
 	seedGlobalSkill(t, agentDir, "vibespec-create")
 	skillPath := filepath.Join(config.SkillsDir(agentDir), "vibespec-check", "SKILL.md")
 
-	before, err := api.GetSpecsStatus("proj-1")
+	before, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (enabled): %v", err)
 	}
@@ -622,7 +624,7 @@ func TestSetSpecsEnabled_TogglesVisibilityWithoutTouchingDisk(t *testing.T) {
 	if err := api.SetSpecsEnabled(false); err != nil {
 		t.Fatalf("SetSpecsEnabled(false): %v", err)
 	}
-	off, err := api.GetSpecsStatus("proj-1")
+	off, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (disabled): %v", err)
 	}
@@ -651,7 +653,7 @@ func TestSetSpecsEnabled_TogglesVisibilityWithoutTouchingDisk(t *testing.T) {
 	if err := api.SetSpecsEnabled(true); err != nil {
 		t.Fatalf("SetSpecsEnabled(true): %v", err)
 	}
-	on, err := api.GetSpecsStatus("proj-1")
+	on, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (re-enabled): %v", err)
 	}
@@ -676,9 +678,10 @@ func TestSetActiveSDD_PersistsAcrossRestartAndIsPerProject(t *testing.T) {
 	ws1 := workspaces["proj-1"]
 	seedProjectSkill(t, ws1, "openspec-propose")
 	seedProjectSkill(t, ws1, "openspec-apply-change")
-	writeSpecsTree(t, ws1)
+	// A legacy tree signal, but no complete signature for either framework.
+	writeSpecsFile(t, ws1, "specs/INDEX.md", "# Spec Index\n")
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -689,13 +692,13 @@ func TestSetActiveSDD_PersistsAcrossRestartAndIsPerProject(t *testing.T) {
 		t.Fatal("selector_needed = false, want true before a choice")
 	}
 
-	if err := api.SetActiveSDD("proj-1", "openspec"); err != nil {
+	if err := api.SetActiveSDD("proj-1", "", "openspec"); err != nil {
 		t.Fatalf("SetActiveSDD: %v", err)
 	}
 
 	// Restart: a fresh FrontendAPI over the same store.
 	restarted := restartSDDFrontend(api, agentDir)
-	after, err := restarted.GetSpecsStatus("proj-1")
+	after, err := restarted.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus after restart: %v", err)
 	}
@@ -707,7 +710,7 @@ func TestSetActiveSDD_PersistsAcrossRestartAndIsPerProject(t *testing.T) {
 	}
 
 	// The other project is untouched (it detects only the global vibespec skills).
-	other, err := restarted.GetSpecsStatus("proj-2")
+	other, err := restarted.GetSpecsStatus("proj-2", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (other project): %v", err)
 	}
@@ -732,7 +735,7 @@ func TestSetActiveSDD_AcceptsSessionWorkspaceDetection(t *testing.T) {
 	seedProjectSkill(t, ws, "openspec-propose")
 	seedProjectSkill(t, ws, "openspec-apply-change")
 
-	status, err := h.api.GetSpecsStatus(h.project.ID)
+	status, err := h.api.GetSpecsStatus(h.project.ID, managed.ID)
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -746,10 +749,10 @@ func TestSetActiveSDD_AcceptsSessionWorkspaceDetection(t *testing.T) {
 		t.Fatalf("detected = %+v, want openspec offered from the session workspace", status.Detected)
 	}
 
-	if err := h.api.SetActiveSDD(h.project.ID, "openspec"); err != nil {
+	if err := h.api.SetActiveSDD(h.project.ID, managed.ID, "openspec"); err != nil {
 		t.Fatalf("SetActiveSDD (session-workspace detection): %v", err)
 	}
-	if err := h.api.SetActiveSDD(h.project.ID, "nope"); err == nil {
+	if err := h.api.SetActiveSDD(h.project.ID, managed.ID, "nope"); err == nil {
 		t.Error("SetActiveSDD with an id detected nowhere: got no error, want one")
 	}
 }
@@ -766,23 +769,23 @@ func TestSetActiveSDD_ClearsToDefaultAndValidates(t *testing.T) {
 	seedProjectSkill(t, ws1, "openspec-propose")
 	seedProjectSkill(t, ws1, "openspec-apply-change")
 
-	if err := api.SetActiveSDD("proj-1", "nope"); err == nil {
+	if err := api.SetActiveSDD("proj-1", "", "nope"); err == nil {
 		t.Error("SetActiveSDD with an undetected id: got no error, want one")
 	}
-	if err := api.SetActiveSDD("", "vibespec"); err == nil {
+	if err := api.SetActiveSDD("", "", "vibespec"); err == nil {
 		t.Error("SetActiveSDD with an empty project id: got no error, want one")
 	}
-	if err := api.SetActiveSDD(project.NoProjectID, "vibespec"); err == nil {
+	if err := api.SetActiveSDD(project.NoProjectID, "", "vibespec"); err == nil {
 		t.Error("SetActiveSDD for No Project: got no error, want one")
 	}
 
-	if err := api.SetActiveSDD("proj-1", "openspec"); err != nil {
+	if err := api.SetActiveSDD("proj-1", "", "openspec"); err != nil {
 		t.Fatalf("SetActiveSDD(openspec): %v", err)
 	}
-	if err := api.SetActiveSDD("proj-1", ""); err != nil {
+	if err := api.SetActiveSDD("proj-1", "", ""); err != nil {
 		t.Fatalf("SetActiveSDD(clear): %v", err)
 	}
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -804,7 +807,7 @@ func TestGetSpecsStatus_OpenSpecDirectoryConcepts(t *testing.T) {
 	seedProjectSkill(t, ws, "openspec-apply-change")
 	writeSpecsFile(t, ws, "openspec/changes/add-login/proposal.md", "# Add login\n")
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -905,7 +908,7 @@ func TestGetSpecsStatus_WorkspacelessProjectIsNeutral(t *testing.T) {
 	}
 	api.seedPublished.Store(true)
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -937,7 +940,7 @@ func TestGetSpecsStatus_StalePersistedSelectionWarns(t *testing.T) {
 	seedProjectSkill(t, ws, "openspec-propose")
 	seedProjectSkill(t, ws, "openspec-apply-change")
 
-	if err := api.SetActiveSDD("proj-1", "openspec"); err != nil {
+	if err := api.SetActiveSDD("proj-1", "", "openspec"); err != nil {
 		t.Fatalf("SetActiveSDD: %v", err)
 	}
 
@@ -946,7 +949,7 @@ func TestGetSpecsStatus_StalePersistedSelectionWarns(t *testing.T) {
 		t.Fatalf("remove project skills: %v", err)
 	}
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -987,7 +990,7 @@ func TestGetSpecsStatus_InvalidSkillMDIsNotEvidence(t *testing.T) {
 			api, _, agentDir := sddTestFrontend(t, project.ProjectInfo{ID: "proj-1", Name: "P"})
 			writeRawSkillMD(t, filepath.Join(config.SkillsDir(agentDir), "vibespec-check"), tt.content)
 
-			status, err := api.GetSpecsStatus("proj-1")
+			status, err := api.GetSpecsStatus("proj-1", "")
 			if err != nil {
 				t.Fatalf("GetSpecsStatus: %v", err)
 			}
@@ -1007,7 +1010,7 @@ func TestGetSpecsStatus_InvalidSkillMDIsNotEvidence(t *testing.T) {
 		"---\nname: vibespec-check\n---\nBody.")
 	seedGlobalSkill(t, agentDir, "vibespec-check")
 
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -1029,7 +1032,7 @@ func TestBaseSkillDirs_ExplicitEmptyStaysEmpty(t *testing.T) {
 	if got := api.baseSkillDirs(); len(got) != 0 {
 		t.Fatalf("baseSkillDirs with skills.dirs: [] = %v, want empty", got)
 	}
-	status, err := api.GetSpecsStatus("proj-1")
+	status, err := api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus: %v", err)
 	}
@@ -1043,7 +1046,7 @@ func TestBaseSkillDirs_ExplicitEmptyStaysEmpty(t *testing.T) {
 	if len(got) != 1 || got[0] != config.SkillsDir(agentDir) {
 		t.Fatalf("baseSkillDirs unconfigured = %v, want [%q]", got, config.SkillsDir(agentDir))
 	}
-	status, err = api.GetSpecsStatus("proj-1")
+	status, err = api.GetSpecsStatus("proj-1", "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus after fallback: %v", err)
 	}

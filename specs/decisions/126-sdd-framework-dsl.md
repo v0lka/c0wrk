@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted — amended by [ADR-146](./146-sdd-workspace-format-selection.md) for workspace format confirmation and selection.
 
 ## Context
 

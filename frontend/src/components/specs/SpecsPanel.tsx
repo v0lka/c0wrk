@@ -1,4 +1,4 @@
-// The SPECS panel: a view over specsStore plus the refresh subscription.
+// The SPECS panel: a view over specsStore.
 //
 // Nothing here knows a specification layout. The panel renders the ACTIVE
 // framework's declared model: its view SECTIONS (each `tree` section as a
@@ -10,12 +10,11 @@
 // Reads open in the file viewer; every mutating gesture dispatches a DECLARED
 // skill. The panel never writes to the tree itself.
 
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { AlertCircle, Info } from 'lucide-react'
-import { subscribe } from '@/api/runtime'
 import { useProjectStore } from '@/stores/projectStore'
 import { useSessionStore } from '@/stores/sessionStore'
-import { useSpecsStore } from '@/stores/specsStore'
+import { isSpecsContextCurrent, useSpecsStore, useSpecsWorkspaceKey } from '@/stores/specsStore'
 import { useSddStore } from '@/stores/sddStore'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { SpecsHeader } from './SpecsHeader'
@@ -23,7 +22,7 @@ import { SpecsQuickActions } from './SpecsQuickActions'
 import { SpecsEmptyState } from './SpecsEmptyState'
 import { SpecsSectionTree } from './SpecsSectionTree'
 import { SpecsFindings } from './SpecsFindings'
-import { isSpecsRelevantChange, joinWorkspacePath } from './specsPaths'
+import { joinWorkspacePath } from './specsPaths'
 import {
   dispatchableAction,
   findingsFixAction,
@@ -43,31 +42,22 @@ const IMPLICIT_TREE_SECTION: SDDView = {
   nodes: [],
 }
 
-/**
- * Refresh model: one light read-only parse on mount — the tabpanel mounts only
- * while the Specs tab is active, so every tab activation refreshes — plus a
- * refetch on `workspace:tree_changed` events touching the active root.
- *
- * The subscription lives HERE, inside the panel, deliberately NOT in an
- * App-root bridge: this panel is the single consumer of the parsed status
- * (the sddStore projection exists for the tab strip and the selector, and it is
- * fed by this same fetch), so a bridge would be a second always-mounted
- * subscription for nothing. The panel unmounts with the tab and unsubscribes
- * with it.
- */
+/** Fetches on tab activation and manual refresh; WorkspacePanel owns event
+ *  invalidation (specs/domains/specs.md). */
 export function SpecsPanel() {
   const projectId = useProjectStore((s) => s.activeProjectId)
-  // The parse is session-scoped on the backend (it walks the ACTIVE session's
-  // workspace), so the panel follows the session exactly like it follows the
-  // project. Primitive selector — referentially stable.
   const sessionId = useSessionStore((s) => s.activeSessionId)
-  // Cross-project AND cross-session stale-status guard: the store's status
-  // renders only while it belongs to the ACTIVE (project, session) pair.
+  const workspaceKey = useSpecsWorkspaceKey(projectId)
   const status = useSpecsStore((s) =>
-    projectId !== null && s.projectId === projectId && s.sessionId === sessionId
+    projectId !== null && s.projectId === projectId && s.sessionId === sessionId && s.workspaceKey === workspaceKey
       ? s.status
       : null,
   )
+  const selectableFrameworks = useMemo(() => {
+    if (status === null) return []
+    const ids = new Set(status.selectable_ids)
+    return status.detected.filter((fw) => ids.has(fw.id))
+  }, [status])
   const isLoading = useSpecsStore((s) => s.isLoading)
   const error = useSpecsStore((s) => s.error)
   const fetchStatus = useSpecsStore((s) => s.fetchStatus)
@@ -85,91 +75,41 @@ export function SpecsPanel() {
   const sddProjectId = useSddStore((s) => s.projectId)
   const sddActiveId = useSddStore((s) => s.activeId)
   const switching = useSddStore((s) => s.switching)
-  const onDispatch = useSpecsDispatch()
-
-  // Mount / project switch / session switch: the initial parse. The backend
-  // resolves the fetch against the ACTIVE session's workspace, so a session
-  // switch is a refetch just like a project switch (the store's session stamp
-  // keeps the previous session's parse from surviving it). Never in No-Project
-  // (the tab strip is absent there; the guard below is the defensive neutral).
-  useEffect(() => {
-    if (projectId !== null) void fetchStatus(projectId)
-  }, [projectId, fetchStatus, sessionId])
-
-  // tree_changed → refetch, scoped to the active root when the payload names
-  // paths (fail-open otherwise — see isSpecsRelevantChange). The root is read
-  // from the store at event time, not captured at render. Re-keyed on the
-  // session too: the subscription belongs to the same (project, session) parse
-  // the mount fetch starts.
-  useEffect(() => {
-    if (projectId === null) return
-    const onChange = (data: unknown) => {
-      const store = useSpecsStore.getState()
-      if (!isSpecsRelevantChange(data, store.status?.root ?? '')) return
-      void store.fetchStatus(projectId)
-    }
-    return subscribe('workspace:tree_changed', onChange)
-  }, [projectId, sessionId])
-
-  // Read path: a model path is WORKSPACE-relative, so it resolves against the
-  // parse's own workspace and opens through the existing file viewer — no new
-  // file-read RPC. The workspace is read from the store AT CLICK TIME and only
-  // from the CURRENT (project, session) parse: a stale cross-project or
-  // cross-session workspace must never reach the viewer (defense in depth under
-  // the render guard — the clickable rows themselves are already scoped).
-  const openModelPath = useCallback(
-    (modelPath: string) => {
-      const store = useSpecsStore.getState()
-      if (
-        store.projectId !== projectId ||
-        store.sessionId !== sessionId ||
-        store.status === null
-      )
-        return
-      const viewer = useFileViewerStore.getState()
-      viewer.setCollapsed(false)
-      viewer.openFile(joinWorkspacePath(store.status.workspace, modelPath))
-    },
-    [projectId, sessionId],
+  const dispatch = useSpecsDispatch()
+  const isCurrent = useCallback(
+    () => isSpecsContextCurrent(projectId, sessionId, workspaceKey),
+    [projectId, sessionId, workspaceKey],
   )
-
-  // The findings gesture: the framework's declared findings-fix action, with
-  // the CURRENT parse's findings enumerated verbatim. Built at click time from
-  // the store so the task sees exactly what the panel renders (a mid-flight
-  // refetch updates the list). Null without a declared action — the badge and
-  // the per-finding chips then render inert.
-  const onFixFindings = useCallback(
-    (newSession: boolean) => {
-      const store = useSpecsStore.getState()
-      if (
-        store.projectId !== projectId ||
-        store.sessionId !== sessionId ||
-        store.status === null
-      )
-        return
-      const action = findingsFixDispatch(
-        findingsFixAction(store.status.actions),
-        store.status.findings,
-      )
-      if (action !== null) onDispatch(action, newSession)
-    },
-    [projectId, sessionId, onDispatch],
+  // Old handlers can still run before React commits the new context.
+  const hasCurrentStatus = useCallback(
+    () => status !== null && isCurrent() && useSpecsStore.getState().status === status,
+    [isCurrent, status],
   )
+  const onDispatch = useCallback((action: SpecsDispatch, newSession: boolean) => {
+    if (hasCurrentStatus()) dispatch(action, newSession)
+  }, [dispatch, hasCurrentStatus])
 
-  // Manual refresh: the same refetch as the mount/tree_changed paths — a
-  // same-(project, session) fetch keeps the previous status rendered (no
-  // flicker) and the store's LWW ticket (fetchSeq) serializes overlapping
-  // flights, so a slow response never clobbers a newer parse.
   const onRefresh = useCallback(() => {
-    if (projectId !== null) void fetchStatus(projectId)
-  }, [projectId, fetchStatus])
+    if (projectId !== null && isCurrent()) void fetchStatus(projectId)
+  }, [projectId, fetchStatus, isCurrent])
+  useEffect(onRefresh, [onRefresh])
 
-  const onSelectFramework = useCallback(
-    (id: string) => {
-      void selectFramework(id)
-    },
-    [selectFramework],
-  )
+  const openModelPath = useCallback((modelPath: string) => {
+    if (!status || !hasCurrentStatus()) return
+    const viewer = useFileViewerStore.getState()
+    viewer.setCollapsed(false)
+    viewer.openFile(joinWorkspacePath(status.workspace, modelPath))
+  }, [hasCurrentStatus, status])
+
+  const onFixFindings = useCallback((newSession: boolean) => {
+    if (!status || !hasCurrentStatus()) return
+    const action = findingsFixDispatch(findingsFixAction(status.actions), status.findings)
+    if (action !== null) onDispatch(action, newSession)
+  }, [hasCurrentStatus, onDispatch, status])
+
+  const onSelectFramework = useCallback((id: string) => {
+    if (hasCurrentStatus()) void selectFramework(id)
+  }, [hasCurrentStatus, selectFramework])
 
   // Defensive No-Project neutral render (the tab never mounts there).
   if (projectId === null) return null
@@ -187,6 +127,11 @@ export function SpecsPanel() {
           <span className="truncate" data-testid="specs-error">
             {error}
           </span>
+          {status === null && (
+            <button type="button" className="ml-auto shrink-0 underline" onClick={onRefresh} disabled={isLoading}>
+              Retry
+            </button>
+          )}
         </div>
       )}
 
@@ -201,7 +146,7 @@ export function SpecsPanel() {
               swaps, so the affordance never teleports in and out. */}
           <SpecsHeader
             status={status}
-            frameworks={status.detected}
+            frameworks={selectableFrameworks}
             activeId={sddProjectId === projectId ? sddActiveId : (status.active_id ?? '')}
             onSelectFramework={onSelectFramework}
             switching={switching}
@@ -227,7 +172,11 @@ export function SpecsPanel() {
                 </div>
               )}
               <div className="custom-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-1.5 py-1.5">
-                {status.tree_present && status.documents.length > 0 ? (
+                {selectableFrameworks.length === 0 ? (
+                  <div className="p-3 text-xs text-muted-foreground">
+                    No installed specification framework matches this workspace.
+                  </div>
+                ) : status.tree_present && status.documents.length > 0 ? (
                   <PanelSections
                     status={status}
                     onOpen={openModelPath}

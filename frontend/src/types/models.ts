@@ -1871,12 +1871,14 @@ export interface SpecsStatus {
   workspace: string
   /** Every recognised framework, in detection default order. */
   detected: SDDFramework[]
+  /** The detected framework IDs accepted by SetActiveSDD in this workspace. */
+  selectable_ids: string[]
   /** The active framework's id; "" when none is active. */
   active_id?: string
   /** The active framework's detection record (the matching `detected`
    *  element); absent when none is active. */
   active?: SDDFramework
-  /** More than one framework detected and no persisted choice yet. */
+  /** More than one selectable framework and no valid persisted choice. */
   selector_needed: boolean
   roots: SDDRoot[]
   documents: SDDDocument[]

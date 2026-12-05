@@ -23,6 +23,10 @@ docs_url: https://github.com/v0lka/skills/tree/main/development/vibespec
 priority: 10
 
 detect:
+  signature:
+    all_of:
+      - specs/META.md
+      - specs/INDEX.md
   # The TREE signal: every artifact vibespec-init creates or maintains. Markers
   # never make the framework visible (visibility is the skill set below); they
   # rank a recognised framework as tree-present for the default selection and

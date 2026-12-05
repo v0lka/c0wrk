@@ -136,6 +136,7 @@ export function makeSpecsStatus(
     warnings: [],
     ...overrides,
     detected,
+    selectable_ids: overrides.selectable_ids ?? detected.map((fw) => fw.id),
     active_id: activeId,
     active: detected.find((fw) => fw.id === activeId),
     documents,

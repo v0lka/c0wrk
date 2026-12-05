@@ -261,7 +261,7 @@ export function GetSessionWorkspace(arg1:string):Promise<string>;
 
 export function GetShellExecSettings():Promise<backend.ShellExecSettingsResponse>;
 
-export function GetSpecsStatus(arg1:string):Promise<backend.SpecsStatusDTO>;
+export function GetSpecsStatus(arg1:string,arg2:string):Promise<backend.SpecsStatusDTO>;
 
 export function GetStepOutput(arg1:string,arg2:string):Promise<string>;
 
@@ -449,7 +449,7 @@ export function SessionExportFileName(arg1:string):Promise<string>;
 
 export function SetActiveResearch(arg1:string,arg2:string):Promise<backend.ResearchStatusDTO>;
 
-export function SetActiveSDD(arg1:string,arg2:string):Promise<void>;
+export function SetActiveSDD(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SetEmbeddedLLMAutoUnload(arg1:boolean,arg2:number):Promise<void>;
 
