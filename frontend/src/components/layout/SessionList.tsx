@@ -1,12 +1,16 @@
 import { useState, useMemo, useCallback } from "react";
 import { cn } from "@/lib/utils";
 import { useSessionStore } from "@/stores/sessionStore";
+import { useProjectStore } from "@/stores/projectStore";
+import { useExperimentalStore } from "@/stores/experimentalStore";
 import { Input } from "@/components/ui/input";
-import { ChevronDown, ChevronRight, Plus, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, FileUp, Plus, Search } from "lucide-react";
 import { useSessionActions } from "@/hooks/useSessionActions";
 import { SessionItem, type SessionItemSummary } from "./SessionListItem";
 import { SessionActionConfirmDialog } from "./SessionActionConfirmDialog";
 import { SessionDeleteBlockedDialog } from "./SessionDeleteBlockedDialog";
+import { SessionExportDialog } from "./SessionExportDialog";
+import { SessionImportDialog } from "./SessionImportDialog";
 import { PromoteSessionDialog } from "./PromoteSessionDialog";
 
 /**
@@ -64,6 +68,17 @@ export function SessionList() {
   // resets per target.
   const [promoteTarget, setPromoteTarget] = useState<SessionItemSummary | null>(null);
 
+  // Experimental export/import surfaces (ADR-143): the per-row Export action,
+  // the header's Import entry and both dialogs render only while the gate is
+  // on — the CHAT counterpart of the SessionSelector wiring. Import is fixed
+  // to the No Project target: this list only exists in CHAT mode, and the
+  // archive lands there instead of offering choose-or-create.
+  const experimentalEnabled = useExperimentalStore((s) => s.enabled);
+  const projects = useProjectStore((s) => s.projects);
+  const noProjectId = useMemo(() => projects?.find((p) => p.is_no_project)?.id ?? null, [projects]);
+  const [exportTarget, setExportTarget] = useState<SessionItemSummary | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+
   const activeSessionsList = useMemo(() => (sessions ?? []).filter((s) => !s.archived), [sessions]);
   const archivedList = useMemo(() => (sessions ?? []).filter((s) => s.archived), [sessions]);
 
@@ -112,6 +127,13 @@ export function SessionList() {
         onPin={() => handlePin(session.id, session.pinned)}
         onFork={() => handleFork(session.id)}
         onPromote={() => setPromoteTarget(session)}
+        onExport={
+          experimentalEnabled
+            ? () => {
+                setExportTarget(session);
+              }
+            : undefined
+        }
         onDelete={() => handleDelete(session.id)}
       />
     );
@@ -124,15 +146,28 @@ export function SessionList() {
         <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
           Sessions
         </span>
-        <button
-          type="button"
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-foreground/70 hover:bg-muted/50 hover:text-foreground"
-          onClick={handleNewSession}
-          title="New session"
-        >
-          <Plus className="size-3" />
-          New
-        </button>
+        <div className="flex items-center gap-0.5">
+          {experimentalEnabled && noProjectId && (
+            <button
+              type="button"
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-foreground/70 hover:bg-muted/50 hover:text-foreground"
+              onClick={() => setImportOpen(true)}
+              title="Import a session archive"
+            >
+              <FileUp className="size-3" />
+              Import
+            </button>
+          )}
+          <button
+            type="button"
+            className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-foreground/70 hover:bg-muted/50 hover:text-foreground"
+            onClick={handleNewSession}
+            title="New session"
+          >
+            <Plus className="size-3" />
+            New
+          </button>
+        </div>
       </div>
 
       {createError && (
@@ -211,6 +246,33 @@ export function SessionList() {
           }}
         />
       )}
+      <SessionExportDialog
+        sessionId={exportTarget?.id ?? null}
+        sessionName={exportTarget?.name ?? ""}
+        chatSurface
+        onOpenChange={(o) => {
+          if (!o) setExportTarget(null);
+        }}
+      />
+      {/* Mounted unconditionally (like the export dialog above): the
+          experimental gate and the No Project id gate the TRIGGER only — the
+          importOpen flag can only become true from those gated buttons, and
+          a live gate flip (experimentalStore updates mid-session) must not
+          unmount an open dialog mid-import. */}
+      <SessionImportDialog
+        open={importOpen}
+        fixedProjectId={noProjectId}
+        onOpenChange={setImportOpen}
+        onImported={(sessionId, projectId) => {
+          // The backend emitted sessions:changed — the loader re-reads the
+          // list; the selection pointer lands on the imported session.
+          // Fire-and-forget by contract: selectSession is synchronous and
+          // catches/logs its persist failures inside the store, so no
+          // unhandled rejection is possible — unlike the awaited project
+          // switch the selectors wrap in try/catch.
+          void selectSession(sessionId, projectId);
+        }}
+      />
     </div>
   );
 }

@@ -146,6 +146,15 @@ func TestDefaultDenylistShape(t *testing.T) {
 			t.Errorf("denylist entry %q has an empty reason — every entry needs its inline justification", name)
 		}
 	}
+	// The transport-hazard set is pinned explicitly: removing an entry
+	// silently re-exposes the method over the reflection RPC (there is no
+	// other gate on it), and the surface contract test only checks
+	// consistency between the denylist and the dispatchable set.
+	for _, name := range []string{"EmitSessionEvent", "PasteFromClipboard", "ExportSessionToFile"} {
+		if _, ok := dl[name]; !ok {
+			t.Errorf("denylist entry %q is missing — its removal would silently re-expose the method over the web", name)
+		}
+	}
 	// The map returned must be a copy: mutating it must not affect the server.
 	dl["Intruder"] = "x"
 	if _, ok := DefaultDenylist()["Intruder"]; ok {

@@ -25,7 +25,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { ChevronDown, Check, FolderPlus, Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Check, FileUp, FolderPlus, Pencil, Plus, Trash2 } from "lucide-react";
+import { useExperimentalStore } from "@/stores/experimentalStore";
+import { SessionImportDialog } from "./SessionImportDialog";
 import { ItemAction, ItemActions } from "./ItemAction";
 
 export function ProjectSelector() {
@@ -39,10 +41,14 @@ export function ProjectSelector() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [importTarget, setImportTarget] = useState<string | null>(null);
   const renameRef = useRef<HTMLInputElement>(null);
 
   const activeProject = projects?.find((p) => p.id === activeProjectId);
   const realProjects = projects?.filter((p) => !p.is_no_project) ?? [];
+  const experimentalEnabled = useExperimentalStore((s) => s.enabled);
+  const selectSession = useSessionStore((s) => s.selectSession);
+  const [importOpen, setImportOpen] = useState(false);
 
   const handleSwitch = useCallback(
     async (id: string) => {
@@ -199,6 +205,18 @@ export function ProjectSelector() {
                     {formatRelativeTime(project.last_active_at)}
                   </span>
                   <ItemActions>
+                    {experimentalEnabled && (
+                      <ItemAction
+                        label="Import session archive"
+                        onClick={() => {
+                          setImportTarget(project.id);
+                          setImportOpen(true);
+                          setDropdownOpen(false);
+                        }}
+                      >
+                        <FileUp className="size-3 text-primary" />
+                      </ItemAction>
+                    )}
                     <ItemAction
                       label="Rename"
                       onClick={() => {
@@ -238,6 +256,27 @@ export function ProjectSelector() {
         </div>
       </div>
       <CreateProjectDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <SessionImportDialog
+        open={importOpen}
+        prefillProjectId={importTarget}
+        prefillAsNew={true}
+        onOpenChange={setImportOpen}
+        onImported={async (sessionId, projectId) => {
+          // The import usually lands in a non-active project (name-matched
+          // or inline-created), so switch to it — the selection pointer was
+          // already persisted as that project's saved session, and the
+          // switch's restore lands on it. Same project: the bare selection.
+          try {
+            if (projectId !== activeProjectId) {
+              await switchProjectWithState(projectId);
+            }
+            selectSession(sessionId, projectId);
+          } catch {
+            // A failed switch surfaces its own toast globally; the import
+            // itself already succeeded.
+          }
+        }}
+      />
     </>
   );
 }

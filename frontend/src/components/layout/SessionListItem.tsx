@@ -25,6 +25,7 @@ import {
   Pin,
   PinOff,
   FolderOpen,
+  FileDown,
 } from 'lucide-react'
 
 /** Minimal session shape consumed by a list item. */
@@ -57,6 +58,9 @@ export interface SessionItemCallbacks {
   /** Promote-to-project (CHAT surfaces only; optional so CODE-mode lists
    *  never render it). Only No Project rows show the action. */
   onPromote?: () => void
+  /** Export-to-archive (experimental gate only; optional so ungated surfaces
+   *  never render it). Export reads the DB snapshot — allowed while busy. */
+  onExport?: () => void
 }
 
 // --- Row content (shared between variants) ---
@@ -67,7 +71,7 @@ interface SessionRowContentProps extends SessionItemCallbacks {
   status: SessionIndicatorStatus
 }
 
-function SessionRowContent({ session, isActive, status, onPin, onFork, onPromote, onRename, onArchive, onDelete }: SessionRowContentProps) {
+function SessionRowContent({ session, isActive, status, onPin, onFork, onPromote, onExport, onRename, onArchive, onDelete }: SessionRowContentProps) {
   // Fork and Promote require a settled session: fork deep-copies the
   // execution state, and promote moves the session's on-disk storage — both
   // are impossible while a task is running or unfinished. Archive and delete
@@ -108,6 +112,11 @@ function SessionRowContent({ session, isActive, status, onPin, onFork, onPromote
           item. Appears on hover/focus, with a gradient background so the
           underlying time text stays readable underneath the buttons. */}
       <ItemActions>
+        {onExport && (
+          <ItemAction label="Export session" onClick={onExport}>
+            <FileDown className="size-3 text-primary" />
+          </ItemAction>
+        )}
         {onPromote && session.project_id === NO_PROJECT_ID && (
           <ItemAction
             label="Promote to project"
@@ -164,10 +173,11 @@ export function SessionItem({
   onPin,
   onFork,
   onPromote,
+  onExport,
   onDelete,
 }: SessionItemProps) {
   const status = useSessionStatusIndicator(session.id, session.unfinished_task_status ?? '', session.archived)
-  const callbacks: SessionItemCallbacks = { onSelect, onRename, onArchive, onPin, onFork, onPromote, onDelete }
+  const callbacks: SessionItemCallbacks = { onSelect, onRename, onArchive, onPin, onFork, onPromote, onExport, onDelete }
 
   if (variant === 'flat') {
     return (

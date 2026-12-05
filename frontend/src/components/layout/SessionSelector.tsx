@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useSessionActions } from "@/hooks/useSessionActions";
 import { useCollapsibleSections } from "@/hooks/useCollapsibleSections";
+import { useProjectSwitchState } from "@/hooks/useProjectSwitchState";
 import { SessionItem, type SessionItemSummary } from "./SessionListItem";
 import { SessionActionConfirmDialog } from "./SessionActionConfirmDialog";
 import { SessionDeleteBlockedDialog } from "./SessionDeleteBlockedDialog";
@@ -29,6 +30,9 @@ import { SessionSelectorToolbar } from "./SessionSelectorToolbar";
 import { ARCHIVED_SECTION_KEY, buildSessionGroups, freshestSession, sessionRegionId } from "@/lib/sessionGroups";
 import { useProjectStore } from "@/stores/projectStore";
 import { useGroupPins, usePinnedGroupsStore } from "@/stores/pinnedGroupsStore";
+import { useExperimentalStore } from "@/stores/experimentalStore";
+import { SessionExportDialog } from "./SessionExportDialog";
+import { SessionImportDialog } from "./SessionImportDialog";
 
 /** Collapse key of an archived branch group — namespaced under `archived:`
  *  so it can never collide with the live `branch:<name>` key of the same
@@ -58,6 +62,7 @@ export function SessionSelector() {
   const setSessionListGrouped = useUIStore((s) => s.setSessionListGrouped);
 
   const actions = useSessionActions();
+  const switchProjectWithState = useProjectSwitchState();
   // The GROUP-level pin (persisted in pinnedGroupsStore, keyed by the active
   // project): a pinned branch group floats above the unpinned ones — in the
   // Worktrees section AND the Archived section (the same branch name is the
@@ -147,6 +152,12 @@ export function SessionSelector() {
 
   const activeSession = sessions?.find((s) => s.id === activeSessionId);
 
+  // Experimental export/import surfaces (ADR-143): the per-row Export action
+  // and the toolbar's Import entry render only while the gate is on.
+  const experimentalEnabled = useExperimentalStore((s) => s.enabled);
+  const [exportTarget, setExportTarget] = useState<SessionItemSummary | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+
   if (actions.renamingId) {
     // The dropdown replaces itself with the rename editor (mirrors the branch
     // combo); commit/cancel come from the hook's rename state.
@@ -172,6 +183,14 @@ export function SessionSelector() {
       onPin={() => actions.handlePin(session.id, session.pinned)}
       onFork={() => actions.handleFork(session.id)}
       onDelete={() => actions.handleDelete(session.id)}
+      onExport={
+        experimentalEnabled
+          ? () => {
+              setExportTarget(session);
+              setDropdownOpen(false);
+            }
+          : undefined
+      }
     />
   );
 
@@ -209,6 +228,14 @@ export function SessionSelector() {
               showSearch={showSearch}
               search={search}
               onSearchChange={setSearch}
+              onImportSession={
+                experimentalEnabled
+                  ? () => {
+                      setImportOpen(true);
+                      setDropdownOpen(false);
+                    }
+                  : undefined
+              }
             />
             {showSearch && <DropdownMenuSeparator />}
 
@@ -343,6 +370,34 @@ export function SessionSelector() {
         error={actions.blockedDeleteError}
         onConfirm={actions.confirmBlockedDelete}
         onCancel={actions.cancelBlockedDelete}
+      />
+      {/* No chatSurface here: the workspace mirror is CHAT-only and a CODE
+          session has no isolated workspace to export. */}
+      <SessionExportDialog
+        sessionId={exportTarget?.id ?? null}
+        sessionName={exportTarget?.name ?? ""}
+        onOpenChange={(o) => {
+          if (!o) setExportTarget(null);
+        }}
+      />
+      <SessionImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        onImported={async (sessionId, projectId) => {
+          // The import usually lands in a non-active project (name-matched
+          // or inline-created), so switch to it — the selection pointer was
+          // already persisted as that project's saved session, and the
+          // switch's restore lands on it. Same project: the bare selection.
+          try {
+            if (projectId !== activeProjectId) {
+              await switchProjectWithState(projectId);
+            }
+            selectSession(sessionId, projectId);
+          } catch {
+            // A failed switch surfaces its own toast globally; the import
+            // itself already succeeded.
+          }
+        }}
       />
     </div>
   );
