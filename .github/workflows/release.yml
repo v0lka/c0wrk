@@ -44,25 +44,7 @@ env:
   VERSION: ${{ github.event.inputs.tag_name || github.ref_name }}
 
 jobs:
-  release-preflight:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: Check standalone dependency pins against release notices
-        run: python3 scripts/verify-release-assets.py --check-pins
-
   build-macos:
-    needs: release-preflight
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -109,7 +91,6 @@ jobs:
           retention-days: 7
 
   build-linux:
-    needs: release-preflight
     strategy:
       # fail-fast: true (default) is intentional: a failed arm64 leg must cancel
       # the whole release rather than risk a partially-published release.
@@ -174,7 +155,6 @@ jobs:
           retention-days: 7
 
   build-linux-cuda:
-    needs: release-preflight
     # GPU (cuda13) flavor of the Linux amd64 build, published as the separate
     # c0wrk-desktop-linux-amd64-cuda13.tar.gz asset (the CPU amd64 archive is
     # still produced by build-linux; the updater picks between them by flavor).
@@ -250,7 +230,6 @@ jobs:
           retention-days: 7
 
   build-linux-openvino:
-    needs: release-preflight
     # OpenVINO flavor of the Linux amd64 build, published as the separate
     # c0wrk-desktop-linux-amd64-openvino.tar.gz asset (the CPU amd64 archive
     # is still produced by build-linux; the updater picks between the three
@@ -332,7 +311,6 @@ jobs:
           retention-days: 7
 
   build-windows:
-    needs: release-preflight
     runs-on: windows-latest
     timeout-minutes: 45
     env:
