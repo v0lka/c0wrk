@@ -185,7 +185,7 @@ func TestOptimizePromptGatesBeforeTheServiceBudget(t *testing.T) {
 	f.configMu.Unlock()
 
 	start := time.Now()
-	if _, err := f.OptimizePrompt("make this prompt better"); err != nil {
+	if _, err := f.OptimizePrompt("make this prompt better", ""); err != nil {
 		t.Fatalf("OptimizePrompt: %v", err)
 	}
 	elapsed := time.Since(start)
@@ -582,7 +582,7 @@ func TestOptimizePromptGateFollowsThePins(t *testing.T) {
 	}
 	mock.mu.Unlock()
 
-	if _, err := f.OptimizePrompt("make this better"); err != nil {
+	if _, err := f.OptimizePrompt("make this better", ""); err != nil {
 		t.Fatalf("OptimizePrompt: %v", err)
 	}
 	if mock.optimizePromptCalls != 1 {

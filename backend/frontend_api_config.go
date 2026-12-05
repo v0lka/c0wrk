@@ -477,6 +477,11 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		}
 	}
 
+	if err := candidate.ValidateOpenCodeGoModelIDs(); err != nil {
+		f.configMu.Unlock()
+		return fmt.Errorf("invalid LLM configuration: %w", err)
+	}
+
 	kimiRegionChanged := kimiAuthRegionOrGlobal(previous.Kimi.Auth.Region) != candidate.Kimi.Auth.Region
 	f.config.LLM = candidate
 	if kimiRegionChanged {
@@ -2017,16 +2022,18 @@ func (f *FrontendAPI) ListProviderModels(req ListProviderModelsRequest) (Provide
 		return ProviderModelsResponse{}, err
 	}
 	resp := ProviderModelsResponse{Models: listing.Models}
-	if len(listing.Metadata) > 0 {
-		resp.Metadata = make(map[string]ModelMetadataInfo, len(listing.Metadata))
+	if len(listing.Metadata) > 0 || len(listing.ProtocolHints) > 0 {
+		resp.Metadata = make(map[string]ModelMetadataInfo, len(listing.Metadata)+len(listing.ProtocolHints))
 		for _, name := range listing.Models {
-			meta, ok := listing.Metadata[strings.ToLower(name)]
-			if !ok {
+			meta, detected := listing.Metadata[strings.ToLower(name)]
+			protocol, hinted := listing.ProtocolHints[name]
+			if !detected && !hinted {
 				continue
 			}
 			info := ModelMetadataInfo{
 				ContextWindow: meta.ContextWindow,
 				OutputLimit:   meta.OutputLimit,
+				Protocol:      string(protocol),
 			}
 			if meta.Capabilities != nil {
 				caps := *meta.Capabilities
@@ -2284,6 +2291,7 @@ func (f *FrontendAPI) GetModelConfig(model string) (ModelConfigResponse, error) 
 		}
 		if override.Protocol != "" {
 			resp.Protocol = override.Protocol
+			resp.HasProtocolOverride = true
 		}
 		if override.Capabilities != nil {
 			resp.Capabilities = *override.Capabilities
@@ -2305,13 +2313,8 @@ func (f *FrontendAPI) GetBuiltinModelNames() []string {
 	return llm.BuiltInModelNames("")
 }
 
-// SetModelConfig persists per-model overrides from the Configure dialog.
-// Only fields differing from the built-in default are stored (others take
-// their "inherit" sentinel; when everything matches, the entry is dropped —
-// specs/domains/llm-providers.md, resolution tiers). request_timeout
-// (ADR-071), which the dialog does not own, is carried through untouched.
-// The change is persisted and the router rebuilt; enum fields are validated
-// against the curated sets (the backend is the enforcement boundary).
+// SetModelConfig persists per-model overrides and rebuilds the router.
+// See specs/domains/llm-providers.md for the Configure dialog's save contract.
 func (f *FrontendAPI) SetModelConfig(model string, req ModelConfigRequest) error {
 	f.configMu.Lock()
 	defer f.configMu.Unlock()
@@ -2359,11 +2362,9 @@ func (f *FrontendAPI) SetModelConfig(model string, req ModelConfigRequest) error
 		defCaps = *defMeta.Capabilities
 	}
 
-	// Record the "inherit" sentinel for any field matching the built-in
-	// default: the override stays partial and unset fields inherit from the
-	// tiers below (specs/domains/llm-providers.md, resolution tiers).
+	// Protocol already carries its own inherit sentinel; equality is not inheritance.
 	var newCW, newOL int
-	var newTok, newFam, newProto string
+	var newTok, newFam string
 	var newCaps *llm.ModelCapabilities
 
 	if req.ContextWindow != defMeta.ContextWindow {
@@ -2378,36 +2379,39 @@ func (f *FrontendAPI) SetModelConfig(model string, req ModelConfigRequest) error
 	if req.Family != defMeta.Family {
 		newFam = req.Family
 	}
-	if req.Protocol != string(defMeta.Protocol) {
-		newProto = req.Protocol
-	}
 	if req.Capabilities != nil && *req.Capabilities != defCaps {
 		newCaps = req.Capabilities
 	}
 
-	if f.config.LLM.Models == nil {
-		f.config.LLM.Models = make(map[string]config.ModelOverride)
+	candidate := f.config.LLM
+	candidate.Models = maps.Clone(candidate.Models)
+	if candidate.Models == nil {
+		candidate.Models = make(map[string]config.ModelOverride)
 	}
 
 	// The dialog has no editor for request_timeout (ADR-071) — a hand-edited
 	// key the rebuilt entry must carry through untouched, or an all-defaults
 	// save would delete the whole entry.
-	existing := f.config.LLM.Models[model]
+	existing := candidate.Models[model]
 
-	if newCW == 0 && newOL == 0 && newTok == "" && newFam == "" && newProto == "" && newCaps == nil && existing.RequestTimeout == 0 {
-		delete(f.config.LLM.Models, model)
+	if newCW == 0 && newOL == 0 && newTok == "" && newFam == "" && req.Protocol == "" && newCaps == nil && existing.RequestTimeout == 0 {
+		delete(candidate.Models, model)
 	} else {
-		f.config.LLM.Models[model] = config.ModelOverride{
+		candidate.Models[model] = config.ModelOverride{
 			ContextWindow:  newCW,
 			OutputLimit:    newOL,
 			TokenizerType:  newTok,
 			Family:         newFam,
-			Protocol:       newProto,
+			Protocol:       req.Protocol,
 			Capabilities:   newCaps,
 			RequestTimeout: existing.RequestTimeout,
 		}
 	}
 
+	if err := candidate.ValidateOpenCodeGoModelIDs(); err != nil {
+		return fmt.Errorf("invalid model configuration: %w", err)
+	}
+	f.config.LLM.Models = candidate.Models
 	if err := f.persistConfig(); err != nil {
 		return fmt.Errorf("failed to persist model config: %w", err)
 	}

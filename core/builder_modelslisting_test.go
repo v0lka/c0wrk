@@ -52,7 +52,7 @@ func TestListProviderModels_OpenAIDetectorMetadata(t *testing.T) {
 	// limit.context 200000 / limit.output 32000). plain-chat matches no
 	// detector and must carry no metadata.
 	v1Body := `{"data":[
-		{"id":"deepseek-v4","object":"model","max_model_len":512000},
+		{"id":"deepseek-v4","object":"model","max_model_len":512000,"api":{"responses":{}}},
 		{"id":"deepseek-v4","object":"model","max_model_len":999},
 		` + aggregatorListingEntry + `,
 		{"id":"plain-chat","object":"model"}
@@ -77,6 +77,9 @@ func TestListProviderModels_OpenAIDetectorMetadata(t *testing.T) {
 	}
 	if ds.ContextWindow != 512000 {
 		t.Errorf("metadata[deepseek-v4].context_window = %d, want 512000 (first listing wins)", ds.ContextWindow)
+	}
+	if ds.Protocol != "" {
+		t.Errorf("metadata[deepseek-v4].protocol = %q, want no protocol hint for a non-Go listing", ds.Protocol)
 	}
 	if ds.OutputLimit != 0 {
 		t.Errorf("metadata[deepseek-v4].output_limit = %d, want 0 (the listing declared none; the clamp lives in the probe caller)", ds.OutputLimit)

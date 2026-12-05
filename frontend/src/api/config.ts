@@ -39,6 +39,7 @@ function isModelConfigResponse(v: unknown): v is ModelConfigResponse {
     && typeof o.default_protocol === 'string'
     && isModelCapabilities(o.default_capabilities)
     && typeof o.has_override === 'boolean'
+    && (o.has_protocol_override === undefined || typeof o.has_protocol_override === 'boolean')
 }
 
 /** Guard for the GetBuiltinModelNames response: a plain array of non-empty

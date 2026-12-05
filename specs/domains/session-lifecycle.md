@@ -1248,6 +1248,8 @@ A session can be deep-copied into an independent fork. The fork keeps the full
 conversation and task history but starts with fresh runtime accounting; it
 shares no rows with the original.
 
+Creation and restoration bind the session router to the dialogue’s durable ID. A restored dialogue therefore reuses its [OpenCode Go identity](llm-providers.md#opencode-go); a new dialogue or fork uses the new session row’s ID, independently of any copied history. No additional identity field is persisted.
+
 ```
 User clicks Fork (GitFork icon) in SessionSelector on a session item
   → Frontend: forkSession(id) → RPC ForkSession

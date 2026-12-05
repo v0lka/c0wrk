@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -494,6 +495,11 @@ func (b *OrchestratorBuilder) Build(
 		b.log().Warn("build waited for async init", "elapsed_ms", waitElapsed.Milliseconds())
 	}
 
+	routerCtx := context.Background()
+	if source, ok := emitter.(interface{ SessionID() string }); ok {
+		routerCtx = WithOpenCodeGoSession(routerCtx, source.SessionID())
+	}
+
 	// Wrap emitter with logging
 	emitter = NewLoggingEmitter(emitter, logger)
 
@@ -505,7 +511,7 @@ func (b *OrchestratorBuilder) Build(
 	if cfg.Timeouts.AdaptiveBudgetEnabled {
 		budgetTable = llmbudget.NewBudgetTable()
 	}
-	llmRouter, modelReg, err := b.buildRouter(context.Background(), cfg, budgetTable)
+	llmRouter, modelReg, err := b.buildRouter(routerCtx, cfg, budgetTable)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build LLM router: %w", err)
 	}
@@ -1265,15 +1271,12 @@ func (b *OrchestratorBuilder) commitMessageParse(providerName, diff string) ones
 	}
 }
 
-// ProviderModelsListing is one provider's fetched model listing: deduplicated
-// model names plus whatever rich metadata the detector chain parsed from the
-// same raw entries. Metadata is keyed by lowercased model id; models absent
-// from the map had no detector match and fall back to catalog/factory defaults
-// downstream (specs/domains/llm-providers.md, "Detector chain"). The listing
-// is display/prefill data for the settings UI — it is never auto-persisted.
+// ProviderModelsListing is display/prefill data for the settings UI.
+// See specs/domains/llm-providers.md.
 type ProviderModelsListing struct {
-	Models   []string
-	Metadata map[string]llm.ModelMetadata
+	Models        []string
+	Metadata      map[string]llm.ModelMetadata // Detector metadata keyed by lowercased ID.
+	ProtocolHints map[string]llm.APIProtocol   // OpenCode Go hints keyed by exact ID.
 }
 
 // ListProviderModels returns a provider's model listing for the settings UI:
@@ -1345,23 +1348,32 @@ func (b *OrchestratorBuilder) fetchProviderModels(ctx context.Context, provider 
 			// actionable, unlike the best-effort lazy probe. The user-attended surface
 			// also carries the wider settingsListingTimeout per leg — the session-path
 			// 3s probe budget must not decide a settings click's fate.
-			entries, metadata, err := fetchListingEntries(ctx, baseURL, apiKey, "", llmtls.DirectDialClient(proxyClient, dialPolicy(proxyClient, bypass, baseURL), pc.TLSFingerprint, log), log, true, settingsListingTimeout)
-			if err != nil && len(entries) == 0 {
-				return ProviderModelsListing{}, err
+			client := llmtls.DirectDialClient(proxyClient, dialPolicy(proxyClient, bypass, baseURL), pc.TLSFingerprint, log)
+			var entries []rawModelEntry
+			var listing ProviderModelsListing
+			var err error
+			if isOpenCodeGoBaseURL(baseURL) {
+				entries, listing.ProtocolHints, err = fetchOpenCodeGoCatalog(ctx, apiKey, client, settingsListingTimeout)
+				if err != nil {
+					return ProviderModelsListing{}, err
+				}
+				listing.Metadata = detectListingMetadata(entries)
+			} else {
+				entries, listing.Metadata, err = fetchListingEntries(ctx, baseURL, apiKey, "", client, log, true, settingsListingTimeout)
+				if err != nil && len(entries) == 0 {
+					return ProviderModelsListing{}, err
+				}
+				if err != nil {
+					log.Warn("provider model listing fallback leg failed; serving native listing entries",
+						"base_url", baseURL, "error", err)
+				}
 			}
-			if err != nil {
-				// The native leg served entries while the strict fallback leg
-				// failed; the listing is usable, so serve it and keep the
-				// failed leg visible.
-				log.Warn("provider model listing fallback leg failed; serving native listing entries",
-					"base_url", baseURL, "error", err)
-			}
-			names := make([]string, 0, len(entries))
+			listing.Models = make([]string, 0, len(entries))
 			for _, e := range entries {
-				names = append(names, e.ID)
+				listing.Models = append(listing.Models, e.ID)
 			}
-			sort.Strings(names)
-			return ProviderModelsListing{Models: names, Metadata: metadata}, nil
+			sort.Strings(listing.Models)
+			return listing, nil
 		case "anthropic":
 			baseURL := cfg.ExpandEnvVars(pc.BaseURL)
 			// Fixed "anthropic" provider (no BaseURL): built-in Claude list. An
@@ -1910,13 +1922,19 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	// Non-nil exactly when the proxy is effective (proxy.BuildClient rule); the bypass
 	// matcher re-arms the pin for bypassed hosts (ADR-054). One per build, read-only after.
 	bypass := proxy.NewBypassMatcher(cfg.Proxy.BypassList)
+	goSessionID := openCodeGoSessionFromContext(ctx)
+	makeEntry := func(name string, pc BuilderProviderConfig) llm.ProviderEntry {
+		entry := providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, embedded, budget, subscription, cfg.ExpandEnvVars, b.log(), b)
+		configureOpenCodeGoEntry(&entry, llmClient, pc.SubscriptionAuth, goSessionID)
+		return entry
+	}
 	providerOrder := []string{"anthropic", "chatgpt", "kimi"}
 	for _, name := range providerOrder {
 		pc, ok := cfg.LLM.ProviderConfigs[name]
 		if !ok || len(pc.Models) == 0 {
 			continue
 		}
-		providers = append(providers, providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, embedded, budget, subscription, cfg.ExpandEnvVars, b.log(), b))
+		providers = append(providers, makeEntry(name, pc))
 	}
 	// Also include any providers not in the standard order (e.g. future additions).
 	// Collect unknown names and iterate in sorted order for determinism.
@@ -1930,7 +1948,11 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	sort.Strings(unknown)
 	for _, name := range unknown {
 		pc := cfg.LLM.ProviderConfigs[name]
-		providers = append(providers, providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, embedded, budget, subscription, cfg.ExpandEnvVars, b.log(), b))
+		providers = append(providers, makeEntry(name, pc))
+	}
+
+	if err := ValidateOpenCodeGoModelIDs(providers, slices.Sorted(maps.Keys(overrides))); err != nil {
+		return nil, nil, err
 	}
 
 	// Model Profiles context-management override: keeps the router's token
@@ -1961,6 +1983,17 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	}
 
 	return llmRouter, modelRegistry, nil
+}
+
+func configureOpenCodeGoEntry(entry *llm.ProviderEntry, sharedClient *http.Client, subscriptionAuth bool, sessionID string) {
+	if entry.ProviderType != "openai" || subscriptionAuth || !isOpenCodeGoBaseURL(entry.BaseURL) {
+		return
+	}
+	client := entry.HTTPClient
+	if client == nil {
+		client = sharedClient
+	}
+	entry.HTTPClient = openCodeGoClient(client, sessionID)
 }
 
 // applyProviderOutputReserves seeds ModelMetadata.OutputLimit for every model served by
@@ -2064,7 +2097,7 @@ func (b *OrchestratorBuilder) buildLocalModelProbe(cfg *BuilderConfig, registry 
 			return
 		}
 		baseURL, apiKey, tlsFingerprint, ok := lookupOpenAIProviderBaseURL(cfg, model, expand)
-		if !ok {
+		if !ok || isOpenCodeGoBaseURL(baseURL) {
 			return
 		}
 		// Per-provider TLS override under the proxy-wins rule
@@ -2673,7 +2706,7 @@ func (c *judgeDumpCaller) Call(ctx context.Context, req llm.ChatRequest) (*llm.C
 			caller = sdkagent.NewDumpCaller(caller, dw, c.logger)
 		}
 	}
-	return caller.Call(ctx, req)
+	return caller.Call(withOpenCodeGoOperation(ctx), req)
 }
 
 // ActiveModel forwards the router's active model (composite id).

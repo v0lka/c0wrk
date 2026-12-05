@@ -3085,7 +3085,7 @@ func (m *Manager) maybeSpawnTitleGeneration(session *Session, id, text string, p
 		if dumpFile != nil {
 			ctx = agent.WithDumpWriter(ctx, dumpFile)
 		}
-		title := titleGen.Generate(ctx, text, activeSkills)
+		title := titleGen.Generate(ContextWithSessionID(ctx, id), text, activeSkills)
 		if title == "" {
 			return
 		}
