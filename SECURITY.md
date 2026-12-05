@@ -130,6 +130,8 @@ The flow-based network verdicts ([ADR-057](./specs/decisions/057-flow-based-netw
 
 These are inherent architectural trade-offs the design knowingly accepts — not compliance gaps.
 
+**Research and Specs task launch.** An explicit click on an enabled prompt action in Research (including Papers) or Specs submits the prompt immediately, without a preview or a second confirmation. This includes Specs prompts declared by the repository's `.c0wrk/specs.yaml`. Under c0wrk's current single-operator threat model this is an intentional UX decision, not a vulnerability: the click initiates the task but does not approve any tool call or grant additional permissions. Repository content remains untrusted, and the normal tool-policy, judge, and confirmation pipeline still governs the resulting actions.
+
 | Risk                                                                  | Severity | Mitigation / Rationale                                                                                                        |
 | --------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | Agent runs under the user's own OS credentials (no sandbox/tenant isolation) | High     | Accepted: c0wrk is a single-user local desktop tool. The tool-policy pipeline + confirmation gates bound the agent's *latitude*, not the OS-level *reach* (least agency, not least privilege). |

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The Specs subsystem answers one question per workspace: WHICH spec-driven-development framework is installed here, and what does its tree look like? It recognises frameworks from the agent skills their own `init` installs, renders the active one through its declarative DSL ([sdd-dsl.md](sdd-dsl.md)) and shows the result in the single Specs sidebar panel — a header with the integrity badge and framework-neutral counts, a framework selector when several frameworks are recognised, the quick-actions row, the declared view sections and the findings list — where every mutating gesture previews its framework-declared prompt verbatim in the panel's dispatch dialog and, on confirm, dispatches a DECLARED skill into the chat — and nothing is ever written by c0wrk. c0wrk ships no skillset of its own: a workspace's SDD skills are ordinary agent-skill data ([ADR-126](../decisions/126-sdd-framework-dsl.md)).
+The Specs subsystem answers one question per workspace: WHICH spec-driven-development framework is installed here, and what does its tree look like? It recognises frameworks from the agent skills their own `init` installs, renders the active one through its declarative DSL ([sdd-dsl.md](sdd-dsl.md)) and shows the result in the single Specs sidebar panel — a header with the integrity badge and framework-neutral counts, a framework selector when several frameworks are recognised, the quick-actions row, the declared view sections and the findings list — where every enabled task gesture submits its framework-declared prompt and activates its DECLARED skill in the chat on click — and nothing is ever written by c0wrk. c0wrk ships no skillset of its own: a workspace's SDD skills are ordinary agent-skill data ([ADR-126](../decisions/126-sdd-framework-dsl.md)).
 
 ## Key Files
 
@@ -102,11 +102,8 @@ Human gestures
      `fix-findings` action; each finding card's fix badge -> the same action
      scoped to that single finding; a framework declaring no such action
      keeps both badges INERT (never a button)
-  -> All three mutating gestures park in ONE preview gate first
-     (`SpecsPanel`'s dispatch dialog): the DECLARED prompt is shown verbatim
-     — it is repository-authored content, not UI copy — and only the
-     dialog's confirm sends it through `useSpecsDispatch`; cancel, Esc or
-     the overlay drops it and nothing reaches the chat
+  -> Every enabled task gesture submits immediately through
+     `useSpecsDispatch`, without a prompt preview or confirmation dialog
   -> The findings copy button (the shared CopyIconButton -> useCopyFlash ->
      clipboardSetText path) -> the card's findingLine verbatim, the exact
      bullet the single-finding fix prompt carries
@@ -132,13 +129,13 @@ Human gestures
 - Every DTO collection and every counts map is non-nil on the wire (empty `[]`/`{}`, never `null`); `SpecsStatus` normalizes `[]`, `null` and missing alike, drops malformed entries per-entry and recomputes the counts from the normalized collections, so badges always agree with the rendered lists.
 - Findings exist only because a DECLARED check failed; the set, the keys, the messages and the severities belong to the active framework's document. A finding's `kind` and `severity` travel as open strings — an unknown kind keeps its own humanized label (rendered from the declared `message` when the document carries one) and no finding is dropped for a value the frontend does not recognise.
 - A mutating gesture is a declared action with a `skill`; the panel never invents one, never writes the tree, and an action whose `requires` are unmet renders inert with a reason instead of disappearing (an unknown requirement token fails closed to unavailable).
-- Every gesture that dispatches goes through two gates: the panel's dispatch dialog first (the DECLARED prompt verbatim, sent on confirm — a repo-authored prompt never enters the chat unseen), then the single send path (`useSpecsDispatch` → `sendMessage` with the skill in the `activeSkills` slot); a dispatch failure lands on the panel's own error banner, not a global toast, and Shift dispatches into a new session.
+- Every enabled task gesture uses the single send path (`useSpecsDispatch` → `sendMessage` with the skill in the `activeSkills` slot) on click, without a preview or confirmation. A dispatch failure lands on the panel's own error banner, not a global toast, and Shift dispatches into a new session.
 - The tab strip's answer precedes the panel: `sddStore` holds the framework projection fed by the panel's parse (no second fetch, no second parse), and before a project's first answer the tab stays visible — unknown is not absent. A remembered Specs tab falls back to the layout's primary tab when the gate is off or nothing is detected (the indexing and research gates' contract).
 - `specsStore` fetches are last-write-wins by initiation order and stamped with the (project, session) pair read at fetch start; a failed fetch keeps the previous status and records the error; a same-(project, session) refetch keeps the previous status rendered (no flicker).
 - The panel refreshes on mount (tab activation), on an active-session switch, on `workspace:tree_changed` scoped to the active root, and on the header's manual refresh — all through the same fetch funnel; there is no `specs:*` event and no refresh-specific RPC.
 - Decision documents' `date` is derived from git history in the backend AFTER the pure parse (one bounded `git log --diff-filter=A` call, skipped when no document's declared concept classifies it as a decision (concept kind `decision`)), in the workspace the tree was parsed in; it is never written into the documents, and a non-git workspace, a missing git binary, an unborn HEAD or any git error leaves dates absent while the RPC still succeeds (Debug-only logging).
 - `GetSpecsStatus` requires a real project: the No Project pseudo-project returns the neutral `present=false` DTO (the defensive contract — the tab strip and the panel are not rendered in CHAT mode), and only a transport-level problem (unknown project, uninitialized subsystem) is a Go error. An unparseable workspace degrades to detected-but-empty with a warning.
-- The project-scoped DSL file is untrusted-adjacent input: strict validation, workspace-contained reads, no execution — a declared action's prompt only reaches the model after the user has seen it verbatim in the panel's dispatch dialog and confirmed the send, and the dispatched task still runs through the ordinary policy/judge/confirmation pipeline ([sdd-dsl.md](sdd-dsl.md) § Security Model).
+- The project-scoped DSL file is untrusted-adjacent input: strict validation, workspace-contained reads, no execution — an enabled action's prompt reaches the model only after an explicit user click. The dispatched task still runs through the ordinary policy/judge/confirmation pipeline ([sdd-dsl.md](sdd-dsl.md) § Security Model; [SECURITY.md](../../SECURITY.md) § Known Risks & Accepted Trade-offs).
 - `specs.enabled` is a PURE visibility gate: `SetSpecsEnabled` persists (a failed write rolls the in-memory value back; a same-value request is a no-op), announces `config:updated`, and touches nothing on disk. Recognition, the DSL files, the roots and the read RPCs are unaffected by the toggle.
 - This repository's own `specs/decisions/` tree carries a hard version of three of its own declared checks: `internal/specslint`'s `TestADRNumberingContract` runs in the default Go suite and fails on a file that is neither `NNN-slug.md` nor `_template.md`, on a missing `_template.md`, on a first line that is not an `# ADR-NNN:` heading, on an H1 number disagreeing with the file name's, and on one NNN claimed by two files.
 

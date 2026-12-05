@@ -1,11 +1,3 @@
-// The one send path of the Specs panel, reached only AFTER its preview gate:
-// SpecsPanel parks every mutating gesture (quick-actions row, node actions,
-// findings badge, empty state's CTA) in its dispatch dialog, which shows the
-// framework-declared prompt verbatim and calls this hook on confirm — a
-// repo-authored prompt never enters the chat unseen. The gesture activates a
-// DECLARED skill of the active framework (the panel never writes to the tree
-// itself).
-
 import { useCallback } from 'react'
 import { useMessageSender } from '@/hooks/useMessageSender'
 import { useSpecsStore } from '@/stores/specsStore'

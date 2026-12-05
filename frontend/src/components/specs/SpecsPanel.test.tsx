@@ -85,12 +85,6 @@ function text(): string {
   return container?.textContent ?? ''
 }
 
-// The dispatch preview dialog portals to document.body (Radix), so its nodes
-// are looked up at the document level, not inside the render container.
-function dialogEl(testId: string): HTMLElement | null {
-  return document.body.querySelector(`[data-testid="${testId}"]`)
-}
-
 function fireTreeChanged(...data: unknown[]): void {
   for (const handler of eventHandlers.get('workspace:tree_changed') ?? []) handler(...data)
 }
@@ -285,50 +279,40 @@ describe('SpecsPanel — declared render model', () => {
       all('specs-node-action')[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
 
-    // The dispatch GATE: the framework-declared prompt is previewed verbatim
-    // and NOTHING is sent until the dialog confirms — the prompt is repo
-    // content (specs.yaml), not UI copy, and must not enter the chat unseen.
-    expect(sendMock).not.toHaveBeenCalled()
-    expect(dialogEl('specs-dispatch-prompt')?.textContent).toBe(
+    expect(sendMock).toHaveBeenCalledExactlyOnceWith(
       'Update specs/decisions/001-one.md (001-one.md).',
+      ['vibespec-update'],
+      undefined, undefined, undefined,
+      { newSession: false },
     )
-    act(() => {
-      dialogEl('specs-dispatch-confirm')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-
-    const args = sendMock.mock.calls[0] as unknown[]
-    expect(args[0]).toBe('Update specs/decisions/001-one.md (001-one.md).')
-    expect(args[1]).toEqual(['vibespec-update'])
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   })
 
-  it('keeps a cancelled gesture out of the chat entirely', async () => {
+  it('dispatches a Shift-clicked quick action directly into a new session', async () => {
     getSpecsStatusMock.mockResolvedValue(
       statusWithSections({
-        actions: [
-          makeAction({ kind: 'update', label: 'Update', skill: 'vibespec-update', prompt: 'Update {path}.', concept: 'decision', requires: ['root', 'concept:decision'] }),
-        ],
+        actions: [makeAction({ kind: 'check', skill: 'vibespec-check', prompt: 'Check the tree.' })],
       }),
     )
 
     await renderPanel()
 
     act(() => {
-      all('specs-node-action')[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-    expect(dialogEl('specs-dispatch-prompt')).not.toBeNull()
-
-    act(() => {
-      dialogEl('specs-dispatch-cancel')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      query('specs-quick-action')?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
     })
 
-    expect(sendMock).not.toHaveBeenCalled()
-    expect(dialogEl('specs-dispatch-prompt')).toBeNull()
+    expect(sendMock).toHaveBeenCalledExactlyOnceWith(
+      'Check the tree.',
+      ['vibespec-check'],
+      undefined, undefined, undefined,
+      { newSession: true },
+    )
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   })
 
   it('reports a failed dispatch on the specs panel error banner with the skill named', async () => {
     // A rejecting sender (e.g. the splash-race session auto-create failure)
-    // must degrade to the store's error banner — naming the skill — after the
-    // preview was confirmed, and never crash the click.
+    // must degrade to the store's error banner — naming the skill.
     sendMock.mockRejectedValueOnce(new Error('session gone'))
     getSpecsStatusMock.mockResolvedValue(
       statusWithSections({
@@ -342,9 +326,6 @@ describe('SpecsPanel — declared render model', () => {
 
     act(() => {
       all('specs-node-action')[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-    act(() => {
-      dialogEl('specs-dispatch-confirm')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
     await flush()
 
@@ -509,11 +490,8 @@ describe('SpecsPanel — findings gesture gating (AC5)', () => {
       badge?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
 
-    // Same preview gate: nothing sends until the dialog confirms.
-    expect(sendMock).not.toHaveBeenCalled()
-    act(() => {
-      dialogEl('specs-dispatch-confirm')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
 
     const args = sendMock.mock.calls[0] as unknown[]
     expect(args[1]).toEqual(['vibespec-update'])

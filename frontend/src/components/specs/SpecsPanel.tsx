@@ -10,7 +10,7 @@
 // Reads open in the file viewer; every mutating gesture dispatches a DECLARED
 // skill. The panel never writes to the tree itself.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect } from 'react'
 import { AlertCircle, Info } from 'lucide-react'
 import { subscribe } from '@/api/runtime'
 import { useProjectStore } from '@/stores/projectStore'
@@ -18,15 +18,6 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useSpecsStore } from '@/stores/specsStore'
 import { useSddStore } from '@/stores/sddStore'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
-import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { SpecsHeader } from './SpecsHeader'
 import { SpecsQuickActions } from './SpecsQuickActions'
 import { SpecsEmptyState } from './SpecsEmptyState'
@@ -94,7 +85,7 @@ export function SpecsPanel() {
   const sddProjectId = useSddStore((s) => s.projectId)
   const sddActiveId = useSddStore((s) => s.activeId)
   const switching = useSddStore((s) => s.switching)
-  const dispatch = useSpecsDispatch()
+  const onDispatch = useSpecsDispatch()
 
   // Mount / project switch / session switch: the initial parse. The backend
   // resolves the fetch against the ACTIVE session's workspace, so a session
@@ -156,13 +147,13 @@ export function SpecsPanel() {
         store.status === null
       )
         return
-      const pending = findingsFixDispatch(
+      const action = findingsFixDispatch(
         findingsFixAction(store.status.actions),
         store.status.findings,
       )
-      if (pending !== null) setPendingDispatch({ dispatch: pending, newSession })
+      if (action !== null) onDispatch(action, newSession)
     },
-    [projectId, sessionId],
+    [projectId, sessionId, onDispatch],
   )
 
   // Manual refresh: the same refetch as the mount/tree_changed paths — a
@@ -179,28 +170,6 @@ export function SpecsPanel() {
     },
     [selectFramework],
   )
-
-  // Dispatch GATE: the prompt a gesture sends is DECLARED by framework
-  // documents — including a project's operator DSL (specs.yaml), which is
-  // repository content, not UI copy. Every mutating gesture therefore parks
-  // its dispatch here instead of sending straight away, and the dialog below
-  // shows the FULL prompt verbatim before it enters the chat as the user's
-  // own message; confirm sends, dismissing (cancel, Esc, overlay) drops it.
-  const [pendingDispatch, setPendingDispatch] = useState<{
-    dispatch: SpecsDispatch
-    newSession: boolean
-  } | null>(null)
-  const onDispatch = useCallback(
-    (pending: SpecsDispatch, newSession: boolean) =>
-      setPendingDispatch({ dispatch: pending, newSession }),
-    [],
-  )
-  const confirmDispatch = useCallback(() => {
-    if (pendingDispatch === null) return
-    const { dispatch: pending, newSession } = pendingDispatch
-    setPendingDispatch(null)
-    dispatch(pending, newSession)
-  }, [pendingDispatch, dispatch])
 
   // Defensive No-Project neutral render (the tab never mounts there).
   if (projectId === null) return null
@@ -290,49 +259,6 @@ export function SpecsPanel() {
           )}
         </>
       )}
-
-      {/* The preview gate (see pendingDispatch): the framework-declared prompt
-          is shown verbatim before it enters the chat as the user's message.
-          Radix closes on Esc and overlay through onOpenChange(false) — the
-          same dismiss path as the Cancel button. */}
-      <Dialog
-        open={pendingDispatch !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingDispatch(null)
-        }}
-      >
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle data-testid="specs-dispatch-title">
-              Run “{pendingDispatch?.dispatch.skill ?? ''}” in the chat?
-            </DialogTitle>
-            <DialogDescription>
-              This prompt is declared by the active framework&apos;s specification
-              documents. Review it — sending places it into the chat as your
-              message with the skill activated.
-            </DialogDescription>
-          </DialogHeader>
-          <pre
-            data-testid="specs-dispatch-prompt"
-            className="custom-scrollbar max-h-48 overflow-auto whitespace-pre-wrap rounded bg-secondary px-2 py-1.5 text-left text-xs text-foreground"
-          >
-            {pendingDispatch?.dispatch.prompt ?? ''}
-          </pre>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              data-testid="specs-dispatch-cancel"
-              onClick={() => setPendingDispatch(null)}
-            >
-              Cancel
-            </Button>
-            <Button type="button" data-testid="specs-dispatch-confirm" onClick={confirmDispatch}>
-              Send
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }
