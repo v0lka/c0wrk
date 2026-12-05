@@ -670,8 +670,8 @@ func (cs *corpusStore) open(ctx context.Context, key string, ef chromem.Embeddin
 	// over.
 	var v2Err error
 	gen, genManifest, genOK := readCurrentGeneration(cs.root)
-	nativePublication := corpusPublicationInfo(cs.root, gen, key, true)
-	legacyPublication := corpusPublicationInfo(cs.root, gen, key, false)
+	nativePublication := observeCorpusPublication(cs.root, gen, key, true)
+	legacyPublication := observeCorpusPublication(cs.root, gen, key, false)
 	// The snapshot-directory lexical leg the fallback below may resolve is
 	// servable only under a CURRENT-era generation: a foreign-era CURRENT
 	// (the fail-soft shape — ensureStoreGeneration refused the advance and

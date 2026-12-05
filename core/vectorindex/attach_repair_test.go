@@ -908,8 +908,11 @@ func TestAttachSnapshot_RebuildsAfterCorruptZapOpen(t *testing.T) {
 	if got := passes.value(); got != 2 {
 		t.Errorf("attach ran %d passes; want initial open and exactly one retry", got)
 	}
-	if n := logs.count("quarantining the affected store and retrying", "scope=corpus"); n != 1 {
-		t.Errorf("corpus quarantine-and-retry was logged %d times; want 1", n)
+	if n := logs.count("quarantining the affected store and retrying", "scope=corpus", "invalid zap v17 footer"); n != 1 {
+		t.Errorf("corpus quarantine-and-retry did not report the native footer damage exactly once (got %d)", n)
+	}
+	if n := logs.count("lexical index panic recovered", "op=open"); n != 0 {
+		t.Errorf("attach reached the leaking open panic %d times", n)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("quarantine did not remove the damaged lexical store: stat marker: %v", err)

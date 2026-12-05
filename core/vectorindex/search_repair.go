@@ -256,6 +256,16 @@ func (cs *corpusStore) blockDamagedOpen(key string, expected *CorpusHandle) bool
 	return true
 }
 
+func observeCorpusPublication(storage, generation, key string, native bool) os.FileInfo {
+	info := corpusPublicationInfo(storage, generation, key, native)
+	// Windows can defer resolving os.Stat's file ID until SameFile. Resolve
+	// it now so a later comparison cannot identify the replacement as the original.
+	if info != nil && os.SameFile(info, info) {
+		return info
+	}
+	return nil
+}
+
 func publicationReplaced(observed, current os.FileInfo) bool {
 	return current != nil && (observed == nil || !os.SameFile(observed, current))
 }

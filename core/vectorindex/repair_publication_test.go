@@ -50,6 +50,9 @@ func TestSearchRepair_AlternateCorpusPublicationSurvives(t *testing.T) {
 	if !pathExists(marker) {
 		t.Fatal("verdict from a native open removed a newer legacy publication marker")
 	}
+	if !svc.CorpusAttached() {
+		t.Fatal("stale verdict detached the native corpus")
+	}
 }
 
 func TestAttachView_DoesNotReuseRetiredCorpus(t *testing.T) {
