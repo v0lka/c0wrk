@@ -230,6 +230,14 @@ export function EmitSessionEvent(arg1) {
   return window['go']['desktop']['App']['EmitSessionEvent'](arg1);
 }
 
+export function ExportSession(arg1, arg2) {
+  return window['go']['desktop']['App']['ExportSession'](arg1, arg2);
+}
+
+export function ExportSessionToFile(arg1, arg2, arg3) {
+  return window['go']['desktop']['App']['ExportSessionToFile'](arg1, arg2, arg3);
+}
+
 export function Fetch(arg1, arg2) {
   return window['go']['desktop']['App']['Fetch'](arg1, arg2);
 }
@@ -546,8 +554,16 @@ export function HasDefaultModel() {
   return window['go']['desktop']['App']['HasDefaultModel']();
 }
 
+export function ImportSessionArchive(arg1, arg2, arg3) {
+  return window['go']['desktop']['App']['ImportSessionArchive'](arg1, arg2, arg3);
+}
+
 export function InitNotifications() {
   return window['go']['desktop']['App']['InitNotifications']();
+}
+
+export function InspectSessionArchive(arg1) {
+  return window['go']['desktop']['App']['InspectSessionArchive'](arg1);
 }
 
 export function InstallEmbeddedLLM() {
@@ -656,6 +672,10 @@ export function PickAttachmentFiles() {
 
 export function PickDirectory() {
   return window['go']['desktop']['App']['PickDirectory']();
+}
+
+export function PickSessionArchive() {
+  return window['go']['desktop']['App']['PickSessionArchive']();
 }
 
 export function PickStudyDocument() {
@@ -848,6 +868,10 @@ export function SendMessage(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9
 
 export function SendSystemNotification(arg1, arg2, arg3) {
   return window['go']['desktop']['App']['SendSystemNotification'](arg1, arg2, arg3);
+}
+
+export function SessionExportFileName(arg1) {
+  return window['go']['desktop']['App']['SessionExportFileName'](arg1);
 }
 
 export function SetActiveResearch(arg1, arg2) {

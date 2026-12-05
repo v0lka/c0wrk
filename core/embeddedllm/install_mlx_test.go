@@ -32,7 +32,7 @@ func TestLayoutMLXPaths(t *testing.T) {
 		t.Fatalf("NewLayout: %v", err)
 	}
 
-	if got, want := MLXRuntimeDirName(), "mtplx-"+MTPLXVersion; got != want {
+	if got, want := MLXRuntimeDirName(), "mtplx-"+currentMLXRuntimePinSet; got != want {
 		t.Fatalf("MLXRuntimeDirName = %q, want %q", got, want)
 	}
 	runtimeDir, err := layout.MLXRuntimeDir()

@@ -36,6 +36,8 @@ vi.mock('@/stores/goalStore', () => ({
 vi.mock('@/api', () => ({
   goal: { confirmGoal, cancelGoal },
 }))
+const openFile = vi.hoisted(() => vi.fn())
+vi.mock('@/stores/fileViewerStore', () => ({ useFileViewerStore: { getState: () => ({ openFile }) } }))
 vi.mock('@/api/runtime', () => ({ getApp: () => ({}) }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 
@@ -202,39 +204,90 @@ describe('GoalProposalPanel', () => {
     }
   })
 
-  it('settled approve card surfaces the verdict badge, reason, and clickable file evidence', () => {
-    act(() => { root.unmount() })
+  it('shows each explanation above its full reference in the expanded approved card', () => {
+    const path = `core/${'nested/'.repeat(140)}main.go`
+    const command = `go test -run ${'LongTest'.repeat(120)} ./...`
+    const reason = `The independent check passed.\n${'details'.repeat(140)}`
     useActiveGoal.mockReturnValue({
-      condition: 'ship it',
-      status: 'met',
-      turn: 3,
-      verdict: 'met',
-      reason: 'all green',
-      evidence: [
-        { type: 'file', ref: 'core/main.go', summary: 'the fix' },
-        { type: 'command', ref: 'go test ./...', summary: 'all pass' },
+      condition: 'ship it', status: 'met', turn: 3, verdict: 'met', verification: 'confirmed',
+      verificationReason: reason,
+      verificationEvidence: [
+        { type: 'file', ref: path, summary: 'Implementation inspected' },
+        { type: 'command', ref: command, summary: 'Regression test passed' },
       ],
     })
     const item = makeItem({})
     item.message.metadata = { request_id: 'req-1', resolved: true, decision: 'approve' }
-    const r = render(<GoalProposalPanel item={item} />)
+    act(() => { root.render(<GoalProposalPanel item={item} />) })
     try {
-      const text = r.container.textContent ?? ''
-      // Verdict badge + reason + evidence summary are surfaced.
-      expect(text).toContain('met')
-      expect(text).toContain('all green')
-      expect(text).toContain('the fix')
-      // The plain placeholder is replaced by the verdict body.
-      expect(text).not.toContain('Goal approved')
-      // File-typed evidence renders as a clickable FileLink (role=button, full
-      // path in the title hint), and the non-file evidence ref shows inline.
-      const fileLink = r.container.querySelector('[role="button"][title="core/main.go"]')
-      expect(fileLink).toBeTruthy()
-      expect(fileLink!.textContent).toContain('main.go')
-      expect(text).toContain('go test ./...')
+      const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
+      const list = container.querySelector('ul')!
+      expect(container.querySelector('p')?.textContent).toBe(reason)
+      expect(toggle.textContent).toBe('Evidence (2)')
+      expect(toggle.getAttribute('aria-controls')).toBe(list.id)
+      expect(list.hidden).toBe(true)
+      act(() => { toggle.click() })
+      expect(list.hidden).toBe(false)
+      expect(Array.from(list.querySelectorAll('li'), (entry) => Array.from(entry.children, (el) => el.textContent)))
+        .toEqual([['Implementation inspected', path], ['Regression test passed', command]])
+      expect(list.querySelector('code')?.textContent).toBe(command)
+      list.querySelector<HTMLElement>('[role="button"]')!.click()
+      expect(openFile).toHaveBeenCalledExactlyOnceWith(path)
     } finally {
       useActiveGoal.mockReturnValue(undefined)
-      act(() => { r.root.unmount() })
+      cleanup()
+    }
+  })
+
+  it.each([
+    { name: 'confirmed', verdict: 'met', label: 'Met', verificationReason: 'independent result', verificationEvidence: [{ type: 'file', ref: 'core/main.go', summary: 'the fix' }], expectedReason: 'independent result', expectedRef: 'core/main.go' },
+    { name: 'missing verifier fields', verdict: 'met', label: 'Met', verificationReason: '', verificationEvidence: undefined, expectedReason: 'agent result', expectedRef: 'go test ./...' },
+    { name: 'explicitly empty verifier evidence', verdict: 'met', label: 'Met', verificationReason: 'independent result', verificationEvidence: [], expectedReason: 'independent result', expectedRef: undefined },
+    { name: 'legacy partial', verdict: 'partial', label: 'Partial', expectedReason: 'agent result', expectedRef: 'go test ./...' },
+    { name: 'rejected', verdict: 'not_met', label: 'Not met', expectedReason: 'agent result', expectedRef: 'go test ./...' },
+    { name: 'blocked', verdict: 'blocked', label: 'Blocked', expectedReason: 'agent result', expectedRef: 'go test ./...' },
+  ])('settled card preserves verdict sources: $name', ({ verdict, label, verificationReason, verificationEvidence, expectedReason, expectedRef }) => {
+    useActiveGoal.mockReturnValue({
+      condition: 'ship it',
+      status: 'met',
+      turn: 3,
+      verdict,
+      reason: 'agent result',
+      evidence: [{ type: 'command', ref: 'go test ./...', summary: 'all pass' }],
+      verification: verdict === 'met' ? 'confirmed' : undefined,
+      verificationReason,
+      verificationEvidence,
+    })
+    const item = makeItem({})
+    item.message.metadata = { request_id: 'req-1', resolved: true, decision: 'approve' }
+    act(() => { root.render(<GoalProposalPanel item={item} />) })
+    try {
+      expect(container.textContent).toContain(label)
+      expect(container.textContent).not.toContain('attempt')
+      expect(container.textContent).not.toContain('Goal approved')
+      expect(container.querySelector('p')?.textContent).toBe(expectedReason)
+      expect(Boolean(container.querySelector('[aria-label="verified"]'))).toBe(verdict === 'met')
+      const list = container.querySelector('ul')
+      const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded]')
+      if (expectedRef === undefined) {
+        expect(list).toBeNull()
+        expect(toggle).toBeNull()
+      } else {
+        expect(list?.hidden).toBe(true)
+        expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+        expect(toggle?.textContent).toBe('Evidence (1)')
+        act(() => { toggle!.click() })
+        expect(toggle?.getAttribute('aria-expanded')).toBe('true')
+        expect(list?.hidden).toBe(false)
+        expect(list?.querySelector('[role="button"], code')?.textContent).toBe(expectedRef)
+        expect(list?.querySelectorAll('li')).toHaveLength(1)
+        act(() => { toggle!.click() })
+        expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+        expect(list?.hidden).toBe(true)
+      }
+    } finally {
+      useActiveGoal.mockReturnValue(undefined)
+      cleanup()
     }
   })
 })

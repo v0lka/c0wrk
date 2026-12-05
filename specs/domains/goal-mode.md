@@ -299,6 +299,18 @@ Both directives share the `{goal_condition}`/`{goal_verify_clause}`/`{reported_e
 
 **Configuration.** Two knobs: the **global on/off gate** `goal_loop.verification` (`independent` default | `off`), defined in `backend/config/config.go` (`GoalLoopConfig`), defaulted in `backend/config/defaults.go`, validated in `Validate`, surfaced at runtime as `GoalLoopSettings.Verification`; and the **per-goal `VerificationMode`** (`executable`/`re_derivation`), chosen at derivation, normalized by `goal.NormalizeVerificationMode`, and stored on `GoalState` — which only matters while the gate is `independent`. See [Budgets](#budgets) / [Configuration](#configuration).
 
+### Verdict Presentation
+
+The standalone `GoalVerdictBlock` in the chat feed and the verdict in the approved `GoalProposalPanel` use the shared `GoalVerdictView` (`frontend/src/components/chat/GoalVerdictView.tsx`). Both show a text status badge (`Met`, `Not met`, `Blocked`, `Partial`, or the existing verdict label in readable form) with an accent from the active theme. Only the standalone card shows the adjudicated attempt number. The reason is always visible when present, as full plain text with line breaks preserved, long tokens wrapped, and a bounded reading width.
+
+| Evidence state | Presentation |
+| -------------- | ------------ |
+| Missing or empty | The verdict has no evidence section. |
+| Non-empty, collapsed (default) | `Evidence (N)` shows the number of entries. Its button reports the expanded state and can be toggled by click or with the keyboard. |
+| Expanded | Entries are stacked vertically, each with its explanation first (when present) and full reference on a separate, wrapping line. File references use `FileLink` to open the existing file viewer; other references are plain text rendered as code. |
+
+The feed uses the structured verdict reason and evidence for both live and reloaded cards; an older history row without a reason uses the full message text. The approved goal card uses the goal snapshot: a confirmed verdict retains its verified marker and prefers the verifier's reason and evidence, falling back to the agent's reason if the verifier reason is empty and to the agent's evidence only if verifier evidence is absent. Disclosure state is local to the rendered card.
+
 ## Lifecycle States
 
 ```

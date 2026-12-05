@@ -231,15 +231,17 @@ func (m *Manager) reconcileTool(ctx context.Context, tool ToolSpec, installed, i
 		// .versions can outlive the binary (manual deletion) — verify on disk.
 		binPath := m.binaryPath(tool.Name, tool.Type)
 		if _, statErr := os.Stat(binPath); statErr == nil {
-			if tool.Type != StaticBinary || m.binaryVersionMatches(ctx, tool, binPath) {
+			var ready bool
+			if tool.Type == StaticBinary {
+				ready = m.binaryVersionMatches(ctx, tool, binPath)
+			} else {
+				ready = pythonVenvMatches(tool, m.PythonDir)
+			}
+			if ready {
 				m.Logger.Debug("tool already up-to-date", "tool", tool.Name, "version", tool.Version)
 				return status
 			}
-			// .versions can also mask a stale binary: a prior install short-
-			// circuited by InstallStaticBinary's destination-exists check left
-			// the old binary under the new version. A probe mismatch falls
-			// through to a reinstall; the old binary stays until secured.
-			m.Logger.Warn("fast-path version probe mismatch, reinstalling", "tool", tool.Name)
+			m.Logger.Warn("installed tool identity mismatch, reinstalling", "tool", tool.Name)
 		} else {
 			m.Logger.Warn("version file present but binary missing, re-installing", "tool", tool.Name)
 		}
@@ -292,7 +294,7 @@ func (m *Manager) NeedsInstall() ([]ToolSpec, error) {
 			continue
 		}
 		binPath := m.binaryPath(tool.Name, tool.Type)
-		if _, statErr := os.Stat(binPath); statErr != nil {
+		if _, statErr := os.Stat(binPath); statErr != nil || !pythonVenvMatches(tool, m.PythonDir) {
 			needed = append(needed, tool)
 		}
 	}
@@ -528,7 +530,9 @@ func (m *Manager) cleanupOldArchives(tool ToolSpec, cacheDir string) {
 func (m *Manager) installPython(ctx context.Context, tool ToolSpec) error {
 	// The attempt-start python_bootstrap report is installOne's, emitted
 	// before this call; the offline pass never reaches installPython at all.
-	m.removeStalePythonEnv(tool)
+	if err := m.removeStalePythonEnv(tool); err != nil {
+		return err
+	}
 	step := func(detail string) {
 		m.reportProgress(ToolProgress{Tool: tool.Name, Stage: StagePythonBootstrap, Detail: detail})
 	}
@@ -544,15 +548,16 @@ func (m *Manager) installPython(ctx context.Context, tool ToolSpec) error {
 // ride InstallPythonPackage's existence short-circuit past the upgrade (a
 // silent security gap). The uv-managed interpreter (python/install/) stays,
 // reinstalled idempotently.
-func (m *Manager) removeStalePythonEnv(tool ToolSpec) {
+func (m *Manager) removeStalePythonEnv(tool ToolSpec) error {
 	wrapperPath := m.binaryPath(tool.Name, tool.Type)
 	if err := os.Remove(wrapperPath); err != nil && !os.IsNotExist(err) {
-		m.Logger.Warn("failed to remove stale wrapper", "tool", tool.Name, "path", wrapperPath, "error", err)
+		return fmt.Errorf("remove stale wrapper for %q: %w", tool.Name, err)
 	}
 	venvDir := filepath.Join(m.PythonDir, "venv")
 	if err := os.RemoveAll(venvDir); err != nil {
-		m.Logger.Warn("failed to remove stale venv", "path", venvDir, "error", err)
+		return fmt.Errorf("remove stale venv: %w", err)
 	}
+	return nil
 }
 
 // removeStaleStaticBinary deletes the installed binary — only once the

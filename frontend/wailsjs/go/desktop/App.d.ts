@@ -3,6 +3,7 @@
 import {session} from '../models';
 import {backend} from '../models';
 import {project} from '../models';
+import {sessionexport} from '../models';
 import {workspace} from '../models';
 import {config} from '../models';
 import {desktop} from '../models';
@@ -123,6 +124,10 @@ export function DownloadUpdate():Promise<void>;
 export function DumpVectorIndexDiagnostics():Promise<backend.VectorIndexDiagnosticsDump>;
 
 export function EmitSessionEvent(arg1:session.Event):Promise<void>;
+
+export function ExportSession(arg1:string,arg2:sessionexport.Options):Promise<string>;
+
+export function ExportSessionToFile(arg1:string,arg2:sessionexport.Options,arg3:string):Promise<void>;
 
 export function Fetch(arg1:string,arg2:Array<string>):Promise<string>;
 
@@ -282,7 +287,11 @@ export function HardenGitRepo(arg1:string):Promise<void>;
 
 export function HasDefaultModel():Promise<boolean>;
 
+export function ImportSessionArchive(arg1:string,arg2:string,arg3:sessionexport.Options):Promise<backend.SessionImportResult>;
+
 export function InitNotifications():Promise<void>;
+
+export function InspectSessionArchive(arg1:string):Promise<backend.SessionArchiveInspect>;
 
 export function InstallEmbeddedLLM():Promise<void>;
 
@@ -337,6 +346,8 @@ export function PickAndImportThemes():Promise<Array<backend.ThemeImportResult>>;
 export function PickAttachmentFiles():Promise<Array<string>>;
 
 export function PickDirectory():Promise<string>;
+
+export function PickSessionArchive():Promise<string>;
 
 export function PickStudyDocument():Promise<string>;
 
@@ -433,6 +444,8 @@ export function SelectModelProfile(arg1:string):Promise<void>;
 export function SendMessage(arg1:string,arg2:string,arg3:Array<string>,arg4:Array<string>,arg5:Array<string>,arg6:string,arg7:string,arg8:boolean,arg9:string,arg10:boolean,arg11:boolean,arg12:string,arg13:backend.SessionWorkspaceChoice):Promise<void>;
 
 export function SendSystemNotification(arg1:string,arg2:string,arg3:Record<string, string>):Promise<void>;
+
+export function SessionExportFileName(arg1:string):Promise<string>;
 
 export function SetActiveResearch(arg1:string,arg2:string):Promise<backend.ResearchStatusDTO>;
 

@@ -326,7 +326,7 @@ make fetch-onnx-openvino   # OpenVINO EP flavor, Linux x64 only — additive plu
 
 `c0wrk` remains a single published Go module with no checked-in `go.work`, `go.work.sum`, or `replace` directive. For a fresh local c0wrk/fl1nt workspace, run `go work init . ../fl1nt` from the c0wrk repository root. Add `../flowsh` or `../sp4rk` with `go work use` only for a cycle involving that checkout.
 
-At the release point, publish Flowsh first if it changed, then publish fl1nt (advancing its Flowsh pin if needed). Run `make bump` to update c0wrk's `go.mod`/`go.sum` from the remote with `GOWORK=off` and verify the standalone module with `GOWORK=off` before release. See [ADR-143](specs/decisions/143-workspace-and-fl1nt-dependency-boundary.md).
+At the release point, publish Flowsh first if it changed, then publish fl1nt (advancing its Flowsh pin if needed). Run `make bump` to update c0wrk's `go.mod`/`go.sum` from the remote with `GOWORK=off` and verify the standalone module with `GOWORK=off` before release. See [ADR-144](specs/decisions/144-workspace-and-fl1nt-dependency-boundary.md).
 
 ### Frontend-only workflows
 

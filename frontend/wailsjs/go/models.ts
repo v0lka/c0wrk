@@ -2892,6 +2892,54 @@ export namespace backend {
 		    return a;
 		}
 	}
+	export class SessionArchiveInspect {
+	    schema_version: number;
+	    source_project_name: string;
+	    session_name: string;
+	    session_created_at: string;
+	    session_last_active_at: string;
+	    model: string;
+	    family: string;
+	    counts: Record<string, number>;
+	    options: sessionexport.Options;
+	    warnings?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionArchiveInspect(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.schema_version = source["schema_version"];
+	        this.source_project_name = source["source_project_name"];
+	        this.session_name = source["session_name"];
+	        this.session_created_at = source["session_created_at"];
+	        this.session_last_active_at = source["session_last_active_at"];
+	        this.model = source["model"];
+	        this.family = source["family"];
+	        this.counts = source["counts"];
+	        this.options = this.convertValues(source["options"], sessionexport.Options);
+	        this.warnings = source["warnings"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class SessionDeleteOptions {
 	    confirm_uncommitted_loss: boolean;
 	    unlock_locked_tree: boolean;
@@ -2904,6 +2952,20 @@ export namespace backend {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.confirm_uncommitted_loss = source["confirm_uncommitted_loss"];
 	        this.unlock_locked_tree = source["unlock_locked_tree"];
+	    }
+	}
+	export class SessionImportResult {
+	    session_id: string;
+	    warnings?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionImportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.session_id = source["session_id"];
+	        this.warnings = source["warnings"];
 	    }
 	}
 	export class SessionTokensResponse {
@@ -4559,6 +4621,39 @@ export namespace session {
 	    }
 	}
 	
+
+}
+
+export namespace sessionexport {
+	
+	export class Options {
+	    include_images: boolean;
+	    include_terminal: boolean;
+	    include_bookmarks: boolean;
+	    include_suggestions: boolean;
+	    include_dumps: boolean;
+	    include_temp: boolean;
+	    include_plans: boolean;
+	    include_logs: boolean;
+	    include_workspace: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Options(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.include_images = source["include_images"];
+	        this.include_terminal = source["include_terminal"];
+	        this.include_bookmarks = source["include_bookmarks"];
+	        this.include_suggestions = source["include_suggestions"];
+	        this.include_dumps = source["include_dumps"];
+	        this.include_temp = source["include_temp"];
+	        this.include_plans = source["include_plans"];
+	        this.include_logs = source["include_logs"];
+	        this.include_workspace = source["include_workspace"];
+	    }
+	}
 
 }
 

@@ -148,7 +148,7 @@ The identifier is derived from the repository's **absolute path**: replace every
 
 ## Things NOT to do
 
-- Don't commit `go.work`, `go.work.sum`, or a `replace` directive. For local c0wrk/fl1nt development, initialize a gitignored workspace at the c0wrk root with `go work init . ../fl1nt`. Add `../flowsh` or `../sp4rk` with `go work use` only for cycles involving that checkout. `go.mod` keeps the published fl1nt pin until release; follow the [contributor workflow](CONTRIBUTING.md#cross-repository-fl1nt-workflow) and verify the standalone build with `GOWORK=off`. See [ADR-143](specs/decisions/143-workspace-and-fl1nt-dependency-boundary.md).
+- Don't commit `go.work`, `go.work.sum`, or a `replace` directive. For local c0wrk/fl1nt development, initialize a gitignored workspace at the c0wrk root with `go work init . ../fl1nt`. Add `../flowsh` or `../sp4rk` with `go work use` only for cycles involving that checkout. `go.mod` keeps the published fl1nt pin until release; follow the [contributor workflow](CONTRIBUTING.md#cross-repository-fl1nt-workflow) and verify the standalone build with `GOWORK=off`. See [ADR-144](specs/decisions/144-workspace-and-fl1nt-dependency-boundary.md).
 - Don't add `vendor/` or change the module path.
 - Don't add a new frontend test framework; vitest is already configured. Add tests as `*.test.ts` alongside the source file.
 - Don't `go install` the ONNX runtime differently per-machine — always go through `make fetch-onnx` so `.cache/` stays consistent.

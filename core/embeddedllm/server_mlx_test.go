@@ -144,10 +144,11 @@ func TestLaunchSpecMLX(t *testing.T) {
 	// The recorded plan is the shape: its context is the window.
 	plan := MemoryPlan{ContextSize: 20480}
 	resolved, err := server.launchSpec(ctx, Manifest{
-		Engine:      EngineMTPLX,
-		ModelFile:   packDir,
-		ContextSize: 20480,
-		Plan:        &plan,
+		Engine:        EngineMTPLX,
+		RuntimePinSet: currentMLXRuntimePinSet,
+		ModelFile:     packDir,
+		ContextSize:   20480,
+		Plan:          &plan,
 	}, 18432)
 	if err != nil {
 		t.Fatalf("launchSpec: %v", err)
@@ -165,9 +166,10 @@ func TestLaunchSpecMLX(t *testing.T) {
 	// A tampered record pointing outside the pack root falls back to the
 	// layout-derived directory, loudly.
 	resolved, err = server.launchSpec(ctx, Manifest{
-		Engine:      EngineMTPLX,
-		ModelFile:   "/elsewhere/pack",
-		ContextSize: 8192,
+		Engine:        EngineMTPLX,
+		RuntimePinSet: currentMLXRuntimePinSet,
+		ModelFile:     "/elsewhere/pack",
+		ContextSize:   8192,
 	}, 18432)
 	if err != nil {
 		t.Fatalf("launchSpec(tampered): %v", err)
@@ -178,9 +180,10 @@ func TestLaunchSpecMLX(t *testing.T) {
 
 	// A plan-less manifest launches the recorded context tier.
 	resolved, err = server.launchSpec(ctx, Manifest{
-		Engine:      EngineMTPLX,
-		ModelFile:   packDir,
-		ContextSize: 8192,
+		Engine:        EngineMTPLX,
+		RuntimePinSet: currentMLXRuntimePinSet,
+		ModelFile:     packDir,
+		ContextSize:   8192,
 	}, 18432)
 	if err != nil {
 		t.Fatalf("launchSpec(plan-less): %v", err)
@@ -190,7 +193,7 @@ func TestLaunchSpecMLX(t *testing.T) {
 	}
 
 	// A record with NO context anywhere is a refusal, not a guess.
-	_, err = server.launchSpec(ctx, Manifest{Engine: EngineMTPLX, ModelFile: packDir}, 18432)
+	_, err = server.launchSpec(ctx, Manifest{Engine: EngineMTPLX, RuntimePinSet: currentMLXRuntimePinSet, ModelFile: packDir}, 18432)
 	if !errors.Is(err, ErrLaunchSpecInvalid) {
 		t.Fatalf("launchSpec(no context) error = %v, want ErrLaunchSpecInvalid", err)
 	}
@@ -382,11 +385,12 @@ func TestLaunchSpecMLXLiveReplan(t *testing.T) {
 	ctx := context.Background()
 	recorded := MemoryPlan{ContextSize: 94208}
 	manifest := Manifest{
-		Engine:    EngineMTPLX,
-		ModelFile: packDir,
-		Port:      18432,
-		Plan:      &recorded,
-		Topology:  &MemoryTopology{HostRAMGiB: 24, Unified: true},
+		Engine:        EngineMTPLX,
+		RuntimePinSet: currentMLXRuntimePinSet,
+		ModelFile:     packDir,
+		Port:          18432,
+		Plan:          &recorded,
+		Topology:      &MemoryTopology{HostRAMGiB: 24, Unified: true},
 	}
 
 	// An exact override REPLACES the recorded window.
