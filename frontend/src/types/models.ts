@@ -383,6 +383,7 @@ export interface VectorIndexStatus {
   progress: number
   files_indexed: number
   total_files: number
+  focus_generation?: number
   current_file?: string
   branch?: string
   /**
@@ -393,6 +394,12 @@ export interface VectorIndexStatus {
    */
   phase?: IndexPhase | ''
   indices?: string[]
+  legs?: {
+    OverlayDisabled: boolean
+    OverlayReason: string
+    CorpusDisabled: boolean
+    CorpusReason: string
+  }
   /**
    * §5 disk ledger (ADR-104): the store-tree byte accounting snapshot for
    * the manager's physical store — populated by the hygiene pass, omitted

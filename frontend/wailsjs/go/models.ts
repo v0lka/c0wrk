@@ -3276,6 +3276,7 @@ export namespace backend {
 	}
 	
 	export class VectorIndexStatus {
+	    focus_generation?: number;
 	    state: string;
 	    progress: number;
 	    files_indexed: number;
@@ -3304,6 +3305,7 @@ export namespace backend {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.focus_generation = source["focus_generation"];
 	        this.state = source["state"];
 	        this.progress = source["progress"];
 	        this.files_indexed = source["files_indexed"];

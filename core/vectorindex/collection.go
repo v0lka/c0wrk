@@ -59,19 +59,28 @@ func (s *Service) SwitchBranch(ctx context.Context, branchName string) error {
 	defer s.mu.Unlock()
 	defer s.publishIndexAvailabilityLocked()
 
-	if branchName == s.current.currentBranch && s.current.collection != nil {
+	storage := s.current.projectPath
+	if storage == "" {
+		return errors.New("no project initialized; call SetProject first")
+	}
+	publications := lockOverlayPublications(storage)
+	defer publications.unlockAndUnpin()
+
+	bound := s.current.currentBranch
+	stale := s.current.overlayPublication != nil && publications.live[bound] != s.current.overlayPublication
+	if branchName == bound && s.current.collection != nil && !stale {
 		return nil
 	}
-
-	// ADR-064: SetProject prepares the layout but opens no DB, so a real project is
-	// a non-empty storage path (specs/decisions/064-branch-scoped-lazy-vector-index-open.md).
-	if s.current.projectPath == "" {
-		return errors.New("no project initialized; call SetProject first")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := publications.finishRemoval(storage, branchName); err != nil {
+		return err
 	}
 
 	// Persist the outgoing branch's in-memory hashes before they are
 	// overwritten by loadFileHashes for the new branch.
-	if s.current.currentBranch != "" && s.current.collection != nil {
+	if bound != "" && s.current.collection != nil && !stale {
 		if err := s.current.saveFileHashes(); err != nil {
 			s.logger.Warn("failed to persist file-hash sidecar on branch switch",
 				"branch", s.current.currentBranch, "error", err)
@@ -127,6 +136,10 @@ func (s *Service) SwitchBranch(ctx context.Context, branchName string) error {
 				s.lastLexicalOpenErr = fmt.Errorf("opening the lexical index %s: %w", lexDir, lexErr)
 			} else {
 				s.current.lexical = lex
+				if !isCorpusIdentity(branchName) {
+					gen, _, _ := readCurrentGeneration(storage)
+					s.current.overlayPublication = publications.bind(branchName, gen)
+				}
 				s.lastLexicalOpenErr = nil
 			}
 		}

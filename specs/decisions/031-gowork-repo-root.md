@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted — the workspace location stands; the historical sp4rk workspace and publication recipe is superseded by [ADR-143](143-workspace-and-fl1nt-dependency-boundary.md) for current c0wrk/fl1nt development.
 
 ## Context
 

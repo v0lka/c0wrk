@@ -146,11 +146,12 @@ func TestWorktreeEmbeddingCachePath(t *testing.T) {
 // step 1 bug. The sibling location used before the fix
 // (embedding_cache-worktrees/<name>) must never come back.
 func TestWorktreeEmbeddingCachePath_InsideWorktreeVectorStorage(t *testing.T) {
-	storage, err := WorktreeVectorIndexPath(testAgentDir, "proj-123", "s-abc123")
+	agentDir := t.TempDir()
+	storage, err := WorktreeVectorIndexPath(agentDir, "proj-123", "s-abc123")
 	if err != nil {
 		t.Fatalf("WorktreeVectorIndexPath: %v", err)
 	}
-	cache, err := WorktreeEmbeddingCachePath(testAgentDir, "proj-123", "s-abc123")
+	cache, err := WorktreeEmbeddingCachePath(agentDir, "proj-123", "s-abc123")
 	if err != nil {
 		t.Fatalf("WorktreeEmbeddingCachePath: %v", err)
 	}
@@ -169,8 +170,9 @@ func TestWorktreeEmbeddingCachePath_InsideWorktreeVectorStorage(t *testing.T) {
 // accounting), so the checkout's cache and every tree's cache must stay
 // disjoint subtrees.
 func TestWorktreeEmbeddingCachePath_NoNestedCacheRoots(t *testing.T) {
-	checkout := ProjectEmbeddingCachePath(testAgentDir, "proj-123")
-	cache, err := WorktreeEmbeddingCachePath(testAgentDir, "proj-123", "s-abc123")
+	agentDir := t.TempDir()
+	checkout := ProjectEmbeddingCachePath(agentDir, "proj-123")
+	cache, err := WorktreeEmbeddingCachePath(agentDir, "proj-123", "s-abc123")
 	if err != nil {
 		t.Fatalf("WorktreeEmbeddingCachePath: %v", err)
 	}
@@ -186,17 +188,18 @@ func TestWorktreeEmbeddingCachePath_NoNestedCacheRoots(t *testing.T) {
 }
 
 func TestLegacyWorktreeEmbeddingCachePath(t *testing.T) {
-	got, err := LegacyWorktreeEmbeddingCachePath(testAgentDir, "proj-123", "s-abc123")
+	agentDir := t.TempDir()
+	got, err := LegacyWorktreeEmbeddingCachePath(agentDir, "proj-123", "s-abc123")
 	if err != nil {
 		t.Fatalf("LegacyWorktreeEmbeddingCachePath: %v", err)
 	}
-	want := filepath.Join(testAgentDir, "projects", "proj-123", "vector_index", "embedding_cache-worktrees", "s-abc123")
+	want := filepath.Join(agentDir, "projects", "proj-123", "vector_index", "embedding_cache-worktrees", "s-abc123")
 	if got != want {
 		t.Errorf("LegacyWorktreeEmbeddingCachePath: got %q, want %q", got, want)
 	}
 	// The legacy location must stay OUTSIDE the tree's storage root: that is
 	// exactly why core/vectorindex refused it and the layout moved inside.
-	storage, err := WorktreeVectorIndexPath(testAgentDir, "proj-123", "s-abc123")
+	storage, err := WorktreeVectorIndexPath(agentDir, "proj-123", "s-abc123")
 	if err != nil {
 		t.Fatalf("WorktreeVectorIndexPath: %v", err)
 	}
@@ -401,30 +404,31 @@ func TestComparisonsPathIn(t *testing.T) {
 }
 
 func TestValidateWithinSessionWorkspace(t *testing.T) {
+	agentDir := t.TempDir()
 	t.Run("path within session workspace", func(t *testing.T) {
-		wsRoot := SessionWorkspaceRoot(testAgentDir, noProjectID, "sess-1")
+		wsRoot := SessionWorkspaceRoot(agentDir, noProjectID, "sess-1")
 		absPath := filepath.Join(wsRoot, "file.txt")
-		if err := ValidateWithinSessionWorkspace(testAgentDir, noProjectID, "sess-1", absPath); err != nil {
+		if err := ValidateWithinSessionWorkspace(agentDir, noProjectID, "sess-1", absPath); err != nil {
 			t.Errorf("unexpected error: %v", err)
 		}
 	})
 	t.Run("path outside session workspace", func(t *testing.T) {
-		wsRoot := SessionWorkspaceRoot(testAgentDir, noProjectID, "sess-1")
+		wsRoot := SessionWorkspaceRoot(agentDir, noProjectID, "sess-1")
 		absPath := filepath.Join(wsRoot, "..", "sess-2", NoProjectWorkspaceSegment, "file.txt")
-		if err := ValidateWithinSessionWorkspace(testAgentDir, noProjectID, "sess-1", absPath); err == nil {
+		if err := ValidateWithinSessionWorkspace(agentDir, noProjectID, "sess-1", absPath); err == nil {
 			t.Error("expected error for path outside session workspace")
 		}
 	})
 	t.Run("path to other session logs", func(t *testing.T) {
-		absPath := filepath.Join(testAgentDir, "projects", noProjectID, "sess-1", "logs", "session.log")
-		if err := ValidateWithinSessionWorkspace(testAgentDir, noProjectID, "sess-1", absPath); err == nil {
+		absPath := filepath.Join(agentDir, "projects", noProjectID, "sess-1", "logs", "session.log")
+		if err := ValidateWithinSessionWorkspace(agentDir, noProjectID, "sess-1", absPath); err == nil {
 			t.Error("expected error for path to session logs")
 		}
 	})
 	t.Run("regular project validates against project workspace", func(t *testing.T) {
-		wsRoot := SessionWorkspaceRoot(testAgentDir, "proj-1", "sess-1")
+		wsRoot := SessionWorkspaceRoot(agentDir, "proj-1", "sess-1")
 		absPath := filepath.Join(wsRoot, "file.txt")
-		if err := ValidateWithinSessionWorkspace(testAgentDir, "proj-1", "sess-1", absPath); err != nil {
+		if err := ValidateWithinSessionWorkspace(agentDir, "proj-1", "sess-1", absPath); err != nil {
 			t.Errorf("unexpected error: %v", err)
 		}
 	})
@@ -450,23 +454,24 @@ func TestDefaultAgentDirMirrorsSysproc(t *testing.T) {
 // must stay inside a dedicated subdirectory of ModelsDir so removing them can
 // never touch the flat embedding-model files.
 func TestEmbeddedLLMDirs(t *testing.T) {
-	if got, want := RuntimesDir(testAgentDir), filepath.Join(testAgentDir, "runtimes"); got != want {
+	agentDir := t.TempDir()
+	if got, want := RuntimesDir(agentDir), filepath.Join(agentDir, "runtimes"); got != want {
 		t.Errorf("RuntimesDir: got %q, want %q", got, want)
 	}
-	if got, want := EmbeddedModelDir(testAgentDir),
-		filepath.Join(testAgentDir, "models", "bonsai-2-27b"); got != want {
+	if got, want := EmbeddedModelDir(agentDir),
+		filepath.Join(agentDir, "models", "bonsai-2-27b"); got != want {
 		t.Errorf("EmbeddedModelDir: got %q, want %q", got, want)
 	}
-	if got, want := EmbeddedMLXModelDir(testAgentDir),
-		filepath.Join(testAgentDir, "models", "bonsai-2-27b-mlx"); got != want {
+	if got, want := EmbeddedMLXModelDir(agentDir),
+		filepath.Join(agentDir, "models", "bonsai-2-27b-mlx"); got != want {
 		t.Errorf("EmbeddedMLXModelDir: got %q, want %q", got, want)
 	}
 
-	toolsBin := ToolsBinDir(testAgentDir)
+	toolsBin := ToolsBinDir(agentDir)
 	for name, dir := range map[string]string{
-		"RuntimesDir":         RuntimesDir(testAgentDir),
-		"EmbeddedModelDir":    EmbeddedModelDir(testAgentDir),
-		"EmbeddedMLXModelDir": EmbeddedMLXModelDir(testAgentDir),
+		"RuntimesDir":         RuntimesDir(agentDir),
+		"EmbeddedModelDir":    EmbeddedModelDir(agentDir),
+		"EmbeddedMLXModelDir": EmbeddedMLXModelDir(agentDir),
 	} {
 		if within, err := IsWithinPath(toolsBin, dir); err != nil {
 			t.Errorf("%s: containment check against the agent PATH failed: %v", name, err)
@@ -474,10 +479,10 @@ func TestEmbeddedLLMDirs(t *testing.T) {
 			t.Errorf("%s = %q is inside the agent PATH %q — the inference runtime "+
 				"would become agent-invokable", name, dir, toolsBin)
 		}
-		if within, err := IsWithinPath(ToolsDir(testAgentDir), dir); err != nil {
+		if within, err := IsWithinPath(ToolsDir(agentDir), dir); err != nil {
 			t.Errorf("%s: containment check against the tools dir failed: %v", name, err)
 		} else if within {
-			t.Errorf("%s = %q is inside the managed-tools tree %q", name, dir, ToolsDir(testAgentDir))
+			t.Errorf("%s = %q is inside the managed-tools tree %q", name, dir, ToolsDir(agentDir))
 		}
 	}
 
@@ -485,15 +490,15 @@ func TestEmbeddedLLMDirs(t *testing.T) {
 	// its top level — for BOTH engine families, so a scoped removal can never
 	// touch the flat embedding-model files sharing the models root.
 	for name, dir := range map[string]string{
-		"EmbeddedModelDir":    EmbeddedModelDir(testAgentDir),
-		"EmbeddedMLXModelDir": EmbeddedMLXModelDir(testAgentDir),
+		"EmbeddedModelDir":    EmbeddedModelDir(agentDir),
+		"EmbeddedMLXModelDir": EmbeddedMLXModelDir(agentDir),
 	} {
-		if within, err := IsWithinPath(ModelsDir(testAgentDir), dir); err != nil {
+		if within, err := IsWithinPath(ModelsDir(agentDir), dir); err != nil {
 			t.Errorf("%s containment: %v", name, err)
 		} else if !within {
-			t.Errorf("%s = %q is not inside ModelsDir %q", name, dir, ModelsDir(testAgentDir))
+			t.Errorf("%s = %q is not inside ModelsDir %q", name, dir, ModelsDir(agentDir))
 		}
-		if dir == ModelsDir(testAgentDir) {
+		if dir == ModelsDir(agentDir) {
 			t.Errorf("%s equals ModelsDir; removing the embedded model would delete the embedding model", name)
 		}
 	}

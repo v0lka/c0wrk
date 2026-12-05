@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/backend"
 	"github.com/v0lka/c0wrk/backend/session"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
@@ -498,6 +499,10 @@ func TestWebInbound_HotRestartRewiresInbound(t *testing.T) {
 	a := NewApp()
 	log := slog.New(slog.NewTextHandler(&strings.Builder{}, &slog.HandlerOptions{Level: slog.LevelError}))
 	a.logger = log
+	// The confirmation handler resolves persisted state after sending the
+	// decision; publish the API seed so that step can return without a store.
+	a.Lifecycle().Init(backend.FrontendAPIConfig{Logger: log})
+	t.Cleanup(a.Lifecycle().Cleanup)
 	a.setConfigRef(cfg, path)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

@@ -206,7 +206,7 @@ describe('VectorSearchFilters — force full project reindex action', () => {
     expect(reindexMock).not.toHaveBeenCalled()
   })
 
-  it('blocks duplicate clicks until the RPC resolves or a status event arrives', async () => {
+  it('blocks duplicate clicks even if busy and ready snapshots land before RPC settlement', async () => {
     const pending = deferredRpc()
     reindexMock.mockReturnValueOnce(pending.promise)
     await renderFilters()
@@ -239,17 +239,14 @@ describe('VectorSearchFilters — force full project reindex action', () => {
     })
     expect(findButton(container, 'Reindexing...')!.disabled).toBe(true)
 
-    // Completion releases the latch and re-enables the action.
     await act(async () => {
       setIndexState('ready')
     })
-    const readyButton = findButton(container, 'Force full project reindex')
-    expect(readyButton).not.toBeNull()
-    expect(readyButton!.disabled).toBe(false)
-    // Settle the parked promise so no state update lands outside act.
+    expect(findButton(container, 'Reindexing...')!.disabled).toBe(true)
     await act(async () => {
       pending.resolve()
     })
+    expect(findButton(container, 'Force full project reindex')!.disabled).toBe(false)
   })
 
   it('releases the optimistic latch when the reindex request is rejected', async () => {
@@ -278,11 +275,7 @@ describe('VectorSearchFilters — force full project reindex action', () => {
     )
   })
 
-  it('releases the optimistic latch when a status event lands without a busy phase', async () => {
-    // A backend pass that skips the documented busy status (or events
-    // coalesced away) would leave the latch engaged forever with the store
-    // still reporting the previous non-busy state — any vector_index:status
-    // event observed after the request must release it.
+  it('ignores a delayed status event while the reindex RPC is pending', async () => {
     const pending = deferredRpc()
     reindexMock.mockReturnValueOnce(pending.promise)
     await renderFilters()
@@ -294,18 +287,15 @@ describe('VectorSearchFilters — force full project reindex action', () => {
     expect(reindexMock).toHaveBeenCalledTimes(1)
     expect(findButton(container, 'Reindexing...')!.disabled).toBe(true)
 
-    // The store never flips to a busy state; only a (terminal) status event
-    // arrives — the latch releases and the action becomes available again.
     await act(async () => {
       emitVectorIndexStatus()
     })
+    expect(findButton(container, 'Reindexing...')!.disabled).toBe(true)
 
-    const readyButton = findButton(container, 'Force full project reindex')
-    expect(readyButton).not.toBeNull()
-    expect(readyButton!.disabled).toBe(false)
     await act(async () => {
       pending.resolve()
     })
+    expect(findButton(container, 'Force full project reindex')!.disabled).toBe(false)
   })
 
   it('releases the optimistic latch and hides the action when the project becomes unavailable', async () => {
@@ -379,7 +369,7 @@ describe('VectorSearchFilters — force full project reindex action', () => {
       })
     })
 
-    it('releases the latch when a status event settles back into unavailable', async () => {
+    it('allows another repair after the RPC settles with the index still unavailable', async () => {
       setUnavailable('corpus store is corrupt', 'repairable')
       await renderFilters()
 
@@ -392,20 +382,17 @@ describe('VectorSearchFilters — force full project reindex action', () => {
       expect(reindexMock).toHaveBeenCalledTimes(1)
       expect(findButton(container, 'Repairing index…')!.disabled).toBe(true)
 
-      // The backend answers with a (still) unavailable status: the latch must
-      // release so a second repair attempt stays possible.
       await act(async () => {
         emitVectorIndexStatus()
       })
-      const repair = findButton(container, 'Rebuild index — recreate the broken index from source')
-      expect(repair).not.toBeNull()
-      expect(repair!.disabled).toBe(false)
+      expect(findButton(container, 'Repairing index…')!.disabled).toBe(true)
       await act(async () => {
         pending.resolve()
       })
+      expect(findButton(container, 'Rebuild index — recreate the broken index from source')!.disabled).toBe(false)
     })
 
-    it('releases the optimistic latch when the state flips to unavailable', async () => {
+    it('keeps the latch through RPC settlement when the state flips to unavailable', async () => {
       // Started healthy: the action is a plain force-reindex until the backend
       // reports the failure the request surfaced.
       const pending = deferredRpc()
@@ -420,15 +407,13 @@ describe('VectorSearchFilters — force full project reindex action', () => {
       await act(async () => {
         setUnavailable('failed to open the corpus', 'fatal')
       })
-      // A `fatal` unavailable renders the action disabled with its own
-      // reason title — the rebuild cannot fix it (see the gate tests in
-      // useVectorReindex.test.tsx); the latch is released either way.
-      const gated = findButton(container, 'A rebuild cannot fix this failure — see the status cause below')
-      expect(gated).not.toBeNull()
-      expect(gated!.disabled).toBe(true)
+      expect(findButton(container, 'Repairing index…')!.disabled).toBe(true)
       await act(async () => {
         pending.resolve()
       })
+      const gated = findButton(container, 'A rebuild cannot fix this failure — see the status cause below')
+      expect(gated).not.toBeNull()
+      expect(gated!.disabled).toBe(true)
     })
 
     it('drops the cause line once a healthy status replaces it (the reason is transient)', async () => {

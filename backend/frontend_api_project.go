@@ -907,56 +907,37 @@ func (f *FrontendAPI) reScopeNoProjectWatcherLocked(root string) error {
 // specs/decisions/081-vector-per-root-registry.md.
 func (f *FrontendAPI) switchProjectSetupVector(switchCtx context.Context, p *project.ProjectInfo) error {
 	f.seedAcquire()
-	// Handshake with the background ONNX init: the factory is usually NOT
-	// ready when the frontend fires its first SwitchProject on backend:ready;
-	// record the project so InitVectorIndexForActiveProject drains it once
-	// the factory lands, instead of silently dropping the setup. Read-and-
-	// record is atomic under vectorSetupMu (lock order: vectorSetupMu → the
-	// registry's internal lock).
 	vr := f.vectorRootsRegistry()
-	f.vectorSetupMu.Lock()
-	if !vr.FactoryReady() {
-		if p.IsNoProject {
-			// CHAT mode never indexes: drop any pending setup.
-			f.deferredVectorProject = nil
-		} else {
-			f.deferredVectorProject = p
-		}
-		f.vectorSetupMu.Unlock()
-		return nil
-	}
-	// Factory is ready: this switch supersedes any deferred setup.
-	f.deferredVectorProject = nil
-	f.vectorSetupMu.Unlock()
-
-	// No Project (CHAT mode): clear the focus and reflect the dormant
-	// subsystem in the status stream.
 	if p.IsNoProject {
-		vr.LeaveFocus()
-		// The dormant subsystem keeps its historical "unavailable" wire
-		// state, but it now carries the cause and kind: a status stream
-		// subscriber must not see a bare broken index when nothing failed.
-		st := VectorIndexStatus{
+		f.vectorSetupMu.Lock()
+		f.deferredVectorProject = nil
+		f.vectorSetupMu.Unlock()
+
+		generation := vr.changeStatusFocus("")
+		vr.emitStatusForVisit("", generation, nil, VectorIndexStatus{
 			State:     vectorStateUnavailable,
 			Indices:   []string{},
 			LastError: vectorIndexNoProjectReason,
 			ErrorKind: vectorErrorKindNoTarget,
-		}
-		f.applyEmbedderInfo(&st)
-		f.emitEvent(EventVectorIndexStatus, st)
+		}, nil)
 		return nil
 	}
 
-	// Fail-soft: a focus that cannot be indexed must not fail the project
-	// switch — the vector_index:status stream carries the state instead.
-	// switchCtx flows into ApplyFocus so the vector leg's one store
-	// round-trip rides the section deadline like every other switch store op;
-	// the manager build and the eviction-drain wait stay time-bounded, not
-	// ctx-bounded (see switchSectionTimeout).
-	target := f.resolveVectorIndexTarget(switchCtx, p)
-	if err := vr.ApplyFocus(switchCtx, canonicalRoot(target.workspacePath)); err != nil {
+	root := canonicalRoot(f.resolveVectorIndexTarget(switchCtx, p).workspacePath)
+	f.vectorSetupMu.Lock()
+	if !vr.FactoryReady() {
+		f.deferredVectorProject = p
+		f.vectorSetupMu.Unlock()
+		// Only manager setup is deferred; the status source moves now.
+		vr.changeStatusFocus(root)
+		return nil
+	}
+	f.deferredVectorProject = nil
+	f.vectorSetupMu.Unlock()
+
+	if err := vr.ApplyFocus(switchCtx, root); err != nil {
 		f.log().Warn("vector focus unavailable for project target",
-			"project", p.ID, "root", target.workspacePath, "error", err)
+			"project", p.ID, "root", root, "error", err)
 	}
 	return nil
 }

@@ -79,21 +79,22 @@ func (c *ctxAwareCheckpointer) stats() (saves int, sawDeadline, firstCanceled bo
 	return c.saves, c.sawDeadline, c.firstCanceled
 }
 
-// stuckCheckpointer blocks inside SaveCheckpoint and ignores its context —
-// the pathological backend that previously wedged the worker and hung
-// Shutdown. With a nil release it blocks forever; with a non-nil release it
-// unblocks when that channel is closed.
+// stuckCheckpointer ignores cancellation until the test releases it.
 type stuckCheckpointer struct {
 	entered chan struct{}
-	release chan struct{} // nil = block forever
-	saved   chan struct{} // signaled (non-blocking) on every completed save (done-barrier)
+	release chan struct{}
+	saved   chan struct{} // signaled (non-blocking) on every completed save
+	unblock func()
 }
 
 func newStuckCheckpointer() *stuckCheckpointer {
-	return &stuckCheckpointer{
+	s := &stuckCheckpointer{
 		entered: make(chan struct{}, 1),
-		saved:   make(chan struct{}, 512),
+		release: make(chan struct{}),
+		saved:   make(chan struct{}, maxPersistenceQueue+1),
 	}
+	s.unblock = sync.OnceFunc(func() { close(s.release) })
+	return s
 }
 
 func (s *stuckCheckpointer) SaveCheckpoint(context.Context, string, Blackboard) error {
@@ -101,11 +102,7 @@ func (s *stuckCheckpointer) SaveCheckpoint(context.Context, string, Blackboard) 
 	case s.entered <- struct{}{}:
 	default:
 	}
-	if s.release != nil {
-		<-s.release
-	} else {
-		<-make(chan struct{}) // block forever, ignoring ctx
-	}
+	<-s.release
 	select {
 	case s.saved <- struct{}{}:
 	default:
@@ -118,6 +115,38 @@ func (s *stuckCheckpointer) LoadCheckpoint(context.Context, string) (Blackboard,
 }
 
 func (s *stuckCheckpointer) DeleteCheckpoint(context.Context, string) error { return nil }
+
+func registerStuckWorkerCleanup(t *testing.T, pb *CheckpointedBlackboard, cp *stuckCheckpointer) (startShutdown func() <-chan struct{}) {
+	t.Helper()
+	done := make(chan struct{})
+	start := sync.OnceFunc(func() {
+		go func() {
+			defer close(done)
+			pb.Shutdown()
+		}()
+	})
+	t.Cleanup(func() {
+		cp.unblock()
+		start()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-pb.workerDone:
+		case <-timer.C:
+			t.Error("persistence worker did not exit after release")
+			return
+		}
+		select {
+		case <-done:
+		case <-timer.C:
+			t.Error("Shutdown did not return after the persistence worker exited")
+		}
+	})
+	return func() <-chan struct{} {
+		start()
+		return done
+	}
+}
 
 // --- Tests ---
 
@@ -173,7 +202,7 @@ func TestCheckpointedBlackboard_ShutdownReturnsDespiteStuckWorker(t *testing.T) 
 	cp := newStuckCheckpointer()
 	pb := NewCheckpointedBlackboard("stuck-worker", cp, nil, 20*time.Millisecond)
 	pb.shutdownGrace = 100 * time.Millisecond // test-shortened grace
-	defer pb.Shutdown()                       // idempotent; second call returns at once
+	startShutdown := registerStuckWorkerCleanup(t, pb, cp)
 
 	pb.SetOriginalRequest("task") // caller wait expires; the worker stays stuck
 	select {
@@ -182,16 +211,15 @@ func TestCheckpointedBlackboard_ShutdownReturnsDespiteStuckWorker(t *testing.T) 
 		t.Fatal("worker never entered SaveCheckpoint")
 	}
 
-	done := make(chan struct{})
-	go func() {
-		pb.Shutdown()
-		close(done)
-	}()
 	select {
-	case <-done:
-		// Shutdown returned despite the permanently stuck worker.
+	case <-startShutdown():
 	case <-time.After(5 * time.Second):
 		t.Fatal("Shutdown did not return within 5s despite a 100ms grace — it is still waiting for the stuck worker")
+	}
+	select {
+	case <-pb.workerDone:
+		t.Fatal("persistence worker exited before the save was released")
+	default:
 	}
 }
 
@@ -201,10 +229,9 @@ func TestCheckpointedBlackboard_ShutdownReturnsDespiteStuckWorker(t *testing.T) 
 // operations are dropped (logged) instead of growing the queue without bound.
 func TestCheckpointedBlackboard_QueueCapDropsWhenWorkerStuck(t *testing.T) {
 	cp := newStuckCheckpointer()
-	cp.release = make(chan struct{}) // releasable variant: blocks until closed below
 	pb := NewCheckpointedBlackboard("queue-cap", cp, nil, time.Millisecond)
-	pb.shutdownGrace = time.Second // never wait long if the drain assertion fails
-	defer pb.Shutdown()
+	pb.shutdownGrace = time.Second
+	registerStuckWorkerCleanup(t, pb, cp)
 
 	pb.SetOriginalRequest("task") // dequeued by the worker, which then blocks in save
 	select {
@@ -228,12 +255,14 @@ func TestCheckpointedBlackboard_QueueCapDropsWhenWorkerStuck(t *testing.T) {
 	// the maxPersistenceQueue queued ops each signal completion on the
 	// done-barrier (the watchdog only detects a hang); once all have landed
 	// the queue is deterministically empty.
-	close(cp.release)
+	cp.unblock()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
 	for i := 0; i < maxPersistenceQueue+1; i++ {
 		select {
 		case <-cp.saved:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("queue did not drain after release: %d ops pending", queued)
+		case <-timer.C:
+			t.Fatalf("queue did not drain after release: %d of %d saves completed", i, maxPersistenceQueue+1)
 		}
 	}
 	pb.queueMu.Lock()

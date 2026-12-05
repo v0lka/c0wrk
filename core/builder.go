@@ -675,18 +675,19 @@ func (b *OrchestratorBuilder) Build(
 		HardCapTokens:   cfg.Executor.ToolResultBudget.HardCapTokens,
 		MaxFillFraction: cfg.Executor.ToolResultBudget.MaxFillFraction,
 	}
-	circuitBreaker := agent.CircuitBreakerConfig{
-		RepeatNudgeThreshold:         cfg.Executor.CircuitBreaker.RepeatNudgeThreshold,
-		RepeatAbortThreshold:         cfg.Executor.CircuitBreaker.RepeatAbortThreshold,
-		TruncationAbortThreshold:     cfg.Executor.CircuitBreaker.TruncationAbortThreshold,
-		ParseErrorAbortThreshold:     cfg.Executor.CircuitBreaker.ParseErrorAbortThreshold,
-		FruitlessNudgeThreshold:      cfg.Executor.CircuitBreaker.FruitlessNudgeThreshold,
-		FruitlessAbortThreshold:      cfg.Executor.CircuitBreaker.FruitlessAbortThreshold,
-		FruitlessMaxResultLen:        cfg.Executor.CircuitBreaker.FruitlessMaxResultLen,
-		SameToolRepeatNudgeThreshold: cfg.Executor.CircuitBreaker.SameToolRepeatNudgeThreshold,
-		SameToolRepeatAbortThreshold: cfg.Executor.CircuitBreaker.SameToolRepeatAbortThreshold,
-		SameToolResultSizeDelta:      cfg.Executor.CircuitBreaker.SameToolResultSizeDelta,
-	}
+	circuitBreaker := agent.DefaultCircuitBreakerConfig()
+	cb := cfg.Executor.CircuitBreaker
+	circuitBreaker.RepeatNudgeThreshold = cb.RepeatNudgeThreshold
+	circuitBreaker.RepeatAbortThreshold = cb.RepeatAbortThreshold
+	circuitBreaker.TruncationAbortThreshold = cb.TruncationAbortThreshold
+	circuitBreaker.ParseErrorAbortThreshold = cb.ParseErrorAbortThreshold
+	circuitBreaker.FruitlessNudgeThreshold = cb.FruitlessNudgeThreshold
+	circuitBreaker.FruitlessAbortThreshold = cb.FruitlessAbortThreshold
+	circuitBreaker.FruitlessMaxResultLen = cb.FruitlessMaxResultLen
+	circuitBreaker.SameToolRepeatNudgeThreshold = cb.SameToolRepeatNudgeThreshold
+	circuitBreaker.SameToolRepeatAbortThreshold = cb.SameToolRepeatAbortThreshold
+	circuitBreaker.SameToolResultSizeDelta = cb.SameToolResultSizeDelta
+
 	// ModelProfiles loop hardening: tighter breaker thresholds when enabled
 	// (specs/domains/model-profiles.md).
 	circuitBreaker = applyLoopHardening(circuitBreaker, cfg.ModelProfiles)

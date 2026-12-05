@@ -20,7 +20,14 @@ vi.mock('@/api/vector', () => ({
 import { useVectorSearch } from '@/hooks/useVectorSearch'
 import { useVectorIndexStore } from '@/stores/vectorIndexStore'
 import { useProjectStore } from '@/stores/projectStore'
-import type { VectorIndexStatus } from '@/types/models'
+import type { VectorIndexStatus, VectorStoreEntry } from '@/types/models'
+
+function deferredSearch() {
+  let resolve!: (value: VectorStoreEntry[]) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<VectorStoreEntry[]>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
 
 const statusWith = (state: VectorIndexStatus['state']): VectorIndexStatus => ({
   state,
@@ -31,9 +38,11 @@ const statusWith = (state: VectorIndexStatus['state']): VectorIndexStatus => ({
 
 // Harness: capture the latest handleKeyDown so tests can invoke it directly.
 let keyDown: ((e: ReactKeyboardEvent) => void) | null = null
+let clearSearch: () => void
 function Harness() {
   const h = useVectorSearch()
   keyDown = h.handleKeyDown
+  clearSearch = h.handleClear
   return null
 }
 
@@ -171,7 +180,77 @@ describe('useVectorSearch.handleKeyDown readiness gating', () => {
   })
 })
 
-describe('useVectorSearch auto-search effect gating (unchanged)', () => {
+describe('useVectorSearch across accepted status snapshots and panel lifetimes', () => {
+  function seedSearch() {
+    const ready = { ...statusWith('ready'), focus_generation: 1 }
+    act(() => {
+      useProjectStore.setState({ activeProjectId: 'proj-1' })
+      useVectorIndexStore.setState({ status: ready, query: 'handler' })
+    })
+    return ready
+  }
+
+  it('ignores repeated ready snapshots but searches on a ready transition or new focus', async () => {
+    const ready = seedSearch()
+    await act(async () => root.render(<Harness />))
+    const setStatus = useVectorIndexStore.getState().setStatus
+    await act(async () => setStatus({ ...ready }))
+    expect(searchSpy).toHaveBeenCalledTimes(1)
+
+    await act(async () => setStatus({ ...ready, state: 'reindexing' }))
+    await act(async () => setStatus({ ...ready }))
+    expect(searchSpy).toHaveBeenCalledTimes(2)
+    await act(async () => setStatus({ ...ready, focus_generation: 2 }))
+    expect(searchSpy).toHaveBeenCalledTimes(3)
+
+    await act(async () => setStatus({ ...ready, focus_generation: 2, state: 'unavailable', error_kind: 'suspended' }))
+    expect(searchSpy).toHaveBeenCalledTimes(3)
+    await act(async () => setStatus({ ...ready, focus_generation: 2 }))
+    expect(searchSpy).toHaveBeenCalledTimes(4)
+  })
+
+  it.each(['clear button', 'empty query'])('invalidates pending results and loading on %s', async (method) => {
+    const pending = deferredSearch()
+    searchSpy.mockReturnValueOnce(pending.promise)
+    seedSearch()
+    renderHarness()
+    expect(useVectorIndexStore.getState().isLoading).toBe(true)
+
+    act(() => {
+      if (method === 'clear button') clearSearch()
+      else useVectorIndexStore.getState().setQuery('')
+    })
+    expect(useVectorIndexStore.getState()).toMatchObject({ entries: [], isLoading: false })
+    const cleared = useVectorIndexStore.getState().entries
+    await act(async () => pending.resolve([]))
+    expect(useVectorIndexStore.getState().entries).toBe(cleared)
+  })
+
+  it.each(['resolve', 'reject'] as const)('does not let an old request %s over a remount', async (settlement) => {
+    const old = deferredSearch()
+    const fresh = deferredSearch()
+    searchSpy.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+    seedSearch()
+    renderHarness()
+    expect(useVectorIndexStore.getState().isLoading).toBe(true)
+    act(() => root.render(null))
+    expect(useVectorIndexStore.getState().isLoading).toBe(false)
+
+    renderHarness()
+    expect(useVectorIndexStore.getState().isLoading).toBe(true)
+    const entries = useVectorIndexStore.getState().entries
+    await act(async () => {
+      if (settlement === 'reject') old.reject(new Error('old search failed'))
+      else old.resolve([])
+    })
+    expect(useVectorIndexStore.getState().isLoading).toBe(true)
+    expect(useVectorIndexStore.getState().entries).toBe(entries)
+    await act(async () => fresh.resolve([]))
+    expect(useVectorIndexStore.getState().isLoading).toBe(false)
+  })
+})
+
+describe('useVectorSearch auto-search effect gating', () => {
   it('does not auto-search while the index is not ready, even with an active project and query', async () => {
     act(() => {
       useProjectStore.setState({ activeProjectId: 'proj-1' })

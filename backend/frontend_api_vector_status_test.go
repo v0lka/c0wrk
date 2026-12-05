@@ -218,7 +218,9 @@ func TestRootCallbacks_OnFailureEmitsTheCause(t *testing.T) {
 
 	// A manager with no recorded reason yet: the emitter must fall back to the
 	// error it was handed, never emit a bare state.
-	vr.rootCallbacks(root, &vectorindex.Manager{}).OnFailure(initErr)
+	mgr := &vectorindex.Manager{}
+	vr.roots[root] = &vectorRootEntry{mgr: mgr}
+	vr.rootCallbacks(root, mgr).OnFailure(initErr)
 
 	if len(emitted) != 1 {
 		t.Fatalf("emitted %d statuses, want exactly 1: %+v", len(emitted), emitted)
@@ -284,7 +286,16 @@ func TestRootCallbacks_OnProgressCarriesTheSuspensionPair(t *testing.T) {
 		}
 	}
 
-	cbs := vr.rootCallbacks(root, &vectorindex.Manager{})
+	mgr, err := vectorindex.NewManager(vectorindex.ManagerConfig{
+		EmbeddingFunc: func(context.Context, string) ([]float32, error) {
+			return make([]float32, 4), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	vr.roots[root] = &vectorRootEntry{mgr: mgr}
+	cbs := vr.rootCallbacks(root, mgr)
 
 	// A ready report with no suspension recorded: clean payload, no pair.
 	cbs.OnProgress(vectorindex.PhaseBoth, vectorindex.IndexStateReady, 3, 9, "a.go")
@@ -416,5 +427,26 @@ func TestVectorIndexStatus_LegsOmittedWhileHealthy(t *testing.T) {
 	st := f.vectorIndexStatusFromManager(mgr)
 	if st.Legs != nil {
 		t.Errorf("a healthy manager must omit legs, got %+v", st.Legs)
+	}
+}
+
+func TestVectorIndexStatus_SearchSnapshotCarriesAndClearsLegs(t *testing.T) {
+	status := vectorindex.SearchStatusSnapshot{Vector: true, Legs: vectorindex.SearchLegHealth{
+		CorpusDisabled: true, CorpusReason: "corpus segment damaged twice",
+	}}
+	var wire VectorIndexStatus
+	for _, state := range []string{"ready", "indexing"} {
+		wire.State = state
+		applySearchStatus(&wire, status)
+		if wire.Legs == nil || *wire.Legs != status.Legs {
+			t.Fatalf("%s lost the disabled leg or cause: %+v", state, wire.Legs)
+		}
+		if len(wire.Indices) != 1 || wire.Indices[0] != "vector" {
+			t.Fatalf("%s advertised disabled lexical search: %v", state, wire.Indices)
+		}
+	}
+	applySearchStatus(&wire, vectorindex.SearchStatusSnapshot{Vector: true, Lexical: true})
+	if wire.Legs != nil || len(wire.Indices) != 2 {
+		t.Fatalf("healthy status inherited the degraded root: %+v", wire)
 	}
 }

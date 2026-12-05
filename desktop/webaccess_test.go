@@ -376,7 +376,10 @@ func loginWebAccessClient(t *testing.T, baseURL, token string) *http.Client {
 	if err != nil {
 		t.Fatalf("cookiejar: %v", err)
 	}
-	client := &http.Client{Jar: jar}
+	// Keep each login off the shared pool: a restart can reuse the address
+	// before the transport notices that the previous server closed its socket.
+	client := &http.Client{Jar: jar, Transport: &http.Transport{}}
+	t.Cleanup(client.CloseIdleConnections)
 	loginBody, err := json.Marshal(map[string]string{"token": token})
 	if err != nil {
 		t.Fatalf("marshal login body: %v", err)

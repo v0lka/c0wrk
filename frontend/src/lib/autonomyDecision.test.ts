@@ -85,12 +85,12 @@ describe('autonomyDecisionContent', () => {
     )
   })
 
-  it('renders a clean fetch with no canonicality qualifier', () => {
+  it('renders fetch as an egress signal with no canonicality qualifier', () => {
     const d: AutonomyDecisionData = {
       kind: 'tool_confirm', mode: 'silent', policy: 'judge', verdict: 'allow', tool: 'bash_exec',
       network: { flow: 'fetch', hosts: ['example.com'] },
     }
-    expect(autonomyDecisionContent(d)).toContain('[network: Network fetch to example.com]')
+    expect(autonomyDecisionContent(d)).toContain('[network: Network egress signal to example.com]')
   })
 })
 
@@ -102,7 +102,7 @@ describe('network-decision helpers', () => {
   it('labels each flow', () => {
     expect(networkFlowLabel('cradle')).toBe('Download cradle')
     expect(networkFlowLabel('ingest')).toBe('External-content ingest')
-    expect(networkFlowLabel('fetch')).toBe('Network fetch')
+    expect(networkFlowLabel('fetch')).toBe('Network egress signal')
     expect(networkFlowLabel('other')).toBe('Network flow')
   })
 
@@ -115,19 +115,19 @@ describe('network-decision helpers', () => {
     expect(networkFlowQualifier('fetch')).toBe('')
   })
 
-  it('summarizes a cradle, an ingest and a clean fetch', () => {
+  it('summarizes a cradle, an ingest and an egress signal', () => {
     expect(networkSummary({ flow: 'cradle', canonical: true, hosts: ['evil.sh'] }))
       .toBe('Download cradle to evil.sh (canonical — cannot be waived)')
     expect(networkSummary({ flow: 'ingest', hosts: ['example.com'], operands: ['a.pdf', 'b.zip'] }))
       .toBe('External-content ingest to example.com → a.pdf, b.zip (non-canonical — judge-clearable)')
     expect(networkSummary({ flow: 'fetch', hosts: ['api.example.com'] }))
-      .toBe('Network fetch to api.example.com')
+      .toBe('Network egress signal to api.example.com')
   })
 
   it('returns null when the decision carries no network flow', () => {
     expect(networkDecisionLine({ kind: 'tool_confirm', verdict: 'allow', tool: 'write_file' })).toBeNull()
     expect(networkDecisionLine({ kind: 'tool_confirm', verdict: 'deny', tool: 'bash_exec', network: { flow: 'fetch' } }))
-      .toBe('Network fetch')
+      .toBe('Network egress signal')
   })
 })
 

@@ -140,7 +140,9 @@ func TestFinishTool_Execute(t *testing.T) {
 		{"valid input", `{"answer":"done!"}`, "done!", false},
 		{"empty answer", `{"answer":""}`, "", false},
 		{"invalid json", `{invalid}`, "", true},
-		{"missing answer field", `{"other":"val"}`, "", false},
+		{"missing answer field", `{"other":"val"}`, "", true},
+		{"null answer", `{"answer":null}`, "", true},
+		{"non-string answer", `{"answer":42}`, "", true},
 	}
 
 	ft := agent.NewFinishTool()
