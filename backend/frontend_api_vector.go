@@ -382,31 +382,39 @@ const vectorIndexNoProjectReason = "vector index is unavailable in No Project mo
 // GetVectorIndexStatus returns the current state and progress of the
 // vector index for the FOCUS tree (the Git-panel focus root; ADR-080).
 func (f *FrontendAPI) GetVectorIndexStatus() VectorIndexStatus {
-	// No Project (CHAT mode): the vector index is disabled. Report an
-	// unavailable state so the frontend UI reflects the dormant subsystem
-	// (neither "building" nor "ready") — WITH its cause, because a bare
-	// "unavailable" is indistinguishable from a broken index.
-	if f.isNoProject() {
-		st := VectorIndexStatus{
+	vr := f.vectorRootsRegistry()
+	for {
+		root, generation := vr.statusFocus()
+		noProject := f.isNoProject()
+		st := f.readVectorIndexStatus(vr, root, noProject)
+		f.applyEmbedderInfo(&st)
+		if _, current := vr.statusFocus(); current == generation && f.isNoProject() == noProject {
+			st.FocusGeneration = generation
+			return st
+		}
+	}
+}
+
+func (f *FrontendAPI) readVectorIndexStatus(vr *VectorRoots, root string, noProject bool) VectorIndexStatus {
+	if noProject {
+		return VectorIndexStatus{
 			State:     vectorStateUnavailable,
 			Indices:   []string{},
 			LastError: vectorIndexNoProjectReason,
 			ErrorKind: vectorErrorKindNoTarget,
 		}
-		f.applyEmbedderInfo(&st)
-		return st
 	}
-
-	vm, err := f.vectorRootsRegistry().FocusManager(f.ctx())
+	if root == "" {
+		if vr.Disabled() {
+			return f.vectorIndexStatusFromRegistryError(errVectorDisabled)
+		}
+		return f.vectorIndexStatusFromRegistryError(errVectorNoTarget)
+	}
+	vm, err := vr.ManagerForRoot(f.ctx(), root)
 	if err != nil {
-		result := f.vectorIndexStatusFromRegistryError(err)
-		f.applyEmbedderInfo(&result)
-		return result
+		return f.vectorIndexStatusFromRegistryError(err)
 	}
-
-	result := f.vectorIndexStatusFromManager(vm)
-	f.applyEmbedderInfo(&result)
-	return result
+	return f.vectorIndexStatusFromManager(vm)
 }
 
 // applyStallToWire maps the manager's pass-liveness snapshot onto the wire
@@ -505,30 +513,10 @@ func (f *FrontendAPI) vectorIndexStatusFromManager(vm *vectorindex.Manager) Vect
 		result.Progress = float64(st.FilesIndexed) / float64(st.TotalFiles)
 	}
 
-	// Determine which indices are active.
-	svc := vm.Service()
-	indices := make([]string, 0, 2)
-	if svc != nil {
-		vector, lexical := svc.IndexAvailability()
-		if vector {
-			indices = append(indices, "vector")
-		}
-		if lexical {
-			indices = append(indices, "lexical")
-		}
-	}
-	result.Indices = indices
-
-	// The search-path DEGRADE fuse (ADR-140): a disabled lexical leg and
-	// its cause ride every manager-derived status — the status RPC, the
-	// focus re-sync and the stall snapshots — so the UI can name WHY the
-	// lexical side is degraded instead of inferring it from silent
-	// vector-only results. The closed-overlay availability drop above is
-	// the flag-level echo; Legs carries the per-leg cause.
-	if svc != nil {
-		if health := svc.SearchLegHealth(); health.OverlayDisabled || health.CorpusDisabled {
-			result.Legs = &health
-		}
+	if svc := vm.Service(); svc != nil {
+		applySearchStatus(&result, svc.SearchStatus())
+	} else {
+		result.Indices = []string{}
 	}
 
 	// The §5 disk ledger (ADR-104): the registry's cached snapshot for the
@@ -542,6 +530,20 @@ func (f *FrontendAPI) vectorIndexStatusFromManager(vm *vectorindex.Manager) Vect
 		}
 	}
 	return result
+}
+
+func applySearchStatus(result *VectorIndexStatus, status vectorindex.SearchStatusSnapshot) {
+	result.Indices = make([]string, 0, 2)
+	result.Legs = nil
+	if status.Vector {
+		result.Indices = append(result.Indices, "vector")
+	}
+	if status.Lexical {
+		result.Indices = append(result.Indices, "lexical")
+	}
+	if status.Legs.OverlayDisabled || status.Legs.CorpusDisabled {
+		result.Legs = &status.Legs
+	}
 }
 
 // ReindexVectorIndex forces a full reindex of the FOCUS tree's vector index,

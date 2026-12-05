@@ -1156,16 +1156,21 @@ func (p *indexPass) release() {
 // lock the pass re-validates its working-store identity, so a concurrent
 // branch switch, project switch, No Project reset or Close that displaced the
 // store between windows aborts the pass with ErrWorkingStoreDisplaced instead
-// of committing into a store it no longer owns. Within a held window no
-// displacement can occur — every displacer takes the same write lock — so fn
-// sees a stable working store and the same publication ordering the
-// whole-pass hold provided: §3 chunk records before the chromem commit, the
-// commit before the file's sidecar row, deletions before re-indexing.
+// of committing into a store it no longer owns. The overlay publication lock
+// also excludes quarantine by another service until the commit finishes.
 func (p *indexPass) window(what string, fn func() error) error {
 	p.svc.AcquireWriteLock()
 	defer p.svc.ReleaseWriteLock()
 	if p.svc.workingStoreDisplacedLocked(p.ident) {
-		return fmt.Errorf("%s: %w (a concurrent switch, reset or close displaced the working store; the next pass reconciles)", what, ErrWorkingStoreDisplaced)
+		return fmt.Errorf("%s: %w", what, ErrWorkingStoreDisplaced)
+	}
+	if ps := p.svc.current; ps != nil && ps.overlayPublication != nil {
+		token := ps.overlayPublication
+		token.set.Lock()
+		defer token.set.Unlock()
+		if token.set.live[ps.currentBranch] != token {
+			return fmt.Errorf("%s: %w", what, ErrWorkingStoreDisplaced)
+		}
 	}
 	return fn()
 }

@@ -290,19 +290,17 @@ type projectState struct {
 	// restarts, so a defect every rebuild reproduces cannot livelock the
 	// search into quarantine→rebuild→quarantine forever.
 	//
-	// The streak/disabled flags are ATOMICS read on every search under
-	// s.mu (read); the mutating side (healDamagedLeg) serializes on
-	// legFuseMu, which is a LEAF lock — it is never taken while holding
-	// s.mu in any mode — so the healing path's legFuseMu→s.mu order cannot
-	// invert against a reader. The reason strings are written only under
-	// legFuseMu and surface through SearchLegHealth.
-	legFuseMu              sync.Mutex
-	corpusLexDamageStreak  atomic.Int32
-	overlayLexDamageStreak atomic.Int32
-	corpusLexDisabled      atomic.Bool
-	overlayLexDisabled     atomic.Bool
-	corpusLexFuseReason    string // under legFuseMu
-	overlayLexFuseReason   string // under legFuseMu
+	// Fuse identities and reasons are guarded by Service.mu; streaks can
+	// reset under a shared search hold.
+	corpusLexDamageStreak         atomic.Int32
+	overlayLexDamageStreak        atomic.Int32
+	corpusLexDisabled             atomic.Bool
+	overlayLexDisabled            atomic.Bool
+	corpusLexFuseReason           string
+	overlayLexFuseReason          string
+	corpusFuseKey, overlayFuseKey string
+	fuseHistory                   map[lexicalFuseKey]lexicalFuseRecord
+	overlayPublication            *overlayPublication // bound lexical open, guarded by Service.mu
 }
 
 // pendingNoProjectResetRequest is one queued No Project reset (see
@@ -324,11 +322,14 @@ type Service struct {
 	// is current at that instant.
 	current *projectState
 
-	// indexAvailability is a metadata-only snapshot for UI status; reading it
-	// must never wait for mu — indexing passes hold that lock only in short
-	// identity-checked write windows (ADR-123), while focus changes need
-	// status immediately.
-	indexAvailability atomic.Uint32
+	searchStatus atomic.Pointer[SearchStatusSnapshot]
+
+	repairMu       sync.Mutex
+	repairJobs     []*damagedLegError
+	repairActive   *damagedLegError
+	repairCancel   context.CancelFunc
+	repairWG       sync.WaitGroup
+	onSearchRepair func(storage, workspace string, reattach bool)
 
 	// parked is the LRU of recently-parked states, oldest first (parked[0] is
 	// the eviction victim). Guarded by mu; empty when parking is disabled
@@ -834,7 +835,7 @@ func (s *Service) parkCurrentLocked() {
 	if ps.fileHashes != nil && ps.currentBranch != "" {
 		if ps.fileHashMigrationPending.Load() || ps.fileHashMigrationFailed.Load() {
 			ps.sidecarReloadOnRestore = true
-		} else if err := ps.saveFileHashes(); err != nil {
+		} else if err := ps.saveFileHashesIfCurrent(); err != nil {
 			s.logger.Warn("failed to persist file-hash sidecar on project switch", "error", err)
 		}
 	}
@@ -925,6 +926,7 @@ func (s *Service) closeStateLocked(ps *projectState) {
 		}
 		ps.lexical = nil
 	}
+	ps.releaseOverlayPublication()
 	ps.db = nil
 	ps.collection = nil
 	ps.fileHashes = nil
@@ -959,6 +961,7 @@ func (s *Service) releaseBranchResidentsLocked() {
 		}
 		s.current.lexical = nil
 	}
+	s.current.releaseOverlayPublication()
 	s.current.db = nil
 	s.current.collection = nil
 	s.publishIndexAvailabilityLocked()
@@ -973,7 +976,7 @@ func (s *Service) evictLocked(ps *projectState) {
 	}
 	if ps.fileHashes != nil && ps.currentBranch != "" &&
 		!ps.fileHashMigrationPending.Load() && !ps.fileHashMigrationFailed.Load() {
-		if err := ps.saveFileHashes(); err != nil {
+		if err := ps.saveFileHashesIfCurrent(); err != nil {
 			s.logger.Warn("failed to persist file-hash sidecar on park eviction", "error", err)
 		}
 	}
@@ -1347,24 +1350,36 @@ func (s *Service) HasCollection() bool {
 // without the service lock or live index handles — UI metadata only, not a
 // readiness or authorization check for searches.
 func (s *Service) IndexAvailability() (hasVector, hasLexical bool) {
-	flags := s.indexAvailability.Load()
-	return flags&1 != 0, flags&2 != 0
+	st := s.SearchStatus()
+	return st.Vector, st.Lexical
 }
 
-// publishIndexAvailabilityLocked publishes both flags atomically; the caller
-// holds s.mu (sole exception NewService, still unshared). Only lifecycle
-// transitions change availability, not document writes.
-func (s *Service) publishIndexAvailabilityLocked() {
-	var flags uint32
-	if s.current != nil {
-		if s.current.collection != nil {
-			flags |= 1
-		}
-		if s.current.lexical != nil {
-			flags |= 2
-		}
+// SearchStatus returns one immutable, lock-free metadata snapshot.
+func (s *Service) SearchStatus() SearchStatusSnapshot {
+	if st := s.searchStatus.Load(); st != nil {
+		return *st
 	}
-	s.indexAvailability.Store(flags)
+	return SearchStatusSnapshot{}
+}
+
+type SearchStatusSnapshot struct {
+	Vector, Lexical bool
+	Legs            SearchLegHealth
+}
+
+// publishIndexAvailabilityLocked requires s.mu (except during construction).
+func (s *Service) publishIndexAvailabilityLocked() {
+	st := SearchStatusSnapshot{}
+	if ps := s.current; ps != nil {
+		st.Vector = ps.collection != nil
+		st.Legs = SearchLegHealth{
+			OverlayDisabled: ps.overlayLexDisabled.Load(), OverlayReason: ps.overlayLexFuseReason,
+			CorpusDisabled: ps.corpusLexDisabled.Load(), CorpusReason: ps.corpusLexFuseReason,
+		}
+		st.Lexical = st.Vector && ((ps.lexical != nil && !st.Legs.OverlayDisabled) ||
+			(ps.corpus != nil && ps.corpus.lexical != nil && !st.Legs.CorpusDisabled))
+	}
+	s.searchStatus.Store(&st)
 }
 
 // GetLexical returns the current lexical index (may be nil for in-memory
@@ -1479,7 +1494,7 @@ func (s *Service) Close() error {
 	// any in-flight migration, and close the current state's handles.
 	if cur := s.current; cur != nil {
 		if cur.fileHashes != nil && cur.currentBranch != "" {
-			if err := cur.saveFileHashes(); err != nil {
+			if err := cur.saveFileHashesIfCurrent(); err != nil {
 				s.logger.Warn("failed to persist file-hash sidecar on close", "error", err)
 			}
 		}
@@ -1499,7 +1514,9 @@ func (s *Service) Close() error {
 		s.closeStateLocked(ps)
 	}
 	s.parked = nil
+	s.publishIndexAvailabilityLocked()
 	s.mu.Unlock()
+	s.stopSearchRepairs()
 
 	// Wait for in-flight migration goroutines to unwind — AFTER the lock is
 	// released, or the goroutine would deadlock waiting for it.

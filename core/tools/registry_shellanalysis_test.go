@@ -75,6 +75,23 @@ func strictEnvelopeField(t *testing.T, reqs []llm.ChatRequest, field string) (st
 	return "", false
 }
 
+func assertShellAnalysisWireVersion(t *testing.T, analysis string) string {
+	t.Helper()
+	inner := unwrappedBoundary(t, analysis, "shell_analysis")
+	var digest struct {
+		SchemaVersion string `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal([]byte(inner), &digest); err != nil {
+		t.Fatalf("decode shell analysis digest: %v", err)
+	}
+	// Pin the accepted wire version independently of the SDK serializer.
+	const want = "fl1nt-shell-analysis/v1"
+	if digest.SchemaVersion != want {
+		t.Errorf("shell analysis schemaVersion = %q, want %q", digest.SchemaVersion, want)
+	}
+	return inner
+}
+
 // newShellAnalysisRegistry builds a registry with smart approve ON, a strict
 // judge backed by a capturing provider scripted with judgeResponse, and a
 // confirm func that records whether the manual-confirmation path was reached
@@ -156,14 +173,9 @@ func TestSmartApproveShellAnalysis_CleanCallReachesStrictJudge(t *testing.T) {
 	if !ok {
 		t.Fatal("strict envelope lacks the analysis field: the flowsh digest must reach the strict judge for clean shell calls too")
 	}
-	if !strings.Contains(analysis, `"schemaVersion":"`+sdktools.ShellDigestSchemaVersion+`"`) {
-		t.Errorf("analysis field is not a shell-analysis digest: %s", analysis)
-	}
-	if !strings.Contains(analysis, "outside_session_roots") {
-		t.Errorf("digest does not reflect the analyzed command (want the outside_session_roots criterion): %s", analysis)
-	}
-	if !strings.Contains(analysis, "shell_analysis") {
-		t.Errorf("digest must sit behind the shell_analysis untrusted-content boundary: %s", analysis)
+	digest := assertShellAnalysisWireVersion(t, analysis)
+	if !strings.Contains(digest, "outside_session_roots") {
+		t.Errorf("digest does not reflect the analyzed command (want the outside_session_roots criterion): %s", digest)
 	}
 }
 
@@ -199,9 +211,7 @@ func TestSmartApproveShellAnalysis_EscalatedShellCallReachesStrictJudge(t *testi
 	if !ok {
 		t.Fatal("strict envelope lacks the analysis field for an escalated shell call")
 	}
-	if !strings.Contains(analysis, `"schemaVersion":"`+sdktools.ShellDigestSchemaVersion+`"`) {
-		t.Errorf("analysis field is not a shell-analysis digest: %s", analysis)
-	}
+	assertShellAnalysisWireVersion(t, analysis)
 	// The escalation reasoning must survive alongside the digest.
 	reasoning, ok := strictEnvelopeField(t, provider.snapshot(), "judge_reasoning")
 	if !ok || !strings.Contains(reasoning, "session roots") {

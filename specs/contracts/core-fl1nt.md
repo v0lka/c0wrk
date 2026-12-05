@@ -12,7 +12,7 @@
 
 Since the engine fork (ADR-142) the engine cycle code is **c0wrk's own**: `core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor` (all `package` names matching their directories; the executor is imported under the historical `sdkagent` alias at host sites because test code holds local `executor` variables). sp4rk (module `github.com/v0lka/sp4rk`, [own repository](https://github.com/v0lka/sp4rk)) is no longer a dependency of this module — the fork was a copy, not a move, so sp4rk keeps its engine and publishes it independently for external consumers.
 
-fl1nt (module `github.com/v0lka/fl1nt`, [own repository](https://github.com/v0lka/fl1nt)) follows the same rules (ADR-141): a pinned external dependency of c0wrk (`require github.com/v0lka/fl1nt`, no `replace` directive), direct imports from every c0wrk layer under the ADR-008 no-alias rule, and it never imports `sp4rk`, `flowsh` or `c0wrk`. The dependency direction is c0wrk → fl1nt (and sp4rk → fl1nt in sp4rk's own repository). Both engines consume the same `fl1nt/agent` types — the fork did not fork the type system.
+fl1nt (module `github.com/v0lka/fl1nt`, [own repository](https://github.com/v0lka/fl1nt)) follows the same rules (ADR-141): a pinned external dependency of c0wrk (`require github.com/v0lka/fl1nt`, no `replace` directive), direct imports from every c0wrk layer under the ADR-008 no-alias rule, and it never imports `sp4rk` or `c0wrk`. fl1nt uses pinned Flowsh for shell analysis: **c0wrk → fl1nt → Flowsh** (see [ADR-144](../decisions/144-workspace-and-fl1nt-dependency-boundary.md)). sp4rk also depends on fl1nt in its own repository. Both engines consume the same `fl1nt/agent` types — the fork did not fork the type system.
 
 ## Interfaces
 

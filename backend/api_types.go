@@ -733,14 +733,15 @@ func (i VectorEmbedderInfo) IsZero() bool {
 
 // VectorIndexStatus describes the current state of the vector index for the frontend.
 type VectorIndexStatus struct {
-	State        string   `json:"state"`
-	Progress     float64  `json:"progress"`
-	FilesIndexed int      `json:"files_indexed"`
-	TotalFiles   int      `json:"total_files"`
-	CurrentFile  string   `json:"current_file"`
-	Branch       string   `json:"branch"`
-	Phase        string   `json:"phase"`   // "both" | "embedding" | "lexical" | "open" (the ADR-064 pre-open `loading` state)
-	Indices      []string `json:"indices"` // e.g. ["vector", "lexical"
+	FocusGeneration uint64   `json:"focus_generation,omitempty"`
+	State           string   `json:"state"`
+	Progress        float64  `json:"progress"`
+	FilesIndexed    int      `json:"files_indexed"`
+	TotalFiles      int      `json:"total_files"`
+	CurrentFile     string   `json:"current_file"`
+	Branch          string   `json:"branch"`
+	Phase           string   `json:"phase"`   // "both" | "embedding" | "lexical" | "open" (the ADR-064 pre-open `loading` state)
+	Indices         []string `json:"indices"` // e.g. ["vector", "lexical"
 
 	// Legs is the search-path DEGRADE fuse state (ADR-140): the disabled
 	// lexical search legs of the focus root with the human-readable damage

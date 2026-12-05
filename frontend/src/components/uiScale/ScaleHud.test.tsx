@@ -125,16 +125,21 @@ vi.mock('@/api/fonts', () => ({
   getSystemFonts: vi.fn().mockResolvedValue({ uiFamily: null, monoFamily: null }),
 }))
 vi.mock('@/stores/sessionStore', () => ({
-  useSessionStore: (select: (s: { activeSessionId: string | null }) => unknown) =>
-    select({ activeSessionId: null }),
+  useSessionStore: Object.assign(
+    (select: (s: { activeSessionId: string | null }) => unknown) =>
+      select({ activeSessionId: null }),
+    { subscribe: () => () => {} },
+  ),
 }))
 vi.mock('@/stores/projectStore', () => ({
-  useProjectStore: (select: (s: Record<string, unknown>) => unknown) =>
-    select({
+  useProjectStore: Object.assign(
+    (select: (s: Record<string, unknown>) => unknown) => select({
       activeProjectId: null,
       createDialogOpen: false,
       setCreateProjectDialogOpen: () => {},
     }),
+    { subscribe: () => () => {} },
+  ),
 }))
 vi.mock('@/stores/settingsStore', () => ({
   useSettingsStore: Object.assign(

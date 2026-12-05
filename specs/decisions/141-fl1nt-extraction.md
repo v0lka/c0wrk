@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — amended 2026-12-03 by the descend wave (release window №2): c0wrk's own transport primitives — `core/llmbudget` (c0wrk ADR-071), `core/llmtls` (c0wrk ADR-054) and `core/proxy` — descended into fl1nt as `fl1nt/llmbudget`, `fl1nt/llmtls` and `fl1nt/proxy` (see "Descend waves" below). Amended again 2026-12-03 by the spec split (release window №3, Ф5): the canonical specs for every primitive domain moved into fl1nt's spec system (see "Spec split" below).
+Accepted — amended 2026-12-03 by the descend wave (release window №2): c0wrk's own transport primitives — `core/llmbudget` (c0wrk ADR-071), `core/llmtls` (c0wrk ADR-054) and `core/proxy` — descended into fl1nt as `fl1nt/llmbudget`, `fl1nt/llmtls` and `fl1nt/proxy` (see "Descend waves" below). Amended again 2026-12-03 by the spec split (release window №3, Ф5): the canonical specs for every primitive domain moved into fl1nt's spec system (see "Spec split" below). [ADR-144](144-workspace-and-fl1nt-dependency-boundary.md) supersedes the default workspace cycle in §4 and amends the Flowsh dependency boundary reflected in §§1 and 5.
 
 ## Context
 
@@ -27,7 +27,7 @@ c0wrk (desktop host) ──imports──▶ sp4rk (agent engine) ──imports�
         └───────────────────────────────────────────────────────imports──▶ fl1nt
 ```
 
-- fl1nt imports the Go standard library, plus only deliberately reviewed, pinned third-party dependencies — each addition is its own reviewed decision (ADR-worthy in fl1nt). fl1nt **never** imports `github.com/v0lka/sp4rk`, `github.com/v0lka/flowsh` or `github.com/v0lka/c0wrk`.
+- fl1nt imports the Go standard library, plus only deliberately reviewed, pinned third-party dependencies — each addition is its own reviewed decision (ADR-worthy in fl1nt). fl1nt **never** imports `github.com/v0lka/sp4rk` or `github.com/v0lka/c0wrk`. For shell analysis, the reviewed dependency direction is **c0wrk → fl1nt → Flowsh** ([ADR-144](144-workspace-and-fl1nt-dependency-boundary.md)); fl1nt v0.1.0 pins `github.com/v0lka/flowsh` v0.9.1.
 - sp4rk may import fl1nt. c0wrk's `core/`, `backend/` and `desktop/` layers import fl1nt packages **directly**, following the ADR-008 rule: no alias or re-export layer is ever created for fl1nt symbols.
 - fl1nt holds no knowledge of orchestration, providers, persistence or UI: if a package needs a router, a tool registry, a session concept or a provider client, it is engine material and belongs in sp4rk, not fl1nt.
 
@@ -68,7 +68,7 @@ ADR-031's rules carry over unchanged and now cover three modules: the file stays
 
 ### 5. Standing acceptance criteria for every wave
 
-- **"No sp4rk dependencies"**: `GOWORK=off go build ./...` inside the fl1nt checkout stays green, and fl1nt's `go.mod` / `go mod graph` shows no `github.com/v0lka/sp4rk`, `.../flowsh` or `.../c0wrk` edge. The bootstrap state (wave 0, this decision) establishes the floor; fl1nt's CI runs build + lint + test against the standalone module, so a violation fails a PR.
+- **"No sp4rk dependencies"**: `GOWORK=off go build ./...` inside the fl1nt checkout stays green, and fl1nt's `go.mod` and standalone `go mod graph` show no dependency on `github.com/v0lka/sp4rk` or `github.com/v0lka/c0wrk`. The reviewed, pinned `github.com/v0lka/flowsh` edge is allowed ([ADR-144](144-workspace-and-fl1nt-dependency-boundary.md)). fl1nt's CI runs build + lint + test against the standalone module.
 - **"Security does not drop"**: a security-relevant primitive migrates only together with its tests, with its fail-closed semantics preserved verbatim. The regression surface is the combined sp4rk + c0wrk suite — the capability-group floor of ADR-024, the flowsh criteria contract (ADR-052, amended by 057/061) and the judge funnel (ADR-026, ADR-028) all sit on top of these primitives. A wave that changes observable security behavior is rejected, or requires its own ADR before it lands.
 
 ### 6. Repository bootstrap (wave 0 — this decision)

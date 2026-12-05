@@ -367,18 +367,15 @@ func TestReindexVectorIndex_NoFocusRoot(t *testing.T) {
 	}
 }
 
-// TestReindexVectorIndex_NoActiveIndexer verifies that a forced reindex
-// surfaces the manager's "no indexer configured" error when no project has
-// been activated yet (the manager is wired but idle).
+// TestReindexVectorIndex_NoActiveIndexer verifies that the RPC surfaces
+// the manager's error when it is wired but no workspace indexer is active.
 func TestReindexVectorIndex_NoActiveIndexer(t *testing.T) {
 	f, _ := newFocusedStuckVectorAPI(t, 0)
 
 	err := f.ReindexVectorIndex()
-	if err == nil {
-		t.Fatal("expected error when no indexer is configured")
-	}
-	if !strings.Contains(err.Error(), "no indexer configured") {
-		t.Errorf("expected a no-indexer error, got %v", err)
+	const want = "no active workspace indexer; open a project first"
+	if err == nil || err.Error() != want {
+		t.Errorf("ReindexVectorIndex() error = %v, want %q", err, want)
 	}
 }
 

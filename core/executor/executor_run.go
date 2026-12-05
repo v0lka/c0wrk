@@ -562,7 +562,16 @@ func checklistItemsFromInput(input json.RawMessage) []TodoItem {
 	if err := json.Unmarshal(input, &params); err != nil {
 		return nil
 	}
-	return ParseTodoItems(params.TodoList)
+	// Replay successful calls with the same string-encoded array form the builtin accepts.
+	todoList := params.TodoList
+	if trimmed := strings.TrimSpace(todoList); strings.HasPrefix(trimmed, "[") {
+		var lines []string
+		if err := json.Unmarshal([]byte(trimmed), &lines); err != nil {
+			return nil
+		}
+		todoList = strings.Join(lines, "\n")
+	}
+	return ParseTodoItems(todoList)
 }
 
 // checklistStepIDFromInput parses the optional step_id field from an
@@ -1039,7 +1048,7 @@ func (e *Executor) processToolCalls(ctx context.Context, resp *llm.ChatResponse,
 		}
 	} // end tool call loop
 
-	// If finish was encountered, return
+	// Finalize the step before returning a terminal result.
 	if state.finishResult != nil {
 		e.emitter.StepComplete(state.stepNum, time.Since(state.stepStartTime))
 		return state.finishResult, actionNone, nil
@@ -1287,26 +1296,7 @@ func (e *Executor) processSingleToolCall(
 	}
 	// --- End validation error tracker ---
 
-	// --- Contract rejection tracker (builtin-level invalid_call) ---
-	// The parse and validation trackers own their observation shapes; this
-	// tracker owns the remaining invalid_call class — a builtin's own
-	// argument contract rejecting the input — so every invalid_call class
-	// carries an escalating remedy instead of repeating the same bare
-	// rejection forever.
-	{
-		obs, rejAction, rejResult, rejErr := e.checkContractRejections(ctx, action, callIdx, observation, result, state, cw)
-		if rejErr != nil {
-			return nil, actionNone, rejErr
-		}
-		observation = obs
-		if rejAction != actionNone {
-			return rejResult, rejAction, nil
-		}
-		if rejResult != nil {
-			return rejResult, actionNone, nil
-		}
-	}
-	// --- End contract rejection tracker ---
+	observation, contractLimit := e.trackContractRejection(action, observation, result, state.stepNum)
 
 	// Truncation parse-failure capture: a response that hit the
 	// output-token limit can be cut off mid-tool-call, leaving the
@@ -1340,7 +1330,7 @@ func (e *Executor) processSingleToolCall(
 	// verification command once and append its output as a system note.
 	// Runs BEFORE ToolResult emission so both the frontend and the LLM
 	// context see the verification output.
-	observation = e.runVerifyOnEditHook(ctx, action.Name, result.IsError, callIdx == len(toolCalls)-1, state, observation)
+	observation = e.runVerifyOnEditHook(ctx, action.Name, result.IsError, contractLimit || callIdx == len(toolCalls)-1, state, observation)
 
 	// Emit tool result, carrying the result's typed error class (invalid_call
 	// for a schema/parse/lookup rejection, execution for a tool that ran and
@@ -1425,6 +1415,10 @@ func (e *Executor) processSingleToolCall(
 
 	// Add step to context window
 	cw.AddStep(step)
+
+	if contractLimit {
+		return nil, e.handleContractRejectionLimit(ctx, action.Name, state, cw), nil
+	}
 
 	// Stop-tool terminator: a successful call to a host-designated stop tool
 	// ends the run HERE (Finished=true, the call's observation as the output)
@@ -2724,95 +2718,66 @@ func (e *Executor) checkValidationErrors(
 	return observation, actionNone, nil, nil
 }
 
-// checkContractRejections detects consecutive builtin-level invalid_call
-// rejections on the same tool — ErrorKind=invalid_call results whose
-// observation matches neither the parse-error, the schema-validation, nor
-// the tool-not-found shapes, i.e. a builtin's own argument contract rejecting
-// the input (update_checklist's format validation, edit_file's old_string
-// mismatch). Not-found stays neutral: the namespaced-hint machinery owns it.
-// Per-tool keying mirrors the parse-error tracker: the failing contract
-// belongs to one tool, and interleaved failures of DIFFERENT tools are
-// separate streaks. The breaker mirrors the validation ladder (abort with
-// step-limit override); below the threshold every rejection appends the
-// escalating contractRejectNudgeFmt hint quoting the rejection text and the
-// raw arguments. Resets on a successful result, like both sibling trackers.
-func (e *Executor) checkContractRejections(
-	ctx context.Context,
-	action llm.ToolCall,
-	callIdx int,
-	observation string,
-	result tools.ToolResult,
-	state *runState,
-	cw ContextManager,
-) (augmentedObservation string, nextAction loopAction, execResult *ExecutorResult, err error) {
-	if result.IsError &&
-		result.ErrorKind == tools.ToolErrorInvalidCall &&
-		!isParseError(observation) &&
-		!isValidationError(observation) &&
-		!isToolNotFound(observation) {
-		if action.Name == e.consecutiveContractRejectTool {
-			e.consecutiveContractRejectCount++
-		} else {
-			e.consecutiveContractRejectTool = action.Name
-			e.consecutiveContractRejectCount = 1
-		}
-
-		if e.circuitBreaker.ContractRejectAbortThreshold > 0 && e.consecutiveContractRejectCount >= e.circuitBreaker.ContractRejectAbortThreshold {
-			e.emitter.ExecutorDiagnostic(state.stepNum, "contract_reject_abort", map[string]any{"tool": action.Name, "consecutive_contract_rejects": e.consecutiveContractRejectCount})
-			emitToolResultWithKind(e.emitter, state.stepNum, callIdx, len(observation), observation, true, tools.ToolErrorInvalidCall)
-			abortReason := fmt.Sprintf("Tool '%s' failed its input contract %d times consecutively", action.Name, e.consecutiveContractRejectCount)
-			slResp, slErr := e.hitl.OnStepLimit(ctx, state.stepNum, state.effectiveMaxSteps, abortReason)
-			if slErr == nil {
-				switch slResp {
-				case StepLimitAllowOnce, StepLimitAllowMore:
-					e.consecutiveContractRejectCount = 0
-					reprieve := "granted you ONE more chance"
-					if slResp == StepLimitAllowMore {
-						reprieve = "let you continue"
-					}
-					nudgeStep := Step{
-						UserNudge: "[System] The user acknowledged the contract-rejection circuit breaker and " + reprieve + ". " +
-							"You MUST fix your tool call arguments to satisfy the tool's documented input contract.",
-					}
-					state.allSteps = append(state.allSteps, nudgeStep)
-					cw.AddStep(nudgeStep)
-					state.circuitBreakerTriggered = true
-				case StepLimitAllowAlways:
-					e.consecutiveContractRejectCount = 0
-					e.circuitBreaker.ContractRejectAbortThreshold = 1 << 30 // disable
-					nudgeStep := Step{
-						UserNudge: "[System] The user has overridden the contract-rejection circuit breaker. " +
-							"You may continue, but fix your tool call arguments to satisfy the tool's input contract.",
-					}
-					state.allSteps = append(state.allSteps, nudgeStep)
-					cw.AddStep(nudgeStep)
-					state.circuitBreakerTriggered = true
-				default:
-					// StepLimitDeny or empty — fall through to abort
-				}
-			}
-			if state.circuitBreakerTriggered {
-				return observation, actionBreak, nil, nil
-			}
-			return observation, actionNone, &ExecutorResult{
-				Output:   fmt.Sprintf("Aborted: tool '%s' failed its input contract %d times consecutively", action.Name, e.consecutiveContractRejectCount),
-				Steps:    state.allSteps,
-				Finished: false,
-			}, nil
-		}
-
-		e.emitter.ExecutorDiagnostic(state.stepNum, "contract_reject_nudge", map[string]any{
-			"tool":                         action.Name,
-			"consecutive_contract_rejects": e.consecutiveContractRejectCount,
-		})
-		observation += "\n\n" + formatContractRejectNudge(action.Name, action.Input, observation, e.consecutiveContractRejectCount)
-	} else if !result.IsError {
-		// Reset the tracker on successful execution
-		e.consecutiveContractRejectTool = ""
-		e.consecutiveContractRejectCount = 0
+// trackContractRejection counts builtin contract errors; other errors are neutral.
+func (e *Executor) trackContractRejection(action llm.ToolCall, observation string, result tools.ToolResult, stepNum int) (string, bool) {
+	if !result.IsError {
+		e.contractRejectTool = ""
+		e.contractRejectCount = 0
+		return observation, false
 	}
+	if result.ErrorKind != tools.ToolErrorInvalidCall || isParseError(observation) ||
+		isValidationError(observation) || isToolNotFound(observation) {
+		return observation, false
+	}
+	if action.Name != e.contractRejectTool {
+		e.contractRejectTool = action.Name
+		e.contractRejectCount = 0
+	}
+	e.contractRejectCount++
+	if threshold := e.circuitBreaker.ContractRejectAbortThreshold; threshold > 0 && e.contractRejectCount >= threshold {
+		return observation, true
+	}
+	e.emitter.ExecutorDiagnostic(stepNum, "contract_reject_nudge", map[string]any{
+		"tool": action.Name, "contract_reject_count": e.contractRejectCount,
+	})
+	return observation + "\n\n" + formatContractRejectNudge(action.Name, action.Input, observation, e.contractRejectCount), false
+}
 
-	return observation, actionNone, nil, nil
+func (e *Executor) handleContractRejectionLimit(ctx context.Context, tool string, state *runState, cw ContextManager) loopAction {
+	e.emitter.ExecutorDiagnostic(state.stepNum, "contract_reject_abort", map[string]any{
+		"tool": tool, "contract_reject_count": e.contractRejectCount,
+	})
+	reason := fmt.Sprintf("Tool '%s' failed its input contract %d times", tool, e.contractRejectCount)
+	decision, err := e.hitl.OnStepLimit(ctx, state.stepNum, state.effectiveMaxSteps, reason)
+	var nudge string
+	if err == nil {
+		switch decision {
+		case StepLimitAllowOnce, StepLimitAllowMore:
+			reprieve := "granted you ONE more chance"
+			if decision == StepLimitAllowMore {
+				reprieve = "let you continue"
+			}
+			nudge = "[System] The user acknowledged the contract-rejection circuit breaker and " + reprieve + ". " +
+				"You MUST fix your tool call arguments to satisfy the tool's documented input contract."
+		case StepLimitAllowAlways:
+			e.circuitBreaker.ContractRejectAbortThreshold = 0
+			nudge = "[System] The user has overridden the contract-rejection circuit breaker. " +
+				"You may continue, but fix your tool call arguments to satisfy the tool's input contract."
+		}
+	}
+	if nudge != "" {
+		e.contractRejectCount = 0
+		step := Step{UserNudge: nudge}
+		state.allSteps = append(state.allSteps, step)
+		cw.AddStep(step)
+		state.circuitBreakerTriggered = true
+	} else {
+		state.finishResult = &ExecutorResult{
+			Output: fmt.Sprintf("Aborted: tool '%s' failed its input contract %d times", tool, e.contractRejectCount),
+			Steps:  state.allSteps,
+		}
+	}
+	return actionBreak
 }
 
 // formatContractRejectNudge renders the contract-rejection nudge: the

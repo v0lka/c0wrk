@@ -487,19 +487,8 @@ const (
 		"example of a valid call. Rebuild the call to match that schema exactly — required parameters present, " +
 		"correct names, correct JSON types, no invented parameters — or use a different tool."
 
-	// contractRejectNudgeFmt is appended to a builtin-level invalid_call
-	// observation — an ErrorKind=invalid_call result that is neither a parse
-	// failure nor a schema-validation rejection, i.e. a builtin's own
-	// argument contract rejecting the input (update_checklist's format
-	// validation, edit_file's old_string mismatch). The two shapes above own
-	// their rejection classes; every consecutive rejection of this remaining
-	// class previously produced no escalating hint at all — the model saw
-	// the same rejection text repeatedly with no escalation and no quote of
-	// what actually arrived. Mirrors the parse-error nudge: escalating
-	// count, the tool's own rejection text and the raw arguments as sent,
-	// both rune-bounded. Appended per failing call (no latch), like the
-	// schema nudge.
-	contractRejectNudgeFmt = "[System] Tool '%s' has rejected your call arguments %d times in a row " +
+	// contractRejectNudgeFmt is for builtin contract errors, not parse or schema errors.
+	contractRejectNudgeFmt = "[System] Tool '%s' has rejected your call arguments %d times " +
 		"(invalid_call: the arguments are well-formed JSON but violate the tool's own input contract).\n" +
 		"The tool's rejection: %s\n" +
 		"Raw arguments as sent (truncated to ~%d chars): %s\n" +
@@ -607,8 +596,8 @@ type Executor struct {
 	// model fixing tool A while failing tool B's contract is legitimate
 	// iteration, not one escalating streak. Legacy ErrorResult (ErrorKind "")
 	// is deliberately not counted — its class is unspecified.
-	consecutiveContractRejectTool  string
-	consecutiveContractRejectCount int
+	contractRejectTool  string
+	contractRejectCount int
 
 	// Fruitless result tracker: detect consecutive minimal-result calls
 	consecutiveFruitlessCount int

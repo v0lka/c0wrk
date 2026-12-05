@@ -109,25 +109,27 @@ func TestVectorIndexLauncher_DisabledConfigParksRegistry(t *testing.T) {
 	}
 }
 
-// TestVectorIndexLauncher_MissingModelsKeepsRegistryIdle pins that a
-// launched-but-unavailable init (model files absent) leaves the registry
-// un-parked and un-wired: "unavailable" is a backend failure, not the
-// user's off switch, and a later factory wiring (or restart) still applies.
-func TestVectorIndexLauncher_MissingModelsKeepsRegistryIdle(t *testing.T) {
+// Missing artifacts settle the current launch as unavailable, not disabled.
+func TestVectorIndexLauncher_MissingModelsSettlesStatus(t *testing.T) {
 	recorder := &launcherEmitRecorder{}
 	api, log := newLauncherAPI(t, newEnabledConfig(false), recorder)
 	// Empty agent dir: resolveModelPath finds no model files next to the
 	// test binary (there is no app bundle) nor under the agent dir.
 	l := NewVectorIndexLauncher(api, t.TempDir(), log, VectorIndexLauncherDeps{Emit: recorder.emit})
 
-	l.runVectorIndexInit(1, make(chan struct{}))
-
 	vr := api.Lifecycle().VectorRoots()
+	before := vr.changeStatusFocus(t.TempDir())
+	epoch := l.epoch.Add(1)
+	l.runVectorIndexInit(epoch, make(chan struct{}))
+
+	if st := api.GetVectorIndexStatus(); st.State != "unavailable" || st.ErrorKind != "fatal" || st.FocusGeneration <= before {
+		t.Fatalf("current launch failure not visible to status RPC: %+v", st)
+	}
 	if vr.Disabled() {
 		t.Error("missing model files must NOT park the registry (that is the enabled=false state)")
 	}
-	if vr.FactoryReady() {
-		t.Error("no factory may be wired when the model files are missing")
+	if !vr.FactoryReady() {
+		t.Error("missing artifacts must settle readiness without a factory")
 	}
 
 	foundUnavailable := false

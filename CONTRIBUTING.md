@@ -324,7 +324,9 @@ make fetch-onnx-openvino   # OpenVINO EP flavor, Linux x64 only — additive plu
 
 ### Cross-repository fl1nt workflow
 
-`c0wrk` remains a single published Go module with no checked-in `go.work` or `replace` directive. During a cross-cutting c0wrk/fl1nt development cycle, a developer may use a gitignored `go.work` at the c0wrk repository root (`use . ../fl1nt ../flowsh`). At the release point, publish the flowsh change first (if any), then the fl1nt change (advancing its flowsh pin if needed), then run `make bump` to update `go.mod`/`go.sum` from the remote with `GOWORK=off`; verify the standalone module with `GOWORK=off` before release. See [`specs/decisions/031-gowork-repo-root.md`](specs/decisions/031-gowork-repo-root.md).
+`c0wrk` remains a single published Go module with no checked-in `go.work`, `go.work.sum`, or `replace` directive. For a fresh local c0wrk/fl1nt workspace, run `go work init . ../fl1nt` from the c0wrk repository root. Add `../flowsh` or `../sp4rk` with `go work use` only for a cycle involving that checkout.
+
+At the release point, publish Flowsh first if it changed, then publish fl1nt (advancing its Flowsh pin if needed). Run `make bump` to update c0wrk's `go.mod`/`go.sum` from the remote with `GOWORK=off` and verify the standalone module with `GOWORK=off` before release. See [ADR-144](specs/decisions/144-workspace-and-fl1nt-dependency-boundary.md).
 
 ### Frontend-only workflows
 
@@ -473,7 +475,7 @@ What happens next:
 
 1. Pushing a tag named `v*` triggers the **Release** workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
 2. The workflow builds the app for **4 targets** (macOS arm64, Linux amd64/arm64, Windows amd64) plus two opt-in flavors of Linux amd64 — a CUDA-13 GPU one and an OpenVINO one — injects the release tag plus commit/build time into `core/version`, and bundles the ONNX Runtime shared library and embedding models.
-3. It generates a `SHA256SUMS` file for the six archives and publishes a GitHub Release tied to that tag with auto-generated release notes.
+3. It verifies the c0wrk license and [third-party notices](THIRD_PARTY_NOTICES.md) byte-for-byte inside all six archives, then generates `SHA256SUMS` and publishes the GitHub Release tied to that tag with auto-generated release notes.
 
 Verify the result under **Releases** → your tag, then promote / announce the release URL.
 

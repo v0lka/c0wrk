@@ -155,6 +155,16 @@ func (l *vectorIndexLauncher) wireIfCurrent(epoch uint64, factory func() (*vecto
 	return true
 }
 
+// settleUnavailable makes the failed launch observable to status RPCs before notifying clients.
+func (l *vectorIndexLauncher) settleUnavailable(epoch uint64, payload map[string]any) {
+	settled := make(chan struct{})
+	close(settled)
+	if l.wireIfCurrent(epoch, nil, settled, nil) {
+		l.api.Lifecycle().InitVectorIndexForActiveProject()
+		l.emit(EventVectorIndexStatus, payload)
+	}
+}
+
 // runVectorIndexInit is the background ONNX-backed vector-index init, run in
 // a goroutine after EventBackendReady so it never blocks the critical path.
 // Every config knob is read through the LIVE snapshot accessor
@@ -171,7 +181,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	defer func() {
 		if r := recover(); r != nil {
 			log.Error("vector index background init panicked", "panic", r)
-			l.emit("vector_index:status", map[string]any{"available": false, "reason": fmt.Sprint(r)})
+			l.settleUnavailable(epoch, map[string]any{"available": false, "reason": fmt.Sprint(r)})
 		}
 	}()
 
@@ -194,7 +204,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	// Create embedder directly via core/vectorindex/embedding.
 	if modelPath == "" || tokenizerPath == "" || libraryPath == "" {
 		log.Info("vector search disabled (model files not found)")
-		l.emit("vector_index:status", map[string]any{"available": false, "reason": "model files not found"})
+		l.settleUnavailable(epoch, map[string]any{"available": false, "reason": "model files not found"})
 		return
 	}
 	const (
@@ -293,7 +303,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 			"library", libraryPath)
 		embedderInfo.FallbackReason = embErr.Error()
 		l.recordEmbedderInfo(epoch, embedderInfo)
-		l.emit("vector_index:status", map[string]any{
+		l.settleUnavailable(epoch, map[string]any{
 			"available":                    false,
 			"reason":                       embErr.Error(),
 			"requested_execution_provider": requestedProvider,

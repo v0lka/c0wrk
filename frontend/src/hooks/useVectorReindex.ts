@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
+import { refreshVectorIndexStatusAfterAction } from './useVectorIndexStatus'
 import { reindexVectorIndex } from '@/api/vector'
-import { emit, subscribe } from '@/api/runtime'
+import { emit } from '@/api/runtime'
 import { generateUUID } from '@/lib/ids'
 import { useProjectStore } from '@/stores/projectStore'
 import { useVectorIndexStore } from '@/stores/vectorIndexStore'
@@ -90,14 +91,8 @@ export function useVectorReindex() {
   const isBusy = isPassRunning || isOpening || isAttaching
   const reindexUnavailable = isNoProject || !activeProjectId
 
-  // Optimistic latch: between the click and the arrival of the first
-  // `vector_index:status` event the store still reports the previous (non-busy)
-  // state, so without this flag a quick second click would fire a duplicate
-  // reindex RPC. It is released as soon as the store reflects the busy state
-  // (isBusy) — from then on isBusy owns the disabled state — when the project
-  // becomes unavailable, when the RPC resolves (the pass is scheduled; a
-  // duplicate click merely restarts the cancel-and-restart pass), or when the
-  // RPC rejects.
+  // The latch spans RPC settlement through the authoritative post-action read.
+  const requestInFlight = useRef(false)
   const [reindexRequested, setReindexRequested] = useState(false)
   const reindexBusy = isBusy || reindexRequested
   // The disabled set the button renders from: busy (a pass or the optimistic
@@ -121,7 +116,7 @@ export function useVectorReindex() {
   const reindexBusyTitle =
     isIndexUnavailable
       ? 'Repairing index…'
-      : (isOpening || isAttaching) && !reindexRequested ? preWorkTitle : 'Reindexing...'
+      : (isOpening || isAttaching) ? preWorkTitle : 'Reindexing...'
   // The reason-specific title for an `unavailable` whose kind the repair
   // cannot address (`fatal` / `no_target` / `shutting_down`; of the manager
   // taxonomy only `fatal` is excluded — nothing a rebuild can retry — every
@@ -157,47 +152,12 @@ export function useVectorReindex() {
         ? 'Rebuild index — recreate the broken index from source'
         : 'Force full project reindex'
 
-  useEffect(() => {
-    // The backend emits a busy status (loading/indexing/reindexing, and since
-    // ADR-104 stage 2 preparing/migration-rebuild) as the first event of a
-    // project open or of a pass; once the store reflects it the latch is
-    // redundant. A switch to an unavailable project (No Project / no active
-    // project) — or to a terminal unavailable/disabled index state (a repair
-    // that did not produce a collection settles the request; the master switch
-    // off rejects it) — also invalidates a pending request.
-    if (isBusy || isIndexUnavailable || isIndexDisabled || reindexUnavailable) setReindexRequested(false)
-  }, [isBusy, isIndexUnavailable, isIndexDisabled, reindexUnavailable])
-
-  // Missed-status release: if the backend resolves the reindex RPC without
-  // the store ever observing a busy state (a skipped/coalesced pass), the
-  // latch above would never release and the button would stay disabled until
-  // a project switch. Any `vector_index:status` event arriving after the
-  // request means the backend has answered — a busy state flips `isBusy`
-  // (which owns the disabled state from then on), and any other state is
-  // terminal for the request — so the latch is released either way.
-  useEffect(() => {
-    if (!reindexRequested) return
-    return subscribe('vector_index:status', () => setReindexRequested(false))
-  }, [reindexRequested])
-
   const handleReindex = useCallback(() => {
-    // Fire-and-forget: the pass runs in the background and reports progress via
-    // vector_index:status. Guard against re-entry before the store has observed
-    // the busy status (see reindexRequested above), against the
-    // master-switch-off state, and against an `unavailable` whose kind the
-    // repair cannot address (the RPC rejects it before any pass). A supported
-    // `unavailable` is deliberately NOT guarded: with no live collection the
-    // backend escalates the request into a repair.
-    if (isBusy || isIndexDisabled || repairUnsupported || reindexRequested) return
+    if (reindexDisabled || reindexUnavailable || requestInFlight.current) return
+    requestInFlight.current = true
     setReindexRequested(true)
     reindexVectorIndex()
-      .then(() => {
-        // The RPC resolved — the pass is scheduled. Release the latch: the
-        // first busy status event takes over the disabled state, and until it
-        // lands a duplicate click merely restarts the pass (Reindex cancels
-        // any in-flight one first) instead of firing a parallel request.
-        setReindexRequested(false)
-      })
+      .then(refreshVectorIndexStatusAfterAction)
       .catch((err: unknown) => {
         // The request never reached a running pass — release the latch so a
         // retry is possible, and surface the refusal through the app-wide
@@ -207,7 +167,6 @@ export function useVectorReindex() {
         // remedy. The wording is neutral because the click may have been
         // either repair title — the rebuild or the ADR-124 resume — and the
         // toast must not contradict the action the user actually took.
-        setReindexRequested(false)
         const message = err instanceof Error ? err.message : String(err)
         // generateUUID, never the raw crypto.randomUUID: this UI is also
         // served over plain HTTP on non-loopback addresses by the web-access
@@ -218,7 +177,11 @@ export function useVectorReindex() {
           message: `Index repair failed: ${message}`,
         })
       })
-  }, [isBusy, isIndexDisabled, repairUnsupported, reindexRequested])
+      .finally(() => {
+        requestInFlight.current = false
+        setReindexRequested(false)
+      })
+  }, [reindexDisabled, reindexUnavailable])
 
   return {
     reindexBusy,
