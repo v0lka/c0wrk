@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/v0lka/fl1nt/safeio"
@@ -20,22 +21,61 @@ const markitdownPythonBuild = "20261201"
 //go:embed markitdown_python.json
 var markitdownPythonManifest []byte
 
+// pythonPin is one pinned CPython build for the managed markitdown venv. The
+// same build carries two distinct names:
+//
+//   - key is the python-build-standalone DOWNLOAD key: the entry name in
+//     markitdown_python.json and the name uv resolves through
+//     `--python-downloads-json-url`, e.g. cpython-3.12.16-darwin-aarch64-none.
+//   - installKey is the directory uv 0.13.13 creates for that download under
+//     the install root: `installation_dir.join(key)` in
+//     crates/uv-python-managed/src/downloads.rs (fetch_from_url), where the
+//     key's Display (uv-python-types PythonInstallationKey) ends in the
+//     Platform `{os}-{arch}-{libc}` and Os renders Darwin as "macos"
+//     (crates/uv-platform/src/os.rs) — so the build above lands in
+//     cpython-3.12.16-macos-aarch64-none on disk. interpreter() must use this
+//     name: the download key names a directory uv never creates.
+//
+// Both names are explicit columns of pythonPlatforms, never derived from each
+// other by string replacement. Bumping the uv pin or a Python pin requires
+// re-checking the install naming against the pinned uv source and the
+// per-platform table in python_pin_test.go.
 type pythonPin struct {
-	key      string
-	build    string
-	sha256   string
-	manifest []byte
+	key        string
+	installKey string
+	build      string
+	sha256     string
+	manifest   []byte
+}
+
+// pythonPlatformSuffixes spells one platform's pinned build both ways it is
+// named: as the python-build-standalone download key and as uv's installed
+// directory. See pythonPin.
+type pythonPlatformSuffixes struct {
+	downloadSuffix string
+	installSuffix  string
+}
+
+// pythonPlatforms maps every supported platform to the two spellings of its
+// pinned CPython build (see pythonPin). uv 0.13.13 renders the OS segment of
+// the installed directory as "macos" for Darwin; Linux and Windows keep their
+// triple spelling. Every entry is spelled out, including the rows where both
+// columns are equal.
+var pythonPlatforms = map[string]pythonPlatformSuffixes{
+	"darwin-amd64":  {downloadSuffix: "darwin-x86_64-none", installSuffix: "macos-x86_64-none"},
+	"darwin-arm64":  {downloadSuffix: "darwin-aarch64-none", installSuffix: "macos-aarch64-none"},
+	"linux-amd64":   {downloadSuffix: "linux-x86_64-gnu", installSuffix: "linux-x86_64-gnu"},
+	"linux-arm64":   {downloadSuffix: "linux-aarch64-gnu", installSuffix: "linux-aarch64-gnu"},
+	"windows-amd64": {downloadSuffix: "windows-x86_64-none", installSuffix: "windows-x86_64-none"},
 }
 
 func markitdownPythonPin(platform string) (*pythonPin, error) {
-	suffix := map[string]string{
-		"darwin-amd64":  "darwin-x86_64-none",
-		"darwin-arm64":  "darwin-aarch64-none",
-		"linux-amd64":   "linux-x86_64-gnu",
-		"linux-arm64":   "linux-aarch64-gnu",
-		"windows-amd64": "windows-x86_64-none",
-	}[platform]
-	key := "cpython-" + markitdownPythonVersion + "-" + suffix
+	suffixes, ok := pythonPlatforms[platform]
+	if !ok {
+		return nil, fmt.Errorf("missing managed Python pin for %s", platform)
+	}
+	key := "cpython-" + markitdownPythonVersion + "-" + suffixes.downloadSuffix
+	installKey := "cpython-" + markitdownPythonVersion + "-" + suffixes.installSuffix
 	var entries map[string]json.RawMessage
 	if err := json.Unmarshal(markitdownPythonManifest, &entries); err != nil {
 		return nil, fmt.Errorf("decode managed Python manifest: %w", err)
@@ -61,7 +101,7 @@ func markitdownPythonPin(platform string) (*pythonPin, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode managed Python pin: %w", err)
 	}
-	return &pythonPin{key: key, build: meta.Build, sha256: meta.SHA256, manifest: manifest}, nil
+	return &pythonPin{key: key, installKey: installKey, build: meta.Build, sha256: meta.SHA256, manifest: manifest}, nil
 }
 
 // installRoot separates builds even when their uv installation keys are equal.
@@ -69,12 +109,52 @@ func (p *pythonPin) installRoot(pythonDir string) string {
 	return filepath.Join(pythonDir, "install", p.build+"-"+p.sha256)
 }
 
+// interpreter returns the base interpreter inside uv's installation directory,
+// which uv names by installKey — never by the download key.
 func (p *pythonPin) interpreter(pythonDir string) string {
-	base := filepath.Join(p.installRoot(pythonDir), p.key)
+	base := filepath.Join(p.installRoot(pythonDir), p.installKey)
 	if runtime.GOOS == "windows" {
 		return filepath.Join(base, "python.exe")
 	}
 	return filepath.Join(base, "bin", "python3")
+}
+
+// pythonBuildMarkerMaxBytes caps the BUILD marker read; uv writes the pinned
+// build id (an 8-digit date) into it, so anything longer is not a marker.
+const pythonBuildMarkerMaxBytes = 64
+
+// verifyInstalled fails closed unless the build uv just placed under
+// installRoot is the pinned one: the interpreter must sit exactly where uv's
+// install naming puts it, and the BUILD marker uv writes after unpacking
+// (from the download's build metadata, on every platform) must equal p.build.
+// A uv that names or ships the build differently is reported, never trusted.
+func (p *pythonPin) verifyInstalled(pythonDir string) error {
+	root := p.installRoot(pythonDir)
+	interpreter := p.interpreter(pythonDir)
+	if !regularFile(interpreter) {
+		entries, _ := os.ReadDir(root)
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			if entry.IsDir() {
+				names = append(names, entry.Name())
+			}
+		}
+		slices.Sort(names)
+		found := "no directories"
+		if len(names) > 0 {
+			found = strings.Join(names, ", ")
+		}
+		return fmt.Errorf("managed Python %s not found at %s; found %s under %s", p.installKey, interpreter, found, root)
+	}
+	markerPath := filepath.Join(root, p.installKey, "BUILD")
+	marker, err := safeio.ReadFileLimited(markerPath, pythonBuildMarkerMaxBytes)
+	if err != nil {
+		return fmt.Errorf("reading managed Python build marker %s: %w", markerPath, err)
+	}
+	if got := strings.TrimSpace(string(marker)); got != p.build {
+		return fmt.Errorf("managed Python build mismatch: want %s, got %s", p.build, got)
+	}
+	return nil
 }
 
 func venvInterpreter(venvDir string) string {
@@ -121,7 +201,13 @@ func pythonVenvMatches(tool ToolSpec, pythonDir string) bool {
 	if err != nil {
 		return false
 	}
-	got := filepath.Clean(fields["home"])
+	// Resolve home too: comparing a home spelled through a symlinked tools
+	// dir against the resolved base would fail forever and reinstall on every
+	// start.
+	got, err := filepath.EvalSymlinks(fields["home"])
+	if err != nil {
+		return false
+	}
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(got, want)
 	}

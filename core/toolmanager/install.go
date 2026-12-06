@@ -161,6 +161,11 @@ func (i *FSInstaller) InstallPythonPackage(ctx context.Context, tool ToolSpec, t
 	if out, err := installCmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("tool %q: uv python install failed: %w\n%s", tool.Name, err, out)
 	}
+	if pin != nil {
+		if err := pin.verifyInstalled(pythonDir); err != nil {
+			return nil, fmt.Errorf("tool %q: %w", tool.Name, err)
+		}
+	}
 
 	// Step 2: Create a virtual environment.
 	var pythonBin string

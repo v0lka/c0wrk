@@ -134,7 +134,8 @@ func TestPipInstallArgs(t *testing.T) {
 // InstallPythonPackage performs: `uv python install`, `uv venv`, and
 // `uv pip install`. Every invocation is appended (args, one line each) to the
 // file named by $C0WRK_UV_CALL_LOG; the python/venv variants create the on-disk
-// layout findPythonInDir expects for a managed install and a venv.
+// layout a managed install and a venv need — including the BUILD marker
+// ($C0WRK_UV_PYTHON_BUILD) the pinned bootstrap verifies.
 const fakeUVScript = `#!/bin/sh
 printf '%s\n' "$*" >> "$C0WRK_UV_CALL_LOG"
 if [ "$1" = "python" ]; then
@@ -148,6 +149,7 @@ if [ "$1" = "python" ]; then
   mkdir -p "$dir/$key/bin"
   printf '#!/bin/sh\nexit 0\n' > "$dir/$key/bin/python3"
   chmod +x "$dir/$key/bin/python3"
+  printf '%s' "${C0WRK_UV_PYTHON_BUILD:-}" > "$dir/$key/BUILD"
 elif [ "$1" = "venv" ]; then
   venv="$2"
   mkdir -p "$venv/bin"
@@ -177,8 +179,18 @@ func setupFakeUV(t *testing.T, toolsDir string) string {
 	}
 	logPath := filepath.Join(t.TempDir(), "uv-calls.log")
 	t.Setenv("C0WRK_UV_CALL_LOG", logPath)
+	// The real uv writes a BUILD marker after unpacking; default the fake to
+	// the pinned archive's build — spelled literally, so the fake models uv
+	// rather than echoing the production pin — so a pinned bootstrap verifies
+	// unless a test overrides it.
+	t.Setenv("C0WRK_UV_PYTHON_BUILD", uvPinnedBuild)
 	return logPath
 }
+
+// uvPinnedBuild is the BUILD marker the real uv 0.13.13 writes for the pinned
+// archive (the download's build field), spelled literally so the fake models
+// uv rather than echoing the production pin.
+const uvPinnedBuild = "20261201"
 
 // TestInstallPythonPackage_UsesRequirementsLock exercises the real
 // FSInstaller.InstallPythonPackage against a fake uv binary and asserts the
@@ -197,22 +209,17 @@ func TestInstallPythonPackage_UsesRequirementsLock(t *testing.T) {
 	logPath := setupFakeUV(t, toolsDir)
 	binDir := filepath.Join(toolsDir, "bin")
 
-	tools, err := ManagedTools(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tool ToolSpec
-	for _, ts := range tools {
-		if ts.Name == "markitdown" {
-			tool = ts
-			break
-		}
-	}
-	if tool.Name == "" {
-		t.Fatal("markitdown not found in ManagedTools(nil)")
-	}
+	tool := toolSpec(t, "markitdown")
 
-	t.Setenv("C0WRK_UV_PYTHON_KEY", tool.pythonPin.key)
+	// The fake uv lays the interpreter out the way the real one does: under
+	// uv's install name for the host, taken from the per-platform table so the
+	// test models uv rather than c0wrk — and the pin's install key must be
+	// exactly that name.
+	uvName := hostUVPythonName(t)
+	if tool.pythonPin.installKey != uvName {
+		t.Errorf("pythonPin.installKey = %q, want uv's host install name %q", tool.pythonPin.installKey, uvName)
+	}
+	t.Setenv("C0WRK_UV_PYTHON_KEY", uvName)
 
 	var steps []string
 	res, err := NewFSInstaller().InstallPythonPackage(context.Background(), tool, toolsDir, binDir, stepRecorder(&steps))
@@ -268,6 +275,70 @@ func TestInstallPythonPackage_UsesRequirementsLock(t *testing.T) {
 	}
 	if strings.Contains(pipCall, tool.PipSpec) {
 		t.Errorf("pip call must not use the floating PipSpec when a lock exists: %q", pipCall)
+	}
+}
+
+// TestInstallPythonPackage_VerifiesPinnedBuild covers the fail-closed identity
+// check between `uv python install` and the venv step: a BUILD marker other
+// than the pin's, or a build uv installed under another name, aborts the
+// bootstrap before the venv and wrapper exist, naming what was found on disk.
+func TestInstallPythonPackage_VerifiesPinnedBuild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake uv is a POSIX sh script; Windows would need a .cmd shim")
+	}
+	pin := toolSpec(t, "markitdown").pythonPin
+	tests := []struct {
+		name  string
+		build string // BUILD marker the fake uv writes
+		key   string // directory the fake uv installs the build under
+		want  func(pythonDir string) []string
+	}{
+		{
+			name:  "build mismatch",
+			build: "20261110",
+			key:   hostUVPythonName(t),
+			want: func(string) []string {
+				return []string{"managed Python build mismatch: want " + uvPinnedBuild + ", got 20261110"}
+			},
+		},
+		{
+			name:  "interpreter under another name",
+			build: uvPinnedBuild,
+			key:   "cpython-3.12.16-other-os-arch-none",
+			want: func(pythonDir string) []string {
+				return []string{pin.interpreter(pythonDir), pin.installRoot(pythonDir), "cpython-3.12.16-other-os-arch-none"}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			toolsDir := t.TempDir()
+			_ = setupFakeUV(t, toolsDir)
+			binDir := filepath.Join(toolsDir, "bin")
+			t.Setenv("C0WRK_UV_PYTHON_BUILD", tc.build)
+			t.Setenv("C0WRK_UV_PYTHON_KEY", tc.key)
+
+			var steps []string
+			_, err := NewFSInstaller().InstallPythonPackage(context.Background(), toolSpec(t, "markitdown"), toolsDir, binDir, stepRecorder(&steps))
+			if err == nil {
+				t.Fatal("InstallPythonPackage succeeded, want an identity failure")
+			}
+			for _, want := range tc.want(filepath.Join(toolsDir, "python")) {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q lacks %q", err, want)
+				}
+			}
+			// The check runs right after `uv python install`: nothing downstream
+			// (venv, wrapper) may exist once it fails.
+			if !slices.Equal(steps, []string{DetailInterpreter}) {
+				t.Errorf("sub-steps after identity failure = %q, want only %q", steps, []string{DetailInterpreter})
+			}
+			for _, path := range []string{filepath.Join(toolsDir, "python", "venv"), filepath.Join(binDir, "markitdown")} {
+				if _, statErr := os.Stat(path); statErr == nil {
+					t.Errorf("%s created despite the identity failure", path)
+				}
+			}
+		})
 	}
 }
 
