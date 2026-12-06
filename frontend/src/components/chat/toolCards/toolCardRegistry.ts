@@ -44,6 +44,20 @@ export interface ToolBodyProps {
    * args, but never the tool identity.
    */
   toolName?: string
+  /**
+   * Chat-search mark token for this card's 'result' corpus field — null when
+   * the field holds no matches (or no search is active). Plain-text bodies
+   * forward it to SearchMarkText (see components/chat/SearchMarkText.tsx).
+   */
+  resultHighlight?: string | null
+  /** Same contract as `resultHighlight`, for the 'args' corpus field. */
+  argsHighlight?: string | null
+  /**
+   * True while the currently navigated match belongs to this card. Bodies
+   * latch their truncation expanded when it flips (the active match must be
+   * on screen, not hidden behind a "Show more"/"Show all" fold).
+   */
+  searchActive?: boolean
 }
 
 export interface CardConfig {
@@ -261,7 +275,10 @@ const FALLBACK_CONFIG: CardConfig = {
   Body: GenericBody,
 }
 
-const TOOL_CONFIGS: Record<string, CardConfig> = {
+// Exported for the registry/corpus sync test only (see
+// lib/compactToolCards.ts — the corpus drops args/result for exactly these
+// tools because their cards render no body).
+export const TOOL_CONFIGS: Record<string, CardConfig> = {
   bash_exec: EXEC_CONFIG,
   posh_exec: POSH_EXEC_CONFIG,
   write_file: FILE_CHANGE_CONFIG,

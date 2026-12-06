@@ -6,10 +6,16 @@ import { areDisplayItemsEqual } from '@/lib/displayItemStability'
 import { formatDuration } from '@/lib/formatters'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useSearchStore } from '@/stores/searchStore'
+import { MarkdownViewer } from '@/components/MarkdownViewer'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { ContextFillStatus } from '@/components/layout/ContextFillStatus'
 import { DelegateModelBadge } from './DelegateModelBadge'
 import { EllipsisHint } from './toolCards/shared/EllipsisHint'
+import { SearchMarkText } from './SearchMarkText'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
+import { collapsibleRegistry } from './collapsibleRegistry'
+import { turnWorkOwners } from './turnWorkOwners'
 import { ChatMessageRenderer } from './ChatMessageRenderer'
 import { BookmarkableContext } from './BookmarkableContext'
 import { StepChecklistProgress } from './StepChecklistProgress'
@@ -52,6 +58,40 @@ export const SubAgentBlock = memo(function SubAgentBlock({ item }: { item: SubAg
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const isOpen = userOverride ?? false
   useEffect(() => { setUserOverride(null) }, [status])
+
+  // --- Chat search wiring -------------------------------------------------
+  // Inline-renderable corpus fields (failed error suffix, expanded-body
+  // description) carry the highlight tokens; the navigation latch expands the
+  // body when the active match lives here, so a counted match can always
+  // mount its mark.
+  const itemKey = bookmarkKey(item)
+  const descriptionHighlight = useMarkdownSearchHighlight(itemKey, 'description')
+  const errorHighlight = useMarkdownSearchHighlight(itemKey, 'error')
+  const isSearchActive = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === itemKey)
+  useEffect(() => {
+    if (isSearchActive) collapsibleRegistry.get(itemKey)?.(true)
+  }, [isSearchActive, itemKey])
+
+  // Publish this card as the collapse-owner of its CHILDREN's anchor keys:
+  // the corpus indexes nested rows (silent-mode autonomy audit rows, tool
+  // cards under the delegate), and while the card body is collapsed Radix
+  // unmounts them — their anchors are absent from the DOM and the scroll
+  // manager resolves them through turnWorkOwners, opening this card via the
+  // registry under our own revealId (== our bookmark key). The guarded
+  // unregister restores whatever outer mapping (the folding TurnWorkBlock)
+  // the registration overwrote.
+  useEffect(() => {
+    const keys: string[] = []
+    for (const c of children) {
+      keys.push(bookmarkKey(c))
+      if (c.kind === 'plan_step' || c.kind === 'subagent') keys.push(c.stepId)
+    }
+    if (keys.length === 0) return
+    for (const k of keys) turnWorkOwners.register(k, itemKey)
+    return () => {
+      for (const k of keys) turnWorkOwners.unregister(k, itemKey)
+    }
+  }, [children, itemKey])
 
   const cfg = statusConfig[status] ?? statusConfig.running
   const StatusIcon = cfg.Icon
@@ -102,7 +142,9 @@ export const SubAgentBlock = memo(function SubAgentBlock({ item }: { item: SubAg
   const headerExtra = useMemo(() => (
     <>
       {status === 'failed' && error && (
-        <span className="text-xs text-destructive truncate min-w-0" title={error}>— {error}</span>
+        <span className="text-xs text-destructive truncate min-w-0" title={error}>
+          — <SearchMarkText text={error} token={errorHighlight} />
+        </span>
       )}
       {status === 'interrupted' && (
         <span className="text-xs text-muted-foreground truncate min-w-0">— interrupted</span>
@@ -129,7 +171,7 @@ export const SubAgentBlock = memo(function SubAgentBlock({ item }: { item: SubAg
         </span>
       )}
     </>
-  ), [status, error, model, stepContextFill, stepContextTokens, checklistTotal, checklistDone, accent, duration])
+  ), [status, error, errorHighlight, model, stepContextFill, stepContextTokens, checklistTotal, checklistDone, accent, duration])
 
   return (
     <CollapsibleBlock
@@ -142,6 +184,14 @@ export const SubAgentBlock = memo(function SubAgentBlock({ item }: { item: SubAg
       headerExtra={headerExtra}
     >
       <div className="mt-2 border-l-2 border-border rounded pl-3 py-2 space-y-3 min-w-0">
+        {/* The delegate's description — hover-tooltip content when collapsed,
+         * inline here once the body is mounted (expanded by the user or by
+         * the search navigation latch). */}
+        {description && (
+          <div className="text-sm text-muted-foreground min-w-0">
+            <MarkdownViewer content={description} searchHighlight={descriptionHighlight} />
+          </div>
+        )}
         <ChatMessageRenderer items={children} bookmarkable={bookmarkable} />
       </div>
     </CollapsibleBlock>

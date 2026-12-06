@@ -42,6 +42,22 @@ export interface SearchRenderState {
 export const SearchHighlightContext = createContext<SearchRenderState | null>(null)
 
 /**
+ * The render state used while the input area is OUT of search mode: every
+ * document derives the same token-less state it had before the search, so
+ * all inline marks disappear the moment the user leaves the Search panel
+ * (and the markdown parse cache serves the original token-less parse — no
+ * re-parse). Re-entering search mode restores the live render state, marks
+ * included, without re-running the scan. Identity-stable on purpose.
+ */
+export const EMPTY_SEARCH_RENDER_STATE: SearchRenderState = {
+  query: '',
+  caseSensitive: false,
+  regex: false,
+  results: [],
+  activeIndex: 0,
+}
+
+/**
  * Pure: derive the highlight token for ONE document (itemKey + fieldId pair
  * of the search corpus) from the render state. Null when the state carries
  * no matches for that document — the consumer then renders exactly as it

@@ -88,3 +88,43 @@ export function scrollBlockStartIntoView(viewport: HTMLElement, target: Element)
 /** Minimum slice of the target block kept on screen when the floating bar is
  *  taller than the scrollport (see `scrollBlockStartIntoView`). */
 const MIN_TARGET_VISIBLE_PX = 80
+
+/** Margin kept around a horizontally revealed mark inside a scrollable
+ *  ancestor (see `scrollMarkCenterIntoView`). */
+const MARK_REVEAL_MARGIN_PX = 24
+
+/**
+ * Scroll `viewport` so the search mark (`mark[data-search-mark="active"]`)
+ * is vertically CENTERED — browser-find landing semantics: a tall tool/plan
+ * row scrolled to its start leaves the highlighted token below the fold, so
+ * centering the mark itself is what puts the hit on screen. Also reveals the
+ * mark horizontally inside every scrollable ancestor between it and the
+ * viewport (markdown fenced blocks scroll `pre` independently), since a
+ * clipped `overflow-x` container keeps the mark measurable but invisible.
+ *
+ * Smooth-animated; zoom-aware — getBoundingClientRect reports VISUAL px while
+ * scrollTop/scrollLeft are LAYOUT px (the ui-scale coordinate model, see
+ * specs/domains/frontend/ui-scale.md).
+ */
+export function scrollMarkCenterIntoView(viewport: HTMLElement, mark: Element): void {
+  const zoom = getUiZoomFactor()
+  const markRect = mark.getBoundingClientRect()
+  const vpRect = viewport.getBoundingClientRect()
+  const centerOffset = (markRect.top - vpRect.top) / zoom + markRect.height / (2 * zoom)
+  const top = Math.max(0, viewport.scrollTop + centerOffset - viewport.clientHeight / 2)
+  viewport.scrollTo({ top, behavior: 'smooth' })
+  // Horizontal reveal. The mark rect is captured BEFORE the vertical write,
+  // but vertical scrolling changes no horizontal geometry, so the values stay
+  // valid for the ancestor walk.
+  for (let p: HTMLElement | null = mark.parentElement; p && p !== viewport; p = p.parentElement) {
+    if (p.scrollWidth <= p.clientWidth + 1) continue
+    const r = p.getBoundingClientRect()
+    const left = p.scrollLeft + (markRect.left - r.left) / zoom
+    const right = left + markRect.width / zoom
+    if (left - MARK_REVEAL_MARGIN_PX < p.scrollLeft) {
+      p.scrollLeft = Math.max(0, left - MARK_REVEAL_MARGIN_PX)
+    } else if (right + MARK_REVEAL_MARGIN_PX > p.scrollLeft + p.clientWidth) {
+      p.scrollLeft = right + MARK_REVEAL_MARGIN_PX - p.clientWidth
+    }
+  }
+}

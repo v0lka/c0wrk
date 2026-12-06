@@ -51,6 +51,58 @@ export const SEARCH_MARK_ACTIVE = 'active'
  *  search matcher so a pathological document cannot blow up the tree. */
 export const MAX_SEARCH_MARKS = 5000
 
+// --- Shared segment splitter ---
+
+/** One slice of a marked text run: plain text, a query hit, or the active
+ *  (navigated) hit. Consumers render `hit` slices as `<mark>`; the plain
+ *  slices stay verbatim. */
+export interface SearchMarkSegment {
+  text: string
+  hit: boolean
+  active: boolean
+}
+
+/**
+ * Split `value` at every query occurrence of the compiled matcher. Pure and
+ * allocation-light: the SAME splitter backs the rehype plugin (hast tree) and
+ * the plain-text marker (SearchMarkText) so both surfaces can never drift in
+ * which occurrence is the active one.
+ *
+ * Null matcher (empty/overlong query, invalid regex — the typed failures
+ * runSearch reports, degraded to a silent no-op because the search surface
+ * already shows the error) returns the value unsplit.
+ */
+export function splitAtMatches(
+  value: string,
+  re: RegExp | null,
+  activeOccurrence: number,
+): SearchMarkSegment[] {
+  if (!re) return [{ text: value, hit: false, active: false }]
+  const segments: SearchMarkSegment[] = []
+  let last = 0
+  let n = 0
+  let m: RegExpExecArray | null
+  re.lastIndex = 0
+  while ((m = re.exec(value)) !== null) {
+    const hit = m[0]
+    // Zero-length regex matches are skipped with a lastIndex advance (same
+    // guard as runSearch) — `x*` must neither hang nor mark every position.
+    if (hit === undefined || hit.length === 0) {
+      re.lastIndex++
+      continue
+    }
+    const start = m.index
+    if (start > last) segments.push({ text: value.slice(last, start), hit: false, active: false })
+    n++
+    segments.push({ text: hit, hit: true, active: n - 1 === activeOccurrence })
+    last = start + hit.length
+    if (n >= MAX_SEARCH_MARKS) break
+  }
+  if (segments.length === 0) return [{ text: value, hit: false, active: false }]
+  if (last < value.length) segments.push({ text: value.slice(last), hit: false, active: false })
+  return segments
+}
+
 // --- Highlight token (cache-key payload) ---
 //
 // The `searchHighlight` prop of `Markdown` carries a token STRING encoding the
@@ -111,8 +163,9 @@ function escapeRegExp(s: string): string {
 /** Compile the matcher for `options`; null disables marking entirely
  *  (empty/overlong query, invalid regex — the same typed-failure states
  *  runSearch reports, degraded to a silent no-op here because the search
- *  surface already shows the error). */
-function compileMatcher(options: SearchMarkOptions): RegExp | null {
+ *  surface already shows the error). Exported for the plain-text marker
+ *  (SearchMarkText), which shares the exact matching semantics. */
+export function compileMatcher(options: SearchMarkOptions): RegExp | null {
   const query = options.query
   if (query.length === 0 || query.length > 200) return null
   const source = options.regex === true ? query : escapeRegExp(query)
@@ -133,20 +186,14 @@ function splitTextNode(
   activeOccurrence: number,
   occurrence: { n: number },
 ): Array<ElementContent> | null {
+  const segments = splitAtMatches(value, re, activeOccurrence)
+  if (segments.length === 1 && !segments[0]!.hit) return null
   const nodes: Array<ElementContent> = []
-  let last = 0
-  let m: RegExpExecArray | null
-  re.lastIndex = 0
-  while ((m = re.exec(value)) !== null) {
-    const hit = m[0]
-    // Zero-length regex matches are skipped with a lastIndex advance (same
-    // guard as runSearch) — `x*` must neither hang nor mark every position.
-    if (hit.length === 0) {
-      re.lastIndex++
+  for (const s of segments) {
+    if (!s.hit) {
+      nodes.push({ type: 'text', value: s.text })
       continue
     }
-    const start = m.index
-    if (start > last) nodes.push({ type: 'text', value: value.slice(last, start) })
     const isActive = occurrence.n === activeOccurrence
     occurrence.n++
     nodes.push({
@@ -155,13 +202,9 @@ function splitTextNode(
       properties: {
         [SEARCH_MARK_PROPERTY]: isActive ? SEARCH_MARK_ACTIVE : SEARCH_MARK_HIT,
       },
-      children: [{ type: 'text', value: hit }],
+      children: [{ type: 'text', value: s.text }],
     })
-    last = start + hit.length
-    if (occurrence.n >= MAX_SEARCH_MARKS) break
   }
-  if (nodes.length === 0) return null
-  if (last < value.length) nodes.push({ type: 'text', value: value.slice(last) })
   return nodes
 }
 
@@ -188,6 +231,9 @@ export const rehypeSearchMark: Plugin<[SearchMarkOptions?], Root> = (options) =>
           continue
         }
         if (child.type !== 'text') continue
+        // Document-wide mark cap (the splitter caps per node): a doc that
+        // already hit the budget stops growing entirely.
+        if (occurrence.n >= MAX_SEARCH_MARKS) return
         const replacement = splitTextNode(child.value, re, activeOccurrence, occurrence)
         if (!replacement) continue
         children.splice(i, 1, ...replacement)

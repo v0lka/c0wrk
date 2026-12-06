@@ -8,6 +8,9 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useGoalStore } from '@/stores/goalStore'
 import { logger } from '@/lib/logger'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { SearchMarkText } from './SearchMarkText'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 
 interface GoalSuggestionPanelProps {
   item: Extract<DisplayItem, { kind: 'goal_suggestion' }>
@@ -29,6 +32,8 @@ export function GoalSuggestionPanel({ item }: GoalSuggestionPanelProps) {
   const decision = item.message.metadata?.decision as 'accept' | 'decline' | undefined
   const error = item.message.metadata?.error as string | undefined
   const [submitting, setSubmitting] = useState(false)
+  // Chat search: the reason line is the corpus field of this card.
+  const reasonHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'reason')
 
   // --- Resolved (settled) states ---
 
@@ -122,7 +127,9 @@ export function GoalSuggestionPanel({ item }: GoalSuggestionPanelProps) {
           </div>
         )}
 
-        <p className="text-xs text-muted-foreground whitespace-pre-wrap">{item.reason}</p>
+        <p className="text-xs text-muted-foreground whitespace-pre-wrap">
+          <SearchMarkText text={item.reason} token={reasonHighlight} />
+        </p>
 
         <div className="flex gap-2 pt-0.5">
           <Button variant="default" size="sm" onClick={onAccept} disabled={submitting} title="Enter the goal loop for this task before any work starts">

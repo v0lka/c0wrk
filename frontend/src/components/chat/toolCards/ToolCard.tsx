@@ -1,7 +1,10 @@
-import React, { useMemo } from 'react'
+import React, { useEffect, useMemo } from 'react'
 import { Check, X, Loader2, AlertTriangle, AlertCircle } from 'lucide-react'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { bookmarkKey } from '@/lib/bookmarks'
+import { useSearchStore } from '@/stores/searchStore'
+import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
+import { collapsibleRegistry } from '@/components/chat/collapsibleRegistry'
 import type { DisplayItem } from '@/types/messages'
 import { useAttachmentName } from '@/stores/attachmentsStore'
 import { resolveSkillResourcePath } from '@/api/skills'
@@ -44,6 +47,23 @@ function parseCacheRange(result?: string): { start: number; end: number; total: 
 
 export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem }) {
   const config = resolveCardConfig(item.toolName, item.source)
+
+  // Chat-search wiring. The card's body renders the 'args'/'result' corpus
+  // fields as plain text, so the tokens flow down as props (SearchMarkText
+  // marks the displayed text). The body is COLLAPSED by default — the match
+  // the navigation points at is invisible until it mounts — so when this card
+  // becomes the active match's owner, its collapsible is latched open through
+  // the same registry the search navigation uses for turn-block reveals.
+  // Latched (not force-bound): the card STAYS open after next/prev moves on,
+  // like a user-expanded card, instead of snapping shut on every step.
+  const itemKey = bookmarkKey(item)
+  const resultHighlight = useMarkdownSearchHighlight(itemKey, 'result')
+  const argsHighlight = useMarkdownSearchHighlight(itemKey, 'args')
+  const isSearchActive = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === itemKey)
+  useEffect(() => {
+    if (isSearchActive) collapsibleRegistry.get(itemKey)?.(true)
+  }, [isSearchActive, itemKey])
+
 
   // Detect cached tool (tool_result_read emitted as "original_tool (cached)")
   const isCached = item.toolName.endsWith(' (cached)')
@@ -263,6 +283,9 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
         resultLen={item.resultLen}
         status={item.status}
         toolName={baseToolName}
+        resultHighlight={resultHighlight}
+        argsHighlight={argsHighlight}
+        searchActive={isSearchActive}
       />
     </CollapsibleBlock>
   )

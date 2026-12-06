@@ -138,6 +138,28 @@ function anchorKeysFor(it: DisplayItem): string[] {
   return keys
 }
 
+/**
+ * Anchor keys for a work item AND — for plan/subagent cards — every nested
+ * descendant key. The corpus indexes card children (silent-mode autonomy
+ * audit rows under a step, tool cards under a delegate), and while the fold
+ * is closed even the card is unmounted, so the fold must own those keys:
+ * the scroll manager's reveal loop opens the fold first, and each mounting
+ * card overwrites the mapping with its own revealId for the next hop.
+ */
+function anchorKeysWithDescendants(it: DisplayItem): string[] {
+  const keys = [...anchorKeysFor(it)]
+  if (it.kind === 'plan_step' || it.kind === 'subagent') {
+    const walk = (children: readonly DisplayItem[]): void => {
+      for (const c of children) {
+        keys.push(...anchorKeysFor(c))
+        if (c.kind === 'plan_step' || c.kind === 'subagent') walk(c.children)
+      }
+    }
+    walk(it.children)
+  }
+  return keys
+}
+
 export const TurnWorkBlock = memo(function TurnWorkBlock({ live = false, cutByStep = false, supersededByTurn = false, work, tail, tailSlot }: TurnWorkBlockProps) {
   const bookmarkable = useContext(BookmarkableContext)
 
@@ -288,17 +310,19 @@ export const TurnWorkBlock = memo(function TurnWorkBlock({ live = false, cutBySt
   // back to CollapsibleBlock's useId() while the work is empty.
   const revealId = work.length > 0 ? `turn-work:${bookmarkKey(work[0]!)}` : undefined
 
-  // Publish this block as the collapse-owner of every TOP-LEVEL work item:
-  // Radix unmounts collapsed content, so while this block is collapsed the
-  // bookmark anchors of its work items are absent from the DOM and the
-  // scroll manager resolves them through turnWorkOwners instead. Cleanup runs
-  // before the next registration (effect ordering), and the guarded
-  // unregister cannot evict a newer block re-using the same revealId.
+  // Publish this block as the collapse-owner of every TOP-LEVEL work item and
+  // of the descendant keys of plan/subagent cards it folds (their audit/tool
+  // children): Radix unmounts collapsed content, so while this block is
+  // collapsed the anchors of its work items — and of anything nested deeper —
+  // are absent from the DOM and the scroll manager resolves them through
+  // turnWorkOwners instead. Cleanup runs before the next registration
+  // (effect ordering), and the guarded unregister cannot evict a newer block
+  // re-using the same revealId.
   useEffect(() => {
     if (!revealId) return
-    for (const it of work) for (const key of anchorKeysFor(it)) turnWorkOwners.register(key, revealId)
+    for (const it of work) for (const key of anchorKeysWithDescendants(it)) turnWorkOwners.register(key, revealId)
     return () => {
-      for (const it of work) for (const key of anchorKeysFor(it)) turnWorkOwners.unregister(key, revealId)
+      for (const it of work) for (const key of anchorKeysWithDescendants(it)) turnWorkOwners.unregister(key, revealId)
     }
   }, [revealId, work])
 

@@ -6,11 +6,14 @@ import { describe, it, expect } from 'vitest'
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
 import {
   buildSearchCorpus,
+  categoryOf,
   extractFields,
   itemKeyOf,
   runSearch,
+  SEARCH_CATEGORIES,
   MAX_MATCHES,
   MAX_QUERY_LENGTH,
+  type SearchCategory,
   type SearchCorpusEntry,
 } from './chatSearch'
 
@@ -92,25 +95,25 @@ describe('extractFields', () => {
       ['assistant', ['content']],
       ['thought', ['content']],
       ['thought_group', ['thoughts.0', 'thoughts.1', 'thoughts.1.reasoning']],
-      ['tool', ['toolName', 'args', 'result']],
-      ['tool_confirm', ['content']],
-      ['ask_user', ['content']],
-      ['step_limit', ['content']],
-      ['resume_action', ['content']],
+      ['tool', ['args', 'result']],
+      ['tool_confirm', []],
+      ['ask_user', []],
+      ['step_limit', []],
+      ['resume_action', []],
       ['error', ['content']],
-      ['service', ['content']],
+      ['service', []],
       ['plan_step', ['title', 'description']],
-      ['subagent', ['title']],
+      ['subagent', []],
       ['reflection', ['summary', 'suggestedAction', 'rootCause', 'failureAnalysis', 'actionPlan', 'reasoning', 'hypotheses.0', 'hypotheses.1']],
       ['step_finish', []],
       ['context_compaction', []],
       ['memory_read', ['content']],
       ['checklist', ['items.0', 'items.1']],
-      ['plan_review', ['content']],
+      ['plan_review', []],
       ['autonomy_decision', ['content']],
-      ['goal_proposal', ['content', 'condition', 'verify']],
-      ['goal_suggestion', ['content', 'reason']],
-      ['goal_verdict', ['content', 'reason']],
+      ['goal_proposal', []],
+      ['goal_suggestion', ['reason']],
+      ['goal_verdict', ['reason']],
     ]
     const items = itemOfEveryKind()
     for (const [kind, fieldIds] of expected) {
@@ -121,11 +124,78 @@ describe('extractFields', () => {
     expect(expected).toHaveLength(23)
   })
 
+  // The approval panel renders the plan body only while the review is
+  // pending with a request id — every resolved state collapses to a chip
+  // (older resolved reviews may not render a row at all). Counting the plan
+  // text there promised matches nothing could light up: navigation dead
+  // steps ("the first N matches do not display"). See
+  // specs/domains/frontend/chat-search.md — renderer-parity corpus rule.
+  describe('plan_review renderer parity', () => {
+    const review = (metadata?: Record<string, unknown>): DisplayItem => ({
+      kind: 'plan_review',
+      message: { ...msg('plan_review', '# Plan with a needle inside'), metadata },
+    })
+    const ids = (item: DisplayItem): string[] => extractFields(item).map((f) => f.id)
+
+    it('counts the plan body only for a PENDING review with a request id', () => {
+      expect(ids(review({ request_id: 'req-1' }))).toEqual(['content'])
+    })
+
+    it('drops the plan body for every resolved state (decision chip / Dismissed / stale history row)', () => {
+      expect(ids(review({ request_id: 'req-1', resolved: true, decision: 'approve' }))).toEqual([])
+      expect(ids(review({ request_id: 'req-1', resolved: true, decision: 'request_changes' }))).toEqual([])
+      expect(ids(review({ request_id: 'req-1', resolved: true, decision: 'abandon' }))).toEqual([])
+      // resolved with an unrecognized decision renders the "Dismissed" chip
+      expect(ids(review({ request_id: 'req-1', resolved: true, decision: 'nonsense' }))).toEqual([])
+      expect(ids(review({ request_id: 'req-1', resolved: true }))).toEqual([])
+    })
+
+    it('drops the plan body when the panel would render null (no usable request id)', () => {
+      expect(ids(review(undefined))).toEqual([])
+      expect(ids(review({}))).toEqual([])
+      expect(ids(review({ request_id: 42 }))).toEqual([])
+      expect(ids(review({ request_id: '' }))).toEqual([])
+    })
+  })
+
   it('includes optional fields only when present (thought.reasoning, tool.result, plan_step.error)', () => {
     expect(extractFields(thought('only content')).map((f) => f.id)).toEqual(['content'])
-    expect(extractFields(toolCard(undefined)).map((f) => f.id)).toEqual(['toolName', 'args'])
-    const step: DisplayItem = { ...planStep([]), error: 'step blew up' }
-    expect(extractFields(step).map((f) => f.id)).toEqual(['title', 'description', 'error'])
+    expect(extractFields(toolCard(undefined)).map((f) => f.id)).toEqual(['args'])
+    // The error field is honest with the renderer: it shows only on a FAILED
+    // step (the header error suffix), so other statuses hold no error field.
+    const failed: DisplayItem = { ...planStep([]), status: 'failed', error: 'step blew up' }
+    expect(extractFields(failed).map((f) => f.id)).toEqual(['title', 'description', 'error'])
+  })
+
+  it('keeps the corpus honest with what the renderer can inline-mark', () => {
+    // A routing service row renders metadata chrome, not content — no field.
+    const routing: DisplayItem = { kind: 'service', id: 'svc-r', variant: 'routing', content: 'routing to planner' }
+    expect(extractFields(routing)).toEqual([])
+    // A status service row shows its content.
+    const status: DisplayItem = { kind: 'service', id: 'svc-s', variant: 'status', content: 'task paused' }
+    expect(extractFields(status).map((f) => f.id)).toEqual(['content'])
+    // The delegate header renders `Delegated: <stepId>` — the title is never
+    // shown inline, so it holds no corpus field.
+    const delegate: DisplayItem = { ...subagent([]), description: 'review the diff' }
+    expect(extractFields(delegate).map((f) => f.id)).toEqual(['description'])
+    // goal_verdict shows `reason || content` — exactly one field, the shown one.
+    const noReason: DisplayItem = { ...itemOfEveryKind().find((it) => it.kind === 'goal_verdict')!, reason: '' }
+    expect(extractFields(noReason).map((f) => f.id)).toEqual(['content'])
+    // Compact no-body cards (delegate, declare_plan, …) never render their
+    // args/result anywhere — their payload stays out of the corpus entirely,
+    // so navigating can never land on a match with nowhere to highlight.
+    const compact: DisplayItem = {
+      kind: 'tool', id: 'tool-c', toolName: 'declare_plan',
+      args: '{"mode":"present","tasks":[{"id":"s1","summary":"add npm run docs"}]}', status: 'success',
+    }
+    expect(extractFields(compact)).toEqual([])
+    const delegateCard: DisplayItem = {
+      kind: 'tool', id: 'tool-d', toolName: 'delegate',
+      args: '{"tasks":[{"id":"del_1","task":"grep npm usages"}]}', status: 'success',
+    }
+    expect(extractFields(delegateCard)).toEqual([])
+    // A body card keeps its payload.
+    expect(extractFields(toolCard('npm run lint output')).map((f) => f.id)).toEqual(['args', 'result'])
   })
 })
 
@@ -137,6 +207,75 @@ describe('buildSearchCorpus', () => {
     const corpus = buildSearchCorpus(items)
     expect(corpus).toHaveLength(items.length)
     expect(new Set(corpus.map((e) => e.kind))).toEqual(new Set(items.map((it) => it.kind)))
+  })
+
+  it('SEARCH_CATEGORIES lists every category once, in checkbox order', () => {
+    expect(SEARCH_CATEGORIES).toEqual(['messages', 'reasoning', 'tools', 'plans', 'system'])
+  })
+
+  /** The kind→category truth: kept as a shared table so the partition test
+   *  below can regroup it without duplicating 23 entries. */
+  const KIND_CATEGORY_TABLE: ReadonlyArray<[string, SearchCategory]> = [
+    ['user', 'messages'],
+    ['assistant', 'messages'],
+    ['thought', 'reasoning'],
+    ['thought_group', 'reasoning'],
+    ['tool', 'tools'],
+    ['plan_step', 'plans'],
+    ['subagent', 'plans'],
+    ['tool_confirm', 'system'],
+    ['ask_user', 'system'],
+    ['step_limit', 'system'],
+    ['autonomy_decision', 'system'],
+    ['resume_action', 'system'],
+    ['error', 'system'],
+    ['service', 'system'],
+    ['reflection', 'system'],
+    ['step_finish', 'system'],
+    ['context_compaction', 'system'],
+    ['memory_read', 'system'],
+    ['checklist', 'system'],
+    ['plan_review', 'system'],
+    ['goal_proposal', 'system'],
+    ['goal_verdict', 'system'],
+    ['goal_suggestion', 'system'],
+  ]
+
+  it('categoryOf maps every DisplayItemKind to its block-type category (exhaustive)', () => {
+    const expected = KIND_CATEGORY_TABLE
+    const items = itemOfEveryKind()
+    for (const [kind, category] of expected) {
+      const item = items.find((it) => it.kind === kind)
+      expect(item, `missing builder for kind ${kind}`).toBeDefined()
+      expect(categoryOf(item!.kind), `category for ${kind}`).toBe(category)
+    }
+    expect(expected).toHaveLength(23)
+  })
+
+  it('categories partition the kind table (every checkbox non-empty, no overlaps)', () => {
+    const byCategory = new Map<SearchCategory, string[]>()
+    for (const [kind, category] of KIND_CATEGORY_TABLE) {
+      const kinds = byCategory.get(category)
+      if (kinds) kinds.push(kind)
+      else byCategory.set(category, [kind])
+    }
+    // Every checkbox renders for a category that holds at least one block
+    // type — an empty category would be a toggle that can never change the
+    // result set (and SEARCH_CATEGORIES must not name one).
+    expect([...byCategory.keys()].sort()).toEqual([...SEARCH_CATEGORIES].sort())
+    for (const category of SEARCH_CATEGORIES) {
+      expect(byCategory.get(category)?.length ?? 0, `kinds for ${category}`).toBeGreaterThan(0)
+    }
+    // Separability: each kind belongs to exactly one category, and the
+    // classification is total — no block type is left without a checkbox.
+    const kinds = KIND_CATEGORY_TABLE.map(([k]) => k)
+    expect(new Set(kinds).size, 'no kind in two categories').toBe(kinds.length)
+    expect(kinds).toHaveLength(23)
+  })
+
+  it('corpus entries carry their block-type category', () => {
+    const corpus = buildSearchCorpus([user('x'), thought('y')])
+    expect(corpus.map((e) => e.category)).toEqual(['messages', 'reasoning'])
   })
 
   it('classifies turn work (thoughts, tools, intermediate assistant) collapsed; user + final answer main', () => {
@@ -307,15 +446,33 @@ describe('runSearch', () => {
     expect(r.countsByItem.size).toBe(0)
   })
 
-  it('filters by scope (main / collapsed / all)', () => {
+  it('filters by block-type categories (omitted set = every category)', () => {
     const all = runSearch(corpus, 'bug')
-    const main = runSearch(corpus, 'bug', { scope: 'main' })
-    const collapsed = runSearch(corpus, 'bug', { scope: 'collapsed' })
-    expect(all.ok && main.ok && collapsed.ok).toBe(true)
-    if (!all.ok || !main.ok || !collapsed.ok) return
-    expect(main.matches.map((m) => m.itemKey)).toEqual([corpus[0]!.itemKey, corpus[3]!.itemKey, corpus[3]!.itemKey])
-    expect(collapsed.matches.map((m) => m.itemKey)).toEqual([corpus[1]!.itemKey])
-    expect(all.matches.length).toBe(main.matches.length + collapsed.matches.length)
+    const messages = runSearch(corpus, 'bug', { categories: new Set<SearchCategory>(['messages']) })
+    const reasoning = runSearch(corpus, 'bug', { categories: new Set<SearchCategory>(['reasoning']) })
+    const tools = runSearch(corpus, 'bug', { categories: new Set<SearchCategory>(['tools']) })
+    expect(all.ok && messages.ok && reasoning.ok && tools.ok).toBe(true)
+    if (!all.ok || !messages.ok || !reasoning.ok || !tools.ok) return
+    // messages: user + assistant (2 matches in the answer) — the thought drops out
+    expect(messages.matches.map((m) => m.itemKey)).toEqual([corpus[0]!.itemKey, corpus[3]!.itemKey, corpus[3]!.itemKey])
+    // reasoning: only the collapsed thought
+    expect(reasoning.matches.map((m) => m.itemKey)).toEqual([corpus[1]!.itemKey])
+    // tools: the tool card has no 'bug' anywhere
+    expect(tools.matches).toHaveLength(0)
+    expect(all.matches.length).toBe(messages.matches.length + reasoning.matches.length)
+  })
+
+  it('a plans filter covers plan/subagent entries; children keep their own category', () => {
+    const child = thought('JWT token work')
+    const c = buildSearchCorpus([user('start'), planStep([child])])
+    const plans = runSearch(c, 'JWT', { categories: new Set<SearchCategory>(['plans']) })
+    const reasoning = runSearch(c, 'JWT', { categories: new Set<SearchCategory>(['reasoning']) })
+    expect(plans.ok && reasoning.ok).toBe(true)
+    if (!plans.ok || !reasoning.ok) return
+    // The plan entry itself: description 'add JWT' (title has no JWT).
+    expect(plans.matches.map((m) => m.itemKey)).toEqual(['ps-1'])
+    // The child thought inside the plan keeps its own kind's category.
+    expect(reasoning.matches.map((m) => m.itemKey)).toEqual([itemKeyOf(child)])
   })
 
   it('skips zero-length regex matches without hanging', () => {

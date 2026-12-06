@@ -1,9 +1,10 @@
 import React, { useMemo } from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { FileLink } from '../shared/FileLink'
+import { SearchMarkText } from '@/components/chat/SearchMarkText'
 import { makeWorkspacePathResolver } from '../shared/workspacePathResolver'
 
-export const FileChangeBody = React.memo(function FileChangeBody({ result, status, parsedArgs, args }: ToolBodyProps) {
+export const FileChangeBody = React.memo(function FileChangeBody({ result, status, parsedArgs, args, resultHighlight }: ToolBodyProps) {
   // The written file's path resolves like the card title's link: relative
   // args join the chat workspace root, absolute/drive/UNC paths pass through
   // normalized. Computed unconditionally — hooks stay above the early
@@ -21,7 +22,9 @@ export const FileChangeBody = React.memo(function FileChangeBody({ result, statu
   if (status === 'error' && result) {
     return (
       <div className="mt-2 border-l-2 border-destructive/50 bg-muted/30 rounded p-3 min-w-0">
-        <pre className="font-mono text-xs text-destructive whitespace-pre-wrap break-all">{result}</pre>
+        <pre className="font-mono text-xs text-destructive whitespace-pre-wrap break-all">
+          <SearchMarkText text={result} token={resultHighlight ?? null} />
+        </pre>
       </div>
     )
   }
@@ -40,7 +43,9 @@ export const FileChangeBody = React.memo(function FileChangeBody({ result, statu
     )
   }
 
-  // Render simple diff
+  // Render simple diff. The displayed lines are a FILTERED subset of the
+  // 'result' corpus field (+/-/@@ only), so chat-search marks are not drawn
+  // here — the row-level hit/active band annotates matches on this surface.
   const lines = result!.split('\n')
   const diffLines = lines.filter(l => l.startsWith('+') || l.startsWith('-') || l.startsWith('@@'))
     .slice(0, 30)

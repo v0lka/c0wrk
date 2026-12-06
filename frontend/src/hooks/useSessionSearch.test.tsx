@@ -311,7 +311,7 @@ describe('useSessionSearch highlight value', () => {
     renderProbe('s1')
     const first = capturedHighlight
     act(() => {
-      useSearchStore.getState().set({ scope: 'main' })
+      useSearchStore.getState().set({ categories: new Set(['messages']) })
     })
     expect(capturedHighlight).toBe(first)
   })
@@ -333,5 +333,69 @@ describe('useSessionSearch highlight value', () => {
       results: s.results,
       activeIndex: 0,
     })
+  })
+})
+
+describe('useSessionSearch category signature', () => {
+  it('the debounce skip compares category sets BY VALUE (a re-created equal set still skips)', () => {
+    seedTranscripts()
+    renderProbe('s2') // mounts → arms the 300ms content timer
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    act(() => {
+      capturedApi!.runNow()
+    })
+    act(() => {
+      useSearchStore.getState().step(1)
+    })
+    expect(useSearchStore.getState().activeIndex).toBe(1)
+
+    // Before the mount timer fires: replace the categories set with a NEW
+    // instance holding the SAME members (the checkbox row rebuilds sets on
+    // every toggle). The recorded signature must still match BY VALUE, so
+    // the timer's re-scan is skipped and the navigation is not yanked to 0.
+    act(() => {
+      useSearchStore.getState().set({ categories: new Set(['messages', 'reasoning', 'tools', 'plans', 'system']) })
+    })
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(useSearchStore.getState().activeIndex).toBe(1)
+    expect(useSearchStore.getState().results).toHaveLength(2)
+  })
+
+  it('an actual category change invalidates the signature and re-runs debounced', () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().results).toHaveLength(1)
+
+    // Narrow to messages only: the pending debounce must NOT skip (the
+    // inclusion set really changed) and the recomputed scan drops nothing
+    // here (single user message), but the run is recorded against the new set.
+    act(() => {
+      useSearchStore.getState().set({ categories: new Set(['messages']) })
+    })
+    act(() => {
+      useChatStore.setState((s) => ({
+        messages: {
+          ...s.messages,
+          s1: { ...s.messages.s1!, a3: msg('s1', 'a3', 'thought', 'thinking about findme') },
+        },
+        messageOrder: { ...s.messageOrder, s1: ['a1', 'a2', 'a3'] },
+      }))
+    })
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    const s = useSearchStore.getState()
+    // The reasoning-category match from the new thought is EXCLUDED by the set.
+    expect(s.results.map((m) => m.itemKey)).toEqual(['a1'])
   })
 })

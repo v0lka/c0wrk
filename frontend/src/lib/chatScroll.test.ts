@@ -5,7 +5,7 @@
 // so the target block's beginning lands below the overlay instead of hidden
 // beneath it.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { scrollBlockStartIntoView, stickyBarOverlaying, STICKY_USER_MESSAGE_SELECTOR } from './chatScroll'
+import { scrollBlockStartIntoView, scrollMarkCenterIntoView, stickyBarOverlaying, STICKY_USER_MESSAGE_SELECTOR } from './chatScroll'
 import { useUiScaleStore } from '@/stores/uiScaleStore'
 
 interface RectInit {
@@ -246,5 +246,116 @@ describe('scrollBlockStartIntoView', () => {
     // Overlay height (VISUAL 120) → LAYOUT: 120 / 1.5 = 80.
     // scrollTop = 500 + 2900 - 80 = 3320.
     expect(scrollTo).toHaveBeenCalledWith({ top: 3320, behavior: 'smooth' })
+  })
+})
+
+// --- scrollMarkCenterIntoView (search-mark landing) ---
+
+/** A search mark with a full rect (top/height AND left/width). */
+function searchMark(init: { top: number; height: number; left?: number; width?: number }): HTMLElement {
+  const mark = document.createElement('mark')
+  mark.setAttribute('data-search-mark', 'active')
+  vi.spyOn(mark, 'getBoundingClientRect').mockReturnValue({
+    top: init.top,
+    height: init.height,
+    bottom: init.top + init.height,
+    left: init.left ?? 0,
+    right: (init.left ?? 0) + (init.width ?? 0),
+    width: init.width ?? 0,
+    x: init.left ?? 0,
+    y: init.top,
+    toJSON: () => ({}),
+  } as DOMRect)
+  return mark
+}
+
+/** A scrollable container with explicit scroll geometry. */
+function scrollableBox(init: { scrollWidth: number; clientWidth: number; scrollLeft?: number }): HTMLElement {
+  const el = document.createElement('div')
+  Object.defineProperty(el, 'scrollWidth', { value: init.scrollWidth, configurable: true })
+  Object.defineProperty(el, 'clientWidth', { value: init.clientWidth, configurable: true })
+  Object.defineProperty(el, 'scrollLeft', { value: init.scrollLeft ?? 0, writable: true, configurable: true })
+  return el
+}
+
+describe('scrollMarkCenterIntoView', () => {
+  /** Viewport with a non-zero clientHeight (jsdom defaults it to 0). */
+  function makeCenteringViewport(scrollTop = 0, clientHeight = 600): Tree {
+    const tree = makeViewport(scrollTop)
+    Object.defineProperty(tree.viewport, 'clientHeight', { value: clientHeight, configurable: true })
+    return tree
+  }
+
+  it('centers the mark vertically in the viewport', () => {
+    const { viewport, scrollTo } = makeCenteringViewport(0)
+    const mark = searchMark({ top: 500, height: 20 })
+    withRect(viewport, { top: 0, height: 600 })
+    viewport.append(mark)
+
+    scrollMarkCenterIntoView(viewport, mark)
+
+    // centerOffset = 500 + 10 = 510; top = 0 + 510 - 300 = 210.
+    expect(scrollTo).toHaveBeenCalledWith({ top: 210, behavior: 'smooth' })
+  })
+
+  it('clamps the centered position at the scroll range start', () => {
+    const { viewport, scrollTo } = makeCenteringViewport(0)
+    const mark = searchMark({ top: 10, height: 20 })
+    withRect(viewport, { top: 0, height: 600 })
+    viewport.append(mark)
+
+    scrollMarkCenterIntoView(viewport, mark)
+
+    // top = 20 - 300 = -280 → clamped to 0.
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
+  })
+
+  it('divides the VISUAL-px offsets by the zoom factor (LAYOUT px)', () => {
+    useUiScaleStore.setState({ scale: 200 })
+    const { viewport, scrollTo } = makeCenteringViewport(100)
+    const mark = searchMark({ top: 500, height: 20 })
+    withRect(viewport, { top: 0, height: 600 })
+    viewport.append(mark)
+
+    scrollMarkCenterIntoView(viewport, mark)
+
+    // centerOffset = 500/2 + 20/2/2 = 255; top = 100 + 255 - 300 = 55.
+    expect(scrollTo).toHaveBeenCalledWith({ top: 55, behavior: 'smooth' })
+  })
+
+  it('reveals a mark clipped by a horizontally scrollable ancestor', () => {
+    const { viewport } = makeViewport(0)
+    const pre = scrollableBox({ scrollWidth: 1200, clientWidth: 400, scrollLeft: 0 })
+    const mark = searchMark({ top: 500, height: 20, left: 1000, width: 60 })
+    withRect(viewport, { top: 0, height: 600 })
+    vi.spyOn(pre, 'getBoundingClientRect').mockReturnValue({
+      top: 0, height: 20, bottom: 20, left: 0, right: 400, width: 400, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect)
+    viewport.append(pre)
+    pre.append(mark)
+
+    scrollMarkCenterIntoView(viewport, mark)
+
+    // left = 0 + 1000 = 1000; right = 1060; 1060 + 24 > 0 + 400
+    // → scrollLeft = 1060 + 24 - 400 = 684.
+    expect(pre.scrollLeft).toBe(684)
+  })
+
+  it('leaves ancestors alone when the mark is already fully visible', () => {
+    const { viewport } = makeViewport(0)
+    const pre = scrollableBox({ scrollWidth: 1200, clientWidth: 400, scrollLeft: 300 })
+    // Content-coord band: [300, 700]. Mark at content 630..660 — fully
+    // inside with the 24px margins (606 ≥ 300, 684 ≤ 700): no scroll write.
+    const mark = searchMark({ top: 500, height: 20, left: 330, width: 30 })
+    withRect(viewport, { top: 0, height: 600 })
+    vi.spyOn(pre, 'getBoundingClientRect').mockReturnValue({
+      top: 0, height: 20, bottom: 20, left: 0, right: 400, width: 400, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect)
+    viewport.append(pre)
+    pre.append(mark)
+
+    scrollMarkCenterIntoView(viewport, mark)
+
+    expect(pre.scrollLeft).toBe(300)
   })
 })

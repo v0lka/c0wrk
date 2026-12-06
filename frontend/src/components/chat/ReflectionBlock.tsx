@@ -1,8 +1,13 @@
-import { memo } from 'react'
+import { memo, useEffect } from 'react'
 import { AlertTriangle } from 'lucide-react'
+import { useSearchStore } from '@/stores/searchStore'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { bookmarkKey } from '@/lib/bookmarks'
+import { itemKeyOf } from '@/lib/chatSearch'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
+import { SearchMarkText } from './SearchMarkText'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
+import { collapsibleRegistry } from './collapsibleRegistry'
 import type { DisplayItem } from '@/types/messages'
 
 type ReflectionItem = Extract<DisplayItem, { kind: 'reflection' }>
@@ -18,13 +23,33 @@ export const ReflectionBlock = memo(function ReflectionBlock({ item }: { item: R
   const badgeColor = actionBadgeColors[suggestedAction] ?? 'bg-muted text-muted-foreground border-border'
   const hasDetails = rootCause || actionPlan || failureAnalysis || reasoning || hypotheses.length > 0
 
+  // Chat search wiring: every corpus field of the reflection carries its
+  // highlight token; the Details collapsible (where the detail fields render)
+  // latches open while the active match lives here, so a counted match can
+  // always mount its mark.
+  const key = itemKeyOf(item)
+  const summaryHighlight = useMarkdownSearchHighlight(key, 'summary')
+  const actionHighlight = useMarkdownSearchHighlight(key, 'suggestedAction')
+  const rootCauseHighlight = useMarkdownSearchHighlight(key, 'rootCause')
+  const failureHighlight = useMarkdownSearchHighlight(key, 'failureAnalysis')
+  const planHighlight = useMarkdownSearchHighlight(key, 'actionPlan')
+  const reasoningHighlight = useMarkdownSearchHighlight(key, 'reasoning')
+  const isSearchActive = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === key)
+  useEffect(() => {
+    if (isSearchActive && hasDetails) collapsibleRegistry.get(bookmarkKey(item))?.(true)
+  }, [isSearchActive, hasDetails, item])
+
   return (
     <div className="border-l-2 border-warning/60 rounded pl-3 py-2">
       <div className="flex items-center gap-1.5 text-sm">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
-        <span className="text-muted-foreground">{summary}</span>
+        <span className="text-muted-foreground">
+          <SearchMarkText text={summary} token={summaryHighlight} />
+        </span>
         {suggestedAction && (
-          <span className={`text-xs px-1.5 py-0.5 rounded border ${badgeColor}`}>{suggestedAction}</span>
+          <span className={`text-xs px-1.5 py-0.5 rounded border ${badgeColor}`}>
+            <SearchMarkText text={suggestedAction} token={actionHighlight} />
+          </span>
         )}
         {maxAttempts > 0 && (
           <span className="text-xs text-muted-foreground/50 ml-auto shrink-0">
@@ -37,24 +62,40 @@ export const ReflectionBlock = memo(function ReflectionBlock({ item }: { item: R
           <CollapsibleBlock label="Details" revealId={bookmarkKey(item)}>
             <div className="mt-2 space-y-2 text-xs text-muted-foreground">
               {rootCause && (
-                <div><span className="text-muted-foreground/60">Root cause:</span> {rootCause}</div>
+                <div>
+                  <span className="text-muted-foreground/60">Root cause:</span>{' '}
+                  <SearchMarkText text={rootCause} token={rootCauseHighlight} />
+                </div>
               )}
               {failureAnalysis && (
-                <div><span className="text-muted-foreground/60">Failure analysis:</span> {failureAnalysis}</div>
+                <div>
+                  <span className="text-muted-foreground/60">Failure analysis:</span>{' '}
+                  <SearchMarkText text={failureAnalysis} token={failureHighlight} />
+                </div>
               )}
               {actionPlan && (
-                <div><span className="text-muted-foreground/60">Action plan:</span> {actionPlan}</div>
+                <div>
+                  <span className="text-muted-foreground/60">Action plan:</span>{' '}
+                  <SearchMarkText text={actionPlan} token={planHighlight} />
+                </div>
               )}
               {hypotheses.length > 0 && (
                 <div>
                   <span className="text-muted-foreground/60">Hypotheses:</span>
                   <ul className="list-disc list-inside mt-0.5 space-y-0.5">
-                    {hypotheses.map((h, i) => <li key={`${i}-${h}`}>{h}</li>)}
+                    {hypotheses.map((h, i) => (
+                      <li key={`${i}-${h}`}>
+                        <HypothesisText itemKey={key} index={i} text={h} />
+                      </li>
+                    ))}
                   </ul>
                 </div>
               )}
               {reasoning && (
-                <div><span className="text-muted-foreground/60">Reasoning:</span> {reasoning}</div>
+                <div>
+                  <span className="text-muted-foreground/60">Reasoning:</span>{' '}
+                  <SearchMarkText text={reasoning} token={reasoningHighlight} />
+                </div>
               )}
             </div>
           </CollapsibleBlock>
@@ -63,3 +104,10 @@ export const ReflectionBlock = memo(function ReflectionBlock({ item }: { item: R
     </div>
   )
 }, (prev, next) => prev.item === next.item || areDisplayItemsEqual(prev.item, next.item))
+
+/** One hypothesis line — the corpus field id is index-shaped
+ *  (`hypotheses.${i}`), so the token derivation lives in a tiny child. */
+function HypothesisText({ itemKey, index, text }: { itemKey: string; index: number; text: string }) {
+  const highlight = useMarkdownSearchHighlight(itemKey, `hypotheses.${index}`)
+  return <SearchMarkText text={text} token={highlight} />
+}

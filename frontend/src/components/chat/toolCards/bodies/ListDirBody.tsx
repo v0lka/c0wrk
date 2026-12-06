@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { FileLink } from '../shared/FileLink'
 import { extractToolPathArg, makeWorkspacePathResolver } from '../shared/workspacePathResolver'
@@ -6,8 +6,15 @@ import { parseListEntry } from '../shared/listDirEntry'
 
 const MAX_ENTRIES = 20
 
-export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, result, status }: ToolBodyProps) {
+export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, result, status, searchActive }: ToolBodyProps) {
   const [showAll, setShowAll] = useState(false)
+  // Search-reveal latch (see SearchBody): entries beyond the fold open when
+  // this card owns the active match. Per-line marks are not drawn (entry
+  // rows render link chips over truncated line text).
+  const [revealed, setRevealed] = useState(false)
+  useEffect(() => {
+    if (searchActive) setRevealed(true)
+  }, [searchActive])
 
   // Entry names are relative to the LISTED directory, so clicks resolve each
   // name against the call's own `path` argument (falling back to the chat
@@ -30,7 +37,8 @@ export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, r
   if (!result) return null
 
   const entries = result.split('\n').filter(l => l.trim())
-  const visible = showAll ? entries : entries.slice(0, MAX_ENTRIES)
+  const entriesExpanded = showAll || revealed
+  const visible = entriesExpanded ? entries : entries.slice(0, MAX_ENTRIES)
   const hasMore = entries.length > MAX_ENTRIES
 
   return (
@@ -54,7 +62,7 @@ export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, r
           </div>
         )
       })}
-      {hasMore && !showAll && (
+      {hasMore && !entriesExpanded && (
         <button
           onClick={(e) => { e.stopPropagation(); setShowAll(true) }}
           className="text-xs text-muted-foreground hover:text-foreground hover:bg-accent/50 rounded px-1 py-0.5 mt-1 transition-colors"

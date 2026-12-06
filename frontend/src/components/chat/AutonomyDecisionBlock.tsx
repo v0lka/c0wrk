@@ -4,6 +4,7 @@ import type { DisplayItem } from '@/types/messages'
 import type { AutonomyDecisionData, NetworkDecisionData } from '@/types/events'
 import { isAutonomyDecisionData } from '@/types/events'
 import { cn } from '@/lib/utils'
+import { itemKeyOf } from '@/lib/chatSearch'
 import {
   autonomyDecisionTitle,
   autonomyDecisionVerdictLine,
@@ -11,6 +12,8 @@ import {
   isCanonicalNetworkFlow,
   networkSummary,
 } from '@/lib/autonomyDecision'
+import { SearchMarkText } from './SearchMarkText'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 
 type AutonomyItem = Extract<DisplayItem, { kind: 'autonomy_decision' }>
 
@@ -79,11 +82,13 @@ function VerdictIcon({ tone }: { tone: Tone }) {
 }
 
 /** One labeled audit row; rendered only when its field carries a value. */
-function DecisionRow({ label, value }: { label: string; value: string }) {
+function DecisionRow({ label, value, token }: { label: string; value: string; token: string | null }) {
   return (
     <p className="text-xs text-muted-foreground">
       <span className="text-muted-foreground/60">{label}:</span>{' '}
-      <span className="text-foreground/80">{value}</span>
+      <span className="text-foreground/80">
+        <SearchMarkText text={value} token={token} />
+      </span>
     </p>
   )
 }
@@ -99,6 +104,17 @@ function DecisionRow({ label, value }: { label: string; value: string }) {
  */
 export const AutonomyDecisionBlock = memo(function AutonomyDecisionBlock({ item }: AutonomyDecisionBlockProps) {
   const metadata = item.message.metadata
+  // Chat search tokens — derived unconditionally (hook order): the malformed
+  // fallback shows 'content', a well-formed card shows the derived verdict
+  // line plus the Mode/Policy/Reason/Justification audit rows (the corpus
+  // fields mirror exactly this split — see extractFields).
+  const key = itemKeyOf(item)
+  const contentHighlight = useMarkdownSearchHighlight(key, 'content')
+  const verdictLineHighlight = useMarkdownSearchHighlight(key, 'verdictLine')
+  const modeHighlight = useMarkdownSearchHighlight(key, 'mode')
+  const policyHighlight = useMarkdownSearchHighlight(key, 'policy')
+  const reasonHighlight = useMarkdownSearchHighlight(key, 'reason')
+  const justificationHighlight = useMarkdownSearchHighlight(key, 'justification')
 
   // Malformed / foreign payload: render a neutral muted card instead of
   // reaching for `kind`/`verdict` string operations that could throw mid-render.
@@ -110,7 +126,7 @@ export const AutonomyDecisionBlock = memo(function AutonomyDecisionBlock({ item 
           <span>Autonomy Decision</span>
         </div>
         <p className="mt-1.5 text-xs text-muted-foreground">
-          {item.message.content || 'Automatic security decision'}
+          <SearchMarkText text={item.message.content || 'Automatic security decision'} token={contentHighlight} />
         </p>
       </div>
     )
@@ -118,11 +134,17 @@ export const AutonomyDecisionBlock = memo(function AutonomyDecisionBlock({ item 
 
   const tone = verdictTone(metadata)
 
-  const rows: Array<{ label: string; value: string }> = []
-  if (metadata.mode) rows.push({ label: 'Mode', value: metadata.mode })
-  if (metadata.policy) rows.push({ label: 'Policy', value: metadata.policy })
-  if (metadata.reason) rows.push({ label: 'Reason', value: metadata.reason })
-  if (metadata.justification) rows.push({ label: 'Justification', value: metadata.justification })
+  const rows: Array<{ label: string; value: string; field: 'mode' | 'policy' | 'reason' | 'justification' }> = []
+  if (metadata.mode) rows.push({ label: 'Mode', value: metadata.mode, field: 'mode' })
+  if (metadata.policy) rows.push({ label: 'Policy', value: metadata.policy, field: 'policy' })
+  if (metadata.reason) rows.push({ label: 'Reason', value: metadata.reason, field: 'reason' })
+  if (metadata.justification) rows.push({ label: 'Justification', value: metadata.justification, field: 'justification' })
+  const rowTokens = {
+    mode: modeHighlight,
+    policy: policyHighlight,
+    reason: reasonHighlight,
+    justification: justificationHighlight,
+  } as const
 
   return (
     <div className={cn('rounded-md border px-3 py-2', toneClasses[tone].card)}>
@@ -131,10 +153,12 @@ export const AutonomyDecisionBlock = memo(function AutonomyDecisionBlock({ item 
         <span>{autonomyDecisionTitle(metadata)}</span>
       </div>
       <div className="mt-1.5 space-y-1">
-        <p className="text-xs text-foreground">{autonomyDecisionVerdictLine(metadata)}</p>
+        <p className="text-xs text-foreground">
+          <SearchMarkText text={autonomyDecisionVerdictLine(metadata)} token={verdictLineHighlight} />
+        </p>
         {metadata.network && <NetworkRow network={metadata.network} />}
         {rows.map((row) => (
-          <DecisionRow key={row.label} label={row.label} value={row.value} />
+          <DecisionRow key={row.label} label={row.label} value={row.value} token={rowTokens[row.field]} />
         ))}
       </div>
     </div>

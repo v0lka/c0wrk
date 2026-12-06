@@ -2,7 +2,7 @@ import React from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { TruncatedContent } from '../shared/TruncatedContent'
 
-export const McpBody = React.memo(function McpBody({ result, status }: ToolBodyProps) {
+export const McpBody = React.memo(function McpBody({ result, status, resultHighlight, searchActive }: ToolBodyProps) {
   if (status === 'running') {
     return (
       <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
@@ -22,7 +22,7 @@ export const McpBody = React.memo(function McpBody({ result, status }: ToolBodyP
 
   return (
     <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
-      <TruncatedContent content={display} maxLines={20} />
+      <TruncatedContent content={display} maxLines={20} highlight={resultHighlight ?? null} forceExpand={searchActive} />
     </div>
   )
 })

@@ -54,7 +54,9 @@ vi.mock('./ChatInput', async () => {
 import { ChatArea } from './ChatArea'
 import { useChatStore } from '@/stores/chatStore'
 import { useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 import { useSessionStore } from '@/stores/sessionStore'
+import { SEARCH_CATEGORIES, type SearchCategory } from '@/lib/chatSearch'
 import type { ChatMessageUI } from '@/types/messages'
 
 function msg(id: string, type: ChatMessageUI['type'], content: string): ChatMessageUI {
@@ -66,6 +68,17 @@ const MESSAGES = [
   msg('a1', 'assistant', 'answer findme one'),
   msg('u2', 'user', 'second question'),
   msg('a2', 'assistant', 'answer findme two'),
+  // Third turn: a thought whose REASONING carries 'findme' under the every-
+  // category default (thoughts classify 'collapsed', category 'reasoning').
+  // Corpus honesty: the former
+  // Body-less reflect card is no longer a corpus entry at all — its args
+  // never render anywhere — so the hidden-match surface here is real folded
+  // work the navigation can reveal and mark.
+  msg('u3', 'user', 'third question'),
+  {
+    ...msg('t1', 'thought', ''),
+    metadata: { reasoning: 'quietly scanning findme-helper inside the reasoning', step_num: 1 },
+  },
 ]
 
 let container: HTMLDivElement
@@ -145,8 +158,23 @@ function row(key: string): HTMLElement {
   return el as HTMLElement
 }
 
+/** One animation frame (the scroll manager's poll granularity). */
+function nextFrame(): Promise<void> {
+  return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+}
+
 beforeEach(async () => {
+  // ToolCard titles render EllipsisHint, which sizes itself with
+  // ResizeObserver — jsdom provides none (the same stub the sibling chat
+  // component tests install). rAF stays real: the navigation poll tests
+  // drive it frame by frame.
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  })
   useSearchStore.getState().clear()
+  useInputModeStore.setState({ mode: 'search' })
   useSessionStore.setState({ activeSessionId: 's1' })
   useChatStore.setState({
     messages: { s1: Object.fromEntries(MESSAGES.map((m) => [m.id, m])) },
@@ -162,10 +190,15 @@ afterEach(() => {
   })
   container.remove()
   document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+  useInputModeStore.setState({ mode: 'chat' })
 })
 
 describe('ChatArea chat search end-to-end', () => {
   it('query → Search renders the counter, annotates the rows and highlights the active document', () => {
+    act(() => {
+      useSearchStore.getState().set({ categories: new Set<SearchCategory>(['messages']) })
+    })
     typeQuery('findme')
     clickButton('search-run')
 
@@ -186,13 +219,23 @@ describe('ChatArea chat search end-to-end', () => {
     expect(row('a2').querySelectorAll('mark[data-search-mark="active"]')).toHaveLength(0)
   })
 
-  it('next scrolls to the next match and moves the active row + mark; prev returns', () => {
+  it('next scrolls to the next match and moves the active row + mark; prev returns', async () => {
+    act(() => {
+      useSearchStore.getState().set({ categories: new Set<SearchCategory>(['messages']) })
+    })
     typeQuery('findme')
     clickButton('search-run')
     expect(counter()).toBe('1 of 2')
     scrollTo.mockClear()
 
     clickButton('search-next')
+    // Landing is now MARK-CENTERED and asynchronous: the step's React commit
+    // moves the "active" mark to the target row, and the scroll manager's
+    // rAF poll scrolls only once that mark is in the DOM (a row-start write
+    // would leave the highlighted token below the fold on a tall row). Two
+    // frames cover commit + poll.
+    await nextFrame()
+    await nextFrame()
     expect(counter()).toBe('2 of 2')
     expect(activeRowKey()).toBe('a2')
     // The navigation scrolled the transcript viewport (jsdom cannot verify
@@ -202,6 +245,8 @@ describe('ChatArea chat search end-to-end', () => {
     expect(row('a1').querySelectorAll('mark[data-search-mark="active"]')).toHaveLength(0)
 
     clickButton('search-prev')
+    await nextFrame()
+    await nextFrame()
     expect(counter()).toBe('1 of 2')
     expect(activeRowKey()).toBe('a1')
     expect(row('a1').querySelectorAll('mark[data-search-mark="active"]')).toHaveLength(1)
@@ -209,6 +254,9 @@ describe('ChatArea chat search end-to-end', () => {
   })
 
   it('wraparound: prev before the first match lands on the last, next after the last lands on the first', () => {
+    act(() => {
+      useSearchStore.getState().set({ categories: new Set<SearchCategory>(['messages']) })
+    })
     typeQuery('findme')
     clickButton('search-run')
     expect(counter()).toBe('1 of 2')
@@ -220,5 +268,76 @@ describe('ChatArea chat search end-to-end', () => {
     clickButton('search-next')
     expect(counter()).toBe('1 of 2')
     expect(activeRowKey()).toBe('a1')
+  })
+
+  it('a match inside folded turn work (thought reasoning, every category) reveals the block and lands on the mark', async () => {
+    // The thought's reasoning classifies 'collapsed' and renders inside the
+    // turn-work block's folded container. The navigation must reveal the
+    // owning block, let the mark mount on the freshly rendered reasoning
+    // text, and land mark-centered.
+    act(() => {
+      useSearchStore.getState().set({ categories: new Set(SEARCH_CATEGORIES) })
+    })
+    typeQuery('findme')
+    clickButton('search-run')
+    expect(counter()).toBe('1 of 3')
+
+    // Step 1 lands on the marked assistant answer (mark-centered write).
+    scrollTo.mockClear()
+    clickButton('search-next')
+    await act(async () => {
+      await nextFrame()
+      await nextFrame()
+    })
+    expect(activeRowKey()).toBe('a2')
+    expect(scrollTo).toHaveBeenCalled()
+
+    // Step 2 lands inside the folded thought: the reveal latch opens the
+    // turn-work block, the reasoning mark mounts, and the poll scrolls to it.
+    // The landing's collapsible expansion fires in the rAF poll continuation —
+    // the frame flushes AND the waitFor both run INSIDE act scopes, so the
+    // CollapsibleBlock/Presence updates they trigger stay act-wrapped.
+    scrollTo.mockClear()
+    clickButton('search-next')
+    await act(async () => {
+      await nextFrame()
+      await nextFrame()
+    })
+    expect(activeRowKey()).toBe('t1')
+    await act(async () => {
+      await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled(), { timeout: 4500 })
+    })
+  }, 8000)
+
+  it('leaving search mode clears marks and row annotations; re-entering restores them', async () => {
+    act(() => {
+      useSearchStore.getState().set({ categories: new Set<SearchCategory>(['messages']) })
+    })
+    typeQuery('findme')
+    clickButton('search-run')
+    expect(counter()).toBe('1 of 2')
+    expect(container.querySelectorAll('mark[data-search-mark]').length).toBeGreaterThan(0)
+    expect(container.querySelector('[data-search-hit]')).not.toBeNull()
+
+    // Back to chat mode: the provider value swaps to the shared empty state —
+    // every document re-derives its token-less render (original cached parse,
+    // no re-parse), and the row annotations gate off with the same visibility flag.
+    act(() => {
+      useInputModeStore.setState({ mode: 'chat' })
+    })
+    await nextFrame()
+    expect(container.querySelectorAll('mark[data-search-mark]')).toHaveLength(0)
+    expect(container.querySelector('[data-search-hit]')).toBeNull()
+    expect(container.querySelector('[data-search-active]')).toBeNull()
+
+    // Re-entering search mode restores the live state: marks, annotations, count —
+    // without re-running the scan (the store kept its results).
+    act(() => {
+      useInputModeStore.setState({ mode: 'search' })
+    })
+    await nextFrame()
+    expect(container.querySelectorAll('mark[data-search-mark]').length).toBeGreaterThan(0)
+    expect(container.querySelector('[data-search-hit]')).not.toBeNull()
+    expect(counter()).toBe('1 of 2')
   })
 })

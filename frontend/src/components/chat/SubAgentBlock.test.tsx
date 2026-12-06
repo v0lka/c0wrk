@@ -6,6 +6,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { SubAgentBlock } from './SubAgentBlock'
+import { turnWorkOwners } from './turnWorkOwners'
 import { TooltipProvider, TOOLTIP_DELAY_MS } from '@/components/ui/tooltip'
 import { BookmarkableContext } from './BookmarkableContext'
 import { useChatStore } from '@/stores/chatStore'
@@ -401,5 +402,16 @@ describe('SubAgentBlock', () => {
     } finally {
       restore()
     }
+  })
+
+  // Collapse-owner registration: the card publishes its CHILDREN's anchor
+  // keys under its own revealId so the scroll manager's reveal loop can open
+  // it for a nested match (silent-mode autonomy audit rows etc.).
+  it('registers its children as collapse-owned and unregisters on unmount', () => {
+    const item = makeSub({ status: 'completed', children: [CHILD] })
+    render(item)
+    expect(turnWorkOwners.get('mem-1')).toBe('sub-1')
+    act(() => { root.unmount() })
+    expect(turnWorkOwners.get('mem-1')).toBeUndefined()
   })
 })

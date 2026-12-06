@@ -6,6 +6,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { PlanStepBlock } from './PlanStepBlock'
+import { turnWorkOwners } from './turnWorkOwners'
 import { TooltipProvider, TOOLTIP_DELAY_MS } from '@/components/ui/tooltip'
 import { BookmarkableContext } from './BookmarkableContext'
 import { useChatStore } from '@/stores/chatStore'
@@ -377,5 +378,35 @@ describe('PlanStepBlock', () => {
     } finally {
       restore()
     }
+  })
+
+  // Collapse-owner registration: the card publishes its CHILDREN's anchor
+  // keys under its own revealId so the scroll manager's reveal loop can open
+  // it for a nested match (silent-mode autonomy audit rows etc. — the
+  // "first N matches never display" regression). Unmounting restores/removes.
+  it('registers its children as collapse-owned and unregisters on unmount', () => {
+    const item = makeStep({ status: 'completed', children: [CHILD] })
+    render(item)
+    expect(turnWorkOwners.get('mem-1')).toBe('step-1')
+    act(() => { root.unmount() })
+    expect(turnWorkOwners.get('mem-1')).toBeUndefined()
+  })
+
+  it('registers a plan/subagent child under BOTH its bookmark key and stepId', () => {
+    const nested = {
+      kind: 'plan_step',
+      id: 'nested-step-9',
+      stepId: 'nested_step_9',
+      stepNum: 9,
+      title: 'Nested',
+      status: 'completed',
+      children: [],
+    } as DisplayItem
+    render(makeStep({ status: 'completed', children: [nested] }))
+    expect(turnWorkOwners.get('nested-step-9')).toBe('step-1')
+    expect(turnWorkOwners.get('nested_step_9')).toBe('step-1')
+    act(() => { root.unmount() })
+    expect(turnWorkOwners.get('nested-step-9')).toBeUndefined()
+    expect(turnWorkOwners.get('nested_step_9')).toBeUndefined()
   })
 })

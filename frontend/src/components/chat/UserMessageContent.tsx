@@ -11,10 +11,19 @@ import { resolveChatWorkspaceRoot } from '@/lib/chatWorkspaceRoot'
 import { resolveFileRefPath } from '@/lib/localFileLink'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { cachedRefCatalogs, loadRefCatalogs, type RefCatalogs } from '@/lib/refCatalogs'
+import { SearchMarkText } from './SearchMarkText'
 import { parseSegments, type Segment } from './userMessageSegments'
 
 interface UserMessageContentProps {
     content: string
+    /** Chat-search mark token for the message's 'content' corpus field —
+     *  null renders plain markdown exactly as before. Marks both the plain
+     *  markdown path and the mixed /-ref segments path: plain text segments,
+     *  ref-chip labels and @file labels carry the exact corpus text, so a
+     *  match counted on them can light up inline. The collapsed sticky
+     *  preview stays unmarked (it truncates + whitespace-collapses the text —
+     *  marks would not match the corpus text). */
+    searchHighlight?: string | null
 }
 
 /** Shared chip box for every /-ref (explicit or catalog-resolved). */
@@ -32,7 +41,7 @@ const REF_KIND_COLOR = {
     mcp: 'var(--color-info)',
 } as const
 
-export function UserMessageContent({ content }: UserMessageContentProps) {
+export function UserMessageContent({ content, searchHighlight }: UserMessageContentProps) {
     const segments = useMemo(() => parseSegments(content), [content])
     const hasRefs = useMemo(() => segments.some((s) => s.type !== 'text'), [segments])
     // Only plain /name segments need the catalogs for display-time kind
@@ -85,7 +94,7 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
 
     // If no references, fall back to standard Markdown rendering.
     if (!hasRefs) {
-        return <Markdown content={content} className="user-message-prose" />
+        return <Markdown content={content} className="user-message-prose" searchHighlight={searchHighlight} />
     }
 
     const renderSlashRef = (seg: Segment, i: number) => {
@@ -101,7 +110,7 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
                     className={CHIP_CLASS}
                     style={{ color: REF_KIND_COLOR[seg.type] }}
                 >
-                    {label}
+                    <SearchMarkText text={label} token={searchHighlight} />
                 </span>
             )
         }
@@ -114,7 +123,7 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
                     className={CHIP_CLASS}
                     style={{ color: REF_KIND_COLOR[kind] }}
                 >
-                    {label}
+                    <SearchMarkText text={label} token={searchHighlight} />
                 </span>
             )
         }
@@ -122,7 +131,7 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
         // message was sent): a neutral chip.
         return (
             <span key={`ref-${seg.content}-${i}`} className={`${CHIP_CLASS} bg-background text-muted-foreground`}>
-                {label}
+                <SearchMarkText text={label} token={searchHighlight} />
             </span>
         )
     }
@@ -146,12 +155,13 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
                             tabIndex={0}
                             onKeyDown={(e) => { if (e.key === 'Enter') handleFileClick(filePath, seg.startLine) }}
                         >
-                            @{display}
+                            @<SearchMarkText text={display} token={searchHighlight} />
                         </span>
                     )
                 }
-                // Plain text — render inline (no markdown for mixed content).
-                return <span key={segKey}>{seg.content}</span>
+                // Plain text — render inline (no markdown for mixed content),
+                // with search marks: the segment text IS the corpus text.
+                return <SearchMarkText key={segKey} text={seg.content} token={searchHighlight} />
             })}
         </span>
     )

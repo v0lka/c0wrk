@@ -1,12 +1,20 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { FileLink } from '../shared/FileLink'
 import { extractToolPathArg, makeWorkspacePathResolver } from '../shared/workspacePathResolver'
 
 const MAX_ENTRIES = 15
 
-export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs, args, result, status }: ToolBodyProps) {
+export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs, args, result, status, searchActive }: ToolBodyProps) {
   const [showAll, setShowAll] = useState(false)
+  // Search-reveal latch: entries beyond the MAX_ENTRIES fold are invisible —
+  // when this card owns the active match the fold opens and stays open.
+  // Per-LINE marks are not drawn (entries render link chips over truncated
+  // line text); the row-level hit/active band annotates the match.
+  const [revealed, setRevealed] = useState(false)
+  useEffect(() => {
+    if (searchActive) setRevealed(true)
+  }, [searchActive])
 
   // glob entries are relative to the SEARCH ROOT (the call's own `path`
   // argument); ripgrep emits absolute paths. The resolver joins the search
@@ -33,8 +41,9 @@ export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs,
   const entries: Entry[] = status === 'error'
     ? result.split('\n').filter(l => l.trim()).map(line => ({ display: line }))
     : parseEntries(result, toolName ?? '')
-  const visible = showAll ? entries : entries.slice(0, MAX_ENTRIES)
+  const visible = (showAll || revealed) ? entries : entries.slice(0, MAX_ENTRIES)
   const hasMore = entries.length > MAX_ENTRIES
+  const entriesExpanded = showAll || revealed
 
   return (
     <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0 space-y-0.5">
@@ -47,7 +56,7 @@ export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs,
           )}
         </div>
       ))}
-      {hasMore && !showAll && (
+      {hasMore && !entriesExpanded && (
         <button
           onClick={(e) => { e.stopPropagation(); setShowAll(true) }}
           className="text-xs text-muted-foreground hover:text-foreground hover:bg-accent/50 rounded px-1 py-0.5 mt-1 transition-colors"

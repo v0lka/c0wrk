@@ -3,7 +3,7 @@
 // ChatScrollManager must land the target block BELOW the floating sticky
 // user-message bar (which covers the scrollport top while its turn is in
 // view), not at the geometric top where the bar hides the block's beginning.
-import { act, useState } from 'react'
+import { act, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChatScrollManager } from './ChatScrollManager'
@@ -441,6 +441,124 @@ describe('ChatScrollManager navigation suppresses auto-scroll', () => {
 
       expect(scrollTo).not.toHaveBeenCalled()
     })
+
+    // The reveal is a LOOP, not a single hop: a child of a plan/subagent card
+    // inside a closed fold needs TWO expansions (fold, then the mounting
+    // card's own collapsible — the card overwrites the child's owner mapping
+    // on mount, the loop re-reads it each hop). Regression: audit-row
+    // children of pinned plan-step cards (silent-mode autonomy decisions)
+    // had NO owner at all and search navigation silently no-op'd on them —
+    // the "first N matches never display" class of bug.
+    const cardExpandRef: { current: ((open: boolean) => void) | null } = { current: null }
+
+    function ChainHost({ scrollRef, cardId, brokenCardRegistry }: { scrollRef: React.RefObject<HTMLDivElement | null>; cardId: string; brokenCardRegistry?: boolean }) {
+      const [foldOpen, setFoldOpen] = useState(false)
+      const [cardOpen, setCardOpen] = useState(false)
+      expandRef.current = setFoldOpen
+      cardExpandRef.current = setCardOpen
+      // Mimic PlanStepBlock's mount effect: once the fold mounts the card,
+      // the card overwrites the child's owner mapping with its OWN revealId
+      // and registers its collapsible under it (the guarded unregister on
+      // fold-close restores the fold's mapping — turnWorkOwners restore
+      // chain). `brokenCardRegistry` skips the collapsible registration —
+      // a chain whose second layer can never open must terminate bounded.
+      useEffect(() => {
+        if (!foldOpen) return
+        turnWorkOwners.register('audit-1', cardId)
+        if (!brokenCardRegistry) {
+          collapsibleRegistry.register(cardId, (open) => {
+            act(() => { cardExpandRef.current?.(open) })
+          })
+        }
+        return () => turnWorkOwners.unregister('audit-1', cardId)
+      }, [foldOpen, cardId, brokenCardRegistry])
+      return (
+        <ScrollProvider>
+          <Probe />
+          <ChatScrollManager sessionId={null} messages={NO_MESSAGES} streamingText={undefined} scrollRef={scrollRef}>
+            <div>
+              <div data-sticky-user-message data-bookmark-id="user-1" />
+              {foldOpen && <div data-bookmark-id="card-1" />}
+              {foldOpen && cardOpen && <div data-bookmark-id="audit-1" />}
+            </div>
+          </ChatScrollManager>
+        </ScrollProvider>
+      )
+    }
+
+    function renderCollapsedChain({ viewportTop, barHeight, scrollTop }: Omit<Geometry, 'targetTop'>, opts?: { brokenCardRegistry?: boolean }) {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const scrollRef: React.RefObject<HTMLDivElement | null> = { current: null }
+      root = createRoot(container)
+      const cardId = opts?.brokenCardRegistry ? 'plan-step:card-broken' : 'plan-step:card-1'
+      turnWorkOwners.register('audit-1', 'turn-work:owner-1')
+      collapsibleRegistry.register('turn-work:owner-1', (open) => {
+        act(() => { expandRef.current?.(open) })
+      })
+      vi.spyOn(window.Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        if (this.getAttribute('data-bookmark-id') === 'audit-1') return rect({ top: 3000, height: 400 })
+        if (this.hasAttribute('data-sticky-user-message')) return rect({ top: viewportTop + 20, height: barHeight })
+        return rect({ top: viewportTop, height: 600 })
+      })
+      act(() => {
+        root!.render(<ChainHost scrollRef={scrollRef} cardId={cardId} brokenCardRegistry={opts?.brokenCardRegistry} />)
+      })
+      const viewport = scrollRef.current!
+      Object.defineProperty(viewport, 'scrollTop', { value: scrollTop, writable: true, configurable: true })
+      const scrollTo = vi.fn()
+      viewport.scrollTo = scrollTo as unknown as typeof viewport.scrollTo
+      expect(viewport.querySelector('[data-bookmark-id="audit-1"]')).toBeNull()
+      return { scrollTo, viewport }
+    }
+
+    it('peels a fold → card → child chain over successive hops (bookmark nav)', () => {
+      const { scrollTo, viewport } = renderCollapsedChain({ viewportTop: 100, barHeight: 80, scrollTop: 500 })
+
+      act(() => navigateBookmark!('audit-1'))
+      // Hop 1 opened the FOLD; the card is mounted but still collapsed.
+      expect(viewport.querySelector('[data-bookmark-id="card-1"]')).not.toBeNull()
+      expect(viewport.querySelector('[data-bookmark-id="audit-1"]')).toBeNull()
+      expect(scrollTo).not.toHaveBeenCalled()
+
+      flushFrame()
+      flushFrame()
+      // Hop 2 opened the CARD (the loop re-read the overwritten mapping)…
+      expect(viewport.querySelector('[data-bookmark-id="audit-1"]')).not.toBeNull()
+
+      flushFrame()
+      flushFrame()
+      // …and hop 3 landed on the freshly-mounted child.
+      expect(scrollTo).toHaveBeenCalledWith({ top: 3400 - 80, behavior: 'smooth' })
+    })
+
+    it('peels a fold → card → child chain for a search match too', () => {
+      const { scrollTo, viewport } = renderCollapsedChain({ viewportTop: 100, barHeight: 80, scrollTop: 500 })
+
+      act(() => navigateMatch!('audit-1'))
+      expect(viewport.querySelector('[data-bookmark-id="audit-1"]')).toBeNull()
+
+      flushFrame()
+      flushFrame()
+      expect(viewport.querySelector('[data-bookmark-id="audit-1"]')).not.toBeNull()
+
+      flushFrame()
+      flushFrame()
+      expect(scrollTo).toHaveBeenCalledWith({ top: 3400 - 80, behavior: 'smooth' })
+    })
+
+    it('stops bounded: a chain whose second layer never opens gives up after MAX_REVEAL_HOPS', () => {
+      const { scrollTo, viewport } = renderCollapsedChain({ viewportTop: 100, barHeight: 80, scrollTop: 500 }, { brokenCardRegistry: true })
+
+      act(() => navigateBookmark!('audit-1'))
+      for (let i = 0; i < 16; i++) flushFrame()
+
+      // The fold opened (hop 1 fired) but the card layer is a dead end: the
+      // loop must terminate instead of spinning frames forever.
+      expect(scrollTo).not.toHaveBeenCalled()
+      expect(viewport.querySelector('[data-bookmark-id="card-1"]')).not.toBeNull()
+      expect(viewport.querySelector('[data-bookmark-id="audit-1"]')).toBeNull()
+    })
   })
 })
 
@@ -748,5 +866,83 @@ describe('ChatScrollManager session-switch scroll persistence', () => {
     const ro = ResizeObserverStub.instances[ResizeObserverStub.instances.length - 1]!
     act(() => { ro.fire() })
     expect(viewport.scrollTop).toBe(3_000)
+  })
+
+  // Finding (chat-search CDP rig, 2026-12-05): an explicit search/bookmark
+  // navigation from a bottom-pinned viewport was CANCELLED by the growth pin
+  // above — the smooth scroll's first frames still sit within
+  // AT_BOTTOM_THRESHOLD_PX of the pre-navigation bottom, so the scroll handler
+  // re-engaged stick-to-bottom and the observer's very next growth write (a
+  // card expansion, a highlighted markdown re-parse) snapped the viewport back
+  // to the bottom mid-animation. Every search next/prev step ended glued to
+  // the transcript's bottom with the target row thousands of pixels above.
+  // Inside the navigation-suppression window neither the handler nor the
+  // observer may (re-)engage the bottom pin; after it, normal behavior resumes.
+  it('a growth event inside the navigation window does not cancel a bottom-start navigation', () => {
+    vi.useFakeTimers()
+    pinGeometry(10_000, 600)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const scrollRef: React.RefObject<HTMLDivElement | null> = { current: null }
+    const nav: { bookmark: ((key: string) => void) | null } = { bookmark: null }
+    function Probe() {
+      const ctx = useScrollContext()
+      nav.bookmark = ctx.scrollToBookmark
+      return null
+    }
+    root = createRoot(container)
+    act(() => {
+      root!.render(
+        <ScrollProvider>
+          <ChatScrollManager
+            sessionId="s7"
+            messages={[message('m1')]}
+            streamingText={undefined}
+            scrollRef={scrollRef}
+          >
+            <div data-transcript-content>
+              <div data-bookmark-id="anchor-1" style={{ height: 20 }} />
+            </div>
+          </ChatScrollManager>
+          <Probe />
+        </ScrollProvider>,
+      )
+    })
+    const viewport = scrollRef.current!
+    // Mount opened pinned to the bottom.
+    expect(viewport.scrollTop).toBe(10_000)
+    const scrollTo = vi.fn()
+    viewport.scrollTo = scrollTo as unknown as typeof viewport.scrollTo
+    const ro = ResizeObserverStub.instances[ResizeObserverStub.instances.length - 1]!
+
+    act(() => { nav.bookmark!('anchor-1') })
+    // The navigation issued exactly one smooth scroll toward the anchor.
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+
+    // An early smooth-scroll frame delivered while the viewport still sits
+    // within the at-bottom threshold must not re-engage stick-to-bottom...
+    act(() => {
+      viewport.scrollTop = 9_980
+      viewport.dispatchEvent(new Event('scroll'))
+    })
+    // ...and the growth event that lands mid-window must not pin either —
+    // the pre-navigation at-bottom flag must stay disarmed until the window
+    // closes.
+    pinGeometry(10_700, 600)
+    act(() => { ro.fire() })
+    expect(viewport.scrollTop).toBe(9_980)
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+
+    // After the window closes, normal engagement resumes: the viewport rests
+    // at the bottom of the grown content, so the next growth re-pins it.
+    act(() => { vi.advanceTimersByTime(30_000) })
+    act(() => {
+      viewport.scrollTop = 10_100
+      viewport.dispatchEvent(new Event('scroll'))
+    })
+    pinGeometry(11_400, 600)
+    act(() => { ro.fire() })
+    expect(viewport.scrollTop).toBe(11_400)
+    vi.useRealTimers()
   })
 })

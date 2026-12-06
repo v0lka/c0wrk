@@ -3,32 +3,100 @@
 // The chat search UI (find-in-conversation) needs two primitives:
 //
 //  1. A CORPUS — every searchable text of every DisplayItem, flattened into
-//     ordered entries with a stable itemKey, the DisplayItem kind, and an
-//     AREA classification ('main' = always visible in the transcript;
-//     'collapsed' = hidden inside a collapsible block). The classification
+//     ordered entries with a stable itemKey, the DisplayItem kind, an AREA
+//     classification ('main' = always visible in the transcript;
+//     'collapsed' = hidden inside a collapsible block) and a block-type
+//     CATEGORY ('messages' | 'reasoning' | 'tools' | 'plans' | 'system')
+//     the SearchPanel's checkboxes toggle in and out. The classification
 //     mirrors the real rendering contract: turn-work items, thought blocks,
 //     tool cards and step/subagent CHILDREN render inside collapsible
 //     containers, while the pinned step/subagent headers, the final answer
 //     (tail), user messages and pending-action panels stay visible.
 //     The segmentation reuses `splitTurnWork` (lib/turnWork.ts) — the same
-//     pure transform the transcript renders with — so a scope filter here
+//     pure transform the transcript renders with — so a category filter here
 //     can never drift from what the UI actually collapses.
 //
 //  2. `runSearch` — an ordered match scan over a corpus with literal and
-//     regex modes, case sensitivity, an area scope filter, a query-length
-//     limit and a match cap. It NEVER throws: every failure (overlong
-//     query, invalid regex) comes back as a typed `SearchError` so the
-//     store can surface it without try/catch plumbing.
+//     regex modes, case sensitivity, a category inclusion filter, a
+//     query-length limit and a match cap. It NEVER throws: every failure
+//     (overlong query, invalid regex) comes back as a typed `SearchError`
+//     so the store can surface it without try/catch plumbing.
 //
 // Pure data transform: no React, no stores, no mutation of the input.
 
 import type { DisplayItem } from '@/types/messages'
+import { isResolved } from '@/types/messages'
+import { isAutonomyDecisionData } from '@/types/events'
+import { autonomyDecisionVerdictLine } from '@/lib/autonomyDecision'
+import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
 import { splitTurnWork } from '@/lib/turnWork'
 
 // --- Public types ---
 
-/** Which transcript areas a search covers. */
-export type SearchScope = 'all' | 'main' | 'collapsed'
+/** User-facing block-type groups a search can include. Every corpus entry
+ *  belongs to exactly one category (derived from its DisplayItem kind, see
+ *  `categoryOf`); the SearchPanel's checkboxes toggle whole categories in
+ *  and out — wherever the blocks of that type live (main thread or inside
+ *  collapsed work). */
+export type SearchCategory = 'messages' | 'reasoning' | 'tools' | 'plans' | 'system'
+
+/** All categories in checkbox-row order — also the default inclusion set
+ *  (everything is searchable until the user unchecks a type). */
+export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
+  'messages',
+  'reasoning',
+  'tools',
+  'plans',
+  'system',
+]
+
+/** The block-type group of a DisplayItem kind — EXHAUSTIVE over the union
+ *  (a new kind fails the `never` check at the bottom at compile time).
+ *
+ *  - messages: user prompts + final assistant answers (the main thread).
+ *  - reasoning: thought blocks and grouped thinking.
+ *  - tools: tool cards (args + results).
+ *  - plans: plan steps and subagent cards (their CHILDREN keep their own
+ *    kind's category — a tool inside a subagent is still 'tools').
+ *  - system: everything else — errors, service rows, autonomy decisions,
+ *    reflections, memory reads, checklists, goal cards, plan reviews, and
+ *    the field-free pending panels (classification must stay total even
+ *    where the corpus has no text). */
+export function categoryOf(kind: DisplayItem['kind']): SearchCategory {
+  switch (kind) {
+    case 'user':
+    case 'assistant':
+      return 'messages'
+    case 'thought':
+    case 'thought_group':
+      return 'reasoning'
+    case 'tool':
+      return 'tools'
+    case 'plan_step':
+    case 'subagent':
+      return 'plans'
+    case 'tool_confirm':
+    case 'ask_user':
+    case 'step_limit':
+    case 'autonomy_decision':
+    case 'resume_action':
+    case 'error':
+    case 'service':
+    case 'reflection':
+    case 'step_finish':
+    case 'context_compaction':
+    case 'memory_read':
+    case 'checklist':
+    case 'plan_review':
+    case 'goal_proposal':
+    case 'goal_verdict':
+    case 'goal_suggestion':
+      return 'system'
+  }
+  // Compile-time exhaustiveness: after the total switch `kind` is `never`.
+  const exhaustive: never = kind
+  return exhaustive
+}
 
 /** Visibility class of a corpus entry (see module docstring). */
 export type SearchArea = 'main' | 'collapsed'
@@ -52,6 +120,8 @@ export interface SearchCorpusEntry {
   itemKey: string
   kind: DisplayItem['kind']
   area: SearchArea
+  /** Block-type group (see `categoryOf`) the SearchPanel checkboxes filter on. */
+  category: SearchCategory
   fields: SearchField[]
 }
 
@@ -73,7 +143,9 @@ export interface SearchError {
 export interface SearchOptions {
   caseSensitive?: boolean
   regex?: boolean
-  scope?: SearchScope
+  /** Categories to include; omitted/undefined = every category. Entries of
+   *  an excluded category are skipped before their text is scanned. */
+  categories?: ReadonlySet<SearchCategory>
 }
 
 export type SearchOutcome =
@@ -109,35 +181,69 @@ function field(id: string, text: string): SearchField | null {
 }
 
 /** Collects the non-empty text fields of one DisplayItem. Text-free kinds
- *  (step_finish, context_compaction) return [] — they carry numbers only. */
+ *  (step_finish, context_compaction) return []. Fields mirror what the
+ *  renderer actually SHOWS inline (or reveals through its own collapsible) —
+ *  a match must always be able to light up a mark where it was counted, so
+ *  text that only ever reaches a hover tooltip (plan/subagent descriptions
+ *  render in the expanded body instead) or chrome-replaced content
+ *  (routing service rows) is not part of the corpus. */
 export function extractFields(item: DisplayItem): SearchField[] {
   switch (item.kind) {
     case 'user':
     case 'assistant':
+    case 'error':
+      return collect([['content', item.message.content]])
+    case 'plan_review': {
+      // The approval panel renders the plan body (message.content, markdown
+      // with marks) ONLY while the review is pending with a request id.
+      // Every resolved state (decision chips / Dismissed) collapses to a
+      // one-line chip — and older resolved plan reviews may not render a
+      // transcript row at all — so counting the plan text for those states
+      // would promise matches nothing can ever light up.
+      const md = item.message.metadata
+      if (isResolved(md) || typeof md?.request_id !== 'string' || md.request_id.length === 0) return []
+      return collect([['content', item.message.content]])
+    }
+    // Pending-action panels render metadata-derived chrome and form controls
+    // (textareas, buttons), never their message.content — counting it would
+    // promise an inline mark the renderer can never show. Their decisions
+    // stay reachable through the surrounding transcript rows.
     case 'tool_confirm':
     case 'ask_user':
     case 'step_limit':
     case 'resume_action':
-    case 'error':
-    case 'plan_review':
-    case 'autonomy_decision':
-      return collect([['content', item.message.content]])
     case 'goal_proposal':
+      return []
+    case 'autonomy_decision': {
+      // A well-formed payload renders METADATA fields (verdict line + audit
+      // rows); message.content is shown only on the malformed fallback —
+      // counting it for a well-formed card would promise a mark the renderer
+      // can never show.
+      if (!isAutonomyDecisionData(item.message.metadata)) {
+        return collect([['content', item.message.content]])
+      }
       return collect([
-        ['content', item.message.content],
-        ['condition', item.condition],
-        ['verify', item.verify],
+        ['verdictLine', autonomyDecisionVerdictLine(item.message.metadata)],
+        ['mode', item.message.metadata.mode ?? ''],
+        ['policy', item.message.metadata.policy ?? ''],
+        ['reason', item.message.metadata.reason ?? ''],
+        ['justification', item.message.metadata.justification ?? ''],
       ])
+    }
+    case 'service':
+      // Routing rows render their metadata chrome (domain/complexity), not
+      // content — only the other variants show the content text.
+      if (item.variant === 'routing') return []
+      return collect([['content', item.content]])
     case 'goal_suggestion':
-      return collect([
-        ['content', item.message.content],
-        ['reason', item.reason],
-      ])
+      // The suggestion card renders the reason line; message.content is
+      // never shown (see the pending-panel note above).
+      return collect([['reason', item.reason]])
     case 'goal_verdict':
-      return collect([
-        ['content', item.message.content],
-        ['reason', item.reason],
-      ])
+      // The card shows `reason || content` (the same fallback the renderer
+      // applies) — never both, so a counted field is always the shown field.
+      if (item.reason.length > 0) return collect([['reason', item.reason]])
+      return collect([['content', item.message.content]])
     case 'thought':
       return collect([
         ['content', item.content],
@@ -151,25 +257,34 @@ export function extractFields(item: DisplayItem): SearchField[] {
         ]),
       )
     case 'tool':
+      // The card header displays display chrome (verb + arg-extracted title,
+      // link labels) — never the raw toolName or the attachment display name —
+      // so those two are not corpus fields: a match must light up where it
+      // was counted, and the searchable payload of a tool card is its
+      // args/result (both marked through SearchMarkText in the body).
+      // COMPACT no-body cards (delegate, declare_plan, …) never render their
+      // args/result anywhere — counting them would promise a mark the card
+      // can never show, so their payload stays out of the corpus entirely.
+      if (COMPACT_NO_BODY_TOOLS.has(item.toolName)) return []
       return collect([
-        ['toolName', item.toolName],
         ['args', item.args],
         ['result', item.result ?? ''],
-        ['attachmentName', item.attachmentName ?? ''],
       ])
-    case 'service':
-      return collect([['content', item.content]])
     case 'plan_step':
       return collect([
         ['title', item.title],
+        // The description renders in the expanded body (the collapsed state
+        // keeps it hover-tooltip-only, but the navigation latch expands the
+        // body before looking for the mark — a counted match can mount).
         ['description', item.description ?? ''],
-        ['error', item.error ?? ''],
+        ['error', item.status === 'failed' ? (item.error ?? '') : ''],
       ])
     case 'subagent':
+      // No 'title' field: the delegate header renders `Delegated: <stepId>`,
+      // never the title — counting it would promise an unmarkable match.
       return collect([
-        ['title', item.title],
         ['description', item.description ?? ''],
-        ['error', item.error ?? ''],
+        ['error', item.status === 'failed' ? (item.error ?? '') : ''],
       ])
     case 'reflection':
       return collect([
@@ -189,6 +304,10 @@ export function extractFields(item: DisplayItem): SearchField[] {
     case 'context_compaction':
       return []
   }
+  // Compile-time exhaustiveness: after the total switch `item` is `never`
+  // (noImplicitReturns already rejects a missing case; this names it).
+  const exhaustive: never = item
+  return exhaustive
 }
 
 function collect(specs: ReadonlyArray<readonly [id: string, text: string]>): SearchField[] {
@@ -255,7 +374,7 @@ function emit(item: DisplayItem, area: SearchArea, entries: SearchCorpusEntry[],
     n++
   }
   seen.add(key)
-  entries.push({ itemKey: key, kind: item.kind, area, fields: extractFields(item) })
+  entries.push({ itemKey: key, kind: item.kind, area, category: categoryOf(item.kind), fields: extractFields(item) })
   if (item.kind === 'plan_step' || item.kind === 'subagent') {
     for (const child of item.children) emit(child, 'collapsed', entries, seen)
   }
@@ -286,7 +405,7 @@ export function runSearch(
 ): SearchOutcome {
   const caseSensitive = options.caseSensitive ?? false
   const regexMode = options.regex ?? false
-  const scope = options.scope ?? 'all'
+  const categories = options.categories
 
   if (query.length === 0) return { ok: true, matches: [], countsByItem: new Map() }
   if (query.length > MAX_QUERY_LENGTH) {
@@ -315,7 +434,7 @@ export function runSearch(
   const matches: SearchMatch[] = []
   const countsByItem = new Map<string, number>()
   corpusLoop: for (const entry of corpus) {
-    if (scope !== 'all' && entry.area !== scope) continue
+    if (categories !== undefined && !categories.has(entry.category)) continue
     for (const f of entry.fields) {
       re.lastIndex = 0
       let m: RegExpExecArray | null

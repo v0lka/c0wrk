@@ -3,9 +3,9 @@
 // store key in localStorage).
 //
 // Contract with the UI (ChatSearchBar / message list):
-//  - `set(patch)` updates the query/flags/scope ONLY — it does not search.
-//    The caller runs the search explicitly (typically debounced) so typing
-//    does not scan the whole transcript per keystroke.
+//  - `set(patch)` updates the query/flags/category set ONLY — it does not
+//    search. The caller runs the search explicitly (typically debounced) so
+//    typing does not scan the whole transcript per keystroke.
 //  - `run(items)` executes the search over the current DisplayItem tree and
 //    replaces results/counts/error, resetting the active match to the first.
 //  - `step(delta)` moves the active match (browser-find semantics: wraps
@@ -19,21 +19,25 @@
 
 import { create } from 'zustand'
 import type { DisplayItem } from '@/types/messages'
-import { buildSearchCorpus, runSearch, type SearchError, type SearchMatch, type SearchScope } from '@/lib/chatSearch'
+import { buildSearchCorpus, runSearch, SEARCH_CATEGORIES, type SearchCategory, type SearchError, type SearchMatch } from '@/lib/chatSearch'
 
 /** The search parameters the UI can patch through `set`. */
 export interface SearchParamsPatch {
   query?: string
   caseSensitive?: boolean
   regex?: boolean
-  scope?: SearchScope
+  /** New inclusion set (an immutable replacement, never merged — build it
+   *  from the current one before patching). */
+  categories?: ReadonlySet<SearchCategory>
 }
 
 interface SearchState {
   query: string
   caseSensitive: boolean
   regex: boolean
-  scope: SearchScope
+  /** Included block-type categories (see chatSearch's SearchCategory).
+   *  Replaced immutably on every toggle so the reference tracks the value. */
+  categories: ReadonlySet<SearchCategory>
   /** Ordered matches (tree order) from the last `run`. */
   results: SearchMatch[]
   /** Match count per itemKey from the last `run` (post-cap). */
@@ -51,11 +55,14 @@ interface SearchActions {
   step: (delta: number) => void
 }
 
+/** Every category included — the shared default/reset set (never mutated). */
+const ALL_CATEGORIES: ReadonlySet<SearchCategory> = new Set(SEARCH_CATEGORIES)
+
 const initialState: SearchState = {
   query: '',
   caseSensitive: false,
   regex: false,
-  scope: 'all',
+  categories: ALL_CATEGORIES,
   results: [],
   countsByItem: new Map(),
   activeIndex: 0,
@@ -71,8 +78,8 @@ export const useSearchStore = create<SearchState & SearchActions>((set, get) => 
   set: (patch) => set(patch),
 
   run: (items) => {
-    const { query, caseSensitive, regex, scope } = get()
-    const outcome = runSearch(buildSearchCorpus(items), query, { caseSensitive, regex, scope })
+    const { query, caseSensitive, regex, categories } = get()
+    const outcome = runSearch(buildSearchCorpus(items), query, { caseSensitive, regex, categories })
     if (outcome.ok) {
       set({
         results: outcome.matches,
@@ -112,8 +119,8 @@ export function useSearchRegex(): boolean {
   return useSearchStore((s) => s.regex)
 }
 
-export function useSearchScope(): SearchScope {
-  return useSearchStore((s) => s.scope)
+export function useSearchCategories(): ReadonlySet<SearchCategory> {
+  return useSearchStore((s) => s.categories)
 }
 
 export function useSearchResults(): SearchMatch[] {

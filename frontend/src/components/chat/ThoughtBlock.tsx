@@ -1,8 +1,10 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { BrainCircuit } from 'lucide-react'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { bookmarkKey } from '@/lib/bookmarks'
 import { itemKeyOf } from '@/lib/chatSearch'
+import { useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
 import { Markdown } from '@/lib/markdownConfig'
 import type { DisplayItem } from '@/types/messages'
@@ -23,9 +25,23 @@ export const ThoughtBlock = React.memo(function ThoughtBlock({ item }: { item: T
   // Search highlight per corpus field of this thought. While the reasoning
   // preview is TRUNCATED the rendered text no longer matches the corpus text
   // the match offsets were computed on — highlight only the full display.
-  const reasoningHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'reasoning')
-  const contentHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'content')
+  const itemKey = itemKeyOf(item)
+  const reasoningHighlight = useMarkdownSearchHighlight(itemKey, 'reasoning')
+  const contentHighlight = useMarkdownSearchHighlight(itemKey, 'content')
   const shownReasoningHighlight = isLong && !showFull ? null : reasoningHighlight
+  // Navigation latch for the truncation fold: the active match inside a LONG
+  // reasoning sits beyond the 500-char preview, so next/prev expands the full
+  // text here (latched — it stays open like a user click) before the scroll
+  // waits for the mark to mount. Rings/marks gate on the shared search-mode
+  // visibility flag, like every other row annotation.
+  const searchVisible = useInputModeStore((s) => s.mode === 'search')
+  const activeInReasoning = useSearchStore((s) => {
+    const m = s.results[s.activeIndex]
+    return m !== undefined && m.itemKey === itemKey && m.fieldId === 'reasoning'
+  })
+  useEffect(() => {
+    if (searchVisible && activeInReasoning && isLong && !showFull) setShowFull(true)
+  }, [searchVisible, activeInReasoning, isLong, showFull])
 
   return (
     <div>

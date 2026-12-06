@@ -4,7 +4,7 @@
 // results/counts references across unrelated updates).
 import { beforeEach, describe, it, expect } from 'vitest'
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
-import { MAX_QUERY_LENGTH } from '@/lib/chatSearch'
+import { MAX_QUERY_LENGTH, SEARCH_CATEGORIES, type SearchCategory } from '@/lib/chatSearch'
 import { useSearchStore } from './searchStore'
 
 let seq = 0
@@ -27,12 +27,12 @@ beforeEach(() => {
 })
 
 describe('initial state', () => {
-  it('starts with an empty transient search', () => {
+  it('starts with an empty transient search, every category included', () => {
     const s = useSearchStore.getState()
     expect(s.query).toBe('')
     expect(s.caseSensitive).toBe(false)
     expect(s.regex).toBe(false)
-    expect(s.scope).toBe('all')
+    expect(s.categories).toEqual(new Set(SEARCH_CATEGORIES))
     expect(s.results).toEqual([])
     expect(s.countsByItem.size).toBe(0)
     expect(s.activeIndex).toBe(0)
@@ -43,22 +43,22 @@ describe('initial state', () => {
 describe('set', () => {
   it('patches params only and does not search', () => {
     const before = useSearchStore.getState().results
-    useSearchStore.getState().set({ query: 'answer', caseSensitive: true, regex: true, scope: 'main' })
+    useSearchStore.getState().set({ query: 'answer', caseSensitive: true, regex: true, categories: new Set<SearchCategory>(['messages']) })
     const s = useSearchStore.getState()
     expect(s.query).toBe('answer')
     expect(s.caseSensitive).toBe(true)
     expect(s.regex).toBe(true)
-    expect(s.scope).toBe('main')
+    expect(s.categories).toEqual(new Set(['messages']))
     expect(s.results).toBe(before) // untouched reference — set never searches
     expect(s.error).toBeNull()
   })
 
   it('partially patches (unspecified params keep their values)', () => {
-    useSearchStore.getState().set({ query: 'x', scope: 'collapsed' })
+    useSearchStore.getState().set({ query: 'x', categories: new Set<SearchCategory>(['reasoning']) })
     useSearchStore.getState().set({ query: 'xy' })
     const s = useSearchStore.getState()
     expect(s.query).toBe('xy')
-    expect(s.scope).toBe('collapsed')
+    expect(s.categories).toEqual(new Set(['reasoning']))
   })
 })
 
@@ -77,12 +77,12 @@ describe('run', () => {
     expect(s.activeIndex).toBe(0)
   })
 
-  it('scopes the search to the requested area', () => {
-    useSearchStore.getState().set({ query: 'answer', scope: 'main' })
+  it('restricts the search to the included categories', () => {
+    useSearchStore.getState().set({ query: 'answer', categories: new Set<SearchCategory>(['messages']) })
     useSearchStore.getState().run(transcript())
     const s = useSearchStore.getState()
     expect(s.results).toHaveLength(2) // user + final answer, no thought
-    useSearchStore.getState().set({ scope: 'collapsed' })
+    useSearchStore.getState().set({ categories: new Set<SearchCategory>(['reasoning']) })
     useSearchStore.getState().run(transcript())
     expect(useSearchStore.getState().results).toHaveLength(1)
   })
@@ -161,8 +161,8 @@ describe('step', () => {
 })
 
 describe('clear', () => {
-  it('resets query, flags, results, counts, activeIndex and error', () => {
-    useSearchStore.getState().set({ query: '([bad', regex: true, caseSensitive: true, scope: 'main' })
+  it('resets query, flags, categories, results, counts, activeIndex and error', () => {
+    useSearchStore.getState().set({ query: '([bad', regex: true, caseSensitive: true, categories: new Set<SearchCategory>(['messages']) })
     useSearchStore.getState().run(transcript())
     expect(useSearchStore.getState().error).not.toBeNull()
 
@@ -171,7 +171,7 @@ describe('clear', () => {
     expect(s.query).toBe('')
     expect(s.caseSensitive).toBe(false)
     expect(s.regex).toBe(false)
-    expect(s.scope).toBe('all')
+    expect(s.categories).toEqual(new Set(SEARCH_CATEGORIES))
     expect(s.results).toEqual([])
     expect(s.countsByItem.size).toBe(0)
     expect(s.activeIndex).toBe(0)

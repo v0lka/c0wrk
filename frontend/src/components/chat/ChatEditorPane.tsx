@@ -78,7 +78,7 @@ export function ChatEditorPane({ controller }: ChatEditorPaneProps) {
       </div>
       <div
         className={cn(
-          'absolute inset-0 px-3 pb-1',
+          'absolute inset-0 px-3 pb-1 overflow-y-auto custom-scrollbar',
           mode !== 'search' && 'opacity-0 pointer-events-none -z-10',
         )}
         data-testid="search-pane"

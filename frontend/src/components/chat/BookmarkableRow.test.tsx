@@ -8,6 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BookmarkableRow } from './BookmarkableRow'
 import { useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
 
 let container: HTMLElement
@@ -42,6 +43,9 @@ beforeEach(() => {
   document.body.replaceChildren(container)
   root = createRoot(container)
   useSearchStore.getState().clear()
+  // Row annotations only render while the input area is in search mode (the
+  // same gate ChatArea applies to the highlight context).
+  useInputModeStore.setState({ mode: 'search' })
 })
 
 afterEach(() => {
@@ -50,6 +54,7 @@ afterEach(() => {
   })
   container.remove()
   document.body.replaceChildren()
+  useInputModeStore.setState({ mode: 'chat' })
 })
 
 describe('BookmarkableRow search annotations', () => {

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, useContext } from 'react'
+import { memo, useContext, useEffect, useMemo, useState } from 'react'
 import { Loader2, CheckCircle2, XCircle, RefreshCw, Circle, CirclePause, CircleSlash } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { bookmarkKey } from '@/lib/bookmarks'
@@ -6,10 +6,16 @@ import { areDisplayItemsEqual } from '@/lib/displayItemStability'
 import { formatDuration } from '@/lib/formatters'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useSearchStore } from '@/stores/searchStore'
+import { MarkdownViewer } from '@/components/MarkdownViewer'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { ContextFillStatus } from '@/components/layout/ContextFillStatus'
 import { DelegateModelBadge } from './DelegateModelBadge'
 import { EllipsisHint } from './toolCards/shared/EllipsisHint'
+import { SearchMarkText } from './SearchMarkText'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
+import { collapsibleRegistry } from './collapsibleRegistry'
+import { turnWorkOwners } from './turnWorkOwners'
 import { ChatMessageRenderer } from './ChatMessageRenderer'
 import { BookmarkableContext } from './BookmarkableContext'
 import { StepChecklistProgress } from './StepChecklistProgress'
@@ -51,6 +57,41 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
   // Reset user override when status changes
   useEffect(() => { setUserOverride(null) }, [status])
 
+  // --- Chat search wiring -------------------------------------------------
+  // The step's inline-renderable corpus fields (title header line, failed
+  // error suffix, expanded-body description) carry the highlight tokens; the
+  // navigation latch expands the body when the active match lives here, so a
+  // counted match can always mount its mark (the collapsed state renders no
+  // body at all — Radix unmounts the content).
+  const itemKey = bookmarkKey(item)
+  const titleHighlight = useMarkdownSearchHighlight(itemKey, 'title')
+  const descriptionHighlight = useMarkdownSearchHighlight(itemKey, 'description')
+  const errorHighlight = useMarkdownSearchHighlight(itemKey, 'error')
+  const isSearchActive = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === itemKey)
+  useEffect(() => {
+    if (isSearchActive) collapsibleRegistry.get(itemKey)?.(true)
+  }, [isSearchActive, itemKey])
+
+  // Publish this card as the collapse-owner of its CHILDREN's anchor keys:
+  // the corpus indexes nested rows (silent-mode autonomy audit rows, delegated
+  // tools), and while the card body is collapsed Radix unmounts them — their
+  // anchors are absent from the DOM and the scroll manager resolves them
+  // through turnWorkOwners, opening this card via the registry under our own
+  // revealId (== our bookmark key). The guarded unregister restores whatever
+  // outer mapping (the folding TurnWorkBlock) the registration overwrote.
+  useEffect(() => {
+    const keys: string[] = []
+    for (const c of children) {
+      keys.push(bookmarkKey(c))
+      if (c.kind === 'plan_step' || c.kind === 'subagent') keys.push(c.stepId)
+    }
+    if (keys.length === 0) return
+    for (const k of keys) turnWorkOwners.register(k, itemKey)
+    return () => {
+      for (const k of keys) turnWorkOwners.unregister(k, itemKey)
+    }
+  }, [children, itemKey])
+
   const statusConfig = {
     running:   { border: 'border-info',         Icon: Loader2,      iconClass: 'text-info animate-spin', accent: 'info' },
     completed: { border: 'border-success',      Icon: CheckCircle2, iconClass: 'text-success', accent: 'success' },
@@ -86,7 +127,9 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
     <>
       {isRetry && <RefreshCw className="h-3 w-3 text-warning" />}
       {status === 'failed' && error && (
-        <span className="text-xs text-destructive truncate min-w-0" title={error}>— {error}</span>
+        <span className="text-xs text-destructive truncate min-w-0" title={error}>
+          — <SearchMarkText text={error} token={errorHighlight} />
+        </span>
       )}
       {status === 'interrupted' && (
         <span className="text-xs text-muted-foreground truncate min-w-0">— interrupted</span>
@@ -113,7 +156,7 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
         </span>
       )}
     </>
-  ), [isRetry, status, error, model, stepContextFill, stepContextTokens, checklistTotal, checklistDone, accent, duration])
+  ), [isRetry, status, error, errorHighlight, model, stepContextFill, stepContextTokens, checklistTotal, checklistDone, accent, duration])
 
   const icon = useMemo(() => (
     <StatusIcon className={cn('h-3.5 w-3.5 shrink-0', iconClass)} />
@@ -130,15 +173,20 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
   // truncating span, unchanged from the always-gated-off StepTooltip).
   const label = useMemo(() => {
     const text = `Step ${stepNum}: ${title}`
+    const titleNode = <SearchMarkText text={title} token={titleHighlight} />
     if (!description) {
-      return <span className="text-sm min-w-0 truncate">{text}</span>
+      return (
+        <span className="text-sm min-w-0 truncate">
+          Step {stepNum}: {titleNode}
+        </span>
+      )
     }
     return (
       <EllipsisHint fullText={text} tooltip={fullDesc} className="text-sm truncate">
-        {text}
+        Step {stepNum}: {titleNode}
       </EllipsisHint>
     )
-  }, [fullDesc, description, stepNum, title])
+  }, [fullDesc, description, stepNum, title, titleHighlight])
 
   return (
     <div data-step-id={stepId}>
@@ -151,6 +199,16 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
         headerExtra={headerExtra}
       >
         <div className={cn('mt-2 border-l-2 rounded pl-3 py-2 space-y-3 min-w-0', borderColor)}>
+          {/* The step's description — hover-tooltip content when collapsed,
+           * inline here when the body is mounted (expanded by the user or by
+           * the search navigation latch). Markdown-rendered with the search
+           * highlight token, so a description match always has a mark to
+           * mount once the body exists. */}
+          {description && (
+            <div className="text-sm text-muted-foreground min-w-0">
+              <MarkdownViewer content={description} searchHighlight={descriptionHighlight} />
+            </div>
+          )}
           <ChatMessageRenderer items={children} bookmarkable={bookmarkable} />
         </div>
       </CollapsibleBlock>

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { resolveCardConfig } from './toolCardRegistry'
+import { resolveCardConfig, TOOL_CONFIGS } from './toolCardRegistry'
+import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
 import { GenericBody } from './bodies/GenericBody'
 import { Terminal, FilePen, Search, Puzzle, Wrench, Globe, Layers, History, ListTree, Brain, StickyNote, BookOpen, Ban, Users, RotateCcw, ClipboardList, PlayCircle, Target, Clock, Hourglass } from 'lucide-react'
 
@@ -202,6 +203,31 @@ describe('resolveCardConfig', () => {
       expect(config.extractTitle({ condition: 'all tests pass' }, '')).toBe('all tests pass')
       expect(config.extractTitle(undefined, '{}')).toBe('goal')
       expect(config.Body).toBeNull()
+    })
+  })
+
+  // The chat-search corpus drops the args/result fields for every compact
+  // no-body tool (lib/compactToolCards.ts) — a match must light up where it
+  // was counted, and these cards never render their payload. This test pins
+  // the two lists together: adding a Body:null card without extending the
+  // corpus set (or vice versa) fails here.
+  describe('no-body set sync with the chat-search corpus', () => {
+    it('every Body:null config is in COMPACT_NO_BODY_TOOLS', () => {
+      const noBody = new Set(
+        Object.entries(TOOL_CONFIGS)
+          .filter(([, config]) => config.Body === null)
+          .map(([name]) => name),
+      )
+      for (const name of noBody) {
+        expect(COMPACT_NO_BODY_TOOLS.has(name), `Body:null tool "${name}" missing from COMPACT_NO_BODY_TOOLS`).toBe(true)
+      }
+    })
+
+    it('every COMPACT_NO_BODY_TOOLS entry renders a Body:null card', () => {
+      for (const name of COMPACT_NO_BODY_TOOLS) {
+        expect(TOOL_CONFIGS[name], `COMPACT_NO_BODY_TOOLS entry "${name}" has no card config`).toBeDefined()
+        expect(TOOL_CONFIGS[name]!.Body, `tool "${name}" must stay Body:null`).toBeNull()
+      }
     })
   })
 })

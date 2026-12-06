@@ -1,7 +1,11 @@
-import { memo, useState } from 'react'
+import { memo, useState, useEffect } from 'react'
 import { Target, FileText, ImageIcon, Zap } from 'lucide-react'
 import type { DisplayItem } from '@/types/messages'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
+import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
 import { UserMessageContent } from '@/components/chat/UserMessageContent'
 import { MessageFooter } from '@/components/chat/MessageFooter'
 import { UserMessageMetaBadges } from '@/components/chat/UserMessageMetaBadges'
@@ -90,14 +94,42 @@ export const UserMessage = memo(function UserMessage({ item, sticky = false, boo
     minute: '2-digit',
   })
   const [expanded, setExpanded] = useState(false)
+  // Chat-search highlight for the message's 'content' corpus field (user
+  // messages are always-visible main-area items). Consumed here — not inside
+  // the child — so the token flows as a value-stable prop; a context change
+  // re-renders this consumer like every message component, and the child's
+  // Markdown memo bails out when the derived token is unchanged.
+  const itemKey = itemKeyOf(item)
+  const contentHighlight = useMarkdownSearchHighlight(itemKey, 'content')
+  // Row annotations + navigation latch, mirroring BookmarkableRow: the sticky
+  // floating row IS this message's bookmark row (it carries data-bookmark-id
+  // below), and a counted match lives in the FULL content — invisible while
+  // the collapsed one-line preview truncates it. When navigation lands here,
+  // the message latches OPEN so the inline marks can mount (marks render only
+  // in the expanded state); leaving search mode clears rings and marks via
+  // the shared visibility gate.
+  const searchVisible = useInputModeStore((s) => s.mode === 'search')
+  const hasSearchHit = useSearchStore((s) => s.countsByItem.has(itemKey))
+  const isActiveMatch = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === itemKey)
+  const isSearchHit = searchVisible && hasSearchHit
+  const isSearchActive = searchVisible && isActiveMatch
+  useEffect(() => {
+    if (isSearchActive && !expanded) setExpanded(true)
+  }, [isSearchActive, expanded])
 
   if (!sticky) {
     return (
-      <div className="group flex justify-end" data-message-id={item.message.id}>
+      <div
+        className="group flex justify-end"
+        data-message-id={item.message.id}
+        data-bookmark-id={item.message.id}
+        data-search-hit={isSearchHit ? '' : undefined}
+        data-search-active={isSearchActive ? '' : undefined}
+      >
         <div className="relative flex flex-col gap-1 max-w-[80%] min-w-0">
           <div className="bg-secondary text-foreground rounded-2xl rounded-tr-sm px-4 py-2.5 w-full overflow-hidden min-w-0 break-words shrink-0">
             <UserMessageMetaBadges meta={meta} />
-            <UserMessageContent content={content} />
+            <UserMessageContent content={content} searchHighlight={contentHighlight} />
           </div>
           <MessageFooter copyText={content} time={formattedTime} />
         </div>
@@ -134,6 +166,8 @@ export const UserMessage = memo(function UserMessage({ item, sticky = false, boo
       className="group sticky top-0 z-10"
       data-message-id={item.message.id}
       data-bookmark-id={item.message.id}
+      data-search-hit={isSearchHit ? '' : undefined}
+      data-search-active={isSearchActive ? '' : undefined}
       data-sticky-user-message=""
     >
       {bookmarkStar && (
@@ -166,7 +200,7 @@ export const UserMessage = memo(function UserMessage({ item, sticky = false, boo
             <>
               <div className="w-full min-w-0 shrink-0 overflow-hidden break-words rounded-2xl rounded-tr-sm bg-secondary px-4 py-2.5 text-foreground shadow-md">
                 <UserMessageMetaBadges meta={meta} isPinned />
-                <UserMessageContent content={content} />
+                <UserMessageContent content={content} searchHighlight={contentHighlight} />
               </div>
               <MessageFooter copyText={content} time={formattedTime} />
             </>

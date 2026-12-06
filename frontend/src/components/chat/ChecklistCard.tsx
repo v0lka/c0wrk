@@ -1,7 +1,10 @@
 import { memo, useState } from 'react'
 import { CheckSquare, Square, ListChecks, ChevronDown, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { itemKeyOf } from '@/lib/chatSearch'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
+import { SearchMarkText } from './SearchMarkText'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 import type { DisplayItem } from '@/types/messages'
 
 type ChecklistItem = Extract<DisplayItem, { kind: 'checklist' }>
@@ -10,6 +13,7 @@ export const ChecklistCard = memo(function ChecklistCard({ item }: { item: Check
   const completed = item.items.filter(i => i.checked).length
   const allDone = completed === item.items.length
   const [open, setOpen] = useState(true)
+  const key = itemKeyOf(item)
 
   return (
     <div
@@ -42,7 +46,9 @@ export const ChecklistCard = memo(function ChecklistCard({ item }: { item: Check
               ) : (
                 <Square className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               )}
-              <span className={cn(todo.checked && 'line-through opacity-60')}>{todo.text}</span>
+              <span className={cn(todo.checked && 'line-through opacity-60')}>
+                <ChecklistEntryText itemKey={key} index={i} text={todo.text} />
+              </span>
             </li>
           ))}
         </ul>
@@ -50,3 +56,10 @@ export const ChecklistCard = memo(function ChecklistCard({ item }: { item: Check
     </div>
   )
 }, (prev, next) => prev.item === next.item || areDisplayItemsEqual(prev.item, next.item))
+
+/** One checklist entry — the corpus field id is index-shaped (`items.${i}`),
+ *  so the token derivation lives in a tiny child (hook-per-index). */
+function ChecklistEntryText({ itemKey, index, text }: { itemKey: string; index: number; text: string }) {
+  const highlight = useMarkdownSearchHighlight(itemKey, `items.${index}`)
+  return <SearchMarkText text={text} token={highlight} />
+}

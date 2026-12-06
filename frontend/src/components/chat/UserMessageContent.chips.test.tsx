@@ -26,6 +26,7 @@ vi.mock('@/api/mcp', () => ({
 vi.mock('@/api/runtime', () => ({ subscribe: vi.fn(() => () => {}) }))
 
 import { UserMessageContent } from './UserMessageContent'
+import { buildSearchHighlightToken } from '@/lib/rehypeSearchMark'
 
 let root: Root | null = null
 
@@ -56,6 +57,29 @@ afterEach(() => {
 })
 
 describe('UserMessageContent /-ref chips', () => {
+  it('marks plain text segments, chip labels and @file labels with the search token', () => {
+    const token = buildSearchHighlightToken({ query: 'needle', caseSensitive: false, regex: false, activeOccurrence: 0 })
+    const content = 'run the needle check /agent: reviewer then needle again @src/app.ts#L20 needle tail'
+    const container = render(<UserMessageContent content={content} searchHighlight={token} />)
+
+    // Text segments, chip labels and the @file label all carry marks — every
+    // counted occurrence of the corpus field can light up inline.
+    const marks = [...container.querySelectorAll('mark[data-search-mark]')]
+    expect(marks.length).toBeGreaterThanOrEqual(3)
+    expect(marks.every((m) => m.textContent === 'needle')).toBe(true)
+
+    // The chip box itself is untouched (its label carries no query match
+    // here) and the /-ref chip still renders with its kind styling.
+    const agentChip = chips(container).find((c) => c.textContent?.includes('/agent: reviewer'))
+    expect(agentChip).not.toBeUndefined()
+  })
+
+  it('renders the mixed path mark-free without a token', () => {
+    const content = 'plain /agent: reviewer mixed'
+    const container = render(<UserMessageContent content={content} />)
+    expect(container.querySelector('mark[data-search-mark]')).toBeNull()
+  })
+
   it('renders qualified refs verbatim, colored by kind, without any catalog fetch', () => {
     const container = render(
       <UserMessageContent content="run /agent: code-reviewer with /skill: study-paper and /mcp: context7" />,

@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { SearchPanel } from './SearchPanel'
+import { SEARCH_CATEGORIES } from '@/lib/chatSearch'
 import { useSearchStore } from '@/stores/searchStore'
 import { useChatStore } from '@/stores/chatStore'
 import type { ChatMessageUI } from '@/types/messages'
@@ -115,7 +116,7 @@ describe('SearchPanel controls', () => {
     expect(queryInput().value).toBe('')
     expect(checkbox('search-match-case').checked).toBe(false)
     expect(checkbox('search-regex').checked).toBe(false)
-    expect(container.querySelector('[data-testid="search-scope"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="search-types"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="search-run"]')).not.toBeNull()
     expect(counter()).toBe('0 results')
     expect(
@@ -220,36 +221,66 @@ describe('SearchPanel search runs', () => {
   })
 })
 
-describe('SearchPanel scope toggle', () => {
-  function selectScope(value: 'main' | 'all'): void {
-    const segment = container.querySelector<HTMLButtonElement>(
-      `[data-testid="search-scope"] [data-segment-value="${value}"]`,
-    )
-    expect(segment).not.toBeNull()
-    act(() => {
-      ;(segment as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-  }
+// Derived from SEARCH_CATEGORIES so a new category is picked up here
+// automatically (the panel renders one checkbox per category).
+const TYPE_TESTIDS = SEARCH_CATEGORIES.map((c) => `search-type-${c}`)
 
-  it('restricts the search to the main thread when "Main thread only" is picked', () => {
+describe('SearchPanel type checkboxes', () => {
+  it('renders one checkbox per category, all checked by default', () => {
+    renderPanel()
+    for (const testId of TYPE_TESTIDS) {
+      const box = checkbox(testId)
+      expect(box.checked, testId).toBe(true)
+    }
+  })
+
+  it('unchecking a category re-runs the search immediately (no Search click)', () => {
     seedTranscript('s1')
     renderPanel()
 
-    // Default scope is 'all': every area matches.
+    // Default: every category included — 'findme' hits user + service + assistant.
     typeQuery('findme')
     clickButton('search-run')
     expect(counter()).toBe('1 of 3')
 
-    selectScope('main')
-    expect(useSearchStore.getState().scope).toBe('main')
-    clickButton('search-run')
-    // The service note (turn work → collapsed) drops out; user + final answer stay.
+    // System off: the service note (system) drops out without a Search click.
+    act(() => {
+      checkbox('search-type-system').click()
+    })
+    expect(useSearchStore.getState().categories).toEqual(new Set(['messages', 'reasoning', 'tools', 'plans']))
     expect(counter()).toBe('1 of 2')
 
-    selectScope('all')
-    expect(useSearchStore.getState().scope).toBe('all')
+    // Messages off too: only system/service rows could hold the needle — none left.
+    act(() => {
+      checkbox('search-type-messages').click()
+    })
+    expect(counter()).toBe('0 results')
+    expect(
+      (container.querySelector('[data-testid="search-next"]') as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    // Re-checking messages restores their matches instantly.
+    act(() => {
+      checkbox('search-type-messages').click()
+    })
+    expect(counter()).toBe('1 of 2')
+  })
+
+  it('unchecking every category yields zero results without an error', () => {
+    seedTranscript('s1')
+    renderPanel()
+    typeQuery('findme')
     clickButton('search-run')
     expect(counter()).toBe('1 of 3')
+
+    for (const testId of TYPE_TESTIDS) {
+      act(() => {
+        checkbox(testId).click()
+      })
+    }
+    expect(counter()).toBe('0 results')
+    expect(useSearchStore.getState().error).toBeNull()
+    expect(useSearchStore.getState().results).toHaveLength(0)
   })
 })
 

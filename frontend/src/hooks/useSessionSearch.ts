@@ -49,7 +49,7 @@ import {
   useSearchRegex,
   useSearchResults,
 } from '@/stores/searchStore'
-import type { SearchScope } from '@/lib/chatSearch'
+import type { SearchCategory } from '@/lib/chatSearch'
 import type { SearchRenderState } from '@/components/chat/SearchHighlightContext'
 import type { DisplayItem } from '@/types/messages'
 
@@ -78,12 +78,24 @@ interface RunSignature {
   query: string
   caseSensitive: boolean
   regex: boolean
-  scope: SearchScope
+  categories: ReadonlySet<SearchCategory>
 }
 
 function currentSignature(items: readonly DisplayItem[]): RunSignature {
-  const { query, caseSensitive, regex, scope } = useSearchStore.getState()
-  return { items, query, caseSensitive, regex, scope }
+  const { query, caseSensitive, regex, categories } = useSearchStore.getState()
+  return { items, query, caseSensitive, regex, categories }
+}
+
+/** Set equality BY VALUE (same size, same members): toggling a checkbox
+ *  replaces the set, but re-including the same categories must still count
+ *  as "already run" for the debounce-window skip. */
+function sameCategories(a: ReadonlySet<SearchCategory>, b: ReadonlySet<SearchCategory>): boolean {
+  if (a === b) return true
+  if (a.size !== b.size) return false
+  for (const c of a) {
+    if (!b.has(c)) return false
+  }
+  return true
 }
 
 function sameSignature(a: RunSignature, b: RunSignature): boolean {
@@ -92,7 +104,7 @@ function sameSignature(a: RunSignature, b: RunSignature): boolean {
     a.query === b.query &&
     a.caseSensitive === b.caseSensitive &&
     a.regex === b.regex &&
-    a.scope === b.scope
+    sameCategories(a.categories, b.categories)
   )
 }
 

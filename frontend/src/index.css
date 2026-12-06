@@ -1058,28 +1058,13 @@ body {
    Every row with ≥1 search match carries [data-search-hit]; the row owning
    the currently navigated match additionally carries [data-search-active]
    (the store's wrap-around prev/next moves it, and scrollToMatch scrolls it
-   into view — revealing a collapsed owner first when needed). Paint-only
-   styling: negative inline margin + matching padding extends the highlight
-   band 6px past the row on both sides without moving any content, so the
-   annotation can never reflow the transcript. Tints derive from
-   --color-primary-rgb, which both themes define — no viewport units, no
-   theme-conditional rules.
+   into view — revealing a collapsed owner first when needed).
+   DELIBERATELY UNPAINTED: the attributes are structural telemetry for the
+   tests and the CDP verify rig (which measures the active row), not a visual
+   cue — the inline mark[data-search-mark] highlights below are the ONLY
+   paint, and mark-centered landing keeps the actual token in view, so a band
+   around a tall row would shout far from the token it points at.
    ========================================================================== */
-
-[data-search-hit] {
-    margin-inline: -0.375rem;
-    padding-inline: 0.375rem;
-    background-color: rgba(var(--color-primary-rgb), 0.08);
-    border-radius: 0.375rem;
-    transition: background-color 120ms ease;
-}
-
-/* Later rule, equal specificity: the active row keeps its hit band underneath
-   and brightens both the tint and a 2px focus ring around it. */
-[data-search-active] {
-    background-color: rgba(var(--color-primary-rgb), 0.16);
-    box-shadow: 0 0 0 2px rgba(var(--color-primary-rgb), 0.55);
-}
 
 /* ==========================================================================
    Chat search — inline markdown hits (rehypeSearchMark)
@@ -1088,8 +1073,8 @@ body {
    is what lets these survive; the schema allows mark + the data attribute).
    The hit tint is a translucent --color-highlight so the surrounding text
    stays readable; the active one (the match navigation points at) is the
-   full highlight with background text — visibly brighter, mirroring the
-   row annotations above.
+   full highlight with background text — visibly brighter. These marks are
+   the ONLY search paint: the row annotations carry no styling at all.
    ========================================================================== */
 
 mark[data-search-mark='hit'] {

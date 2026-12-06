@@ -4,6 +4,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DisplayItem } from '@/types/messages'
 import { UserMessage } from './UserMessage'
+import { SearchHighlightContext, type SearchRenderState } from './SearchHighlightContext'
+import { useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 
 // The expanded bubble renders a CopyButton which calls `clipboardSetText` →
 // the Wails runtime. Mock it so no real window.runtime binding is touched
@@ -269,5 +272,88 @@ describe('UserMessage sticky mode', () => {
     // No goal icon, no count badges.
     expect(trigger.querySelector('[aria-label="Goal"]')).toBeNull()
     expect(trigger.textContent).toBe('A long user message')
+  })
+})
+// --- Chat-search annotations + navigation latch -----------------------------
+
+const HIT_STATE: SearchRenderState = {
+  query: 'user',
+  caseSensitive: false,
+  regex: false,
+  results: [{ itemKey: 'user-1', fieldId: 'content', start: 7, end: 11 }],
+  activeIndex: 0,
+}
+
+function primeSearch(active: boolean): void {
+  useInputModeStore.setState({ mode: 'search' })
+  useSearchStore.setState({
+    query: 'user',
+    results: active ? [...HIT_STATE.results] : [],
+    countsByItem: active ? new Map([['user-1', 1]]) : new Map(),
+    activeIndex: 0,
+  })
+}
+
+function renderUserInSearch(state: SearchRenderState | null = HIT_STATE): HTMLElement {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+  act(() => {
+    root!.render(
+      <SearchHighlightContext.Provider value={state}>
+        <UserMessage item={item} sticky />
+      </SearchHighlightContext.Provider>,
+    )
+  })
+  return container
+}
+
+describe('UserMessage chat-search annotations', () => {
+  beforeEach(() => {
+    document.body.replaceChildren()
+    primeSearch(true)
+  })
+
+  afterEach(() => {
+    act(() => root?.unmount())
+    root = null
+    useInputModeStore.setState({ mode: 'chat' })
+    useSearchStore.getState().clear()
+  })
+
+  it('annotates the sticky row and latches it OPEN when its match is the active one', () => {
+    const container = renderUserInSearch()
+    const message = findStickyRow(container)
+
+    // Row annotations mirror BookmarkableRow's.
+    expect(message?.hasAttribute('data-search-hit')).toBe(true)
+    expect(message?.hasAttribute('data-search-active')).toBe(true)
+
+    // The counted text is the FULL content; the collapsed preview truncates
+    // it, so the navigation latch expands the message on arrival — the
+    // inline marks can only mount in the expanded state.
+    const trigger = message?.querySelector('[role="button"]')
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true')
+    expect(message?.querySelector('mark[data-search-mark]')).not.toBeNull()
+  })
+
+  it('clears the row annotations when the input area leaves search mode', () => {
+    const container = renderUserInSearch()
+    act(() => {
+      useInputModeStore.setState({ mode: 'chat' })
+    })
+    const message = findStickyRow(container)
+    expect(message?.hasAttribute('data-search-hit')).toBe(false)
+    expect(message?.hasAttribute('data-search-active')).toBe(false)
+  })
+
+  it('renders no annotations for an unhit row while the search is live', () => {
+    primeSearch(false)
+    const container = renderUserInSearch(null)
+    const message = findStickyRow(container)
+    expect(message?.hasAttribute('data-search-hit')).toBe(false)
+    expect(message?.hasAttribute('data-search-active')).toBe(false)
+    // Collapsed by default — nothing latched it open.
+    expect(message?.querySelector('[role="button"]')?.getAttribute('aria-expanded')).toBe('false')
   })
 })

@@ -1,0 +1,596 @@
+#!/usr/bin/env node
+// verify-web-search.mjs — drive the chat-search feature in a REAL running
+// c0wrk instance through its web-access sidecar (ADR-101), from headless
+// Chromium over the DevTools protocol.
+//
+// What it does:
+//   1. Reads the per-launch access token from the instance's config.yaml
+//      (web_access.token). The token is used for the single POST /api/login
+//      and is NEVER printed or written anywhere.
+//   2. Launches /usr/bin/chromium (headless, --ignore-certificate-errors for
+//      the sidecar's self-signed pair, throwaway profile) and connects over
+//      the CDP WebSocket (Node's native WebSocket — zero npm deps).
+//   3. Opens the sidecar URL, logs in, waits for the SPA to boot and the
+//      transcript of the boot-default session to render.
+//   4. Picks a search term from the LONGEST rendered transcript block (the
+//      repro condition for "huge block highlighted, match invisible") unless
+//      --term is given, switches the input area to Search mode, runs the
+//      search and steps through matches with next/prev.
+//   5. After every step records geometry: the active inline <mark> rect vs
+//      the viewport, the active row rect, the transcript scrollTop — plus a
+//      screenshot per step — into the output directory.
+//
+// Safety: search + scroll are pure frontend operations (searchStore state
+// and DOM). The driver performs read RPCs at most implicitly (the app's own
+// boot) and never sends messages or mutates user data.
+//
+// Usage:
+//   node frontend/scripts/verify-web-search.mjs \
+//     [--url https://192.168.23.2:8888] [--config ~/.c0wrk/config.yaml] \
+//     [--term "слово"] [--steps 6] [--out /tmp/dir] [--width 1600 --height 1000]
+//
+// Output: <out>/report.json, <out>/step-NN.png, <out>/baseline.png and a
+// human-readable summary on stdout.
+
+import { spawn } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { parseArgs } from 'node:util'
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// --- CLI ----------------------------------------------------------------------
+
+const { values: args } = parseArgs({
+  options: {
+    url: { type: 'string', default: 'https://192.168.23.2:8888' },
+    config: { type: 'string', default: path.join(os.homedir(), '.c0wrk', 'config.yaml') },
+    term: { type: 'string' },
+    steps: { type: 'string', default: '6' },
+    out: { type: 'string' },
+    width: { type: 'string', default: '1600' },
+    height: { type: 'string', default: '1000' },
+  },
+})
+
+const BASE_URL = args.url.replace(/\/+$/, '')
+const MAX_STEPS = Math.max(1, parseInt(args.steps, 10) || 6)
+const outDir = args.out || path.join(os.tmpdir(), `c0wrk-verify-${new Date().toISOString().replace(/[:.]/g, '-')}`)
+mkdirSync(outDir, { recursive: true })
+
+// --- token (read locally, never logged) ---------------------------------------
+
+function readWebAccessToken(configPath) {
+  const lines = readFileSync(configPath, 'utf8').split(/\r?\n/)
+  let inSection = false
+  for (const line of lines) {
+    if (/^web_access:/.test(line)) {
+      inSection = true
+      continue
+    }
+    if (inSection && /^[^\s#]/.test(line)) break // next top-level key
+    if (inSection) {
+      const m = line.match(/^\s+token:\s*(.+?)\s*$/)
+      if (m) {
+        let v = m[1]
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1)
+        if (v) return v
+      }
+    }
+  }
+  throw new Error(`web_access.token not found (or empty) in ${configPath}`)
+}
+
+// --- chromium -----------------------------------------------------------------
+
+function launchChromium() {
+  const profile = path.join(outDir, 'chromium-profile')
+  mkdirSync(profile, { recursive: true })
+  const child = spawn(
+    '/usr/bin/chromium',
+    [
+      '--headless=new',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profile}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-gpu',
+      '--disable-crash-reporter',
+      '--disable-breakpad',
+      '--ignore-certificate-errors',
+      `--window-size=${args.width},${args.height}`,
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'ignore', 'pipe'] },
+  )
+  return new Promise((resolve, reject) => {
+    let buf = ''
+    child.stderr.on('data', (d) => {
+      buf += d.toString()
+      const m = buf.match(/DevTools listening on (ws:\/\/\S+)/)
+      if (m) resolve({ child, wsUrl: m[1] })
+    })
+    child.on('exit', (code) => reject(new Error(`chromium exited early (code ${code})`)))
+    const t = setTimeout(() => reject(new Error('chromium did not expose a DevTools endpoint within 20s')), 20_000)
+    t.unref?.()
+  })
+}
+
+// --- minimal CDP client --------------------------------------------------------
+
+class Cdp {
+  constructor() {
+    this.nextId = 1
+    this.pending = new Map()
+  }
+
+  async connect(wsUrl) {
+    this.ws = new WebSocket(wsUrl)
+    await new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true })
+      this.ws.addEventListener('error', () => reject(new Error('CDP websocket connection failed')), { once: true })
+    })
+    this.ws.addEventListener('message', (ev) => {
+      let msg
+      try {
+        msg = JSON.parse(ev.data)
+      } catch {
+        return
+      }
+      if (msg.id !== undefined && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id)
+        this.pending.delete(msg.id)
+        if (msg.error) reject(new Error(`CDP error (${msg.error.message ?? 'unknown'})`))
+        else resolve(msg.result)
+      }
+    })
+  }
+
+  send(method, params = {}, sessionId) {
+    const id = this.nextId++
+    const payload = { id, method, params }
+    if (sessionId) payload.sessionId = sessionId
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject })
+      this.ws.send(JSON.stringify(payload))
+      const t = setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id)
+          reject(new Error(`CDP ${method} timed out`))
+        }
+      }, 30_000)
+      t.unref?.()
+    })
+  }
+
+  close() {
+    try {
+      this.ws.close()
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+/** Run a JS function in the page: `(fnSource)` is invoked with the given args.
+ *  Arguments travel as CDP values, never as interpolated source text, so
+ *  secrets (the login token) stay out of expression strings. */
+async function callPageFn(cdp, sessionId, fnSource, fnArgs = []) {
+  const win = await cdp.send('Runtime.evaluate', { expression: 'window', returnByValue: false }, sessionId)
+  const objectId = win.result?.objectId
+  if (!objectId) throw new Error('could not acquire the page global object')
+  const res = await cdp.send(
+    'Runtime.callFunctionOn',
+    {
+      objectId,
+      functionDeclaration: `(${fnSource})`,
+      arguments: fnArgs.map((v) => ({ value: v })),
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true,
+    },
+    sessionId,
+  )
+  if (res.exceptionDetails) {
+    const d = res.exceptionDetails
+    throw new Error(`page function failed: ${d.exception?.description ?? d.text ?? 'unknown'}`.slice(0, 500))
+  }
+  return res.result?.value
+}
+
+async function screenshot(cdp, sessionId, file) {
+  const res = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, sessionId)
+  writeFileSync(file, Buffer.from(res.data, 'base64'))
+}
+
+/** Poll a page predicate until true or deadline. */
+async function pollPage(cdp, sessionId, fnSource, fnArgs = [], deadlineMs = 30_000, everyMs = 300) {
+  const deadline = Date.now() + deadlineMs
+  for (;;) {
+    const ok = await callPageFn(cdp, sessionId, fnSource, fnArgs)
+    if (ok) return true
+    if (Date.now() > deadline) return false
+    await sleep(everyMs)
+  }
+}
+
+// --- page-side snippets (plain sources; run via callPageFn) -------------------
+
+const WAIT_BOOT = `() => !!document.querySelector('[data-testid="input-mode-search"]')`
+const WAIT_TRANSCRIPT = `() => document.querySelectorAll('[data-bookmark-id]').length`
+
+const PICK_TERM = `() => {
+  const rows = [...document.querySelectorAll('[data-bookmark-id]')]
+  let longest = ''
+  for (const r of rows) {
+    const t = (r.innerText || '').trim()
+    if (t.length > longest.length) longest = t
+  }
+  const whole = document.body.innerText.toLowerCase()
+  const freq = new Map()
+  const words = longest.toLowerCase().match(/[a-zа-яё][a-zа-яё-]{5,19}/g) || []
+  for (const w of words) freq.set(w, (freq.get(w) || 0) + 1)
+  let term = null
+  let best = 0
+  for (const [w, inBlock] of freq) {
+    if (w.length < 6 || inBlock < 2) continue
+    const total = whole.split(w).length - 1
+    if (total >= 3 && total > best) { term = w; best = total }
+  }
+  return {
+    term,
+    occurrences: best,
+    blockLen: longest.length,
+    rows: rows.length,
+    zoom: String(document.documentElement.style.getPropertyValue('--ui-zoom') || getComputedStyle(document.documentElement).zoom || '1'),
+  }
+}`
+
+const OPEN_SEARCH_MODE = `() => {
+  const btn = document.querySelector('[data-testid="input-mode-search"]')
+  if (!btn) return false
+  btn.click()
+  return true
+}`
+
+const PANEL_READY = `() => {
+  const input = document.querySelector('[data-testid="search-input"]')
+  return !!input && input.offsetParent !== null
+}`
+
+const TYPE_AND_RUN = `(term) => {
+  const input = document.querySelector('[data-testid="search-input"]')
+  if (!input) return false
+  const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+  set.call(input, term)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  const run = document.querySelector('[data-testid="search-run"]')
+  if (!run) return false
+  run.click()
+  return true
+}`
+
+const READ_STATE = `() => ({
+  count: document.querySelector('[data-testid="search-results-count"]')?.textContent ?? null,
+  marks: document.querySelectorAll('mark[data-search-mark]').length,
+  activeMarks: document.querySelectorAll('mark[data-search-mark="active"]').length,
+  panelError: document.querySelector('[data-testid="search-error"]')?.textContent ?? null,
+})`
+
+const MEASURE = `() => {
+  const mark = document.querySelector('mark[data-search-mark="active"]')
+  const row = document.querySelector('[data-search-active]')
+  const r = mark ? mark.getBoundingClientRect() : null
+  const rr = row ? row.getBoundingClientRect() : null
+  let vp = null
+  let n = row
+  while (n && !(n.scrollHeight > n.clientHeight + 4)) n = n.parentElement
+  if (n) vp = { scrollTop: Math.round(n.scrollTop), clientHeight: n.clientHeight, scrollHeight: n.scrollHeight }
+  return {
+    count: document.querySelector('[data-testid="search-results-count"]')?.textContent ?? null,
+    markFound: !!mark,
+    mark: r
+      ? { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), height: Math.round(r.height) }
+      : null,
+    row: rr ? { top: Math.round(rr.top), height: Math.round(rr.height) } : null,
+    scrollViewport: vp,
+    innerHeight: window.innerHeight,
+  }
+}`
+
+// --- main ----------------------------------------------------------------------
+
+const report = { url: BASE_URL, outDir, steps: [], warnings: [] }
+
+try {
+  const token = readWebAccessToken(args.config)
+  console.log(`[1/6] config read (${path.basename(args.config)}), launching chromium -> ${outDir}`)
+  const { child, wsUrl } = await launchChromium()
+  const cdp = new Cdp()
+  try {
+    await cdp.connect(wsUrl)
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' })
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
+    await cdp.send('Page.enable', {}, sessionId)
+    await cdp.send('Runtime.enable', {}, sessionId)
+
+    await cdp.send('Page.navigate', { url: BASE_URL }, sessionId)
+    await sleep(1500)
+
+    console.log('[2/6] logging in (single POST /api/login)...')
+    const loginStatus = await callPageFn(
+      cdp,
+      sessionId,
+      `async (token) => {
+        try {
+          const res = await fetch('/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token }),
+          })
+          return res.status
+        } catch { return -1 }
+      }`,
+      [token],
+    )
+    if (loginStatus !== 200) {
+      throw new Error(
+        loginStatus === 429
+          ? 'login rate-limited (429) — wait a moment and retry'
+          : `login failed with status ${loginStatus}`,
+      )
+    }
+
+    await cdp.send('Page.reload', { ignoreCache: true }, sessionId)
+    await sleep(1500)
+
+    console.log('[3/6] waiting for the SPA to boot...')
+    if (!(await pollPage(cdp, sessionId, WAIT_BOOT, [], 60_000))) {
+      const splash = await callPageFn(cdp, sessionId, `() => document.body.innerText.slice(0, 300)`)
+      throw new Error(`app did not boot; page text: ${JSON.stringify(splash)}`)
+    }
+    if (!(await pollPage(cdp, sessionId, WAIT_TRANSCRIPT, [], 30_000))) {
+      report.warnings.push('transcript rendered no bookmark rows — the active session may be empty')
+    }
+
+    console.log('[4/6] picking a search term...')
+    const pick = args.term
+      ? { term: args.term, occurrences: null, blockLen: null, rows: null }
+      : await callPageFn(cdp, sessionId, PICK_TERM)
+    report.pick = pick
+    if (!pick.term) throw new Error('no suitable term found in the transcript; pass --term explicitly')
+    console.log(
+      `      term="${pick.term}" rows=${pick.rows ?? '?'} longestBlock=${pick.blockLen ?? '?'}ch` +
+        (pick.occurrences != null ? ` estOccurrences=${pick.occurrences}` : '') +
+        ` uiZoom=${pick.zoom ?? '?'}`,
+    )
+
+    if (!(await callPageFn(cdp, sessionId, OPEN_SEARCH_MODE)) ||
+        !(await pollPage(cdp, sessionId, PANEL_READY, [], 10_000))) {
+      throw new Error('search mode did not open (input-mode-search / search-input)')
+    }
+    if (!(await callPageFn(cdp, sessionId, TYPE_AND_RUN, [pick.term]))) throw new Error('could not type/run the search')
+    await pollPage(
+      cdp,
+      sessionId,
+      `() => { const c = document.querySelector('[data-testid="search-results-count"]'); return !!c && /\\d/.test(c.textContent) }`,
+      [],
+      10_000,
+    )
+    const state = await callPageFn(cdp, sessionId, READ_STATE)
+    report.run = { term: pick.term, ...state }
+    console.log(`[5/6] search run: ${state.count ?? 'no count'}, marks=${state.marks}, activeMarks=${state.activeMarks}` +
+      (state.panelError ? `, panelError="${state.panelError}"` : ''))
+    if (state.panelError) report.warnings.push(`panel error: ${state.panelError}`)
+
+    await screenshot(cdp, sessionId, path.join(outDir, 'baseline.png'))
+
+    // --- step through matches ----------------------------------------------------
+    let previousLabel = null
+    const seen = new Set()
+    for (let i = 1; i <= MAX_STEPS; i++) {
+      await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-next"]')?.click()`)
+      // wait until scroll stops moving (smooth scroll / reveal settle)
+      let lastScroll = null
+      const stableDeadline = Date.now() + 3000
+      for (;;) {
+        const m = await callPageFn(cdp, sessionId, MEASURE)
+        const s = m.scrollViewport ? m.scrollViewport.scrollTop : null
+        if (s !== null && s === lastScroll) break
+        lastScroll = s
+        if (Date.now() > stableDeadline) break
+        await sleep(200)
+      }
+      const m = await callPageFn(cdp, sessionId, MEASURE)
+      const file = path.join(outDir, `step-${String(i).padStart(2, '0')}.png`)
+      await screenshot(cdp, sessionId, file)
+      const inView =
+        m.markFound && m.mark && m.mark.top >= 0 && m.mark.bottom <= m.innerHeight
+      const gap = m.mark
+        ? m.mark.top < 0
+          ? { side: 'above viewport by', px: -m.mark.top }
+          : m.mark.bottom > m.innerHeight
+            ? { side: 'below viewport by', px: m.mark.bottom - m.innerHeight }
+            : { side: 'in viewport', px: 0 }
+        : null
+      const step = {
+        i,
+        file: path.basename(file),
+        label: m.count,
+        markFound: m.markFound,
+        mark: m.mark,
+        row: m.row,
+        scrollViewport: m.scrollViewport,
+        innerHeight: m.innerHeight,
+        markInViewport: inView,
+        markPosition: gap ? `${gap.side} ${gap.px}px` : null,
+      }
+      report.steps.push(step)
+      console.log(
+        `      step ${i}: ${m.count ?? '?'} | mark ${step.markPosition ?? 'not found'}` +
+          ` | row.top=${m.row?.top ?? '?'} row.h=${m.row?.height ?? '?'} | scrollTop=${m.scrollViewport?.scrollTop ?? '?'}`,
+      )
+      // stop at wrap-around: "N of M" cycling back to a label we already had
+      if (m.count && seen.has(m.count)) {
+        console.log(`      wrap-around detected at "${m.count}" — stopping`)
+        break
+      }
+      if (m.count) seen.add(m.count)
+      previousLabel = m.count
+    }
+
+    // one prev from wherever we are (wrap check backwards)
+    await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-prev"]')?.click()`)
+    await sleep(800)
+    const prevMeasure = await callPageFn(cdp, sessionId, MEASURE)
+    const prevFile = path.join(outDir, 'prev-wrap.png')
+    await screenshot(cdp, sessionId, prevFile)
+    report.prevWrap = {
+      label: prevMeasure.count,
+      markInViewport:
+        prevMeasure.markFound &&
+        prevMeasure.mark.top >= 0 &&
+        prevMeasure.mark.bottom <= prevMeasure.innerHeight,
+      markPosition: prevMeasure.mark
+        ? prevMeasure.mark.top < 0
+          ? `above viewport by ${-prevMeasure.mark.top}px`
+          : prevMeasure.mark.bottom > prevMeasure.innerHeight
+            ? `below viewport by ${prevMeasure.mark.bottom - prevMeasure.innerHeight}px`
+            : 'in viewport'
+        : 'mark not found',
+      file: path.basename(prevFile),
+    }
+    console.log(`[6/6] prev-wrap: ${report.prevWrap.label} — ${report.prevWrap.markPosition}`)
+
+    // --- [7/7] block-type checkboxes + expand-button overlap ---------------------
+    // COMPLETENESS in the built app: the checkbox row renders exactly one
+    // checkbox per known category, all checked (catches a panel literal that
+    // drifted from the category set). SEPARABILITY: each category toggles
+    // independently — unchecking it re-runs the scan immediately (no Search
+    // click) and re-checking restores the count exactly. The next/prev
+    // cluster sits at the first row's right end — it must NOT intersect the
+    // plate's absolutely-positioned expand/collapse button (the pr-8 gutter
+    // keeps it clear).
+    const TYPE_STATE = `() => ({
+      count: document.querySelector('[data-testid="search-results-count"]')?.textContent ?? null,
+    })`
+    const TYPE_IDS = [
+      'search-type-messages',
+      'search-type-reasoning',
+      'search-type-tools',
+      'search-type-plans',
+      'search-type-system',
+    ]
+    const ROW_STATE = `() => {
+      const boxes = [...document.querySelectorAll('[data-testid^="search-type-"]')]
+      return {
+        ids: boxes.map((b) => b.getAttribute('data-testid')),
+        checked: boxes.map((b) => b.checked),
+      }
+    }`
+    const row = await callPageFn(cdp, sessionId, ROW_STATE)
+    const rowAllPresent = row.ids.length === TYPE_IDS.length && TYPE_IDS.every((id) => row.ids.includes(id))
+    const rowAllChecked = row.ids.length > 0 && row.checked.every(Boolean)
+    const OVERLAP = `() => {
+      const next = document.querySelector('[data-testid="search-next"]')
+      const expand = document.querySelector('[title="Expand"], [title="Collapse"]')
+      if (!next || !expand) return { nextFound: !!next, expandFound: !!expand }
+      const a = next.getBoundingClientRect()
+      const b = expand.getBoundingClientRect()
+      const intersect = !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
+      return { nextFound: true, expandFound: true, intersect, next: { right: Math.round(a.right), bottom: Math.round(a.bottom) }, expand: { left: Math.round(b.left), top: Math.round(b.top), right: Math.round(b.right), bottom: Math.round(b.bottom) } }
+    }`
+    const before = await callPageFn(cdp, sessionId, TYPE_STATE)
+    const toggles = []
+    for (const id of TYPE_IDS) {
+      await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="${id}"]')?.click()`)
+      await sleep(350)
+      const off = await callPageFn(cdp, sessionId, TYPE_STATE)
+      await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="${id}"]')?.click()`)
+      await sleep(350)
+      const back = await callPageFn(cdp, sessionId, TYPE_STATE)
+      toggles.push({
+        id,
+        off: off.count,
+        restored: back.count,
+        changed: off.count !== before.count,
+        restoredExactly: back.count === before.count,
+      })
+    }
+    const typesFile = path.join(outDir, 'types-filtered.png')
+    await screenshot(cdp, sessionId, typesFile)
+    const overlap = await callPageFn(cdp, sessionId, OVERLAP)
+    report.typeToggle = {
+      before: before.count,
+      row: { ids: row.ids, allPresent: rowAllPresent, allChecked: rowAllChecked },
+      toggles,
+      separableCount: toggles.filter((t) => t.changed).length,
+      allRestoredExactly: toggles.every((t) => t.restoredExactly),
+      nextButtonOverlapped: overlap.intersect === true,
+      overlap,
+      file: path.basename(typesFile),
+    }
+    console.log(
+      `[7/7] row: ${rowAllPresent && rowAllChecked ? '5/5 checkboxes, all checked' : `DRIFT: ids=${JSON.stringify(row.ids)} checked=${JSON.stringify(row.checked)}`}` +
+        ` | separability: ${toggles.filter((t) => t.changed).length}/5 toggles changed counts` +
+        ` | restored: ${toggles.every((t) => t.restoredExactly) ? 'yes' : 'NO'}` +
+        ` | next-under-expand: ${overlap.intersect === true}`,
+    )
+
+    // --- [8/8] category-filter honesty (regression: dead matches) ---------------
+    // Uncheck reasoning + tools, then step through next: EVERY remaining match
+    // must land on a rendered inline mark. A step without a mark means the
+    // corpus counted text no surface can show (the plan_review regression:
+    // resolved plan approvals counted their whole plan body while rendering a
+    // one-line chip — the first N matches were unreachable). Restores both
+    // checkboxes afterwards.
+    const dead = []
+    for (let i = 1; i <= 10; i++) {
+      await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-next"]')?.click()`)
+      await sleep(700)
+      const m = await callPageFn(cdp, sessionId, MEASURE)
+      if (!m.markFound) dead.push({ i, label: m.count })
+      if (m.count && seen.has(m.count)) break
+      if (m.count) seen.add(m.count)
+    }
+    await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-type-reasoning"]')?.click()`)
+    await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-type-tools"]')?.click()`)
+    await sleep(400)
+    const restoredAfter8 = await callPageFn(cdp, sessionId, TYPE_STATE)
+    report.categoryHonesty = {
+      deadSteps: dead,
+      allLandOnMarks: dead.length === 0,
+      restoredExactly: restoredAfter8.count === before.count,
+    }
+    console.log(
+      `[8/8] reasoning+tools off, 10 next steps: ${dead.length === 0 ? 'every step landed on a mark' : `DEAD steps: ${dead.map((d) => `#${d.i} (${d.label})`).join(', ')}`}` +
+        ` | restored: ${restoredAfter8.count === before.count ? 'yes' : 'NO'}`,
+    )
+  } finally {
+    cdp.close()
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      /* already gone */
+    }
+  }
+} catch (err) {
+  report.error = String(err?.message ?? err)
+  console.error(`ERROR: ${report.error}`)
+}
+
+writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(report, null, 2))
+const bad = report.steps.filter((s) => !s.markInViewport)
+console.log(
+  `\n=== summary ===\nsteps: ${report.steps.length}, mark outside viewport: ${bad.length}` +
+    (bad.length ? ` (${bad.map((s) => `#${s.i}${s.markPosition ? ` ${s.markPosition}` : ''}`).join(', ')})` : '') +
+    (report.typeToggle
+      ? `\ntypes: ${report.typeToggle.row.allPresent && report.typeToggle.row.allChecked ? 'row complete, all checked' : `ROW DRIFT ids=${JSON.stringify(report.typeToggle.row.ids)}`}, separability: ${report.typeToggle.separableCount}/5 toggles changed counts, restored: ${report.typeToggle.allRestoredExactly ? 'yes' : 'NO'}, next-under-expand: ${report.typeToggle.nextButtonOverlapped ? 'OVERLAP' : 'clear'}`
+      : '') +
+    (report.categoryHonesty
+      ? `\ncategory honesty: ${report.categoryHonesty.allLandOnMarks ? 'every step lands on a mark' : `DEAD steps: ${report.categoryHonesty.deadSteps.map((d) => `#${d.i}`).join(', ')}`}, restored: ${report.categoryHonesty.restoredExactly ? 'yes' : 'NO'}`
+      : '') +
+    `\nfull report: ${path.join(outDir, 'report.json')}`,
+)
+if (report.error) process.exitCode = 1

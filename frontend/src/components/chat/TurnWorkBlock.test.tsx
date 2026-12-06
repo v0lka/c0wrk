@@ -582,4 +582,31 @@ describe('TurnWorkBlock', () => {
     expect(turnWorkOwners.get('step_8')).toBeUndefined()
     root = createRoot(container) // afterEach unmounts again — tolerate that
   })
+
+  // Descendant registration: a plan/subagent card INSIDE the fold mounts its
+  // own collapsible only after the fold opens — until then its children
+  // (silent-mode autonomy audit rows, delegated tools) must resolve to the
+  // FOLD's revealId so the reveal loop can start peeling the chain (search-nav
+  // regression: nested audit rows were unowned and search navigation silently
+  // no-op'd on them — the "first N matches never display" class of bug).
+  it('registers descendant keys of folded plan/subagent cards under the fold revealId', () => {
+    const planStep = {
+      kind: 'plan_step', id: 'plan-step-evt-2', stepId: 'step_9',
+      title: 'Step', status: 'completed',
+      children: [
+        { kind: 'memory_read', id: 'audit-1', content: 'x' },
+        { kind: 'tool', id: 'tool-nested-1', toolName: 'bash', args: 'ls', status: 'success' },
+      ],
+    } as DisplayItem
+    render([planStep], [])
+    const revealId = turnWorkOwners.get('plan-step-evt-2')
+    expect(revealId).toBeDefined()
+    expect(turnWorkOwners.get('audit-1')).toBe(revealId)
+    expect(turnWorkOwners.get('tool-nested-1')).toBe(revealId)
+
+    act(() => { root.unmount() })
+    expect(turnWorkOwners.get('audit-1')).toBeUndefined()
+    expect(turnWorkOwners.get('tool-nested-1')).toBeUndefined()
+    root = createRoot(container) // afterEach unmounts again — tolerate that
+  })
 })
