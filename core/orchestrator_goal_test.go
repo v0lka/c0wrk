@@ -657,6 +657,84 @@ func TestRunGoalTurns_FinishWithoutWorkNoPriorRejectStillVerified(t *testing.T) 
 	}
 }
 
+// TestRunGoalTurns_ResumeNoWorkFinishAfterRejectReachesVerifier pins the
+// anti-spin v2 resume exception: a RESUMED loop whose first turn finishes
+// with zero POST-resume tool calls right after a rejected claim must NOT be
+// classified as a spin — the per-invocation tally cannot see the interrupted
+// turn's pre-pause work, so the zero count is a resume artifact. The claim
+// goes to the verifier instead. Regression: the misclassification made every
+// Resume re-halt as blocked_idle, an inescapable pause↔resume loop.
+func TestRunGoalTurns_ResumeNoWorkFinishAfterRejectReachesVerifier(t *testing.T) {
+	o := newVerificationTestOrchestrator()
+	verifier := &recordingVerifier{
+		outcome: &tools.VerificationOutcome{Confirmed: true, Reason: "condition holds (pre-pause work)", DeclaredAt: time.Now()},
+	}
+	o.goalVerifier = verifier.fn
+
+	runner := &mockGoalTurnRunner{
+		turnFinishes: []string{"", "fixed pre-pause; re-submitting the report"},
+		turnCalls:    []int{2, 0}, // the resumed turn 2 reports zero POST-resume calls
+	}
+	gs := &goal.GoalState{
+		Status:     goal.StatusActive,
+		Condition:  "ship it",
+		TurnCount:  2, // the interrupted turn (already charged pre-pause)
+		Rejections: []goal.GoalRejection{{Attempt: 1, Reason: "condition does not hold", At: time.Now()}},
+	}
+	bb := conductor.NewMapBlackboard()
+
+	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run, withResumeContinuation())
+
+	if result.Status != goal.StatusMet {
+		t.Fatalf("Status = %q, want %q (the resumed claim must be adjudicated, not spin-halted)", result.Status, goal.StatusMet)
+	}
+	if !verifier.called {
+		t.Error("expected the verifier to adjudicate the resumed finish claim")
+	}
+	if runner.calls != 1 {
+		t.Errorf("runner.calls = %d, want 1 (only the resumed turn runs)", runner.calls)
+	}
+}
+
+// TestRunGoalTurns_ResumeSpinExemptionIsOneTurnBounded pins that the
+// anti-spin v2 resume exemption is bounded to the FIRST resumed turn: when
+// the verifier rejects the resumed claim (the journal grows) and the NEXT
+// turn again finishes with zero working tool calls, the spin rule re-arms
+// and halts as blocked_idle — one adjudication per resume, not an unguarded
+// spin.
+func TestRunGoalTurns_ResumeSpinExemptionIsOneTurnBounded(t *testing.T) {
+	o := newVerificationTestOrchestrator()
+	verifierCalls := 0
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+		verifierCalls++
+		return &tools.VerificationOutcome{Confirmed: false, Reason: "condition still does not hold", DeclaredAt: time.Now()}, nil
+	}
+
+	runner := &mockGoalTurnRunner{
+		turnFinishes: []string{"", "claim again", "claim again"},
+		turnCalls:    []int{2, 0, 0},
+	}
+	gs := &goal.GoalState{
+		Status:     goal.StatusActive,
+		Condition:  "ship it",
+		TurnCount:  2,
+		Rejections: []goal.GoalRejection{{Attempt: 1, Reason: "condition does not hold", At: time.Now()}},
+	}
+	bb := conductor.NewMapBlackboard()
+
+	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run, withResumeContinuation())
+
+	if result.Status != goal.StatusBlockedIdle {
+		t.Fatalf("Status = %q, want %q (a second no-work finish must re-trip the spin rule)", result.Status, goal.StatusBlockedIdle)
+	}
+	if verifierCalls != 1 {
+		t.Errorf("verifierCalls = %d, want 1 (the exempted resumed claim is adjudicated once)", verifierCalls)
+	}
+	if runner.calls != 2 {
+		t.Errorf("runner.calls = %d, want 2 (the resumed turn, then the spin re-finish)", runner.calls)
+	}
+}
+
 // TestRunGoalTurns_TurnErrorHaltsAsResumableFailure verifies the core acceptance
 // criterion: a turn that ERRORS (LLM/provider/transport or execution failure)
 // must NOT be misclassified as an idle turn (blocked_idle). The loop retries a
