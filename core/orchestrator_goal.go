@@ -567,8 +567,10 @@ type goalTurnOption func(*goalTurnConfig)
 // goalTurnConfig is the resolved runGoalTurns option set.
 type goalTurnConfig struct {
 	// resumeContinuesTurn marks a RESUME re-entry: the first iteration
-	// CONTINUES the interrupted turn (no budget re-charge) and tolerates an
-	// idle first turn — a resume artifact, not a stuck agent. See
+	// CONTINUES the interrupted turn (no budget re-charge), tolerates an idle
+	// first turn, and exempts its zero-tally finish from the spin rule — all
+	// resume artifacts (the interrupted turn's pre-pause work is invisible to
+	// the fresh per-invocation tally), not a stuck agent. See
 	// specs/domains/goal-mode.md (resume continuity).
 	resumeContinuesTurn bool
 }
@@ -740,7 +742,13 @@ func (o *Orchestrator) runGoalTurns(
 			// after a rejected claim is a spin loop (finish → reject →
 			// finish with no work between) — halt as blocked_idle instead of
 			// burning the remaining turns re-claiming the same no-work report.
-			if toolCalls == 0 && rejectedLastTurn {
+			// The FIRST turn of a resumed loop is exempt (goal-mode.md, the
+			// anti-spin resume exception): the tally counts only post-resume
+			// calls, so the interrupted turn's pre-pause work is invisible
+			// here — the claim goes to the verifier, and its rejection both
+			// journals the attempt and re-arms this rule for the next turn of
+			// the same invocation.
+			if toolCalls == 0 && rejectedLastTurn && !firstResumedTurn {
 				gs.Status = goal.StatusBlockedIdle
 				o.logInfo("goal_loop: blocked_idle (finish with zero tool calls right after a rejected claim)", "turn", turn)
 				o.emitGoalStatus(ctx, gs, nil)
