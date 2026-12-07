@@ -47,6 +47,7 @@ const { values: args } = parseArgs({
     url: { type: 'string', default: 'https://192.168.23.2:8888' },
     config: { type: 'string', default: path.join(os.homedir(), '.c0wrk', 'config.yaml') },
     term: { type: 'string' },
+    'header-term': { type: 'string', default: 'tsx' },
     steps: { type: 'string', default: '6' },
     out: { type: 'string' },
     width: { type: 'string', default: '1600' },
@@ -567,6 +568,55 @@ try {
       `[8/8] reasoning+tools off, 10 next steps: ${dead.length === 0 ? 'every step landed on a mark' : `DEAD steps: ${dead.map((d) => `#${d.i} (${d.label})`).join(', ')}`}` +
         ` | restored: ${restoredAfter8.count === before.count ? 'yes' : 'NO'}`,
     )
+
+    // --- [9/9] tool-header honesty (regression: header titles unsearchable) -----
+    // A term that lives in TOOL-CARD HEADERS (`Read: SearchPanel.tsx`) must be
+    // both counted and MARKABLE in place: after re-running the search with the
+    // header term, every next step lands on a rendered inline mark (ideally
+    // inside the truncated header span — recorded for diagnosis). Defaults to
+    // "tsx", overridable with --header-term. Restores the primary term.
+    const HEADER_MEASURE = `() => {
+      const mark = document.querySelector('mark[data-search-mark="active"]')
+      const count = document.querySelector('[data-testid="search-results-count"]')?.textContent ?? null
+      if (!mark) return { markFound: false, count }
+      const ancestry = []
+      let el = mark.parentElement
+      for (let i = 0; i < 3 && el; i++) {
+        ancestry.push(el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className ? '.' + el.className.split(' ').slice(0, 3).join('.') : ''))
+        el = el.parentElement
+      }
+      return { markFound: true, count, inTruncateHeader: !!mark.closest('.truncate'), ancestry }
+    }`
+    const headerTerm = args['header-term']
+    if (await callPageFn(cdp, sessionId, TYPE_AND_RUN, [headerTerm])) {
+      await pollPage(cdp, sessionId, `() => { const c = document.querySelector('[data-testid="search-results-count"]'); return !!c && /\\d/.test(c.textContent) }`, [], 10_000)
+      const headerDead = []
+      for (let i = 1; i <= 5; i++) {
+        await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-next"]')?.click()`)
+        await sleep(700)
+        const m = await callPageFn(cdp, sessionId, HEADER_MEASURE)
+        if (!m.markFound) headerDead.push({ i, label: m.count })
+      }
+      const headerFile = path.join(outDir, 'header-term.png')
+      await screenshot(cdp, sessionId, headerFile)
+      // Restore the primary term so the rig never leaves the app on "tsx".
+      await callPageFn(cdp, sessionId, TYPE_AND_RUN, [pick.term])
+      await pollPage(cdp, sessionId, `() => { const c = document.querySelector('[data-testid="search-results-count"]'); return !!c && /\\d/.test(c.textContent) }`, [], 10_000)
+      const restoredAfter9 = await callPageFn(cdp, sessionId, TYPE_STATE)
+      report.headerSearch = {
+        term: headerTerm,
+        deadSteps: headerDead,
+        allLandOnMarks: headerDead.length === 0,
+        restoredExactly: restoredAfter9.count === before.count,
+        file: path.basename(headerFile),
+      }
+      console.log(
+        `[9/9] header term "${headerTerm}", 5 next steps: ${headerDead.length === 0 ? 'every step landed on a mark' : `DEAD steps: ${headerDead.map((d) => `#${d.i} (${d.label})`).join(', ')}`}` +
+          ` | restored primary term: ${restoredAfter9.count === before.count ? 'yes' : 'NO'}`,
+      )
+    } else {
+      report.warnings.push(`header-term search "${headerTerm}" could not run (search input missing)`)
+    }
   } finally {
     cdp.close()
     try {
@@ -590,6 +640,9 @@ console.log(
       : '') +
     (report.categoryHonesty
       ? `\ncategory honesty: ${report.categoryHonesty.allLandOnMarks ? 'every step lands on a mark' : `DEAD steps: ${report.categoryHonesty.deadSteps.map((d) => `#${d.i}`).join(', ')}`}, restored: ${report.categoryHonesty.restoredExactly ? 'yes' : 'NO'}`
+      : '') +
+    (report.headerSearch
+      ? `\nheader search: term "${report.headerSearch.term}", ${report.headerSearch.allLandOnMarks ? 'every step lands on a mark' : `DEAD steps: ${report.headerSearch.deadSteps.map((d) => `#${d.i}`).join(', ')}`}, restored primary term: ${report.headerSearch.restoredExactly ? 'yes' : 'NO'}`
       : '') +
     `\nfull report: ${path.join(outDir, 'report.json')}`,
 )

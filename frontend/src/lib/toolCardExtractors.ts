@@ -1,3 +1,12 @@
+// Pure argument extractors for tool-card titles and hints.
+//
+// Lives in lib/ (not beside the tool cards) because BOTH sides of the
+// chat-search contract consume it: the card renderer
+// (components/chat/toolCards/toolCardRegistry.ts, via lib/toolCardTitles.ts)
+// and the pure corpus builder (lib/chatSearch.ts, via the same title map).
+// Zero imports — every function here is a pure (args, rawArgs) transform, so
+// nothing in this file can drag React or stores into the corpus layer.
+
 type Args = Record<string, unknown> | undefined
 
 function str(args: Args, key: string): string {

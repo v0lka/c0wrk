@@ -29,6 +29,7 @@ import {
   SEARCH_MARK_ACTIVE,
   SEARCH_MARK_HIT,
 } from '@/lib/rehypeSearchMark'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 
 interface SearchMarkTextProps {
   text: string
@@ -59,4 +60,25 @@ export function SearchMarkText({ text, token }: SearchMarkTextProps) {
       )}
     </>
   )
+}
+
+interface FieldMarkedTextProps {
+  /** Corpus itemKey of the owning item (itemKeyOf). */
+  itemKey: string
+  /** Corpus field id of THIS text node — must match the id extractFields
+   *  emitted for the same text (1 field ↔ 1 markable node keeps the
+   *  active-match ranks aligned). */
+  fieldId: string
+  text: string
+}
+
+/**
+ * SearchMarkText wired to the search context in one call: derives the
+ * (itemKey, fieldId) highlight token itself. Exists for panels that render
+ * corpus fields INSIDE a map (questions, args lines) — hooks cannot be called
+ * in a loop, but this is a component, so each mapped node owns its token.
+ */
+export function FieldMarkedText({ itemKey, fieldId, text }: FieldMarkedTextProps) {
+  const token = useMarkdownSearchHighlight(itemKey, fieldId)
+  return <SearchMarkText text={text} token={token} />
 }

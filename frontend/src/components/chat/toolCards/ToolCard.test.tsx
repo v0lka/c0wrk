@@ -6,6 +6,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { ToolCard } from './ToolCard'
 import type { DisplayItem } from '@/types/messages'
 import { TooltipProvider, TOOLTIP_DELAY_MS } from '@/components/ui/tooltip'
+import { SearchHighlightContext } from '@/components/chat/SearchHighlightContext'
+import type { SearchRenderState } from '@/components/chat/SearchHighlightContext'
+import type { SearchMatch } from '@/lib/chatSearch'
+import { bookmarkKey } from '@/lib/bookmarks'
 
 // The two resolvers ToolCard wires into FileLink, plus the viewer store, are
 // mocked so click tests assert which path reaches the viewer without a Wails
@@ -90,6 +94,28 @@ describe('ToolCard', () => {
   const render = (item: ToolItem) =>
     act(() => {
       root.render(<TooltipProvider><ToolCard item={item} /></TooltipProvider>)
+    })
+
+  // Chat-search header marks: the corpus 'headerTitle' field is the exact
+  // text the card header renders, so with a highlight context carrying
+  // matches for (bookmarkKey(item), 'headerTitle') the title lights up in
+  // place. The token builder needs only the per-field match COUNT and the
+  // active rank — offsets are recomputed on the displayed text.
+  const searchState = (item: ToolItem, query: string, activeIndex: number, resultCount: number): SearchRenderState => ({
+    query,
+    caseSensitive: false,
+    regex: false,
+    results: Array.from({ length: resultCount }, (): SearchMatch => ({ itemKey: bookmarkKey(item), fieldId: 'headerTitle', start: 0, end: 3 })),
+    activeIndex,
+  })
+
+  const renderWithSearch = (item: ToolItem, state: SearchRenderState) =>
+    act(() => {
+      root.render(
+        <SearchHighlightContext.Provider value={state}>
+          <TooltipProvider><ToolCard item={item} /></TooltipProvider>
+        </SearchHighlightContext.Provider>,
+      )
     })
 
   const badges = () => Array.from(container.querySelectorAll('span'))
@@ -545,5 +571,55 @@ describe('ToolCard', () => {
     } finally {
       restore()
     }
+  })
+
+  // --- chat-search header marks ('headerTitle' corpus field) -------------------
+  // A header match (`Read: SearchPanel.tsx`-style) must light up the TITLE
+  // text exactly where the corpus counted it; the verb prefix, icons and
+  // badges stay chrome.
+
+  it('marks the header title in the plain (non-file) branch', () => {
+    const item = makeItem({ toolName: 'bash_exec', args: '{"command":"grep -rn npm package.json"}' })
+    // The ACTIVE match lives elsewhere (activeIndex -1 of 1 result): the
+    // header hit renders as a plain hit.
+    renderWithSearch(item, searchState(item, 'npm', -1, 1))
+    const marks = container.querySelectorAll('mark[data-search-mark]')
+    expect(marks).toHaveLength(1)
+    expect(marks[0]!.textContent).toBe('npm')
+    expect(marks[0]!.getAttribute('data-search-mark')).toBe('hit')
+  })
+
+  it('marks the ACTIVE occurrence in the header', () => {
+    const item = makeItem({ toolName: 'bash_exec', args: '{"command":"grep -rn npm package.json"}' })
+    renderWithSearch(item, searchState(item, 'npm', 0, 1))
+    const active = container.querySelector('mark[data-search-mark="active"]')
+    expect(active).not.toBeNull()
+    expect(active!.textContent).toBe('npm')
+  })
+
+  it('marks the file-branch title inside the FileLink', () => {
+    const item = makeItem({
+      toolName: 'read_file',
+      args: '{"path":"/repo/frontend/src/components/chat/SearchPanel.tsx"}',
+      parsedArgs: { path: '/repo/frontend/src/components/chat/SearchPanel.tsx' },
+    })
+    renderWithSearch(item, searchState(item, 'tsx', 0, 1))
+    const active = container.querySelector('span[role="button"] mark[data-search-mark="active"]')
+    expect(active).not.toBeNull()
+    expect(active!.textContent).toBe('tsx')
+  })
+
+  it('marks a compact no-body card\'s header title', () => {
+    const item = makeItem({ toolName: 'declare_plan', args: '{"mode":"present","tasks":[{"id":"a"},{"id":"b"}]}' })
+    renderWithSearch(item, searchState(item, 'present', -1, 1))
+    const marks = container.querySelectorAll('mark[data-search-mark]')
+    expect(marks).toHaveLength(1)
+    expect(marks[0]!.textContent).toBe('present')
+    expect(marks[0]!.getAttribute('data-search-mark')).toBe('hit')
+  })
+
+  it('renders no header marks without the highlight context (out-of-search rendering)', () => {
+    render(makeItem({ toolName: 'bash_exec', args: '{"command":"grep -rn npm package.json"}' }))
+    expect(container.querySelector('mark[data-search-mark]')).toBeNull()
   })
 })

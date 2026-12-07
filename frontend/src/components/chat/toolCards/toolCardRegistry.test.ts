@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { resolveCardConfig, TOOL_CONFIGS } from './toolCardRegistry'
 import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
+import { resolveTitleExtractor, TOOL_TITLE_EXTRACTORS, type TitleExtractor } from '@/lib/toolCardTitles'
 import { GenericBody } from './bodies/GenericBody'
 import { Terminal, FilePen, Search, Puzzle, Wrench, Globe, Layers, History, ListTree, Brain, StickyNote, BookOpen, Ban, Users, RotateCcw, ClipboardList, PlayCircle, Target, Clock, Hourglass } from 'lucide-react'
 
@@ -227,6 +228,57 @@ describe('resolveCardConfig', () => {
       for (const name of COMPACT_NO_BODY_TOOLS) {
         expect(TOOL_CONFIGS[name], `COMPACT_NO_BODY_TOOLS entry "${name}" has no card config`).toBeDefined()
         expect(TOOL_CONFIGS[name]!.Body, `tool "${name}" must stay Body:null`).toBeNull()
+      }
+    })
+  })
+
+  // The chat-search corpus counts the header title text ('headerTitle',
+  // resolved through lib/toolCardTitles) and the card renders marks through
+  // the SAME config — so every config must REUSE its shared map member (same
+  // function reference: drift is impossible at the definition site), the
+  // title map must have no orphans, and the branch resolution (MCP source /
+  // cached / batched / unknown) must resolve titles identically on both
+  // sides.
+  describe('header-title sync with lib/toolCardTitles', () => {
+    it('every config reuses its shared TOOL_TITLE_EXTRACTORS member', () => {
+      // Dynamic lookup by runtime name — the map is literally keyed, so the
+      // Record view (T | undefined) is the honest access form here; the
+      // typeof check turns a missing member into a named failure.
+      const indexed = TOOL_TITLE_EXTRACTORS as Record<string, TitleExtractor | undefined>
+      for (const [name, config] of Object.entries(TOOL_CONFIGS)) {
+        const shared = indexed[name]
+        expect(shared, `tool "${name}" missing from TOOL_TITLE_EXTRACTORS`).toBeTypeOf('function')
+        expect(shared, `tool "${name}" must reference the shared title map`).toBe(config.extractTitle)
+      }
+    })
+
+    it('every TOOL_TITLE_EXTRACTORS entry belongs to a known card config', () => {
+      for (const name of Object.keys(TOOL_TITLE_EXTRACTORS)) {
+        expect(TOOL_CONFIGS[name], `orphan TOOL_TITLE_EXTRACTORS entry "${name}"`).toBeDefined()
+      }
+    })
+
+    it('resolveTitleExtractor mirrors resolveCardConfig branch resolution', () => {
+      const cases: Array<[string, string | undefined]> = [
+        ['mcp_probe', 'mcp:context7'],
+        ['mcp_probe', 'core'],
+        ['read_file (cached)', undefined],
+        ['list_directory (batched)', undefined],
+        ['mystery_tool (cached)', undefined],
+        ['mystery_tool (batched)', undefined],
+        ['brand_new_tool', undefined],
+      ]
+      const argsList: Array<[Record<string, unknown> | undefined, string]> = [
+        [{ path: 'a/b/needle.tsx' }, '{"path":"a/b/needle.tsx"}'],
+        [undefined, '{}'],
+      ]
+      for (const [name, source] of cases) {
+        for (const [parsed, raw] of argsList) {
+          expect(
+            resolveTitleExtractor(name, source)(parsed, raw),
+            `branch parity for ${name} (source=${source ?? 'none'})`,
+          ).toBe(resolveCardConfig(name, source).extractTitle(parsed, raw))
+        }
       }
     })
   })

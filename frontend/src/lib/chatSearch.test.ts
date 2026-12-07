@@ -4,6 +4,7 @@
 // typed-outcome runSearch (case sensitivity, regex, scope, caps).
 import { describe, it, expect } from 'vitest'
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
+import { formatToolConfirmArgs } from './toolConfirmText'
 import {
   buildSearchCorpus,
   categoryOf,
@@ -95,11 +96,13 @@ describe('extractFields', () => {
       ['assistant', ['content']],
       ['thought', ['content']],
       ['thought_group', ['thoughts.0', 'thoughts.1', 'thoughts.1.reasoning']],
-      ['tool', ['args', 'result']],
+      ['tool', ['headerTitle', 'args', 'result']],
       ['tool_confirm', []],
       ['ask_user', []],
       ['step_limit', []],
-      ['resume_action', []],
+      // resume_action's fixture carries no metadata → pending failure banner
+      // → the banner shows the message content (renderer parity).
+      ['resume_action', ['content']],
       ['error', ['content']],
       ['service', []],
       ['plan_step', ['title', 'description']],
@@ -160,7 +163,7 @@ describe('extractFields', () => {
 
   it('includes optional fields only when present (thought.reasoning, tool.result, plan_step.error)', () => {
     expect(extractFields(thought('only content')).map((f) => f.id)).toEqual(['content'])
-    expect(extractFields(toolCard(undefined)).map((f) => f.id)).toEqual(['args'])
+    expect(extractFields(toolCard(undefined)).map((f) => f.id)).toEqual(['headerTitle', 'args'])
     // The error field is honest with the renderer: it shows only on a FAILED
     // step (the header error suffix), so other statuses hold no error field.
     const failed: DisplayItem = { ...planStep([]), status: 'failed', error: 'step blew up' }
@@ -184,18 +187,67 @@ describe('extractFields', () => {
     // Compact no-body cards (delegate, declare_plan, …) never render their
     // args/result anywhere — their payload stays out of the corpus entirely,
     // so navigating can never land on a match with nowhere to highlight.
+    // Their HEADER TITLE, though, is exactly what the compact marker renders
+    // ("Planned: present · 1 task") — that stays searchable and markable.
     const compact: DisplayItem = {
       kind: 'tool', id: 'tool-c', toolName: 'declare_plan',
       args: '{"mode":"present","tasks":[{"id":"s1","summary":"add npm run docs"}]}', status: 'success',
     }
-    expect(extractFields(compact)).toEqual([])
+    expect(extractFields(compact)).toEqual([{ id: 'headerTitle', text: 'present · 1 task' }])
     const delegateCard: DisplayItem = {
       kind: 'tool', id: 'tool-d', toolName: 'delegate',
       args: '{"tasks":[{"id":"del_1","task":"grep npm usages"}]}', status: 'success',
     }
-    expect(extractFields(delegateCard)).toEqual([])
-    // A body card keeps its payload.
-    expect(extractFields(toolCard('npm run lint output')).map((f) => f.id)).toEqual(['args', 'result'])
+    expect(extractFields(delegateCard)).toEqual([{ id: 'headerTitle', text: '1 task' }])
+    // A body card keeps its header title AND its payload.
+    expect(extractFields(toolCard('npm run lint output')).map((f) => f.id)).toEqual(['headerTitle', 'args', 'result'])
+  })
+
+  // The tool card's header renders `verb: title` — the corpus 'headerTitle'
+  // field must be EXACTLY that rendered string (lib/toolCardTitles resolves
+  // through the same map the registry renders with; the registry identity
+  // test pins card ↔ map). These tests pin the corpus side of that parity:
+  // every branch of resolveCardConfig that decides what a header shows.
+  describe('tool header-title renderer parity', () => {
+    const header = (tool: Partial<Extract<DisplayItem, { kind: 'tool' }>> & { toolName: string; args: string }): string => {
+      const fields = extractFields({
+        kind: 'tool', id: 'tool-h', status: 'success', ...tool,
+      } as DisplayItem)
+      return fields.find((f) => f.id === 'headerTitle')?.text ?? ''
+    }
+
+    it('file tools title with the basename (+ line range) the header shows', () => {
+      expect(header({ toolName: 'read_file', args: '{"path":"frontend/src/App.tsx"}' })).toBe('App.tsx')
+      expect(header({ toolName: 'edit_file', parsedArgs: { path: 'a/b/c.go', start_line: 5, end_line: 9 }, args: '' })).toBe('c.go L5-9')
+    })
+
+    it('shell cards title with the full command', () => {
+      expect(header({ toolName: 'bash_exec', args: '{"command":"grep -rn npm package.json"}' })).toBe('grep -rn npm package.json')
+    })
+
+    it('an MCP-sourced tool titles with its (full) tool name', () => {
+      expect(header({ toolName: 'search', args: '{}', source: 'mcp:context7' })).toBe('search')
+    })
+
+    it('cached/batched variants title through their original tool', () => {
+      expect(header({ toolName: 'read_file (cached)', args: '{"path":"docs/spec.md"}' })).toBe('spec.md')
+      expect(header({ toolName: 'list_directory (batched)', args: '{"path":"src/lib"}' })).toBe('lib')
+      // Unknown originals fall back to the original name itself.
+      expect(header({ toolName: 'mystery (cached)', args: '{}' })).toBe('mystery')
+    })
+
+    it('an unknown tool titles with its own name', () => {
+      expect(header({ toolName: 'brand_new_tool', args: '{}' })).toBe('brand_new_tool')
+    })
+
+    it('read_attachment counts ONLY the persisted attachment name (runtime-store bound)', () => {
+      // The card prefers the persisted name — the corpus counts exactly it.
+      expect(header({ toolName: 'read_attachment', args: '{"attachment_id":"att-7"}', attachmentName: 'report.pdf' })).toBe('report.pdf')
+      // Without a persisted name the card may render the RUNTIME attachment
+      // store's name (useAttachmentName) or the raw id — unknowable to the
+      // pure corpus, so it counts NOTHING for this header (counted ⊆ shown).
+      expect(header({ toolName: 'read_attachment', args: '{"attachment_id":"att-7"}' })).toBe('')
+    })
   })
 })
 
@@ -493,5 +545,116 @@ describe('runSearch', () => {
     const last = r.matches[MAX_MATCHES - 1]!
     expect(last.end).toBe(last.start + 2)
     expect(r.countsByItem.get(c[0]!.itemKey)).toBe(MAX_MATCHES)
+  })
+})
+
+describe('pending-action panel parity (extractFields mirrors what each panel renders)', () => {
+  /** Message-backed panel item with metadata (the panel kinds are message-backed).
+   *  resume_action's message type is `task_failed_resumable`, the rest match 1:1. */
+  const PANEL_MSG_TYPES = {
+    tool_confirm: 'tool_confirm',
+    ask_user: 'ask_user',
+    step_limit: 'step_limit',
+    resume_action: 'task_failed_resumable',
+    goal_proposal: 'goal_proposal',
+  } as const
+  type PanelKind = keyof typeof PANEL_MSG_TYPES
+  const panelItem = (kind: PanelKind, content: string, metadata?: Record<string, unknown>): DisplayItem =>
+    ({ kind, message: { ...msg(PANEL_MSG_TYPES[kind], content), metadata } }) as DisplayItem
+
+  it('tool_confirm pending: tool + trimmed reason + args one field per formatted line', () => {
+    const args = JSON.stringify({ command: 'npm test' })
+    const item = panelItem('tool_confirm', 'allow?', { tool: 'bash_exec', reasoning: '  mutating command  ', args })
+    const fields = extractFields(item)
+    expect(fields.map((f) => f.id)).toEqual(['tool', 'reason', 'args.0', 'args.1', 'args.2'])
+    const byId = new Map(fields.map((f) => [f.id, f.text]))
+    expect(byId.get('tool')).toBe('bash_exec')
+    expect(byId.get('reason')).toBe('mutating command')
+    // Pretty-printed JSON, one corpus field per rendered ArgLine, via the
+    // SAME formatter the card renders through (lib/toolConfirmText).
+    const lines = formatToolConfirmArgs(args).split('\n')
+    expect(byId.get('args.0')).toBe(lines[0])
+    expect(byId.get('args.1')).toBe(lines[1])
+    expect(byId.get('args.1')).toContain('npm test')
+    expect(byId.get('args.2')).toBe(lines[2])
+  })
+
+  it('tool_confirm settled (decided or stale-dismissed): only the tool name the chip shows', () => {
+    const base = { tool: 'bash_exec', reasoning: 'why', args: '{"command":"npm test"}' }
+    const decided = panelItem('tool_confirm', 'allow?', { ...base, resolved: true, decision: 'confirmed' })
+    const dismissed = panelItem('tool_confirm', 'allow?', { ...base, resolved: true })
+    expect(extractFields(decided).map((f) => f.id)).toEqual(['tool'])
+    expect(extractFields(dismissed).map((f) => f.id)).toEqual(['tool'])
+    // The hidden args/reason text must not be findable — it renders nowhere.
+    const r = runSearch(buildSearchCorpus([decided]), 'npm')
+    expect(r.ok && r.matches.length === 0).toBe(true)
+  })
+
+  it('ask_user pending: question + option labels/descriptions; resolved: only the answer', () => {
+    const md = {
+      request_id: 'req-1',
+      questions: [{
+        id: 'q1',
+        question: 'Which framework?',
+        options: [{ label: 'Vite', value: 'vite', description: 'faster dev' }, { label: 'Webpack', value: 'wp' }],
+      }],
+    }
+    const pending = panelItem('ask_user', 'pick one', md)
+    expect(extractFields(pending).map((f) => f.id)).toEqual([
+      'questions.0.question',
+      'questions.0.options.0.label',
+      'questions.0.options.0.description',
+      'questions.0.options.1.label',
+    ])
+    const resolved = panelItem('ask_user', 'pick one', { ...md, resolved: true, answer: 'Vite; Custom: webpack' })
+    const fields = extractFields(resolved)
+    expect(fields.map((f) => f.id)).toEqual(['answer'])
+    expect(fields[0]!.text).toBe('Vite; Custom: webpack')
+  })
+
+  it('step_limit: pending shows the reason; settled chips and the static fallback are chrome', () => {
+    const pending = panelItem('step_limit', 'limit', { request_id: 'r', reason: 'circuit breaker: flaky tests' })
+    expect(extractFields(pending).map((f) => [f.id, f.text])).toEqual([['reason', 'circuit breaker: flaky tests']])
+    const noReason = panelItem('step_limit', 'limit', { request_id: 'r' })
+    expect(extractFields(noReason)).toEqual([])
+    const resolved = panelItem('step_limit', 'limit', { resolved: true, decision: 'allow_once', reason: 'circuit breaker' })
+    expect(extractFields(resolved)).toEqual([])
+  })
+
+  it('resume_action: pending banner shows content; settled chips and stale-dismissed are empty', () => {
+    const pending = panelItem('resume_action', 'backend crashed: panic in handler')
+    expect(extractFields(pending).map((f) => f.id)).toEqual(['content'])
+    const resumed = panelItem('resume_action', 'backend crashed', { resolved: true, decision: 'resumed' })
+    const stale = panelItem('resume_action', 'backend crashed', { resolved: true })
+    expect(extractFields(resumed)).toEqual([])
+    expect(extractFields(stale)).toEqual([])
+  })
+
+  it('goal_proposal: textarea drafts stay unmarked corpus; only the pending error line is a field', () => {
+    const pending = panelItem('goal_proposal', 'goal', {
+      request_id: 'r', condition: 'tests pass with npm ci', verify: 'go test ./...', error: 'Failed to approve goal',
+    })
+    const fields = extractFields(pending)
+    // condition/verify live in TEXTAREA values — no DOM text node can host a
+    // mark, so counting them would promise unlightable matches.
+    expect(fields.map((f) => f.id)).toEqual(['error'])
+    expect(fields[0]!.text).toBe('Failed to approve goal')
+    const noError = panelItem('goal_proposal', 'goal', { request_id: 'r', condition: 'c', verify: 'v' })
+    expect(extractFields(noError)).toEqual([])
+    const noRequest = panelItem('goal_proposal', 'goal', {})
+    expect(extractFields(noRequest)).toEqual([])
+    const resolved = panelItem('goal_proposal', 'goal', { request_id: 'r', resolved: true, decision: 'approve', error: 'x' })
+    expect(extractFields(resolved)).toEqual([])
+  })
+
+  it('a pending tool_confirm is searchable corpus: npm lands in an args line (system category)', () => {
+    const item = panelItem('tool_confirm', 'allow?', { tool: 'bash_exec', args: '{"command":"npm test"}' })
+    const c = buildSearchCorpus([item])
+    const r = runSearch(c, 'npm')
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.matches).toHaveLength(1)
+    expect(r.matches[0]!.fieldId.startsWith('args.')).toBe(true)
+    expect(r.matches[0]!.itemKey).toBe(itemKeyOf(item))
   })
 })

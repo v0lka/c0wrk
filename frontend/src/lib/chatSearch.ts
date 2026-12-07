@@ -25,10 +25,12 @@
 // Pure data transform: no React, no stores, no mutation of the input.
 
 import type { DisplayItem } from '@/types/messages'
-import { isResolved } from '@/types/messages'
+import { getAskUserResolution, isResolved, parseAskUserQuestions } from '@/types/messages'
 import { isAutonomyDecisionData } from '@/types/events'
 import { autonomyDecisionVerdictLine } from '@/lib/autonomyDecision'
 import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
+import { toolHeaderTitle } from '@/lib/toolCardTitles'
+import { formatToolConfirmArgs } from '@/lib/toolConfirmText'
 import { splitTurnWork } from '@/lib/turnWork'
 
 // --- Public types ---
@@ -204,16 +206,74 @@ export function extractFields(item: DisplayItem): SearchField[] {
       if (isResolved(md) || typeof md?.request_id !== 'string' || md.request_id.length === 0) return []
       return collect([['content', item.message.content]])
     }
-    // Pending-action panels render metadata-derived chrome and form controls
-    // (textareas, buttons), never their message.content — counting it would
-    // promise an inline mark the renderer can never show. Their decisions
-    // stay reachable through the surrounding transcript rows.
-    case 'tool_confirm':
-    case 'ask_user':
-    case 'step_limit':
-    case 'resume_action':
-    case 'goal_proposal':
-      return []
+    // Pending-action panels: each kind carries renderer-parity fields — a
+    // counted match must always land on a mark the panel can show (see each
+    // case below). The panels are ACTION_KINDS in lib/turnWork: splitTurnWork
+    // lifts them OUT of the work collapsible into the always-mounted tail, so
+    // a match in them never needs a latch to become visible.
+    case 'tool_confirm': {
+      // ToolConfirmation parity: a settled card (decided chip OR the stale
+      // dismissed chip) renders ONLY the tool name; the pending card adds the
+      // security-gate reason and the pretty-printed args JSON. Args enter the
+      // corpus ONE FIELD PER RENDERED LINE (ArgLine renders one SearchMarkText
+      // per line; 1 field ↔ 1 markable node keeps active ranks aligned), via
+      // the same formatter the card renders through (lib/toolConfirmText).
+      const md = item.message.metadata
+      const tool = typeof md?.tool === 'string' ? md.tool : ''
+      if (isResolved(md)) return collect([['tool', tool]])
+      return collect([
+        ['tool', tool],
+        ['reason', typeof md?.reasoning === 'string' ? md.reasoning.trim() : ''],
+        ...formatToolConfirmArgs(typeof md?.args === 'string' ? md.args : undefined)
+          .split('\n')
+          .map((line, i) => [`args.${i}`, line] as const),
+      ])
+    }
+    case 'ask_user': {
+      // AskUserPanel parity: the pending panel renders each question, option
+      // label and option description (one SearchMarkText each); the resolved
+      // chip renders the persisted answer string — the questions vanish at
+      // that point, so counting them for a resolved card would promise dead
+      // matches.
+      const md = item.message.metadata
+      const answer = getAskUserResolution(md)
+      if (answer !== null) return collect([['answer', answer]])
+      return collect(
+        parseAskUserQuestions(md).flatMap((q, qi) => [
+          [`questions.${qi}.question`, q.question] as const,
+          ...q.options.flatMap((o, oi) => [
+            [`questions.${qi}.options.${oi}.label`, o.label] as const,
+            [`questions.${qi}.options.${oi}.description`, o.description ?? ''] as const,
+          ]),
+        ]),
+      )
+    }
+    case 'step_limit': {
+      // StepLimitPrompt parity: settled cards are static decision chips; the
+      // pending prompt shows the circuit-breaker reason text (its no-reason
+      // fallback is a static numeric template — chrome, not corpus).
+      const md = item.message.metadata
+      if (isResolved(md)) return []
+      return collect([['reason', typeof md?.reason === 'string' ? md.reason : '']])
+    }
+    case 'resume_action': {
+      // ResumeActionPanel parity: settled chips are static and the stale
+      // dismissed state renders NOTHING; only the pending failure banner
+      // shows the message content.
+      if (isResolved(item.message.metadata)) return []
+      return collect([['content', item.message.content]])
+    }
+    case 'goal_proposal': {
+      // GoalProposalPanel parity: the condition/verify drafts live in TEXTAREA
+      // values — controlled inputs have no DOM text nodes, so no mark pipeline
+      // can light up inside them (same class as the chat input) and they stay
+      // out of the corpus. The pending panel's runtime error line is a plain
+      // markable <p>; settled cards are static chips or the live goal-store
+      // verdict (not message-derived — outside the corpus's reach).
+      const md = item.message.metadata
+      if (isResolved(md) || typeof md?.request_id !== 'string' || md.request_id.length === 0) return []
+      return collect([['error', typeof md?.error === 'string' ? md.error : '']])
+    }
     case 'autonomy_decision': {
       // A well-formed payload renders METADATA fields (verdict line + audit
       // rows); message.content is shown only on the malformed fallback —
@@ -257,16 +317,22 @@ export function extractFields(item: DisplayItem): SearchField[] {
         ]),
       )
     case 'tool':
-      // The card header displays display chrome (verb + arg-extracted title,
-      // link labels) — never the raw toolName or the attachment display name —
-      // so those two are not corpus fields: a match must light up where it
-      // was counted, and the searchable payload of a tool card is its
-      // args/result (both marked through SearchMarkText in the body).
-      // COMPACT no-body cards (delegate, declare_plan, …) never render their
-      // args/result anywhere — counting them would promise a mark the card
-      // can never show, so their payload stays out of the corpus entirely.
-      if (COMPACT_NO_BODY_TOOLS.has(item.toolName)) return []
+      // The header renders `verb: title` — the title is the arg-extracted
+      // value (or a read_attachment's persisted name) and REAL rendered text,
+      // marked in place through SearchMarkText in ToolCard's titleNode, so it
+      // is corpus ('headerTitle', resolved by lib/toolCardTitles — the same
+      // map the card renders through). The verb, the icons and the MCP badge
+      // stay chrome. The raw toolName never renders in the header, so it is
+      // not a corpus field.
+      // COMPACT no-body cards (delegate, declare_plan, …) render ONLY that
+      // header title — headerTitle still enters the corpus for them, while
+      // their never-rendered args/result stay out entirely (counting those
+      // would promise a mark the card can never show).
+      if (COMPACT_NO_BODY_TOOLS.has(item.toolName)) {
+        return collect([['headerTitle', toolHeaderTitle(item)]])
+      }
       return collect([
+        ['headerTitle', toolHeaderTitle(item)],
         ['args', item.args],
         ['result', item.result ?? ''],
       ])

@@ -10,9 +10,10 @@ import { useAttachmentName } from '@/stores/attachmentsStore'
 import { resolveSkillResourcePath } from '@/api/skills'
 import { resolveCardConfig } from './toolCardRegistry'
 import { shellCommandMarkdown } from './shared/shellCommand'
-import { extractAttachmentId, extractFileLine, extractSkillName } from './extractors'
+import { extractAttachmentId, extractFileLine, extractSkillName } from '@/lib/toolCardExtractors'
 import { FileLink } from './shared/FileLink'
 import { ImageThumbnail } from './shared/ImageThumbnail'
+import { SearchMarkText } from '@/components/chat/SearchMarkText'
 import { makeWorkspacePathResolver } from './shared/workspacePathResolver'
 import { EllipsisHint } from './shared/EllipsisHint'
 
@@ -59,6 +60,12 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   const itemKey = bookmarkKey(item)
   const resultHighlight = useMarkdownSearchHighlight(itemKey, 'result')
   const argsHighlight = useMarkdownSearchHighlight(itemKey, 'args')
+  // The header title is a corpus field too ('headerTitle' — resolved by
+  // lib/toolCardTitles, the same map that produces the `title` below), so a
+  // match on e.g. `Read: SearchPanel.tsx` highlights the exact title text —
+  // the verb prefix and badges stay chrome. The header is ALWAYS rendered
+  // (body collapsed or not), so a header match needs no latch to mount.
+  const titleHighlight = useMarkdownSearchHighlight(itemKey, 'headerTitle')
   const isSearchActive = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === itemKey)
   useEffect(() => {
     if (isSearchActive) collapsibleRegistry.get(itemKey)?.(true)
@@ -204,18 +211,18 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
       {filePath ? (
         <>
           <span className="text-muted-foreground">{config.verb}: </span>
-          <FileLink path={filePath} line={fileLine} label={title} className="text-sm" nativeTitle={false} resolve={linkResolve} />
+          <FileLink path={filePath} line={fileLine} label={<SearchMarkText text={title} token={titleHighlight} />} className="text-sm" nativeTitle={false} resolve={linkResolve} />
         </>
       ) : title ? (
         <>
           <span className="text-muted-foreground">{config.verb}: </span>
-          {title}
+          <SearchMarkText text={title} token={titleHighlight} />
         </>
       ) : (
         <span className="text-muted-foreground">{config.verb}</span>
       )}
     </EllipsisHint>
-  ), [config.verb, filePath, fileLine, title, fullText, linkResolve, shellTooltip])
+  ), [config.verb, filePath, fileLine, title, titleHighlight, fullText, linkResolve, shellTooltip])
 
   const cacheRangeNode = useMemo(() => cacheRange ? (
     <span className="text-xs text-hljs-comment shrink-0 whitespace-nowrap">

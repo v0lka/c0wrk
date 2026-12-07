@@ -8,7 +8,7 @@ import {
   extractFileHint, extractFileLine, extractBashHint, extractSearchHint,
   extractDelegateTitle, extractReflectTitle, extractDeclarePlanTitle,
   extractExecutePlanTitle, extractProposeGoalTitle, extractSkillName,
-} from './extractors'
+} from './toolCardExtractors'
 
 describe('extractBashTitle', () => {
   it('extracts command from parsedArgs', () => {
