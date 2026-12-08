@@ -132,7 +132,7 @@ func TestBuiltins_VibeSpecExpressesCurrentLayout(t *testing.T) {
 		t.Errorf("vibespec findings = %v, want %v", gotFindings, sortedWant)
 	}
 
-	wantSkills := []string{"vibespec-init", "vibespec-check", "vibespec-consult", "vibespec-explore", "vibespec-create", "vibespec-update"}
+	wantSkills := []string{"vibespec-init", "vibespec-check", "vibespec-consult", "vibespec-explore", "vibespec-create", "vibespec-update", "vibespec-compact"}
 	gotSkills := make([]string, 0, len(fw.Actions))
 	for _, a := range fw.Actions {
 		gotSkills = append(gotSkills, a.Skill)

@@ -183,12 +183,12 @@ func TestDetectInstalled_SpecKitFromFrameworkSkills(t *testing.T) {
 // TestDetectInstalled_EverySkillRecognisesVibeSpec pins AC-5: every skill of
 // the declared set is evidence on its own — the declared any_of spans the whole
 // skillset, lifecycle (init, explore) and continuous (consult, update, create,
-// check) alike. The name must be the exact installed spelling: the detector
-// folds no prefixes, so the vibespec-* names the skillset publishes are the
-// only ones that count.
+// check, compact) alike. The name must be the exact installed spelling: the
+// detector folds no prefixes, so the vibespec-* names the skillset publishes
+// are the only ones that count.
 func TestDetectInstalled_EverySkillRecognisesVibeSpec(t *testing.T) {
 	for _, name := range []string{
-		"vibespec-check", "vibespec-init", "vibespec-explore", "vibespec-consult", "vibespec-create", "vibespec-update",
+		"vibespec-check", "vibespec-init", "vibespec-explore", "vibespec-consult", "vibespec-create", "vibespec-update", "vibespec-compact",
 	} {
 		t.Run(name, func(t *testing.T) {
 			result := detect(t, sdd.Evidence{Skills: []sdd.InstalledSkill{userSkill(name)}})
