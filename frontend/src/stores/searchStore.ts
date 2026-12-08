@@ -9,11 +9,19 @@
 //    the inline marks go dark together until the next run. The caller runs
 //    the search explicitly (typically debounced) so typing does not scan the
 //    whole transcript per keystroke.
-//  - `run(items)` executes the search over the current DisplayItem tree and
-//    replaces results/counts/error, resetting the active match to the first.
+//  - `run(items, opts?)` executes the search over the current DisplayItem
+//    tree and replaces results/counts/error. The active match resets to the
+//    first (browser-find semantics) unless `opts.preserveActive` is set —
+//    content-driven sync runs pass it, keeping the user's position clamped
+//    to the new result count instead of yanking it back to #1.
 //  - `step(delta)` moves the active match (browser-find semantics: wraps
 //    around; no-op on zero matches).
-//  - `clear()` resets everything (session switch / close).
+//  - `clear()` resets EVERYTHING, query included — the full-reset helper for
+//    tests and callers that genuinely want a blank slate. It is NOT the
+//    session-switch path: useSessionSearch drops results/counts/error/
+//    activeIndex with a targeted setState (keeping the query and the flags,
+//    so re-entering search shows the last query), and closing the search
+//    panel deliberately retains the query too.
 //
 // Selectors return a PRIMITIVE or a DIRECT store reference (results array,
 // counts Map, error object, the active match element) — never a freshly
@@ -32,6 +40,16 @@ export interface SearchParamsPatch {
   /** New inclusion set (an immutable replacement, never merged — build it
    *  from the current one before patching). */
   categories?: ReadonlySet<SearchCategory>
+}
+
+interface RunOptions {
+  /** Preserve the user's navigation position instead of resetting it to the
+   *  first match: the next activeIndex is the current one clamped to the new
+   *  result count. Content-driven sync runs pass this — a transcript
+   *  settling mid-browse must not yank "12 of 40" back to match 1; explicit
+   *  runs (Search button / Enter / a checkbox re-run) omit it and reset,
+   *  browser-find semantics. */
+  preserveActive?: boolean
 }
 
 interface SearchState {
@@ -53,7 +71,9 @@ interface SearchState {
 
 interface SearchActions {
   set: (patch: SearchParamsPatch) => void
-  run: (items: readonly DisplayItem[]) => void
+  run: (items: readonly DisplayItem[], opts?: RunOptions) => void
+  /** Full reset (query included) — the test/standalone reset helper. See the
+   *  module contract above for why session switch is NOT this action. */
   clear: () => void
   step: (delta: number) => void
 }
@@ -62,9 +82,13 @@ interface SearchActions {
 const ALL_CATEGORIES: ReadonlySet<SearchCategory> = new Set(SEARCH_CATEGORIES)
 
 /** Shared empty references so cleared/failed/zero-match runs keep one stable
- *  identity (the highlight memo and matchless consumers compare them). */
-const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map()
-const EMPTY_RESULTS: SearchMatch[] = []
+ *  identity (the highlight memo and matchless consumers compare them).
+ *  Exported as the single source EVERY results/counts drop path must reuse —
+ *  the session-change reset in useSessionSearch included: a locally allocated
+ *  `[]` / `new Map()` there would break reference stability across session
+ *  switches and churn the highlight memos. */
+export const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map()
+export const EMPTY_RESULTS: SearchMatch[] = []
 
 const initialState: SearchState = {
   query: '',
@@ -89,18 +113,28 @@ export const useSearchStore = create<SearchState & SearchActions>((set, get) => 
     // debounced content recompute whose run-signature no longer matches.
     set({ results: EMPTY_RESULTS, countsByItem: EMPTY_COUNTS, activeIndex: 0, error: null, ...patch }),
 
-  run: (items) => {
-    const { query, caseSensitive, regex, categories } = get()
+  run: (items, opts) => {
+    const { query, caseSensitive, regex, categories, activeIndex } = get()
     const outcome = runSearch(buildSearchCorpus(items), query, { caseSensitive, regex, categories })
+    // Navigation position: explicit runs reset to the first match (browser-
+    // find semantics — the user asked for a fresh search); a content-driven
+    // sync run preserves the position clamped to the new result count, so a
+    // streaming settle or a background re-scan does not yank the navigated
+    // match back to #1 (an out-of-range index collapses to the last match;
+    // a zero-match or failed run collapses to 0).
+    const nextActive =
+      opts?.preserveActive === true
+        ? Math.min(activeIndex, Math.max(outcome.ok ? outcome.matches.length - 1 : 0, 0))
+        : 0
     if (outcome.ok) {
       set({
         results: outcome.matches.length > 0 ? outcome.matches : EMPTY_RESULTS,
         countsByItem: outcome.countsByItem.size > 0 ? outcome.countsByItem : EMPTY_COUNTS,
         error: null,
-        activeIndex: 0,
+        activeIndex: nextActive,
       })
     } else {
-      set({ results: EMPTY_RESULTS, countsByItem: EMPTY_COUNTS, error: outcome.error, activeIndex: 0 })
+      set({ results: EMPTY_RESULTS, countsByItem: EMPTY_COUNTS, error: outcome.error, activeIndex: nextActive })
     }
   },
 

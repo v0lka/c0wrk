@@ -10,7 +10,8 @@ import { act, useMemo } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { SessionSearchContext, useSessionSearch, useSessionSearchApi, type SessionSearchApi } from './useSessionSearch'
-import { useSearchStore } from '@/stores/searchStore'
+import { EMPTY_COUNTS, EMPTY_RESULTS, useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 import { useChatStore, useSessionMessages, useSessionWorkUnits } from '@/stores/chatStore'
 import { groupMessages } from '@/lib/chatUtils'
 import type { ChatMessageUI } from '@/types/messages'
@@ -19,17 +20,30 @@ import { buildSearchHighlightIndex, type SearchRenderState } from '@/components/
 // --- Lazy-chunk gate ---------------------------------------------------------
 // The race tests need the DEFERRED run path (the re2js chunk "still loading"):
 // the mock swaps only searchEngineReady/preloadSearchEngine for a controllable
-// gate — every real matcher function stays.
+// gate — every real matcher function stays. `fail` turns the parked preload
+// into a REJECTION (a failed chunk fetch) for the typed engine-error tests.
 const engineGate = vi.hoisted(() => {
   const resolvers: Array<() => void> = []
+  const rejecters: Array<() => void> = []
   return {
     defer: false,
+    fail: false,
     releaseAll(): void {
       for (const resolve of resolvers.splice(0)) resolve()
+      for (const reject of rejecters.splice(0)) reject()
     },
-    /** Park one preload until releaseAll. */
+    /** Park one preload until releaseAll (or failAll). */
     park(): Promise<void> {
+      const gate = engineGate
+      if (gate.fail) {
+        return new Promise<void>((_resolve, reject) => rejecters.push(() => reject(new Error('chunk fetch failed'))))
+      }
       return new Promise<void>((resolve) => resolvers.push(resolve))
+    },
+    /** Release every parked preload as a FAILURE. */
+    failAll(): void {
+      engineGate.fail = true
+      engineGate.releaseAll()
     },
   }
 })
@@ -111,8 +125,10 @@ function renderProbe(sessionId: string | null): void {
 beforeEach(() => {
   vi.useFakeTimers()
   engineGate.defer = false
+  engineGate.fail = false
   engineGate.releaseAll()
   useSearchStore.getState().clear()
+  useInputModeStore.setState({ mode: 'search' })
   useChatStore.setState({ messages: {}, messageOrder: {} })
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -128,6 +144,7 @@ afterEach(() => {
   })
   container.remove()
   document.body.innerHTML = ''
+  useInputModeStore.setState({ mode: 'chat' })
   vi.useRealTimers()
 })
 
@@ -280,6 +297,158 @@ describe('useSessionSearch debounced content re-runs', () => {
     expect(s.error).toBeNull()
     expect(s.countsByItem.size).toBe(0)
   })
+
+  it('a content-driven re-run preserves the navigated match (no reset to #1)', () => {
+    seedTranscripts()
+    renderProbe('s2')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    act(() => {
+      capturedApi!.runNow()
+    })
+    act(() => {
+      useSearchStore.getState().step(1)
+    })
+    expect(useSearchStore.getState().activeIndex).toBe(1)
+
+    // Streaming content settles in-mode: the re-run grows the results but
+    // must NOT yank the navigation back to the first match — the sync run
+    // passes preserveActive (searchStore RunOptions), unlike an explicit run.
+    act(() => {
+      useChatStore.setState((s) => ({
+        messages: {
+          ...s.messages,
+          s2: { ...s.messages.s2!, b3: msg('s2', 'b3', 'assistant', 'tail findme three') },
+        },
+        messageOrder: { ...s.messageOrder, s2: ['b1', 'b2', 'b3'] },
+      }))
+    })
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    const s = useSearchStore.getState()
+    expect(s.results).toHaveLength(3)
+    expect(s.activeIndex).toBe(1)
+  })
+
+  it('a half-typed (never activated) query is not scanned by content changes', () => {
+    seedTranscripts()
+    renderProbe('s1')
+    // Type but never submit: the set contract drops the counter, and no
+    // content-driven run may scan the half-typed text in the background —
+    // the panel would promise results for a run the user never asked for.
+    act(() => {
+      useSearchStore.getState().set({ query: 'later findme' })
+    })
+    act(() => {
+      useChatStore.setState((s) => ({
+        messages: {
+          ...s.messages,
+          s1: { ...s.messages.s1!, a3: msg('s1', 'a3', 'assistant', 'later findme tail') },
+        },
+        messageOrder: { ...s.messageOrder, s1: ['a1', 'a2', 'a3'] },
+      }))
+    })
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    const s = useSearchStore.getState()
+    expect(s.results).toHaveLength(0)
+    expect(s.error).toBeNull()
+
+    // Submitting the typed query activates it — from now on content runs apply.
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().results).toHaveLength(1)
+    expect(useSearchStore.getState().results[0]!.itemKey).toBe('a3')
+  })
+})
+
+describe('useSessionSearch search-mode gating', () => {
+  it('content settling out of search mode does not run; entering the mode refreshes once', () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().results).toHaveLength(1)
+
+    // Leave search mode; matching content settles. The gated debounce must
+    // not scan in chat mode (a full scan over results nobody sees — and the
+    // store reset / ungated-latch flips a run would cause without a user
+    // trigger).
+    act(() => {
+      useInputModeStore.setState({ mode: 'chat' })
+    })
+    act(() => {
+      useChatStore.setState((s) => ({
+        messages: {
+          ...s.messages,
+          s1: { ...s.messages.s1!, a3: msg('s1', 'a3', 'assistant', 'later findme tail') },
+        },
+        messageOrder: { ...s.messageOrder, s1: ['a1', 'a2', 'a3'] },
+      }))
+    })
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(useSearchStore.getState().results).toHaveLength(1)
+
+    // Entering the mode refreshes ONCE: the settled content is scanned now
+    // (position preserved — still the first match), and no debounced run is
+    // pending afterwards (the re-arm timer would have fired into the gate).
+    act(() => {
+      useInputModeStore.setState({ mode: 'search' })
+    })
+    const s = useSearchStore.getState()
+    expect(s.results.map((m) => m.itemKey)).toEqual(['a1', 'a3'])
+    expect(s.activeIndex).toBe(0)
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(useSearchStore.getState().results).toHaveLength(2)
+  })
+
+  it('a failed engine chunk load surfaces the typed engine error in the store', async () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    engineGate.defer = true
+    engineGate.failAll()
+    act(() => {
+      capturedApi!.runNow()
+    })
+    // Deferred behind the chunk load: nothing has run or failed yet.
+    expect(useSearchStore.getState().error).toBeNull()
+    expect(useSearchStore.getState().results).toHaveLength(0)
+
+    // The chunk fetch fails: the typed error reaches the store (the panel's
+    // role="alert" row explains the dead counter), the run signature is
+    // cleared so a retry cannot be skipped.
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    const s = useSearchStore.getState()
+    expect(s.error?.code).toBe('engine_loading')
+    expect(s.error?.message.length).toBeGreaterThan(0)
+    expect(s.results).toHaveLength(0)
+
+    // Recovery: the next explicit run over the loaded engine clears the error.
+    engineGate.defer = false
+    engineGate.fail = false
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().error).toBeNull()
+    expect(useSearchStore.getState().results.map((m) => m.itemKey)).toEqual(['a1'])
+  })
 })
 
 describe('useSessionSearch session switches', () => {
@@ -337,6 +506,31 @@ describe('useSessionSearch session switches', () => {
     const s = useSearchStore.getState()
     expect(s.results).toHaveLength(0)
     expect(s.error).toBeNull()
+    expect(s.query).toBe('findme')
+  })
+
+  it('the switch reset reuses the shared empty references (no fresh allocations)', () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().results).toHaveLength(1)
+
+    act(() => {
+      root.render(<Probe sessionId="s2" />)
+    })
+
+    // The reset lands the store back on the EXPORTED stable-empty identities
+    // (searchStore's single source): a fresh `[]` / `new Map()` here would
+    // break reference stability across every session switch and churn the
+    // highlight memos — while the query scratch must survive untouched.
+    const s = useSearchStore.getState()
+    expect(s.results).toBe(EMPTY_RESULTS)
+    expect(s.countsByItem).toBe(EMPTY_COUNTS)
     expect(s.query).toBe('findme')
   })
 })
@@ -523,12 +717,17 @@ describe('useSessionSearch deferred runs (lazy engine chunk)', () => {
       useSearchStore.getState().set({ query: 'findme' })
     })
     engineGate.defer = true
-    // The debounce fires over s1's corpus; the preload parks.
+    // The query is activated by an explicit run whose engine load parks —
+    // content runs gate on that activation (submittedQueryRef), and the s1
+    // debounce would skip itself as redundant against the parked run's
+    // signature anyway. The parked runNow continuation is what races the
+    // session switch.
     act(() => {
-      vi.advanceTimersByTime(300)
+      capturedApi!.runNow()
     })
-    // Switch mid-load: the cleanup can no longer cancel the already-fired
-    // timer, so only the session guard can stop the stale continuation.
+    expect(useSearchStore.getState().results).toHaveLength(0)
+    // Switch mid-load: the cleanup can no longer cancel the in-flight
+    // continuation, so only the session guard can stop the stale landing.
     act(() => {
       root.render(<Probe sessionId="s2" />)
     })

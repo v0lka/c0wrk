@@ -29,11 +29,16 @@ import { getAskUserResolution, isResolved, parseAskUserQuestions } from '@/types
 import { isAutonomyDecisionData } from '@/types/events'
 import { autonomyDecisionVerdictLine } from '@/lib/autonomyDecision'
 import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
+import { NO_ARGS_TEXT_TOOLS } from '@/lib/noArgsTextTools'
 import { DIFF_PREVIEW_TOOLS, diffPreviewLines, hasDiffMarkers } from '@/lib/diffPreview'
-import { toolHeaderTitle } from '@/lib/toolCardTitles'
+import { toolHeaderTitle, baseToolName } from '@/lib/toolCardTitles'
+import { parseSegments, segmentMarkableText } from '@/lib/userMessageSegments'
 import { formatToolConfirmArgs } from '@/lib/toolConfirmText'
+import { prettyJsonOrRaw, formatGenericArgs } from '@/lib/toolCardExtractors'
 import { splitTurnWork } from '@/lib/turnWork'
 import { compileQuery, type SearchError } from './searchMatcher'
+import { projectMarkdownText } from './markdownPlainText'
+import { stripAnsiText } from './ansiText'
 
 // The shared matcher engine (lib/searchMatcher.ts) is this module's public
 // error/limit surface — re-exported so consumers keep importing them from
@@ -180,6 +185,66 @@ function field(id: string, text: string): SearchField | null {
   return text.length > 0 ? { id, text } : null
 }
 
+/** Corpus text of a field the transcript renders through the Markdown
+ *  component (user/assistant content, thought blocks, plan bodies,
+ *  plan/subagent descriptions): the DOM-visible plain-text projection
+ *  (lib/markdownPlainText.ts), not the raw source. Counting raw markdown
+ *  would promise matches on SYNTAX — link URLs, image alt/src, emoji
+ *  shortcodes, fence info strings — that no mark surface can ever
+ *  highlight. */
+function mdText(raw: string): string {
+  return projectMarkdownText(raw)
+}
+
+/** Tools whose finished body renders the stdout through the ANSI converter
+ *  (BashBody — the one corpus surface that arrives as markup): the DISPLAYED
+ *  text of BOTH branches (the ≤20-line ANSI-converted HTML and the
+ *  >20-line TruncatedContent plain text) is the ANSI-stripped projection
+ *  (lib/ansiText.ts — the shared stripper), so their `result` corpus field
+ *  counts the stripped text too — a match counted on raw escape bytes (an
+ *  `\x1b[…m` sequence) could never light a mark. */
+const ANSI_RESULT_TOOLS = new Set(['bash_exec', 'posh_exec'])
+
+
+/** MemoBody / MemoryBody write-cards (update_checklist, declare_step_complete,
+ *  store_fact): the finished body renders `result || <args payload>` — the
+ *  payload EXTRACTED from the args JSON (MemoBody: `content`, then
+ *  `todo_list`; MemoryBody: `content`) — so exactly one of the two texts can
+ *  ever be on screen, and the raw args JSON never renders anywhere. Mirror
+ *  the DIFF_PREVIEW_TOOLS status-aware pattern: when a result exists (the
+ *  normal case — "Fact stored with keywords…", "Checklist updated: N/M
+ *  done.") ONLY the result is corpus; the args-derived slice counts solely
+ *  while the result is empty/absent (the same truthiness the bodies apply,
+ *  `display = result || payload`), and never the raw JSON. */
+const ARGS_PAYLOAD_TOOLS: ReadonlySet<string> = new Set([
+  'store_fact', // MemoryBody (write op)
+  'update_checklist', // MemoBody
+  'declare_step_complete', // MemoBody
+])
+
+/** The args-derived payload slice MemoBody/MemoryBody display for a
+ *  ARGS_PAYLOAD_TOOLS call — the same extraction the bodies apply
+ *  (`parsedArgs ?? tryParse(args)`, then the first truthy string field),
+ *  so the corpus text is byte-identical to the rendered fallback. Empty
+ *  when the args carry no usable payload (the field is dropped then). */
+function argsPayloadSlice(baseName: string, item: Extract<DisplayItem, { kind: 'tool' }>): string {
+  let parsed = item.parsedArgs
+  if (!parsed) {
+    try {
+      const value: unknown = JSON.parse(item.args)
+      if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value as Record<string, unknown>
+    } catch { /* the bodies' tryParse yields undefined too */ }
+  }
+  if (!parsed) return ''
+  const content = typeof parsed.content === 'string' ? parsed.content : ''
+  // MemoryBody (store_fact): `result || parsed.content` — content only.
+  if (baseName === 'store_fact') return content
+  // MemoBody (update_checklist / declare_step_complete):
+  // `result || parsed.content || parsed.todo_list`.
+  const todoList = typeof parsed.todo_list === 'string' ? parsed.todo_list : ''
+  return content || todoList
+}
+
 /** Collects the non-empty text fields of one DisplayItem. Text-free kinds
  *  (step_finish, context_compaction) return []. Fields mirror what the
  *  renderer actually SHOWS inline (or reveals through its own collapsible) —
@@ -189,9 +254,30 @@ function field(id: string, text: string): SearchField | null {
  *  (routing service rows) is not part of the corpus. */
 export function extractFields(item: DisplayItem): SearchField[] {
   switch (item.kind) {
-    case 'user':
+    case 'user': {
+      // User content has TWO render paths (UserMessageContent): plain
+      // markdown when the text parses without /-refs or @file refs, and a
+      // MIXED path (verbatim text segments + ref/file chip labels in a
+      // whitespace-pre-wrap span) when it does. The corpus counts what the
+      // RENDERED path shows: the markdown projection for the plain path,
+      // the segment-markable join (lib/userMessageSegments — the same
+      // payloads the mixed path marks, chip labels normalized, '@' chrome
+      // excluded) for the mixed path. Counting the projection for a mixed
+      // message would promise matches on markdown syntax, emoji shortcodes
+      // or `@path#L…` spellings that no mark surface of the mixed path can
+      // ever light up.
+      const segments = parseSegments(item.message.content)
+      if (segments.some((s) => s.type !== 'text')) {
+        return collect([['content', segments.map(segmentMarkableText).join('')]])
+      }
+      return collect([['content', mdText(item.message.content)]])
+    }
     case 'assistant':
+      // Message content renders through the Markdown component — scan the
+      // DOM-visible projection (see mdText).
+      return collect([['content', mdText(item.message.content)]])
     case 'error':
+      // Error rows render the message as plain text (no markdown pipeline).
       return collect([['content', item.message.content]])
     case 'plan_review': {
       // The approval panel renders the plan body (message.content, markdown
@@ -202,7 +288,12 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // would promise matches nothing can ever light up.
       const md = item.message.metadata
       if (isResolved(md) || typeof md?.request_id !== 'string' || md.request_id.length === 0) return []
-      return collect([['content', item.message.content]])
+      // The pending panel also renders the runtime error line (a plain
+      // markable <p>, same as goal_proposal) when the RPC failed.
+      return collect([
+        ['content', mdText(item.message.content)],
+        ['error', typeof md?.error === 'string' ? md.error : ''],
+      ])
     }
     // Pending-action panels: each kind carries renderer-parity fields — a
     // counted match must always land on a mark the panel can show (see each
@@ -289,9 +380,14 @@ export function extractFields(item: DisplayItem): SearchField[] {
       ])
     }
     case 'service':
-      // Routing rows render their metadata chrome (domain/complexity), not
-      // content — only the other variants show the content text.
-      if (item.variant === 'routing') return []
+      // Fully-populated routing rows render their metadata chrome (the
+      // domain/complexity labels), not content — exactly the renderer's
+      // isRouting predicate (ServiceMessage: variant 'routing' AND a truthy
+      // metadata.domain AND a truthy metadata.complexity). A DEGRADED
+      // routing line (either field missing) falls back to the plain content
+      // text through SearchMarkText — its content is corpus like any other
+      // variant's.
+      if (item.variant === 'routing' && item.metadata?.domain && item.metadata?.complexity) return []
       return collect([['content', item.content]])
     case 'goal_suggestion': {
       // GoalSuggestionPanel parity: the reason line renders only on the PENDING
@@ -301,7 +397,13 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // never show (same gate as goal_proposal above).
       const md = item.message.metadata
       if (isResolved(md) || typeof md?.request_id !== 'string' || md.request_id.length === 0) return []
-      return collect([['reason', item.reason]])
+      // The pending panel also renders the runtime error line (a plain
+      // markable <p>, same shape as goal_proposal's slice) when the accept /
+      // decline RPC failed.
+      return collect([
+        ['reason', item.reason],
+        ['error', typeof md?.error === 'string' ? md.error : ''],
+      ])
     }
     case 'goal_verdict':
       // The card shows `reason || content` (the same fallback the renderer
@@ -310,17 +412,17 @@ export function extractFields(item: DisplayItem): SearchField[] {
       return collect([['content', item.message.content]])
     case 'thought':
       return collect([
-        ['content', item.content],
-        ['reasoning', item.reasoning ?? ''],
+        ['content', mdText(item.content)],
+        ['reasoning', mdText(item.reasoning ?? '')],
       ])
     case 'thought_group':
       return item.thoughts.flatMap((t, i) =>
         collect([
-          [`thoughts.${i}`, t.content],
-          [`thoughts.${i}.reasoning`, t.reasoning ?? ''],
+          [`thoughts.${i}`, mdText(t.content)],
+          [`thoughts.${i}.reasoning`, mdText(t.reasoning ?? '')],
         ]),
       )
-    case 'tool':
+    case 'tool': {
       // The header renders `verb: title` — the title is the arg-extracted
       // value (or a read_attachment's persisted name) and REAL rendered text,
       // marked in place through SearchMarkText in ToolCard's titleNode, so it
@@ -328,11 +430,19 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // map the card renders through). The verb, the icons and the MCP badge
       // stay chrome. The raw toolName never renders in the header, so it is
       // not a corpus field.
+      // The set gates key the SUFFIX-STRIPPED base name (lib/toolCardTitles
+      // baseToolName — the SAME function ToolCard keys): ` (cached)`/
+      // ` (batched)` are emission variants of the same call rendered through
+      // the ORIGINAL tool's config, so a raw-name gate test would let
+      // `write_file (cached)` bypass the diff gate and count its
+      // never-rendered args/result. toolHeaderTitle keeps the raw name —
+      // its resolver strips the same suffixes through the same function.
+      const baseName = baseToolName(item.toolName)
       // COMPACT no-body cards (delegate, declare_plan, …) render ONLY that
       // header title — headerTitle still enters the corpus for them, while
       // their never-rendered args/result stay out entirely (counting those
       // would promise a mark the card can never show).
-      if (COMPACT_NO_BODY_TOOLS.has(item.toolName)) {
+      if (COMPACT_NO_BODY_TOOLS.has(baseName)) {
         return collect([['headerTitle', toolHeaderTitle(item)]])
       }
       // Write/edit cards render a FILTERED diff preview of the result —
@@ -343,7 +453,7 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // awaiting-confirmation cards print the preview when hunk headers are
       // present and collapse to static "File updated" chrome otherwise;
       // running renders no text at all.
-      if (DIFF_PREVIEW_TOOLS.has(item.toolName)) {
+      if (DIFF_PREVIEW_TOOLS.has(baseName)) {
         const fields: Array<readonly [id: string, text: string]> = [
           ['headerTitle', toolHeaderTitle(item)],
         ]
@@ -355,25 +465,80 @@ export function extractFields(item: DisplayItem): SearchField[] {
         }
         return collect(fields)
       }
-      return collect([
+      // MemoBody / MemoryBody write-cards (see ARGS_PAYLOAD_TOOLS): the body
+      // shows `result || <args payload>` — count exactly the shown text under
+      // the SAME field id the body's highlight token carries ('result' with a
+      // result on screen, 'args' for the payload fallback), and never the
+      // raw args JSON.
+      if (ARGS_PAYLOAD_TOOLS.has(baseName)) {
+        const fields: Array<readonly [id: string, text: string]> = [
+          ['headerTitle', toolHeaderTitle(item)],
+        ]
+        const result = item.result ?? ''
+        if (item.status === 'running') {
+          // The body renders only its "Processing…"/"Accessing memory…"
+          // chrome while running — no payload, no result.
+        } else if (result.length > 0) {
+          fields.push(['result', result])
+        } else {
+          fields.push(['args', argsPayloadSlice(baseName, item)])
+        }
+        return collect(fields)
+      }
+      // Body cards whose body never renders the args JSON (ANSI/file/search/
+      // listing/fetch bodies show only the result; see lib/noArgsTextTools)
+      // and MCP-backed cards (arbitrary tool names, McpBody shows only the
+      // result) keep their args out of the corpus — the raw JSON never
+      // reaches the DOM, so counting it would promise an unmarkable match.
+      const isMcp = typeof item.source === 'string' && item.source.length > 0 && item.source !== 'core'
+      const fields: Array<readonly [id: string, text: string]> = [
         ['headerTitle', toolHeaderTitle(item)],
-        ['args', item.args],
-        ['result', item.result ?? ''],
-      ])
+      ]
+      // Everything else renders through GenericBody, whose args display is
+      // the shared `- key: value` projection (formatGenericArgs —
+      // lib/toolCardExtractors, the prettyJsonOrRaw pattern): the corpus
+      // counts exactly that projection, never the raw JSON (a match on JSON
+      // syntax does not exist in the projected display, and vice versa).
+      if (!NO_ARGS_TEXT_TOOLS.has(baseName) && !isMcp) fields.push(['args', formatGenericArgs(item.args, item.parsedArgs)])
+      // Status-symmetric with the branches above: a running card renders
+      // chrome only ("Processing…", "Writing…"), so it holds NO result
+      // field — the result arrives with the tool_result event, never while
+      // status is running. Today's events never carry one mid-flight (and
+      // field() drops the empty string anyway); the guard keeps the corpus
+      // honest if result streaming ever lands.
+      if (item.status !== 'running') {
+        const result = item.result ?? ''
+        // The counted result text must be the DISPLAYED text: an MCP card
+        // renders the pretty-printed JSON (the shared prettyJsonOrRaw —
+        // lib/toolCardExtractors), so the corpus counts exactly that
+        // projection, never the raw compact string (a match on one side of a
+        // pretty-format boundary does not exist on the other).
+        let resultText = result
+        if (isMcp) {
+          resultText = prettyJsonOrRaw(result)
+        } else if (ANSI_RESULT_TOOLS.has(baseName)) {
+          resultText = stripAnsiText(result)
+        }
+        fields.push(['result', resultText])
+      }
+      return collect(fields)
+    }
     case 'plan_step':
       return collect([
         ['title', item.title],
-        // The description renders in the expanded body (the collapsed state
-        // keeps it hover-tooltip-only, but the navigation latch expands the
-        // body before looking for the mark — a counted match can mount).
-        ['description', item.description ?? ''],
+        // The description renders in the expanded body through the Markdown
+        // component (the collapsed state keeps it hover-tooltip-only, but
+        // the navigation latch expands the body before looking for the
+        // mark — a counted match can mount).
+        ['description', mdText(item.description ?? '')],
         ['error', item.status === 'failed' ? (item.error ?? '') : ''],
       ])
     case 'subagent':
       // No 'title' field: the delegate header renders `Delegated: <stepId>`,
       // never the title — counting it would promise an unmarkable match.
+      // The description renders through the Markdown component (see mdText).
       return collect([
-        ['description', item.description ?? ''],
+        ['description', mdText(item.description ?? '')],
         ['error', item.status === 'failed' ? (item.error ?? '') : ''],
       ])
     case 'reflection':

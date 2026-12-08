@@ -107,14 +107,42 @@ describe('inputModeStore persistence', () => {
 })
 
 describe('inputModeStore search mode', () => {
-  it('accepts the search mode and persists it (the tab snapshot whitelist mirrors the union)', () => {
+  it('keeps search mode in memory only — the persisted snapshot records chat', () => {
     useInputModeStore.getState().setMode('search')
+    // In memory the mode stays 'search' (the panel is open for the session).
     expect(useInputModeStore.getState().mode).toBe('search')
 
+    // The persisted snapshot records 'chat': search is a session-local
+    // read overlay whose activation is a mode TRANSITION (the scan runs on
+    // the chat→search flip), so a restored 'search' would only reopen the
+    // panel chrome — stale query, no scan, a misleading "0 results" count.
+    // The tab system's IN-MEMORY snapshots keep the true mode for tab
+    // switches; only the localStorage round-trip loses it.
     const raw = localStorage.getItem(PERSIST_KEY)
     expect(raw).not.toBeNull()
     const parsed = JSON.parse(raw as string) as { state: { mode: string } }
-    expect(parsed.state.mode).toBe('search')
+    expect(parsed.state.mode).toBe('chat')
+  })
+
+  it('a legacy snapshot saved in search mode hydrates back as chat', () => {
+    // Older builds persisted the mode verbatim; the merge sanitizer must
+    // downgrade such a snapshot so a reload never opens a dead search panel.
+    localStorage.setItem(PERSIST_KEY, JSON.stringify({
+      state: {
+        mode: 'search',
+        height: 300,
+        collapsedHeight: 300,
+        isExpanded: false,
+        selectedModel: null,
+        selectedReasoning: null,
+        e2sEnabled: false,
+      },
+      version: 4,
+    }))
+    useInputModeStore.persist.rehydrate()
+    expect(useInputModeStore.getState().mode).toBe('chat')
+    // The other persisted fields still come through the merge.
+    expect(useInputModeStore.getState().height).toBe(300)
   })
 
   it('switches back to chat from search', () => {

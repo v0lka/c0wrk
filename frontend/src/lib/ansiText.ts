@@ -1,0 +1,82 @@
+// ANSI escape stripping — the one projection shared by BOTH sides of the
+// chat-search corpus contract for ANSI stdout (lib/chatSearch.ts counts the
+// stripped text; BashBody renders the stripped text in BOTH of its branches).
+//
+// Why a shared module: bash_exec / posh_exec results arrive as raw terminal
+// bytes with escape sequences. The ≤20-line branch renders through ansi_up
+// (escape bytes are consumed by the converter, so the DOM text is the
+// stripped text); before this module the >20-line branch rendered the RAW
+// bytes, so a query matching across an escape-sequence boundary was counted
+// by the stripped corpus yet had no markable text on screen (a dead match).
+// Stripping on both sides keeps the counted corpus text equal to the
+// displayed text in every branch.
+//
+// The stripper covers the escape classes a terminal session actually emits,
+// one pass each (the second byte of every class is disjoint, so the passes
+// never fight over the same sequence):
+//
+//  1. OSC-8 hyperlink wrappers (`\x1b]8;params;URI` … `\x1b]8;;`, each
+//     closed by BEL or ST) — the URI is an ATTRIBUTE of the ansi_up render
+//     (the <a> href), never DOM text, so only the wrappers are removed and
+//     the link text survives.
+//  2. Every other COMPLETE OSC (window title / notification sequences) —
+//     removed whole, terminator included.
+//  3. Complete CSI sequences (SGR colors, cursor moves) — the original pass.
+//  4. Charset-designation two-byte forms (`\x1b(B`, `\x1b)0`, `\x1b#8`) —
+//     ansi_up consumes the ESC + introducer + final byte for these too.
+//  5. TRUNCATED escape tails — an incomplete CSI, an unterminated OSC or a
+//     dangling lone ESC at end-of-input: the converter buffers such a packet
+//     as Incomplete and never displays any of it.
+//
+// Residual ansi_up quirks (documented divergence, both benign for counts):
+// the converter displays a few byte-level leftovers this stripper
+// deliberately removes — a colon-parameter SGR leaves `[38:2::…m` visible in
+// the ≤20-line branch, 2-byte ESC commands outside the designation class
+// (ESC 7 / ESC 8 cursor save/restore) leave a stray `7`/`8` there, and
+// stripped OSC payloads leave a bare `0;title`-style fragment. The contract
+// is the TERMINAL-VISIBLE text, not byte-parity with the converter's quirks:
+// those fragments are converter artifacts, not content, so the corpus (and
+// the >20-line branch) stays clean and the ≤20-line branch keeps its
+// pre-existing cosmetics.
+//
+// Pure lib module: no React, no stores.
+
+/** OSC-8 hyperlink wrappers — opener `\x1b]8;params;URI` and closer
+ *  `\x1b]8;;`, each terminated by BEL (\x07) or ST (\x1b\\). The link TEXT
+ *  between the wrappers is displayed text and must survive. */
+// eslint-disable-next-line no-control-regex -- ESC/BEL are the bytes these patterns exist to strip; the subject is tool stdout, never a user-supplied pattern
+const ANSI_OSC8_PATTERN = /\x1b\]8;[^\x07\x1b]*(?:\x1b\\|\x07)/g
+
+/** Every other complete OSC sequence — dropped whole (the payload is a
+ *  title/notification, never terminal content). */
+// eslint-disable-next-line no-control-regex -- ESC/BEL are the bytes these patterns exist to strip; the subject is tool stdout, never a user-supplied pattern
+const ANSI_OSC_PATTERN = /\x1b\][^\x07\x1b]*(?:\x1b\\|\x07)/g
+
+/** ANSI CSI escape sequences (SGR colors, cursor moves) — the same stripping
+ *  class the ansi_up converter applies before its text reaches the DOM. */
+// eslint-disable-next-line no-control-regex -- ESC is the byte this pattern exists to strip; the subject is tool stdout, never a user-supplied pattern
+const ANSI_CSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]/g
+
+/** Charset designations — ESC ( F / ESC ) F / ESC * F / ESC + F / ESC # F
+ *  (font selection, DEC line attributes); the final byte spans the printable
+ *  ASCII range. */
+// eslint-disable-next-line no-control-regex -- ESC is the byte this pattern exists to strip; the subject is tool stdout, never a user-supplied pattern
+const ANSI_CHARSET_PATTERN = /\x1b[#()*+][\x30-\x7e]/g
+
+/** Truncated escape tails at end-of-input: an incomplete CSI (params and/or
+ *  intermediates, no final byte), an unterminated OSC, or a dangling lone
+ *  ESC. ansi_up buffers all three as Incomplete and displays none of them. */
+// eslint-disable-next-line no-control-regex -- ESC is the byte this pattern exists to strip; the subject is tool stdout, never a user-supplied pattern
+const ANSI_TRUNCATED_TAIL_PATTERN = /\x1b(?:\[[0-?]*[ -/]*$|\][^\x07\x1b]*$|$)/g
+
+/** The terminal-visible text of `text`: every escape-sequence class above
+ *  removed (see the module docstring for the classes and the residual
+ *  ansi_up quirks). */
+export function stripAnsiText(text: string): string {
+  return text
+    .replace(ANSI_OSC8_PATTERN, '')
+    .replace(ANSI_OSC_PATTERN, '')
+    .replace(ANSI_CSI_PATTERN, '')
+    .replace(ANSI_CHARSET_PATTERN, '')
+    .replace(ANSI_TRUNCATED_TAIL_PATTERN, '')
+}

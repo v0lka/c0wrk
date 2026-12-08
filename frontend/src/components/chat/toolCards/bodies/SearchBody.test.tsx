@@ -188,4 +188,40 @@ describe('SearchBody', () => {
     await clickFirst()
     expect(fileViewerMock.openFile).toHaveBeenCalledWith('/ws/src/a.go')
   })
+
+  // The search-reveal latch must not weld the fold shut: an explicit "Show
+  // less" click clears the latch and collapses (same contract as
+  // GenericBody/TruncatedContent — the button used to disappear once a
+  // search navigation had landed on the card).
+  describe('search-reveal latch', () => {
+    const LONG_RESULT = Array.from({ length: 25 }, (_, i) => `/ws/src/f${i}.go:1:match ${i}`).join('\n')
+
+    const toggle = () => [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Show less' || b.textContent!.startsWith('Show all'),
+    )!
+
+    it('the search latch opens the fold; an explicit Show less collapses it again', async () => {
+      await render(makeProps({ toolName: 'ripgrep', result: LONG_RESULT, searchActive: true }))
+      // Latched open: all 25 entries, "Show less".
+      expect(links()).toHaveLength(25)
+      expect(toggle().textContent).toBe('Show less')
+      // The user collapses — the latch must clear, not win.
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(15)
+      expect(toggle().textContent).toBe('Show all (25 results)')
+      // And the button keeps working (expand again).
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(25)
+    })
+
+    it('a manual expand/collapse without search behaves as before', async () => {
+      await render(makeProps({ toolName: 'ripgrep', result: LONG_RESULT }))
+      expect(links()).toHaveLength(15)
+      expect(toggle().textContent).toBe('Show all (25 results)')
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(25)
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(15)
+    })
+  })
 })

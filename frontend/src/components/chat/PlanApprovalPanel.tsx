@@ -10,6 +10,7 @@ import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { Markdown } from '@/lib/markdownConfig'
 import { itemKeyOf } from '@/lib/chatSearch'
 import { useMarkdownSearchHighlight } from './SearchHighlightContext'
+import { FieldMarkedText } from './SearchMarkText'
 
 interface PlanApprovalPanelProps {
   item: Extract<DisplayItem, { kind: 'plan_review' }>
@@ -145,7 +146,10 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
       <div className="mt-1.5 space-y-1.5">
         {error && (
           <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2">
-            <p className="text-xs text-destructive">{error}</p>
+            {/* The corpus counts this 'error' field — it must render through
+                the mark surface (FieldMarkedText), or a counted match would
+                have nothing to light up (same shape as GoalProposalPanel). */}
+            <p className="text-xs text-destructive"><FieldMarkedText itemKey={itemKeyOf(item)} fieldId="error" text={error} /></p>
           </div>
         )}
         {item.message.content && (

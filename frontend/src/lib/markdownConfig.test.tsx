@@ -560,22 +560,35 @@ describe('Markdown search highlighting', () => {
     expect(markdownCacheStats()).toMatchObject({ misses: 1, hits: 1 })
 
     // Activating the highlight for the SAME content is a new key → one parse;
-    // repeats and later navigation hit their own entries.
+    // repeats hit their own entry.
     renderOnce('alpha beta alpha', tokenA).unmount()
     expect(markdownCacheStats().misses).toBe(2)
     renderOnce('alpha beta alpha', tokenA).unmount()
     expect(markdownCacheStats().hits).toBe(2)
+
+    // The ACTIVE-match holder (a rank ≥ 0 in the token) renders UNCACHED: its
+    // rank changes on every next/prev, and caching it would allocate an LRU
+    // entry per (document × rank) — churning the bounded cache until the
+    // stable entries fall out. Every landing is exactly one fresh parse, and
+    // the cache stats (and entries) stay frozen across the whole navigation.
+    const statsBeforeNav = markdownCacheStats()
     renderOnce('alpha beta alpha', tokenB).unmount()
-    expect(markdownCacheStats().misses).toBe(3)
+    renderOnce('alpha beta alpha', tokenB).unmount()
+    expect(markdownCacheStats()).toEqual(statsBeforeNav)
+    // The active mark still rendered through the uncached path.
+    // (DOM parity for the uncached branch is pinned by the plugin tests
+    // above — this suite asserts only the cache contract.)
+
+    // Back to the hit-only token: the stable entry SURVIVED the navigation —
+    // a message with matches re-parses only when its highlight state moves
+    // between cached states.
     renderOnce('alpha beta alpha', tokenA).unmount()
-    // tokenA entry still cached — a message with matches is re-parsed only
-    // when its highlight state actually changes.
-    expect(markdownCacheStats().hits).toBe(3)
+    expect(markdownCacheStats().hits).toBe(statsBeforeNav.hits + 1)
 
     // Back to no-highlight: the BASE entry is untouched (messages without
     // matches never re-parse, no matter how the search state churns).
     renderOnce('alpha beta alpha').unmount()
-    expect(markdownCacheStats()).toMatchObject({ misses: 3, hits: 4 })
+    expect(markdownCacheStats()).toMatchObject({ misses: 2, hits: statsBeforeNav.hits + 2 })
   })
 
   it('composes the cache key from variant + content + token', () => {

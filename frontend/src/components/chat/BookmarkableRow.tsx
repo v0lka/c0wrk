@@ -1,6 +1,5 @@
 import { bookmarkKey } from '@/lib/bookmarks'
-import { useSearchStore } from '@/stores/searchStore'
-import { useInputModeStore } from '@/stores/inputModeStore'
+import { useSearchRowAnnotations } from '@/hooks/useSearchReveal'
 import { BookmarkStar } from './BookmarkStar'
 import type { DisplayItem } from '@/types/messages'
 
@@ -24,20 +23,18 @@ import type { DisplayItem } from '@/types/messages'
  *    `results[activeIndex]`, moved by the wrap-around `step`) belongs to
  *    this item; the scroll side reveals its block via scrollToMatch.
  *
- * Both read through per-row BOOLEAN selectors — a primitive snapshot keeps
- * each row out of React's re-render path unless its own hit/active state
- * flips (the React 19 useSyncExternalStore reference-stability contract).
+ * Both annotations flow through {@link useSearchRowAnnotations} — per-row
+ * BOOLEAN store selectors (a primitive snapshot keeps each row out of React's
+ * re-render path unless its own hit/active state flips — the React 19
+ * useSyncExternalStore reference-stability contract) with the gated composite
+ * derived in a memo inside the hook.
  */
 export function BookmarkableRow({ item, content }: { item: DisplayItem; content: React.ReactNode }) {
   const key = bookmarkKey(item)
   // Annotations only render while the input area is in search mode — leaving
   // the mode clears the marks AND the row attributes (the same visibility
   // gate the transcript's SearchHighlightContext provider applies in ChatArea).
-  const searchVisible = useInputModeStore((s) => s.mode === 'search')
-  const hasHit = useSearchStore((s) => s.countsByItem.has(key))
-  const isActiveMatch = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === key)
-  const isSearchHit = searchVisible && hasHit
-  const isSearchActive = searchVisible && isActiveMatch
+  const { isSearchHit, isSearchActive } = useSearchRowAnnotations(key)
   return (
     <div
       data-bookmark-id={key}

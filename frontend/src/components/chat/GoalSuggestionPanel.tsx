@@ -9,7 +9,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useGoalStore } from '@/stores/goalStore'
 import { logger } from '@/lib/logger'
 import { itemKeyOf } from '@/lib/chatSearch'
-import { SearchMarkText } from './SearchMarkText'
+import { SearchMarkText, FieldMarkedText } from './SearchMarkText'
 import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 
 interface GoalSuggestionPanelProps {
@@ -123,7 +123,11 @@ export function GoalSuggestionPanel({ item }: GoalSuggestionPanelProps) {
       <div className="mt-1.5 space-y-1.5">
         {error && (
           <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2">
-            <p className="text-xs text-destructive">{error}</p>
+            {/* The corpus counts this 'error' field (the pending panel's
+                runtime error line, same shape as goal_proposal) — it must
+                render through the mark surface, or a counted match would
+                have nothing to light up. */}
+            <p className="text-xs text-destructive"><FieldMarkedText itemKey={itemKeyOf(item)} fieldId="error" text={error} /></p>
           </div>
         )}
 

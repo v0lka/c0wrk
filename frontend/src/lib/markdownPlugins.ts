@@ -10,8 +10,20 @@ import { common as lowlightCommon } from 'lowlight'
 import powershell from 'highlight.js/lib/languages/powershell'
 import rehypeExternalLinks from 'rehype-external-links'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
+import remarkGfm from 'remark-gfm'
+import remarkEmoji from 'remark-emoji'
+import remarkBreaks from 'remark-breaks'
 import { rehypeSearchMark, type SearchMarkOptions } from '@/lib/rehypeSearchMark'
 import type { PluggableList } from 'unified'
+
+/**
+ * The remark plugin list react-markdown renders with. Single source shared
+ * by the renderer (markdownConfig.tsx) and the chat-search plain-text
+ * projection (lib/markdownPlainText.ts) — the projection must parse through
+ * the SAME extensions so its text can never drift from what the DOM (and
+ * the search-mark plugin) actually shows.
+ */
+export const remarkPlugins: PluggableList = [remarkGfm, remarkEmoji, remarkBreaks]
 
 // Custom sanitize schema — extends default to allow highlight.js classes,
 // heading IDs, task list inputs, mermaid container styles, and the search

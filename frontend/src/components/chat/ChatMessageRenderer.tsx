@@ -110,7 +110,16 @@ function renderItem(item: DisplayItem, stickyUserMessage: boolean, bookmarkable:
     const star = bookmarkable ? <BookmarkStar item={item} /> : null
     const content = (
       <ErrorBoundary key={key} fallback={compactErrorFallback}>
-        <UserMessage item={item} sticky={stickyUserMessage} bookmarkStar={stickyUserMessage ? star : null} />
+        {/* `bare` = rendered without the BookmarkableRow wrapper: sticky rows
+            (a layout shell would break position:sticky) and non-bookmarkable
+            previews carry their own bookmark/search anchors; the wrapped
+            default stream leaves them to the wrapper. */}
+        <UserMessage
+          item={item}
+          sticky={stickyUserMessage}
+          bookmarkStar={stickyUserMessage ? star : null}
+          bare={!stickyUserMessage && !bookmarkable}
+        />
       </ErrorBoundary>
     )
     if (!bookmarkable) return content

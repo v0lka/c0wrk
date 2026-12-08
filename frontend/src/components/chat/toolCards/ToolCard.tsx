@@ -9,6 +9,7 @@ import type { DisplayItem } from '@/types/messages'
 import { useAttachmentName } from '@/stores/attachmentsStore'
 import { resolveSkillResourcePath } from '@/api/skills'
 import { resolveCardConfig } from './toolCardRegistry'
+import { baseToolName } from '@/lib/toolCardTitles'
 import { shellCommandMarkdown } from './shared/shellCommand'
 import { extractAttachmentId, extractFileLine, extractSkillName } from '@/lib/toolCardExtractors'
 import { FileLink } from './shared/FileLink'
@@ -140,9 +141,12 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   // own args, and cached calls carry the original tool's merged args. Older
   // persisted cached calls (hash-only args) resolve no path and render without
   // a link.
-  const baseToolName = isBatched ? item.toolName.replace(' (batched)', '') : isCached ? item.toolName.replace(' (cached)', '') : item.toolName
+  // The emission-suffix strip is the shared lib/toolCardTitles baseToolName —
+  // the same function the corpus's set gates key (lib/chatSearch), so the
+  // card's body parser and the corpus can never disagree on the base tool.
+  const baseTool = baseToolName(item.toolName)
   const isFileTool = ['write_file', 'edit_file', 'read_file', 'read_skill_resource',
-    'create_directory', 'delete_file', 'delete_directory', 'list_directory'].includes(baseToolName)
+    'create_directory', 'delete_file', 'delete_directory', 'list_directory'].includes(baseTool)
   const filePath = hint && isFileTool ? hint : undefined
   const fileLine = useMemo(
     () => (filePath ? extractFileLine(item.parsedArgs, item.args) : undefined),
@@ -162,16 +166,16 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   //     matching the historical behavior. Bodies share the same resolver
   //     (makeWorkspacePathResolver) so result-entry links behave identically.
   const skillName = useMemo(
-    () => (baseToolName === 'read_skill_resource' ? extractSkillName(item.parsedArgs, item.args) : undefined),
-    [baseToolName, item.parsedArgs, item.args],
+    () => (baseTool === 'read_skill_resource' ? extractSkillName(item.parsedArgs, item.args) : undefined),
+    [baseTool, item.parsedArgs, item.args],
   )
   const linkResolve = useMemo(() => {
     if (!isFileTool) return undefined
-    if (baseToolName === 'read_skill_resource') {
+    if (baseTool === 'read_skill_resource') {
       return (p: string) => (skillName ? resolveSkillResourcePath(skillName, p) : Promise.resolve(null))
     }
     return makeWorkspacePathResolver()
-  }, [isFileTool, baseToolName, skillName])
+  }, [isFileTool, baseTool, skillName])
 
   // fullText mirrors the visible title so the tooltip reveals exactly what the
   // header shows (verb + value) rather than a bare hint. This matters when
@@ -281,7 +285,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
       statusIcon={<StatusIcon status={item.status} errorKind={item.errorKind} />}
       badge={<>{cachedBadge}{batchedBadge}{mcpBadge}</>}
       headerExtra={<>{cacheRangeNode}{thumbNode}</>}
-      revealId={bookmarkKey(item)}
+      revealId={itemKey}
     >
       <Body
         parsedArgs={item.parsedArgs}
@@ -289,7 +293,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
         result={item.result}
         resultLen={item.resultLen}
         status={item.status}
-        toolName={baseToolName}
+        toolName={baseTool}
         resultHighlight={resultHighlight}
         argsHighlight={argsHighlight}
         searchActive={isSearchActive}

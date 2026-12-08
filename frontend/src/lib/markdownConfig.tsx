@@ -1,8 +1,5 @@
 import { isValidElement, memo, useEffect, useMemo, useState, type AnchorHTMLAttributes, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import remarkEmoji from 'remark-emoji'
-import remarkBreaks from 'remark-breaks'
 import { ImageOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { isLocalFileHref, isExternalUrl, parseLocalFileHref, candidateLinkPaths } from '@/lib/localFileLink'
@@ -13,11 +10,13 @@ import { resolveChatWorkspaceRoot } from '@/lib/chatWorkspaceRoot'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { MermaidBlock } from '@/components/chat/MermaidBlock'
 import { getMarkdownNode, markdownCacheKey } from './markdownCache'
-import { buildRehypePlugins } from './markdownPlugins'
+import { buildRehypePlugins, remarkPlugins } from './markdownPlugins'
 import { parseSearchHighlightToken } from './rehypeSearchMark'
-import type { PluggableList } from 'unified'
 
-const remarkPlugins: PluggableList = [remarkGfm, remarkEmoji, remarkBreaks]
+// The remark plugin list (gfm / emoji / breaks) lives in ./markdownPlugins
+// as the single source shared with the chat-search plain-text projection —
+// this file exports a component, so it must not also export non-components
+// without breaking React Fast Refresh.
 
 // The rehype pipeline (slug / highlight / external-links / optional search
 // marks / sanitize) and its sanitize schema live in ./markdownPlugins — this
@@ -361,21 +360,29 @@ export const Markdown = memo(
     // token, when active, extends the key so each highlight state parses once
     // (and token-less renders keep the base key — see markdownCacheKey).
     const key = markdownCacheKey({ content, baseFilePath, workspaceRoot, searchHighlight })
-    const body = getMarkdownNode(key, () => (
+    // The ACTIVE-match holder renders UNCACHED: its token carries this
+    // document's active-occurrence rank, which changes on every next/prev —
+    // caching it would allocate a fresh LRU entry per (document × rank) pair
+    // and churn the bounded cache until the stable entries fall out (every
+    // hit document would then re-parse when the search closes). Uncached, a
+    // navigation step costs exactly one fresh parse — the newly active
+    // document — and the LRU keeps only stable-state entries (token-less and
+    // hit-only tokens). The prop-level memo below bails while the token is
+    // unchanged, so a parked active document never re-parses either.
+    const markOptions = searchHighlight
+      ? parseSearchHighlightToken(searchHighlight) ?? undefined
+      : undefined
+    const holdsActiveMatch = (markOptions?.activeOccurrence ?? -1) >= 0
+    const renderNode = () => (
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
-        rehypePlugins={
-          searchHighlight
-            ? // Only computed on a cache miss: token → plugin settings for
-              // this parse (corrupt tokens degrade to the plain pipeline).
-              buildRehypePlugins(parseSearchHighlightToken(searchHighlight) ?? undefined)
-            : rehypePlugins
-        }
+        rehypePlugins={markOptions ? buildRehypePlugins(markOptions) : rehypePlugins}
         components={components}
       >
         {content}
       </ReactMarkdown>
-    ))
+    )
+    const body = holdsActiveMatch ? renderNode() : getMarkdownNode(key, renderNode)
     return (
       <div className={cn('prose prose-sm max-w-none', compact && 'prose-xs', className)}>
         {body}

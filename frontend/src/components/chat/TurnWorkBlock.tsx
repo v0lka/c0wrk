@@ -320,11 +320,32 @@ export const TurnWorkBlock = memo(function TurnWorkBlock({ live = false, cutBySt
   // re-using the same revealId.
   useEffect(() => {
     if (!revealId) return
-    for (const it of work) for (const key of anchorKeysWithDescendants(it)) turnWorkOwners.register(key, revealId)
+    for (const it of work) {
+      for (const key of anchorKeysWithDescendants(it)) {
+        // While this fold is OPEN its mounted plan/subagent cards own their
+        // children keys (child effects fire before this parent effect) and
+        // must KEEP them — stealing would break reveal in the live-turn state
+        // (fold open, card collapsed): the loop would "open" this
+        // already-open fold and dead-hop on the card's unmounted body instead
+        // of opening the card. While the fold is CLOSED it claims everything:
+        // its cards are unmounting (Radix Presence can keep one mounted a
+        // frame past this effect), and the steal parks the lingering card in
+        // the restore chain — its guarded unregister scrubs itself and leaves
+        // the fold owning, so the closed fold stays the complete reveal path
+        // (and a reopen rides the same chain back to the card's claim).
+        const current = turnWorkOwners.get(key)
+        if (isOpen && current !== undefined && current !== revealId) continue
+        turnWorkOwners.register(key, revealId)
+      }
+    }
     return () => {
       for (const it of work) for (const key of anchorKeysWithDescendants(it)) turnWorkOwners.unregister(key, revealId)
     }
-  }, [revealId, work])
+    // isOpen: closing the fold must leave it owning EVERY descendant key
+    // (its cards unmount — presence-lingering ones hand their claims back
+    // through the restore chain); reopening flips back to the live-owner
+    // skip, so a freshly mounted card keeps its children.
+  }, [revealId, work, isOpen])
 
   return (
     <CollapsibleBlock

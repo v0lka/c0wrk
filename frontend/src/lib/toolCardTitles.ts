@@ -37,6 +37,20 @@ export type TitleExtractor = (parsedArgs: Args, rawArgs: string) => string
 const CACHED_SUFFIX = ' (cached)'
 const BATCHED_SUFFIX = ' (batched)'
 
+/** The call's base tool name with a cached/batched emission suffix stripped —
+ *  the single shared strip for every keyed lookup (` (cached)` re-emissions
+ *  from tool_result_read / ` (batched)` batch sub-calls are emission variants
+ *  of the SAME call and render through the ORIGINAL tool). Card config
+ *  resolution (resolveCardConfig), body result parsing (ToolCard's toolName
+ *  prop) and the corpus's per-tool set gates (lib/chatSearch) all key this
+ *  base name; the header title keeps resolving the RAW name
+ *  (resolveTitleExtractor strips the same suffixes through this function). */
+export function baseToolName(toolName: string): string {
+  if (toolName.endsWith(CACHED_SUFFIX)) return toolName.slice(0, -CACHED_SUFFIX.length)
+  if (toolName.endsWith(BATCHED_SUFFIX)) return toolName.slice(0, -BATCHED_SUFFIX.length)
+  return toolName
+}
+
 // One shared closure for the two keys that render the same static title —
 // the identity test pins read_evidence and read_final_result to the SAME
 // function object (MEMORY_FINAL_CONFIG backs both card configs).
@@ -101,14 +115,11 @@ const TOOL_TITLE_EXTRACTORS_INDEXED: Record<string, TitleExtractor | undefined> 
  *  back to its own name. */
 export function resolveTitleExtractor(toolName: string, source?: string): TitleExtractor {
   if (source && source !== '' && source !== 'core') return () => toolName
-  // Handle batched tool results: strip " (batched)" and look up the original.
-  if (toolName.endsWith(BATCHED_SUFFIX)) {
-    const originalName = toolName.slice(0, -BATCHED_SUFFIX.length)
-    return TOOL_TITLE_EXTRACTORS_INDEXED[originalName] ?? (() => originalName)
-  }
-  // Handle cached tool results: strip " (cached)" and look up the original.
-  if (toolName.endsWith(CACHED_SUFFIX)) {
-    const originalName = toolName.slice(0, -CACHED_SUFFIX.length)
+  // Cached/batched variants resolve through their original tool (baseToolName
+  // strips the emission suffix), falling back to the original name itself for
+  // unknown tools.
+  const originalName = baseToolName(toolName)
+  if (originalName !== toolName) {
     return TOOL_TITLE_EXTRACTORS_INDEXED[originalName] ?? (() => originalName)
   }
   return TOOL_TITLE_EXTRACTORS_INDEXED[toolName] ?? (() => toolName)

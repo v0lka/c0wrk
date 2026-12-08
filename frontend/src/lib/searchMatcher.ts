@@ -96,13 +96,23 @@ let engine: SearchEngine | null = null
 let enginePromise: Promise<SearchEngine> | null = null
 
 /** Load the RE2 engine (idempotent). Resolves once `compileQuery` can
- *  compile; rejects only if the engine chunk fails to fetch. */
+ *  compile; rejects only if the engine chunk fails to fetch. A failed fetch
+ *  resets the memo, so the NEXT call retries the import — the rejection is
+ *  still delivered to every waiter of the failed attempt, but the search is
+ *  not disabled for the rest of the session (a transient network failure
+ *  recovers on the user's next Enter). */
 export function preloadSearchEngine(): Promise<SearchEngine> {
   if (engine !== null) return Promise.resolve(engine)
-  enginePromise ??= import('re2js').then((m) => {
-    engine = m.RE2JS
-    return m.RE2JS
-  })
+  enginePromise ??= import('re2js').then(
+    (m) => {
+      engine = m.RE2JS
+      return m.RE2JS
+    },
+    (e) => {
+      enginePromise = null
+      throw e
+    },
+  )
   return enginePromise
 }
 
@@ -111,14 +121,64 @@ export function searchEngineReady(): boolean {
   return engine !== null
 }
 
+/** The typed error for a FAILED engine-chunk load (a rejected preload — a
+ *  network/stale-deploy failure), as opposed to compileQuery's defensive
+ *  `engine_loading` outcome for the not-yet-loaded state. Callers that
+ *  awaited `preloadSearchEngine()` and caught its rejection surface this
+ *  through the search store, so the panel's `role="alert"` row explains the
+ *  dead counter instead of the failure staying silent. */
+export function engineLoadError(): SearchError {
+  return {
+    code: 'engine_loading',
+    message: 'The search engine failed to load — check your connection and run the search again.',
+  }
+}
+
 // Start the fetch as soon as this module evaluates — the first user query
-// is always seconds away.
-void preloadSearchEngine()
+// is always seconds away. The .catch only silences THIS floating promise
+// (a failed preload must not surface as an unhandled rejection on every app
+// boot — the classic stale-deploy chunk-404); the memoized enginePromise
+// itself stays untouched, so the next compileQuery/preload call retries the
+// import and surfaces its error through the typed engine_loading outcome.
+void preloadSearchEngine().catch(() => {})
 
 /** Escapes regex metacharacters so literal mode reuses the same engine
  *  (identical match sequences and index semantics in both modes). */
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+// --- Compiled-query memo ---
+//
+// The same query + flags compile over and over in production: every marked
+// render re-derives its matcher (SearchMarkText compiles per render; the
+// rehype plugin and the plain-text HTML marker compile per document) and the
+// corpus scan recompiles on every run. RE2 compilation is not free, so a
+// small bounded LRU memoizes the compiled outcome, keyed by ALL inputs
+// `compileQuery` reads — the query text and both flags. QueryOptions has no
+// other fields, and extra properties callers may carry on the options object
+// (the mark surfaces' `activeOccurrence`) do not affect the compiled result.
+// Repeated identical inputs return the SAME outcome object; eviction is only
+// ever a fallback to recompiling, which is deterministic in the key — a miss
+// degrades to the uncached behavior, never a wrong result.
+//
+// Only ok outcomes are memoized: `engine_loading` depends on engine state
+// (caching it would pin a transient "still loading" past the load), and
+// `invalid_regex` is a rare user-facing diagnostic whose re-derivation is
+// cheap.
+
+const COMPILE_CACHE_SIZE = 48
+const compileCache = new Map<string, CompileQueryOutcome>()
+
+function compileCacheKey(query: string, caseSensitive: boolean, regex: boolean): string {
+  // The flag suffix is fixed-width, so the key stays unambiguous even for a
+  // query that itself contains the separator.
+  return `${query}\u0000${caseSensitive ? '1' : '0'}${regex ? '1' : '0'}`
+}
+
+/** Compiled-query memo size (test observability). */
+export function compiledQueryCacheSize(): number {
+  return compileCache.size
 }
 
 /**
@@ -146,6 +206,16 @@ export function compileQuery(query: string, options: QueryOptions = {}): Compile
     }
   }
   const regexMode = options.regex === true
+  const caseSensitive = options.caseSensitive === true
+  const cacheKey = compileCacheKey(query, caseSensitive, regexMode)
+  const cached = compileCache.get(cacheKey)
+  if (cached !== undefined) {
+    // Map preserves insertion order: a delete+set refresh makes this key the
+    // most-recently-used, and the SAME outcome object comes back.
+    compileCache.delete(cacheKey)
+    compileCache.set(cacheKey, cached)
+    return cached
+  }
   const source = regexMode ? query : escapeRegExp(query)
   // Local alias: module-level `let` does not keep the null narrowing across
   // closure boundaries — the const does.
@@ -162,11 +232,17 @@ export function compileQuery(query: string, options: QueryOptions = {}): Compile
   }
   let pattern: CompiledPattern
   try {
-    pattern = re2.compile(source, options.caseSensitive === true ? 0 : re2.CASE_INSENSITIVE)
+    pattern = re2.compile(source, caseSensitive ? 0 : re2.CASE_INSENSITIVE)
   } catch (e) {
     return { ok: false, error: { code: 'invalid_regex', message: invalidRegexMessage(e, source, regexMode) } }
   }
-  return { ok: true, compiled: { scanner: (text: string) => createScanner(pattern, text) } }
+  const outcome: CompileQueryOutcome = { ok: true, compiled: { scanner: (text: string) => createScanner(pattern, text) } }
+  compileCache.set(cacheKey, outcome)
+  if (compileCache.size > COMPILE_CACHE_SIZE) {
+    const oldest = compileCache.keys().next().value
+    if (oldest !== undefined) compileCache.delete(oldest)
+  }
+  return outcome
 }
 
 /** The RE2-syntax note only fires when the pattern is a JS-valid regex the

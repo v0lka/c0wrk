@@ -68,6 +68,10 @@ export function resetMarkdownCache(): void {
  * key; when a search-highlight token is present it is appended too, so only
  * documents whose highlight state actually changed occupy a second cache
  * entry (a no-highlight render keeps the exact pre-feature key and hit path).
+ * The ACTIVE-match holder (a token whose activeOccurrence rank is ≥ 0) is
+ * deliberately NOT cached by the Markdown component — its rank changes on
+ * every next/prev and would churn this bounded LRU — so navigation ranks
+ * never occupy entries here (see lib/markdownConfig.tsx).
  */
 export function markdownCacheKey(parts: {
   content: string

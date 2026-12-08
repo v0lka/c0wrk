@@ -102,6 +102,24 @@ describe('BashBody — chat-search marks on the ANSI stdout branch', () => {
     }
   })
 
+  it('strips ANSI escapes on the >20-line path (the corpus text is what renders)', async () => {
+    setup()
+    try {
+      // The corpus counts the ANSI-stripped projection (lib/chatSearch
+      // ANSI_RESULT_TOOLS → lib/ansiText); before the shared stripper the
+      // long branch rendered the RAW bytes, so escape-spanning matches were
+      // counted but unmarkable. Both finished branches now display — and
+      // mark — the same stripped text.
+      const lines = Array.from({ length: 25 }, (_, i) => `\x1b[31mstep ${i}\x1b[0m npm`).join('\n')
+      await render(makeProps({ result: lines, resultHighlight: token('npm') }))
+      expect(container.querySelectorAll('mark[data-search-mark]')).toHaveLength(20)
+      expect(container.querySelector('pre')!.textContent).not.toContain('\x1b')
+      expect(container.querySelector('pre')!.textContent).toContain('step 0 npm')
+    } finally {
+      teardown()
+    }
+  })
+
   it('running status still short-circuits before any markup', async () => {
     setup()
     try {

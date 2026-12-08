@@ -165,4 +165,40 @@ describe('ListDirBody', () => {
     expect(links()).toHaveLength(20)
     expect(container.querySelector('button')?.textContent).toBe('Show all (25 entries)')
   })
+
+  // The search-reveal latch must not weld the fold shut: an explicit "Show
+  // less" click clears the latch and collapses (same contract as
+  // GenericBody/TruncatedContent — the button used to disappear once a
+  // search navigation had landed on the card).
+  describe('search-reveal latch', () => {
+    const LONG_RESULT = Array.from({ length: 25 }, (_, i) => `f${i}.md\tfile\t${i}`).join('\n')
+
+    const toggle = () => [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Show less' || b.textContent!.startsWith('Show all'),
+    )!
+
+    it('the search latch opens the fold; an explicit Show less collapses it again', async () => {
+      await render(makeProps({ args: '{"path":"/ws"}', result: LONG_RESULT, searchActive: true }))
+      // Latched open: all 25 entries, "Show less".
+      expect(links()).toHaveLength(25)
+      expect(toggle().textContent).toBe('Show less')
+      // The user collapses — the latch must clear, not win.
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(20)
+      expect(toggle().textContent).toBe('Show all (25 entries)')
+      // And the button keeps working (expand again).
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(25)
+    })
+
+    it('a manual expand/collapse without search behaves as before', async () => {
+      await render(makeProps({ args: '{"path":"/ws"}', result: LONG_RESULT }))
+      expect(links()).toHaveLength(20)
+      expect(toggle().textContent).toBe('Show all (25 entries)')
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(25)
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(20)
+    })
+  })
 })

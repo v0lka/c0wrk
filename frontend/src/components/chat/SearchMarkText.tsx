@@ -37,13 +37,27 @@ interface SearchMarkTextProps {
    *  renders plain text. Undefined covers call sites that forward an omitted
    *  optional prop (`searchHighlight?: string | null`). */
   token?: string | null
+  /** Cumulative match count of the markable texts rendered BEFORE this node
+   *  within ONE corpus field (default 0 — single-node fields). A partitioned
+   *  field (a mixed /-ref user message renders its single 'content' document
+   *  as several SearchMarkText nodes) hands each node the count of the
+   *  preceding nodes' matches, so the field's global activeOccurrence rank
+   *  translates into this node's LOCAL rank; without it every partitioned
+   *  node would number occurrences from zero — several nodes lighting an
+   *  active mark at once, or none. Offsets are computed with the same
+   *  compiled matcher (lib/rehypeSearchMark `countMatches`). */
+  activeOccurrenceOffset?: number
 }
 
-export function SearchMarkText({ text, token }: SearchMarkTextProps) {
+export function SearchMarkText({ text, token, activeOccurrenceOffset = 0 }: SearchMarkTextProps) {
   if (token == null || token.length === 0) return <>{text}</>
   const options = parseSearchHighlightToken(token)
   if (!options) return <>{text}</>
-  const segments = splitAtMatches(text, compileMatcher(options), options.activeOccurrence ?? -1)
+  // Translate the field's global active rank into this node's coordinates.
+  // No active rank at all (-1) stays -1 regardless of the offset.
+  const globalActive = options.activeOccurrence ?? -1
+  const localActive = globalActive < 0 ? -1 : globalActive - activeOccurrenceOffset
+  const segments = splitAtMatches(text, compileMatcher(options), localActive)
   if (segments.length === 1 && !segments[0]!.hit) return <>{text}</>
   return (
     <>

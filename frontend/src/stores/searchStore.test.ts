@@ -5,7 +5,7 @@
 import { beforeEach, describe, it, expect } from 'vitest'
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
 import { MAX_QUERY_LENGTH, SEARCH_CATEGORIES, type SearchCategory } from '@/lib/chatSearch'
-import { useSearchStore } from './searchStore'
+import { EMPTY_COUNTS, EMPTY_RESULTS, useSearchStore } from './searchStore'
 
 let seq = 0
 function msg(content: string, type: ChatMessageUI['type'] = 'user'): ChatMessageUI {
@@ -154,6 +154,38 @@ describe('run', () => {
     expect(s.results).toEqual([])
     expect(s.activeIndex).toBe(0)
   })
+
+  it('preserveActive keeps the navigated position on a same-size re-run', () => {
+    useSearchStore.getState().set({ query: 'answer' })
+    useSearchStore.getState().run(transcript())
+    useSearchStore.getState().step(2) // last of 3
+    expect(useSearchStore.getState().activeIndex).toBe(2)
+
+    useSearchStore.getState().run(transcript(), { preserveActive: true })
+    const s = useSearchStore.getState()
+    expect(s.results).toHaveLength(3)
+    expect(s.activeIndex).toBe(2)
+  })
+
+  it('preserveActive clamps to the new result count (shrunk / empty corpus)', () => {
+    useSearchStore.getState().set({ query: 'answer' })
+    useSearchStore.getState().run(transcript())
+    useSearchStore.getState().step(2)
+    expect(useSearchStore.getState().activeIndex).toBe(2)
+
+    // Shrunk corpus (no thought → 2 matches): the index collapses to the
+    // last match instead of pointing past the end.
+    useSearchStore.getState().run(
+      [user('the answer is forty-two'), assistant('the answer is forty-two, for real')],
+      { preserveActive: true },
+    )
+    expect(useSearchStore.getState().activeIndex).toBe(1)
+
+    // Empty corpus: the index collapses to 0 (nothing to point at).
+    useSearchStore.getState().run([], { preserveActive: true })
+    expect(useSearchStore.getState().activeIndex).toBe(0)
+    expect(useSearchStore.getState().results).toBe(EMPTY_RESULTS)
+  })
 })
 
 describe('step', () => {
@@ -206,5 +238,26 @@ describe('clear', () => {
     expect(s.countsByItem.size).toBe(0)
     expect(s.activeIndex).toBe(0)
     expect(s.error).toBeNull()
+  })
+})
+
+describe('stable empty identities', () => {
+  it('exports the shared empty references the store itself uses', () => {
+    // The exported constants ARE the store's empty state (the single source
+    // every drop path must reuse — the session-change reset in
+    // useSessionSearch included), so matchless consumers and highlight
+    // memos compare identical identities across every reset transition.
+    const s = useSearchStore.getState()
+    expect(s.results).toBe(EMPTY_RESULTS)
+    expect(s.countsByItem).toBe(EMPTY_COUNTS)
+
+    // A populated state drops back onto the SAME shared identities on the
+    // next param patch (the set contract) — no fresh allocations anywhere.
+    useSearchStore.getState().set({ query: 'answer' })
+    useSearchStore.getState().run(transcript())
+    expect(useSearchStore.getState().results.length).toBeGreaterThan(0)
+    useSearchStore.getState().set({ query: 'answer-next' })
+    expect(useSearchStore.getState().results).toBe(EMPTY_RESULTS)
+    expect(useSearchStore.getState().countsByItem).toBe(EMPTY_COUNTS)
   })
 })

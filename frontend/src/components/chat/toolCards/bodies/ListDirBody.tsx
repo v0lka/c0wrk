@@ -9,8 +9,12 @@ const MAX_ENTRIES = 20
 export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, result, status, searchActive }: ToolBodyProps) {
   const [showAll, setShowAll] = useState(false)
   // Search-reveal latch (see SearchBody): entries beyond the fold open when
-  // this card owns the active match. Per-line marks are not drawn (entry
-  // rows render link chips over truncated line text).
+  // this card owns the active match. The latch defers to an EXPLICIT user
+  // collapse — the "Show less" click clears it together with showAll — so
+  // the button keeps working after a search navigation landed here.
+  // Per-line marks are not drawn (entry rows render link chips over
+  // truncated line text) and no per-row cue exists: matches navigate
+  // card-level via the row-start fallback.
   const [revealed, setRevealed] = useState(false)
   useEffect(() => {
     if (searchActive) setRevealed(true)
@@ -62,13 +66,13 @@ export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, r
           </div>
         )
       })}
-      {hasMore && !entriesExpanded && (
+      {hasMore && (
         <button
-          onClick={(e) => { e.stopPropagation(); setShowAll(true) }}
+          onClick={(e) => { e.stopPropagation(); setRevealed(false); setShowAll(!entriesExpanded) }}
           className="text-xs text-muted-foreground hover:text-foreground hover:bg-accent/50 rounded px-1 py-0.5 mt-1 transition-colors"
-          title={`Show all ${entries.length} entries`}
+          title={entriesExpanded ? 'Collapse the entry list' : `Show all ${entries.length} entries`}
         >
-          Show all ({entries.length} entries)
+          {entriesExpanded ? 'Show less' : `Show all (${entries.length} entries)`}
         </button>
       )}
     </div>

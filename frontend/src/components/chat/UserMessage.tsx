@@ -1,10 +1,9 @@
-import { memo, useState, useEffect } from 'react'
+import { memo, useState } from 'react'
 import { Target, FileText, ImageIcon, Zap } from 'lucide-react'
 import type { DisplayItem } from '@/types/messages'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
 import { itemKeyOf } from '@/lib/chatSearch'
-import { useSearchStore } from '@/stores/searchStore'
-import { useInputModeStore } from '@/stores/inputModeStore'
+import { useSearchRevealLatch, useSearchRowAnnotations } from '@/hooks/useSearchReveal'
 import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
 import { UserMessageContent } from '@/components/chat/UserMessageContent'
 import { MessageFooter } from '@/components/chat/MessageFooter'
@@ -17,6 +16,16 @@ interface UserMessageProps {
   sticky?: boolean
   /** Bookmark star slot rendered inside the sticky floating row (left gutter). */
   bookmarkStar?: React.ReactNode
+  /**
+   * True when this message renders WITHOUT the BookmarkableRow wrapper
+   * (sticky pinned rows and bookmark-tooltip previews): the message div
+   * itself must carry the bookmark/search-row anchors. In the default chat
+   * stream the wrapper already carries them — duplicating them here would
+   * mean duplicate `closest('[data-bookmark-id]')` targets and doubled
+   * per-row store subscriptions (review 6a), so the anchors render here
+   * only when the wrapper is absent.
+   */
+  bare?: boolean
 }
 
 /**
@@ -86,7 +95,7 @@ function CollapsedMessageIndicators({
  * buttons in the session list — so the transition reads as a smooth fade rather
  * than a hard clip.
  */
-export const UserMessage = memo(function UserMessage({ item, sticky = false, bookmarkStar }: UserMessageProps) {
+export const UserMessage = memo(function UserMessage({ item, sticky = false, bookmarkStar, bare = false }: UserMessageProps) {
   const { content, timestamp, metadata } = item.message
   const meta = parseUserMessageMeta(metadata)
   const formattedTime = new Date(timestamp).toLocaleTimeString([], {
@@ -101,30 +110,35 @@ export const UserMessage = memo(function UserMessage({ item, sticky = false, boo
   // Markdown memo bails out when the derived token is unchanged.
   const itemKey = itemKeyOf(item)
   const contentHighlight = useMarkdownSearchHighlight(itemKey, 'content')
-  // Row annotations + navigation latch, mirroring BookmarkableRow: the sticky
-  // floating row IS this message's bookmark row (it carries data-bookmark-id
-  // below), and a counted match lives in the FULL content — invisible while
-  // the collapsed one-line preview truncates it. When navigation lands here,
-  // the message latches OPEN so the inline marks can mount (marks render only
-  // in the expanded state); leaving search mode clears rings and marks via
-  // the shared visibility gate.
-  const searchVisible = useInputModeStore((s) => s.mode === 'search')
-  const hasSearchHit = useSearchStore((s) => s.countsByItem.has(itemKey))
-  const isActiveMatch = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === itemKey)
-  const isSearchHit = searchVisible && hasSearchHit
-  const isSearchActive = searchVisible && isActiveMatch
-  useEffect(() => {
-    if (isSearchActive && !expanded) setExpanded(true)
-  }, [isSearchActive, expanded])
+  // Row annotations + navigation latch, mirroring BookmarkableRow (shared
+  // hooks). The STICKY floating row IS this message's bookmark row — it is
+  // rendered without the BookmarkableRow wrapper (a layout shell would break
+  // position:sticky), so it carries the anchors and the reveal latch itself:
+  // a counted match lives in the FULL content — invisible while the collapsed
+  // one-line preview truncates it — and when navigation lands here the
+  // message latches OPEN so the inline marks can mount (marks render only in
+  // the expanded state). The explicit collapse dismisses the latch — without
+  // it the enabled flip would re-fire the effect and instantly re-expand,
+  // welding the collapse shut while navigation sits on this message. Leaving
+  // search mode clears rings and marks via the shared visibility gate.
+  // Non-sticky renders are either wrapped in BookmarkableRow (the wrapper
+  // owns the anchors and the latch target) or bare tooltip previews (never
+  // navigation targets) — the latch stays sticky-only, and the annotations
+  // flow into the DOM only for the bare non-wrapper case.
+  const { isSearchHit, isSearchActive } = useSearchRowAnnotations(itemKey)
+  const { dismiss } = useSearchRevealLatch(itemKey, () => { setExpanded(true) }, {
+    gated: true,
+    enabled: sticky && !expanded,
+  })
 
   if (!sticky) {
     return (
       <div
         className="group flex justify-end"
         data-message-id={item.message.id}
-        data-bookmark-id={item.message.id}
-        data-search-hit={isSearchHit ? '' : undefined}
-        data-search-active={isSearchActive ? '' : undefined}
+        data-bookmark-id={bare ? item.message.id : undefined}
+        data-search-hit={bare && isSearchHit ? '' : undefined}
+        data-search-active={bare && isSearchActive ? '' : undefined}
       >
         <div className="relative flex flex-col gap-1 max-w-[80%] min-w-0">
           <div className="bg-secondary text-foreground rounded-2xl rounded-tr-sm px-4 py-2.5 w-full overflow-hidden min-w-0 break-words shrink-0">
@@ -143,7 +157,9 @@ export const UserMessage = memo(function UserMessage({ item, sticky = false, boo
   // the rich rendering (file/skill chips, markdown) is restored on expand.
   const previewText = content.replace(/\s+/g, ' ').trim()
 
-  const toggle = () => setExpanded((v) => !v)
+  // Dismiss the reveal latch on collapse (the explicit-collapse contract —
+  // see useSearchRevealLatch); expansion needs no extra handling.
+  const toggle = () => { if (expanded) dismiss(); setExpanded((v) => !v) }
   const handleClick = (e: React.MouseEvent) => {
     // Don't collapse when the user clicked an interactive descendant (file refs,
     // markdown links, the copy button) — let it perform its own action. Only
@@ -225,6 +241,7 @@ export const UserMessage = memo(function UserMessage({ item, sticky = false, boo
  */
 function userMessagePropsEqual(prev: UserMessageProps, next: UserMessageProps): boolean {
   if (prev.sticky !== next.sticky) return false
+  if (prev.bare !== next.bare) return false
   if (Boolean(prev.bookmarkStar) !== Boolean(next.bookmarkStar)) return false
   if (prev.item === next.item) return true
   return areDisplayItemsEqual(prev.item, next.item)

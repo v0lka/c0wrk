@@ -41,7 +41,7 @@ const REF_PATTERN = new RegExp(`(?:^|${REF_BOUNDARY_SPACE_SOURCE})${SLASH_REF_SO
  *
  * Extraction stays permissive and catalog-free (a plain `/word` is a
  * candidate ref regardless of catalog membership) so it can stay in sync
- * with the display splitter in userMessageSegments.ts; kind resolution and
+ * with the display splitter in lib/userMessageSegments.ts; kind resolution and
  * collision detection live in {@link partitionRefs}. `#` no longer has any
  * ref meaning — it is not extracted here (historical `#foo` text is just
  * text), and the `#` inside `@file#L20` anchors belongs to the file ref.

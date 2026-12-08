@@ -94,6 +94,12 @@ export function ChatScrollManager({
   // handleScroll keeps the writer's intent for such events instead. Armed by
   // every at-bottom-intent write; cleared when an event diverges from it.
   const lastWriteTopRef = useRef<number | null>(null)
+  // Monotonic generation of the chat-search match navigation. Every
+  // scrollToMatch call increments it; the mark-wait poll it starts captures
+  // its own generation and abandons silently once the counter has moved on —
+  // an expired poll must not yank the viewport to its (now outdated) anchor
+  // after a newer navigation landed.
+  const navGenerationRef = useRef(0)
   const [hasNewActivity, setHasNewActivity] = useState(false)
   // One-shot recheck at the END of a navigation-suppression window. A user
   // who scrolled to the bottom DURING the window and stopped there produces
@@ -106,6 +112,17 @@ export function ChatScrollManager({
   // the handler last recorded.
   const suppressExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const armSuppressExpiry = useCallback(() => {
+    // Every navigation source funnels through here (navigateTo,
+    // navigateToMark, and the oversized-block hook's navigations via
+    // onSuppressExtend — its ref writes bypass navigateTo/navigateToMark),
+    // so this is also the supersede point for any in-flight mark-wait poll
+    // (issue #5): a bookmark/step/block navigation landing while a poll
+    // waits must kill it — the poll's eventual mark would otherwise yank
+    // the viewport away from the newer navigation's target. (scrollToMatch
+    // itself bumps at entry, BEFORE its poll exists; and no poll's own
+    // landing is aborted by the bump here — every poll-exit path returns
+    // immediately after its navigateTo/navigateToMark call.)
+    navGenerationRef.current++
     if (suppressExpiryTimerRef.current !== null) clearTimeout(suppressExpiryTimerRef.current)
     suppressExpiryTimerRef.current = setTimeout(() => {
       suppressExpiryTimerRef.current = null
@@ -545,15 +562,14 @@ export function ChatScrollManager({
   const SEARCH_MARK_WAIT_MS = 2000
   useEffect(() => {
     const scrollToMatchFn = (key: string) => {
+      // Supersedes any in-flight navigation of this path: the mark-wait poll
+      // started below captures this generation and abandons silently once
+      // the counter has moved on.
+      const generation = ++navGenerationRef.current
       const viewport = viewportRef.current
       if (!viewport) return
 
       const landOnAnchor = (anchor: Element): void => {
-        const mark = anchor.querySelector('mark[data-search-mark="active"]')
-        if (mark) {
-          navigateToMark(mark)
-          return
-        }
         // Corpus early-out: the poll below exists to wait out an async
         // HIGHLIGHTED render (markdown re-parse, fold expansion) of a
         // document the search corpus says HOLDS matches for this item. When
@@ -565,23 +581,52 @@ export function ChatScrollManager({
           navigateTo(anchor)
           return
         }
-        // No mark yet — the item may host its own collapsible (tool card
-        // body); nudge it open (a no-op for anchor-less items) and poll for
-        // the highlighted render before falling back to the row start.
+        // No synchronous mark landing either: handleNavigate mutates the
+        // search store and calls this callback BEFORE React commits the
+        // re-render, so the DOM still holds the PREVIOUS occurrence's active
+        // mark — landing on it centers the old hit whenever prev/next stays
+        // inside one long row. The poll below runs after that commit and
+        // finds the NEW mark. The registry nudge opens an item-hosted
+        // collapsible (tool card body) the awaited mark may sit behind.
         collapsibleRegistry.get(key)?.(true)
         const deadline = Date.now() + SEARCH_MARK_WAIT_MS
         const poll = (): void => {
+          // A newer scrollToMatch superseded this poll: exit silently — no
+          // landing on the outdated anchor, no deadline fallback either.
+          if (navGenerationRef.current !== generation) return
           const vp = viewportRef.current
           // Session switch remounts the manager and swaps viewportRef — a
           // stale poll abandons instead of scrolling a detached node.
           if (!vp || vp !== viewport) return
           const a = findBookmarkAnchor(vp, key) ?? anchor
-          const m = a.querySelector('mark[data-search-mark="active"]')
-          if (m) {
+          // Prefer the LAST active mark in the row: surfaces that render one
+          // corpus field twice (a failed step's error — truncated header
+          // suffix + full body copy) mount two active marks, and the body
+          // copy is the intended landing (the header suffix clips under its
+          // truncate). Single-mark rows are unaffected.
+          const activeMarks = a.querySelectorAll('mark[data-search-mark="active"]')
+          const m = activeMarks.length > 0 ? activeMarks[activeMarks.length - 1] : null
+          // The `?? anchor` fallback above can hand back the CAPTURED anchor
+          // after its row unmounted mid-poll (the transcript re-rendered
+          // around the awaited highlighted render) — navigating a detached
+          // node (its zeroed rects, or the orphaned subtree's stale mark)
+          // scrolls against nothing and can jump the viewport to the top.
+          // Both nodes must be LIVE for a mark landing (issue #6); a detached
+          // pair falls through to the deadline, whose own isConnected guard
+          // abandons the landing.
+          if (m && m.isConnected && a.isConnected) {
             navigateToMark(m)
             return
           }
           if (Date.now() >= deadline) {
+            // The `?? anchor` fallback above can hand back the CAPTURED
+            // anchor after its row unmounted mid-poll (the transcript re-
+            // rendered around the awaited highlighted render) — navigateTo
+            // on a detached node scrolls against zeroed rects. A connected
+            // anchor (fresh or still mounted) lands as before; a detached
+            // one abandons: there is nothing on screen to scroll to, and a
+            // re-run re-navigates on its own.
+            if (!a.isConnected) return
             navigateTo(a)
             return
           }

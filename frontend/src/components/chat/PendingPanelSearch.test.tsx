@@ -12,6 +12,8 @@ import { AskUserPanel } from './AskUserPanel'
 import { StepLimitPrompt } from './StepLimitPrompt'
 import { ResumeActionPanel } from './ResumeActionPanel'
 import { GoalProposalPanel } from './GoalProposalPanel'
+import { PlanApprovalPanel } from './PlanApprovalPanel'
+import { GoalSuggestionPanel } from './GoalSuggestionPanel'
 import { SearchHighlightContext, type SearchRenderState } from './SearchHighlightContext'
 import { useSessionStore } from '@/stores/sessionStore'
 import { extractFields, itemKeyOf } from '@/lib/chatSearch'
@@ -159,5 +161,44 @@ describe('pending-action panels render a mark for every counted field', () => {
     const textarea = c.querySelector('textarea')
     expect(textarea?.value).toBe('tests pass')
     expect(textarea?.querySelectorAll('mark')).toHaveLength(0)
+  })
+
+  it('PlanApprovalPanel pending: the runtime error line marks (the counted field is markable)', () => {
+    const item = {
+      kind: 'plan_review',
+      message: { id: `pm-${++seq}`, sessionId: 's1', type: 'plan_review', content: '# Plan for npm workspaces', timestamp: seq, metadata: { request_id: 'r1', error: 'Failed to send approval response' } },
+    } as Extract<DisplayItem, { kind: 'plan_review' }>
+    const c = render(<PlanApprovalPanel item={item} />, stateFor(itemKeyOf(item), 'error', 'approval'))
+    expect(activeMarks(c)).toHaveLength(1)
+    expect(activeMarks(c)[0]!.textContent).toBe('approval')
+  })
+
+  it('PlanApprovalPanel pending: the plan body marks under its content field', () => {
+    const item = {
+      kind: 'plan_review',
+      message: { id: `pm-${++seq}`, sessionId: 's1', type: 'plan_review', content: '# Plan for npm workspaces', timestamp: seq, metadata: { request_id: 'r1', error: 'Failed to send approval response' } },
+    } as Extract<DisplayItem, { kind: 'plan_review' }>
+    const c = render(<PlanApprovalPanel item={item} />, stateFor(itemKeyOf(item), 'content', 'workspaces'))
+    expect(activeMarks(c)).toHaveLength(1)
+    expect(activeMarks(c)[0]!.textContent).toBe('workspaces')
+    // The non-targeted error line stays plain.
+    expect(c.textContent).toContain('Failed to send approval response')
+    expect(c.querySelectorAll('mark[data-search-mark]')).toHaveLength(1)
+  })
+
+  it('GoalSuggestionPanel pending: the runtime error line marks (same shape as goal_proposal)', () => {
+    const item = {
+      kind: 'goal_suggestion',
+      message: { id: `pm-${++seq}`, sessionId: 's1', type: 'goal_suggestion', content: 'suggest', timestamp: seq, metadata: { request_id: 'r1', error: 'Failed to enable goal mode' } },
+      reason: 'tests keep failing on npm ci',
+    } as unknown as Extract<DisplayItem, { kind: 'goal_suggestion' }>
+    const key = itemKeyOf(item)
+    // The error field is markable…
+    const c = render(<GoalSuggestionPanel item={item} />, stateFor(key, 'error', 'enable'))
+    expect(activeMarks(c)).toHaveLength(1)
+    expect(activeMarks(c)[0]!.textContent).toBe('enable')
+    // …and the non-targeted reason line stays plain (one mark total).
+    expect(c.textContent).toContain('tests keep failing on npm ci')
+    expect(c.querySelectorAll('mark[data-search-mark]')).toHaveLength(1)
   })
 })

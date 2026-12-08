@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
+import type { ReactNode } from 'react'
 import { ChevronDown, ChevronUp, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useSessionMessages, useSessionWorkUnits } from '@/stores/chatStore'
@@ -13,13 +14,11 @@ import {
   useSearchQuery,
   useSearchRegex,
   useSearchResults,
+  type SearchParamsPatch,
 } from '@/stores/searchStore'
 import { groupMessages } from '@/lib/chatUtils'
 import { SEARCH_CATEGORIES, type SearchCategory } from '@/lib/chatSearch'
 import type { DisplayItem } from '@/types/messages'
-
-/** Stable empty corpus for the integrated path (the hook owns the items). */
-const EMPTY_ITEMS: DisplayItem[] = []
 
 /** User-facing block-group labels, keyed by the FULL SearchCategory union —
  *  adding a category without a label fails to compile, so the checkbox row
@@ -52,24 +51,70 @@ interface SearchPanelProps {
  * SearchPanel — the input panel's search mode plate: find-in-conversation
  * over the ACTIVE session's transcript.
  *
+ * The file splits in two: the PUBLIC component decides WHICH corpus provider
+ * serves the scans, `SearchPanelControls` renders the controls + readout.
+ * Inside the transcript's provider tree the coordination hook owns the items
+ * (ChatArea → useSessionSearch) and the controls delegate to its api —
+ * `runNow` on the Search button / Enter, `step` (+ a `scrollToMatch` reveal
+ * of the newly active row) on prev/next. Outside it (the placeholder
+ * branches: empty or sessionless transcript) the coordination api is null
+ * and the controls are wrapped in {@link StandaloneSearchRunner}, whose
+ * fallback derives the corpus from the transcript stores and runs the store
+ * actions directly — searching an empty transcript there is a zero-result
+ * no-op either way. The split keeps the INTEGRATED panel from subscribing to
+ * the transcript stores at all: subscribing messages/workUnits in the
+ * controls re-rendered (and re-derived the grouping for) the whole panel on
+ * every streaming chunk, only to discard the values while an api exists.
+ *
  * State lives entirely in the transient searchStore (`useSearchStore`); this
  * component is only the controls + result readout. `set` patches the search
- * parameters without searching. The EXCEPTION is the block-type checkboxes:
- * they are filters, so toggling one patches the inclusion set AND re-runs
- * immediately (see `toggleType`). WHEN the other scans run is the
- * transcript-side coordination layer's job (hooks/useSessionSearch.ts,
- * mounted by ChatArea): this panel delegates to its api — `runNow` on the
- * Search button / Enter, `step` (+ a `scrollToMatch` reveal of the newly
- * active row) on prev/next — through SessionSearchContext. Outside the
- * transcript's provider tree (the placeholder branches: empty or sessionless
- * transcript) the context is null and the panel falls back to its own one-shot
- * derivation + store actions; searching an empty transcript there is a
- * zero-result no-op either way.
+ * parameters without searching. The EXCEPTION is every checkbox row (Match
+ * case, Regular expression and the block-type filters): they reshape the
+ * CURRENT result set, so toggling one patches its parameter AND re-runs
+ * immediately (see `setAndRerun`) — `set`'s contract drop would otherwise
+ * leave the counter at "0 results" for matches still on screen until the
+ * next Search press. WHEN the other scans run is the transcript-side
+ * coordination layer's job (hooks/useSessionSearch.ts, mounted by ChatArea).
  *
  * Session switches are handled by the coordination layer (results drop,
  * query + flags survive); this panel no longer resets anything itself.
  */
 export function SearchPanel({ sessionId, visible }: SearchPanelProps) {
+  const api = useSessionSearchApi()
+  const controls = <SearchPanelControls visible={visible} />
+  if (api !== null) return controls
+  return <StandaloneSearchRunner sessionId={sessionId}>{controls}</StandaloneSearchRunner>
+}
+
+// --- Standalone fallback (outside the transcript's provider tree) ----------
+
+/** The fallback corpus the standalone controls run their one-shot scans
+ *  against — derived by {@link StandaloneSearchRunner} on every transcript
+ *  change (a standalone mount sits on a placeholder branch, so the churn is
+ *  bounded by that branch's static content). */
+interface StandaloneSearch {
+  items: readonly DisplayItem[]
+}
+
+const StandaloneSearchContext = createContext<StandaloneSearch | null>(null)
+
+/**
+ * Owns the transcript-store subscription + the groupMessages derivation the
+ * fallback runs need, and publishes the corpus to the controls through
+ * context. Mounted ONLY when the coordination api is absent (see
+ * SearchPanel) — inside the transcript no provider mounts and the context
+ * stays at its null default, subscribing to nothing.
+ */
+function StandaloneSearchRunner({ sessionId, children }: { sessionId: string | null; children: ReactNode }) {
+  const messages = useSessionMessages(sessionId)
+  const workUnits = useSessionWorkUnits(sessionId)
+  const items = useMemo<DisplayItem[]>(() => groupMessages(messages, workUnits).items, [messages, workUnits])
+  const value = useMemo<StandaloneSearch>(() => ({ items }), [items])
+  return <StandaloneSearchContext.Provider value={value}>{children}</StandaloneSearchContext.Provider>
+}
+
+/** The controls + result readout (see SearchPanel for the split). */
+function SearchPanelControls({ visible }: { visible: boolean }) {
   const query = useSearchQuery()
   const caseSensitive = useSearchCaseSensitive()
   const regex = useSearchRegex()
@@ -86,20 +131,12 @@ export function SearchPanel({ sessionId, visible }: SearchPanelProps) {
     if (visible) inputRef.current?.focus()
   }, [visible])
 
-  // Fallback corpus derivation — used ONLY outside the SessionSearchContext
-  // (see the component docstring). Inside the transcript the coordination
-  // hook owns the items; deriving them here too would duplicate the
-  // grouping work on every store change.
   const api = useSessionSearchApi()
-  const messages = useSessionMessages(sessionId)
-  const workUnits = useSessionWorkUnits(sessionId)
+  // The fallback corpus — present only on a standalone mount (SearchPanel
+  // wraps the controls in the runner exactly when the api is null).
+  const standalone = useContext(StandaloneSearchContext)
 
   const run = useSearchStore((s) => s.run)
-
-  const items = useMemo<DisplayItem[]>(
-    () => (api ? EMPTY_ITEMS : groupMessages(messages, workUnits).items),
-    [api, messages, workUnits],
-  )
 
   const scrollToMatch = useChatScrollToMatch()
 
@@ -108,7 +145,8 @@ export function SearchPanel({ sessionId, visible }: SearchPanelProps) {
       api.runNow()
       return
     }
-    run(items)
+    // Standalone mount: scan the runner's derived corpus directly.
+    if (standalone) run(standalone.items)
   }
 
   /** Move the active match (browser-find wraparound) and reveal the row the
@@ -123,25 +161,41 @@ export function SearchPanel({ sessionId, visible }: SearchPanelProps) {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // An active IME composition (CJK input, dead keys): the keydown that
+    // CONFIRMS the composition candidate also reports key === 'Enter' —
+    // running the search on it would search mid-composition text and swallow
+    // the confirmation (matches the chat-path convention in
+    // FileTreeInlineInput / useChatEditor).
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'Enter') {
       e.preventDefault()
       handleSearch()
     }
   }
 
-  /** Toggle one block-type category and RE-RUN immediately: a checkbox is a
-   *  filter, not a search parameter — the result set is stale the moment the
-   *  inclusion set changes (the active match may have been filtered out;
-   *  `run` resets the active index to the first remaining match). Outside
-   *  the transcript's provider tree the standalone fallback runs directly. */
-  const toggleType = (category: SearchCategory, on: boolean) => {
+  /** Patch search parameters and RE-RUN immediately. A checkbox parameter is
+   *  a filter over the current result set, not a deferred one: `set` drops
+   *  the previous run's output by contract (stale the moment any parameter
+   *  changes), so the counter would sit at "0 results" for matches still on
+   *  screen until the next Search press. This covers the flag checkboxes
+   *  (Match case / Regular expression, via their onChange handlers) and the
+   *  block-type filters (toggleType). Outside the transcript's provider tree
+   *  the standalone fallback runs directly. */
+  const setAndRerun = (patch: SearchParamsPatch): void => {
     const store = useSearchStore.getState()
-    const next = new Set(store.categories)
+    store.set(patch)
+    if (api) api.runNow()
+    else if (standalone) store.run(standalone.items)
+  }
+
+  /** Toggle one block-type category: the result set is stale the moment the
+   *  inclusion set changes (the active match may have been filtered out;
+   *  `run` resets the active index to the first remaining match). */
+  const toggleType = (category: SearchCategory, on: boolean) => {
+    const next = new Set(useSearchStore.getState().categories)
     if (on) next.add(category)
     else next.delete(category)
-    store.set({ categories: next })
-    if (api) api.runNow()
-    else store.run(items)
+    setAndRerun({ categories: next })
   }
 
   const total = results.length
@@ -216,12 +270,16 @@ export function SearchPanel({ sessionId, visible }: SearchPanelProps) {
         </p>
       )}
 
+      {/* Match case / Regular expression — filters over the current result
+       *  set like the block-type row below: toggling either re-runs the
+       *  search immediately (see setAndRerun) instead of leaving the counter
+       *  dark until the next Search press. */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <label className="flex cursor-pointer items-center gap-1.5 select-none text-xs text-muted-foreground">
           <input
             type="checkbox"
             checked={caseSensitive}
-            onChange={(e) => useSearchStore.getState().set({ caseSensitive: e.target.checked })}
+            onChange={(e) => setAndRerun({ caseSensitive: e.target.checked })}
             className="h-3.5 w-3.5"
             aria-label="Match case"
             data-testid="search-match-case"
@@ -232,7 +290,7 @@ export function SearchPanel({ sessionId, visible }: SearchPanelProps) {
           <input
             type="checkbox"
             checked={regex}
-            onChange={(e) => useSearchStore.getState().set({ regex: e.target.checked })}
+            onChange={(e) => setAndRerun({ regex: e.target.checked })}
             className="h-3.5 w-3.5"
             aria-label="Regular expression"
             data-testid="search-regex"

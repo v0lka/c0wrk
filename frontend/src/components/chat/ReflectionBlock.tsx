@@ -1,10 +1,10 @@
-import { memo, useEffect } from 'react'
+import { memo } from 'react'
 import { AlertTriangle } from 'lucide-react'
-import { useSearchStore } from '@/stores/searchStore'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { bookmarkKey } from '@/lib/bookmarks'
 import { itemKeyOf } from '@/lib/chatSearch'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
+import { useSearchRevealLatch } from '@/hooks/useSearchReveal'
 import { SearchMarkText } from './SearchMarkText'
 import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 import { collapsibleRegistry } from './collapsibleRegistry'
@@ -18,15 +18,30 @@ const actionBadgeColors: Record<string, string> = {
   abort: 'bg-destructive/15 text-destructive border-destructive/30',
 }
 
+/** Whether a corpus field renders inside the Details collapsible. Enumerated
+ *  by EXCLUSION: `summary` and `suggestedAction` are the always-visible
+ *  header fields, every other reflection field is a Details field — rootCause
+ *  / failureAnalysis / actionPlan / reasoning plus the index-shaped
+ *  hypotheses.N. The reveal latch is scoped through this predicate: a match
+ *  in an always-visible field has nothing to open, so it must not pop the
+ *  Details collapsible open. Module-constant — the latch's store selector
+ *  captures it by identity (an inline closure would re-subscribe per render). */
+const isDetailsField = (fieldId: string): boolean =>
+  fieldId !== 'summary' && fieldId !== 'suggestedAction'
+
 export const ReflectionBlock = memo(function ReflectionBlock({ item }: { item: ReflectionItem }) {
   const { summary, suggestedAction, rootCause, failureAnalysis, actionPlan, reasoning, hypotheses, attempt, maxAttempts } = item
   const badgeColor = actionBadgeColors[suggestedAction] ?? 'bg-muted text-muted-foreground border-border'
-  const hasDetails = rootCause || actionPlan || failureAnalysis || reasoning || hypotheses.length > 0
+  // Boolean-coerced: it feeds the reveal latch's typed `enabled` option as
+  // well as the JSX gate below.
+  const hasDetails = !!(rootCause || actionPlan || failureAnalysis || reasoning || hypotheses.length > 0)
 
   // Chat search wiring: every corpus field of the reflection carries its
   // highlight token; the Details collapsible (where the detail fields render)
-  // latches open while the active match lives here, so a counted match can
-  // always mount its mark.
+  // latches open while the active match lives in one of THOSE fields (the
+  // matchesField scope — a summary/suggestedAction match is visible already
+  // and must not open the fold). The latch (shared hook) is hasDetails-aware
+  // — a summary-only reflection has no Details section to open.
   const key = itemKeyOf(item)
   const summaryHighlight = useMarkdownSearchHighlight(key, 'summary')
   const actionHighlight = useMarkdownSearchHighlight(key, 'suggestedAction')
@@ -34,10 +49,11 @@ export const ReflectionBlock = memo(function ReflectionBlock({ item }: { item: R
   const failureHighlight = useMarkdownSearchHighlight(key, 'failureAnalysis')
   const planHighlight = useMarkdownSearchHighlight(key, 'actionPlan')
   const reasoningHighlight = useMarkdownSearchHighlight(key, 'reasoning')
-  const isSearchActive = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === key)
-  useEffect(() => {
-    if (isSearchActive && hasDetails) collapsibleRegistry.get(bookmarkKey(item))?.(true)
-  }, [isSearchActive, hasDetails, item])
+  // `key` IS bookmarkKey(item) (the same id formula), so the reveal resolves
+  // the Details collapsible's own registration.
+  useSearchRevealLatch(key, () => {
+    collapsibleRegistry.get(key)?.(true)
+  }, { enabled: hasDetails, matchesField: isDetailsField })
 
   return (
     <div className="border-l-2 border-warning/60 rounded pl-3 py-2">

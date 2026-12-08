@@ -1,13 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { SearchMarkText } from '@/components/chat/SearchMarkText'
-
-function formatValue(v: unknown): string {
-  if (v === null || v === undefined) return String(v)
-  if (typeof v === 'string') return v
-  if (typeof v === 'object') return JSON.stringify(v)
-  return String(v)
-}
+import { formatGenericArgs } from '@/lib/toolCardExtractors'
 
 export const GenericBody = React.memo(function GenericBody({ args, parsedArgs, result, resultLen, resultHighlight, argsHighlight, searchActive }: ToolBodyProps) {
   const [showFull, setShowFull] = useState(false)
@@ -23,13 +17,11 @@ export const GenericBody = React.memo(function GenericBody({ args, parsedArgs, r
   const expanded = showFull || revealed
   const MAX_PREVIEW = 200
 
-  let formattedArgs = args
-  try {
-    const obj = parsedArgs ?? JSON.parse(args)
-    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-      formattedArgs = Object.entries(obj).map(([k, v]) => `- ${k}: ${formatValue(v)}`).join('\n')
-    }
-  } catch { /* use raw */ }
+  // The rendered args text — the shared `- key: value` projection
+  // (lib/toolCardExtractors), which the chat-search corpus counts as this
+  // card's 'args' field: one formatter on both sides, so a counted match
+  // always exists in the displayed text.
+  const formattedArgs = formatGenericArgs(args, parsedArgs)
 
   const isArgsLong = formattedArgs.length > MAX_PREVIEW || formattedArgs.includes('\n')
   const displayArgs = !expanded && isArgsLong ? formattedArgs.slice(0, MAX_PREVIEW) + '...' : formattedArgs

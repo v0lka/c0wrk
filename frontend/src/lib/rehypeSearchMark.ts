@@ -98,6 +98,30 @@ export function splitAtMatches(
   return segments
 }
 
+/**
+ * Count the matcher's occurrences in `value` — the same scan
+ * {@link splitAtMatches} runs (zero-length matches skipped by the shared
+ * scanner, MAX_SEARCH_MARKS cap) without building the segment list.
+ * Partitioned plain-text surfaces use it to translate a field's GLOBAL
+ * activeOccurrence rank into per-node local ranks: a mixed /-ref user
+ * message renders ONE corpus field ('content') as several SearchMarkText
+ * nodes, and the splitter numbers occurrences per call — without the
+ * cumulative pre-node counts every partitioned node would see the global
+ * rank in its own local numbering (several nodes lighting an "active" mark
+ * at once, or none). Exported next to the splitter so the offsets are
+ * always computed with the exact matcher the marks are drawn with.
+ */
+export function countMatches(value: string, matcher: CompiledQuery | null): number {
+  if (!matcher) return 0
+  let n = 0
+  const scan = matcher.scanner(value)
+  for (let m = scan.next(); m !== null; m = scan.next()) {
+    n++
+    if (n >= MAX_SEARCH_MARKS) break
+  }
+  return n
+}
+
 // --- Highlight token (cache-key payload) ---
 //
 // The `searchHighlight` prop of `Markdown` carries a token STRING encoding the

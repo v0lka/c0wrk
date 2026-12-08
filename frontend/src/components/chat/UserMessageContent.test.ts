@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseSegments } from './userMessageSegments'
+import { parseSegments } from '@/lib/userMessageSegments'
 import { resolveFileRefPath } from '@/lib/localFileLink'
 
 describe('parseSegments', () => {

@@ -7,9 +7,10 @@
 //   1. Reads the per-launch access token from the instance's config.yaml
 //      (web_access.token). The token is used for the single POST /api/login
 //      and is NEVER printed or written anywhere.
-//   2. Launches /usr/bin/chromium (headless, --ignore-certificate-errors for
-//      the sidecar's self-signed pair, throwaway profile) and connects over
-//      the CDP WebSocket (Node's native WebSocket — zero npm deps).
+//   2. Launches Chromium (headless, --ignore-certificate-errors for the
+//      sidecar's self-signed pair, throwaway profile) and connects over
+//      the CDP WebSocket (Node's native WebSocket — zero npm deps). The
+//      binary comes from CHROMIUM_BIN when set, /usr/bin/chromium otherwise.
 //   3. Opens the sidecar URL, logs in, waits for the SPA to boot and the
 //      transcript of the boot-default session to render.
 //   4. Picks a search term from the LONGEST rendered transcript block (the
@@ -26,11 +27,20 @@
 //
 // Usage:
 //   node frontend/scripts/verify-web-search.mjs \
-//     [--url https://192.168.23.2:8888] [--config ~/.c0wrk/config.yaml] \
+//     --url <sidecar-base-url> [--config ~/.c0wrk/config.yaml] \
 //     [--term "слово"] [--steps 6] [--out /tmp/dir] [--width 1600 --height 1000]
+//
+// --url is REQUIRED: the sidecar has no fixed default address (its bind
+// defaults to loopback and its port to auto), so a hardcoded default here
+// would point at some machine's private LAN. Read the live base URL from the
+// running app (Settings → Web Access) or your config.
 //
 // Output: <out>/report.json, <out>/step-NN.png, <out>/baseline.png and a
 // human-readable summary on stdout.
+//
+// Prerequisites, phase list and the exit-code gating criteria are documented
+// in specs/domains/frontend/chat-search.md («Verifying against a running
+// app (CDP rig)»).
 
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -44,7 +54,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const { values: args } = parseArgs({
   options: {
-    url: { type: 'string', default: 'https://192.168.23.2:8888' },
+    url: { type: 'string' },
     config: { type: 'string', default: path.join(os.homedir(), '.c0wrk', 'config.yaml') },
     term: { type: 'string' },
     'header-term': { type: 'string', default: 'tsx' },
@@ -54,6 +64,14 @@ const { values: args } = parseArgs({
     height: { type: 'string', default: '1000' },
   },
 })
+
+// No default URL: the sidecar's bind/port are operator configuration
+// (loopback + auto port by default), so a baked-in default would be some
+// private LAN address (exactly what this rig must not ship).
+if (!args.url) {
+  console.error('error: --url <base-url> is required — the web-access sidecar has no fixed default address (bind defaults to 127.0.0.1, port to auto). Read the live URL from the running app (Settings → Web Access).')
+  process.exit(2)
+}
 
 const BASE_URL = args.url.replace(/\/+$/, '')
 const MAX_STEPS = Math.max(1, parseInt(args.steps, 10) || 6)
@@ -85,11 +103,15 @@ function readWebAccessToken(configPath) {
 
 // --- chromium -----------------------------------------------------------------
 
+// CHROMIUM_BIN overrides the hard-coded Linux default (Nix/macOS/WSL installs
+// keep the binary elsewhere); unset keeps the documented /usr/bin/chromium.
+const CHROMIUM_BIN = process.env.CHROMIUM_BIN || '/usr/bin/chromium'
+
 function launchChromium() {
   const profile = path.join(outDir, 'chromium-profile')
   mkdirSync(profile, { recursive: true })
   const child = spawn(
-    '/usr/bin/chromium',
+    CHROMIUM_BIN,
     [
       '--headless=new',
       '--remote-debugging-port=0',
@@ -112,8 +134,22 @@ function launchChromium() {
       const m = buf.match(/DevTools listening on (ws:\/\/\S+)/)
       if (m) resolve({ child, wsUrl: m[1] })
     })
-    child.on('exit', (code) => reject(new Error(`chromium exited early (code ${code})`)))
-    const t = setTimeout(() => reject(new Error('chromium did not expose a DevTools endpoint within 20s')), 20_000)
+    child.on('exit', (code) => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        /* already gone */
+      }
+      reject(new Error(`chromium exited early (code ${code})`))
+    })
+    const t = setTimeout(() => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        /* already gone */
+      }
+      reject(new Error('chromium did not expose a DevTools endpoint within 20s'))
+    }, 20_000)
     t.unref?.()
   })
 }
@@ -300,6 +336,45 @@ const MEASURE = `() => {
   }
 }`
 
+// --- settle helpers -----------------------------------------------------------
+// Fixed sleeps before a measurement lose to a slow settle: the reveal chain
+// (fold → latch → body → mark → smooth scroll) or a content re-run on a
+// loaded transcript easily outlasts 350–700ms, and a mid-flight read records
+// DEAD/DRIFT for a healthy app (phase exits 1). Both helpers keep SAMPLING
+// the page function until the tracked value is still for three consecutive
+// readings ~200ms apart (~400ms of measured calm — two can land on an eased
+// animation's plateau), bounded by a deadline; the last reading is returned
+// either way. The same stillness policy the stepping phase uses.
+
+const SETTLE_INTERVAL_MS = 200
+const SETTLE_STABLE_READINGS = 3
+const SETTLE_DEADLINE_MS = 3000
+
+async function waitSettled(cdp, sessionId, fnSource, track) {
+  let last = null
+  let stable = 0
+  const deadline = Date.now() + SETTLE_DEADLINE_MS
+  for (;;) {
+    const m = await callPageFn(cdp, sessionId, fnSource)
+    const v = track(m)
+    stable = v !== null && v === last ? stable + 1 : 0
+    last = v
+    if (stable >= SETTLE_STABLE_READINGS - 1) return m
+    if (Date.now() > deadline) return m
+    await sleep(SETTLE_INTERVAL_MS)
+  }
+}
+
+/** Settle on the transcript scroll position — `fnSource` must expose
+ *  `scrollViewport.scrollTop` (MEASURE; HEADER_MEASURE carries the same
+ *  field). Returns the settled reading. */
+const waitScrollSettled = (cdp, sessionId, fnSource = MEASURE) =>
+  waitSettled(cdp, sessionId, fnSource, (m) => (m.scrollViewport ? m.scrollViewport.scrollTop : null))
+
+/** Settle on the results counter — TYPE_STATE readings. */
+const waitCountSettled = (cdp, sessionId, fnSource) =>
+  waitSettled(cdp, sessionId, fnSource, (m) => (typeof m.count === 'string' ? m.count : null))
+
 // --- main ----------------------------------------------------------------------
 
 const report = { url: BASE_URL, outDir, steps: [], warnings: [] }
@@ -391,23 +466,9 @@ try {
     const seen = new Set()
     for (let i = 1; i <= MAX_STEPS; i++) {
       await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-next"]')?.click()`)
-      // Wait until scroll stops moving (smooth scroll / reveal settle). Two
-      // equal consecutive samples (200ms apart) can land on an eased
-      // animation's plateau and record mid-flight geometry; require THREE —
-      // ~400ms of measured stillness — before treating the scroll as settled.
-      let lastScroll = null
-      let stableSamples = 0
-      const stableDeadline = Date.now() + 3000
-      for (;;) {
-        const m = await callPageFn(cdp, sessionId, MEASURE)
-        const s = m.scrollViewport ? m.scrollViewport.scrollTop : null
-        stableSamples = s !== null && s === lastScroll ? stableSamples + 1 : 0
-        if (stableSamples >= 2) break
-        lastScroll = s
-        if (Date.now() > stableDeadline) break
-        await sleep(200)
-      }
-      const m = await callPageFn(cdp, sessionId, MEASURE)
+      // Wait until scroll stops moving (smooth scroll / reveal settle) — the
+      // shared settle policy (see waitSettled above).
+      const m = await waitScrollSettled(cdp, sessionId)
       const file = path.join(outDir, `step-${String(i).padStart(2, '0')}.png`)
       await screenshot(cdp, sessionId, file)
       const inView =
@@ -498,22 +559,20 @@ try {
     const rowAllChecked = row.ids.length > 0 && row.checked.every(Boolean)
     const OVERLAP = `() => {
       const next = document.querySelector('[data-testid="search-next"]')
-      const expand = document.querySelector('[title="Expand"], [title="Collapse"]')
+      const expand = document.querySelector('[data-testid="input-expand-toggle"]')
       if (!next || !expand) return { nextFound: !!next, expandFound: !!expand }
       const a = next.getBoundingClientRect()
       const b = expand.getBoundingClientRect()
       const intersect = !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
       return { nextFound: true, expandFound: true, intersect, next: { right: Math.round(a.right), bottom: Math.round(a.bottom) }, expand: { left: Math.round(b.left), top: Math.round(b.top), right: Math.round(b.right), bottom: Math.round(b.bottom) } }
     }`
-    const before = await callPageFn(cdp, sessionId, TYPE_STATE)
+    const before = await waitCountSettled(cdp, sessionId, TYPE_STATE)
     const toggles = []
     for (const id of TYPE_IDS) {
       await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="${id}"]')?.click()`)
-      await sleep(350)
-      const off = await callPageFn(cdp, sessionId, TYPE_STATE)
+      const off = await waitCountSettled(cdp, sessionId, TYPE_STATE)
       await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="${id}"]')?.click()`)
-      await sleep(350)
-      const back = await callPageFn(cdp, sessionId, TYPE_STATE)
+      const back = await waitCountSettled(cdp, sessionId, TYPE_STATE)
       toggles.push({
         id,
         off: off.count,
@@ -543,33 +602,66 @@ try {
     )
 
     // --- [8/8] category-filter honesty (regression: dead matches) ---------------
-    // Uncheck reasoning + tools, then step through next: EVERY remaining match
-    // must land on a rendered inline mark. A step without a mark means the
-    // corpus counted text no surface can show (the plan_review regression:
+    // Turn reasoning + tools OFF, THEN step through next: every remaining
+    // match must land on a rendered inline mark. A step without a mark means
+    // the corpus counted text no surface can show (the plan_review regression:
     // resolved plan approvals counted their whole plan body while rendering a
-    // one-line chip — the first N matches were unreachable). Restores both
-    // checkboxes afterwards.
+    // one-line chip — the first N matches were unreachable). The checkboxes'
+    // exact pre-phase state is restored afterwards: each toggle clicks ONLY
+    // on a real state mismatch (a blind click TOGGLES — order-dependent), and
+    // the restore is judged against the state captured at phase entry, so the
+    // phase is independent of the checkbox states its neighbors leave behind
+    // (it used to click unconditionally AFTER its stepping loop — running the
+    // loop with the wrong categories, failing its own restore check on any
+    // healthy transcript, and leaking the OFF state into the next phase).
+    const CATEGORY_CHECKED = (id) => `() => document.querySelector('[data-testid="${id}"]')?.checked === true`
+    // Set one category checkbox to `want`: click only on a mismatch, then
+    // re-read to confirm the click took.
+    const setCategory = async (id, want) => {
+      if ((await callPageFn(cdp, sessionId, CATEGORY_CHECKED(id))) !== want) {
+        await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="${id}"]')?.click()`)
+      }
+      return (await callPageFn(cdp, sessionId, CATEGORY_CHECKED(id))) === want
+    }
+    const entryRow = await callPageFn(cdp, sessionId, ROW_STATE)
+    const entryChecked = Object.fromEntries((entryRow?.ids ?? []).map((id, i) => [id, entryRow.checked[i] === true]))
+    const entryCount = (await callPageFn(cdp, sessionId, TYPE_STATE))?.count ?? null
+    const toggledOff = []
+    for (const id of ['search-type-reasoning', 'search-type-tools']) {
+      toggledOff.push({ id, off: await setCategory(id, false) })
+    }
     const dead = []
+    // Fresh wrap set: the earlier stepping phase consumed its labels, and the
+    // [7/7] toggles reset the run to match 1 — reusing that set would stop
+    // this loop after ONE step (its first label is already in the old set).
+    const phaseSeen = new Set()
     for (let i = 1; i <= 10; i++) {
       await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-next"]')?.click()`)
-      await sleep(700)
-      const m = await callPageFn(cdp, sessionId, MEASURE)
+      const m = await waitScrollSettled(cdp, sessionId)
       if (!m.markFound) dead.push({ i, label: m.count })
-      if (m.count && seen.has(m.count)) break
-      if (m.count) seen.add(m.count)
+      if (m.count && phaseSeen.has(m.count)) break
+      if (m.count) phaseSeen.add(m.count)
     }
-    await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-type-reasoning"]')?.click()`)
-    await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-type-tools"]')?.click()`)
-    await sleep(400)
-    const restoredAfter8 = await callPageFn(cdp, sessionId, TYPE_STATE)
+    // Restore the pre-phase state (click only on a mismatch — a category that
+    // was already OFF at entry stays OFF), then let the debounced re-scan
+    // settle and compare the count against the entry measurement.
+    const restored = {}
+    for (const id of Object.keys(entryChecked)) {
+      restored[id] = await setCategory(id, entryChecked[id])
+    }
+    const restoredAfter8 = await waitCountSettled(cdp, sessionId, TYPE_STATE)
+    const restoreMisses = Object.keys(entryChecked).filter((id) => !restored[id])
+    const restoredExactly = restoreMisses.length === 0 && restoredAfter8.count === entryCount
     report.categoryHonesty = {
+      toggledOff,
       deadSteps: dead,
       allLandOnMarks: dead.length === 0,
-      restoredExactly: restoredAfter8.count === before.count,
+      restoredExactly,
+      restored,
     }
     console.log(
       `[8/8] reasoning+tools off, 10 next steps: ${dead.length === 0 ? 'every step landed on a mark' : `DEAD steps: ${dead.map((d) => `#${d.i} (${d.label})`).join(', ')}`}` +
-        ` | restored: ${restoredAfter8.count === before.count ? 'yes' : 'NO'}`,
+        ` | restored to entry state: ${restoredExactly ? 'yes' : `NO${restoreMisses.length ? ` (${restoreMisses.join(', ')})` : ''}`}`,
     )
 
     // --- [9/9] tool-header honesty (regression: header titles unsearchable) -----
@@ -581,41 +673,66 @@ try {
     const HEADER_MEASURE = `() => {
       const mark = document.querySelector('mark[data-search-mark="active"]')
       const count = document.querySelector('[data-testid="search-results-count"]')?.textContent ?? null
-      if (!mark) return { markFound: false, count }
+      let vp = null
+      let n = document.querySelector('[data-search-active]')
+      while (n && !(n.scrollHeight > n.clientHeight + 4)) n = n.parentElement
+      if (n) vp = { scrollTop: Math.round(n.scrollTop), clientHeight: n.clientHeight, scrollHeight: n.scrollHeight }
+      if (!mark) return { markFound: false, count, scrollViewport: vp }
       const ancestry = []
       let el = mark.parentElement
       for (let i = 0; i < 3 && el; i++) {
         ancestry.push(el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className ? '.' + el.className.split(' ').slice(0, 3).join('.') : ''))
         el = el.parentElement
       }
-      return { markFound: true, count, inTruncateHeader: !!mark.closest('.truncate'), ancestry }
+      return { markFound: true, count, inTruncateHeader: !!mark.closest('.truncate'), ancestry, scrollViewport: vp }
     }`
     const headerTerm = args['header-term']
     if (await callPageFn(cdp, sessionId, TYPE_AND_RUN, [headerTerm])) {
       await pollPage(cdp, sessionId, `() => { const c = document.querySelector('[data-testid="search-results-count"]'); return !!c && /\\d/.test(c.textContent) }`, [], 10_000)
+      // A term with zero matches keeps prev/next disabled — stepping would
+      // record five "mark not found" no-ops and fail a healthy run. Detect
+      // it from the counter ("0 results" carries a digit too, so the poll
+      // alone cannot) and skip the stepping phase instead.
+      const headerState = await callPageFn(cdp, sessionId, READ_STATE)
+      const headerCount = parseInt(/(\d+)/.exec(headerState.count ?? '')?.[1] ?? '0', 10)
       const headerDead = []
-      for (let i = 1; i <= 5; i++) {
-        await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-next"]')?.click()`)
-        await sleep(700)
-        const m = await callPageFn(cdp, sessionId, HEADER_MEASURE)
-        if (!m.markFound) headerDead.push({ i, label: m.count })
+      let headerFile = null
+      if (headerCount === 0) {
+        report.warnings.push(
+          `header-term "${headerTerm}" has 0 results in this transcript — [9/9] stepping skipped (pass a --header-term the transcript contains)`,
+        )
+      } else {
+        for (let i = 1; i <= 5; i++) {
+          await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-next"]')?.click()`)
+          const m = await waitScrollSettled(cdp, sessionId, HEADER_MEASURE)
+          if (!m.markFound) headerDead.push({ i, label: m.count })
+        }
+        headerFile = path.join(outDir, 'header-term.png')
+        await screenshot(cdp, sessionId, headerFile)
       }
-      const headerFile = path.join(outDir, 'header-term.png')
-      await screenshot(cdp, sessionId, headerFile)
       // Restore the primary term so the rig never leaves the app on "tsx".
       await callPageFn(cdp, sessionId, TYPE_AND_RUN, [pick.term])
       await pollPage(cdp, sessionId, `() => { const c = document.querySelector('[data-testid="search-results-count"]'); return !!c && /\\d/.test(c.textContent) }`, [], 10_000)
-      const restoredAfter9 = await callPageFn(cdp, sessionId, TYPE_STATE)
-      report.headerSearch = {
-        term: headerTerm,
-        deadSteps: headerDead,
-        allLandOnMarks: headerDead.length === 0,
-        restoredExactly: restoredAfter9.count === before.count,
-        file: path.basename(headerFile),
-      }
+      const restoredAfter9 = await waitCountSettled(cdp, sessionId, TYPE_STATE)
+      report.headerSearch = headerFile
+        ? {
+            term: headerTerm,
+            deadSteps: headerDead,
+            allLandOnMarks: headerDead.length === 0,
+            restoredExactly: restoredAfter9.count === before.count,
+            file: path.basename(headerFile),
+          }
+        : {
+            term: headerTerm,
+            skipped: 'no matches',
+            restoredExactly: restoredAfter9.count === before.count,
+          }
       console.log(
-        `[9/9] header term "${headerTerm}", 5 next steps: ${headerDead.length === 0 ? 'every step landed on a mark' : `DEAD steps: ${headerDead.map((d) => `#${d.i} (${d.label})`).join(', ')}`}` +
-          ` | restored primary term: ${restoredAfter9.count === before.count ? 'yes' : 'NO'}`,
+        headerFile
+          ? `[9/9] header term "${headerTerm}", 5 next steps: ${headerDead.length === 0 ? 'every step landed on a mark' : `DEAD steps: ${headerDead.map((d) => `#${d.i} (${d.label})`).join(', ')}`}` +
+              ` | restored primary term: ${restoredAfter9.count === before.count ? 'yes' : 'NO'}`
+          : `[9/9] header term "${headerTerm}": 0 results — stepping skipped` +
+              ` | restored primary term: ${restoredAfter9.count === before.count ? 'yes' : 'NO'}`,
       )
     } else {
       report.warnings.push(`header-term search "${headerTerm}" could not run (search input missing)`)
@@ -645,8 +762,39 @@ console.log(
       ? `\ncategory honesty: ${report.categoryHonesty.allLandOnMarks ? 'every step lands on a mark' : `DEAD steps: ${report.categoryHonesty.deadSteps.map((d) => `#${d.i}`).join(', ')}`}, restored: ${report.categoryHonesty.restoredExactly ? 'yes' : 'NO'}`
       : '') +
     (report.headerSearch
-      ? `\nheader search: term "${report.headerSearch.term}", ${report.headerSearch.allLandOnMarks ? 'every step lands on a mark' : `DEAD steps: ${report.headerSearch.deadSteps.map((d) => `#${d.i}`).join(', ')}`}, restored primary term: ${report.headerSearch.restoredExactly ? 'yes' : 'NO'}`
+      ? report.headerSearch.skipped
+        ? `\nheader search: term "${report.headerSearch.term}" skipped (${report.headerSearch.skipped})`
+        : `\nheader search: term "${report.headerSearch.term}", ${report.headerSearch.allLandOnMarks ? 'every step lands on a mark' : `DEAD steps: ${report.headerSearch.deadSteps.map((d) => `#${d.i}`).join(', ')}`}, restored primary term: ${report.headerSearch.restoredExactly ? 'yes' : 'NO'}`
       : '') +
     `\nfull report: ${path.join(outDir, 'report.json')}`,
 )
-if (report.error) process.exitCode = 1
+// A completed-but-failed run is a FAILED run: every criterion this rig
+// exists to watch must turn the exit code non-zero so CI and scripted runs
+// see the regression — report.json and the summary above stay the
+// diagnostic record. Gated: any run error; an active mark outside the
+// viewport on any step; a dead category/header navigation step; checkbox-row
+// drift (the search-type-* row incomplete or not all checked); the next/prev
+// cluster intersecting the input expand/collapse button (or the buttons
+// going missing); an unrestored count after ANY phase's toggles; and zero
+// separability on a transcript that had matches at all (no checkbox affects
+// the counter — a wiring regression; a SINGLE silent toggle may be
+// legitimately data-dependent — a category with no matches in this
+// transcript — so only the all-silent case fails).
+const categoryDead = report.categoryHonesty ? report.categoryHonesty.deadSteps.length : 0
+const headerDead = report.headerSearch && report.headerSearch.deadSteps ? report.headerSearch.deadSteps.length : 0
+const types = report.typeToggle
+const runCount = parseInt(/(\d+)/.exec(report.run?.count ?? '')?.[1] ?? '0', 10)
+const typesFail =
+  types &&
+  (!types.row.allPresent ||
+    !types.row.allChecked ||
+    types.nextButtonOverlapped === true ||
+    !types.overlap?.expandFound ||
+    !types.overlap?.nextFound ||
+    !types.allRestoredExactly ||
+    !types.toggles.every((t) => t.restoredExactly) ||
+    (runCount > 0 && types.separableCount === 0))
+const restoredFail =
+  (report.categoryHonesty && report.categoryHonesty.restoredExactly !== true) ||
+  (report.headerSearch && report.headerSearch.restoredExactly !== true)
+if (report.error || bad.length > 0 || categoryDead > 0 || headerDead > 0 || typesFail || restoredFail) process.exitCode = 1

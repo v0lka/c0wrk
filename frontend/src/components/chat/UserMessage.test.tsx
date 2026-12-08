@@ -357,3 +357,52 @@ describe('UserMessage chat-search annotations', () => {
     expect(message?.querySelector('[role="button"]')?.getAttribute('aria-expanded')).toBe('false')
   })
 })
+
+// Anchor ownership (review 6a): a NON-STICKY user message renders inside a
+// BookmarkableRow in the default chat stream — the wrapper owns the
+// data-bookmark-id / data-search-* anchors, so the message div duplicates
+// none of them. Only the bare non-wrapper cases (sticky rows and
+// bookmark-tooltip previews) carry their own.
+describe('UserMessage non-sticky anchor ownership (bare prop)', () => {
+  beforeEach(() => {
+    document.body.replaceChildren()
+    primeSearch(true)
+  })
+
+  afterEach(() => {
+    act(() => root?.unmount())
+    root = null
+    useInputModeStore.setState({ mode: 'chat' })
+    useSearchStore.getState().clear()
+  })
+
+  function renderNonSticky(bare: boolean): HTMLElement {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    act(() => {
+      root!.render(
+        <SearchHighlightContext.Provider value={HIT_STATE}>
+          <UserMessage item={item} bare={bare} />
+        </SearchHighlightContext.Provider>,
+      )
+    })
+    return container
+  }
+
+  it('a wrapped (non-bare) message renders no anchors — BookmarkableRow owns them', () => {
+    const container = renderNonSticky(false)
+    const message = findStickyRow(container)
+    expect(message?.hasAttribute('data-bookmark-id')).toBe(false)
+    expect(message?.hasAttribute('data-search-hit')).toBe(false)
+    expect(message?.hasAttribute('data-search-active')).toBe(false)
+  })
+
+  it('a bare message (no wrapper — tooltip preview) carries its own anchors', () => {
+    const container = renderNonSticky(true)
+    const message = findStickyRow(container)
+    expect(message?.getAttribute('data-bookmark-id')).toBe('user-1')
+    expect(message?.hasAttribute('data-search-hit')).toBe(true)
+    expect(message?.hasAttribute('data-search-active')).toBe(true)
+  })
+})

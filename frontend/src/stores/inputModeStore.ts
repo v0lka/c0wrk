@@ -144,6 +144,16 @@ export const useInputModeStore = create<InputModeState & InputModeActions>()(
     {
       name: 'c0wrk-input-mode',
       version: 4,
+      merge: (persistedState, currentState) => {
+        // The default shallow merge, plus a mode sanitizer: a snapshot saved
+        // by an OLDER build while search mode was active (it persisted the
+        // mode verbatim) must hydrate as plain chat — a restored 'search'
+        // would reopen the panel with its stale query and a misleading
+        // "0 results" count until an explicit re-run (review 7b).
+        const state = persistedState as Partial<InputModeState & InputModeActions>
+        const mode = state.mode === 'search' ? 'chat' : (state.mode ?? currentState.mode)
+        return { ...currentState, ...state, mode }
+      },
       migrate: (persistedState, version) => {
         // v1→v2: added selectedReasoning, default to null.
         // v2→v3: added goalEnabled (false) and goalBudget ('').
@@ -161,7 +171,13 @@ export const useInputModeStore = create<InputModeState & InputModeActions>()(
         return state as typeof persistedState
       },
       partialize: (state) => ({
-        mode: state.mode,
+        // Search mode stays MEMORY-ONLY (like the goal flags): it is a
+        // session-local read overlay whose panel activation is a mode
+        // TRANSITION (useSessionSearch runs the scan on the chat→search
+        // flip), so a persisted 'search' would only restore the panel chrome
+        // — stale query, no scan, a misleading "0 results" — while the tab
+        // system's in-memory snapshots keep the true mode for tab switches.
+        mode: state.mode === 'search' ? 'chat' : state.mode,
         height: state.height,
         collapsedHeight: state.collapsedHeight,
         isExpanded: state.isExpanded,

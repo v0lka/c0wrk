@@ -3,8 +3,15 @@ import { resolveCardConfig, TOOL_CONFIGS } from './toolCardRegistry'
 import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
 import { DIFF_PREVIEW_TOOLS } from '@/lib/diffPreview'
 import { resolveTitleExtractor, TOOL_TITLE_EXTRACTORS, type TitleExtractor } from '@/lib/toolCardTitles'
+import { NO_ARGS_TEXT_TOOLS } from '@/lib/noArgsTextTools'
 import { GenericBody } from './bodies/GenericBody'
 import { FileChangeBody } from './bodies/FileChangeBody'
+import { BashBody } from './bodies/BashBody'
+import { FileReadBody } from './bodies/FileReadBody'
+import { SearchBody } from './bodies/SearchBody'
+import { ListDirBody } from './bodies/ListDirBody'
+import { WebFetchBody } from './bodies/WebFetchBody'
+import { MemoryBody } from './bodies/MemoryBody'
 import { Terminal, FilePen, Search, Puzzle, Wrench, Globe, Layers, History, ListTree, Brain, StickyNote, BookOpen, Ban, Users, RotateCcw, ClipboardList, PlayCircle, Target, Clock, Hourglass } from 'lucide-react'
 
 describe('resolveCardConfig', () => {
@@ -256,6 +263,40 @@ describe('resolveCardConfig', () => {
       for (const name of DIFF_PREVIEW_TOOLS) {
         expect(TOOL_CONFIGS[name], `DIFF_PREVIEW_TOOLS entry "${name}" has no card config`).toBeDefined()
         expect(TOOL_CONFIGS[name]!.Body, `tool "${name}" must render FileChangeBody`).toBe(FileChangeBody)
+      }
+    })
+  })
+
+  // Same contract for the args-less body cards (lib/noArgsTextTools.ts):
+  // these bodies render ONLY the result (the args reach the DOM exclusively
+  // through the arg-extracted header title), so the chat-search corpus drops
+  // the 'args' field for exactly these tools. MemoryBody is mixed — the READ
+  // operations render only the result, but store_fact renders its
+  // args.content payload — so its membership is per-name. The expected set
+  // is derived from the CONFIGURED bodies and compared to the shared set, so
+  // neither side can drift (re-point a config's Body, or add a body that
+  // hides args, and this pins the corpus set to follow).
+  describe('no-args-text set sync with the chat-search corpus', () => {
+    const ARGSLESS_BODIES: ReadonlySet<unknown> = new Set([
+      BashBody, FileReadBody, SearchBody, ListDirBody, WebFetchBody,
+    ])
+    const expectedNoArgsTools = new Set<string>(
+      Object.entries(TOOL_CONFIGS)
+        .filter(([name, config]) =>
+          ARGSLESS_BODIES.has(config.Body) ||
+          (config.Body === MemoryBody && name !== 'store_fact'))
+        .map(([name]) => name),
+    )
+
+    it('covers exactly the tools whose configured bodies render no args text', () => {
+      expect([...expectedNoArgsTools].sort()).toEqual([...NO_ARGS_TEXT_TOOLS].sort())
+    })
+
+    it('every NO_ARGS_TEXT_TOOLS entry has a body card (never a Body:null compact card)', () => {
+      for (const name of NO_ARGS_TEXT_TOOLS) {
+        const config = TOOL_CONFIGS[name]
+        expect(config, `NO_ARGS_TEXT_TOOLS entry "${name}" has no card config`).toBeDefined()
+        expect(config!.Body, `NO_ARGS_TEXT_TOOLS entry "${name}" must not be Body:null (COMPACT_NO_BODY_TOOLS owns those)`).not.toBeNull()
       }
     })
   })

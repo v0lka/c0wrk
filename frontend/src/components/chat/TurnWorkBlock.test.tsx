@@ -220,6 +220,30 @@ describe('TurnWorkBlock', () => {
     expect(state()).toBe('open')
   })
 
+  // --- search-anchor ownership (turnWorkOwners) ---
+
+  it('a mounted plan card keeps its child keys; the fold re-claims them once it closes', () => {
+    const child = tool('bash')
+    const step = {
+      kind: 'plan_step', id: 'plan-own-1', stepId: 'plan-own-1', stepNum: 1,
+      title: 'Do it', status: 'running', children: [child],
+    } as DisplayItem
+    const cardId = bookmarkKey(step)
+    render([step], [], undefined, { live: true })
+    // The card mounts inside the OPEN fold; child effects fire first, so the
+    // card owns its child — and the fold's registration must NOT have stolen
+    // it (the old steal broke reveal in exactly this state: fold open + card
+    // collapsed → the loop "opened" the already-open fold and dead-hopped on
+    // the card's unmounted body instead of opening the card).
+    expect(turnWorkOwners.get(bookmarkKey(child))).toBe(cardId)
+    // Closing the fold unmounts the card (its guarded unregister drops the
+    // claim); the fold's registration effect re-runs on the open flip and
+    // re-claims the now-ownerless child for the closed state — the reveal
+    // loop peels fold → card from there.
+    render([step], [], undefined, { live: false })
+    expect(turnWorkOwners.get(bookmarkKey(child))).toBe(`turn-work:${cardId}`)
+  })
+
   // --- header: label, duration, preview, title ---
 
   it('renders "Work steps (N) · duration" from the first/last message timestamps', () => {

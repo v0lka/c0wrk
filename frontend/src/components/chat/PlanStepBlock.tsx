@@ -1,12 +1,10 @@
 import { memo, useContext, useEffect, useMemo, useState } from 'react'
 import { Loader2, CheckCircle2, XCircle, RefreshCw, Circle, CirclePause, CircleSlash } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { bookmarkKey } from '@/lib/bookmarks'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
 import { formatDuration } from '@/lib/formatters'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
-import { useSearchStore } from '@/stores/searchStore'
 import { MarkdownViewer } from '@/components/MarkdownViewer'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { ContextFillStatus } from '@/components/layout/ContextFillStatus'
@@ -14,8 +12,7 @@ import { DelegateModelBadge } from './DelegateModelBadge'
 import { EllipsisHint } from './toolCards/shared/EllipsisHint'
 import { SearchMarkText } from './SearchMarkText'
 import { useMarkdownSearchHighlight } from './SearchHighlightContext'
-import { collapsibleRegistry } from './collapsibleRegistry'
-import { turnWorkOwners } from './turnWorkOwners'
+import { useCardSearchReveal } from './useCardSearchReveal'
 import { ChatMessageRenderer } from './ChatMessageRenderer'
 import { BookmarkableContext } from './BookmarkableContext'
 import { StepChecklistProgress } from './StepChecklistProgress'
@@ -57,40 +54,18 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
   // Reset user override when status changes
   useEffect(() => { setUserOverride(null) }, [status])
 
-  // --- Chat search wiring -------------------------------------------------
+  // --- Chat search wiring (shared hook with SubAgentBlock) ----------------
   // The step's inline-renderable corpus fields (title header line, failed
-  // error suffix, expanded-body description) carry the highlight tokens; the
-  // navigation latch expands the body when the active match lives here, so a
-  // counted match can always mount its mark (the collapsed state renders no
-  // body at all — Radix unmounts the content).
-  const itemKey = bookmarkKey(item)
+  // error suffix, expanded-body description + full error) carry the highlight
+  // tokens; the navigation latch (inside the hook) expands the body when the
+  // active match lives here, so a counted match can always mount its mark
+  // (the collapsed state renders no body at all — Radix unmounts the
+  // content). The body-only copies (description + full error) render ONLY
+  // while a search is active: without one they are duplicated chrome — the
+  // description stays hover-tooltip-only and the truncated header suffix
+  // stays the one error surface, exactly the pre-search behavior.
+  const { itemKey, descriptionHighlight, errorHighlight, searchVisible } = useCardSearchReveal(item)
   const titleHighlight = useMarkdownSearchHighlight(itemKey, 'title')
-  const descriptionHighlight = useMarkdownSearchHighlight(itemKey, 'description')
-  const errorHighlight = useMarkdownSearchHighlight(itemKey, 'error')
-  const isSearchActive = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === itemKey)
-  useEffect(() => {
-    if (isSearchActive) collapsibleRegistry.get(itemKey)?.(true)
-  }, [isSearchActive, itemKey])
-
-  // Publish this card as the collapse-owner of its CHILDREN's anchor keys:
-  // the corpus indexes nested rows (silent-mode autonomy audit rows, delegated
-  // tools), and while the card body is collapsed Radix unmounts them — their
-  // anchors are absent from the DOM and the scroll manager resolves them
-  // through turnWorkOwners, opening this card via the registry under our own
-  // revealId (== our bookmark key). The guarded unregister restores whatever
-  // outer mapping (the folding TurnWorkBlock) the registration overwrote.
-  useEffect(() => {
-    const keys: string[] = []
-    for (const c of children) {
-      keys.push(bookmarkKey(c))
-      if (c.kind === 'plan_step' || c.kind === 'subagent') keys.push(c.stepId)
-    }
-    if (keys.length === 0) return
-    for (const k of keys) turnWorkOwners.register(k, itemKey)
-    return () => {
-      for (const k of keys) turnWorkOwners.unregister(k, itemKey)
-    }
-  }, [children, itemKey])
 
   const statusConfig = {
     running:   { border: 'border-info',         Icon: Loader2,      iconClass: 'text-info animate-spin', accent: 'info' },
@@ -195,18 +170,31 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
         label={label}
         open={isOpen}
         onOpenChange={(open) => setUserOverride(open)}
-        revealId={bookmarkKey(item)}
+        revealId={itemKey}
         headerExtra={headerExtra}
       >
         <div className={cn('mt-2 border-l-2 rounded pl-3 py-2 space-y-3 min-w-0', borderColor)}>
-          {/* The step's description — hover-tooltip content when collapsed,
-           * inline here when the body is mounted (expanded by the user or by
-           * the search navigation latch). Markdown-rendered with the search
-           * highlight token, so a description match always has a mark to
-           * mount once the body exists. */}
-          {description && (
+          {/* The step's description — hover-tooltip content when collapsed;
+           * inline here ONLY while a search is active (the body mounted by
+           * the user or by the search navigation latch). Markdown-rendered
+           * with the search highlight token, so a description match always
+           * has a mark to mount once the body exists. Without a search the
+           * copy stays out — the tooltip remains the one description surface. */}
+          {searchVisible && description && (
             <div className="text-sm text-muted-foreground min-w-0">
               <MarkdownViewer content={description} searchHighlight={descriptionHighlight} />
+            </div>
+          )}
+          {/* The failed step's FULL error — rendered ONLY while a search is
+           * active, so a search match counted in the clipped header suffix
+           * always has a visible, marked copy once the body mounts (the
+           * header suffix keeps its truncated one-line row in every mode).
+           * Plain text through SearchMarkText — the 'error' corpus field is
+           * the raw string (no markdown projection), so no markdown pipeline
+           * here. */}
+          {searchVisible && status === 'failed' && error && (
+            <div className="text-sm text-destructive min-w-0">
+              <SearchMarkText text={error} token={errorHighlight} />
             </div>
           )}
           <ChatMessageRenderer items={children} bookmarkable={bookmarkable} />

@@ -105,4 +105,28 @@ describe('ThoughtBlock chat-search truncation latch', () => {
     expect(container.textContent).not.toContain('findme needle')
     expect(container.querySelector('mark[data-search-mark]')).toBeNull()
   })
+
+  it('an explicit Show less collapses even while the active match sits on this block', () => {
+    useSearchStore.setState({
+      query: 'findme',
+      results: [...ACTIVE.results],
+      countsByItem: new Map([['thought-1-1000', 1]]),
+      activeIndex: 0,
+    })
+    const container = render(ACTIVE)
+    act(() => {
+      collapsibleRegistry.get('thought-1-1000')?.(true)
+    })
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Show less')).toBe(true)
+    // The user collapses: the latch must dismiss (not win the enabled-flip
+    // race and instantly re-expand).
+    const showLess = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Show less')!
+    act(() => { showLess.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    const showMore = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Show more')
+    expect(showMore).not.toBeNull()
+    expect(container.textContent).not.toContain('findme needle')
+    // And the button keeps working: Show more expands again.
+    act(() => { showMore!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(container.textContent).toContain('findme needle')
+  })
 })

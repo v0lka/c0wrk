@@ -3,6 +3,7 @@ import { CheckSquare, Square, ListChecks, ChevronDown, ChevronRight } from 'luci
 import { cn } from '@/lib/utils'
 import { itemKeyOf } from '@/lib/chatSearch'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
+import { useSearchRevealLatch } from '@/hooks/useSearchReveal'
 import { SearchMarkText } from './SearchMarkText'
 import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 import type { DisplayItem } from '@/types/messages'
@@ -14,6 +15,21 @@ export const ChecklistCard = memo(function ChecklistCard({ item }: { item: Check
   const allDone = completed === item.items.length
   const [open, setOpen] = useState(true)
   const key = itemKeyOf(item)
+  // Chat-search navigation latch (shared hook): a match inside a COLLAPSED
+  // checklist is still counted by the corpus, but its mark cannot mount — the
+  // `<ul>` rows unmount when the card folds. When the active match targets
+  // this checklist, latch it open (component-local, ReflectionBlock-style:
+  // the card owns its open state and deliberately stays out of
+  // collapsibleRegistry — a registry entry would pull checklists into the
+  // collapse-all sweep, which must only fold CollapsibleBlock-owned cards).
+  // The header toggle dismisses the latch on collapse — without it the
+  // enabled flip would re-fire the effect and instantly re-open the card.
+  // gated: true — the local open state is latch-owned (not
+  // registry-revealed), so it must fire only in search mode: the store
+  // retention-keeps the last run while out of the mode, and an ungated latch
+  // would re-open the card on a stale active match flipping (UserMessage /
+  // ThoughtBlock do the same).
+  const { dismiss } = useSearchRevealLatch(key, () => { setOpen(true) }, { enabled: !open, gated: true })
 
   return (
     <div
@@ -24,7 +40,7 @@ export const ChecklistCard = memo(function ChecklistCard({ item }: { item: Check
       data-checklist-step={item.stepId ?? undefined}
     >
       <button
-        onClick={() => setOpen(!open)}
+        onClick={() => { if (open) dismiss(); setOpen(!open) }}
         className="flex items-center gap-1.5 w-full text-left text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
         title={open ? 'Collapse the checklist' : 'Expand the checklist'}
       >

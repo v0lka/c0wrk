@@ -8,9 +8,15 @@ const MAX_ENTRIES = 15
 export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs, args, result, status, searchActive }: ToolBodyProps) {
   const [showAll, setShowAll] = useState(false)
   // Search-reveal latch: entries beyond the MAX_ENTRIES fold are invisible —
-  // when this card owns the active match the fold opens and stays open.
-  // Per-LINE marks are not drawn (entries render link chips over truncated
-  // line text); the row-level hit/active band annotates the match.
+  // when this card owns the active match the fold opens and stays open. The
+  // latch defers to an EXPLICIT user collapse — the "Show less" click clears
+  // it together with showAll (same contract as TruncatedContent/GenericBody),
+  // so the button keeps working after a search navigation landed here.
+  // Per-line marks are NOT drawn (entries render link chips over truncated
+  // line text), and no per-row visual cue exists: a match in the listing
+  // navigates card-level (the row-start fallback — BookmarkableRow's
+  // data-search-* row attributes are deliberately unpainted telemetry), so
+  // the entry list itself is the only cue surface.
   const [revealed, setRevealed] = useState(false)
   useEffect(() => {
     if (searchActive) setRevealed(true)
@@ -56,13 +62,13 @@ export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs,
           )}
         </div>
       ))}
-      {hasMore && !entriesExpanded && (
+      {hasMore && (
         <button
-          onClick={(e) => { e.stopPropagation(); setShowAll(true) }}
+          onClick={(e) => { e.stopPropagation(); setRevealed(false); setShowAll(!entriesExpanded) }}
           className="text-xs text-muted-foreground hover:text-foreground hover:bg-accent/50 rounded px-1 py-0.5 mt-1 transition-colors"
-          title={`Show all ${entries.length} results`}
+          title={entriesExpanded ? 'Collapse the result list' : `Show all ${entries.length} results`}
         >
-          Show all ({entries.length} results)
+          {entriesExpanded ? 'Show less' : `Show all (${entries.length} results)`}
         </button>
       )}
     </div>

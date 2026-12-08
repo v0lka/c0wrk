@@ -46,6 +46,7 @@ export function ChatEditorPane({ controller }: ChatEditorPaneProps) {
         className="absolute top-0 right-3 z-20 text-muted-foreground hover:text-foreground"
         onClick={toggleExpanded}
         title={isExpanded ? 'Collapse' : 'Expand'}
+        data-testid="input-expand-toggle"
       >
         {isExpanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
       </Button>

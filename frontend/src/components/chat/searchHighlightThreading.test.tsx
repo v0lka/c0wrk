@@ -42,6 +42,7 @@ vi.mock('@/api/workspace', () => ({
 }))
 
 import { AssistantMessage } from './AssistantMessage'
+import { UserMessageContent } from './UserMessageContent'
 import { ThoughtBlock } from './ThoughtBlock'
 import { ThoughtGroupBlock } from './ThoughtGroupBlock'
 import { SearchHighlightContext, type SearchRenderState } from './SearchHighlightContext'
@@ -310,6 +311,67 @@ describe('chat search highlight threading', () => {
       await openCollapsible()
       expect(hitMarks()).toHaveLength(1)
       expect(container.textContent).toContain('no match here')
+    })
+  })
+
+  describe('partitioned user message (mixed /-ref path)', () => {
+    // Qualified refs keep the fixture catalog-free (a plain /name resolves its
+    // kind through refCatalogs at display time): the segments are text / chip
+    // / text / chip / text. No chip label contains the query, so every match
+    // lives in a TEXT segment and the per-node offsets must bridge the chips.
+    const MIXED = 'check /mcp: review this and /skill: fix that a bit please'
+
+    it('lights exactly ONE active mark — the field-rank-0 occurrence, not every node\'s first', async () => {
+      await render(
+        <UserMessageContent
+          content={MIXED}
+          searchHighlight={buildSearchHighlightToken({ query: 'a', activeOccurrence: 0 })}
+        />,
+      )
+      // 4 matches: 'and' (rank 0) + 'that' / 'a' / 'please' (ranks 1-3).
+      expect(marks()).toHaveLength(4)
+      expect(activeMarks()).toHaveLength(1)
+      // Without the per-node offsets every match-bearing node numbered from
+      // zero — THREE active marks at once (each segment's first occurrence).
+      expect(activeMarks()[0]!.textContent).toBe('a')
+      expect(Array.from(marks()).indexOf(activeMarks()[0]!)).toBe(0)
+    })
+
+    it('lights exactly ONE active mark in the RIGHT node (the offset skips earlier segments)', async () => {
+      // Global rank 2 = the standalone 'a' of the last segment, whose LOCAL
+      // rank is 1 — only the cumulative offset maps one to the other (the
+      // buggy local numbering lit that segment's rank 2 = 'please' instead).
+      await render(
+        <UserMessageContent
+          content={MIXED}
+          searchHighlight={buildSearchHighlightToken({ query: 'a', activeOccurrence: 2 })}
+        />,
+      )
+      expect(activeMarks()).toHaveLength(1)
+      expect(Array.from(marks()).indexOf(activeMarks()[0]!)).toBe(2)
+    })
+
+    it('a chip label is its own offset segment: a chip match lights inside the chip', async () => {
+      await render(
+        <UserMessageContent
+          content={MIXED}
+          searchHighlight={buildSearchHighlightToken({ query: 'review', activeOccurrence: 0 })}
+        />,
+      )
+      expect(marks()).toHaveLength(1)
+      expect(activeMarks()).toHaveLength(1)
+      expect(activeMarks()[0]!.textContent).toBe('review')
+    })
+
+    it('a rank beyond the field total lights no active mark at all', async () => {
+      await render(
+        <UserMessageContent
+          content={MIXED}
+          searchHighlight={buildSearchHighlightToken({ query: 'a', activeOccurrence: 9 })}
+        />,
+      )
+      expect(marks()).toHaveLength(4)
+      expect(activeMarks()).toHaveLength(0)
     })
   })
 })

@@ -8,6 +8,7 @@ import {
   extractFileHint, extractFileLine, extractBashHint, extractSearchHint,
   extractDelegateTitle, extractReflectTitle, extractDeclarePlanTitle,
   extractExecutePlanTitle, extractProposeGoalTitle, extractSkillName,
+  prettyJsonOrRaw,
 } from './toolCardExtractors'
 
 describe('extractBashTitle', () => {
@@ -273,5 +274,32 @@ describe('extractSkillName', () => {
   it('returns undefined when absent', () => {
     expect(extractSkillName({ path: 'references/api.md' }, '')).toBeUndefined()
     expect(extractSkillName(undefined, '')).toBeUndefined()
+  })
+})
+
+// McpBody renders its body through prettyJsonOrRaw and the chat-search
+// corpus counts its output as the card's 'result' field — one function on
+// BOTH sides of the contract, so counted matches exist in the rendered text
+// across pretty-format boundaries.
+describe('prettyJsonOrRaw', () => {
+  it('pretty-prints a JSON object with a 2-space indent', () => {
+    expect(prettyJsonOrRaw('{"a":1,"b":["x","y"]}')).toBe('{\n  "a": 1,\n  "b": [\n    "x",\n    "y"\n  ]\n}')
+  })
+  it('pretty-prints a JSON array', () => {
+    expect(prettyJsonOrRaw('["one","two"]')).toBe('[\n  "one",\n  "two"\n]')
+  })
+  it('passes JSON primitives through JSON.stringify semantics', () => {
+    expect(prettyJsonOrRaw('42')).toBe('42')
+    expect(prettyJsonOrRaw('"quoted"')).toBe('"quoted"')
+    expect(prettyJsonOrRaw('null')).toBe('null')
+    expect(prettyJsonOrRaw('true')).toBe('true')
+  })
+  it('returns non-JSON text raw, unchanged', () => {
+    const raw = 'plain MCP failure: not json\nsecond line'
+    expect(prettyJsonOrRaw(raw)).toBe(raw)
+  })
+  it('returns whitespace-only and empty text raw', () => {
+    expect(prettyJsonOrRaw('   ')).toBe('   ')
+    expect(prettyJsonOrRaw('')).toBe('')
   })
 })

@@ -97,7 +97,9 @@ describe('extractFields', () => {
       ['assistant', ['content']],
       ['thought', ['content']],
       ['thought_group', ['thoughts.0', 'thoughts.1', 'thoughts.1.reasoning']],
-      ['tool', ['headerTitle', 'args', 'result']],
+      // read_file fixture → FileReadBody renders only the result slice; the
+      // args JSON never reaches the DOM (lib/noArgsTextTools).
+      ['tool', ['headerTitle', 'result']],
       ['tool_confirm', []],
       ['ask_user', []],
       ['step_limit', []],
@@ -105,7 +107,10 @@ describe('extractFields', () => {
       // → the banner shows the message content (renderer parity).
       ['resume_action', ['content']],
       ['error', ['content']],
-      ['service', []],
+      // routing fixture has NO metadata → a DEGRADED routing line — the
+      // renderer falls back to the content text (SearchMarkText), so it is
+      // corpus (see the service routing-line parity describe below).
+      ['service', ['content']],
       ['plan_step', ['title', 'description']],
       ['subagent', []],
       ['reflection', ['summary', 'suggestedAction', 'rootCause', 'failureAnalysis', 'actionPlan', 'reasoning', 'hypotheses.0', 'hypotheses.1']],
@@ -160,11 +165,22 @@ describe('extractFields', () => {
       expect(ids(review({ request_id: 42 }))).toEqual([])
       expect(ids(review({ request_id: '' }))).toEqual([])
     })
+
+    it('the pending panel also counts its runtime error line (metadata.error)', () => {
+      // PlanApprovalPanel renders metadata.error as a plain markable <p> on
+      // the pending card (same shape as goal_proposal's error slice).
+      const withError = review({ request_id: 'req-1', error: 'Failed to send approval response' })
+      const fields = extractFields(withError)
+      expect(fields.map((f) => f.id)).toEqual(['content', 'error'])
+      expect(fields.find((f) => f.id === 'error')!.text).toBe('Failed to send approval response')
+      // Resolved states still render nothing at all, error or not.
+      expect(ids(review({ request_id: 'req-1', resolved: true, decision: 'approve', error: 'x' }))).toEqual([])
+    })
   })
 
   it('includes optional fields only when present (thought.reasoning, tool.result, plan_step.error)', () => {
     expect(extractFields(thought('only content')).map((f) => f.id)).toEqual(['content'])
-    expect(extractFields(toolCard(undefined)).map((f) => f.id)).toEqual(['headerTitle', 'args'])
+    expect(extractFields(toolCard(undefined)).map((f) => f.id)).toEqual(['headerTitle'])
     // The error field is honest with the renderer: it shows only on a FAILED
     // step (the header error suffix), so other statuses hold no error field.
     const failed: DisplayItem = { ...planStep([]), status: 'failed', error: 'step blew up' }
@@ -172,9 +188,17 @@ describe('extractFields', () => {
   })
 
   it('keeps the corpus honest with what the renderer can inline-mark', () => {
-    // A routing service row renders metadata chrome, not content — no field.
-    const routing: DisplayItem = { kind: 'service', id: 'svc-r', variant: 'routing', content: 'routing to planner' }
+    // A FULLY-populated routing service row renders metadata chrome (the
+    // domain/complexity labels), not content — no content field.
+    const routing: DisplayItem = {
+      kind: 'service', id: 'svc-r', variant: 'routing', content: 'routing to planner',
+      metadata: { domain: 'chat', complexity: 2 },
+    }
     expect(extractFields(routing)).toEqual([])
+    // A DEGRADED routing line (missing complexity) falls back to the plain
+    // content text through SearchMarkText — its content is corpus.
+    const degraded: DisplayItem = { kind: 'service', id: 'svc-d', variant: 'routing', content: 'routing to planner' }
+    expect(extractFields(degraded).map((f) => f.id)).toEqual(['content'])
     // A status service row shows its content.
     const status: DisplayItem = { kind: 'service', id: 'svc-s', variant: 'status', content: 'task paused' }
     expect(extractFields(status).map((f) => f.id)).toEqual(['content'])
@@ -200,8 +224,237 @@ describe('extractFields', () => {
       args: '{"tasks":[{"id":"del_1","task":"grep npm usages"}]}', status: 'success',
     }
     expect(extractFields(delegateCard)).toEqual([{ id: 'headerTitle', text: '1 task' }])
-    // A body card keeps its header title AND its payload.
-    expect(extractFields(toolCard('npm run lint output')).map((f) => f.id)).toEqual(['headerTitle', 'args', 'result'])
+    // A body card keeps its header title AND its payload — but read_file's
+    // FileReadBody renders only the result slice, so the args JSON (which
+    // never reaches the DOM) stays out of the corpus (lib/noArgsTextTools).
+    expect(extractFields(toolCard('npm run lint output')).map((f) => f.id)).toEqual(['headerTitle', 'result'])
+  })
+
+  // ServiceMessage hides a routing row's content ONLY when the line is fully
+  // populated (truthy metadata.domain AND metadata.complexity — its isRouting
+  // predicate) and renders the chrome labels instead; a DEGRADED routing line
+  // falls back to the content text through SearchMarkText. The corpus drops
+  // exactly what the renderer hides and counts what it shows.
+  describe('service routing-line parity (extractFields mirrors ServiceMessage)', () => {
+    const routing = (metadata?: Record<string, unknown>): DisplayItem => ({
+      kind: 'service', id: `svc-${++seq}`, variant: 'routing', content: 'route needle: planner', metadata,
+    })
+
+    it('a FULL routing line (domain + complexity) renders chrome only — no content field', () => {
+      expect(extractFields(routing({ domain: 'chat', complexity: 2 }))).toEqual([])
+      expect(extractFields(routing({ domain: 'code', complexity: '3' }))).toEqual([])
+    })
+
+    it('a DEGRADED routing line shows its content — the content counts', () => {
+      expect(extractFields(routing({ domain: 'chat' })).map((f) => f.id)).toEqual(['content'])
+      expect(extractFields(routing({ complexity: 2 })).map((f) => f.id)).toEqual(['content'])
+      expect(extractFields(routing(undefined)).map((f) => f.id)).toEqual(['content'])
+      // Empty-string metadata fields are falsy for the renderer too.
+      expect(extractFields(routing({ domain: '', complexity: 0 })).map((f) => f.id)).toEqual(['content'])
+      // And the degraded text is actually findable in the corpus.
+      const corpus = buildSearchCorpus([user('anchor'), routing({ domain: 'chat' })])
+      const r = runSearch(corpus, 'route needle')
+      expect(r.ok && r.matches).toHaveLength(1)
+      if (r.ok) expect(r.matches[0]!.fieldId).toBe('content')
+    })
+  })
+
+  // Markdown-rendered fields (user/assistant/thought content, plan bodies,
+  // plan/subagent descriptions) are scanned over the DOM-visible plain-text
+  // projection (lib/markdownPlainText.ts): matches on markdown SYNTAX that
+  // never becomes a DOM text node — link URLs, image alt/src, emoji
+  // shortcodes, raw HTML blocks — must not exist, while the text the
+  // renderer actually shows counts exactly once (the mark surfaces scan the
+  // same text).
+  describe('markdown projection parity', () => {
+    it('does not count link URLs or image alt/src — only rendered text', () => {
+      const item = user('see [the docs](https://example.com/x?q=1) and ![alt words](/img/alt-text.png)')
+      const corpus = buildSearchCorpus([item])
+      const url = runSearch(corpus, 'example.com')
+      expect(url.ok && url.matches).toEqual([])
+      const src = runSearch(corpus, 'alt-text.png')
+      expect(src.ok && src.matches).toEqual([])
+      const alt = runSearch(corpus, 'alt words')
+      expect(alt.ok && alt.matches).toEqual([])
+      const label = runSearch(corpus, 'the docs')
+      expect(label.ok && label.matches).toHaveLength(1)
+    })
+
+    it('counts the emoji character the renderer shows, not the shortcode', () => {
+      const item = user('ship it :tada: now')
+      const corpus = buildSearchCorpus([item])
+      const shortcode = runSearch(corpus, ':tada:')
+      expect(shortcode.ok && shortcode.matches).toEqual([])
+      const emoji = runSearch(corpus, '🎉')
+      expect(emoji.ok && emoji.matches).toHaveLength(1)
+    })
+
+    it('does not count raw HTML blocks (react-markdown renders none)', () => {
+      const item = user('before\n\n<div>\nhidden needle\n</div>\n\nafter')
+      const corpus = buildSearchCorpus([item])
+      const hidden = runSearch(corpus, 'hidden needle')
+      expect(hidden.ok && hidden.matches).toEqual([])
+      const shown = runSearch(corpus, 'after')
+      expect(shown.ok && shown.matches).toHaveLength(1)
+    })
+
+    it('plain text projects to itself (multi-line stays matchable)', () => {
+      const item = user('first line\nsecond line')
+      const corpus = buildSearchCorpus([item])
+      const r = runSearch(corpus, 'second line')
+      expect(r.ok && r.matches).toHaveLength(1)
+      if (r.ok) expect(r.matches[0]!.fieldId).toBe('content')
+    })
+
+    // A user message that parses with /-refs or @file refs renders through
+    // the MIXED path (verbatim text segments + chip labels —
+    // UserMessageContent), so its corpus field is the segment-markable join
+    // (lib/userMessageSegments), NOT the markdown projection: counting the
+    // projection would promise matches on markdown syntax / raw `@path`
+    // spellings that no mark surface of the mixed path can light up.
+    describe('mixed /-ref user messages count the segment projection', () => {
+      it('counts the chip label (path#L), not the raw @ref spelling', () => {
+        const item = user("look at @'my file.go'#L20 and tell me")
+        const corpus = buildSearchCorpus([item])
+        // The normalized label the chip renders is findable...
+        const label = runSearch(corpus, 'my file.go#L20')
+        expect(label.ok && label.matches).toHaveLength(1)
+        // ...while the raw spelling (the '@' chrome, the quoting) is not —
+        // the mixed path renders the quote/backslash-normalized label only.
+        const rawSpelling = runSearch(corpus, "@'my file.go'#L20")
+        expect(rawSpelling.ok && rawSpelling.matches).toEqual([])
+        const atPrefixed = runSearch(corpus, '@my file.go')
+        expect(atPrefixed.ok && atPrefixed.matches).toEqual([])
+      })
+
+      it('does not project the text segments through markdown', () => {
+        // Mixed-path text segments render verbatim (no markdown pipeline),
+        // so syntax and emoji shortcodes count exactly as displayed.
+        const item = user('ship it :tada: with @x.go#L5 attached')
+        expect(extractFields(item).map((f) => f.id)).toEqual(['content'])
+        expect(extractFields(item)[0]!.text).toBe('ship it :tada: with x.go#L5 attached')
+        const corpus = buildSearchCorpus([item])
+        const shortcode = runSearch(corpus, ':tada:')
+        expect(shortcode.ok && shortcode.matches).toHaveLength(1)
+      })
+
+      it('keeps verbatim newlines matchable (the mixed path renders pre-wrap text)', () => {
+        const item = user('line one\nline two /agent: reviewer')
+        const corpus = buildSearchCorpus([item])
+        const bridge = runSearch(corpus, 'line one\nline two')
+        expect(bridge.ok && bridge.matches).toHaveLength(1)
+        // The ref chip label counts too.
+        const chip = runSearch(corpus, '/agent: reviewer')
+        expect(chip.ok && chip.matches).toHaveLength(1)
+      })
+
+      it('a message without refs still goes through the markdown projection', () => {
+        const item = user('ship it :tada: now')
+        const corpus = buildSearchCorpus([item])
+        const shortcode = runSearch(corpus, ':tada:')
+        expect(shortcode.ok && shortcode.matches).toEqual([])
+        const emoji = runSearch(corpus, '🎉')
+        expect(emoji.ok && emoji.matches).toHaveLength(1)
+      })
+    })
+
+    it('cached/batched emission variants gate through the ORIGINAL tool', () => {
+      // read_file (cached) → FileReadBody renders only the result fragment —
+      // the (rewritten) args never reach the DOM, so no args field.
+      const cachedRead: DisplayItem = {
+        kind: 'tool', id: 'tool-x', toolName: 'read_file (cached)',
+        args: '{"path":"main.go"}',
+        result: '[Lines 1-5 of 9 from cached read_file result | hash: abc]\nfile body',
+        status: 'success',
+      }
+      expect(extractFields(cachedRead).map((f) => f.id)).toEqual(['headerTitle', 'result'])
+      // write_file (cached) → the DIFF gate must key the base name too, or
+      // the cached re-emission would fall through to the raw default and
+      // count its never-rendered args.
+      const cachedWrite: DisplayItem = {
+        kind: 'tool', id: 'tool-y', toolName: 'write_file (cached)',
+        args: '{"path":"main.go"}', result: '@@ -1,2 +1,2 @@\n+added line', status: 'success',
+      }
+      const fields = extractFields(cachedWrite)
+      expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'result'])
+      expect(fields.find((f) => f.id === 'result')!.text).toBe('@@ -1,2 +1,2 @@\n+added line')
+    })
+
+    it('an MCP-sourced card keeps args out (McpBody renders only the result)', () => {
+      const mcp: DisplayItem = {
+        kind: 'tool', id: 'tool-m', toolName: 'resolve_library_id', source: 'mcp:context7',
+        args: '{"libraryName":"react"}', result: '{"ids":["react"]}', status: 'success',
+      }
+      const fields = extractFields(mcp)
+      expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'result'])
+      expect(fields[0]!.text).toBe('resolve_library_id')
+    })
+
+    it('an MCP card counts the PRETTY-PRINTED result McpBody renders (pretty-format parity)', () => {
+      // McpBody pretty-prints a JSON result (shared prettyJsonOrRaw) before
+      // rendering — counting the raw compact string would count matches that
+      // do not exist in the displayed text, and miss the pretty-only ones.
+      const raw = '{"alpha":1,"beta":"two words"}'
+      const mcp: DisplayItem = {
+        kind: 'tool', id: 'tool-m2', toolName: 'get_block', source: 'mcp:context7',
+        args: '{}', result: raw, status: 'success',
+      }
+      const resultField = extractFields(mcp).find((f) => f.id === 'result')!
+      expect(resultField.text).toBe(JSON.stringify(JSON.parse(raw), null, 2))
+      const corpus = buildSearchCorpus([user('anchor'), mcp])
+      // The space after the colon exists ONLY in the pretty projection — it
+      // is displayed, so it counts.
+      const prettyOnly = runSearch(corpus, 'alpha": 1')
+      expect(prettyOnly.ok && prettyOnly.matches).toHaveLength(1)
+      // The compact form exists only in the raw bytes the body never shows —
+      // a dead match must not be counted.
+      const compactOnly = runSearch(corpus, 'alpha":1')
+      expect(compactOnly.ok && compactOnly.matches).toEqual([])
+      // A non-JSON result renders (and counts) as the raw text.
+      const plain: DisplayItem = { ...mcp, id: 'tool-m3', result: 'plain MCP failure: not json' }
+      expect(extractFields(plain).find((f) => f.id === 'result')!.text).toBe('plain MCP failure: not json')
+      // A core-sourced card keeps its raw result untouched (the gate keys on
+      // source, and only MCP cards render through McpBody).
+      const core: DisplayItem = { ...mcp, id: 'tool-m4', source: 'core' }
+      expect(extractFields(core).find((f) => f.id === 'result')!.text).toBe(raw)
+    })
+
+    it('ANSI body tools (bash_exec/posh_exec) count the STRIPPED result the ≤20-line branch displays', () => {
+      // BashBody's short branch renders ansi_up-converted stdout whose TEXT is
+      // the escape-stripped projection (htmlSearchMark computes its ranks on
+      // the stripped text too) — counting raw escape bytes would promise dead
+      // matches on that surface.
+      const ansi: DisplayItem = {
+        kind: 'tool', id: 'tool-a', toolName: 'bash_exec',
+        args: '{"command":"npm test"}',
+        result: 'running\x1b[32m ok\x1b[0m\n\x1b[1;31m[31m trap\x1b[0m done',
+        status: 'success',
+      }
+      const resultField = extractFields(ansi).find((f) => f.id === 'result')!
+      expect(resultField.text).toBe('running ok\n[31m trap done')
+      // '31m' occurs once on the STRIPPED text (the literal remnant) but
+      // twice in the raw bytes (also inside \x1b[1;31m) — the corpus must
+      // see the stripped count, never the raw one.
+      const r = runSearch(buildSearchCorpus([ansi]), '31m')
+      expect(r.ok && r.matches).toHaveLength(1)
+      if (r.ok) expect(r.matches[0]!.fieldId).toBe('result')
+      // Plain queries still count every displayed occurrence.
+      const ok = runSearch(buildSearchCorpus([ansi]), 'ok')
+      expect(ok.ok && ok.matches).toHaveLength(1)
+      // posh_exec shares the ANSI body (same set gate).
+      const posh: DisplayItem = {
+        kind: 'tool', id: 'tool-p1', toolName: 'posh_exec',
+        args: '{"command":"Get-ChildItem"}', result: '\x1b[36mdir\x1b[0m listing', status: 'success',
+      }
+      expect(extractFields(posh).find((f) => f.id === 'result')!.text).toBe('dir listing')
+      // A non-ANSI body tool keeps counting its raw result untouched — the
+      // set gate must not leak beyond the two converter bodies.
+      const plain: DisplayItem = {
+        kind: 'tool', id: 'tool-p2', toolName: 'brand_new_tool',
+        args: '{}', result: '\x1b[32mlike a path\x1b[0m', status: 'success',
+      }
+      expect(extractFields(plain).find((f) => f.id === 'result')!.text).toBe('\x1b[32mlike a path\x1b[0m')
+    })
   })
 
   // The tool card's header renders `verb: title` — the corpus 'headerTitle'
@@ -327,6 +580,118 @@ describe('write/edit diff-preview honesty (extractFields mirrors FileChangeBody)
     expect(r.ok && r.matches).toHaveLength(DIFF_PREVIEW_MAX_LINES - 1)
     const lost = runSearch(corpus, 'needle-29')
     expect(lost.ok && lost.matches).toEqual([])
+  })
+})
+
+// MemoBody (update_checklist / declare_step_complete) and MemoryBody's
+// store_fact render `result || <payload extracted from args>` — exactly one
+// of the two texts is ever on screen, and the raw args JSON never renders.
+// The corpus counts the SAME status-aware slice: args-derived payload only
+// while the result is empty/absent, result only when it exists (see
+// ARGS_PAYLOAD_TOOLS in lib/chatSearch.ts).
+describe('memo/memory write-cards (extractFields mirrors MemoBody/MemoryBody)', () => {
+  const writeCard = (toolName: string, overrides: Partial<Extract<DisplayItem, { kind: 'tool' }>>): DisplayItem => ({
+    kind: 'tool', id: `tool-mm-${++seq}`, toolName, args: '{}', status: 'success', ...overrides,
+  })
+
+  it('store_fact with a result: only the result counts — the args payload is dead text', () => {
+    const item = writeCard('store_fact', {
+      args: '{"content":"args-payload-needle","keywords":["alpha"]}',
+      result: 'Fact stored with keywords: alpha',
+    })
+    expect(extractFields(item).map((f) => f.id)).toEqual(['headerTitle', 'result'])
+    const corpus = buildSearchCorpus([user('anchor'), item])
+    const payload = runSearch(corpus, 'args-payload-needle')
+    expect(payload.ok && payload.matches).toEqual([])
+    const stored = runSearch(corpus, 'Fact stored')
+    expect(stored.ok && stored.matches).toHaveLength(1)
+  })
+
+  it('store_fact with an empty result: the args.content payload counts (under the args field)', () => {
+    const item = writeCard('store_fact', { args: '{"content":"memory notes needle"}', result: '' })
+    const fields = extractFields(item)
+    expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'args'])
+    expect(fields.find((f) => f.id === 'args')!.text).toBe('memory notes needle')
+    // MemoryBody reads content ONLY — a todo_list arg never renders there.
+    const withTodo = writeCard('store_fact', { args: '{"content":"c needle","todo_list":"t needle"}', result: '' })
+    expect(extractFields(withTodo).find((f) => f.id === 'args')!.text).toBe('c needle')
+    // The payload text is findable in the real corpus, under 'args'.
+    const corpus = buildSearchCorpus([user('anchor'), item])
+    const r = runSearch(corpus, 'memory notes')
+    expect(r.ok && r.matches.map((m) => [m.fieldId])).toEqual([['args']])
+  })
+
+  it('update_checklist: result present → result only; result absent → the MemoBody payload slice', () => {
+    const done = writeCard('update_checklist', {
+      args: '{"todo_list":"write tests\nrun tests"}',
+      result: 'Checklist updated: 2/2 done.',
+    })
+    expect(extractFields(done).map((f) => f.id)).toEqual(['headerTitle', 'result'])
+    const pending = writeCard('update_checklist', { args: '{"todo_list":"write tests\\nrun tests"}' })
+    expect(extractFields(pending).map((f) => f.id)).toEqual(['headerTitle', 'args'])
+    expect(extractFields(pending).find((f) => f.id === 'args')!.text).toBe('write tests\nrun tests')
+  })
+
+  it('MemoBody payload preference: content first, todo_list fallback (the body truthiness)', () => {
+    const both = writeCard('declare_step_complete', { args: '{"content":"c needle","todo_list":"t needle"}' })
+    expect(extractFields(both).find((f) => f.id === 'args')!.text).toBe('c needle')
+    const todoOnly = writeCard('declare_step_complete', { args: '{"todo_list":"t needle"}' })
+    expect(extractFields(todoOnly).find((f) => f.id === 'args')!.text).toBe('t needle')
+    // Empty-string content falls through to todo_list, like the body's ||.
+    const emptyContent = writeCard('declare_step_complete', { args: '{"content":"","todo_list":"t needle"}' })
+    expect(extractFields(emptyContent).find((f) => f.id === 'args')!.text).toBe('t needle')
+  })
+
+  it('running renders chrome only; malformed args count nothing', () => {
+    expect(extractFields(writeCard('store_fact', { status: 'running', args: '{"content":"x"}' })).map((f) => f.id))
+      .toEqual(['headerTitle'])
+    const malformed = writeCard('update_checklist', { args: 'not json at all' })
+    expect(extractFields(malformed).map((f) => f.id)).toEqual(['headerTitle'])
+    // A parsedArgs record (what ToolCard passes the body) wins over raw args,
+    // exactly like the bodies' `parsedArgs ?? tryParse(args)`.
+    const preParsed = writeCard('store_fact', {
+      args: '{"content":"raw needle"}', parsedArgs: { content: 'parsed needle' },
+    })
+    expect(extractFields(preParsed).find((f) => f.id === 'args')!.text).toBe('parsed needle')
+  })
+})
+
+// GenericBody tools render their args as the shared `- key: value`
+// projection (formatGenericArgs, lib/toolCardExtractors — the
+// prettyJsonOrRaw pattern). The corpus counts exactly that projection,
+// never the raw JSON: counting the JSON promised matches on syntax
+// (`"reason":`) the projected display never shows.
+describe('generic-body args projection (extractFields mirrors GenericBody)', () => {
+  const generic = (overrides: Partial<Extract<DisplayItem, { kind: 'tool' }>>): DisplayItem => ({
+    kind: 'tool', id: `tool-g-${++seq}`, toolName: 'wait', args: '{"seconds":5}', status: 'success', ...overrides,
+  })
+
+  it('counts the `- key: value` projection, not the raw JSON', () => {
+    const item = generic({ args: '{"seconds":5,"reason":"npm settle"}' })
+    const fields = extractFields(item)
+    expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'args'])
+    expect(fields.find((f) => f.id === 'args')!.text).toBe('- seconds: 5\n- reason: npm settle')
+    // JSON syntax never renders in the projection display — not corpus.
+    const corpus = buildSearchCorpus([user('anchor'), item])
+    const rawSyntax = runSearch(corpus, '"reason"')
+    expect(rawSyntax.ok && rawSyntax.matches).toEqual([])
+    const shown = runSearch(corpus, 'npm settle')
+    expect(shown.ok && shown.matches.map((m) => [m.fieldId])).toEqual([['args']])
+  })
+
+  it('malformed / non-object args fall back to the raw string, like the body', () => {
+    expect(extractFields(generic({ args: 'not json at all' })).find((f) => f.id === 'args')!.text).toBe('not json at all')
+    expect(extractFields(generic({ args: '[1,2]' })).find((f) => f.id === 'args')!.text).toBe('[1,2]')
+  })
+
+  it('parsedArgs wins over raw args, exactly like the body (parsedArgs ?? parse)', () => {
+    const pre = generic({ args: '{"seconds":1}', parsedArgs: { seconds: 9, note: 'parsed needle' } })
+    expect(extractFields(pre).find((f) => f.id === 'args')!.text).toBe('- seconds: 9\n- note: parsed needle')
+  })
+
+  it('object values render compact JSON inside the line projection', () => {
+    const nested = generic({ args: '{"opts":{"a":1}}' })
+    expect(extractFields(nested).find((f) => f.id === 'args')!.text).toBe('- opts: {"a":1}')
   })
 })
 
@@ -757,6 +1122,18 @@ describe('pending-action panel parity (extractFields mirrors what each panel ren
       reason: 'fits goal mode',
     }
     expect(extractFields(pending).map((f) => [f.id, f.text])).toEqual([['reason', 'fits goal mode']])
+    // The pending panel also renders a runtime error line when the accept /
+    // decline RPC failed (metadata.error — the same slice shape as
+    // goal_proposal's).
+    const withError: DisplayItem = {
+      kind: 'goal_suggestion',
+      message: { ...msg('goal_suggestion', 'try goal mode'), metadata: { resolved: false, request_id: 'gs-1', error: 'Failed to enable goal mode' } },
+      reason: 'fits goal mode',
+    }
+    expect(extractFields(withError).map((f) => [f.id, f.text])).toEqual([
+      ['reason', 'fits goal mode'],
+      ['error', 'Failed to enable goal mode'],
+    ])
     // No request id → the panel renders nothing at all (renderer returns null).
     const noRequest: DisplayItem = {
       kind: 'goal_suggestion',
@@ -771,6 +1148,13 @@ describe('pending-action panel parity (extractFields mirrors what each panel ren
       reason: 'fits goal mode',
     }
     expect(extractFields(accepted)).toEqual([])
+    // ...and a resolved card stays field-free even with an error persisted.
+    const acceptedWithError: DisplayItem = {
+      kind: 'goal_suggestion',
+      message: { ...msg('goal_suggestion', 'try goal mode'), metadata: { resolved: true, decision: 'accept', error: 'Failed to enable goal mode' } },
+      reason: 'fits goal mode',
+    }
+    expect(extractFields(acceptedWithError)).toEqual([])
     const dismissed: DisplayItem = {
       kind: 'goal_suggestion',
       message: { ...msg('goal_suggestion', 'try goal mode'), metadata: { resolved: true } },

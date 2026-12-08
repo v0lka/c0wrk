@@ -11,6 +11,7 @@ import { ScrollProvider, useScrollContext } from './ScrollContext'
 import { collapsibleRegistry } from './collapsibleRegistry'
 import { turnWorkOwners } from './turnWorkOwners'
 import { useChatStore } from '@/stores/chatStore'
+import { useSearchStore } from '@/stores/searchStore'
 import type { ChatMessageUI } from '@/types/messages'
 
 let root: Root | null = null
@@ -1056,6 +1057,217 @@ describe('ChatScrollManager session-switch scroll persistence', () => {
     pinGeometry(10_700, 600)
     act(() => { ro.fire() })
     expect(viewport.scrollTop).toBe(2_000)
+    vi.useRealTimers()
+  })
+})
+
+// Search-mark landing (review fixes 1a/2a). Two races around the bounded
+// mark-wait poll:
+//  1a — the landing must not query the DOM synchronously: the search store's
+//       handleNavigate mutates activeIndex and calls scrollToMatch BEFORE
+//       React commits the highlighted re-render, so a synchronous query
+//       finds the PREVIOUS occurrence's still-mounted active mark and
+//       centers the old hit ("1 of N" without a visible hit) whenever
+//       prev/next stays inside one long row.
+//  2a — a mark-wait poll started by one scrollToMatch call must be
+//       invalidated by a newer call: an unguarded poll expires ~2s later and
+//       yanks the viewport to its outdated anchor (its row-start fallback).
+describe('ChatScrollManager search-mark landing', () => {
+  // rAF callbacks are QUEUED, not run synchronously: in production the poll's
+  // first frame fires after React has committed the highlighted re-render.
+  // Tests flush the queue inside act() after simulating that commit.
+  let frames: FrameRequestCallback[] = []
+
+  beforeEach(() => {
+    frames = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
+      frames.push(cb)
+      return frames.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    // Baseline the transient search store: the corpus early-out reads
+    // countsByItem, and leftover state from another test would silently
+    // switch the landing path.
+    useSearchStore.setState({ countsByItem: new Map(), results: [], activeIndex: 0, error: null })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    useSearchStore.setState({ countsByItem: new Map(), results: [], activeIndex: 0, error: null })
+  })
+
+  /** Flush one queued rAF hop inside act (React work included). */
+  const flushFrame = () =>
+    act(() => {
+      const queued = frames
+      frames = []
+      for (const cb of queued) cb(0)
+    })
+
+  // One long row ([data-bookmark-id="evt-1"]) hosting two occurrences of the
+  // search hit. The STALE one is active in the DOM at the synchronous call
+  // (the mark the previous navigation left behind); the NEW occurrence's
+  // mark mounts only when the test simulates React's commit of the
+  // store-mutation-triggered re-render. Geometry is pinned at the prototype
+  // level (restored by the file-level vi.restoreAllMocks in beforeEach).
+  function renderWithRow({ scrollTop }: { scrollTop: number }) {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const scrollRef: React.RefObject<HTMLDivElement | null> = { current: null }
+    root = createRoot(container)
+    act(() => {
+      root!.render(
+        <ScrollProvider>
+          <Probe />
+          <ChatScrollManager sessionId={null} messages={[]} streamingText={undefined} scrollRef={scrollRef}>
+            <div>
+              <div data-sticky-user-message data-bookmark-id="user-1" />
+              <div data-bookmark-id="evt-1">
+                <mark data-search-mark="active" data-mark-id="old">alpha</mark>
+              </div>
+            </div>
+          </ChatScrollManager>
+        </ScrollProvider>,
+      )
+    })
+    const viewport = scrollRef.current!
+    Object.defineProperty(viewport, 'scrollTop', { value: scrollTop, writable: true, configurable: true })
+    Object.defineProperty(viewport, 'clientHeight', { value: 600, configurable: true })
+    vi.spyOn(window.Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.getAttribute('data-mark-id') === 'old') return rect({ top: 4000, height: 20 })
+      if (this.getAttribute('data-mark-id') === 'new') return rect({ top: 8000, height: 20 })
+      if (this.getAttribute('data-bookmark-id') === 'evt-1') return rect({ top: 3000, height: 400 })
+      if (this.hasAttribute('data-sticky-user-message')) return rect({ top: 120, height: 80 })
+      return rect({ top: 100, height: 600 })
+    })
+    const scrollTo = vi.fn()
+    viewport.scrollTo = scrollTo as unknown as typeof viewport.scrollTo
+    const row = viewport.querySelector('[data-bookmark-id="evt-1"]')!
+    // Simulate the highlighted re-render's commit: the old occurrence goes
+    // back to a plain hit, the NEW occurrence's mark mounts as active.
+    const swapToNewMark = () => {
+      const old = row.querySelector('[data-mark-id="old"]')
+      if (old) old.setAttribute('data-search-mark', 'hit')
+      const next = document.createElement('mark')
+      next.setAttribute('data-search-mark', 'active')
+      next.setAttribute('data-mark-id', 'new')
+      row.appendChild(next)
+    }
+    return { scrollTo, viewport, row, swapToNewMark }
+  }
+
+  // Fix 1a: the removed synchronous fast-path centered the STALE mark
+  // (500 + (4000-100) + 10 - 300 = 4110) and the user saw "2 of 2" without a
+  // visible hit; the landing must wait one frame and center the NEW mark
+  // instead (500 + (8000-100) + 10 - 300 = 8110).
+  it('same-row prev/next lands on the NEW mark even though the stale active mark is still in the DOM', () => {
+    const { scrollTo, row, swapToNewMark } = renderWithRow({ scrollTop: 500 })
+    useSearchStore.setState({ countsByItem: new Map([['evt-1', 2]]) })
+
+    act(() => navigateMatch!('evt-1'))
+    // No synchronous landing of any kind: the DOM still shows the previous
+    // occurrence's active mark and React has not committed the new one yet.
+    expect(scrollTo).not.toHaveBeenCalled()
+
+    swapToNewMark()
+    flushFrame() // the poll's first frame runs after the commit
+
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    expect(scrollTo).toHaveBeenCalledWith({ top: 8110, behavior: 'smooth' })
+    // The landed mark is the NEW occurrence, not the stale one.
+    expect(row.querySelector('mark[data-search-mark="active"]')!.getAttribute('data-mark-id')).toBe('new')
+  })
+
+  // Fix 2a: navigation #1's mark-wait poll expires ~2s later; navigation #2
+  // supersedes it before the expiry frame runs. The expired poll must exit
+  // silently — its row-start fallback would yank the viewport to
+  // 500 + (3000-100) - 80 = 3320 right after #2 landed.
+  it('a newer scrollToMatch invalidates the first mark-wait poll, so its expiry never navigates', () => {
+    // Fake Date + the timeout APIs (deadline math, suppression recheck) but
+    // keep rAF on the manual frames queue: faked rAF would fire the poll
+    // inside advanceTimersByTime, decoupling it from the frame order these
+    // tests simulate.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { scrollTo, row, swapToNewMark } = renderWithRow({ scrollTop: 500 })
+    useSearchStore.setState({ countsByItem: new Map([['evt-1', 1]]) })
+    // Navigation #1 finds no mark anywhere — its poll starts WAITING.
+    row.querySelector('[data-mark-id="old"]')!.remove()
+
+    act(() => navigateMatch!('evt-1'))
+    flushFrame() // poll #1: no mark yet, deadline far — reschedules
+    expect(scrollTo).not.toHaveBeenCalled()
+
+    // Poll #1's deadline passes while its next frame sits queued (frames
+    // keep coming in a real browser)...
+    act(() => { vi.advanceTimersByTime(2100) })
+    // ...and navigation #2 supersedes it BEFORE that frame runs.
+    act(() => navigateMatch!('evt-1'))
+    flushFrame() // poll #1 dies silently at the generation guard; poll #2 keeps waiting
+
+    // The expired poll never fired its row-start fallback (3320).
+    expect(scrollTo).not.toHaveBeenCalled()
+
+    // Navigation #2's highlighted render commits; its own poll lands on it.
+    swapToNewMark()
+    flushFrame()
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    expect(scrollTo).toHaveBeenCalledWith({ top: 8110, behavior: 'smooth' })
+
+    // Well past BOTH polls' budgets, with frames still coming: no further
+    // navigation ever appears (poll #1 is dead, poll #2 already landed).
+    act(() => { vi.advanceTimersByTime(2500) })
+    for (let i = 0; i < 6; i++) flushFrame()
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    vi.useRealTimers()
+  })
+
+  // Fix 13b: a row that renders one corpus field TWICE (a failed step's
+  // error — truncated header suffix + full body copy) carries TWO active
+  // marks; the poll must land on the LAST one in DOM order (the body copy),
+  // not the first (the clipped header suffix).
+  it('prefers the last active mark in the row when one field renders twice', () => {
+    const { scrollTo, swapToNewMark } = renderWithRow({ scrollTop: 500 })
+    useSearchStore.setState({ countsByItem: new Map([['evt-1', 2]]) })
+
+    // Both copies active BEFORE the navigation: the header suffix mark
+    // ("old", rect top 4000) and the body copy ("new", top 8000, mounted
+    // later in DOM order).
+    swapToNewMark()
+    act(() => navigateMatch!('evt-1'))
+    flushFrame()
+
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    // The BODY copy's geometry (8110), not the header's (4110).
+    expect(scrollTo).toHaveBeenCalledWith({ top: 8110, behavior: 'smooth' })
+  })
+
+  // Fix 6a: the `?? anchor` fallback can hand the poll a CAPTURED anchor
+  // after its row unmounted mid-poll; a stale active mark inside that
+  // detached subtree must NOT be navigated (zeroed rects scroll to the top).
+  // The detached pair falls through to the deadline, which abandons.
+  it('does not navigate a stale active mark on a detached anchor mid-poll', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { scrollTo, row, swapToNewMark } = renderWithRow({ scrollTop: 500 })
+    useSearchStore.setState({ countsByItem: new Map([['evt-1', 1]]) })
+
+    // The poll starts WAITING: the row's old mark was removed, no mark exists.
+    row.querySelector('[data-mark-id="old"]')!.remove()
+    act(() => navigateMatch!('evt-1'))
+    flushFrame()
+    expect(scrollTo).not.toHaveBeenCalled()
+
+    // Mid-poll the highlighted render commits AND the row unmounts with it
+    // (the new active mark rides along inside the detached subtree).
+    swapToNewMark()
+    row.remove()
+    flushFrame()
+    // Still nothing: the mark exists but its anchor subtree is detached.
+    expect(scrollTo).not.toHaveBeenCalled()
+
+    // The deadline expires on the detached anchor: abandon, never navigate.
+    act(() => { vi.advanceTimersByTime(2500) })
+    flushFrame()
+    expect(scrollTo).not.toHaveBeenCalled()
     vi.useRealTimers()
   })
 })

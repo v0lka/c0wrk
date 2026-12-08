@@ -1,10 +1,12 @@
-// Pure argument extractors for tool-card titles and hints.
+// Pure argument extractors for tool-card titles and hints, plus the MCP
+// result display formatter.
 //
 // Lives in lib/ (not beside the tool cards) because BOTH sides of the
 // chat-search contract consume it: the card renderer
 // (components/chat/toolCards/toolCardRegistry.ts, via lib/toolCardTitles.ts)
-// and the pure corpus builder (lib/chatSearch.ts, via the same title map).
-// Zero imports — every function here is a pure (args, rawArgs) transform, so
+// and the pure corpus builder (lib/chatSearch.ts, via the same title map —
+// and, for McpBody, the shared prettyJsonOrRaw result formatter).
+// Zero imports — every function here is a pure transform, so
 // nothing in this file can drag React or stores into the corpus layer.
 
 type Args = Record<string, unknown> | undefined
@@ -241,4 +243,53 @@ export function extractMcpHint(args: Args, rawArgs: string): string | undefined 
   } catch {
     return rawArgs || undefined
   }
+}
+
+// --- Result formatters ---
+
+// prettyJsonOrRaw returns the DISPLAY text of an MCP tool result: the
+// pretty-printed JSON (2-space indent) when the raw result parses as JSON,
+// the raw text otherwise. McpBody renders its body through it and the
+// chat-search corpus counts its output as the card's 'result' field
+// (lib/chatSearch.ts) — one function on BOTH sides of the contract, so a
+// counted match always exists in the rendered text across pretty-format
+// boundaries (the raw compact string may contain matches the pretty text
+// does not, and vice versa). Byte-for-byte the same transform McpBody
+// inlined before the extraction.
+export function prettyJsonOrRaw(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return raw
+  }
+}
+
+// formatValue is the private value formatter of formatGenericArgs — one
+// source for the `- key: value` line projection (strings verbatim, objects
+// compact JSON, everything else String()).
+function formatValue(v: unknown): string {
+  if (v === null || v === undefined) return String(v)
+  if (typeof v === 'string') return v
+  if (typeof v === 'object') return JSON.stringify(v)
+  return String(v)
+}
+
+// formatGenericArgs returns the DISPLAY text of a GenericBody tool call's
+// args: the `- key: value` projection (one line per key, insertion order)
+// when the args parse to a non-array object, the raw string otherwise.
+// GenericBody renders its body through it and the chat-search corpus counts
+// its output as the card's 'args' field (lib/chatSearch.ts) — one function
+// on BOTH sides of the contract (the prettyJsonOrRaw pattern), so a match
+// counted on the projection is always present in the rendered text: counting
+// the raw JSON promised matches on JSON syntax (`"command":`) that the
+// projection-based display never shows.
+export function formatGenericArgs(args: string, parsedArgs?: Args): string {
+  let formatted = args
+  try {
+    const obj = parsedArgs ?? JSON.parse(args)
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      formatted = Object.entries(obj).map(([k, v]) => `- ${k}: ${formatValue(v)}`).join('\n')
+    }
+  } catch { /* use raw */ }
+  return formatted
 }

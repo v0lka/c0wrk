@@ -113,9 +113,14 @@ export function scrollMarkCenterIntoView(viewport: HTMLElement, mark: Element): 
   const centerOffset = (markRect.top - vpRect.top) / zoom + markRect.height / (2 * zoom)
   const top = Math.max(0, viewport.scrollTop + centerOffset - viewport.clientHeight / 2)
   viewport.scrollTo({ top, behavior: 'smooth' })
-  // Horizontal reveal. The mark rect is captured BEFORE the vertical write,
-  // but vertical scrolling changes no horizontal geometry, so the values stay
-  // valid for the ancestor walk.
+  // Horizontal reveal. The mark rect is captured ONCE, before the vertical
+  // write AND before any horizontal scrollLeft write below: a mark inside
+  // TWO nested horizontal scrollers makes the outer ancestor compute from
+  // pre-shift coordinates (stale `left` once the inner scroller moved).
+  // Accepted bound — a fenced block's `pre` is in practice the only
+  // horizontal scroller in the transcript, so the walk writes at most one
+  // ancestor; if a second nested scroller ever appears, re-measure the mark
+  // between the iterations instead of trusting this rect.
   for (let p: HTMLElement | null = mark.parentElement; p && p !== viewport; p = p.parentElement) {
     if (p.scrollWidth <= p.clientWidth + 1) continue
     const r = p.getBoundingClientRect()

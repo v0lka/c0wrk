@@ -203,7 +203,7 @@ describe('SearchPanel search runs', () => {
     ).toBe(true)
   })
 
-  it('honors Match case (the checkbox patches the store flags the scan uses)', () => {
+  it('honors Match case and re-runs the search immediately on toggle', () => {
     seedTranscript('s1')
     renderPanel()
     // Case-insensitive default: 'Alpha' matches the lowercase occurrences.
@@ -215,9 +215,36 @@ describe('SearchPanel search runs', () => {
       checkbox('search-match-case').click()
     })
     expect(useSearchStore.getState().caseSensitive).toBe(true)
-    clickButton('search-run')
-    // No uppercase 'Alpha' in the transcript → nothing matches.
+    // The toggle re-runs AT ONCE (a checkbox is a filter, not a deferred
+    // parameter): the case-sensitive scan finds nothing without a Search
+    // click.
     expect(counter()).toBe('0 results')
+
+    act(() => {
+      checkbox('search-match-case').click()
+    })
+    // Toggling back restores the case-insensitive matches immediately too.
+    expect(counter()).toBe('1 of 2')
+  })
+
+  it('toggling Regular expression re-runs the search immediately (literal → regex semantics)', () => {
+    seedTranscript('s1')
+    renderPanel()
+    // Literal mode: 'a.ph' is a plain string — no transcript text contains
+    // the dot literally, so nothing matches.
+    typeQuery('a.ph')
+    clickButton('search-run')
+    expect(counter()).toBe('0 results')
+
+    act(() => {
+      checkbox('search-regex').click()
+    })
+    expect(useSearchStore.getState().regex).toBe(true)
+    // Regex semantics applied at once, without a Search click: '.' now
+    // matches any character, so 'a.ph' hits 'alpha' in the user message and
+    // the final answer.
+    expect(counter()).toBe('1 of 2')
+    expect(useSearchStore.getState().error).toBeNull()
   })
 })
 
