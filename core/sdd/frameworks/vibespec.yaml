@@ -17,7 +17,10 @@ description: >-
   tree aligned with the code — vibespec-explore turns unclear requirements into
   an approved roadmap, vibespec-consult loads the governing constraints before a
   structural change, and vibespec-update, vibespec-create and vibespec-check
-  reconcile the documents afterwards (an accepted ADR stays immutable). No wiki
+  reconcile the documents afterwards (an accepted ADR stays immutable).
+  vibespec-compact compresses specs that have grown bloated: enforceable claims
+  migrate into automated checks, the remaining prose shrinks to intent plus a
+  pointer, and every spec edit is routed through vibespec-update. No wiki
   engine, database or external service is required.
 docs_url: https://github.com/v0lka/skills/tree/main/development/vibespec
 priority: 10
@@ -46,15 +49,15 @@ detect:
     dirs:
       - .agents/skills
       - .claude/skills
-    # The visibility signal is the WHOLE skillset, not a sample of it: the six
-    # skills are lifecycle (init, explore) and continuous (consult, update,
-    # create, check), and an installation may legitimately carry only some of
-    # them (a workspace run by consult + update + check alone is still a
-    # VibeSpec workspace). Any installed skill therefore recognises the
-    # framework — the names below are the exact directory names the upstream
-    # skillset ships, and the detector compares skill names exactly: a
-    # pre-rename `spec-*` directory is a different skill name, not an alias of
-    # these, so it recognises nothing here.
+    # The visibility signal is the WHOLE skillset, not a sample of it: the
+    # seven skills are lifecycle (init, explore) and continuous (consult,
+    # update, create, check, compact), and an installation may legitimately
+    # carry only some of them (a workspace run by consult + update + check
+    # alone is still a VibeSpec workspace). Any installed skill therefore
+    # recognises the framework — the names below are the exact directory
+    # names the upstream skillset ships, and the detector compares skill
+    # names exactly: a pre-rename `spec-*` directory is a different skill
+    # name, not an alias of these, so it recognises nothing here.
     any_of:
       - vibespec-init
       - vibespec-explore
@@ -62,6 +65,7 @@ detect:
       - vibespec-update
       - vibespec-create
       - vibespec-check
+      - vibespec-compact
 
 roots:
   - id: specs
@@ -230,6 +234,14 @@ actions:
     skill: vibespec-update
     prompt: Update the specifications affected by the current changes.
     requires: [root, findings]
+  - kind: compact
+    label: Compact
+    skill: vibespec-compact
+    prompt: >-
+      Compress the specifications: migrate enforceable claims into automated
+      checks, shrink the remaining prose to intent plus a pointer, and route
+      every spec edit through vibespec-update.
+    requires: [root]
   # The findings gesture: declared here so the panel's findings badge is a
   # BUTTON for this framework (a framework that omits it keeps an inert
   # badge — the panel renders only what the DSL declares).
