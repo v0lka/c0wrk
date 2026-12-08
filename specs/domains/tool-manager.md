@@ -20,6 +20,7 @@ Offline operation is a hard product requirement for the steady state, not a trad
 - `core/toolmanager/platform.go` — `Platform()` / `PlatformTriple()` canonical naming
 - `core/toolmanager/manager_diskcheck_unix.go` / `manager_diskcheck_windows.go` — best-effort pre-download disk-space guard
 - `core/toolmanager/probe_transient_other.go` / `probe_transient_windows.go` — `isTransientSpawnError`: classifies a `--version` probe failure as the kernel's transient refusal to spawn a freshly written binary (Unix `ETXTBSY`; Windows `ERROR_ACCESS_DENIED`/`ERROR_SHARING_VIOLATION`/`ERROR_LOCK_VIOLATION` from an antivirus or other short-lived holder without `FILE_SHARE_EXECUTE`), which `probeBinaryVersion` retries (`probeTransientAttempts` 3, `probeRetryBackoff` 100 ms) before reporting a mismatch; a permanently unusable binary fails every attempt identically
+- `core/toolmanager/remove_transient_other.go` / `remove_transient_windows.go` — `isTransientRemoveError`: classifies a stale-binary removal failure as the kernel's transient hold on an executable that was just probed or written (Unix `ETXTBSY`; Windows `ERROR_ACCESS_DENIED`/`ERROR_SHARING_VIOLATION`/`ERROR_LOCK_VIOLATION` — an antivirus or other short-lived holder without `FILE_SHARE_DELETE`), which `removeStaleStaticBinary` retries via `removeWithTransientRetry` (`removeTransientAttempts` 4, `removeRetryBackoff` 100 ms) before warning: a swallowed refusal leaves the stale binary for the installer's destination-exists short-circuit, and the fail-closed post-install probe then deletes the binary anyway — a healthy upgrade silently degraded to not-Ready (observed as a Windows CI flake)
 - `backend/startup_phases.go` `initTools()`/`InitTools()` / `reconcileToolsWithSplash()` — wiring (Phase 2, called by the desktop phase glue, [ADR-100](../decisions/100-blocking-first-run-tool-install.md)): `NeedsInstall()` early detection → splash (`tool_manager:start`) → offline `EnsureCriticalTools(AllowNetwork: false)` → when tools remain missing, a **blocking** network `EnsureCriticalTools(AllowNetwork: true)` under the splash → `PrependToPATH()`; residual not-Ready tools or a structural network failure are fatal (`ToolFatalActions`: native modal + quit, bound by the desktop glue); a structural offline failure over a complete install degrades to a `runtime_error` toast; `emitToolManagerProgress` (`desktop/startup_phases.go`) forwards the Manager's progress and stamps every event with the splash denominator (`tools_total`). Test seams: `toolEnsurer` (fake in tests), `ToolFatalActions` and the other `ToolPhaseDeps` transport hooks (recorders)
 
 ## Core Types
@@ -102,9 +103,11 @@ startup Phase 2: initTools()
 │              │               else fails fast with ErrCacheUnavailable →
 │              │               not-Ready status (picked up by pass 2).
 │              │               The stale destination binary is removed only
-│              │               AFTER the replacement archive is secured, then
-│              │               extract + post-install probe (a probe failure
-│              │               removes the fresh binary; .versions untouched)
+│              │               AFTER the replacement archive is secured
+│              │               (transient removal refusals retried, bounded),
+│              │               then extract + post-install probe (a probe
+│              │               failure removes the fresh binary; .versions
+│              │               untouched)
 │              PythonPackage → not-Ready status (requires network); wrapper
 │                             and venv left untouched
 │         └─ WriteVersions(.versions) after each successful install
@@ -156,7 +159,7 @@ Every install attempt announces itself before it does anything: `installOne` ope
 - A pinned-version change always forces a reinstall. For `StaticBinary` tools the binary-presence check triggers a re-download; for `PythonPackage` tools `removeStalePythonEnv` rebuilds the wrapper and virtual environment, because the wrapper-existence short-circuit in `InstallPythonPackage` would otherwise leave the previous package in place.
 - A requirements-lock content change forces the same rebuild without a version bump: a successful Python install records the SHA256 of the embedded lock it was built from in `.versions` (the `<name>-lock` key), and the fast path additionally compares that recording against the shipped lock. Installs predating the recording carry no key, which mismatches the same way — the one-time rebuild that delivers regenerated transitive pins (e.g. a CVE fix in a dependency) to already-installed machines. `NeedsInstall` applies the same comparison, so the startup layer's splash decision accounts for the rebuild; the offline pass defers it like any Python install and the stale environment stays untouched until the network pass rebuilds it.
 - `NeedsInstall` and startup reconciliation also check the Python venv’s `pyvenv.cfg` against the pinned base path (both sides symlink-resolved, so a tools dir under a symlink or uv’s minor-version alias does not force a reinstall) and patch version, with system site-packages disabled. A legacy venv or missing base fails this local check even when the recorded package version and lock hash match.
-- The static binary is removed only after the verified archive is on disk. A stale Python wrapper and venv remain untouched offline; the network pass removes them immediately before bootstrap. An offline failure therefore never leaves the machine with less than it had before.
+- The static binary is removed only after the verified archive is on disk; a transient removal refusal (the same antivirus/sharing window the probe retry covers) is retried with backoff instead of being swallowed — the retry is what keeps the installer's destination-exists short-circuit from masking a stale binary mid-upgrade. A stale Python wrapper and venv remain untouched offline; the network pass removes them immediately before bootstrap. An offline failure therefore never leaves the machine with less than it had before.
 - A binary that fails the post-install version probe is removed from disk; `.versions` is left untouched for the failed tool so the next run retries.
 - The `.versions` file is rewritten after each successful tool install, so a partially completed bootstrap resumes on the next launch.
 - The fast path probes the actual binary via `--version` whenever `.versions` claims a match for a `StaticBinary` tool; a probe mismatch triggers a reinstall attempt. When the attempt cannot secure replacement bytes (offline, no verified cached archive), the existing binary stays on disk and the tool is reported not Ready — the version file never masks an outdated binary, and the machine never loses a working tool to a failed update.
@@ -188,6 +191,7 @@ The tool registry is an embedded Go struct (`core/toolmanager/registry.go`), not
 | Max decompressed size per archive entry (zip-bomb guard) | 512 MiB | `install.go` `maxExtractEntryBytes` |
 | Max download size per archive (pre-verification disk-exhaustion guard) | 1 GiB | `install.go` `maxDownloadBytes` |
 | Download retry on transient failure | 1 retry | `manager.go` `installStatic` |
+| Stale-binary removal retry on transient refusal (antivirus/sharing) | 4 attempts × 100 ms | `manager.go` `removeStaleStaticBinary` |
 
 To remove all managed tools, delete `~/.c0wrk/tools/`.
 
