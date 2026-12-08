@@ -8,7 +8,9 @@
 // buffers up to gzipMinBytes: responses finishing under it are written raw
 // (framing overhead would exceed the win), larger ones stream through gzip.
 // Non-200 statuses, pre-encoded upstream bodies, incompressible media types
-// and gzip-incapable clients all pass through identity.
+// and gzip-incapable clients all pass through identity; an engaged 200 (the
+// advert plus a compressible type) always carries Vary: Accept-Encoding,
+// even when the threshold commits it raw.
 // specs/domains/web-access.md (response compression).
 
 package webaccess
@@ -30,31 +32,12 @@ const (
 	// under it is written raw — the gzip framing (~23 bytes of header and
 	// trailer per stream) can dwarf a sub-KiB payload.
 	gzipMinBytes = 1 << 10 // 1 KiB
-	// gzipRPCLevel trades ratio for latency on per-request dynamic bodies;
-	// the static tree compresses once per path at the default level, where
-	// one-time cost does not sit on any request. BenchmarkGzipJSONLevels
-	// shows the two levels statistically tied on realistic ~14 KiB history
-	// JSON (~460 MB/s, identical ratio) — BestSpeed is the conservative
-	// pick, only able to win further on harder payloads.
-	gzipRPCLevel    = gzip.BestSpeed
-	gzipStaticLevel = gzip.DefaultCompression
 )
 
-var (
-	// gzipWriterPools recycle the deflate state per level — gzip.NewWriter
-	// would otherwise allocate window and tables on every compressed
-	// response. Levels only shape the ratio; the state is interchangeable
-	// after Reset, so unknown levels land in the default pool.
-	gzipFastWriters    = &sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
-	gzipDefaultWriters = &sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
-)
-
-func gzipWriterPool(level int) *sync.Pool {
-	if level == gzip.BestSpeed {
-		return gzipFastWriters
-	}
-	return gzipDefaultWriters
-}
+// gzipWriters recycle the deflate state — gzip.NewWriter would otherwise
+// allocate window and tables on every compressed response. One pool at the
+// library default level serves every wrapped surface (ADR-147, decision 2).
+var gzipWriters = &sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 
 // acceptsGzip reports whether the client explicitly advertises gzip, with
 // q-value parsing (q<=0 declines). The wildcard "*" is deliberately not
@@ -122,9 +105,8 @@ func compressibleContentType(ct string) bool {
 // writer; the middleware defers it exactly once per response.
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	level int
-	log   *slog.Logger
-	tee   io.Writer // optional secondary sink for the compressed bytes (static cache)
+	log *slog.Logger
+	tee io.Writer // optional secondary sink for the compressed bytes (static cache)
 
 	mode      int
 	status    int
@@ -142,8 +124,8 @@ const (
 	gzipModeStreaming
 )
 
-func newGzipResponseWriter(w http.ResponseWriter, level int, log *slog.Logger, tee io.Writer) *gzipResponseWriter {
-	return &gzipResponseWriter{ResponseWriter: w, level: level, log: log, tee: tee}
+func newGzipResponseWriter(w http.ResponseWriter, log *slog.Logger, tee io.Writer) *gzipResponseWriter {
+	return &gzipResponseWriter{ResponseWriter: w, log: log, tee: tee}
 }
 
 // Unwrap hands the underlying writer to http.NewResponseController so route
@@ -160,8 +142,12 @@ func (g *gzipResponseWriter) WriteHeader(code int) {
 	if code != http.StatusOK || h.Get("Content-Encoding") != "" || !compressibleContentType(h.Get("Content-Type")) {
 		g.mode = gzipModePassthrough
 		g.ResponseWriter.WriteHeader(code)
+		return
 	}
-	// 200 and compressible: stay pending — the threshold decides gzip vs raw.
+	// 200 and compressible: stay pending — the threshold decides gzip vs
+	// raw, but the encoding choice is already client-dependent, so the
+	// response varies on the advert no matter which way it commits.
+	h.Add("Vary", "Accept-Encoding")
 }
 
 func (g *gzipResponseWriter) Write(p []byte) (int, error) {
@@ -191,13 +177,12 @@ func (g *gzipResponseWriter) Write(p []byte) (int, error) {
 func (g *gzipResponseWriter) startStreaming() {
 	h := g.Header()
 	h.Set("Content-Encoding", "gzip")
-	h.Add("Vary", "Accept-Encoding")
 	h.Del("Content-Length") // the pre-gzip length is stale once the body deflates
 	var dst io.Writer = g.ResponseWriter
 	if g.tee != nil {
 		dst = io.MultiWriter(dst, g.tee)
 	}
-	g.gz, _ = gzipWriterPool(g.level).Get().(*gzip.Writer)
+	g.gz, _ = gzipWriters.Get().(*gzip.Writer)
 	g.gz.Reset(dst)
 	g.mode = gzipModeStreaming
 	g.ResponseWriter.WriteHeader(g.status)
@@ -243,7 +228,7 @@ func (g *gzipResponseWriter) done() {
 			g.err = err
 		}
 		g.gz.Reset(io.Discard)
-		gzipWriterPool(g.level).Put(g.gz)
+		gzipWriters.Put(g.gz)
 		g.gz = nil
 	case gzipModePassthrough:
 		// the underlying writer owned the bytes all along
@@ -282,13 +267,13 @@ func (g *gzipResponseWriter) Flush() {
 // gzipHandlerFunc wraps one JSON route with the gzip response writer.
 // Requests without a gzip advert skip the wrapper entirely — the identity
 // path keeps its pre-gzip behavior byte-for-byte.
-func gzipHandlerFunc(level int, log *slog.Logger, next http.HandlerFunc) http.HandlerFunc {
+func gzipHandlerFunc(log *slog.Logger, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !acceptsGzip(r) {
 			next(w, r)
 			return
 		}
-		gw := newGzipResponseWriter(w, level, log, nil)
+		gw := newGzipResponseWriter(w, log, nil)
 		defer gw.done()
 		next(gw, r)
 	}
@@ -330,7 +315,7 @@ func (m *staticGzip) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tee := &bytes.Buffer{}
-	gw := newGzipResponseWriter(w, gzipStaticLevel, m.log, tee)
+	gw := newGzipResponseWriter(w, m.log, tee)
 	defer func() {
 		gw.done()
 		if gw.mode == gzipModeStreaming && gw.err == nil {

@@ -2,8 +2,9 @@
 //
 // gzip_test.go — the response-compression matrix: threshold split (sub-KiB
 // raw, larger streamed), identity without a gzip advert, the 200-only /
-// pre-encoded / incompressible-type guards, /ws staying untouched, the
-// static per-path cache (compressed once, replayed), Range/206 identity
+// pre-encoded / incompressible-type guards, the Vary stamp riding every
+// engaged response (sub-threshold identity included), /ws staying untouched,
+// the static per-path cache (compressed once, replayed), Range/206 identity
 // pass-through, and the ResponseController unwrap seam.
 
 package webaccess
@@ -12,7 +13,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -184,10 +184,14 @@ func TestGzipThresholdSplit(t *testing.T) {
 		t.Errorf("gunzipped Echo payload differs from the identity response")
 	}
 
-	// Sub-threshold response: raw even with the advert present.
+	// Sub-threshold response: raw even with the advert present, but still
+	// Vary-stamped — the encoding choice is client-dependent either way.
 	_, header, body := doRaw(t, client, http.MethodPost, ts.URL+"/api/rpc/Echo", `["tiny"]`, "gzip")
 	if ce := header.Get("Content-Encoding"); ce != "" {
 		t.Errorf("Content-Encoding = %q, want absent under the threshold", ce)
+	}
+	if vary := header.Get("Vary"); !strings.Contains(vary, "Accept-Encoding") {
+		t.Errorf("Vary = %q, want Accept-Encoding on the engaged sub-threshold response", vary)
 	}
 	if body != tiny {
 		t.Errorf("tiny Echo = %q, want raw %q", body, tiny)
@@ -240,17 +244,18 @@ func TestGzipGuardMatrix(t *testing.T) {
 		status      int
 		payload     []byte
 		wantCE      string
+		wantVary    bool
 	}{
-		{"sub-threshold stays raw", "application/json", "", 200, bytes.Repeat([]byte("x"), 512), ""},
-		{"past threshold streams", "application/json", "", 200, bytes.Repeat([]byte("x"), 2048), "gzip"},
-		{"non-200 passes through", "application/json", "", 500, bytes.Repeat([]byte("x"), 2048), ""},
-		{"pre-encoded passes through", "application/json", "br", 200, bytes.Repeat([]byte("x"), 2048), "br"},
-		{"png passes through", "image/png", "", 200, bytes.Repeat([]byte{0x89}, 2048), ""},
+		{"sub-threshold stays raw", "application/json", "", 200, bytes.Repeat([]byte("x"), 512), "", true},
+		{"past threshold streams", "application/json", "", 200, bytes.Repeat([]byte("x"), 2048), "gzip", true},
+		{"non-200 passes through", "application/json", "", 500, bytes.Repeat([]byte("x"), 2048), "", false},
+		{"pre-encoded passes through", "application/json", "br", 200, bytes.Repeat([]byte("x"), 2048), "br", false},
+		{"png passes through", "image/png", "", 200, bytes.Repeat([]byte{0x89}, 2048), "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			gw := newGzipResponseWriter(rec, gzipRPCLevel, nil, nil)
+			gw := newGzipResponseWriter(rec, nil, nil)
 			defer gw.done()
 			h := gw.Header()
 			h.Set("Content-Type", tc.contentType)
@@ -266,10 +271,12 @@ func TestGzipGuardMatrix(t *testing.T) {
 			if ce := rec.Header().Get("Content-Encoding"); ce != tc.wantCE {
 				t.Errorf("Content-Encoding = %q, want %q", ce, tc.wantCE)
 			}
+			// Vary rides every engaged response — advert + 200 + compressible
+			// type — even the sub-threshold one that commits raw.
+			if vary := rec.Header().Get("Vary"); tc.wantVary != strings.Contains(vary, "Accept-Encoding") {
+				t.Errorf("Vary = %q, want Accept-Encoding present: %v", vary, tc.wantVary)
+			}
 			if tc.wantCE == "gzip" {
-				if vary := rec.Header().Get("Vary"); !strings.Contains(vary, "Accept-Encoding") {
-					t.Errorf("Vary = %q, want Accept-Encoding", vary)
-				}
 				if got := gunzip(t, rec.Body.String()); got != string(tc.payload) {
 					t.Errorf("gunzipped body differs from the payload")
 				}
@@ -289,7 +296,7 @@ func TestGzipGuardMatrix(t *testing.T) {
 func TestGzipImplicitStatusAndLength(t *testing.T) {
 	t.Run("implicit 200 streams", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		gw := newGzipResponseWriter(rec, gzipRPCLevel, nil, nil)
+		gw := newGzipResponseWriter(rec, nil, nil)
 		payload := []byte(`{"big":` + strings.Repeat(`"y",`, 300) + `"end":1}`)
 		gw.Header().Set("Content-Type", "application/json")
 		if _, err := gw.Write(payload); err != nil {
@@ -308,7 +315,7 @@ func TestGzipImplicitStatusAndLength(t *testing.T) {
 	})
 	t.Run("sub-threshold carries exact length", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		gw := newGzipResponseWriter(rec, gzipRPCLevel, nil, nil)
+		gw := newGzipResponseWriter(rec, nil, nil)
 		payload := []byte(`{"error":"small envelope"}` + "\n")
 		gw.Header().Set("Content-Type", "application/json")
 		gw.WriteHeader(http.StatusOK)
@@ -318,6 +325,9 @@ func TestGzipImplicitStatusAndLength(t *testing.T) {
 		gw.done()
 		if cl := rec.Header().Get("Content-Length"); cl != strconv.Itoa(len(payload)) {
 			t.Errorf("Content-Length = %q, want %d", cl, len(payload))
+		}
+		if vary := rec.Header().Get("Vary"); !strings.Contains(vary, "Accept-Encoding") {
+			t.Errorf("Vary = %q, want Accept-Encoding on the engaged sub-threshold response", vary)
 		}
 		if rec.Body.String() != string(payload) {
 			t.Errorf("body = %q, want the raw payload", rec.Body.String())
@@ -341,7 +351,7 @@ func (w *deadlineRecorder) SetReadDeadline(time.Time) error {
 // (armReadDeadline) reaches the connection's deadlines through the wrapper.
 func TestGzipUnwrapReachesConnection(t *testing.T) {
 	w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-	gw := newGzipResponseWriter(w, gzipRPCLevel, nil, nil)
+	gw := newGzipResponseWriter(w, nil, nil)
 	if err := http.NewResponseController(gw).SetReadDeadline(time.Now()); err != nil {
 		t.Fatalf("SetReadDeadline through the wrapper: %v", err)
 	}
@@ -494,59 +504,4 @@ func treeMustRead(t *testing.T, tree fstest.MapFS, name string) string {
 		t.Fatalf("read %s: %v", name, err)
 	}
 	return string(b)
-}
-
-// BenchmarkGzipJSONLevels informs the gzipRPCLevel choice against a
-// realistic long-session history payload (the load-bearing decision: keep
-// BestSpeed for interactive latency unless the default wins clearly).
-func BenchmarkGzipJSONLevels(b *testing.B) {
-	msgs := make([]map[string]string, 0, 64)
-	for i := range 64 {
-		text := fmt.Sprintf("message %04d: %s", i, strings.Repeat("payload ", 24))
-		switch i % 4 {
-		case 0: // a short user turn
-			text = fmt.Sprintf("message %04d: run the tests again", i)
-		case 1: // a long assistant answer with mixed prose
-			text = fmt.Sprintf("message %04d: the plan covers steps %d-%d. %s", i, i, i+3,
-				strings.Repeat("The executor walks the DAG lane by lane, verifying each item. ", 14))
-		case 2: // a tool-result blob (base64-ish, less compressible)
-			text = fmt.Sprintf("message %04d: result=%s", i,
-				strings.Repeat("QmFzZTY0IG91dHB1dCBmcm9tIHRvb2w=", 12))
-		}
-		msgs = append(msgs, map[string]string{
-			"id":   fmt.Sprintf("m%04d", i),
-			"role": [4]string{"user", "assistant", "tool", "system"}[i%4],
-			"text": text,
-		})
-	}
-	payload, err := json.Marshal(msgs)
-	if err != nil {
-		b.Fatalf("marshal: %v", err)
-	}
-	for _, tc := range []struct {
-		name  string
-		level int
-	}{
-		{"BestSpeed", gzip.BestSpeed},
-		{"Default", gzip.DefaultCompression},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			zw := gzip.NewWriter(io.Discard)
-			var size int
-			b.SetBytes(int64(len(payload)))
-			b.ReportAllocs()
-			for b.Loop() {
-				var buf bytes.Buffer
-				zw.Reset(&buf)
-				if _, err := zw.Write(payload); err != nil {
-					b.Fatalf("write: %v", err)
-				}
-				if err := zw.Close(); err != nil {
-					b.Fatalf("close: %v", err)
-				}
-				size = buf.Len()
-			}
-			b.ReportMetric(float64(size)/float64(len(payload)), "ratio")
-		})
-	}
 }

@@ -280,9 +280,9 @@ func New(opts Options) (*Server, error) {
 // does — its hijacked connection would corrupt under a wrapped writer.
 func (s *Server) buildHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /api/transport", s.recoverWrap(noStore(gzipHandlerFunc(gzipRPCLevel, s.log, s.handleTransport))))
-	mux.Handle("POST /api/login", s.recoverWrap(noStore(gzipHandlerFunc(gzipRPCLevel, s.log, s.sameOriginGate(armReadDeadline(s.handleLogin))))))
-	mux.Handle("POST /api/rpc/{method}", s.recoverWrap(noStore(gzipHandlerFunc(gzipRPCLevel, s.log, s.sameOriginGate(armReadDeadline(s.requireAuth(jsonContentTypeGate(s.handleRPC))))))))
+	mux.Handle("GET /api/transport", s.recoverWrap(noStore(gzipHandlerFunc(s.log, s.handleTransport))))
+	mux.Handle("POST /api/login", s.recoverWrap(noStore(gzipHandlerFunc(s.log, s.sameOriginGate(armReadDeadline(s.handleLogin))))))
+	mux.Handle("POST /api/rpc/{method}", s.recoverWrap(noStore(gzipHandlerFunc(s.log, s.sameOriginGate(armReadDeadline(s.requireAuth(jsonContentTypeGate(s.handleRPC))))))))
 	mux.Handle("GET /ws", s.recoverWrap(noStore(s.requireAuth(s.handleWS))))
 	if s.static != nil {
 		static := noDirListing(http.FileServerFS(s.static), s.static)
