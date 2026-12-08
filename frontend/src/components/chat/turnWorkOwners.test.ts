@@ -17,17 +17,28 @@ describe('turnWorkOwners', () => {
     expect(turnWorkOwners.get('k1')).toBeUndefined()
   })
 
-  it('a guarded unregister cannot evict a newer owner', () => {
+  it('a guarded unregister purges the stale caller; the paired re-register re-queues the fold', () => {
+    // Live-turn mount order (children's passive effects fire first): the card
+    // registers k→owner-a, the fold overwrites k→owner-b — owner-a parks in
+    // the chain. A deps-change cleanup of the card fires its unregister while
+    // owner-b owns the key; the purge scrubs owner-a from the chain (a dead
+    // caller must never be restored later), and the PAIRED re-register of the
+    // still-mounted card re-queues the fold. Every production unregister is
+    // either paired (deps change → immediate re-register) or final (unmount),
+    // so the purge never loses a live owner.
     turnWorkOwners.register('k2', 'owner-a')
     turnWorkOwners.register('k2', 'owner-b')
-    // stale cleanup from owner-a's effect ordering — no-op, owner-b survives
+    expect(turnWorkOwners.get('k2')).toBe('owner-b')
+    // owner-a's effect cleanup: guarded — and it scrubs owner-a from the chain
     turnWorkOwners.unregister('k2', 'owner-a')
     expect(turnWorkOwners.get('k2')).toBe('owner-b')
-    // owner-b's paired unregister RESTORES owner-a (still a live owner whose
-    // own registration was overwritten, never successfully removed)
-    turnWorkOwners.unregister('k2', 'owner-b')
+    // owner-a re-registers (paired with the cleanup) — the fold queues again
+    turnWorkOwners.register('k2', 'owner-a')
     expect(turnWorkOwners.get('k2')).toBe('owner-a')
+    // owner-a's unmount: restores the still-mounted fold
     turnWorkOwners.unregister('k2', 'owner-a')
+    expect(turnWorkOwners.get('k2')).toBe('owner-b')
+    turnWorkOwners.unregister('k2', 'owner-b')
     expect(turnWorkOwners.get('k2')).toBeUndefined()
   })
 
@@ -70,5 +81,34 @@ describe('turnWorkOwners', () => {
     turnWorkOwners.unregister('gone', 'fold') // deletes
     turnWorkOwners.unregister('gone', 'card') // stale — current is undefined
     expect(turnWorkOwners.get('gone')).toBeUndefined()
+  })
+
+  it('a guarded unregister purges the stale caller from the restore chain (no dead restore)', () => {
+    // Real live-turn mount order: the card registers FIRST, then the
+    // enclosing fold overwrites — the card's id lands in the chain, not in
+    // `owners`. When the card unmounts, its guarded unregister must scrub
+    // the chain; otherwise the fold's own later unregister would RESTORE the
+    // dead card id into `owners` (a leak: nothing unregisters it after that).
+    turnWorkOwners.register('lk', 'plan-step:card')
+    turnWorkOwners.register('lk', 'turn-work:fold')
+    expect(turnWorkOwners.get('lk')).toBe('turn-work:fold')
+    turnWorkOwners.unregister('lk', 'plan-step:card') // guarded — fold owns it
+    expect(turnWorkOwners.get('lk')).toBe('turn-work:fold')
+    turnWorkOwners.unregister('lk', 'turn-work:fold')
+    // The fold's cleanup deletes outright — the dead card id must NOT come back.
+    expect(turnWorkOwners.get('lk')).toBeUndefined()
+  })
+
+  it('a guarded unregister leaves unrelated chain entries intact', () => {
+    turnWorkOwners.register('mk', 'fold')
+    turnWorkOwners.register('mk', 'card-a')
+    turnWorkOwners.register('mk', 'card-b')
+    // card-a unmounts late (guarded — card-b owns the key): card-a leaves the
+    // chain, fold stays queued for card-b's own unregister.
+    turnWorkOwners.unregister('mk', 'card-a')
+    turnWorkOwners.unregister('mk', 'card-b')
+    expect(turnWorkOwners.get('mk')).toBe('fold')
+    turnWorkOwners.unregister('mk', 'fold')
+    expect(turnWorkOwners.get('mk')).toBeUndefined()
   })
 })

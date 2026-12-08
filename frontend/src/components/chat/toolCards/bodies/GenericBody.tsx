@@ -12,8 +12,10 @@ function formatValue(v: unknown): string {
 export const GenericBody = React.memo(function GenericBody({ args, parsedArgs, result, resultLen, resultHighlight, argsHighlight, searchActive }: ToolBodyProps) {
   const [showFull, setShowFull] = useState(false)
   // Search-reveal latch: when this card owns the active match, the fold opens
-  // and STAYS open (the highlighted text must be on screen; snapping shut on
-  // the next step would fight the user).
+  // and stays open (the highlighted text must be on screen; snapping shut on
+  // the next step would fight the user). The latch defers to an EXPLICIT user
+  // collapse — the "Show less" click clears it together with showFull, so the
+  // button keeps working after a search navigation landed here.
   const [revealed, setRevealed] = useState(false)
   useEffect(() => {
     if (searchActive) setRevealed(true)
@@ -61,7 +63,7 @@ export const GenericBody = React.memo(function GenericBody({ args, parsedArgs, r
       )}
       {(isArgsLong || isResultLong) && (
         <button
-          onClick={(e) => { e.stopPropagation(); setShowFull(!expanded) }}
+          onClick={(e) => { e.stopPropagation(); setRevealed(false); setShowFull(!expanded) }}
           className="text-xs text-muted-foreground hover:text-foreground hover:bg-accent/50 rounded px-1 py-0.5 mt-1 transition-colors"
           title={expanded ? 'Collapse the tool call details' : 'Expand the full tool call and result'}
         >

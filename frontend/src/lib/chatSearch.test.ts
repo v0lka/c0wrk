@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest'
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
 import { formatToolConfirmArgs } from './toolConfirmText'
+import { DIFF_PREVIEW_MAX_LINES } from './diffPreview'
 import {
   buildSearchCorpus,
   categoryOf,
@@ -78,7 +79,7 @@ function itemOfEveryKind(): DisplayItem[] {
     { kind: 'plan_review', message: msg('plan_review', 'review the plan') },
     { kind: 'autonomy_decision', message: msg('autonomy_decision', 'auto-confirmed') },
     { kind: 'goal_proposal', message: msg('goal_proposal', 'goal proposed'), condition: 'tests pass', verify: 'go test', verification_mode: 'executable' },
-    { kind: 'goal_suggestion', message: msg('goal_suggestion', 'try goal mode'), reason: 'fits goal mode' },
+    { kind: 'goal_suggestion', message: { ...msg('goal_suggestion', 'try goal mode'), metadata: { resolved: false, request_id: 'gs-1' } }, reason: 'fits goal mode' },
     { kind: 'goal_verdict', message: msg('goal_verdict', 'verdict'), verdict: 'not_met', attempt: 1, reason: 'claim rejected' },
   ]
 }
@@ -252,6 +253,82 @@ describe('extractFields', () => {
 })
 
 // --- buildSearchCorpus: coverage, classification, ordering ---
+
+describe('write/edit diff-preview honesty (extractFields mirrors FileChangeBody)', () => {
+  const diff = [
+    '@@ -1,4 +1,5 @@',
+    'context needle-context-invisible line',
+    '+added needle-added-shown',
+    '-removed needle-removed-shown',
+    'more context that never renders',
+  ].join('\n')
+
+  const writeCard = (overrides: Partial<Extract<DisplayItem, { kind: 'tool' }>>): DisplayItem => ({
+    kind: 'tool', id: `tool-w-${++seq}`, toolName: 'write_file',
+    args: '{"path":"a.go","old_str":"args-needle-never-rendered"}',
+    status: 'success', ...overrides,
+  })
+
+  it('success with hunk headers: only the preview rows are corpus (context lines and args never count)', () => {
+    const item = writeCard({ result: diff })
+    const fields = extractFields(item)
+    expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'result'])
+    const result = fields.find((f) => f.id === 'result')!
+    // The preview keeps the +/-/@ lines (added AND removed) and drops the
+    // unprefixed context lines.
+    expect(result.text).toContain('needle-added-shown')
+    expect(result.text).toContain('needle-removed-shown')
+    expect(result.text).not.toContain('needle-context-invisible')
+    // A scan over the real corpus agrees: the never-displayed needles find
+    // nothing, the displayed one counts exactly once (in the preview field).
+    const corpus = buildSearchCorpus([user('anchor'), item])
+    const invisible = runSearch(corpus, 'needle-context-invisible')
+    expect(invisible.ok && invisible.matches).toEqual([])
+    const invisibleArgs = runSearch(corpus, 'args-needle-never-rendered')
+    expect(invisibleArgs.ok && invisibleArgs.matches).toEqual([])
+    const visible = runSearch(corpus, 'needle-added-shown')
+    const expectedStart = result.text.indexOf('needle-added-shown')
+    expect(visible.ok && visible.matches.map((m) => [m.itemKey === itemKeyOf(item), m.fieldId, m.start, m.end]))
+      .toEqual([[true, 'result', expectedStart, expectedStart + 'needle-added-shown'.length]])
+  })
+
+  it('success without hunk headers renders static "File updated" chrome — no result field', () => {
+    const item = writeCard({ result: 'ok\nplain output needle' })
+    expect(extractFields(item).map((f) => f.id)).toEqual(['headerTitle'])
+    const corpus = buildSearchCorpus([user('anchor'), item])
+    const r = runSearch(corpus, 'plain output needle')
+    expect(r.ok && r.matches).toEqual([])
+  })
+
+  it('error prints the FULL result through SearchMarkText — the full result is corpus', () => {
+    const item = writeCard({ result: 'failed: boom\nhidden-on-success needle', status: 'error' })
+    const fields = extractFields(item)
+    expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'result'])
+    expect(fields.find((f) => f.id === 'result')!.text).toBe('failed: boom\nhidden-on-success needle')
+    const corpus = buildSearchCorpus([user('anchor'), item])
+    const r = runSearch(corpus, 'hidden-on-success needle')
+    expect(r.ok && r.matches).toHaveLength(1)
+  })
+
+  it('running renders "Writing..." chrome only; awaiting_confirmation renders (and counts) the preview', () => {
+    expect(extractFields(writeCard({ status: 'running' })).map((f) => f.id)).toEqual(['headerTitle'])
+    const pending = writeCard({ result: diff, status: 'awaiting_confirmation' })
+    expect(extractFields(pending).map((f) => f.id)).toEqual(['headerTitle', 'result'])
+    expect(extractFields(pending).find((f) => f.id === 'result')!.text).not.toContain('needle-stays-invisible')
+  })
+
+  it('the preview cap bounds the counted rows: matches past the displayed cap do not exist', () => {
+    const lines = Array.from({ length: 50 }, (_, i) => `+added needle-${i}`)
+    const item = writeCard({ result: ['@@ -1,50 +1,50 @@', ...lines].join('\n') })
+    const corpus = buildSearchCorpus([user('anchor'), item])
+    // The @@ header eats one preview slot, so needle-0..needle-28 display
+    // (and count); needle-29 and beyond are past the cap and invisible.
+    const r = runSearch(corpus, 'needle-')
+    expect(r.ok && r.matches).toHaveLength(DIFF_PREVIEW_MAX_LINES - 1)
+    const lost = runSearch(corpus, 'needle-29')
+    expect(lost.ok && lost.matches).toEqual([])
+  })
+})
 
 describe('buildSearchCorpus', () => {
   it('emits one entry per DisplayItem (including text-free kinds)', () => {
@@ -478,6 +555,32 @@ describe('runSearch', () => {
     expect(r.error.message.length).toBeGreaterThan(0)
   })
 
+  it('reports a JS-valid but RE2-unsupported pattern as a typed error with the engine note', () => {
+    // Lookahead does not exist in the RE2 engine (lib/searchMatcher.ts) — the
+    // pattern must FAIL COMPILATION with a pointed message, never hang.
+    const r = runSearch(corpus, 'Bug(?= fixed)', { regex: true })
+    expect(r.ok).toBe(false)
+    if (r.ok) return
+    expect(r.error.code).toBe('invalid_regex')
+    expect(r.error.message).toContain('RE2')
+  })
+
+  it('completes a classically catastrophic pattern in bounded time (linear engine)', () => {
+    // `(a+)+$` over a long a-run freezes the native backtracking engine
+    // inside a single exec call; the RE2 engine matches it linearly. This is
+    // the canary against regressing to RegExp: a hang fails the test's
+    // timeout, the wall-clock bound catches a merely-slow engine.
+    const evil = buildSearchCorpus([assistant('a'.repeat(400))])
+    const started = Date.now()
+    const r = runSearch(evil, '(a+)+$', { regex: true })
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.matches).toEqual([
+      { itemKey: r.matches[0]!.itemKey, fieldId: 'content', start: 0, end: 400 },
+    ])
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
   it('returns a typed error for an overlong query', () => {
     const r = runSearch(corpus, 'x'.repeat(MAX_QUERY_LENGTH + 1))
     expect(r.ok).toBe(false)
@@ -645,6 +748,35 @@ describe('pending-action panel parity (extractFields mirrors what each panel ren
     expect(extractFields(noRequest)).toEqual([])
     const resolved = panelItem('goal_proposal', 'goal', { request_id: 'r', resolved: true, decision: 'approve', error: 'x' })
     expect(extractFields(resolved)).toEqual([])
+  })
+
+  it('goal_suggestion: only the pending card (with a request id) exposes the reason line', () => {
+    const pending: DisplayItem = {
+      kind: 'goal_suggestion',
+      message: { ...msg('goal_suggestion', 'try goal mode'), metadata: { resolved: false, request_id: 'gs-1' } },
+      reason: 'fits goal mode',
+    }
+    expect(extractFields(pending).map((f) => [f.id, f.text])).toEqual([['reason', 'fits goal mode']])
+    // No request id → the panel renders nothing at all (renderer returns null).
+    const noRequest: DisplayItem = {
+      kind: 'goal_suggestion',
+      message: { ...msg('goal_suggestion', 'try goal mode'), metadata: { resolved: false } },
+      reason: 'fits goal mode',
+    }
+    expect(extractFields(noRequest)).toEqual([])
+    // Resolved states collapse to static chips — the reason never renders.
+    const accepted: DisplayItem = {
+      kind: 'goal_suggestion',
+      message: { ...msg('goal_suggestion', 'try goal mode'), metadata: { resolved: true, decision: 'accept' } },
+      reason: 'fits goal mode',
+    }
+    expect(extractFields(accepted)).toEqual([])
+    const dismissed: DisplayItem = {
+      kind: 'goal_suggestion',
+      message: { ...msg('goal_suggestion', 'try goal mode'), metadata: { resolved: true } },
+      reason: 'fits goal mode',
+    }
+    expect(extractFields(dismissed)).toEqual([])
   })
 
   it('a pending tool_confirm is searchable corpus: npm lands in an args line (system category)', () => {

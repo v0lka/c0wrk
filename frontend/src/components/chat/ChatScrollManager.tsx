@@ -95,15 +95,44 @@ export function ChatScrollManager({
   // every at-bottom-intent write; cleared when an event diverges from it.
   const lastWriteTopRef = useRef<number | null>(null)
   const [hasNewActivity, setHasNewActivity] = useState(false)
+  // One-shot recheck at the END of a navigation-suppression window. A user
+  // who scrolled to the bottom DURING the window and stopped there produces
+  // no further scroll events, so the passive handler (which recomputes
+  // isAtBottomRef only on scroll) never re-engages stick-to-bottom: stream
+  // growth would float above a silently disengaged bottom until the user
+  // scrolled again. Every navigation that opens the window arms this timer;
+  // at expiry it takes ONE live reading — at-bottom re-engages the flag
+  // (and dismisses the activity pill), any other position keeps whatever
+  // the handler last recorded.
+  const suppressExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const armSuppressExpiry = useCallback(() => {
+    if (suppressExpiryTimerRef.current !== null) clearTimeout(suppressExpiryTimerRef.current)
+    suppressExpiryTimerRef.current = setTimeout(() => {
+      suppressExpiryTimerRef.current = null
+      const vp = viewportRef.current
+      if (!vp) return
+      if (vp.scrollTop + vp.clientHeight >= vp.scrollHeight - AT_BOTTOM_THRESHOLD_PX) {
+        isAtBottomRef.current = true
+        setHasNewActivity(false)
+      }
+    }, NAVIGATION_SUPPRESS_MS)
+  }, [])
+  // The manager remounts per session — never leave the recheck timer behind.
+  useEffect(() => () => {
+    if (suppressExpiryTimerRef.current !== null) clearTimeout(suppressExpiryTimerRef.current)
+  }, [])
   // Oversized-block navigation (first/prev/collapse/next/last) for the
   // transcript's expandable blocks. The hook composes with this manager: it
   // scrolls via the sticky-bar-aware scrollBlockStartIntoView and reports its
   // navigations through OUR isAtBottomRef/suppressAutoScrollUntilRef, exactly
   // like the step/bookmark navigation above, so a navigation leaves the
   // bottom and holds off stick-to-bottom while the smooth scroll settles.
+  // onSuppressExtend pairs the expiry recheck with THIS hook's navigations
+  // (it writes the suppression ref directly, bypassing navigateTo/navigateToMark).
   const blockNav = useOversizedBlockNav(viewportRef, {
     isAtBottomRef,
     suppressAutoScrollUntilRef,
+    onSuppressExtend: armSuppressExpiry,
   })
 
   const scrollToBottom = useCallback(() => {
@@ -189,6 +218,9 @@ export function ChatScrollManager({
       // engagement resumes (a user scroll to the bottom, or post-window
       // growth, recomputes as usual).
       isAtBottomRef.current = Date.now() < suppressAutoScrollUntilRef.current ? false : atBottom
+      // A user who reaches the bottom and stops INSIDE the window is picked
+      // up not here (no further scroll events fire) but by the expiry
+      // recheck timer armed alongside the window.
       prevScrollState.current = {
         scrollTop: viewport.scrollTop,
         scrollHeight: viewport.scrollHeight,
@@ -404,7 +436,8 @@ export function ChatScrollManager({
     scrollBlockStartIntoView(viewport, target)
     isAtBottomRef.current = false
     suppressAutoScrollUntilRef.current = Date.now() + NAVIGATION_SUPPRESS_MS
-  }, [])
+    armSuppressExpiry()
+  }, [armSuppressExpiry])
 
   // Search-mark landing: center the ACTIVE inline mark (browser-find
   // semantics) and report the navigation like every other nav source. The
@@ -416,7 +449,8 @@ export function ChatScrollManager({
     scrollMarkCenterIntoView(viewport, mark)
     isAtBottomRef.current = false
     suppressAutoScrollUntilRef.current = Date.now() + NAVIGATION_SUPPRESS_MS
-  }, [])
+    armSuppressExpiry()
+  }, [armSuppressExpiry])
 
   // Collapsed-reveal loop: Radix unmounts collapsed CollapsibleContent, so an
   // anchor inside ANY collapsed block — a TurnWorkBlock fold, a plan/subagent

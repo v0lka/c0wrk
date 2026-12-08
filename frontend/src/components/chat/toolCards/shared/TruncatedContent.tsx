@@ -14,7 +14,9 @@ interface TruncatedContentProps {
    * True while the owning card is the active search match's owner: the fold
    * is latched OPEN so the highlighted text is actually on screen. Latched
    * (not force-bound) — the body stays expanded after the navigation moves
-   * on, like a user-expanded fold.
+   * on, like a user-expanded fold — until the user explicitly collapses it:
+   * the "Show less" click clears the latch together with `expanded`, so the
+   * button keeps working after a search navigation landed here.
    */
   forceExpand?: boolean
 }
@@ -43,7 +45,7 @@ export function TruncatedContent({ content, maxLines = 20, className, highlight,
       </pre>
       {isLong && (
         <button
-          onClick={(e) => { e.stopPropagation(); setExpanded(!isExpanded) }}
+          onClick={(e) => { e.stopPropagation(); setRevealed(false); setExpanded(!isExpanded) }}
           className="text-xs text-muted-foreground hover:text-foreground hover:bg-accent/50 rounded px-1 py-0.5 mt-1 transition-colors"
           title={isExpanded ? 'Collapse the content' : `Show all ${lines.length} lines`}
         >

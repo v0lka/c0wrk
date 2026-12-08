@@ -15,7 +15,13 @@ interface ChatEditorPaneProps {
  * ChatEditorPane renders the chat-vs-terminal-vs-search pane swap. The chat
  * editor (CodeMirror container), the terminal panel and the search panel are
  * stacked absolutely so mode switching does not unmount the underlying
- * editor — a sibling pane only becomes visible when its mode is active.
+ * editor — a sibling pane only becomes visible when its mode is active. A
+ * PARKED (inactive) pane is also `inert` (React 19 boolean attribute): its
+ * focusable controls stay mounted but leave the tab order and the a11y tree,
+ * so a hidden plate can never capture focus or keystrokes — the visibility
+ * classes alone (opacity/pointer-events) leave every focusable node in the
+ * tab order under an aria-hidden subtree, which assistive tech reads as a
+ * violation.
  *
  * The terminal pane is wrapped in its OWN error boundary: it wraps a
  * third-party xterm.js instance and is the most likely input subcomponent to
@@ -45,6 +51,8 @@ export function ChatEditorPane({ controller }: ChatEditorPaneProps) {
       </Button>
       <div
         ref={inputAreaRef}
+        inert={mode !== 'chat'}
+        data-testid="chat-pane"
         className={cn(
           'absolute inset-0 flex flex-col px-3 py-1',
           mode !== 'chat' && 'opacity-0 pointer-events-none -z-10',
@@ -58,10 +66,14 @@ export function ChatEditorPane({ controller }: ChatEditorPaneProps) {
           )}
         />
       </div>
-      <div className={cn(
-        'absolute inset-0 px-3 pb-1',
-        mode !== 'terminal' && 'opacity-0 pointer-events-none -z-10',
-      )}>
+      <div
+        inert={mode !== 'terminal'}
+        data-testid="terminal-pane"
+        className={cn(
+          'absolute inset-0 px-3 pb-1',
+          mode !== 'terminal' && 'opacity-0 pointer-events-none -z-10',
+        )}
+      >
         <ErrorBoundary
           resetKeys={[activeSessionId, mode]}
           fallback={(
@@ -77,11 +89,12 @@ export function ChatEditorPane({ controller }: ChatEditorPaneProps) {
         </ErrorBoundary>
       </div>
       <div
+        inert={mode !== 'search'}
+        data-testid="search-pane"
         className={cn(
           'absolute inset-0 px-3 pb-1 overflow-y-auto custom-scrollbar',
           mode !== 'search' && 'opacity-0 pointer-events-none -z-10',
         )}
-        data-testid="search-pane"
       >
         <ErrorBoundary
           resetKeys={[activeSessionId, mode]}

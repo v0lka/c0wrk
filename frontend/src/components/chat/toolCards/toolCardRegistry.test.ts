@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import { resolveCardConfig, TOOL_CONFIGS } from './toolCardRegistry'
 import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
+import { DIFF_PREVIEW_TOOLS } from '@/lib/diffPreview'
 import { resolveTitleExtractor, TOOL_TITLE_EXTRACTORS, type TitleExtractor } from '@/lib/toolCardTitles'
 import { GenericBody } from './bodies/GenericBody'
+import { FileChangeBody } from './bodies/FileChangeBody'
 import { Terminal, FilePen, Search, Puzzle, Wrench, Globe, Layers, History, ListTree, Brain, StickyNote, BookOpen, Ban, Users, RotateCcw, ClipboardList, PlayCircle, Target, Clock, Hourglass } from 'lucide-react'
 
 describe('resolveCardConfig', () => {
@@ -228,6 +230,32 @@ describe('resolveCardConfig', () => {
       for (const name of COMPACT_NO_BODY_TOOLS) {
         expect(TOOL_CONFIGS[name], `COMPACT_NO_BODY_TOOLS entry "${name}" has no card config`).toBeDefined()
         expect(TOOL_CONFIGS[name]!.Body, `tool "${name}" must stay Body:null`).toBeNull()
+      }
+    })
+  })
+
+  // Same contract for the write/edit diff-preview cards (lib/diffPreview.ts):
+  // the corpus counts ONLY the filtered preview slice of these cards'
+  // results (context lines and the uncapped tail never render), so a tool
+  // whose Body is FileChangeBody must be in DIFF_PREVIEW_TOOLS — and every
+  // set entry must actually render that body.
+  describe('diff-preview set sync with the chat-search corpus', () => {
+    it('every FileChangeBody config is in DIFF_PREVIEW_TOOLS', () => {
+      const diffBody = new Set(
+        Object.entries(TOOL_CONFIGS)
+          .filter(([, config]) => config.Body === FileChangeBody)
+          .map(([name]) => name),
+      )
+      expect(diffBody.size).toBeGreaterThan(0)
+      for (const name of diffBody) {
+        expect(DIFF_PREVIEW_TOOLS.has(name), `FileChangeBody tool "${name}" missing from DIFF_PREVIEW_TOOLS`).toBe(true)
+      }
+    })
+
+    it('every DIFF_PREVIEW_TOOLS entry renders the FileChangeBody card', () => {
+      for (const name of DIFF_PREVIEW_TOOLS) {
+        expect(TOOL_CONFIGS[name], `DIFF_PREVIEW_TOOLS entry "${name}" has no card config`).toBeDefined()
+        expect(TOOL_CONFIGS[name]!.Body, `tool "${name}" must render FileChangeBody`).toBe(FileChangeBody)
       }
     })
   })

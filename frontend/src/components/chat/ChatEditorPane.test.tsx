@@ -119,6 +119,20 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+/** The stacked plate wrappers by testid (chat / terminal / search). */
+function paneWrapper(testid: string): HTMLElement {
+  const el = container.querySelector<HTMLElement>(`[data-testid="${testid}"]`)
+  expect(el).not.toBeNull()
+  return el as HTMLElement
+}
+
+/** Whether a plate is parked: hidden classes AND inert (out of the tab
+ *  order and the a11y tree — visibility classes alone leave every focusable
+ *  node tabbable under an aria-hidden subtree). */
+function isParked(el: HTMLElement): boolean {
+  return isHidden(el) && el.hasAttribute('inert')
+}
+
 describe('ChatEditorPane pane stacking', () => {
   it('mounts the CodeMirror container and shows the chat editor in chat mode', () => {
     renderPane('chat')
@@ -168,5 +182,32 @@ describe('ChatEditorPane pane stacking', () => {
     renderPane('terminal')
     expect(searchPanelRoot().getAttribute('aria-hidden')).not.toBe('false')
     expect(isHidden(searchWrapper())).toBe(true)
+  })
+})
+
+describe('ChatEditorPane pane inertness (a11y: parked plates leave the tab order)', () => {
+  it('inerts the parked plates and frees exactly the active one', () => {
+    renderPane('chat')
+    expect(isParked(paneWrapper('chat-pane'))).toBe(false)
+    expect(isParked(paneWrapper('terminal-pane'))).toBe(true)
+    expect(isParked(paneWrapper('search-pane'))).toBe(true)
+
+    renderPane('search')
+    expect(isParked(paneWrapper('chat-pane'))).toBe(true)
+    expect(isParked(paneWrapper('terminal-pane'))).toBe(true)
+    expect(isParked(paneWrapper('search-pane'))).toBe(false)
+
+    renderPane('terminal')
+    expect(isParked(paneWrapper('chat-pane'))).toBe(true)
+    expect(isParked(paneWrapper('terminal-pane'))).toBe(false)
+    expect(isParked(paneWrapper('search-pane'))).toBe(true)
+  })
+
+  it('removes the inert attribute entirely from the active plate (not just falsy)', () => {
+    renderPane('search')
+    expect(paneWrapper('search-pane').getAttribute('inert')).toBeNull()
+    renderPane('chat')
+    expect(paneWrapper('chat-pane').getAttribute('inert')).toBeNull()
+    expect(paneWrapper('search-pane').getAttribute('inert')).toBe('')
   })
 })

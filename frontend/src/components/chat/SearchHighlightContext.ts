@@ -37,6 +37,13 @@ export interface SearchRenderState {
   results: readonly SearchMatch[]
   /** Index into `results` of the currently navigated match. */
   activeIndex: number
+  /** Precomputed per-document lookup over `results` (see
+   *  buildSearchHighlightIndex): each consumer's token derivation becomes an
+   *  O(1) map hit instead of an O(results) scan. Optional — hand-built
+   *  states (tests, EMPTY_SEARCH_RENDER_STATE) omit it and
+   *  searchHighlightTokenFor falls back to the linear scan with identical
+   *  output (parity pinned in SearchHighlightContext.test.tsx). */
+  index?: SearchHighlightIndex
 }
 
 export const SearchHighlightContext = createContext<SearchRenderState | null>(null)
@@ -57,6 +64,50 @@ export const EMPTY_SEARCH_RENDER_STATE: SearchRenderState = {
   activeIndex: 0,
 }
 
+/** One document's aggregate over the ordered results: the match count and
+ *  the rank of the active match WITHIN this document (0-based, -1 when the
+ *  active match lives elsewhere). */
+export interface SearchHighlightIndexEntry {
+  readonly count: number
+  readonly activeRank: number
+}
+
+/** Per-document lookup built ONCE per {results, activeIndex} change by the
+ *  coordination layer (hooks/useSessionSearch) so the render pass — every
+ *  queried (itemKey, fieldId) of every block, per navigation step — hits a
+ *  Map instead of rescanning all matches. */
+export type SearchHighlightIndex = ReadonlyMap<string, SearchHighlightIndexEntry>
+
+/** The document key shared by the index builder and the lookup — one
+ *  function so the two can never drift. `\u0000` separates itemKey from
+ *  fieldId (message ids and field literals carry no control characters). */
+function searchDocKey(itemKey: string, fieldId: string): string {
+  return itemKey + '\u0000' + fieldId
+}
+
+/** Pure: aggregate the ordered matches per (itemKey, fieldId) document.
+ *  Mirrors searchHighlightTokenFor's linear fallback exactly — the parity is
+ *  pinned in SearchHighlightContext.test.tsx. */
+export function buildSearchHighlightIndex(
+  results: readonly SearchMatch[],
+  activeIndex: number,
+): SearchHighlightIndex {
+  const index = new Map<string, SearchHighlightIndexEntry>()
+  for (let i = 0; i < results.length; i++) {
+    const m = results[i]
+    if (!m) continue
+    const key = searchDocKey(m.itemKey, m.fieldId)
+    const prev = index.get(key)
+    if (!prev) {
+      index.set(key, { count: 1, activeRank: i === activeIndex ? 0 : -1 })
+    } else {
+      const count = prev.count + 1
+      index.set(key, { count, activeRank: i === activeIndex ? count - 1 : prev.activeRank })
+    }
+  }
+  return index
+}
+
 /**
  * Pure: derive the highlight token for ONE document (itemKey + fieldId pair
  * of the search corpus) from the render state. Null when the state carries
@@ -75,12 +126,22 @@ export function searchHighlightTokenFor(
   if (state.query.length === 0) return null
   let count = 0
   let activeOccurrence = -1
-  const { results, activeIndex } = state
-  for (let i = 0; i < results.length; i++) {
-    const m = results[i]
-    if (!m || m.itemKey !== itemKey || m.fieldId !== fieldId) continue
-    if (i === activeIndex) activeOccurrence = count
-    count++
+  if (state.index) {
+    // O(1) precomputed path: the provider built this index for exactly this
+    // {results, activeIndex} pair (SearchHighlightContext.test.tsx pins the
+    // parity with the linear scan below).
+    const entry = state.index.get(searchDocKey(itemKey, fieldId))
+    if (!entry) return null
+    count = entry.count
+    activeOccurrence = entry.activeRank
+  } else {
+    const { results, activeIndex } = state
+    for (let i = 0; i < results.length; i++) {
+      const m = results[i]
+      if (!m || m.itemKey !== itemKey || m.fieldId !== fieldId) continue
+      if (i === activeIndex) activeOccurrence = count
+      count++
+    }
   }
   if (count === 0) return null
   const options: SearchMarkOptions = {

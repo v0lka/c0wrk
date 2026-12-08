@@ -57,9 +57,31 @@ export const turnWorkOwners = {
    * re-use. A mapping this call overwrote earlier is restored instead of
    * deleted, so the outer block keeps owning the key after the inner card
    * unmounts.
+   *
+   * A GUARDED call (caller is not the live owner) additionally purges the
+   * caller's id from the restore chain: a block that was overwritten at
+   * registration time (a live turn's card mounts expanded BEFORE the
+   * enclosing fold's effect runs — child effects fire first) parks its id in
+   * the chain, and its unmount is the only moment that id can be recognized
+   * as dead. Without the purge, the fold's own later unregister would
+   * RESTORE the dead id into `owners` — a slow leak the reveal loop would
+   * happily "open".
    */
   unregister(anchorKey: string, revealId: string): void {
-    if (owners.get(anchorKey) !== revealId) return
+    if (owners.get(anchorKey) !== revealId) {
+      // Guarded no-op for `owners`, but still scrub the caller from the
+      // restore chain (see docstring): drop every occurrence, delete the
+      // chain when it runs empty.
+      const chain = overwritten.get(anchorKey)
+      if (chain !== undefined) {
+        const next = chain.filter((id) => id !== revealId)
+        if (next.length !== chain.length) {
+          if (next.length === 0) overwritten.delete(anchorKey)
+          else overwritten.set(anchorKey, next)
+        }
+      }
+      return
+    }
     const chain = overwritten.get(anchorKey)
     if (chain !== undefined && chain.length > 0) {
       const previous = chain.pop()!

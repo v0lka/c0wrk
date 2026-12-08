@@ -42,6 +42,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react'
 import { useSearchStore } from '@/stores/searchStore'
+import { preloadSearchEngine, searchEngineReady } from '@/lib/searchMatcher'
 import {
   useSearchActiveIndex,
   useSearchCaseSensitive,
@@ -50,7 +51,7 @@ import {
   useSearchResults,
 } from '@/stores/searchStore'
 import type { SearchCategory } from '@/lib/chatSearch'
-import type { SearchRenderState } from '@/components/chat/SearchHighlightContext'
+import { buildSearchHighlightIndex, type SearchRenderState } from '@/components/chat/SearchHighlightContext'
 import type { DisplayItem } from '@/types/messages'
 
 /** Trailing debounce for content-driven re-runs (ms). */
@@ -131,7 +132,18 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
   // value and keep their memoized markdown subtrees (see
   // SearchHighlightContext.ts for the memoization contract).
   const highlight = useMemo<SearchRenderState>(
-    () => ({ query, caseSensitive, regex, results, activeIndex }),
+    () => ({
+      query,
+      caseSensitive,
+      regex,
+      results,
+      activeIndex,
+      // The per-document lookup serves every consumer's token derivation as
+      // an O(1) map hit: one build per search-state change replaces an
+      // O(results) scan per queried (itemKey, fieldId) of every block, per
+      // navigation step (see SearchHighlightContext.ts).
+      index: results.length > 0 ? buildSearchHighlightIndex(results, activeIndex) : undefined,
+    }),
     [query, caseSensitive, regex, results, activeIndex],
   )
 
@@ -140,11 +152,38 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
   // debounced callback.
   const lastRunRef = useRef<RunSignature | null>(null)
 
+  // The sessionId every deferred run was scheduled for. The session-switch
+  // effect refreshes the ref, so a chunk-load continuation landing after a
+  // switch compares against the CURRENT session and drops itself — otherwise
+  // it would write the PREVIOUS session's results (a stale "N results"
+  // counter and prev/next navigation over matches that exist on no rendered
+  // block; the inline marks stay dark because the itemKeys do not match).
+  const sessionIdRef = useRef(sessionId)
+
   // --- Immediate run: Search button / Enter ---
+  // The RE2 engine loads as a lazy chunk (lib/searchMatcher). The loaded
+  // engine keeps the run SYNCHRONOUS (store update lands in this tick); a
+  // still-loading chunk defers the run behind the awaited preload so
+  // compileQuery never reports its defensive `engine_loading` outcome. A
+  // chunk-fetch failure clears the run signature so the debounced recompute
+  // cannot be skipped by a run that never happened.
   const runNow = useCallback(() => {
     lastRunRef.current = currentSignature(items)
-    useSearchStore.getState().run(items)
-  }, [items])
+    if (searchEngineReady()) {
+      useSearchStore.getState().run(items)
+      return
+    }
+    const scheduledFor = sessionId
+    void preloadSearchEngine().then(
+      () => {
+        // The chunk load outlived this session: the switch effect has already
+        // wiped the store — do not resurrect the old corpus's matches.
+        if (sessionIdRef.current !== scheduledFor) return
+        useSearchStore.getState().run(items)
+      },
+      () => { lastRunRef.current = null },
+    )
+  }, [items, sessionId])
 
   // --- Active-match navigation (the scroll pairing lives in SearchPanel) ---
   const step = useCallback((delta: number) => {
@@ -157,6 +196,7 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
   // too: any results already in the store belong to a previous ChatArea
   // lifetime or session, never to the session this mount is about to show.
   useEffect(() => {
+    sessionIdRef.current = sessionId
     const s = useSearchStore.getState()
     if (s.results.length > 0 || s.error !== null) {
       useSearchStore.setState({ results: [], countsByItem: new Map(), error: null, activeIndex: 0 })
@@ -178,7 +218,22 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
       const last = lastRunRef.current
       if (last && sameSignature(last, currentSignature(items))) return
       lastRunRef.current = currentSignature(items)
-      s.run(items)
+      if (searchEngineReady()) {
+        s.run(items)
+        return
+      }
+      // Engine chunk still loading: defer behind the awaited preload (see
+      // runNow) — the callback is async either way, inside the debounce timer.
+      // The same session guard as runNow: the continuation may land after a
+      // session switch that could not clear this timer (it had already fired).
+      const scheduledFor = sessionId
+      void preloadSearchEngine().then(
+        () => {
+          if (sessionIdRef.current !== scheduledFor) return
+          s.run(items)
+        },
+        () => { lastRunRef.current = null },
+      )
     }, CONTENT_DEBOUNCE_MS)
     return () => clearTimeout(timer)
   }, [items, sessionId])

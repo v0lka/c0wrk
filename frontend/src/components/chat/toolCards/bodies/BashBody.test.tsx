@@ -1,7 +1,18 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+
+// The mark round-trip is spy-wrapped (delegating to the real implementation)
+// so the gating tests can assert the branch that never renders marked output
+// does not pay for the DOM parse either.
+const applySearchMarksMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/htmlSearchMark', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/htmlSearchMark')>()
+  applySearchMarksMock.mockImplementation(actual.applySearchMarksToHtml)
+  return { ...actual, applySearchMarksToHtml: applySearchMarksMock }
+})
 
 import { BashBody } from './BashBody'
 import { buildSearchHighlightToken } from '@/lib/rehypeSearchMark'
@@ -32,6 +43,7 @@ describe('BashBody — chat-search marks on the ANSI stdout branch', () => {
     container = document.createElement('div')
     document.body.replaceChildren(container)
     root = createRoot(container)
+    applySearchMarksMock.mockClear()
   }
   const teardown = () => {
     act(() => {
@@ -96,6 +108,32 @@ describe('BashBody — chat-search marks on the ANSI stdout branch', () => {
       await render(makeProps({ status: 'running', result: '', resultHighlight: token('npm') }))
       expect(container.querySelector('pre')).toBeNull()
       expect(container.textContent).toContain('Running...')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('skips the mark round-trip on branches that never render it', async () => {
+    setup()
+    try {
+      // >20 lines: TruncatedContent marks its own plain-text preview.
+      const long = Array.from({ length: 25 }, (_, i) => `step ${i} npm`).join('\n')
+      await render(makeProps({ result: long, resultHighlight: token('npm') }))
+      expect(applySearchMarksMock).not.toHaveBeenCalled()
+
+      // Running status: the body is a static label.
+      await render(makeProps({ status: 'running', result: 'out', resultHighlight: token('npm') }))
+      expect(applySearchMarksMock).not.toHaveBeenCalled()
+
+      // Short body WITHOUT an active highlight token: the round-trip would be
+      // a guaranteed identity — skipped, converter output served directly.
+      await render(makeProps({ result: 'plain stdout' }))
+      expect(applySearchMarksMock).not.toHaveBeenCalled()
+
+      // Short body WITH a token: exactly one round-trip per render.
+      await render(makeProps({ result: 'error npm install npm', resultHighlight: token('npm') }))
+      expect(applySearchMarksMock).toHaveBeenCalledTimes(1)
+      expect(container.querySelectorAll('mark[data-search-mark]')).toHaveLength(2)
     } finally {
       teardown()
     }

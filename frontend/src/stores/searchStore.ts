@@ -4,8 +4,11 @@
 //
 // Contract with the UI (ChatSearchBar / message list):
 //  - `set(patch)` updates the query/flags/category set ONLY — it does not
-//    search. The caller runs the search explicitly (typically debounced) so
-//    typing does not scan the whole transcript per keystroke.
+//    search. It ALSO drops the previous run's results/counts/error/activeIndex
+//    (changed parameters make them stale by definition), so the counter and
+//    the inline marks go dark together until the next run. The caller runs
+//    the search explicitly (typically debounced) so typing does not scan the
+//    whole transcript per keystroke.
 //  - `run(items)` executes the search over the current DisplayItem tree and
 //    replaces results/counts/error, resetting the active match to the first.
 //  - `step(delta)` moves the active match (browser-find semantics: wraps
@@ -58,41 +61,50 @@ interface SearchActions {
 /** Every category included — the shared default/reset set (never mutated). */
 const ALL_CATEGORIES: ReadonlySet<SearchCategory> = new Set(SEARCH_CATEGORIES)
 
+/** Shared empty references so cleared/failed/zero-match runs keep one stable
+ *  identity (the highlight memo and matchless consumers compare them). */
+const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map()
+const EMPTY_RESULTS: SearchMatch[] = []
+
 const initialState: SearchState = {
   query: '',
   caseSensitive: false,
   regex: false,
   categories: ALL_CATEGORIES,
-  results: [],
-  countsByItem: new Map(),
+  results: EMPTY_RESULTS,
+  countsByItem: EMPTY_COUNTS,
   activeIndex: 0,
   error: null,
 }
 
-/** Shared empty map so failed/empty runs keep one stable reference. */
-const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map()
-
 export const useSearchStore = create<SearchState & SearchActions>((set, get) => ({
   ...initialState,
 
-  set: (patch) => set(patch),
+  set: (patch) =>
+    // Parameters changed ⇒ the last run's output is STALE BY DEFINITION: drop
+    // results/counts/error/activeIndex together with the patch, so the
+    // counter, the prev/next ranks and every inline mark (the highlight token
+    // derives from these same fields and goes dark at zero matches) tell one
+    // consistent story until the next run — the Search button, or the
+    // debounced content recompute whose run-signature no longer matches.
+    set({ results: EMPTY_RESULTS, countsByItem: EMPTY_COUNTS, activeIndex: 0, error: null, ...patch }),
 
   run: (items) => {
     const { query, caseSensitive, regex, categories } = get()
     const outcome = runSearch(buildSearchCorpus(items), query, { caseSensitive, regex, categories })
     if (outcome.ok) {
       set({
-        results: outcome.matches,
+        results: outcome.matches.length > 0 ? outcome.matches : EMPTY_RESULTS,
         countsByItem: outcome.countsByItem.size > 0 ? outcome.countsByItem : EMPTY_COUNTS,
         error: null,
         activeIndex: 0,
       })
     } else {
-      set({ results: [], countsByItem: EMPTY_COUNTS, error: outcome.error, activeIndex: 0 })
+      set({ results: EMPTY_RESULTS, countsByItem: EMPTY_COUNTS, error: outcome.error, activeIndex: 0 })
     }
   },
 
-  clear: () => set({ ...initialState, countsByItem: EMPTY_COUNTS }),
+  clear: () => set({ ...initialState }),
 
   step: (delta) => {
     const { results, activeIndex } = get()

@@ -41,15 +41,22 @@ describe('initial state', () => {
 })
 
 describe('set', () => {
-  it('patches params only and does not search', () => {
-    const before = useSearchStore.getState().results
+  it('patches params and drops the previous run output (it never searches)', () => {
+    useSearchStore.getState().set({ query: 'answer' })
+    useSearchStore.getState().run(transcript())
+    expect(useSearchStore.getState().results.length).toBeGreaterThan(0)
     useSearchStore.getState().set({ query: 'answer', caseSensitive: true, regex: true, categories: new Set<SearchCategory>(['messages']) })
     const s = useSearchStore.getState()
     expect(s.query).toBe('answer')
     expect(s.caseSensitive).toBe(true)
     expect(s.regex).toBe(true)
     expect(s.categories).toEqual(new Set(['messages']))
-    expect(s.results).toBe(before) // untouched reference — set never searches
+    // Changed parameters make the previous run stale by definition: results,
+    // counts, the navigation index and a recorded error all drop together —
+    // the counter and the inline marks go dark until the next run.
+    expect(s.results).toEqual([])
+    expect(s.countsByItem.size).toBe(0)
+    expect(s.activeIndex).toBe(0)
     expect(s.error).toBeNull()
   })
 
@@ -116,13 +123,36 @@ describe('run', () => {
     expect(s.error).toBeNull()
   })
 
-  it('keeps stable references across runs: counts map reference changes only on a run', () => {
+  it('keeps stable references across runs: zero-match runs reuse the shared empty references', () => {
     useSearchStore.getState().set({ query: 'answer' })
     useSearchStore.getState().run(transcript())
+    const populated = useSearchStore.getState().results
+    expect(populated.length).toBeGreaterThan(0)
+
+    // A param change drops the populated arrays (stale by definition)…
+    useSearchStore.getState().set({ query: 'zzz-nothing-matches-this' })
+    expect(useSearchStore.getState().results).not.toBe(populated)
+    expect(useSearchStore.getState().results).toHaveLength(0)
+
+    // …and a zero-match run repopulates with the SHARED empty references, so
+    // an unrelated param patch (or any matchless consumer) keeps comparing
+    // identical identities instead of churning the highlight memo.
+    useSearchStore.getState().run(transcript())
     const { results, countsByItem } = useSearchStore.getState()
-    useSearchStore.getState().set({ query: 'answer!' }) // param-only update
+    useSearchStore.getState().set({ query: 'zzz-nothing-matches-this' })
     expect(useSearchStore.getState().results).toBe(results)
     expect(useSearchStore.getState().countsByItem).toBe(countsByItem)
+  })
+
+  it('drops a recorded error together with the results on a param change', () => {
+    useSearchStore.getState().set({ query: '(', regex: true })
+    useSearchStore.getState().run(transcript())
+    expect(useSearchStore.getState().error).not.toBeNull()
+    useSearchStore.getState().set({ query: '(' }) // regex off — params changed
+    const s = useSearchStore.getState()
+    expect(s.error).toBeNull()
+    expect(s.results).toEqual([])
+    expect(s.activeIndex).toBe(0)
   })
 })
 

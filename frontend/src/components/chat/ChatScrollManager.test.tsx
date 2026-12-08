@@ -945,4 +945,117 @@ describe('ChatScrollManager session-switch scroll persistence', () => {
     expect(viewport.scrollTop).toBe(11_400)
     vi.useRealTimers()
   })
+
+  // Finding (review 1a, 2026-12-08): a user who scrolls to the bottom DURING
+  // the suppression window and stops there produces no further scroll events
+  // — the passive handler recomputes the at-bottom flag only on scroll — so
+  // stick-to-bottom stayed silently disengaged forever: stream growth floated
+  // above a detached viewport until the user scrolled again. The one-shot
+  // recheck timer armed by the navigation takes ONE live reading at expiry
+  // and re-engages the flag.
+  it('the suppression-window expiry recheck re-engages stick-to-bottom for a user back at the bottom', () => {
+    vi.useFakeTimers()
+    pinGeometry(10_000, 600)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const scrollRef: React.RefObject<HTMLDivElement | null> = { current: null }
+    const nav: { bookmark: ((key: string) => void) | null } = { bookmark: null }
+    function Probe() {
+      const ctx = useScrollContext()
+      nav.bookmark = ctx.scrollToBookmark
+      return null
+    }
+    root = createRoot(container)
+    act(() => {
+      root!.render(
+        <ScrollProvider>
+          <ChatScrollManager
+            sessionId="s8"
+            messages={[message('m1')]}
+            streamingText={undefined}
+            scrollRef={scrollRef}
+          >
+            <div data-transcript-content>
+              <div data-bookmark-id="anchor-1" style={{ height: 20 }} />
+            </div>
+          </ChatScrollManager>
+          <Probe />
+        </ScrollProvider>,
+      )
+    })
+    const viewport = scrollRef.current!
+    expect(viewport.scrollTop).toBe(10_000)
+    const scrollTo = vi.fn()
+    viewport.scrollTo = scrollTo as unknown as typeof viewport.scrollTo
+    const ro = ResizeObserverStub.instances[ResizeObserverStub.instances.length - 1]!
+
+    act(() => { nav.bookmark!('anchor-1') })
+    // The smooth scroll carries the viewport away: the mid-flight scroll
+    // event lands OUTSIDE the at-bottom threshold and records that baseline.
+    act(() => {
+      viewport.scrollTop = 2_000
+      viewport.dispatchEvent(new Event('scroll'))
+    })
+    // The user scrolls BACK to the bottom inside the window — silently: no
+    // scroll event fires after they stop, so the handler never sees it.
+    act(() => { viewport.scrollTop = 10_000 })
+
+    // Window expiry: the recheck takes the live reading and re-engages
+    // stick-to-bottom — the very next growth re-pins without any user scroll.
+    act(() => { vi.advanceTimersByTime(600) })
+    pinGeometry(10_700, 600)
+    act(() => { ro.fire() })
+    expect(viewport.scrollTop).toBe(10_700)
+    vi.useRealTimers()
+  })
+
+  it('the expiry recheck leaves the flag alone when the settled position is not the bottom', () => {
+    vi.useFakeTimers()
+    pinGeometry(10_000, 600)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const scrollRef: React.RefObject<HTMLDivElement | null> = { current: null }
+    const nav: { bookmark: ((key: string) => void) | null } = { bookmark: null }
+    function Probe() {
+      const ctx = useScrollContext()
+      nav.bookmark = ctx.scrollToBookmark
+      return null
+    }
+    root = createRoot(container)
+    act(() => {
+      root!.render(
+        <ScrollProvider>
+          <ChatScrollManager
+            sessionId="s9"
+            messages={[message('m1')]}
+            streamingText={undefined}
+            scrollRef={scrollRef}
+          >
+            <div data-transcript-content>
+              <div data-bookmark-id="anchor-1" style={{ height: 20 }} />
+            </div>
+          </ChatScrollManager>
+          <Probe />
+        </ScrollProvider>,
+      )
+    })
+    const viewport = scrollRef.current!
+    expect(viewport.scrollTop).toBe(10_000)
+    const scrollTo = vi.fn()
+    viewport.scrollTo = scrollTo as unknown as typeof viewport.scrollTo
+    const ro = ResizeObserverStub.instances[ResizeObserverStub.instances.length - 1]!
+
+    act(() => { nav.bookmark!('anchor-1') })
+    act(() => {
+      viewport.scrollTop = 2_000
+      viewport.dispatchEvent(new Event('scroll'))
+    })
+    // The window expires with the viewport still mid-transcript: no
+    // re-engage — later growth must not yank the reading position.
+    act(() => { vi.advanceTimersByTime(600) })
+    pinGeometry(10_700, 600)
+    act(() => { ro.fire() })
+    expect(viewport.scrollTop).toBe(2_000)
+    vi.useRealTimers()
+  })
 })

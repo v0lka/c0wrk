@@ -29,9 +29,18 @@ import { getAskUserResolution, isResolved, parseAskUserQuestions } from '@/types
 import { isAutonomyDecisionData } from '@/types/events'
 import { autonomyDecisionVerdictLine } from '@/lib/autonomyDecision'
 import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
+import { DIFF_PREVIEW_TOOLS, diffPreviewLines, hasDiffMarkers } from '@/lib/diffPreview'
 import { toolHeaderTitle } from '@/lib/toolCardTitles'
 import { formatToolConfirmArgs } from '@/lib/toolConfirmText'
 import { splitTurnWork } from '@/lib/turnWork'
+import { compileQuery, type SearchError } from './searchMatcher'
+
+// The shared matcher engine (lib/searchMatcher.ts) is this module's public
+// error/limit surface — re-exported so consumers keep importing them from
+// here (the search API lives in chatSearch; the engine is an implementation
+// detail).
+export { MAX_QUERY_LENGTH } from './searchMatcher'
+export type { SearchErrorCode, SearchError } from './searchMatcher'
 
 // --- Public types ---
 
@@ -135,13 +144,6 @@ export interface SearchMatch {
   end: number
 }
 
-export type SearchErrorCode = 'invalid_regex' | 'query_too_long'
-
-export interface SearchError {
-  code: SearchErrorCode
-  message: string
-}
-
 export interface SearchOptions {
   caseSensitive?: boolean
   regex?: boolean
@@ -161,11 +163,7 @@ export type SearchOutcome =
     }
   | { ok: false; error: SearchError }
 
-/** Hard cap on the query length — bounds regex compilation and scan work. */
-export const MAX_QUERY_LENGTH = 200
-
-/** Hard cap on returned matches — bounds pathological scans (e.g.
- *  `(\w+)+$`-shaped regexes over very long tool results). */
+/** Hard cap on returned matches — bounds the (linear-time) scan's output. */
 export const MAX_MATCHES = 5000
 
 // --- Item identity ---
@@ -295,10 +293,16 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // content — only the other variants show the content text.
       if (item.variant === 'routing') return []
       return collect([['content', item.content]])
-    case 'goal_suggestion':
-      // The suggestion card renders the reason line; message.content is
-      // never shown (see the pending-panel note above).
+    case 'goal_suggestion': {
+      // GoalSuggestionPanel parity: the reason line renders only on the PENDING
+      // card — every resolved state (accepted/declined/dismissed) collapses to
+      // a static chip, and a pending item without a request id renders nothing
+      // at all. Counting the reason there would promise a mark the card can
+      // never show (same gate as goal_proposal above).
+      const md = item.message.metadata
+      if (isResolved(md) || typeof md?.request_id !== 'string' || md.request_id.length === 0) return []
       return collect([['reason', item.reason]])
+    }
     case 'goal_verdict':
       // The card shows `reason || content` (the same fallback the renderer
       // applies) — never both, so a counted field is always the shown field.
@@ -330,6 +334,26 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // would promise a mark the card can never show).
       if (COMPACT_NO_BODY_TOOLS.has(item.toolName)) {
         return collect([['headerTitle', toolHeaderTitle(item)]])
+      }
+      // Write/edit cards render a FILTERED diff preview of the result —
+      // +/-/@@ lines only, capped (lib/diffPreview.ts, the same slice the
+      // card draws) — and never the args JSON (only the title-path link).
+      // The corpus counts exactly the displayed slice, per status: the error
+      // card prints the FULL result through SearchMarkText; success /
+      // awaiting-confirmation cards print the preview when hunk headers are
+      // present and collapse to static "File updated" chrome otherwise;
+      // running renders no text at all.
+      if (DIFF_PREVIEW_TOOLS.has(item.toolName)) {
+        const fields: Array<readonly [id: string, text: string]> = [
+          ['headerTitle', toolHeaderTitle(item)],
+        ]
+        const result = item.result ?? ''
+        if (item.status === 'error') {
+          if (result.length > 0) fields.push(['result', result])
+        } else if (item.status !== 'running' && hasDiffMarkers(result)) {
+          fields.push(['result', diffPreviewLines(result).join('\n')])
+        }
+        return collect(fields)
       }
       return collect([
         ['headerTitle', toolHeaderTitle(item)],
@@ -448,21 +472,22 @@ function emit(item: DisplayItem, area: SearchArea, entries: SearchCorpusEntry[],
 
 // --- Search ---
 
-/** Escapes regex metacharacters so literal mode reuses the regex engine
- *  (correct case-insensitive index mapping, including multi-unit lowers). */
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
 /**
  * Scans a corpus for `query`. Never throws — every failure is a typed
  * `SearchError` in the `{ ok: false }` outcome.
  *
+ * Matching runs on the SHARED re2js engine (lib/searchMatcher.ts) in BOTH
+ * modes — literal mode compiles the escaped query through the same engine —
+ * so matching is linear in the scanned text BY CONSTRUCTION (a catastrophic
+ * user pattern like `(a+)+$` cannot freeze the scan the way the native
+ * backtracking engine would).
+ *
  *  - Empty query → ok with zero matches (nothing to find, not an error).
  *  - Overlong query → `query_too_long`.
- *  - Regex mode with an invalid pattern → `invalid_regex`.
+ *  - Regex mode with an invalid or RE2-unsupported pattern (lookahead/
+ *    lookbehind, backreferences) → `invalid_regex`.
  *  - Zero-length regex matches are skipped (and the scan advances) so a
- *    pattern like `x*` cannot match between every character or hang.
+ *    pattern like `x*` cannot match between every character or loop.
  */
 export function runSearch(
   corpus: readonly SearchCorpusEntry[],
@@ -474,45 +499,19 @@ export function runSearch(
   const categories = options.categories
 
   if (query.length === 0) return { ok: true, matches: [], countsByItem: new Map() }
-  if (query.length > MAX_QUERY_LENGTH) {
-    return {
-      ok: false,
-      error: {
-        code: 'query_too_long',
-        message: `Query is ${query.length} characters; the limit is ${MAX_QUERY_LENGTH}.`,
-      },
-    }
-  }
 
-  let re: RegExp
-  try {
-    re = new RegExp(regexMode ? query : escapeRegExp(query), caseSensitive ? 'g' : 'gi')
-  } catch (e) {
-    return {
-      ok: false,
-      error: {
-        code: 'invalid_regex',
-        message: e instanceof Error ? e.message : String(e),
-      },
-    }
-  }
+  const outcome = compileQuery(query, { caseSensitive, regex: regexMode })
+  if (!outcome.ok) return outcome
+  const { compiled } = outcome
 
   const matches: SearchMatch[] = []
   const countsByItem = new Map<string, number>()
   corpusLoop: for (const entry of corpus) {
     if (categories !== undefined && !categories.has(entry.category)) continue
     for (const f of entry.fields) {
-      re.lastIndex = 0
-      let m: RegExpExecArray | null
-      while ((m = re.exec(f.text)) !== null) {
-        const hit = m[0]
-        if (hit === undefined || hit.length === 0) {
-          // Zero-length match: skip it, advance past one character to keep
-          // the scan moving (regex mode only — literal hits are never empty).
-          re.lastIndex++
-          continue
-        }
-        matches.push({ itemKey: entry.itemKey, fieldId: f.id, start: m.index, end: m.index + hit.length })
+      const scan = compiled.scanner(f.text)
+      for (let m = scan.next(); m !== null; m = scan.next()) {
+        matches.push({ itemKey: entry.itemKey, fieldId: f.id, start: m.start, end: m.end })
         countsByItem.set(entry.itemKey, (countsByItem.get(entry.itemKey) ?? 0) + 1)
         if (matches.length >= MAX_MATCHES) break corpusLoop
       }

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { SearchMatch } from '@/lib/chatSearch'
 import {
   SearchHighlightContext,
+  buildSearchHighlightIndex,
   searchHighlightTokenFor,
   useMarkdownSearchHighlight,
   type SearchRenderState,
@@ -103,6 +104,43 @@ describe('searchHighlightTokenFor (pure derivation)', () => {
   })
 })
 
+describe('searchHighlightTokenFor (precomputed index path)', () => {
+  it('index and linear fallback derive identical tokens across corpora and active indexes', () => {
+    const results = [
+      match('a', 'content'),
+      match('b', 'args'),
+      match('a', 'content'),
+      match('a', 'reasoning'),
+      match('b', 'args'),
+    ]
+    const documents: Array<[string, string]> = [
+      ['a', 'content'],
+      ['a', 'reasoning'],
+      ['b', 'args'],
+      ['zzz', 'content'],
+      ['', 'content'],
+    ]
+    for (const activeIndex of [-1, 0, 1, 2, 3, 4, 99]) {
+      const plain = renderState({ results, activeIndex })
+      const indexed = renderState({
+        results,
+        activeIndex,
+        index: buildSearchHighlightIndex(results, activeIndex),
+      })
+      for (const [itemKey, fieldId] of documents) {
+        expect(searchHighlightTokenFor(indexed, itemKey, fieldId)).toBe(
+          searchHighlightTokenFor(plain, itemKey, fieldId),
+        )
+      }
+    }
+  })
+
+  it('an empty index behaves like the empty fallback (null for every document)', () => {
+    const indexed = renderState({ results: [], activeIndex: 0, index: buildSearchHighlightIndex([], 0) })
+    expect(searchHighlightTokenFor(indexed, 'a', 'content')).toBeNull()
+  })
+})
+
 describe('useMarkdownSearchHighlight (context consumption)', () => {
   let container: HTMLElement
   let root: Root
@@ -167,6 +205,19 @@ describe('useMarkdownSearchHighlight (context consumption)', () => {
     // Same field, different document → null (subtree bails out identically).
     await renderProbe('zzz', 'content', state)
     expect(probeText()).toBe('null')
+    unmount()
+  })
+
+  it('an indexed provider value yields the same token as the linear state', async () => {
+    mount()
+    const results = [match('a', 'content'), match('a', 'content'), match('a', 'reasoning')]
+    const plain = renderState({ results, activeIndex: 1 })
+    const indexed = renderState({ results, activeIndex: 1, index: buildSearchHighlightIndex(results, 1) })
+    await renderProbe('a', 'content', plain)
+    const linearToken = probeText()
+    expect(linearToken).not.toBe('null')
+    await renderProbe('a', 'content', indexed)
+    expect(probeText()).toBe(linearToken)
     unmount()
   })
 })

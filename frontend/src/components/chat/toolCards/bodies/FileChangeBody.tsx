@@ -3,6 +3,7 @@ import type { ToolBodyProps } from '../toolCardRegistry'
 import { FileLink } from '../shared/FileLink'
 import { SearchMarkText } from '@/components/chat/SearchMarkText'
 import { makeWorkspacePathResolver } from '../shared/workspacePathResolver'
+import { DIFF_PREVIEW_MAX_LINES, diffPreviewLines, hasDiffMarkers } from '@/lib/diffPreview'
 
 export const FileChangeBody = React.memo(function FileChangeBody({ result, status, parsedArgs, args, resultHighlight }: ToolBodyProps) {
   // The written file's path resolves like the card title's link: relative
@@ -30,7 +31,7 @@ export const FileChangeBody = React.memo(function FileChangeBody({ result, statu
   }
 
   // Check if result has diff markers
-  const hasDiff = result && result.includes('@@')
+  const hasDiff = result && hasDiffMarkers(result)
   if (!hasDiff) {
     // No diff available — just show success
     const parsed = parsedArgs ?? tryParse(args)
@@ -43,12 +44,13 @@ export const FileChangeBody = React.memo(function FileChangeBody({ result, statu
     )
   }
 
-  // Render simple diff. The displayed lines are a FILTERED subset of the
-  // 'result' corpus field (+/-/@@ only), so chat-search marks are not drawn
-  // here — the row-level hit/active band annotates matches on this surface.
-  const lines = result!.split('\n')
-  const diffLines = lines.filter(l => l.startsWith('+') || l.startsWith('-') || l.startsWith('@@'))
-    .slice(0, 30)
+  // Render the diff preview: the EXACT lines lib/diffPreview.ts slices — the
+  // same +/-/@@ subset the chat-search corpus counts, so a counted match is
+  // always displayed text. The rows are a mark-less surface (the match
+  // pipeline has no per-row node here): matches navigate card-level, and the
+  // "more lines" note counts the RAW result lines past the preview cap.
+  const rawLineCount = result!.split('\n').length
+  const diffLines = diffPreviewLines(result!)
 
   return (
     <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
@@ -62,9 +64,9 @@ export const FileChangeBody = React.memo(function FileChangeBody({ result, statu
           return <div key={key} className={cls}>{line}</div>
         })}
       </pre>
-      {lines.length > 30 && (
+      {rawLineCount > DIFF_PREVIEW_MAX_LINES && (
         <span className="text-xs text-muted-foreground/50 mt-1 block">
-          ...{lines.length - 30} more lines
+          ...{rawLineCount - DIFF_PREVIEW_MAX_LINES} more lines
         </span>
       )}
     </div>

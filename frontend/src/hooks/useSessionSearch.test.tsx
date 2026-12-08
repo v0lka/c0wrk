@@ -14,7 +14,41 @@ import { useSearchStore } from '@/stores/searchStore'
 import { useChatStore, useSessionMessages, useSessionWorkUnits } from '@/stores/chatStore'
 import { groupMessages } from '@/lib/chatUtils'
 import type { ChatMessageUI } from '@/types/messages'
-import type { SearchRenderState } from '@/components/chat/SearchHighlightContext'
+import { buildSearchHighlightIndex, type SearchRenderState } from '@/components/chat/SearchHighlightContext'
+
+// --- Lazy-chunk gate ---------------------------------------------------------
+// The race tests need the DEFERRED run path (the re2js chunk "still loading"):
+// the mock swaps only searchEngineReady/preloadSearchEngine for a controllable
+// gate — every real matcher function stays.
+const engineGate = vi.hoisted(() => {
+  const resolvers: Array<() => void> = []
+  return {
+    defer: false,
+    releaseAll(): void {
+      for (const resolve of resolvers.splice(0)) resolve()
+    },
+    /** Park one preload until releaseAll. */
+    park(): Promise<void> {
+      return new Promise<void>((resolve) => resolvers.push(resolve))
+    },
+  }
+})
+
+vi.mock('@/lib/searchMatcher', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/searchMatcher')>()
+  return {
+    ...actual,
+    searchEngineReady: () => !engineGate.defer,
+    preloadSearchEngine: async () => {
+      if (!engineGate.defer) {
+        await actual.preloadSearchEngine()
+        return
+      }
+      await engineGate.park()
+      await actual.preloadSearchEngine()
+    },
+  }
+})
 
 function msg(sessionId: string, id: string, type: ChatMessageUI['type'], content: string): ChatMessageUI {
   return { id, sessionId, type, content, timestamp: 1 }
@@ -76,6 +110,8 @@ function renderProbe(sessionId: string | null): void {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  engineGate.defer = false
+  engineGate.releaseAll()
   useSearchStore.getState().clear()
   useChatStore.setState({ messages: {}, messageOrder: {} })
   container = document.createElement('div')
@@ -332,6 +368,9 @@ describe('useSessionSearch highlight value', () => {
       regex: false,
       results: s.results,
       activeIndex: 0,
+      // The O(1) per-document lookup for the render pass — built for exactly
+      // this {results, activeIndex} pair (SearchHighlightContext.ts).
+      index: buildSearchHighlightIndex(s.results, 0),
     })
   })
 })
@@ -351,13 +390,26 @@ describe('useSessionSearch category signature', () => {
     })
     expect(useSearchStore.getState().activeIndex).toBe(1)
 
-    // Before the mount timer fires: replace the categories set with a NEW
-    // instance holding the SAME members (the checkbox row rebuilds sets on
-    // every toggle). The recorded signature must still match BY VALUE, so
-    // the timer's re-scan is skipped and the navigation is not yanked to 0.
+    // The panel's toggle path: replace the categories set with a NEW instance
+    // holding the SAME members (the checkbox row rebuilds sets on every
+    // toggle). `set` drops the now-stale results — and the panel immediately
+    // re-runs, recording the run signature against the re-created set.
     act(() => {
       useSearchStore.getState().set({ categories: new Set(['messages', 'reasoning', 'tools', 'plans', 'system']) })
     })
+    expect(useSearchStore.getState().results).toHaveLength(0)
+    act(() => {
+      capturedApi!.runNow()
+    })
+    act(() => {
+      useSearchStore.getState().step(1)
+    })
+    expect(useSearchStore.getState().activeIndex).toBe(1)
+
+    // When the mount timer fires over unchanged items, run #2's signature
+    // matches the current parameters BY VALUE — the re-created set counts as
+    // the same inclusion set — so the re-scan is skipped and the navigation
+    // is not yanked to 0.
     act(() => {
       vi.advanceTimersByTime(300)
     })
@@ -397,5 +449,101 @@ describe('useSessionSearch category signature', () => {
     const s = useSearchStore.getState()
     // The reasoning-category match from the new thought is EXCLUDED by the set.
     expect(s.results.map((m) => m.itemKey)).toEqual(['a1'])
+  })
+})
+
+describe('useSessionSearch deferred runs (lazy engine chunk)', () => {
+  it('a runNow deferred by the chunk load never lands another session’s results', async () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    engineGate.defer = true
+    act(() => {
+      capturedApi!.runNow()
+    })
+    // Deferred behind the chunk load: nothing has run yet.
+    expect(useSearchStore.getState().results).toHaveLength(0)
+
+    // The user switches sessions while the chunk is still loading; the switch
+    // effect wipes the store. The stale continuation resolves afterwards and
+    // must drop itself — s1's corpus never lands in s2's view.
+    act(() => {
+      root.render(<Probe sessionId="s2" />)
+    })
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    expect(useSearchStore.getState().results).toHaveLength(0)
+
+    // The new session's own debounced recompute (also deferred behind the
+    // chunk) fills the counter with ITS matches.
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    const s = useSearchStore.getState()
+    expect(s.results.map((m) => m.itemKey)).toEqual(['b1', 'b2'])
+    expect(s.error).toBeNull()
+  })
+
+  it('a same-session deferred runNow still lands (the guard does not over-drop)', async () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    engineGate.defer = true
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().results).toHaveLength(0)
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    expect(useSearchStore.getState().results.map((m) => m.itemKey)).toEqual(['a1'])
+
+    // The landed run's signature still suppresses the redundant debounced
+    // re-run — the navigation is not yanked back by a duplicate scan.
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    const s = useSearchStore.getState()
+    expect(s.results.map((m) => m.itemKey)).toEqual(['a1'])
+    expect(s.activeIndex).toBe(0)
+  })
+
+  it('a debounced run deferred by the chunk load is dropped when the session switches mid-load', async () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    engineGate.defer = true
+    // The debounce fires over s1's corpus; the preload parks.
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    // Switch mid-load: the cleanup can no longer cancel the already-fired
+    // timer, so only the session guard can stop the stale continuation.
+    act(() => {
+      root.render(<Probe sessionId="s2" />)
+    })
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    expect(useSearchStore.getState().results).toHaveLength(0)
+
+    // s2's own debounced recompute lands once the chunk resolves.
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    expect(useSearchStore.getState().results.map((m) => m.itemKey)).toEqual(['b1', 'b2'])
   })
 })

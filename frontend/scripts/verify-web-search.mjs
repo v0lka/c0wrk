@@ -388,17 +388,21 @@ try {
     await screenshot(cdp, sessionId, path.join(outDir, 'baseline.png'))
 
     // --- step through matches ----------------------------------------------------
-    let previousLabel = null
     const seen = new Set()
     for (let i = 1; i <= MAX_STEPS; i++) {
       await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-next"]')?.click()`)
-      // wait until scroll stops moving (smooth scroll / reveal settle)
+      // Wait until scroll stops moving (smooth scroll / reveal settle). Two
+      // equal consecutive samples (200ms apart) can land on an eased
+      // animation's plateau and record mid-flight geometry; require THREE —
+      // ~400ms of measured stillness — before treating the scroll as settled.
       let lastScroll = null
+      let stableSamples = 0
       const stableDeadline = Date.now() + 3000
       for (;;) {
         const m = await callPageFn(cdp, sessionId, MEASURE)
         const s = m.scrollViewport ? m.scrollViewport.scrollTop : null
-        if (s !== null && s === lastScroll) break
+        stableSamples = s !== null && s === lastScroll ? stableSamples + 1 : 0
+        if (stableSamples >= 2) break
         lastScroll = s
         if (Date.now() > stableDeadline) break
         await sleep(200)
@@ -438,7 +442,6 @@ try {
         break
       }
       if (m.count) seen.add(m.count)
-      previousLabel = m.count
     }
 
     // one prev from wherever we are (wrap check backwards)
