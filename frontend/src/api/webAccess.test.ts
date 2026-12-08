@@ -9,9 +9,13 @@ const mockApp: Record<string, (...args: unknown[]) => Promise<unknown>> = {}
 
 vi.mock('@/api/runtime', () => ({
   getApp: () => mockApp,
-  // The web-sidecar fetch hardening: the stub env has no real timeouts — the
-  // login tests drive the transport through the fetch stub alone.
-  webFetchTimeoutSignal: () => undefined,
+  // The web-sidecar stall watchdog: the stub env has no watchdog — the login
+  // tests drive the transport through the fetch stub alone, handing the init
+  // to fetch untouched (the exact-shape login assertion relies on that).
+  webFetchWithStallAbort: async (url: string, init?: RequestInit) => {
+    const res = await fetch(url, init)
+    return { res, text: await res.text() }
+  },
 }))
 vi.mock('@/lib/logger', () => ({
   logger: { error: vi.fn(), warn: vi.fn() },

@@ -10,7 +10,7 @@
 // getApp proxy simply has no such method; the read degrades to null, the
 // toggle throws).
 
-import { getApp, webFetchTimeoutSignal } from './runtime'
+import { getApp, webFetchWithStallAbort } from './runtime'
 import { logger } from '@/lib/logger'
 
 /** GetWebAccessInfo payload: the Settings → Web Access section's view. */
@@ -395,16 +395,15 @@ export function parseWebAccessToken(input: string): WebAccessToken | { error: st
 export async function webAccessLogin(token: string): Promise<void> {
   let res: Response
   try {
-    res = await fetch('/api/login', {
+    ;({ res } = await webFetchWithStallAbort('/api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
-      // A sidecar that accepts TCP but stalls must not hold the login gate
-      // pending until the browser stack's own long timeout.
-      signal: webFetchTimeoutSignal(),
-    })
+    }))
   } catch (err) {
     logger.warn('[web-access] login transport failure', err)
+    // A stall watchdog abort carries the TimeoutError DOMException, so the
+    // in-time/no-answer split below is unchanged from the fixed-cap era.
     if (err instanceof DOMException && err.name === 'TimeoutError') {
       throw new Error('The app did not answer in time — check the desktop instance and try again.')
     }

@@ -117,6 +117,9 @@ type Server struct {
 	static        fs.FS
 	csp           func(http.Handler) http.Handler
 	log           *slog.Logger
+	// staticGz holds the static tree's per-path gzip cache (set by
+	// buildHandler once, before the server is usable; nil without a tree).
+	staticGz *staticGzip
 
 	authToken    string // effective auth token (configured or per-launch)
 	sessionToken string // per-launch cookie secret, revealed only via login
@@ -272,15 +275,19 @@ func New(opts Options) (*Server, error) {
 }
 
 // buildHandler wires the route table. API handlers are recovered and emit
-// no-store JSON; static assets go through the injected CSP middleware.
+// no-store JSON; static assets go through the injected CSP middleware. The
+// JSON routes and the static tree get response gzip (gzip.go); /ws never
+// does — its hijacked connection would corrupt under a wrapped writer.
 func (s *Server) buildHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /api/transport", s.recoverWrap(noStore(s.handleTransport)))
-	mux.Handle("POST /api/login", s.recoverWrap(noStore(s.sameOriginGate(armReadDeadline(s.handleLogin)))))
-	mux.Handle("POST /api/rpc/{method}", s.recoverWrap(noStore(s.sameOriginGate(armReadDeadline(s.requireAuth(jsonContentTypeGate(s.handleRPC)))))))
+	mux.Handle("GET /api/transport", s.recoverWrap(noStore(gzipHandlerFunc(gzipRPCLevel, s.log, s.handleTransport))))
+	mux.Handle("POST /api/login", s.recoverWrap(noStore(gzipHandlerFunc(gzipRPCLevel, s.log, s.sameOriginGate(armReadDeadline(s.handleLogin))))))
+	mux.Handle("POST /api/rpc/{method}", s.recoverWrap(noStore(gzipHandlerFunc(gzipRPCLevel, s.log, s.sameOriginGate(armReadDeadline(s.requireAuth(jsonContentTypeGate(s.handleRPC))))))))
 	mux.Handle("GET /ws", s.recoverWrap(noStore(s.requireAuth(s.handleWS))))
 	if s.static != nil {
 		static := noDirListing(http.FileServerFS(s.static), s.static)
+		s.staticGz = newStaticGzip(static, s.log)
+		static = s.staticGz
 		if s.csp != nil {
 			static = s.csp(static)
 		}

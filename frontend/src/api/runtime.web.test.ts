@@ -83,12 +83,27 @@ class FakeWebSocket {
   }
 }
 
+/** A fully-buffered body stream: the helper reads it through
+ *  `getReader()`, exactly like a real `res.body` (Node/jsdom expose
+ *  ReadableStream; jsdom's fetch is never used — responses are fakes). */
+function byteStreamOf(text: string): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder()
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(text))
+      controller.close()
+    },
+  })
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
+  const text = JSON.stringify(body)
   return {
     ok: status >= 200 && status < 300,
     status,
+    body: byteStreamOf(text),
     json: async () => body,
-    text: async () => JSON.stringify(body),
+    text: async () => text,
   } as unknown as Response
 }
 
@@ -381,6 +396,182 @@ describe('web RPC round-trip', () => {
     const app = runtime.getApp()
     expect(app.ListSessions).toBe(app.ListSessions)
     expect(app.ListSessions).not.toBe(app.ListProjects)
+  })
+})
+
+// --- RPC stall watchdog --------------------------------------------------------
+//
+// The web-sidecar fetch aborts on IDLE, not on total duration: header arrival
+// and every body chunk re-arm the watchdog, so a slow-but-flowing transfer of
+// any size completes while a silent sidecar (wedged mid-connection, or
+// accepting TCP and sending nothing) still aborts at the stall window.
+
+/** A body stream the test drives chunk by chunk: reads park until the test
+ *  pushes the next chunk or closes the stream. */
+class FakeByteBody {
+  private readonly chunks: Uint8Array[] = []
+  private readonly readers: Array<(chunk: { done: boolean; value?: Uint8Array }) => void> = []
+  private closed = false
+  private readonly encoder = new TextEncoder()
+
+  push(text: string): void {
+    this.deliver(this.encoder.encode(text))
+  }
+
+  close(): void {
+    this.closed = true
+    for (const resolve of this.readers.splice(0)) resolve({ done: true })
+  }
+
+  private deliver(value: Uint8Array): void {
+    const resolve = this.readers.shift()
+    if (resolve) resolve({ done: false, value })
+    else this.chunks.push(value)
+  }
+
+  getReader() {
+    return {
+      read: (): Promise<{ done: boolean; value?: Uint8Array }> => {
+        const chunk = this.chunks.shift()
+        if (chunk !== undefined) return Promise.resolve({ done: false, value: chunk })
+        if (this.closed) return Promise.resolve({ done: true })
+        return new Promise((resolve) => this.readers.push(resolve))
+      },
+    }
+  }
+}
+
+function streamingResponse(body: FakeByteBody, status = 200): Response {
+  return { ok: status >= 200 && status < 300, status, body } as unknown as Response
+}
+
+describe('web RPC stall watchdog (virtual time)', () => {
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    runtime = await bootedRuntime()
+  })
+
+  /** Deliver one chunk and let the helper's read→re-arm microtasks settle
+   *  before moving the clock: the fresh window must be armed while the clock
+   *  is still inside the previous one. */
+  async function trickle(body: FakeByteBody, text: string, ms: number): Promise<void> {
+    body.push(text)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(ms)
+  }
+
+  function respondStreaming(body: FakeByteBody): void {
+    fetchResponder = async (url) => {
+      if (url === '/api/transport') return jsonResponse({ transport: 'web', ws: '/ws', authenticated: true })
+      if (url.startsWith('/api/rpc/')) return streamingResponse(body)
+      throw new Error(`unexpected fetch ${url}`)
+    }
+  }
+
+  it('completes a slow trickle of a large body — every chunk re-arms the watchdog', async () => {
+    const body = new FakeByteBody()
+    respondStreaming(body)
+    const app = runtime.getApp()
+    const pending = app.ListSessions()
+
+    // Three 10s windows — 30s total, twice the old total cap — with a chunk
+    // landing in each: the flowing transfer must survive all of it.
+    await trickle(body, '{"result":', 10_000)
+    await trickle(body, '[1,', 10_000)
+    await trickle(body, '2]}', 10_000)
+    body.close()
+
+    expect(loggerWarn).not.toHaveBeenCalled()
+    await expect(pending).resolves.toEqual({ result: [1, 2] })
+  })
+
+  it('aborts when the body stream goes silent mid-transfer', async () => {
+    const body = new FakeByteBody()
+    respondStreaming(body)
+    const app = runtime.getApp()
+    const pending = app.ListSessions()
+    // Attach the rejection expectation BEFORE the abort fires: a rejection
+    // handled only on a later await reads as an unhandled rejection.
+    const rejection = expect(pending).rejects.toThrow('RPC ListSessions failed: transport unreachable')
+
+    await vi.advanceTimersByTimeAsync(0) // headers arrived — body window armed
+    body.push('{"partial":')
+    await vi.advanceTimersByTimeAsync(0) // chunk re-armed the window
+    await vi.advanceTimersByTimeAsync(14_999) // 1ms short of the stall window
+    await vi.advanceTimersByTimeAsync(1) // the silent window expires
+
+    await rejection
+    expect(loggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('transport error'),
+      expect.anything(),
+    )
+  })
+
+  it('aborts in the headers phase when the sidecar never answers', async () => {
+    fetchResponder = (url) => {
+      if (url === '/api/transport') return Promise.resolve(jsonResponse({ transport: 'web', ws: '/ws', authenticated: true }))
+      // Accepts the TCP connection, sends nothing — the fetch never settles.
+      return new Promise<Response>(() => {})
+    }
+    const app = runtime.getApp()
+    const pending = app.ListSessions()
+    // Rejection handler attached before the abort fires (see the mid-body
+    // stall test above).
+    const rejection = expect(pending).rejects.toThrow('transport unreachable')
+
+    await vi.advanceTimersByTimeAsync(runtime.WEB_RPC_STALL_TIMEOUT_MS)
+
+    await rejection
+    expect(loggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('transport error'),
+      expect.anything(),
+    )
+  })
+
+  it('keeps the total-cap behavior when the engine has no streamable body', async () => {
+    let releaseText: (text: string) => void = () => {}
+    fetchResponder = async (url) => {
+      if (url === '/api/transport') return jsonResponse({ transport: 'web', ws: '/ws', authenticated: true })
+      if (url.startsWith('/api/rpc/')) {
+        // No `body` — the legacy engine shape: res.text() under the armed
+        // watchdog, which never re-arms on that path.
+        return {
+          ok: true,
+          status: 200,
+          text: () =>
+            new Promise<string>((resolve) => {
+              releaseText = resolve
+            }),
+        } as unknown as Response
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    }
+    const app = runtime.getApp()
+    const pending = app.ListSessions()
+    let settled = false
+    void pending.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(14_999)
+    await vi.advanceTimersByTimeAsync(0)
+    // Inside the total cap the call is still pending — the fallback has no
+    // progress signal that could re-arm anything.
+    expect(settled).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1) // the cap expires
+    await expect(pending).rejects.toThrow('transport unreachable')
+
+    // The body text arriving after the abort must not resurrect the call —
+    // and must not surface as an unhandled rejection.
+    releaseText('{"late":true}')
+    await vi.advanceTimersByTimeAsync(0)
   })
 })
 
