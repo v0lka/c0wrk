@@ -204,6 +204,12 @@ Image files — png, jpg, jpeg, gif, webp (case-insensitive extension match) —
 - **Result shape.** `ToolResult{Content, Images}` — the caption names the source file, source dimensions, normalized media type and the stored path; the image block rides the `Images` channel (it is NOT written to the executor's textual `ToolResultCache` — replay of the content-backed entry reproduces the caption text only). `IsContentBacked` returns true for image extensions: the caption caches in memory like converted markdown.
 - **Line-range parameters** are ignored for images (the image is returned whole) with an explicit note in the caption; malformed ranges (negative, inverted) keep the inner tool's `invalid_call` class (ADR-137). Every failure past path resolution is execution-class (zero `ErrorKind`): missing file, oversize payload, undecodable/mismatched payload, store failures.
 
+## Web Fetch Proxy and SSRF (`web_fetch`)
+
+`web_fetch` allows a loopback TCP connection only when the enabled `proxy` configuration selects that exact endpoint for the request. A direct route (including `proxy.bypass_list`) retains the private/reserved IP dial-time block. Environment proxy settings do not grant the exception.
+
+Before forwarding any request to a proxy, `web_fetch` checks that the destination IP or every address returned by local DNS is outside private/reserved ranges. Unverifiable destinations are refused. Redirect targets remain subject to the redirect guard and, if forwarded, the same proxy destination check. The trusted proxy must also block private/reserved destinations at its own egress: the client cannot validate the IP the proxy actually dials.
+
 ## Web Search Base-URL Validation (`web_search`)
 
 `search.base_url` is validated in two gates against two forms of the value:
