@@ -437,6 +437,9 @@ class FakeByteBody {
         if (this.closed) return Promise.resolve({ done: true })
         return new Promise((resolve) => this.readers.push(resolve))
       },
+      // ReadableStreamDefaultReader.cancel — the stall guard cancels on any
+      // non-done exit; a resolved no-op mirrors the real stream contract.
+      cancel: (): Promise<void> => Promise.resolve(),
     }
   }
 }

@@ -163,13 +163,21 @@ func (g *gzipResponseWriter) Write(p []byte) (int, error) {
 	if g.mode == gzipModePassthrough {
 		return g.writeDirect(p)
 	}
-	g.buf = append(g.buf, p...)
-	g.rawBytes += len(p)
-	if len(g.buf) >= gzipMinBytes {
-		g.startStreaming()
+	// Buffer only up to the threshold: a large single Write must not be
+	// copied a second time just to make the encoding decision — the tail
+	// goes straight into the deflate stream once streaming starts.
+	take := min(gzipMinBytes-len(g.buf), len(p))
+	g.buf = append(g.buf, p[:take]...)
+	g.rawBytes += take
+	if len(g.buf) < gzipMinBytes {
+		return take, nil
+	}
+	g.startStreaming()
+	if take == len(p) {
 		return len(p), g.err
 	}
-	return len(p), nil
+	n, err := g.writeGzip(p[take:])
+	return take + n, err
 }
 
 // startStreaming commits the buffered response to gzip: headers stamped,
@@ -302,8 +310,12 @@ func newStaticGzip(next http.Handler, log *slog.Logger) *staticGzip {
 
 func (m *staticGzip) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Only a GET/HEAD that advertises gzip and carries no Range can hit the
-	// cache; everything else — 206 slices, conditional requests, other
-	// encodings — walks the origin untouched.
+	// cache; other methods, encodings and 206 slices walk the origin
+	// untouched. Conditional requests are NOT diverted: a conditional GET
+	// with a gzip advert hits the cache, and serveCached cannot evaluate
+	// validators — it always answers 200 with the full body, never a 304
+	// (the embedded tree carries no ETag/Last-Modified, so browsers send no
+	// conditionals against it).
 	if (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
 		!acceptsGzip(r) || r.Header.Get("Range") != "" {
 		m.next.ServeHTTP(w, r)

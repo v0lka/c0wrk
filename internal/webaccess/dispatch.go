@@ -270,13 +270,15 @@ func (s *Server) Dispatchable(method string) bool {
 }
 
 // recoverWrap turns any panic in the wrapped handler into a 500 envelope.
-// It wraps every route (outermost) so injected middleware and the static
-// handler are covered too; JSON handlers write only after all fallible
-// work, so a pre-write panic lands cleanly in the envelope. Panics are
-// logged with the stack, never with request bodies (secrets such as login
-// tokens).
-func (s *Server) recoverWrap(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// It wraps every route so injected middleware and the static handler are
+// covered too; on the gzip routes it sits INSIDE gzipHandlerFunc, so a
+// panic's 500 flows through the wrapper (identity) instead of landing in a
+// response done() has already committed as an implicit 200. JSON handlers
+// write only after all fallible work, so a pre-write panic lands cleanly in
+// the envelope. Panics are logged with the stack, never with request bodies
+// (secrets such as login tokens).
+func (s *Server) recoverWrap(next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if p := recover(); p != nil {
 				s.log.Error("webaccess: handler panic",
@@ -286,5 +288,5 @@ func (s *Server) recoverWrap(next http.Handler) http.Handler {
 			}
 		}()
 		next.ServeHTTP(w, r)
-	})
+	}
 }

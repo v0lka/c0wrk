@@ -15,10 +15,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -85,10 +88,26 @@ func gunzip(t *testing.T, data string) string {
 	return string(out)
 }
 
-func staticCacheLen(m *staticGzip) int {
-	n := 0
-	m.cache.Range(func(any, any) bool { n++; return true })
-	return n
+// openCountingFS wraps the static tree counting per-name Opens — the
+// black-box probe for the static gzip cache: a cached replay must never
+// touch the origin again.
+type openCountingFS struct {
+	fstest.MapFS
+	mu    sync.Mutex
+	opens map[string]int
+}
+
+func (c *openCountingFS) Open(name string) (fs.File, error) {
+	c.mu.Lock()
+	c.opens[name]++
+	c.mu.Unlock()
+	return c.MapFS.Open(name)
+}
+
+func (c *openCountingFS) count(name string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.opens[name]
 }
 
 // TestGzipRPCRoundTrip pins the acceptance pair: a large LoadSessionHistory
@@ -158,6 +177,41 @@ func TestGzipRPCRoundTrip(t *testing.T) {
 	}
 	if ce := header.Get("Content-Encoding"); ce != "" {
 		t.Errorf("transport Content-Encoding = %q, want absent under the threshold", ce)
+	}
+}
+
+// TestGzipPanicStays500 pins the wrapper ORDER the JSON routes use: gzip
+// sits OUTSIDE recoverWrap, so a panic in the handler plumbing still answers
+// the documented error contract — a 500 envelope written through the
+// wrapper (identity, no Vary) — and never a done()-committed implicit 200
+// that the browser shim would parse as a successful RPC result. (Panics of
+// the dispatched METHOD itself are converted by callRecovered in the
+// dispatcher; recoverWrap is the net behind it.)
+func TestGzipPanicStays500(t *testing.T) {
+	capture := &captureHandler{}
+	srv := mustNew(t, newTestOptions(stubDispatch{}, func(o *Options) { o.Logger = slog.New(capture) }))
+	panicking := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("handler plumbing exploded")
+	})
+	h := gzipHandlerFunc(srv.log, srv.recoverWrap(noStore(panicking)))
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+
+	status, header, body := doRaw(t, &http.Client{}, http.MethodGet, ts.URL+"/api/rpc/Whatever", "", "gzip")
+	if status != http.StatusInternalServerError {
+		t.Fatalf("status = %d, body = %s, want 500", status, body)
+	}
+	if ce := header.Get("Content-Encoding"); ce != "" {
+		t.Errorf("Content-Encoding = %q, want identity on the 500", ce)
+	}
+	if vary := header.Get("Vary"); vary != "" {
+		t.Errorf("Vary = %q, want absent on the identity 500", vary)
+	}
+	if body != `{"error":"internal error"}`+"\n" {
+		t.Errorf("body = %q, want the uniform error envelope", body)
+	}
+	if n := capture.count(t, "webaccess: handler panic"); n != 1 {
+		t.Errorf("captured 'handler panic' records = %d, want 1", n)
 	}
 }
 
@@ -367,13 +421,14 @@ func TestStaticGzipCacheAndRange(t *testing.T) {
 	appJS := []byte(strings.Repeat("console.log('app-line');\n", 120))
 	logo := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n'}, make([]byte, 2048)...)
 	woff := bytes.Repeat([]byte("wOF2junk"), 256)
-	tree := fstest.MapFS{
+	mapFS := fstest.MapFS{
 		"index.html":       &fstest.MapFile{Data: []byte("<html>" + strings.Repeat("spa shell ", 120) + "</html>")},
 		"assets/app.js":    &fstest.MapFile{Data: appJS},
 		"assets/logo.png":  &fstest.MapFile{Data: logo},
 		"fonts/font.woff2": &fstest.MapFile{Data: woff},
 	}
-	srv, ts := newTestServer(t, func(o *Options) { o.Static = tree; o.CSP = cspStamper })
+	tree := &openCountingFS{MapFS: mapFS, opens: map[string]int{}}
+	_, ts := newTestServer(t, func(o *Options) { o.Static = tree; o.CSP = cspStamper })
 	client := &http.Client{}
 
 	// First request compresses at the static level and caches.
@@ -396,8 +451,8 @@ func TestStaticGzipCacheAndRange(t *testing.T) {
 	if got := gunzip(t, gz); got != string(appJS) {
 		t.Errorf("gunzipped asset differs from the source")
 	}
-	if n := staticCacheLen(srv.staticGz); n != 1 {
-		t.Fatalf("cache entries = %d, want 1 after the first asset", n)
+	if tree.count("assets/app.js") == 0 {
+		t.Fatalf("app.js origin opens = 0, want at least one read before caching")
 	}
 
 	// Range request: identity pass-through, never cached.
@@ -432,17 +487,23 @@ func TestStaticGzipCacheAndRange(t *testing.T) {
 		if ce := header.Get("Content-Encoding"); ce != "" {
 			t.Errorf("%s Content-Encoding = %q, want identity", path, ce)
 		}
-		if body != treeMustRead(t, tree, strings.TrimPrefix(path, "/")) {
+		if body != treeMustRead(t, mapFS, strings.TrimPrefix(path, "/")) {
 			t.Errorf("%s body differs from the source", path)
 		}
 	}
-	if n := staticCacheLen(srv.staticGz); n != 1 {
-		t.Errorf("cache entries = %d, want 1 (non-compressible types must not cache)", n)
+	// Non-compressible types are never cached: mutate the source and the
+	// next request must carry the new bytes straight from the origin.
+	mapFS["assets/logo.png"] = &fstest.MapFile{Data: []byte("mutated-logo")}
+	_, _, logo2 := doRaw(t, client, http.MethodGet, ts.URL+"/assets/logo.png", "", "gzip")
+	if logo2 != "mutated-logo" {
+		t.Errorf("logo body = %q, want the mutated source (non-compressible types must not cache)", logo2)
 	}
 
 	// Second request replays the cache: mutate the source under the entry
-	// and prove the response still carries the original bytes.
-	tree["assets/app.js"] = &fstest.MapFile{Data: []byte("mutated-after-cache")}
+	// and prove the response still carries the original bytes — and that the
+	// hit never re-opens the origin.
+	appOpens := tree.count("assets/app.js")
+	tree.MapFS["assets/app.js"] = &fstest.MapFile{Data: []byte("mutated-after-cache")}
 	_, header, gz2 := doRaw(t, client, http.MethodGet, ts.URL+"/assets/app.js", "", "gzip")
 	if ce := header.Get("Content-Encoding"); ce != "gzip" {
 		t.Fatalf("cached Content-Encoding = %q, want gzip", ce)
@@ -450,8 +511,8 @@ func TestStaticGzipCacheAndRange(t *testing.T) {
 	if got := gunzip(t, gz2); got != string(appJS) {
 		t.Errorf("cached response served %q, want the cached original", got)
 	}
-	if n := staticCacheLen(srv.staticGz); n != 1 {
-		t.Errorf("cache entries = %d, want 1 (the hit must not re-store)", n)
+	if n := tree.count("assets/app.js"); n != appOpens {
+		t.Errorf("app.js origin opens = %d, want %d (the cache hit must not re-read the origin)", n, appOpens)
 	}
 	// The identity path still reads the live tree — the mutation is real.
 	_, _, live := doRaw(t, client, http.MethodGet, ts.URL+"/assets/app.js", "", "identity")

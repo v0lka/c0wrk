@@ -321,12 +321,19 @@ async function readBodyWithStallGuard(
     const reader = body.getReader()
     const decoder = new TextDecoder()
     let text = ''
-    for (;;) {
-      const { done, value } = await Promise.race([reader.read(), stalled])
-      if (done) break
-      // A delivered chunk is progress: restart the idle window.
-      rearm()
-      text += decoder.decode(value, { stream: true })
+    try {
+      for (;;) {
+        const { done, value } = await Promise.race([reader.read(), stalled])
+        if (done) break
+        // A delivered chunk is progress: restart the idle window.
+        rearm()
+        text += decoder.decode(value, { stream: true })
+      }
+    } finally {
+      // A watchdog exit (stalled wins the race) must release the socket:
+      // engines that ignore the abort signal would otherwise hold the
+      // connection open until the server times it out.
+      void reader.cancel().catch(() => {})
     }
     return text + decoder.decode()
   }
