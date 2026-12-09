@@ -83,7 +83,16 @@ jobs:
 
       - name: Test (Go default, including controlled integration)
         shell: bash
-        run: go test -count=1 -v -skip '^TestStress' ./... 2>&1 | awk '!/^( *--- PASS|=== (RUN|PAUSE|CONT|NAME)|PASS$|ok[ \t])/'
+        run: |
+          log="$RUNNER_TEMP/gotest-default.log"
+          status=0
+          go test -count=1 -v -skip '^TestStress' ./... >"$log" 2>&1 || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error::go test exited $status; raw unfiltered log tail follows"
+            tail -n 120 "$log" | tr -d '\000' || true
+          fi
+          LC_ALL=C grep -avE '^( *--- PASS|=== (RUN|PAUSE|CONT|NAME)|PASS$|ok[[:space:]])' "$log" || true
+          exit "$status"
 
       - name: Test (Go probabilistic stress, required coverage)
         if: ${{ !cancelled() }}
@@ -175,7 +184,16 @@ jobs:
 
       - name: Test (Go default, including controlled integration)
         shell: bash
-        run: go test -count=1 -v -skip '^TestStress' ./... 2>&1 | awk '!/^( *--- PASS|=== (RUN|PAUSE|CONT|NAME)|PASS$|ok[ \t])/'
+        run: |
+          log="$RUNNER_TEMP/gotest-default.log"
+          status=0
+          go test -count=1 -v -skip '^TestStress' ./... >"$log" 2>&1 || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error::go test exited $status; raw unfiltered log tail follows"
+            tail -n 120 "$log" | tr -d '\000' || true
+          fi
+          LC_ALL=C grep -avE '^( *--- PASS|=== (RUN|PAUSE|CONT|NAME)|PASS$|ok[[:space:]])' "$log" || true
+          exit "$status"
 
       - name: Test (Go probabilistic stress, required coverage)
         if: ${{ !cancelled() }}
@@ -284,15 +302,29 @@ jobs:
             Write-Host "OK: $script"
           }
 
-      # The -v stream is filtered down to the signal: the awk pass-through
-      # drops only the verbose pass markers (=== RUN/PAUSE/CONT/NAME,
-      # --- PASS at any depth, bare PASS, `ok` package lines), so a clean run
-      # logs nothing while every failure, skip and stray test diagnostic
-      # stays visible. shell: bash guarantees pipefail propagates go test's
-      # exit code on every OS (pwsh on Windows would mask it).
+      # The -v stream is filtered down to the signal: pass markers (===
+      # RUN/PAUSE/CONT/NAME, --- PASS at any depth, bare PASS, `ok` package
+      # lines) are dropped from the printed view, so a clean run logs
+      # nothing while every failure, skip and stray test diagnostic stays
+      # visible. The unfiltered stream is written to a file FIRST and the
+      # view is filtered from that file: a pipe filter block-buffers its
+      # output, and on a failed run the buffered tail — including the
+      # "--- FAIL" lines — was lost when the step aborted (observed on the
+      # Windows leg: exit 1 with zero diagnostics). Filtering a complete
+      # file cannot lose output, and the explicit `exit "$status"`
+      # propagates go test's exit code on every OS.
       - name: Test (Go default, including controlled integration)
         shell: bash
-        run: go test -count=1 -v -skip '^TestStress' ./... 2>&1 | awk '!/^( *--- PASS|=== (RUN|PAUSE|CONT|NAME)|PASS$|ok[ \t])/'
+        run: |
+          log="$RUNNER_TEMP/gotest-default.log"
+          status=0
+          go test -count=1 -v -skip '^TestStress' ./... >"$log" 2>&1 || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error::go test exited $status; raw unfiltered log tail follows"
+            tail -n 120 "$log" | tr -d '\000' || true
+          fi
+          LC_ALL=C grep -avE '^( *--- PASS|=== (RUN|PAUSE|CONT|NAME)|PASS$|ok[[:space:]])' "$log" || true
+          exit "$status"
 
       - name: Test (Go probabilistic stress, required coverage)
         if: ${{ !cancelled() }}
