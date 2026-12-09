@@ -594,9 +594,19 @@ describe('Markdown search highlighting', () => {
   it('composes the cache key from variant + content + token', () => {
     const base = markdownCacheKey({ content: 'x' })
     expect(markdownCacheKey({ content: 'x' })).toBe(base)
-    expect(markdownCacheKey({ content: 'x', searchHighlight: 't' })).toBe(`${base}\u0002t`)
+    expect(markdownCacheKey({ content: 'x', searchHighlight: 't' })).toBe(`${base}\u00021:t`)
     expect(markdownCacheKey({ content: 'x', workspaceRoot: '/r' })).not.toBe(base)
     expect(markdownCacheKey({ content: 'y' })).not.toBe(base)
+    // The length-prefixed framing is injective: content bytes cannot
+    // impersonate a segment boundary (the historical collision — a document
+    // ending in the token separator + token text — must not share its key
+    // with the token-less render of its own prefix).
+    expect(markdownCacheKey({ content: `x\u0002t` })).not.toBe(markdownCacheKey({ content: 'x', searchHighlight: 't' }))
+    // Segments cannot bleed across boundaries either: (base '12', content
+    // '3') and (base '1', content '23') are different parts tuples.
+    expect(markdownCacheKey({ content: '3', baseFilePath: '12' })).not.toBe(
+      markdownCacheKey({ content: '23', baseFilePath: '1' }),
+    )
   })
 })
 

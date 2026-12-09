@@ -25,6 +25,18 @@
 // occurrence ranks are computed on the stripped (displayed) text — the same
 // "marks are truthful for what is on screen" bound SearchMarkText documents.
 //
+// Corpus-parity bound (BashBody's SHORT branch): the corpus counts the
+// result text through stripAnsiText, while this walker numbers occurrences
+// on the ansi_up CONVERSION. The converter's documented leftovers (colon-
+// notation SGR remnants like `[38:2::…m`, orphan digits from two-byte ESC
+// sequences, OSC payload fragments) are invisible to the stripper, so a
+// query matching one of those artifact bytes can shift the occurrence ranks
+// between the two projections — the ACTIVE mark may address one occurrence
+// off inside the block. Accepted as cosmetic: navigation still lands
+// card-level (the text-node-local bound above), and feeding this walker the
+// stripper's projection instead would drop the ANSI colors the short branch
+// exists to show.
+//
 // Safety contract (mirrors BashBody's dangerouslySetInnerHTML posture): the
 // input is ONLY ansi_up allowlist output (`<span style="...">` plus text —
 // the converter HTML-escapes everything else), so the round-trip introduces
@@ -82,10 +94,11 @@ export function applySearchMarksToHtml(html: string, token: string | null | unde
         continue
       }
       if (child.nodeType !== TEXT_NODE) continue
-      // Document-wide mark cap — the splitter caps per node; this bounds a
-      // many-node document the same way the rehype walker does.
+      // Document-wide mark cap — the node in flight gets only the REMAINING
+      // budget (never its own full allowance on top of the total), the same
+      // exact-cap accounting the rehype walker applies.
       if (occurrence.n >= MAX_SEARCH_MARKS) return
-      const segments = splitAtMatches(child.textContent ?? '', re, activeOccurrence)
+      const segments = splitAtMatches(child.textContent ?? '', re, activeOccurrence, MAX_SEARCH_MARKS - occurrence.n)
       if (segments.length === 1 && !segments[0]!.hit) continue
       const frag = doc.createDocumentFragment()
       for (const s of segments) {

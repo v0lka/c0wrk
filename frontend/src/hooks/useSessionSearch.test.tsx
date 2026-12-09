@@ -203,6 +203,83 @@ describe('useSessionSearch immediate runs', () => {
   })
 })
 
+describe('useSessionSearch deferred chunk-load runs', () => {
+  it('a chunk-load continuation does not scan a query edited during the load', async () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    engineGate.defer = true
+    act(() => {
+      capturedApi!.runNow()
+    })
+    // Parked behind the chunk load: nothing scanned yet.
+    expect(useSearchStore.getState().results).toHaveLength(0)
+
+    // The user edits the query while the chunk loads: the `set` drops the
+    // results and deactivates the text (submittedQueryRef still holds the
+    // submitted 'findme'). The continuation must NOT scan the edited query —
+    // that run belongs to a query the user never activated; the counter
+    // stays dark until the edit is activated again (Enter / Search).
+    act(() => {
+      useSearchStore.getState().set({ query: 'answer without' })
+    })
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    const s = useSearchStore.getState()
+    expect(s.results).toHaveLength(0)
+    expect(s.countsByItem.size).toBe(0)
+    expect(s.error).toBeNull()
+  })
+
+  it('a chunk-load continuation still scans the submitted query when it is unchanged', async () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    engineGate.defer = true
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().results).toHaveLength(0)
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    const s = useSearchStore.getState()
+    expect(s.results.map((m) => m.itemKey)).toEqual(['a1'])
+    expect(s.error).toBeNull()
+  })
+
+  it('re-typing the submitted query during the load re-activates it for the continuation', async () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    engineGate.defer = true
+    act(() => {
+      capturedApi!.runNow()
+    })
+    // Edit away and back to the SUBMITTED text while the chunk loads: the
+    // intermediate sets dropped the results, but the store query matches the
+    // activated snapshot again — the continuation scans it (the debounced
+    // recompute would too).
+    act(() => {
+      useSearchStore.getState().set({ query: 'typo' })
+    })
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    expect(useSearchStore.getState().results.map((m) => m.itemKey)).toEqual(['a1'])
+  })
+})
+
 describe('useSessionSearch debounced content re-runs', () => {
   it('re-runs the scan ~300ms after new matching content arrives, not before', () => {
     seedTranscripts()

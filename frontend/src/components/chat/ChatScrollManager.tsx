@@ -153,6 +153,13 @@ export function ChatScrollManager({
   })
 
   const scrollToBottom = useCallback(() => {
+    // A go-to-bottom intent supersedes any in-flight mark-wait poll exactly
+    // like every other navigation source (navigateTo/navigateToMark bump via
+    // armSuppressExpiry): without the bump, a poll waiting for a late mark
+    // (SEARCH_MARK_WAIT_MS) would land AFTER this write, yank the viewport
+    // off the bottom the user just asked for, and re-disengage
+    // stick-to-bottom mid-stream via navigateToMark's flag writes.
+    armSuppressExpiry()
     const viewport = viewportRef.current
     if (!viewport) return
     viewport.scrollTop = viewport.scrollHeight
@@ -169,7 +176,7 @@ export function ChatScrollManager({
       clientHeight: viewport.clientHeight,
     }
     setHasNewActivity(false)
-  }, [])
+  }, [armSuppressExpiry])
 
   // Cache viewport element. Runs as a layout effect (and is declared before the
   // auto-scroll effect) so viewportRef is populated on the very first commit of
@@ -476,12 +483,23 @@ export function ChatScrollManager({
   // each hop opens that block and re-scans. A mounting card OVERWRITES the
   // mapping with its own revealId (the turnWorkOwners restore chain), so a
   // fold → card → child chain peels one layer per hop. Bounded: a few hops,
-  // a silent stop when no live block owns the key, and the session-switch
-  // detach check (a stale loop abandons instead of scrolling a detached node).
+  // a silent stop when no live block owns the key, the session-switch
+  // detach check (a stale loop abandons instead of scrolling a detached
+  // node), and the navigation-supersede check (a newer navigation kills the
+  // loop mid-chain).
   const MAX_REVEAL_HOPS = 5
   const revealThenFind = useCallback((key: string, find: (viewport: HTMLElement) => Element | null, land: (anchor: Element) => void) => {
     const viewport = viewportRef.current
     if (!viewport) return
+    // Supersede guard for the hop loop itself: the generation captured here
+    // covers the whole chain of rAF-deferred steps, so a newer navigation
+    // (another search match, a bookmark/step landing, an oversized-block nav
+    // — every source bumps navGenerationRef via its entry bump or
+    // armSuppressExpiry) silently kills this loop. Without the check the
+    // stale loop would keep peeling the OLD key's collapsible chain after
+    // the user's latest navigation moved elsewhere (the landing's own
+    // generation guard below comes too late to stop the intermediate opens).
+    const generation = navGenerationRef.current
     const target = find(viewport)
     if (target) {
       land(target)
@@ -489,6 +507,7 @@ export function ChatScrollManager({
     }
     let hops = 0
     const step = (): void => {
+      if (navGenerationRef.current !== generation) return
       const vp = viewportRef.current
       if (!vp || vp !== viewport) return
       const a = find(vp)
@@ -511,6 +530,21 @@ export function ChatScrollManager({
   // Expand-then-retry fallback for anchors that the DOM scan misses; see
   // {@link revealThenFind} for the collapse-chain mechanics.
   const navigateWithCollapsedReveal = useCallback((key: string, find: (viewport: HTMLElement) => Element | null) => {
+    // Entry bump (mirrors scrollToMatchFn): THIS navigation supersedes any
+    // in-flight navigation wait of the other paths. A mark-wait poll started
+    // by an older scrollToMatch captured the pre-bump generation — without
+    // this increment it survives until a LANDING bump, and when its awaited
+    // mark mounts first it lands instead, its own navigateToMark bump killing
+    // this reveal loop mid-chain (the bookmark/step click strands between
+    // collapsibles). The reveal loop below captures the already-bumped value.
+    // Entry bump (mirrors scrollToMatchFn): THIS navigation supersedes any
+    // in-flight navigation wait of the other paths. A mark-wait poll started
+    // by an older scrollToMatch captured the pre-bump generation — without
+    // this increment it survives until a LANDING bump, and when its awaited
+    // mark mounts first it lands instead, its own navigateToMark bump killing
+    // this reveal loop mid-chain (the bookmark/step click strands between
+    // collapsibles). The reveal loop below captures the already-bumped value.
+    ++navGenerationRef.current
     revealThenFind(key, find, navigateTo)
   }, [revealThenFind, navigateTo])
 
@@ -570,6 +604,11 @@ export function ChatScrollManager({
       if (!viewport) return
 
       const landOnAnchor = (anchor: Element): void => {
+        // A newer scrollToMatch superseded this navigation: exit silently —
+        // no landing on the outdated anchor. The early-out below (and the
+        // registry nudge) run BEFORE the poll, whose own generation guard
+        // comes too late for them.
+        if (navGenerationRef.current !== generation) return
         // Corpus early-out: the poll below exists to wait out an async
         // HIGHLIGHTED render (markdown re-parse, fold expansion) of a
         // document the search corpus says HOLDS matches for this item. When

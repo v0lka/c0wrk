@@ -145,13 +145,18 @@ export const useInputModeStore = create<InputModeState & InputModeActions>()(
       name: 'c0wrk-input-mode',
       version: 4,
       merge: (persistedState, currentState) => {
-        // The default shallow merge, plus a mode sanitizer: a snapshot saved
+        // The default shallow merge, plus a mode sanitizer. A snapshot saved
         // by an OLDER build while search mode was active (it persisted the
         // mode verbatim) must hydrate as plain chat — a restored 'search'
         // would reopen the panel with its stale query and a misleading
-        // "0 results" count until an explicit re-run (review 7b).
+        // "0 results" count until an explicit re-run (review 7b). Any other
+        // unrecognized value (a corrupted or hand-edited localStorage entry)
+        // fails closed to chat the same way — a bogus mode would leave
+        // ChatEditorPane with every plate inert and no active segment —
+        // mirroring the strict validation the tab snapshot path applies to
+        // the same field (lib/tabSnapshot sanitizeTabUI).
         const state = persistedState as Partial<InputModeState & InputModeActions>
-        const mode = state.mode === 'search' ? 'chat' : (state.mode ?? currentState.mode)
+        const mode = state.mode === 'chat' || state.mode === 'terminal' ? state.mode : 'chat'
         return { ...currentState, ...state, mode }
       },
       migrate: (persistedState, version) => {

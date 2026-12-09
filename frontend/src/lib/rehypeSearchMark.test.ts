@@ -191,6 +191,18 @@ describe('rehypeSearchMark guards', () => {
     expect(allMarks(root)).toHaveLength(MAX_SEARCH_MARKS)
   })
 
+  it('the per-document cap is exact across many text nodes (no per-node overshoot)', () => {
+    // MAX_SEARCH_MARKS % per !== 0, so the cap lands MID-node: the boundary
+    // node receives only the REMAINING document budget, and the total stops
+    // at exactly the cap — a per-node cap alone would let it add its own
+    // full allowance on top (an overshoot past the document total).
+    const per = 7
+    const paras = Math.ceil((MAX_SEARCH_MARKS + 25) / per)
+    const body = Array.from({ length: paras }, () => `<p>${'ab '.repeat(per)}</p>`).join('')
+    const root = mark(body, { query: 'ab' })
+    expect(allMarks(root)).toHaveLength(MAX_SEARCH_MARKS)
+  })
+
   it('does nothing without options (plugin defaults to a disabled state)', () => {
     const proc = pipeline()
     const root = proc.runSync(proc.parse(html)) as Root
@@ -220,6 +232,11 @@ describe('search highlight token', () => {
     expect(buildSearchHighlightToken({ query: 'x', activeOccurrence: 1 })).not.toBe(a)
     expect(buildSearchHighlightToken({ query: 'x', caseSensitive: true })).not.toBe(a)
     expect(buildSearchHighlightToken({ query: 'y' })).not.toBe(a)
+  })
+
+  it('degrades a non-integer activeOccurrence to -1 ("no active occurrence")', () => {
+    const parsed = parseSearchHighlightToken('{"q":"q","a":1.5}')
+    expect(parsed).toEqual({ query: 'q', caseSensitive: false, regex: false, activeOccurrence: -1 })
   })
 
   it('rejects malformed tokens', () => {

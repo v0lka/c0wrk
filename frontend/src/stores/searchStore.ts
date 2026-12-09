@@ -30,7 +30,7 @@
 
 import { create } from 'zustand'
 import type { DisplayItem } from '@/types/messages'
-import { buildSearchCorpus, runSearch, SEARCH_CATEGORIES, type SearchCategory, type SearchError, type SearchMatch } from '@/lib/chatSearch'
+import { buildSearchCorpus, runSearch, SEARCH_CATEGORIES, type SearchCategory, type SearchCorpusEntry, type SearchError, type SearchMatch } from '@/lib/chatSearch'
 
 /** The search parameters the UI can patch through `set`. */
 export interface SearchParamsPatch {
@@ -90,6 +90,20 @@ const ALL_CATEGORIES: ReadonlySet<SearchCategory> = new Set(SEARCH_CATEGORIES)
 export const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map()
 export const EMPTY_RESULTS: SearchMatch[] = []
 
+// --- Corpus memo ---
+// buildSearchCorpus is a full O(items) projection (its markdown fields run
+// the remark parse, bounded by the LRU in lib/markdownPlainText); runSearch's
+// scan is linear in the text either way. Every caller passes the SAME
+// stabilized DisplayItem array identity across runs whenever the transcript
+// is unchanged (ChatArea's displayItems memo / the standalone runner's
+// grouped memo), so an identity-keyed WeakMap turns a repeated run over an
+// unchanged transcript (Search re-press, a checkbox/flag re-run) into
+// O(scan) — no corpus rebuild. The identity changes with every transcript
+// mutation (streaming included), so each entry dies with its tree — nothing
+// to evict by hand. The corpus is read-only once built (runSearch never
+// mutates it).
+const corpusCache = new WeakMap<readonly DisplayItem[], SearchCorpusEntry[]>()
+
 const initialState: SearchState = {
   query: '',
   caseSensitive: false,
@@ -115,7 +129,14 @@ export const useSearchStore = create<SearchState & SearchActions>((set, get) => 
 
   run: (items, opts) => {
     const { query, caseSensitive, regex, categories, activeIndex } = get()
-    const outcome = runSearch(buildSearchCorpus(items), query, { caseSensitive, regex, categories })
+    // Identity-keyed corpus memo (see corpusCache above): rebuild only when
+    // the transcript tree identity actually changed.
+    let corpus = corpusCache.get(items)
+    if (corpus === undefined) {
+      corpus = buildSearchCorpus(items)
+      corpusCache.set(items, corpus)
+    }
+    const outcome = runSearch(corpus, query, { caseSensitive, regex, categories })
     // Navigation position: explicit runs reset to the first match (browser-
     // find semantics — the user asked for a fresh search); a content-driven
     // sync run preserves the position clamped to the new result count, so a

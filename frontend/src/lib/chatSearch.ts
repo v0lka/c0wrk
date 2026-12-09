@@ -245,6 +245,21 @@ function argsPayloadSlice(baseName: string, item: Extract<DisplayItem, { kind: '
   return content || todoList
 }
 
+/** Joins the markable texts of a partitioned field's segments (the mixed
+ *  /-ref user message renders ONE 'content' document as several
+ *  SearchMarkText nodes, each matched against its own segment). The JOIN is
+ *  not the straddle guard — a regex `.` (or a literal `\u0000` escape) CAN
+ *  bridge the seam on the joined string — so `runSearch` scans each segment
+ *  independently (`scanSegments` below) and rebases offsets into the joined
+ *  field's coordinate space: no match can ever straddle a segment boundary
+ *  in ANY mode, offsets line up with the per-node occurrence numbering
+ *  (countMatches over the same segments), and every counted match lights up
+ *  in exactly one node. A plain `\n` would NOT do as the separator — text
+ *  segments carry newlines, so splitting on it could not recover the
+ *  segments. (A query pasted with a verbatim NUL only ever matches nothing
+ *  — segment-local scans never see the separator byte.) */
+const SEARCH_FIELD_SEPARATOR = '\u0000'
+
 /** Collects the non-empty text fields of one DisplayItem. Text-free kinds
  *  (step_finish, context_compaction) return []. Fields mirror what the
  *  renderer actually SHOWS inline (or reveals through its own collapsible) —
@@ -268,7 +283,7 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // ever light up.
       const segments = parseSegments(item.message.content)
       if (segments.some((s) => s.type !== 'text')) {
-        return collect([['content', segments.map(segmentMarkableText).join('')]])
+        return collect([['content', segments.map(segmentMarkableText).join(SEARCH_FIELD_SEPARATOR)]])
       }
       return collect([['content', mdText(item.message.content)]])
     }
@@ -411,15 +426,18 @@ export function extractFields(item: DisplayItem): SearchField[] {
       if (item.reason.length > 0) return collect([['reason', item.reason]])
       return collect([['content', item.message.content]])
     case 'thought':
+      // Field order = render order (ThoughtBlock): the Reasoning collapsible
+      // renders ABOVE the content markdown, so in-row next/prev navigation
+      // visits matches top-down — reasoning first, content second.
       return collect([
-        ['content', mdText(item.content)],
         ['reasoning', mdText(item.reasoning ?? '')],
+        ['content', mdText(item.content)],
       ])
     case 'thought_group':
       return item.thoughts.flatMap((t, i) =>
         collect([
-          [`thoughts.${i}`, mdText(t.content)],
           [`thoughts.${i}.reasoning`, mdText(t.reasoning ?? '')],
+          [`thoughts.${i}`, mdText(t.content)],
         ]),
       )
     case 'tool': {
@@ -621,6 +639,14 @@ export function buildSearchCorpus(items: readonly DisplayItem[]): SearchCorpusEn
 }
 
 function emit(item: DisplayItem, area: SearchArea, entries: SearchCorpusEntry[], seen: Set<string>): void {
+  // The `seen` set is DEFENSIVE: itemKeyOf is the bookmarkKey space (the
+  // unique message.id / item.id), so DisplayItem keys cannot collide by
+  // construction and the `#N` dedupe suffix never fires today. It is
+  // deliberately NOT mirrored card-side (ToolCard compares the exact
+  // bookmarkKey for isSearchActive/latch), so a hypothetical duplicate key
+  // would simply never match a highlighted render — acceptable precisely
+  // because duplicates cannot occur; if a second key source ever appears,
+  // mirror the suffix strip card-side too.
   const base = itemKeyOf(item)
   let key = base
   let n = 2
@@ -636,6 +662,23 @@ function emit(item: DisplayItem, area: SearchArea, entries: SearchCorpusEntry[],
 }
 
 // --- Search ---
+
+/** Splits a field's text into its SEPARATOR-delimited segments for scanning,
+ *  rebasing each segment's offset into the joined field's coordinate space.
+ *  Unpartitioned fields (no separator — the overwhelming majority) yield a
+ *  single segment unchanged. Empty segments (a leading/trailing separator —
+ *  e.g. an '@file'-only mixed message) yield nothing: no text, no match. */
+function* scanSegments(text: string): Generator<{ text: string; offset: number }> {
+  if (!text.includes(SEARCH_FIELD_SEPARATOR)) {
+    yield { text, offset: 0 }
+    return
+  }
+  let offset = 0
+  for (const segment of text.split(SEARCH_FIELD_SEPARATOR)) {
+    if (segment.length > 0) yield { text: segment, offset }
+    offset += segment.length + 1
+  }
+}
 
 /**
  * Scans a corpus for `query`. Never throws — every failure is a typed
@@ -653,6 +696,10 @@ function emit(item: DisplayItem, area: SearchArea, entries: SearchCorpusEntry[],
  *    lookbehind, backreferences) → `invalid_regex`.
  *  - Zero-length regex matches are skipped (and the scan advances) so a
  *    pattern like `x*` cannot match between every character or loop.
+ *  - A partitioned field (segments joined with SEARCH_FIELD_SEPARATOR — a
+ *    mixed /-ref user message) is scanned SEGMENT BY SEGMENT with rebased
+ *    offsets (see `scanSegments`), so a regex (`.` / `\u0000`) cannot count
+ *    a seam-straddling match that no SearchMarkText node could highlight.
  */
 export function runSearch(
   corpus: readonly SearchCorpusEntry[],
@@ -674,11 +721,17 @@ export function runSearch(
   corpusLoop: for (const entry of corpus) {
     if (categories !== undefined && !categories.has(entry.category)) continue
     for (const f of entry.fields) {
-      const scan = compiled.scanner(f.text)
-      for (let m = scan.next(); m !== null; m = scan.next()) {
-        matches.push({ itemKey: entry.itemKey, fieldId: f.id, start: m.start, end: m.end })
-        countsByItem.set(entry.itemKey, (countsByItem.get(entry.itemKey) ?? 0) + 1)
-        if (matches.length >= MAX_MATCHES) break corpusLoop
+      // Segment-local scans: a partitioned field's match must never cross a
+      // segment seam (SEARCH_FIELD_SEPARATOR / scanSegments above) — a regex
+      // `.` bridging the seam would count a mark-less match and shift every
+      // later activeOccurrence rank.
+      for (const { text, offset } of scanSegments(f.text)) {
+        const scan = compiled.scanner(text)
+        for (let m = scan.next(); m !== null; m = scan.next()) {
+          matches.push({ itemKey: entry.itemKey, fieldId: f.id, start: m.start + offset, end: m.end + offset })
+          countsByItem.set(entry.itemKey, (countsByItem.get(entry.itemKey) ?? 0) + 1)
+          if (matches.length >= MAX_MATCHES) break corpusLoop
+        }
       }
     }
   }

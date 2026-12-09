@@ -72,6 +72,12 @@ export function resetMarkdownCache(): void {
  * deliberately NOT cached by the Markdown component — its rank changes on
  * every next/prev and would churn this bounded LRU — so navigation ranks
  * never occupy entries here (see lib/markdownConfig.tsx).
+ *
+ * Framing is self-delimiting: every segment is length-prefixed
+ * (`<len>:<chars>`), so the key parses back to exactly one parts tuple —
+ * content bytes can never impersonate a separator. (The earlier raw
+ * concatenation was injective only by luck: a document ENDING in
+ * `\u0002<token>` collided with the token-less render of its own prefix.)
  */
 export function markdownCacheKey(parts: {
   content: string
@@ -80,7 +86,13 @@ export function markdownCacheKey(parts: {
   /** Search-highlight token (lib/rehypeSearchMark.ts); absent → base key. */
   searchHighlight?: string | null
 }): string {
-  let key = `${parts.baseFilePath ?? ''}\u0000${parts.workspaceRoot ?? ''}\u0001${parts.content}`
-  if (parts.searchHighlight) key += `\u0002${parts.searchHighlight}`
-  return key
+  const base = parts.baseFilePath ?? ''
+  const root = parts.workspaceRoot ?? ''
+  const token = parts.searchHighlight ?? ''
+  return (
+    `${base.length}:${base}` +
+    `\u0000${root.length}:${root}` +
+    `\u0001${parts.content.length}:${parts.content}` +
+    (token.length > 0 ? `\u0002${token.length}:${token}` : '')
+  )
 }

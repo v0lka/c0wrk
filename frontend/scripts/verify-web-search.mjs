@@ -128,6 +128,18 @@ function launchChromium() {
     { stdio: ['ignore', 'ignore', 'pipe'] },
   )
   return new Promise((resolve, reject) => {
+    // A spawn failure (missing binary, EACCES — the documented macOS/Nix/WSL
+    // case) emits 'error' on the child AFTER spawn() returned; without this
+    // handler Node raises it as an uncaught exception and the process dies
+    // OUTSIDE the report path (no ERROR: line, no report.json).
+    child.on('error', (err) => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        /* already gone */
+      }
+      reject(new Error(`chromium could not be launched (${CHROMIUM_BIN}): ${err.message}`))
+    })
     let buf = ''
     child.stderr.on('data', (d) => {
       buf += d.toString()
@@ -375,6 +387,15 @@ const waitScrollSettled = (cdp, sessionId, fnSource = MEASURE) =>
 const waitCountSettled = (cdp, sessionId, fnSource) =>
   waitSettled(cdp, sessionId, fnSource, (m) => (typeof m.count === 'string' ? m.count : null))
 
+/** Parse the results counter: "i of M" (matches exist) or "N results"
+ *  (none). Returns { index, total }, or null for a missing/non-numeric
+ *  label. */
+function parseCounter(label) {
+  if (typeof label !== 'string') return null
+  const m = /(\d+)\s+of\s+(\d+)/.exec(label)
+  return m ? { index: parseInt(m[1], 10), total: parseInt(m[2], 10) } : null
+}
+
 // --- main ----------------------------------------------------------------------
 
 const report = { url: BASE_URL, outDir, steps: [], warnings: [] }
@@ -447,13 +468,19 @@ try {
       throw new Error('search mode did not open (input-mode-search / search-input)')
     }
     if (!(await callPageFn(cdp, sessionId, TYPE_AND_RUN, [pick.term]))) throw new Error('could not type/run the search')
-    await pollPage(
+    // The counter gates every later phase (wrap totals, category
+    // separability, restoration checks): if it never appears, those gates
+    // silently disable and the run passes green while checking nothing.
+    // Fail loudly here instead.
+    if (!(await pollPage(
       cdp,
       sessionId,
       `() => { const c = document.querySelector('[data-testid="search-results-count"]'); return !!c && /\\d/.test(c.textContent) }`,
       [],
       10_000,
-    )
+    ))) {
+      throw new Error('search results counter never appeared within 10s ([data-testid="search-results-count"] missing or digit-less)')
+    }
     const state = await callPageFn(cdp, sessionId, READ_STATE)
     report.run = { term: pick.term, ...state }
     console.log(`[5/6] search run: ${state.count ?? 'no count'}, marks=${state.marks}, activeMarks=${state.activeMarks}` +
@@ -497,9 +524,15 @@ try {
         `      step ${i}: ${m.count ?? '?'} | mark ${step.markPosition ?? 'not found'}` +
           ` | row.top=${m.row?.top ?? '?'} row.h=${m.row?.height ?? '?'} | scrollTop=${m.scrollViewport?.scrollTop ?? '?'}`,
       )
-      // stop at wrap-around: "N of M" cycling back to a label we already had
-      if (m.count && seen.has(m.count)) {
-        console.log(`      wrap-around detected at "${m.count}" — stopping`)
+      // stop at wrap-around: "N of M" cycling back to a label we already
+      // had. A repeated label ALONE is not proof — a dead next control (a
+      // store no-op, a detached button) reproduces the SAME label forever,
+      // and trusting the repeat would brand a broken app healthy after one
+      // step. A real wrap has already shown every index, so require the
+      // full distinct set before believing it.
+      const counter = parseCounter(m.count)
+      if (counter && seen.has(m.count) && seen.size >= counter.total) {
+        console.log(`      wrap-around detected at "${m.count}" (${seen.size}/${counter.total} distinct labels) — stopping`)
         break
       }
       if (m.count) seen.add(m.count)
@@ -630,17 +663,36 @@ try {
     for (const id of ['search-type-reasoning', 'search-type-tools']) {
       toggledOff.push({ id, off: await setCategory(id, false) })
     }
+    // Zero-match guard (mirrors [9/9]): the picked term can live ENTIRELY in
+    // the filtered-out categories — with reasoning+tools off the run yields
+    // "0 results", prev/next go disabled, and a blind stepping loop records
+    // ten "mark not found" no-ops and fails a healthy app. Detect it from
+    // the settled counter and skip the loop instead (a data-dependent skip,
+    // the same class [9/9] already grants its header term).
+    const remaining = await waitCountSettled(cdp, sessionId, TYPE_STATE)
+    const remainingCount = parseInt(/(\d+)/.exec(remaining.count ?? '')?.[1] ?? '0', 10)
+    const skippedStepping = remainingCount === 0
     const dead = []
-    // Fresh wrap set: the earlier stepping phase consumed its labels, and the
-    // [7/7] toggles reset the run to match 1 — reusing that set would stop
-    // this loop after ONE step (its first label is already in the old set).
-    const phaseSeen = new Set()
-    for (let i = 1; i <= 10; i++) {
-      await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-next"]')?.click()`)
-      const m = await waitScrollSettled(cdp, sessionId)
-      if (!m.markFound) dead.push({ i, label: m.count })
-      if (m.count && phaseSeen.has(m.count)) break
-      if (m.count) phaseSeen.add(m.count)
+    if (skippedStepping) {
+      report.warnings.push(
+        '0 matches remain with reasoning+tools off — [8/8] stepping skipped (the picked term lives entirely in the filtered categories)',
+      )
+    } else {
+      // Fresh wrap set: the earlier stepping phase consumed its labels, and the
+      // [7/7] toggles reset the run to match 1 — reusing that set would stop
+      // this loop after ONE step (its first label is already in the old set).
+      const phaseSeen = new Set()
+      for (let i = 1; i <= 10; i++) {
+        await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-next"]')?.click()`)
+        const m = await waitScrollSettled(cdp, sessionId)
+        if (!m.markFound) dead.push({ i, label: m.count })
+        // Same wrap rule as the main stepping loop: only a repeat after the
+        // full distinct set counts as a wrap — a no-op next would repeat
+        // labels immediately and masquerade as one.
+        const pc = parseCounter(m.count)
+        if (pc && phaseSeen.has(m.count) && phaseSeen.size >= pc.total) break
+        if (m.count) phaseSeen.add(m.count)
+      }
     }
     // Restore the pre-phase state (click only on a mismatch — a category that
     // was already OFF at entry stays OFF), then let the debounced re-scan
@@ -654,13 +706,16 @@ try {
     const restoredExactly = restoreMisses.length === 0 && restoredAfter8.count === entryCount
     report.categoryHonesty = {
       toggledOff,
+      remaining: remaining.count,
       deadSteps: dead,
       allLandOnMarks: dead.length === 0,
+      ...(skippedStepping ? { skipped: 'no matches in remaining categories' } : {}),
       restoredExactly,
       restored,
     }
     console.log(
-      `[8/8] reasoning+tools off, 10 next steps: ${dead.length === 0 ? 'every step landed on a mark' : `DEAD steps: ${dead.map((d) => `#${d.i} (${d.label})`).join(', ')}`}` +
+      `[8/8] reasoning+tools off, ${skippedStepping ? `${remaining.count} — stepping skipped` : '10 next steps'}: ` +
+        `${skippedStepping ? 'nothing to check' : dead.length === 0 ? 'every step landed on a mark' : `DEAD steps: ${dead.map((d) => `#${d.i} (${d.label})`).join(', ')}`}` +
         ` | restored to entry state: ${restoredExactly ? 'yes' : `NO${restoreMisses.length ? ` (${restoreMisses.join(', ')})` : ''}`}`,
     )
 
@@ -759,7 +814,9 @@ console.log(
       ? `\ntypes: ${report.typeToggle.row.allPresent && report.typeToggle.row.allChecked ? 'row complete, all checked' : `ROW DRIFT ids=${JSON.stringify(report.typeToggle.row.ids)}`}, separability: ${report.typeToggle.separableCount}/5 toggles changed counts, restored: ${report.typeToggle.allRestoredExactly ? 'yes' : 'NO'}, next-under-expand: ${report.typeToggle.nextButtonOverlapped ? 'OVERLAP' : 'clear'}`
       : '') +
     (report.categoryHonesty
-      ? `\ncategory honesty: ${report.categoryHonesty.allLandOnMarks ? 'every step lands on a mark' : `DEAD steps: ${report.categoryHonesty.deadSteps.map((d) => `#${d.i}`).join(', ')}`}, restored: ${report.categoryHonesty.restoredExactly ? 'yes' : 'NO'}`
+      ? report.categoryHonesty.skipped
+        ? `\ncategory honesty: stepping skipped (${report.categoryHonesty.skipped}), restored: ${report.categoryHonesty.restoredExactly ? 'yes' : 'NO'}`
+        : `\ncategory honesty: ${report.categoryHonesty.allLandOnMarks ? 'every step lands on a mark' : `DEAD steps: ${report.categoryHonesty.deadSteps.map((d) => `#${d.i}`).join(', ')}`}, restored: ${report.categoryHonesty.restoredExactly ? 'yes' : 'NO'}`
       : '') +
     (report.headerSearch
       ? report.headerSearch.skipped

@@ -13,7 +13,7 @@ import { extractFileHint, extractBashHint, extractSearchHint, extractMcpHint } f
 // counts exactly this text as a tool card's 'headerTitle' field, so the
 // config must reference the same extractor the corpus resolves — an identity
 // test in toolCardRegistry.test.ts pins every config to its map member.
-import { TOOL_TITLE_EXTRACTORS } from '@/lib/toolCardTitles'
+import { TOOL_TITLE_EXTRACTORS, baseToolName } from '@/lib/toolCardTitles'
 import { BashBody } from './bodies/BashBody'
 import type { ShellDialect } from './shared/shellCommand'
 import { FileChangeBody } from './bodies/FileChangeBody'
@@ -314,21 +314,17 @@ export const TOOL_CONFIGS: Record<string, CardConfig> = {
   propose_goal: PROPOSE_GOAL_CONFIG,
 }
 
-const CACHED_SUFFIX = ' (cached)'
-const BATCHED_SUFFIX = ' (batched)'
-
 export function resolveCardConfig(toolName: string, source?: string): CardConfig {
   if (source && source !== '' && source !== 'core') {
     return { ...MCP_CONFIG, extractTitle: () => toolName }
   }
-  // Handle batched tool results: strip " (batched)" suffix and look up original config.
-  if (toolName.endsWith(BATCHED_SUFFIX)) {
-    const originalName = toolName.slice(0, -BATCHED_SUFFIX.length)
-    return TOOL_CONFIGS[originalName] ?? { ...FALLBACK_CONFIG, extractTitle: () => originalName }
-  }
-  // Handle cached tool results: strip " (cached)" suffix and look up original config.
-  if (toolName.endsWith(CACHED_SUFFIX)) {
-    const originalName = toolName.slice(0, -CACHED_SUFFIX.length)
+  // Cached/batched variants resolve through their original tool — the strip
+  // is the SHARED lib/toolCardTitles baseToolName (ONE suffix order for every
+  // keyed lookup: card config, ToolCard's body parser, the title extractor
+  // and the corpus's per-tool gates), falling back to the original name for
+  // unknown tools.
+  const originalName = baseToolName(toolName)
+  if (originalName !== toolName) {
     return TOOL_CONFIGS[originalName] ?? { ...FALLBACK_CONFIG, extractTitle: () => originalName }
   }
   return TOOL_CONFIGS[toolName] ?? { ...FALLBACK_CONFIG, extractTitle: () => toolName }

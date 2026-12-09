@@ -305,9 +305,9 @@ describe('ChatArea chat search end-to-end', () => {
     })
     expect(activeRowKey()).toBe('t1')
     await act(async () => {
-      await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled(), { timeout: 4500 })
+      await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled())
     })
-  }, 8000)
+  })
 
   it('leaving search mode clears marks and row annotations; re-entering restores them', async () => {
     act(() => {

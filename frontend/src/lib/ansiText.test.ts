@@ -52,6 +52,23 @@ describe('stripAnsiText', () => {
     expect(stripAnsiText('ok \x1b')).toBe('ok ')
   })
 
+  it('strips a malformed OSC that carries an embedded escape (complete pass cannot match it)', () => {
+    // The OSC payload stops at the embedded CSI opener, so the complete
+    // pattern never matches; after the CSI pass consumes the embedded
+    // sequence the leftover pass removes opener + payload + BEL whole —
+    // the converter displays none of these bytes either.
+    expect(stripAnsiText('a\x1b]0;ab\x1b[31mcd\x07b')).toBe('ab')
+    // ST-terminated variant
+    expect(stripAnsiText('a\x1b]0;t\x1b[31mb\x1b\\c')).toBe('ac')
+  })
+
+  it('strips an OSC terminated by a bare trailing ESC (the tail pass would strand the payload)', () => {
+    // The dangling-lone-ESC alternative of the tail pass would consume only
+    // the final ESC and leave `]0;title` behind; the leftover pass runs
+    // first and removes opener + payload, then the tail removes the ESC.
+    expect(stripAnsiText('x\x1b]0;title\x1b')).toBe('x')
+  })
+
   it('strips a mixed real-world stream in one pass', () => {
     const stream =
       '\x1b]0;term\x07' +

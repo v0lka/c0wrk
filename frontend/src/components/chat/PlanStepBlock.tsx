@@ -101,9 +101,13 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
   const headerExtra = useMemo(() => (
     <>
       {isRetry && <RefreshCw className="h-3 w-3 text-warning" />}
+      {/* The suffix is the error's only surface while no search runs; while
+          one does, the body carries the marked full copy — the suffix's own
+          token mutes, so one counted match cannot light TWO active marks
+          (the poll lands on the body copy, the intended surface). */}
       {status === 'failed' && error && (
         <span className="text-xs text-destructive truncate min-w-0" title={error}>
-          — <SearchMarkText text={error} token={errorHighlight} />
+          — <SearchMarkText text={error} token={searchVisible ? null : errorHighlight} />
         </span>
       )}
       {status === 'interrupted' && (
@@ -131,7 +135,7 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
         </span>
       )}
     </>
-  ), [isRetry, status, error, errorHighlight, model, stepContextFill, stepContextTokens, checklistTotal, checklistDone, accent, duration])
+  ), [isRetry, status, error, errorHighlight, searchVisible, model, stepContextFill, stepContextTokens, checklistTotal, checklistDone, accent, duration])
 
   const icon = useMemo(() => (
     <StatusIcon className={cn('h-3.5 w-3.5 shrink-0', iconClass)} />

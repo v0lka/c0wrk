@@ -24,7 +24,13 @@
 //  3. Complete CSI sequences (SGR colors, cursor moves) — the original pass.
 //  4. Charset-designation two-byte forms (`\x1b(B`, `\x1b)0`, `\x1b#8`) —
 //     ansi_up consumes the ESC + introducer + final byte for these too.
-//  5. TRUNCATED escape tails — an incomplete CSI, an unterminated OSC or a
+//  5. Malformed OSC leftovers — an OSC carrying an EMBEDDED escape (e.g.
+//     `\x1b]0;ab\x1b[31mcd\x07`): the complete pass cannot match it and the
+//     end-anchored tail pass only sees end-of-input forms, so opener +
+//     payload + terminator would otherwise survive as raw bytes. The
+//     converter swallows the run through its terminator (Incomplete-style)
+//     and displays none of it; this pass removes it whole.
+//  6. TRUNCATED escape tails — an incomplete CSI, an unterminated OSC or a
 //     dangling lone ESC at end-of-input: the converter buffers such a packet
 //     as Incomplete and never displays any of it.
 //
@@ -60,8 +66,23 @@ const ANSI_CSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]/g
 /** Charset designations — ESC ( F / ESC ) F / ESC * F / ESC + F / ESC # F
  *  (font selection, DEC line attributes); the final byte spans the printable
  *  ASCII range. */
-// eslint-disable-next-line no-control-regex -- ESC is the byte this pattern exists to strip; the subject is tool stdout, never a user-supplied pattern
+// eslint-disable-next-line no-control-regex -- ESC/BEL are the bytes these patterns exist to strip; the subject is tool stdout, never a user-supplied pattern
 const ANSI_CHARSET_PATTERN = /\x1b[#()*+][\x30-\x7e]/g
+
+/** Malformed OSC leftovers: an OSC whose payload contains an EMBEDDED escape
+ *  (e.g. `\x1b]0;ab\x1b[31mcd\x07`) can never match the complete pattern —
+ *  its payload class stops at the embedded ESC, so the terminator the class
+ *  ends on is no longer adjacent — and an end-anchored truncated tail only
+ *  sees the ones at end-of-input. The converter swallows the whole run
+ *  through its BEL/ST terminator and displays none of it; this pass strips
+ *  opener + payload + terminator the same way, running AFTER the complete
+ *  OSC/CSI/charset passes (which consume the embedded escape first, leaving
+ *  a contiguous leftover this pattern then matches whole) and BEFORE the
+ *  truncated-tail pass (whose dangling-lone-ESC alternative would otherwise
+ *  eat only the final ESC and strand a `]0;title` fragment). The optional
+ *  terminator covers the ST-terminated and unterminated forms alike. */
+// eslint-disable-next-line no-control-regex -- ESC/BEL are the bytes these patterns exist to strip; the subject is tool stdout, never a user-supplied pattern
+const ANSI_OSC_LEFTOVER_PATTERN = /\x1b\][^\x07\x1b]*(?:\x1b\\|\x07)?/g
 
 /** Truncated escape tails at end-of-input: an incomplete CSI (params and/or
  *  intermediates, no final byte), an unterminated OSC, or a dangling lone
@@ -78,5 +99,6 @@ export function stripAnsiText(text: string): string {
     .replace(ANSI_OSC_PATTERN, '')
     .replace(ANSI_CSI_PATTERN, '')
     .replace(ANSI_CHARSET_PATTERN, '')
+    .replace(ANSI_OSC_LEFTOVER_PATTERN, '')
     .replace(ANSI_TRUNCATED_TAIL_PATTERN, '')
 }

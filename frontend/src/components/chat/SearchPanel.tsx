@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { ChevronDown, ChevronUp, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useSessionMessages, useSessionWorkUnits } from '@/stores/chatStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 import { useChatScrollToMatch } from './ScrollContext'
 import { useSessionSearchApi } from '@/hooks/useSessionSearch'
 import {
@@ -169,7 +170,16 @@ function SearchPanelControls({ visible }: { visible: boolean }) {
     if (e.nativeEvent.isComposing) return
     if (e.key === 'Enter') {
       e.preventDefault()
-      handleSearch()
+      // Browser-find convention: plain Enter (re)runs the search, Shift+Enter
+      // walks BACKWARDS through the matches (the prev button's behavior —
+      // handleNavigate pairs the step with the row's mark reveal).
+      if (e.shiftKey) handleNavigate(-1)
+      else handleSearch()
+    } else if (e.key === 'Escape') {
+      // Find-bar convention: Escape leaves search mode. The query survives
+      // (the store's retention contract keeps the scratch input), so
+      // re-entering the mode restores it.
+      useInputModeStore.getState().setMode('chat')
     }
   }
 

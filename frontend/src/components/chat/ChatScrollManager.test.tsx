@@ -433,6 +433,32 @@ describe('ChatScrollManager navigation suppresses auto-scroll', () => {
       expect(scrollTo).toHaveBeenCalledWith({ top: 3400 - 80, behavior: 'smooth' })
     })
 
+    // The reveal is a LOOP spanning rAF frames, so a newer navigation that
+    // lands between the hops must KILL it (generation supersede): otherwise
+    // the stale loop lands again on the old key after the newest navigation
+    // already positioned the viewport.
+    it('a newer navigation kills an in-flight reveal loop', () => {
+      const { scrollTo, viewport } = renderCollapsedWorkBookmark({ viewportTop: 100, barHeight: 80, scrollTop: 500 })
+
+      // Navigation #1: collapsed → the loop expands the owner and queues its
+      // re-scan two frames ahead.
+      act(() => navigateMatch!('evt-1'))
+      expect(viewport.querySelector('[data-bookmark-id="evt-1"]')).not.toBeNull() // expanded
+
+      // Navigation #2 lands BEFORE loop #1's frames run: the anchor is
+      // mounted by now, so #2 lands directly (its landing path exits on the
+      // zero corpus count) — and its generation bump must silence loop #1's
+      // pending hops.
+      act(() => navigateMatch!('evt-1'))
+      flushFrame() // loop #1's first hop: generation guard exits silently
+      flushFrame() // (loop #1 never re-queues after the guard)
+
+      // Exactly ONE landing — navigation #2's. The stale loop's second
+      // landing (the same 3400-80 write) never happens.
+      expect(scrollTo).toHaveBeenCalledTimes(1)
+      expect(scrollTo).toHaveBeenCalledWith({ top: 3400 - 80, behavior: 'smooth' })
+    })
+
     it('is a no-op for a search match with no owner and no DOM anchor', () => {
       const { scrollTo } = renderCollapsedWorkBookmark({ viewportTop: 100, barHeight: 80, scrollTop: 500 })
 
@@ -1269,5 +1295,140 @@ describe('ChatScrollManager search-mark landing', () => {
     flushFrame()
     expect(scrollTo).not.toHaveBeenCalled()
     vi.useRealTimers()
+  })
+
+  // A go-to-bottom write (the task-pin edge here; the "New activity" banner
+  // click is the other caller of the same scrollToBottom) supersedes an
+  // in-flight mark-wait poll: without the supersede bump the poll's eventual
+  // mark would land AFTER the jump and yank the viewport off the bottom the
+  // user just asked for (re-disengaging stick-to-bottom mid-stream via
+  // navigateToMark's flag writes).
+  it('a go-to-bottom write supersedes the in-flight mark-wait poll', () => {
+    useChatStore.setState({ scrollPositions: {}, taskActive: {}, taskFlagsEventAt: {}, unfinishedTaskStatus: {} })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const scrollRef: React.RefObject<HTMLDivElement | null> = { current: null }
+    root = createRoot(container)
+    const m1: ChatMessageUI = {
+      id: 'm1', sessionId: 's1', type: 'assistant', content: 'content m1', metadata: {}, timestamp: 0,
+    }
+    act(() => {
+      root!.render(
+        <ScrollProvider>
+          <Probe />
+          <ChatScrollManager sessionId="s1" messages={[m1]} streamingText={undefined} scrollRef={scrollRef}>
+            <div>
+              <div data-sticky-user-message data-bookmark-id="user-1" />
+              <div data-bookmark-id="evt-1">
+                <mark data-search-mark="hit" data-mark-id="old">alpha</mark>
+              </div>
+            </div>
+          </ChatScrollManager>
+        </ScrollProvider>,
+      )
+    })
+    const viewport = scrollRef.current!
+    // jsdom computes no layout: the bottom-write target is pinned at the
+    // prototype level (restored by the file-level vi.restoreAllMocks).
+    vi.spyOn(window.Element.prototype, 'scrollHeight', 'get').mockReturnValue(4600)
+    vi.spyOn(window.Element.prototype, 'clientHeight', 'get').mockReturnValue(600)
+    Object.defineProperty(viewport, 'scrollTop', { value: 500, writable: true, configurable: true })
+    vi.spyOn(window.Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.getAttribute('data-mark-id') === 'old') return rect({ top: 4000, height: 20 })
+      if (this.getAttribute('data-bookmark-id') === 'evt-1') return rect({ top: 3000, height: 400 })
+      if (this.hasAttribute('data-sticky-user-message')) return rect({ top: 120, height: 80 })
+      return rect({ top: 100, height: 600 })
+    })
+    const scrollTo = vi.fn()
+    viewport.scrollTo = scrollTo as unknown as typeof viewport.scrollTo
+    useSearchStore.setState({ countsByItem: new Map([['evt-1', 1]]) })
+
+    // Start a mark-wait poll: NO active mark in the DOM (the row's only mark
+    // is a plain hit) — the poll waits for the highlighted re-render.
+    act(() => navigateMatch!('evt-1'))
+    flushFrame() // poll frame #1: no active mark, deadline far — reschedules
+    expect(scrollTo).not.toHaveBeenCalled()
+
+    // A go-to-bottom intent lands mid-wait (the task flag corrected to
+    // running — the same scrollToBottom the banner click runs).
+    act(() => { useChatStore.getState().setTaskActive('s1', true) })
+    expect(viewport.scrollTop).toBe(4600) // pinned to the bottom
+
+    // The awaited mark mounts AFTER the jump: the stale poll must exit at
+    // the generation guard instead of yanking the viewport onto its mark.
+    const row = viewport.querySelector('[data-bookmark-id="evt-1"]')!
+    const next = document.createElement('mark')
+    next.setAttribute('data-search-mark', 'active')
+    next.setAttribute('data-mark-id', 'new')
+    row.appendChild(next)
+    flushFrame()
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(viewport.scrollTop).toBe(4600)
+  })
+
+  // A bookmark/step navigation must supersede an in-flight mark-wait poll at
+  // its ENTRY, not just at its landing: the collapsed-reveal path captured
+  // the generation WITHOUT an entry bump, so a poll started earlier (same
+  // generation) survived until a landing bump — and when the poll's awaited
+  // mark mounted first, the poll landed and its own navigateToMark bump
+  // killed the reveal loop mid-chain, stranding the bookmark/step click
+  // between collapsibles. (navigateStep shares this entry path.)
+  it('a bookmark navigation invalidates the in-flight mark-wait poll at its entry', () => {
+    useChatStore.setState({ scrollPositions: {}, taskActive: {}, taskFlagsEventAt: {}, unfinishedTaskStatus: {} })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const scrollRef: React.RefObject<HTMLDivElement | null> = { current: null }
+    root = createRoot(container)
+    const m1: ChatMessageUI = {
+      id: 'm1', sessionId: 's1', type: 'assistant', content: 'content m1', metadata: {}, timestamp: 0,
+    }
+    act(() => {
+      root!.render(
+        <ScrollProvider>
+          <Probe />
+          <ChatScrollManager sessionId="s1" messages={[m1]} streamingText={undefined} scrollRef={scrollRef}>
+            <div>
+              <div data-sticky-user-message data-bookmark-id="user-1" />
+              <div data-bookmark-id="evt-1">
+                <mark data-search-mark="hit" data-mark-id="old">alpha</mark>
+              </div>
+            </div>
+          </ChatScrollManager>
+        </ScrollProvider>,
+      )
+    })
+    const viewport = scrollRef.current!
+    Object.defineProperty(viewport, 'scrollTop', { value: 500, writable: true, configurable: true })
+    vi.spyOn(window.Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.getAttribute('data-mark-id') === 'old') return rect({ top: 4000, height: 20 })
+      if (this.getAttribute('data-bookmark-id') === 'evt-1') return rect({ top: 3000, height: 400 })
+      if (this.hasAttribute('data-sticky-user-message')) return rect({ top: 120, height: 80 })
+      return rect({ top: 100, height: 600 })
+    })
+    const scrollTo = vi.fn()
+    viewport.scrollTo = scrollTo as unknown as typeof viewport.scrollTo
+    useSearchStore.setState({ countsByItem: new Map([['evt-1', 1]]) })
+
+    // Start a mark-wait poll: NO active mark in the DOM — the poll waits for
+    // the highlighted re-render.
+    act(() => navigateMatch!('evt-1'))
+    flushFrame() // poll frame #1: no active mark, deadline far — reschedules
+    expect(scrollTo).not.toHaveBeenCalled()
+
+    // A bookmark navigation to a key with no anchor and no owner starts
+    // mid-wait (a real click into collapsed work resolves the same way over
+    // a few hops). Its ENTRY must bump the generation so the poll dies at
+    // its next frame instead of landing over the reveal chain.
+    act(() => navigateBookmark!('bk-gone'))
+
+    // The awaited mark mounts AFTER the bookmark navigation started: the
+    // stale poll must exit at the generation guard — never land on it.
+    const row = viewport.querySelector('[data-bookmark-id="evt-1"]')!
+    const next = document.createElement('mark')
+    next.setAttribute('data-search-mark', 'active')
+    next.setAttribute('data-mark-id', 'new')
+    row.appendChild(next)
+    flushFrame()
+    expect(scrollTo).not.toHaveBeenCalled()
   })
 })

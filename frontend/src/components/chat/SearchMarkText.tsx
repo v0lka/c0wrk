@@ -29,6 +29,7 @@ import {
   SEARCH_MARK_ACTIVE,
   SEARCH_MARK_HIT,
 } from '@/lib/rehypeSearchMark'
+import { useMemo } from 'react'
 import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 
 interface SearchMarkTextProps {
@@ -50,14 +51,22 @@ interface SearchMarkTextProps {
 }
 
 export function SearchMarkText({ text, token, activeOccurrenceOffset = 0 }: SearchMarkTextProps) {
-  if (token == null || token.length === 0) return <>{text}</>
-  const options = parseSearchHighlightToken(token)
-  if (!options) return <>{text}</>
-  // Translate the field's global active rank into this node's coordinates.
-  // No active rank at all (-1) stays -1 regardless of the offset.
-  const globalActive = options.activeOccurrence ?? -1
-  const localActive = globalActive < 0 ? -1 : globalActive - activeOccurrenceOffset
-  const segments = splitAtMatches(text, compileMatcher(options), localActive)
+  // The split work is memoized on exactly the inputs that can change it.
+  // Every navigation step re-renders every visible marked body (the context
+  // value flips with the active rank), so without the memo each step would
+  // pay a JSON.parse + linear rescan per body; the matcher compile itself is
+  // already LRU-cached in lib/searchMatcher, this memo skips the rest.
+  const segments = useMemo(() => {
+    if (token == null || token.length === 0) return null
+    const options = parseSearchHighlightToken(token)
+    if (!options) return null
+    // Translate the field's global active rank into this node's coordinates.
+    // No active rank at all (-1) stays -1 regardless of the offset.
+    const globalActive = options.activeOccurrence ?? -1
+    const localActive = globalActive < 0 ? -1 : globalActive - activeOccurrenceOffset
+    return splitAtMatches(text, compileMatcher(options), localActive)
+  }, [text, token, activeOccurrenceOffset])
+  if (segments === null) return <>{text}</>
   if (segments.length === 1 && !segments[0]!.hit) return <>{text}</>
   return (
     <>

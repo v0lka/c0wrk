@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest'
 import { AnsiUp } from 'ansi_up'
 
 import { applySearchMarksToHtml } from './htmlSearchMark'
-import { buildSearchHighlightToken } from './rehypeSearchMark'
+import { buildSearchHighlightToken, MAX_SEARCH_MARKS } from './rehypeSearchMark'
 
 const token = (query: string, extra: { c?: boolean; r?: boolean; a?: number } = {}) =>
   buildSearchHighlightToken({ query, caseSensitive: extra.c === true, regex: extra.r === true, activeOccurrence: extra.a ?? -1 })
@@ -87,6 +87,21 @@ describe('applySearchMarksToHtml — bounds and safety', () => {
   it('leaves a match spanning an element boundary unmarked (text-node-local)', () => {
     const html = '<span style="color:#a00">foo</span><span style="color:#0a0">bar</span>'
     expect(applySearchMarksToHtml(html, token('foobar'))).toBe(html)
+  })
+
+  it('the document cap is exact across many text nodes (no per-node overshoot)', () => {
+    // MAX_SEARCH_MARKS % per !== 0, so the cap lands MID-node: the boundary
+    // node receives only the REMAINING document budget, and the total stops
+    // at exactly the cap — a per-node cap alone would let it add its own
+    // full allowance on top (an overshoot past the document total).
+    const per = 7
+    const paras = Math.ceil((MAX_SEARCH_MARKS + 25) / per)
+    const html = Array.from(
+      { length: paras },
+      () => `<span style="color:#a00">${'ab '.repeat(per)}</span>`,
+    ).join('')
+    const out = applySearchMarksToHtml(html, token('ab'))
+    expect(out.match(/<mark /g)?.length ?? 0).toBe(MAX_SEARCH_MARKS)
   })
 
   it('never resurrects escaped markup: entities stay escaped through the round-trip', () => {

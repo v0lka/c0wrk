@@ -69,6 +69,15 @@ export interface SearchMarkSegment {
  * the plain-text marker (SearchMarkText) so both surfaces can never drift in
  * which occurrence is the active one.
  *
+ * `budget` caps how many marks THIS call may add (default MAX_SEARCH_MARKS).
+ * Document-walking callers hand in their REMAINING document budget
+ * (`MAX_SEARCH_MARKS - marksSoFar`) so a document that spans many text nodes
+ * stops growing entirely at the cap — a per-node cap alone would let every
+ * node in flight add up to its own budget after the document total already
+ * reached the limit (~2× overshoot on the boundary node). Plain-text
+ * SearchMarkText callers keep the default: each call renders one node with
+ * the full per-node budget.
+ *
  * Null matcher (empty/overlong query, invalid regex — the typed failures
  * runSearch reports, degraded to a silent no-op because the search surface
  * already shows the error) returns the value unsplit.
@@ -77,6 +86,7 @@ export function splitAtMatches(
   value: string,
   matcher: CompiledQuery | null,
   activeOccurrence: number,
+  budget: number = MAX_SEARCH_MARKS,
 ): SearchMarkSegment[] {
   if (!matcher) return [{ text: value, hit: false, active: false }]
   const segments: SearchMarkSegment[] = []
@@ -91,7 +101,7 @@ export function splitAtMatches(
     n++
     segments.push({ text: value.slice(start, m.end), hit: true, active: n - 1 === activeOccurrence })
     last = m.end
-    if (n >= MAX_SEARCH_MARKS) break
+    if (n >= budget) break
   }
   if (segments.length === 0) return [{ text: value, hit: false, active: false }]
   if (last < value.length) segments.push({ text: value.slice(last), hit: false, active: false })
@@ -150,7 +160,9 @@ export function buildSearchHighlightToken(options: SearchMarkOptions): string {
 
 /** Parse a token produced by {@link buildSearchHighlightToken}. Returns null
  *  for malformed input (defensive: a corrupt token degrades to "no mark"
- *  options, never a throw inside the parse factory). */
+ *  options, never a throw inside the parse factory). A non-integer `a`
+ *  degrades to -1 ("no active occurrence"): the producers write occurrence
+ *  ranks, which are integers by construction. */
 export function parseSearchHighlightToken(token: string): SearchMarkOptions | null {
   if (token.length === 0) return null
   let payload: unknown
@@ -166,7 +178,7 @@ export function parseSearchHighlightToken(token: string): SearchMarkOptions | nu
     query: q,
     caseSensitive: c === true,
     regex: r === true,
-    activeOccurrence: typeof a === 'number' && Number.isFinite(a) ? a : -1,
+    activeOccurrence: typeof a === 'number' && Number.isInteger(a) ? a : -1,
   }
 }
 
@@ -190,14 +202,17 @@ export function compileMatcher(options: SearchMarkOptions): CompiledQuery | null
 /** Split one text node at every match. Returns the replacement node list
  *  (text/element interleaved), or null when the node has no matches.
  *  `occurrence` is a mutable counter over the whole document so the
- *  `activeOccurrence` index addresses matches across nodes/elements. */
+ *  `activeOccurrence` index addresses matches across nodes/elements.
+ *  `budget` is the REMAINING document-wide mark budget (see splitAtMatches)
+ *  — the walker derives it from the counter so the document cap is exact. */
 function splitTextNode(
   value: string,
   matcher: CompiledQuery,
   activeOccurrence: number,
   occurrence: { n: number },
+  budget: number,
 ): Array<ElementContent> | null {
-  const segments = splitAtMatches(value, matcher, activeOccurrence)
+  const segments = splitAtMatches(value, matcher, activeOccurrence, budget)
   if (segments.length === 1 && !segments[0]!.hit) return null
   const nodes: Array<ElementContent> = []
   for (const s of segments) {
@@ -242,10 +257,11 @@ export const rehypeSearchMark: Plugin<[SearchMarkOptions?], Root> = (options) =>
           continue
         }
         if (child.type !== 'text') continue
-        // Document-wide mark cap (the splitter caps per node): a doc that
-        // already hit the budget stops growing entirely.
+        // Document-wide mark cap: a doc that already hit the budget stops
+        // growing entirely, and the node in flight gets only the REMAINING
+        // budget (never its own full allowance on top of the total).
         if (occurrence.n >= MAX_SEARCH_MARKS) return
-        const replacement = splitTextNode(child.value, matcher, activeOccurrence, occurrence)
+        const replacement = splitTextNode(child.value, matcher, activeOccurrence, occurrence, MAX_SEARCH_MARKS - occurrence.n)
         if (!replacement) continue
         children.splice(i, 1, ...replacement)
         // Skip past the inserted nodes: their text payloads are already fully

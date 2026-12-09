@@ -113,9 +113,13 @@ export const SubAgentBlock = memo(function SubAgentBlock({ item }: { item: SubAg
 
   const headerExtra = useMemo(() => (
     <>
+      {/* The suffix is the error's only surface while no search runs; while
+          one does, the body carries the marked full copy — the suffix's own
+          token mutes, so one counted match cannot light TWO active marks
+          (the poll lands on the body copy, the intended surface). */}
       {status === 'failed' && error && (
         <span className="text-xs text-destructive truncate min-w-0" title={error}>
-          — <SearchMarkText text={error} token={errorHighlight} />
+          — <SearchMarkText text={error} token={searchVisible ? null : errorHighlight} />
         </span>
       )}
       {status === 'interrupted' && (
@@ -143,7 +147,7 @@ export const SubAgentBlock = memo(function SubAgentBlock({ item }: { item: SubAg
         </span>
       )}
     </>
-  ), [status, error, errorHighlight, model, stepContextFill, stepContextTokens, checklistTotal, checklistDone, accent, duration])
+  ), [status, error, errorHighlight, searchVisible, model, stepContextFill, stepContextTokens, checklistTotal, checklistDone, accent, duration])
 
   return (
     <CollapsibleBlock

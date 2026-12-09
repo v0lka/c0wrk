@@ -185,14 +185,24 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
   // The RE2 engine loads as a lazy chunk (lib/searchMatcher). The loaded
   // engine keeps the run SYNCHRONOUS (store update lands in this tick); a
   // still-loading chunk defers the run behind the awaited preload so
-  // compileQuery never reports its defensive `engine_loading` outcome. A
-  // chunk-fetch failure clears the run signature (the debounced recompute
-  // cannot be skipped by a run that never happened) AND surfaces the typed
-  // engine error in the store — the panel's `role="alert"` row explains the
-  // dead counter instead of the failure staying silent. resetActive: an
-  // explicit run resets the navigation to the first match; a content-driven
-  // sync run preserves it (clamped) — see searchStore's RunOptions.
+  // compileQuery never reports its defensive `engine_loading` outcome. The
+  // continuation scans only the query ACTIVATED at scheduling time: every
+  // call site schedules exactly that (runNow and the mode-entry refresh set
+  // submittedQueryRef to the store query first, the debounced recompute
+  // gates on the same equality), so the store query snapshot below is the
+  // activated query — an edit typed while the chunk loads drops the results
+  // and must not be scanned by a run the user never asked for (the same gate
+  // the debounced recompute enforces before scheduling; re-typing the
+  // activated text re-matches the snapshot, and the debounce would scan it
+  // too). A chunk-fetch failure clears the run signature (the debounced
+  // recompute cannot be skipped by a run that never happened) AND surfaces
+  // the typed engine error in the store — the panel's `role="alert"` row
+  // explains the dead counter instead of the failure staying silent.
+  // resetActive: an explicit run resets the navigation to the first match; a
+  // content-driven sync run preserves it (clamped) — see searchStore's
+  // RunOptions.
   const executeRun = useCallback((runItems: readonly DisplayItem[], scheduledFor: string | null, resetActive: boolean) => {
+    const activatedQuery = useSearchStore.getState().query
     if (searchEngineReady()) {
       useSearchStore.getState().run(runItems, resetActive ? undefined : { preserveActive: true })
       return
@@ -202,6 +212,11 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
         // The chunk load outlived this session: the switch effect has already
         // wiped the store — do not resurrect the old corpus's matches.
         if (sessionIdRef.current !== scheduledFor) return
+        // The chunk load outlived the query too: the edit dropped the results
+        // and deactivated the query, so running now would scan a query the
+        // user never activated. The edited query is scanned once it is
+        // activated again (Enter / Search / mode entry).
+        if (useSearchStore.getState().query !== activatedQuery) return
         useSearchStore.getState().run(runItems, resetActive ? undefined : { preserveActive: true })
       },
       () => {

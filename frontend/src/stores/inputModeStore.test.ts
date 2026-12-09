@@ -145,6 +145,29 @@ describe('inputModeStore search mode', () => {
     expect(useInputModeStore.getState().height).toBe(300)
   })
 
+  it('an unrecognized persisted mode hydrates fail-closed as chat', () => {
+    // A corrupted or hand-edited localStorage entry must not hydrate as-is:
+    // ChatEditorPane stacks chat/terminal/search plates and activates exactly
+    // one by mode — a bogus value leaves every plate inert with no active
+    // toolbar segment. The merge sanitizer validates against the known union
+    // (the same strict contract the tab snapshot applies to the field).
+    localStorage.setItem(PERSIST_KEY, JSON.stringify({
+      state: {
+        mode: 'bogus',
+        height: 280,
+        collapsedHeight: 280,
+        isExpanded: false,
+        selectedModel: null,
+        selectedReasoning: null,
+        e2sEnabled: false,
+      },
+      version: 4,
+    }))
+    useInputModeStore.persist.rehydrate()
+    expect(useInputModeStore.getState().mode).toBe('chat')
+    expect(useInputModeStore.getState().height).toBe(280)
+  })
+
   it('switches back to chat from search', () => {
     useInputModeStore.getState().setMode('search')
     useInputModeStore.getState().setMode('chat')

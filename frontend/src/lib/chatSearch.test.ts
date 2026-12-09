@@ -96,7 +96,10 @@ describe('extractFields', () => {
       ['user', ['content']],
       ['assistant', ['content']],
       ['thought', ['content']],
-      ['thought_group', ['thoughts.0', 'thoughts.1', 'thoughts.1.reasoning']],
+      // thought_group field order = render order: ThoughtBlock renders the
+      // reasoning collapsible ABOVE the content, so reasoning ranks first
+      // (thought 1 carries the fixture's only reasoning).
+      ['thought_group', ['thoughts.0', 'thoughts.1.reasoning', 'thoughts.1']],
       // read_file fixture → FileReadBody renders only the result slice; the
       // args JSON never reaches the DOM (lib/noArgsTextTools).
       ['tool', ['headerTitle', 'result']],
@@ -185,6 +188,20 @@ describe('extractFields', () => {
     // step (the header error suffix), so other statuses hold no error field.
     const failed: DisplayItem = { ...planStep([]), status: 'failed', error: 'step blew up' }
     expect(extractFields(failed).map((f) => f.id)).toEqual(['title', 'description', 'error'])
+  })
+
+  it('thought fields follow the render order (reasoning block above the content)', () => {
+    // ThoughtBlock renders the Reasoning collapsible ABOVE the content
+    // markdown; corpus field order drives next/prev order, so a match in
+    // each field must navigate top-down — reasoning first, content second
+    // (thought_group numbers its per-thought pairs the same way).
+    const withReasoning = { ...thought('body', 'th-r'), reasoning: 'why' }
+    expect(extractFields(withReasoning).map((f) => f.id)).toEqual(['reasoning', 'content'])
+    const grouped: DisplayItem = {
+      kind: 'thought_group', id: 'tg-r',
+      thoughts: [{ content: 'one', reasoning: 'why one' }],
+    }
+    expect(extractFields(grouped).map((f) => f.id)).toEqual(['thoughts.0.reasoning', 'thoughts.0'])
   })
 
   it('keeps the corpus honest with what the renderer can inline-mark', () => {
@@ -332,10 +349,53 @@ describe('extractFields', () => {
         // so syntax and emoji shortcodes count exactly as displayed.
         const item = user('ship it :tada: with @x.go#L5 attached')
         expect(extractFields(item).map((f) => f.id)).toEqual(['content'])
-        expect(extractFields(item)[0]!.text).toBe('ship it :tada: with x.go#L5 attached')
+        // The join inserts an unsplittable separator at every segment seam
+        // (SEARCH_FIELD_SEPARATOR in lib/chatSearch.ts) — the render never
+        // concatenates the segments, so the corpus must not either.
+        expect(extractFields(item)[0]!.text).toBe('ship it :tada: with \u0000x.go#L5\u0000 attached')
         const corpus = buildSearchCorpus([item])
         const shortcode = runSearch(corpus, ':tada:')
         expect(shortcode.ok && shortcode.matches).toHaveLength(1)
+      })
+
+      it('cannot match across a segment boundary (the corpus join is unsplittable)', () => {
+        // A query spanning the text→chip seam would be counted against a
+        // plain concatenation, but the mixed path renders the segments as
+        // SEPARATE SearchMarkText nodes — no node holds the straddling text,
+        // so the match would light nothing (the counted ⊆ shown rule). The
+        // separator makes the straddling query count zero while each side
+        // still matches inside its own node.
+        const item = user('ship it :tada: with @x.go#L5 attached')
+        const corpus = buildSearchCorpus([item])
+        const straddle = runSearch(corpus, 'with x.go')
+        expect(straddle.ok && straddle.matches).toEqual([])
+        const left = runSearch(corpus, 'with')
+        expect(left.ok && left.matches).toHaveLength(1)
+        const right = runSearch(corpus, 'x.go#L5')
+        expect(right.ok && right.matches).toHaveLength(1)
+      })
+
+      it('cannot match across a segment boundary in regex mode either (segment-local scans)', () => {
+        // The separator alone only guarded LITERAL queries (they cannot
+        // contain the byte); in regex mode `.` and an explicit NUL escape
+        // WOULD bridge the seam on the joined string and count a match no
+        // SearchMarkText node holds (plus shift every later active rank).
+        // runSearch scans each segment independently and rebases offsets, so
+        // seam-straddling patterns count zero while each side still matches
+        // inside its own node — at the offsets the JOINED field text puts
+        // them.
+        const item = user('ship it :tada: with @x.go#L5 attached')
+        const corpus = buildSearchCorpus([item])
+        const dotStraddle = runSearch(corpus, 'with.x', { regex: true })
+        expect(dotStraddle.ok && dotStraddle.matches).toEqual([])
+        const nulStraddle = runSearch(corpus, 'with\\x00x', { regex: true })
+        expect(nulStraddle.ok && nulStraddle.matches).toEqual([])
+        const left = runSearch(corpus, 'w.th', { regex: true })
+        expect(left.ok && left.matches).toHaveLength(1)
+        if (left.ok) {
+          expect(left.matches[0]!.start).toBe(extractFields(item)[0]!.text.indexOf('with'))
+          expect(left.matches[0]!.end).toBe(left.matches[0]!.start + 4)
+        }
       })
 
       it('keeps verbatim newlines matchable (the mixed path renders pre-wrap text)', () => {

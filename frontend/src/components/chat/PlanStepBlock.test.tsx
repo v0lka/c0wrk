@@ -470,6 +470,11 @@ describe('PlanStepBlock', () => {
     // The truncated suffix row is still in the header, as before.
     expect(trigger().textContent).toContain('—')
     expect(trigger().querySelector('[title="' + ERROR_TEXT + '"]')).not.toBeNull()
+    // While the body copy is mounted the header suffix stays UNMARKED: both
+    // copies share the 'error' field's token, so an unmuted suffix would
+    // light two active marks per match (the body copy is the landing
+    // surface).
+    expect(trigger().querySelector('mark[data-search-mark]')).toBeNull()
   })
 
   it('keeps the failed error out of the body without a search (the header suffix is the surface)', () => {
