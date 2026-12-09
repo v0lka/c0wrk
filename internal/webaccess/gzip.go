@@ -326,6 +326,35 @@ func (m *staticGzip) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.serveCached(w, r, e)
 		return
 	}
+	// A cold HEAD cannot cross the buffering threshold on its own:
+	// http.FileServer skips the body for HEAD, so the wrapper would answer
+	// identity while the very next GET serves gzip — violating RFC 9110
+	// §9.3.2 (HEAD SHOULD carry the headers its GET would) and the cached
+	// replay promise. Populate the cache exactly as a GET would — replayed
+	// into a discarding writer so no body reaches the connection — then
+	// answer from the cache like any warm HEAD, one path for warm and cold.
+	if r.Method == http.MethodHead {
+		get := r.Clone(r.Context())
+		get.Method = http.MethodGet
+		rec := newDiscardWriter()
+		m.serveOrigin(rec, get)
+		if v, ok := m.cache.Load(r.URL.Path); ok {
+			e, _ := v.(staticGzipEntry)
+			m.serveCached(w, r, e)
+			return
+		}
+		// Nothing cached (incompressible or sub-threshold asset): the
+		// identity HEAD the origin serves is exactly what the GET would
+		// report — fall through to it unchanged.
+		m.next.ServeHTTP(w, r)
+		return
+	}
+	m.serveOrigin(w, r)
+}
+
+// serveOrigin walks the origin tree through the gzip wrapper and stores the
+// compressed bytes in the per-path cache when the response streamed.
+func (m *staticGzip) serveOrigin(w http.ResponseWriter, r *http.Request) {
 	tee := &bytes.Buffer{}
 	gw := newGzipResponseWriter(w, m.log, tee)
 	defer func() {
@@ -342,6 +371,22 @@ func (m *staticGzip) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	m.next.ServeHTTP(gw, r)
 }
+
+// discardWriter is a ResponseWriter that collects headers and throws body
+// bytes away — the cold-HEAD cache populate replays the GET path through
+// one so the compressed body is compressed once for the cache and never
+// written to the client connection.
+type discardWriter struct {
+	h http.Header
+}
+
+func newDiscardWriter() *discardWriter { return &discardWriter{h: make(http.Header)} }
+
+func (d *discardWriter) Header() http.Header { return d.h }
+
+func (d *discardWriter) Write(p []byte) (int, error) { return len(p), nil }
+
+func (d *discardWriter) WriteHeader(int) {}
 
 // serveCached replays a stored entry: identity headers from the first
 // response plus the encoding stamps.

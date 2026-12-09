@@ -558,6 +558,81 @@ func TestStaticGzipCacheAndRange(t *testing.T) {
 	}
 }
 
+// TestStaticGzipColdHeadMatchesGet pins the cold-HEAD contract: a HEAD that
+// arrives before any GET must carry exactly the headers its GET would carry
+// (gzip encoding, the gzip length — RFC 9110 §9.3.2), populate the cache so
+// the following GET replays the HEAD's bytes, and leave non-compressible
+// assets on the identity HEAD without caching them.
+func TestStaticGzipColdHeadMatchesGet(t *testing.T) {
+	appJS := []byte(strings.Repeat("console.log('cold-head');\n", 120))
+	png := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n'}, make([]byte, 2048)...)
+	mapFS := fstest.MapFS{
+		"assets/app.js":   &fstest.MapFile{Data: appJS},
+		"assets/logo.png": &fstest.MapFile{Data: png},
+	}
+	_, ts := newTestServer(t, func(o *Options) { o.Static = mapFS })
+	client := &http.Client{}
+
+	// Cold HEAD: gzip encoding with the exact length the following GET
+	// delivers — not the uncompressed size a threshold-blind wrapper reports.
+	status, header, body := doRaw(t, client, http.MethodHead, ts.URL+"/assets/app.js", "", "gzip")
+	if status != http.StatusOK {
+		t.Fatalf("cold HEAD status = %d", status)
+	}
+	if ce := header.Get("Content-Encoding"); ce != "gzip" {
+		t.Fatalf("cold HEAD Content-Encoding = %q, want gzip", ce)
+	}
+	if body != "" {
+		t.Errorf("cold HEAD carried a body of %d bytes", len(body))
+	}
+	headLen := header.Get("Content-Length")
+	if n, err := strconv.Atoi(headLen); err != nil || n <= 0 {
+		t.Fatalf("cold HEAD Content-Length = %q, want the compressed size", headLen)
+	}
+	if vary := header.Get("Vary"); !strings.Contains(vary, "Accept-Encoding") {
+		t.Errorf("cold HEAD Vary = %q, want Accept-Encoding", vary)
+	}
+
+	// The following GET must agree byte-for-byte: the same encoding and a
+	// body whose length is the length HEAD advertised.
+	gStatus, gHeader, gz := doRaw(t, client, http.MethodGet, ts.URL+"/assets/app.js", "", "gzip")
+	if gStatus != http.StatusOK || gHeader.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("GET after cold HEAD = %d / %q, want 200 / gzip", gStatus, gHeader.Get("Content-Encoding"))
+	}
+	if strconv.Itoa(len(gz)) != headLen {
+		t.Errorf("HEAD advertised Content-Length %s, GET delivered %d gzip bytes", headLen, len(gz))
+	}
+	if got := gunzip(t, gz); got != string(appJS) {
+		t.Errorf("GET after cold HEAD served %q, want the source asset", got)
+	}
+
+	// The cold HEAD must have populated the cache, not just answered: mutate
+	// the source and the next GET still replays the original bytes.
+	mapFS["assets/app.js"] = &fstest.MapFile{Data: []byte("mutated-after-head")}
+	_, _, gz2 := doRaw(t, client, http.MethodGet, ts.URL+"/assets/app.js", "", "gzip")
+	if got := gunzip(t, gz2); got != string(appJS) {
+		t.Errorf("cache after cold HEAD holds %q — the HEAD must populate the cache like a GET", got)
+	}
+
+	// A warm HEAD keeps the one-path answer: gzip, no body.
+	_, header, body = doRaw(t, client, http.MethodHead, ts.URL+"/assets/app.js", "", "gzip")
+	if header.Get("Content-Encoding") != "gzip" || body != "" {
+		t.Errorf("warm HEAD = %q / %d body bytes, want gzip / 0", header.Get("Content-Encoding"), len(body))
+	}
+
+	// A cold HEAD on a non-compressible asset stays identity — and is not
+	// cached: the next GET must read the live (mutated) tree.
+	status, header, _ = doRaw(t, client, http.MethodHead, ts.URL+"/assets/logo.png", "", "gzip")
+	if status != http.StatusOK || header.Get("Content-Encoding") != "" {
+		t.Errorf("non-compressible cold HEAD = %d / %q, want 200 / identity", status, header.Get("Content-Encoding"))
+	}
+	mapFS["assets/logo.png"] = &fstest.MapFile{Data: []byte("mutated-png")}
+	_, _, logo := doRaw(t, client, http.MethodGet, ts.URL+"/assets/logo.png", "", "gzip")
+	if logo != "mutated-png" {
+		t.Errorf("logo GET after cold HEAD = %q, want the mutated source (a HEAD miss must not cache)", logo)
+	}
+}
+
 func treeMustRead(t *testing.T, tree fstest.MapFS, name string) string {
 	t.Helper()
 	f, err := tree.Open(name)
