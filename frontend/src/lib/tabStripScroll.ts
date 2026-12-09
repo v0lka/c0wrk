@@ -1,8 +1,8 @@
 /**
- * Pure scroll geometry for the workspace tab strip: overflow state and the
- * one-tab scroll target that fully reveals a tab clipped at either edge.
- * No DOM, store, or React dependency — callers measure the strip element and
- * pass numbers in.
+ * Pure scroll geometry for the workspace tab strip: overflow state, the
+ * one-tab scroll target that fully reveals a tab clipped at either edge, and
+ * the minimal reveal target for one specific tab. No DOM, store, or React
+ * dependency — callers measure the strip element and pass numbers in.
  */
 
 /** Distances within this many px of an edge count as "at the edge" (absorbs fractional px widths). */
@@ -72,6 +72,28 @@ export function prevTabLeft(m: StripMetrics, spans: readonly TabSpan[]): number 
     return clampScrollLeft(m.scrollLeft, m)
   }
   return clampScrollLeft(best, m)
+}
+
+/**
+ * scrollLeft that fully reveals ONE tab with the smallest delta: its start
+ * aligned with the viewport's left edge when it is clipped there, its end
+ * aligned with the right edge when it is clipped there, and the current
+ * scrollLeft unchanged when it is already fully visible — a strip that
+ * follows its active tab must never re-centre or jump on a tab that is
+ * already in view.
+ *
+ * Not clamped: both targets are derived from the span itself, so they are
+ * either inside the valid range or past it in the direction the tab lies,
+ * where the scroll container clamps on assignment. A span wider than the
+ * viewport cannot be fully revealed; it settles on its end edge, the same
+ * right-align rule as {@link nextTabLeft}. Callers pass LAYOUT-px numbers —
+ * rect-derived spans must be divided by the UI zoom factor first. Reads only
+ * `scrollLeft` and `clientWidth`.
+ */
+export function revealSpanLeft(m: StripMetrics, span: TabSpan): number {
+  if (span.start < m.scrollLeft) return span.start
+  if (span.end > m.scrollLeft + m.clientWidth) return span.end - m.clientWidth
+  return m.scrollLeft
 }
 
 /** Clamp a scrollLeft into the strip's valid range `[0, scrollWidth - clientWidth]`. */
