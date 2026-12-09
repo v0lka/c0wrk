@@ -15,6 +15,8 @@ package embeddedllm
 // See specs/decisions/092-embedded-llm-mlx-mtplx.md.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -102,9 +104,10 @@ const mlxPackResolveBase = "https://huggingface.co/" + mtlxPackRepoOwner + "/" +
 // verification; the extracted interpreter — relocatable plain files, no venv,
 // no uv — installs the pinned wheel set itself, offline (ADR-092 D2).
 const (
-	pythonInstallTag     = "20261013"
-	pythonInstallVersion = "3.12.15"
-	pythonArchiveName    = "cpython-" + pythonInstallVersion + "+" + pythonInstallTag + "-aarch64-apple-darwin-install_only.tar.gz"
+	pythonInstallTag     = "20261201"
+	pythonInstallVersion = "3.12.16"
+	pythonArchiveSuffix  = "-aarch64-apple-darwin-install_only.tar.gz"
+	pythonArchiveName    = "cpython-" + pythonInstallVersion + "+" + pythonInstallTag + pythonArchiveSuffix
 	pythonReleaseBase    = "https://github.com/astral-sh/python-build-standalone/releases/download/" + pythonInstallTag + "/"
 )
 
@@ -112,9 +115,9 @@ const (
 // install_only tree unpacks to ./python with bin/python3.12 inside.
 var pythonArchiveAsset = Asset{
 	Component:   ComponentPython,
-	URL:         pythonReleaseBase + pythonArchiveName,
-	SHA256:      "ba32036ad8f4c434d97a1ee7feef8b7edc0fac16777639b97e39c74a108e4440",
-	SizeBytes:   25180390,
+	URL:         pythonReleaseBase + "cpython-" + pythonInstallVersion + "%2B" + pythonInstallTag + pythonArchiveSuffix,
+	SHA256:      "0e261d16dc690890b864c7e4895dd353b2b90d53177822ad3c16c5949e1417c2",
+	SizeBytes:   25406868,
 	ArchiveName: pythonArchiveName,
 }
 
@@ -254,11 +257,11 @@ var mtplxWheelPins = []WheelAsset{
 			URL:    "https://files.pythonhosted.org/packages/ff/a9/bac826765e971d8e16e2064e9ac7525fd69b40ac17c905033a7f5442023f/numpy-2.5.4-cp312-cp312-macosx_11_0_arm64.whl",
 			SHA256: "b11e8fda06a7d69f15ebf542660b74466c2e51094800c1fb794f47ad4faeef17", SizeBytes: 12015718,
 			ArchiveName: "numpy-2.5.4-cp312-cp312-macosx_11_0_arm64.whl"}},
-	{Name: "opentelemetry-api", Version: "1.45.1",
+	{Name: "opentelemetry-api", Version: "1.45.2",
 		Asset: Asset{Component: ComponentEngineWheels,
-			URL:    "https://files.pythonhosted.org/packages/1e/41/f7dcf80b81ee8e71c1a2b59f14208bc723edbd89ed027a73b175abf6348e/opentelemetry_api-1.45.1-py3-none-any.whl",
-			SHA256: "b31553efa588ae44bc306f863c785c5333a9ecc091248c6ee68b4b6c87fdedfb", SizeBytes: 60256,
-			ArchiveName: "opentelemetry_api-1.45.1-py3-none-any.whl"}},
+			URL:    "https://files.pythonhosted.org/packages/a9/2d/610db864d7513158cebb8f36cc88e67e73bd6c7aa1905ef18d89e1281c81/opentelemetry_api-1.45.2-py3-none-any.whl",
+			SHA256: "2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34", SizeBytes: 60335,
+			ArchiveName: "opentelemetry_api-1.45.2-py3-none-any.whl"}},
 	{Name: "packaging", Version: "26.3",
 		Asset: Asset{Component: ComponentEngineWheels,
 			URL:    "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
@@ -439,6 +442,22 @@ func EngineWheel(name string) (WheelAsset, bool) {
 // EngineWheels returns every pinned wheel in the registry's stable order;
 // correctness does not depend on it (pip matches by name+hash).
 func EngineWheels() []WheelAsset { return slices.Clone(mtplxWheelPins) }
+
+// mlxRuntimePinSet identifies the Python build and pip inputs, not the pack.
+func mlxRuntimePinSet(python Asset, wheels []WheelAsset) string {
+	entries := make([]string, 0, len(wheels))
+	for _, w := range wheels {
+		entries = append(entries, fmt.Sprintf("%q %q %q %s %d\n",
+			w.Name, w.Version, w.Asset.ArchiveName, w.Asset.SHA256, w.Asset.SizeBytes))
+	}
+	slices.Sort(entries)
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "mtplx-runtime-v1\n%q %s %d\n", python.ArchiveName, python.SHA256, python.SizeBytes)
+	for _, entry := range entries {
+		_, _ = h.Write([]byte(entry))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
 
 // TotalWheelBytes sums the pinned sizes of the whole engine wheel set; the
 // installer uses it for the disk guard and the progress total.

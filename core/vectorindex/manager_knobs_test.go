@@ -14,7 +14,7 @@ import (
 // vector_index tuning knob set on ManagerConfig is resolved and stored on
 // the Manager — and that EmbeddingBatchSize is forwarded to the Service for
 // the batched-embedding path (the desktop startup sets the same value on
-// the sp4rk EmbedderConfig).
+// the embedding.EmbedderConfig).
 func TestNewManager_TuningKnobs_ResolvedAndStored(t *testing.T) {
 	mgr, err := NewManager(ManagerConfig{
 		EmbeddingFunc:      fakeEmbeddingFunc(),

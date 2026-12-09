@@ -1335,7 +1335,7 @@ func TestSetVectorSearchEnabled_UnregistersAndRestores(t *testing.T) {
 	if _, ok := b.registry.Get("semantic_search"); !ok {
 		t.Fatal("precondition: semantic_search registered")
 	}
-	// A session clone shares the embedded sp4rk registry — what the
+	// A session clone shares the embedded fl1nt/tools registry — what the
 	// unregister must reach for live sessions, not just future builds.
 	clone := b.registry.Clone()
 	if _, ok := clone.Get("semantic_search"); !ok {

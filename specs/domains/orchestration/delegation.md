@@ -1,6 +1,6 @@
 # Delegation
 
-> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+> **Engine ownership (ADR-142)**: c0wrk owns the execution and orchestration packages (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). They consume shared `fl1nt/agent` types.
 
 ## Role
 
@@ -23,7 +23,7 @@ Delegation is an **execution** mechanism, not a planning one. It has its own UI 
 - `core/unit_sink.go` — the ledger-bound sink for the goal verifier's isolated pass (namespace `goal_verification`, parent-linked under a `goal_verification` container unit)
 - `core/orchestrator.go` — `Resume` / `resumePausedWork` / `resumeUnitsForBlackboard` / `resumeUnitsFromLedger`: the ledger-driven settlement funnel
 - `core/subagent/subagent.go` — `RunSubAgent` / `RunSubAgentsParallel` (the primitive that runs an isolated executor in a goroutine)
-- `core/conductor/types.go` — `Plan` and `PlanStep` types (reused as delegation task descriptors). The wave loops in `core/conductor.go` (`Launch`, `Execute`) select each ready wave themselves, so the engine's `orchestration.FindReadySteps` (dag.go) stays unused in c0wrk
+- `core/conductor/types.go` — `Plan` and `PlanStep` types (reused as delegation task descriptors). The wave loops in `core/conductor.go` (`Launch`, `Execute`) select each ready wave themselves, so the engine's `conductor.FindReadySteps` (dag.go) stays unused in c0wrk
 
 ## Behavior
 
@@ -209,7 +209,7 @@ task <id>.model  →  profile <agent>.model (frontmatter pin)  →  session's ac
   (`modelOverrideValidator`, `core/builder.go` over the read-only
   `ProviderForModel` / `KnownProviders`): provider-name-only (the exact
   runtime miss predicate; whether the named provider serves the bare model
-  stays the caller's responsibility per sp4rk ADR-011), composite-mandatory
+  stays the caller's responsibility), composite-mandatory
   (a bare name, an empty-bare composite (`"provider/"`), or an empty-provider
   composite (`"/model"`), is rejected with the
   `"provider/model"` guidance), its error naming the source, the model, the
@@ -227,7 +227,7 @@ task <id>.model  →  profile <agent>.model (frontmatter pin)  →  session's ac
 - **Wire + CM + badge.** The honored composite wraps the subagent caller
   with `agent.NewModelProviderOverrideCaller(caller, provider, bare)` —
   every subagent LLM call pins `req.Provider` + the bare `req.Model`
-  (sp4rk ADR-011), immune to a mid-task `SetModel`. The subagent's
+  (see [fl1nt LLM provider contract](https://github.com/v0lka/fl1nt/blob/main/specs/contracts/llm-providers.md#interfaces)), immune to a mid-task `SetModel`. The subagent's
   ContextManager is sized from the HONORED model's bare form
   (`resolveModelMeta`; session model → registry default → static fallback
   on a miss) — never from a WARN-ignored candidate. The composite rides the
@@ -259,7 +259,7 @@ Every subagent Executor created by `conductorLauncher.configureExecutor` receive
 When the same ID is built again after session resume:
 
 1. `pausedCheckpoint(id)` accepts only a prior `StepResult` whose error is `agent.ErrPaused`; failed and never-started steps start fresh.
-2. A defensive copy of `StepResult.Steps` is seeded into the isolated ContextManager via `orchestration.StepSeedable.SeedSteps` so prior assistant/tool turns reappear in the prompt.
+2. A defensive copy of `StepResult.Steps` is seeded into the isolated ContextManager via `conductor.StepSeedable.SeedSteps` so prior assistant/tool turns reappear in the prompt.
 3. The same steps are passed to the Executor via `agent.WithResumeSteps`, so execution continues at `len(checkpoint)+1` and the returned trajectory contains both checkpoint and new steps.
 4. If the ContextManager does not implement `StepSeedable`, task construction fails before dispatch. The launcher never silently discards a cooperative-pause checkpoint.
 
@@ -493,7 +493,6 @@ Dependencies with an empty output contribute nothing. The **combined** context i
 
 ## Related Specs
 
-- [sp4rk Subagents](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/subagents.md) — canonical `RunSubAgent`/`RunSubAgentsParallel` primitive (isolated executor in a goroutine, trajectory capture, defense-in-depth)
 - [conductor.md](conductor.md) — the Conductor that invokes `delegate`
 - [executor.md](executor.md) — the ReAct loop primitive shared by Conductor and subagents
 - [README.md](README.md) — orchestration overview

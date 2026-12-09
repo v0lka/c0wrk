@@ -50,6 +50,7 @@ func (b *OrchestratorBuilder) OptimizePrompt(ctx context.Context, userPrompt str
 		return nil, errors.New("llm router not available")
 	}
 	model := bareActiveModel(router)
+	ctx = withOpenCodeGoOperation(ctx)
 
 	// Step A: Translate + extract keywords. The zero result keeps the
 	// original prompt and skips the context step.

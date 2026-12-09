@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The `ToolResult.ErrorKind` owner in Context is historical. The primitive now lives in `fl1nt/tools`; the host’s classification rules stand.
+
 ## Context
 
 sp4rk types every error `ToolResult` with `ErrorKind` (`tools.ToolErrorInvalidCall` — the call violated its argument contract, so the model must fix the arguments: registry schema rejection, parse failure, unknown tool, batch pre-flight, a builtin's own argument contract via `InvalidCallResult`, possibly after a cheap look at the argument's referent — a path of the wrong kind, a non-matching `old_string`; `tools.ToolErrorExecution` — the arguments were acceptable and the work failed, or an executor-synthesised error), routes every tool-result emission through the optional `agent.ToolResultKindEvents` seam (`ToolResultWithKind`) and mirrors the class on `Step.ErrorKind`. c0wrk consumed none of it:

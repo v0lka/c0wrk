@@ -124,6 +124,28 @@ function StalledOverlay({ status }: { status: VectorIndexStatus }) {
 
 export function IndexingStatus() {
   const status = useVectorIndexStore((s) => s.status)
+  const legs = status.legs
+  const warnings = [
+    legs?.OverlayDisabled ? `Overlay lexical search disabled: ${legs.OverlayReason}` : '',
+    legs?.CorpusDisabled ? `Corpus lexical search disabled: ${legs.CorpusReason}` : '',
+  ].filter(Boolean)
+
+  if (warnings.length > 0 && status.state !== 'idle' && status.state !== 'unavailable' && status.state !== 'disabled') {
+    const disabledLegs = [legs?.OverlayDisabled && 'overlay', legs?.CorpusDisabled && 'corpus'].filter(Boolean)
+    return (
+      <>
+        {status.state !== 'ready' && <IndexProgressStatus status={status} />}
+        <div className="flex shrink-0 items-center gap-1.5 text-xs text-warning" title={warnings.join('\n')}>
+          <span>Lexical search degraded ({disabledLegs.join(', ')})</span>
+        </div>
+      </>
+    )
+  }
+
+  return <IndexProgressStatus status={status} />
+}
+
+function IndexProgressStatus({ status }: { status: VectorIndexStatus }) {
   const phase = status.phase
 
   if (status.state === 'idle') return null

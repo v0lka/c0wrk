@@ -599,7 +599,7 @@ type BuilderOrchestrationConfig struct {
 	// true (ASI07-R6). Default 2.
 	MaxRedelegationDepth int
 	// MaxParallelSubagents caps how many subagents run concurrently, shared by
-	// the delegate tool and plan waves (single sp4rk RunSubAgentsParallel
+	// the delegate tool and plan waves (single core/subagent.RunSubAgentsParallel
 	// chokepoint). <= 0 resolves to the Orchestrator default (4).
 	MaxParallelSubagents int
 }
@@ -715,9 +715,9 @@ type BuilderTimeoutsConfig struct {
 	ToolCallTimeout int // seconds; ceiling for a single tool call in the ReAct loop (0 = disabled). Installed on the main conductor executor and every subagent executor.
 	// ToolCallTimeoutExemptTools replaces the per-tool-call ceiling's exempt
 	// set (tool NAMES threaded to the main and every subagent executor):
-	// nil keeps sp4rk's built-in default; an explicit list — possibly empty —
+	// nil keeps fl1nt/agent's built-in default; an explicit list — possibly empty —
 	// replaces it wholesale. The three wait tools are exempt unconditionally
-	// regardless (sp4rk's alwaysExemptWaitTools): a replacement can only add
+	// regardless (fl1nt/agent's alwaysExemptWaitTools): a replacement can only add
 	// exemptions, never remove the waits'.
 	ToolCallTimeoutExemptTools []string
 	WebFetchTimeout            int

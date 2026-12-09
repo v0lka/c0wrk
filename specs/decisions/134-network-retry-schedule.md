@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The old module named in the signpost discussion, change scope and rejected error-plumbing alternative is provenance, not a required dependency. The host scheduling contract stands; provider error primitives now live in `fl1nt/llm`.
+
 ## Context
 
 [ADR-128](128-auto-resend-network-errors.md) (commitment 3) gave the network class one global interval: `llm.network_auto_retry_seconds`, default 90, where a positive value IS the wait and `0` is the kill-switch. The value is consulted fresh at every stamp, so the cadence is flat: the first re-send of a fresh failure pays the full 90 s even when the failure is a seconds-scale blip (a self-hosted gateway restarting), and a healing outage gets no fast probe before the full ceiling. Separately, the rate-limit class ([ADR-065](065-auto-resend-retryable-errors.md)) always waits the operator's configured per-provider interval — even when the provider explicitly signposts the window in the RFC 7231 `Retry-After` header of its 429 response, which is authoritative information the configured guess can only approximate.

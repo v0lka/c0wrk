@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // SpecsPanel — the panel orchestrator over specsStore: the mount fetch, the
-// in-panel workspace:tree_changed subscription, the DECLARED render model
+// manual refresh, the declared render model
 // (view sections, labels, findings, quick actions), the framework selector
 // (>1 detected only, persisted through SetActiveSDD while the previous parse
 // stays rendered), the declaration-gated findings gesture, and the read path
@@ -34,8 +34,7 @@ vi.mock('@/api/specs', () => ({
   setActiveSDD: (...args: unknown[]) => setActiveSDDMock(...args),
 }))
 
-// Event subscription capture: tests fire the captured handlers directly — the
-// refresh TRIGGER is under test, not the transport.
+// Capture subscriptions to check the panel does not own tree invalidation.
 const eventHandlers = new Map<string, Array<(...data: unknown[]) => void>>()
 vi.mock('@/api/runtime', () => ({
   subscribe: (name: string, cb: (...data: unknown[]) => void) => {
@@ -83,16 +82,6 @@ function all(testId: string): HTMLElement[] {
 
 function text(): string {
   return container?.textContent ?? ''
-}
-
-// The dispatch preview dialog portals to document.body (Radix), so its nodes
-// are looked up at the document level, not inside the render container.
-function dialogEl(testId: string): HTMLElement | null {
-  return document.body.querySelector(`[data-testid="${testId}"]`)
-}
-
-function fireTreeChanged(...data: unknown[]): void {
-  for (const handler of eventHandlers.get('workspace:tree_changed') ?? []) handler(...data)
 }
 
 function seedProject(id: string): void {
@@ -285,50 +274,40 @@ describe('SpecsPanel — declared render model', () => {
       all('specs-node-action')[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
 
-    // The dispatch GATE: the framework-declared prompt is previewed verbatim
-    // and NOTHING is sent until the dialog confirms — the prompt is repo
-    // content (specs.yaml), not UI copy, and must not enter the chat unseen.
-    expect(sendMock).not.toHaveBeenCalled()
-    expect(dialogEl('specs-dispatch-prompt')?.textContent).toBe(
+    expect(sendMock).toHaveBeenCalledExactlyOnceWith(
       'Update specs/decisions/001-one.md (001-one.md).',
+      ['vibespec-update'],
+      undefined, undefined, undefined,
+      { newSession: false },
     )
-    act(() => {
-      dialogEl('specs-dispatch-confirm')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-
-    const args = sendMock.mock.calls[0] as unknown[]
-    expect(args[0]).toBe('Update specs/decisions/001-one.md (001-one.md).')
-    expect(args[1]).toEqual(['vibespec-update'])
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   })
 
-  it('keeps a cancelled gesture out of the chat entirely', async () => {
+  it('dispatches a Shift-clicked quick action directly into a new session', async () => {
     getSpecsStatusMock.mockResolvedValue(
       statusWithSections({
-        actions: [
-          makeAction({ kind: 'update', label: 'Update', skill: 'vibespec-update', prompt: 'Update {path}.', concept: 'decision', requires: ['root', 'concept:decision'] }),
-        ],
+        actions: [makeAction({ kind: 'check', skill: 'vibespec-check', prompt: 'Check the tree.' })],
       }),
     )
 
     await renderPanel()
 
     act(() => {
-      all('specs-node-action')[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-    expect(dialogEl('specs-dispatch-prompt')).not.toBeNull()
-
-    act(() => {
-      dialogEl('specs-dispatch-cancel')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      query('specs-quick-action')?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
     })
 
-    expect(sendMock).not.toHaveBeenCalled()
-    expect(dialogEl('specs-dispatch-prompt')).toBeNull()
+    expect(sendMock).toHaveBeenCalledExactlyOnceWith(
+      'Check the tree.',
+      ['vibespec-check'],
+      undefined, undefined, undefined,
+      { newSession: true },
+    )
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   })
 
   it('reports a failed dispatch on the specs panel error banner with the skill named', async () => {
     // A rejecting sender (e.g. the splash-race session auto-create failure)
-    // must degrade to the store's error banner — naming the skill — after the
-    // preview was confirmed, and never crash the click.
+    // must degrade to the store's error banner — naming the skill.
     sendMock.mockRejectedValueOnce(new Error('session gone'))
     getSpecsStatusMock.mockResolvedValue(
       statusWithSections({
@@ -342,9 +321,6 @@ describe('SpecsPanel — declared render model', () => {
 
     act(() => {
       all('specs-node-action')[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-    act(() => {
-      dialogEl('specs-dispatch-confirm')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
     await flush()
 
@@ -368,9 +344,13 @@ describe('SpecsPanel — framework selector', () => {
     expect(query('specs-framework-selector')).toBeNull()
   })
 
-  it('is present with one option per detected framework when >1 (AC1)', async () => {
+  it('offers only selectable frameworks, without dropping detections from the store', async () => {
     getSpecsStatusMock.mockResolvedValue(
-      makeSpecsStatus({ detected: twoFrameworks(), selector_needed: true }),
+      makeSpecsStatus({
+        detected: [...twoFrameworks(), makeFramework('spec-kit', 'Spec Kit')],
+        selectable_ids: ['sdd', 'openspec'],
+        selector_needed: true,
+      }),
     )
 
     await renderPanel()
@@ -379,6 +359,22 @@ describe('SpecsPanel — framework selector', () => {
     expect(select).not.toBeNull()
     expect(Array.from(select!.options).map((o) => o.value)).toEqual(['sdd', 'openspec'])
     expect(select!.value).toBe('sdd')
+    expect(useSddStore.getState().frameworks.map((fw) => fw.id)).toEqual(['sdd', 'openspec', 'spec-kit'])
+  })
+
+  it('shows the missing-skills warning without offering an unrelated workflow', async () => {
+    getSpecsStatusMock.mockResolvedValue(makeSpecsStatus({
+      selectable_ids: [], active_id: '', tree_present: false, actions: [], documents: [], nodes: [],
+      warnings: ['OpenSpec is confirmed, but its required skills are not installed.'],
+    }))
+
+    await renderPanel()
+
+    expect(query('specs-warnings')?.textContent).toContain('skills are not installed')
+    expect(query('specs-framework-selector')).toBeNull()
+    expect(query('specs-initialize-cta')).toBeNull()
+    expect(query('specs-empty-state')).toBeNull()
+    expect(setActiveSDDMock).not.toHaveBeenCalled()
   })
 
   it('persists a selection through SetActiveSDD and keeps the previous tree meanwhile (AC1)', async () => {
@@ -405,7 +401,7 @@ describe('SpecsPanel — framework selector', () => {
     })
     await flush()
 
-    expect(setActiveSDDMock).toHaveBeenCalledWith('p1', 'openspec')
+    expect(setActiveSDDMock).toHaveBeenCalledWith('p1', '', 'openspec')
     expect(useSddStore.getState().activeId).toBe('openspec')
     expect((query('specs-framework-select') as HTMLSelectElement).value).toBe('openspec')
     // LWW: the previous parse is still what the panel renders.
@@ -509,11 +505,8 @@ describe('SpecsPanel — findings gesture gating (AC5)', () => {
       badge?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
 
-    // Same preview gate: nothing sends until the dialog confirms.
-    expect(sendMock).not.toHaveBeenCalled()
-    act(() => {
-      dialogEl('specs-dispatch-confirm')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
 
     const args = sendMock.mock.calls[0] as unknown[]
     expect(args[1]).toEqual(['vibespec-update'])
@@ -529,7 +522,7 @@ describe('SpecsPanel — fetch, errors and refresh', () => {
 
     await renderPanel()
 
-    expect(getSpecsStatusMock).toHaveBeenCalledWith('p1')
+    expect(getSpecsStatusMock).toHaveBeenCalledWith('p1', '')
     expect(text()).toContain('Specs Index')
     expect(text()).toContain('2 documents')
   })
@@ -542,18 +535,11 @@ describe('SpecsPanel — fetch, errors and refresh', () => {
     expect(query('specs-error')?.textContent).toContain('parse exploded')
   })
 
-  it('refetches on a specs-scoped tree_changed event and ignores foreign paths', async () => {
+  it('leaves workspace tree invalidation to WorkspacePanel', async () => {
     getSpecsStatusMock.mockResolvedValue(statusWithSections())
     await renderPanel()
-    getSpecsStatusMock.mockClear()
 
-    act(() => fireTreeChanged({ paths: ['/ws/p1/src/main.go'] }))
-    await flush()
-    expect(getSpecsStatusMock).not.toHaveBeenCalled()
-
-    act(() => fireTreeChanged({ paths: ['/ws/p1/specs/INDEX.md'] }))
-    await flush()
-    expect(getSpecsStatusMock).toHaveBeenCalledWith('p1')
+    expect(eventHandlers.has('workspace:tree_changed')).toBe(false)
   })
 
   it('refetches from the header refresh button', async () => {
@@ -566,7 +552,7 @@ describe('SpecsPanel — fetch, errors and refresh', () => {
     })
     await flush()
 
-    expect(getSpecsStatusMock).toHaveBeenCalledWith('p1')
+    expect(getSpecsStatusMock).toHaveBeenCalledWith('p1', '')
   })
 
   it('opens a document in the file viewer against the parse’s workspace', async () => {

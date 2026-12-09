@@ -31,10 +31,10 @@ import type {
  * empty state) — never an error in either case. No Project gets the same
  * neutral state (the panel is not rendered there — the defensive contract).
  */
-export async function getSpecsStatus(projectId: string): Promise<SpecsStatus> {
+export async function getSpecsStatus(projectId: string, sessionId: string): Promise<SpecsStatus> {
   try {
     const app = getApp()
-    const result = await app.GetSpecsStatus(projectId)
+    const result = await app.GetSpecsStatus(projectId, sessionId)
     if (!isSpecsStatus(result)) {
       throw new Error('Invalid specs status response from backend')
     }
@@ -47,14 +47,14 @@ export async function getSpecsStatus(projectId: string): Promise<SpecsStatus> {
 
 /**
  * Persist the operator's SDD framework selection for a project. A non-empty id
- * must be DETECTED for that project, otherwise the backend rejects the call;
+ * must be selectable in the supplied session workspace, otherwise the backend rejects the call;
  * an empty id clears the selection and restores the detection default. The
  * selection is per project and survives an app restart.
  */
-export async function setActiveSDD(projectId: string, sddId: string): Promise<void> {
+export async function setActiveSDD(projectId: string, sessionId: string, sddId: string): Promise<void> {
   try {
     const app = getApp()
-    await app.SetActiveSDD(projectId, sddId)
+    await app.SetActiveSDD(projectId, sessionId, sddId)
   } catch (err) {
     logger.error('Failed to set the active SDD framework:', err)
     throw err
@@ -109,7 +109,7 @@ function isSpecsStatus(v: unknown): v is SpecsStatus {
   if (typeof v['selector_needed'] !== 'boolean') return false
   if (typeof v['root'] !== 'string') return false
   if (typeof v['workspace'] !== 'string') return false
-  for (const key of ['detected', 'roots', 'documents', 'nodes', 'views', 'findings', 'actions']) {
+  for (const key of ['detected', 'selectable_ids', 'roots', 'documents', 'nodes', 'views', 'findings', 'actions']) {
     if (!isArrayOrMissing(v[key])) return false
   }
   if (!isArrayOrMissing(v['warnings'])) return false
@@ -258,6 +258,8 @@ function isAction(v: unknown): v is SDDAction {
  */
 function normalizeSpecsStatus(status: SpecsStatus): SpecsStatus {
   const detected = (status.detected ?? []).filter(isFramework)
+  const offered = new Set(status.selectable_ids ?? [])
+  const selectableIds = detected.map((fw) => fw.id).filter((id) => offered.has(id))
   const roots = (status.roots ?? []).filter(isRoot)
   const documents = (status.documents ?? []).filter(isDocument)
   // The guards above accept a nil/absent collection for every ENTRY field too
@@ -314,6 +316,7 @@ function normalizeSpecsStatus(status: SpecsStatus): SpecsStatus {
   return {
     ...status,
     detected,
+    selectable_ids: selectableIds,
     roots,
     documents,
     nodes,

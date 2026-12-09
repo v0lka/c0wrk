@@ -39,10 +39,11 @@ function isModelConfigResponse(v: unknown): v is ModelConfigResponse {
     && typeof o.default_protocol === 'string'
     && isModelCapabilities(o.default_capabilities)
     && typeof o.has_override === 'boolean'
+    && (o.has_protocol_override === undefined || typeof o.has_protocol_override === 'boolean')
 }
 
 /** Guard for the GetBuiltinModelNames response: a plain array of non-empty
- *  strings (the sorted model names of the sp4rk built-in registry). */
+ *  strings (the sorted model names of fl1nt's built-in registry). */
 function isNonEmptyStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((item) => typeof item === 'string' && item !== '')
 }
@@ -186,7 +187,7 @@ export async function getModelConfig(model: string): Promise<ModelConfigResponse
 }
 
 /**
- * Fetch the sorted model names of the sp4rk built-in model registry (the
+ * Fetch the sorted model names of fl1nt's built-in model registry (the
  * catalog of factory-known models). Pure in-memory data on the backend — no
  * config access, no network — so the call is safe while the config is still
  * loading or before the ModelRegistry initializes.

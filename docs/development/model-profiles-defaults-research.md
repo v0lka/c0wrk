@@ -1,5 +1,8 @@
 # Model Profiles Defaults: External Evidence Review (Qwen3.8-27B-MTP)
 
+> **Historical snapshot.** The review and its dated follow-ups record the implementations
+> examined at the time. See `specs/domains/model-profiles.md` for current behavior.
+
 - **Date:** 2026-08-29
 - **Scope:** every default value of the pre-catalog inline `small_llm.*` profile then stored in `config.example.yaml` / `backend/config/defaults.go` (the knobs now live in the profile catalog — see the 2026-09-13 addendum) — 27 values, not only the ones proposed for change — plus the executor/sp4rk baselines they override.
 - **Target model:** Qwen3.8-27B-MTP (27B dense, hybrid attention, vision, native MTP head; thinking ON by default, `reasoning_effort` xhigh/medium/low).

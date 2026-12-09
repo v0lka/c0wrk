@@ -6,7 +6,7 @@ Superseded (no successor ADR — the decision was reversed by code drift and rec
 
 > Skills and the MCP gateway have since moved to sp4rk (the `sdk/` directory) — see `github.com/v0lka/sp4rk/skills` and `github.com/v0lka/sp4rk/tools/mcp`. The concerns about orchestration coupling were resolved via interface indirection — sp4rk's skills package uses context values for per-session activation, and sp4rk's tools/mcp registers through the standard sp4rk tool registry. `core/` now only *wires* skills and MCP into the orchestration cycle (see `core/builder.go`, `core/builder_mcp.go`).
 
-> **Related:** the canonical, sp4rk-native version of this decision now lives in [sp4rk: specs/decisions/002-skills-mcp-in-sdk.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/002-skills-mcp-in-sdk.md). This c0wrk ADR is retained as historical decision history.
+> **Related:** the sp4rk-native version of this decision now lives in [sp4rk: specs/decisions/002-skills-mcp-in-sdk.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/002-skills-mcp-in-sdk.md). This c0wrk ADR is retained as historical decision history.
 
 > **Drift note (2026-08-25, vibespec-check):** The Consequences claim that depguard prevents accidental sp4rk→core imports no longer applies — the linter config (.golangci.yml) now defines a single rule `core-no-backend`; no rule governs sp4rk↔c0wrk imports (and none could across separate modules).
 

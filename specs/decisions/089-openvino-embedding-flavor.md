@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The old embedding owner in the Decision’s runtime and provider-reporting clauses is historical. The implementation is now `core/vectorindex/embedding` under [ADR-036](036-vector-index-embedding-optimization-policy.md); that move does not change the flavor-selection or fallback rules.
+
 ## Context
 
 [ADR-045](045-gpu-embedding-provider.md) gave the vector-index embedder a CUDA

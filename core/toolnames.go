@@ -2,7 +2,7 @@ package core
 
 // Tool name constants used across core to refer to built-in or MCP tools by
 // name — one definition prevents drift and silent typos. The values mirror
-// sp4rk's RegisterBuiltinTools and core/tools/registry.go's internal list.
+// core/tools.RegisterBuiltinTools and the internal registry names.
 const (
 	// Internal infrastructure tools (always allowed, bypass policy).
 	ToolFinish              = "finish"

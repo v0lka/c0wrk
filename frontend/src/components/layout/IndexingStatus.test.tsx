@@ -54,6 +54,26 @@ describe('IndexingStatus — progress bar', () => {
     })
   }
 
+  it('shows the disabled leg across progress and clears it on a healthy status', () => {
+    const ready = { state: 'ready', phase: 'both', progress: 1, files_indexed: 1, total_files: 1 } as const
+    const legs = {
+      OverlayDisabled: false, OverlayReason: '',
+      CorpusDisabled: true, CorpusReason: 'corpus segment damaged twice',
+    }
+    state.status = { ...ready, legs }
+    render()
+    expect(container.textContent).not.toContain('Index ready')
+    expect(container.textContent).toContain('Lexical search degraded (corpus)')
+    expect(Array.from(container.querySelectorAll('[title]'), (element) => element.getAttribute('title')).join('\n')).toContain(legs.CorpusReason)
+    state.status = { ...ready, state: 'indexing', progress: 0.5, legs }
+    render()
+    expect(Array.from(container.querySelectorAll('[title]'), (element) => element.getAttribute('title')).join('\n')).toContain(legs.CorpusReason)
+    state.status = ready
+    render()
+    expect(container.textContent).toContain('Index ready')
+    expect(container.textContent).not.toContain('degraded')
+  })
+
   it('renders the fill width from a 0–1 progress fraction', () => {
     state.status = { state: 'indexing', progress: 0.3, files_indexed: 30, total_files: 100 }
     render()

@@ -6,6 +6,8 @@ Accepted — amended by [ADR-076](./076-unified-slash-mentions.md): the explicit
 
 Also amended by [ADR-122](./122-subagent-model-provider-override.md): the §2 `model:` frontmatter field MUST be a full composite `provider/model` id — decomposed at delegation time and routed cross-provider via `agent.NewModelProviderOverrideCaller`, fail-closed at delegate validation (ADR-122's mandatory-composite rule: a bare name, or a composite with an empty bare part, is rejected outright and the whole delegate call fails before any subagent launches), with the subagent's context sizing keyed to the override model — replacing the legacy bare-name application documented below: a bare `model:` value now fails the delegate call, and one reaching launch anyway (nil validator / direct test construction) is ignored with a WARN, the subagent running on the session's active model. Everything else stands unchanged.
 
+> **Historical scope (2026-12-06):** The cross-module fix and former ownership in Context, discovery and blackboard package names in Decision, and dependency attributions in Consequences and Alternatives are non-normative. Profile discovery is in `fl1nt/agents` and blackboard handling in `core/conductor`; the mention amendment above still applies. See [Delegation](../domains/orchestration/delegation.md).
+
 ## Context
 
 c0wrk's Conductor can already delegate coherent units of work to subagents via

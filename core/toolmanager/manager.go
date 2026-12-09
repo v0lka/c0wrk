@@ -231,15 +231,17 @@ func (m *Manager) reconcileTool(ctx context.Context, tool ToolSpec, installed, i
 		// .versions can outlive the binary (manual deletion) — verify on disk.
 		binPath := m.binaryPath(tool.Name, tool.Type)
 		if _, statErr := os.Stat(binPath); statErr == nil {
-			if tool.Type != StaticBinary || m.binaryVersionMatches(ctx, tool, binPath) {
+			var ready bool
+			if tool.Type == StaticBinary {
+				ready = m.binaryVersionMatches(ctx, tool, binPath)
+			} else {
+				ready = pythonVenvMatches(tool, m.PythonDir)
+			}
+			if ready {
 				m.Logger.Debug("tool already up-to-date", "tool", tool.Name, "version", tool.Version)
 				return status
 			}
-			// .versions can also mask a stale binary: a prior install short-
-			// circuited by InstallStaticBinary's destination-exists check left
-			// the old binary under the new version. A probe mismatch falls
-			// through to a reinstall; the old binary stays until secured.
-			m.Logger.Warn("fast-path version probe mismatch, reinstalling", "tool", tool.Name)
+			m.Logger.Warn("installed tool identity mismatch, reinstalling", "tool", tool.Name)
 		} else {
 			m.Logger.Warn("version file present but binary missing, re-installing", "tool", tool.Name)
 		}
@@ -292,7 +294,7 @@ func (m *Manager) NeedsInstall() ([]ToolSpec, error) {
 			continue
 		}
 		binPath := m.binaryPath(tool.Name, tool.Type)
-		if _, statErr := os.Stat(binPath); statErr != nil {
+		if _, statErr := os.Stat(binPath); statErr != nil || !pythonVenvMatches(tool, m.PythonDir) {
 			needed = append(needed, tool)
 		}
 	}
@@ -367,7 +369,7 @@ func (m *Manager) installOne(ctx context.Context, tool ToolSpec, cacheDir string
 			probeErr = fmt.Errorf("installed binary does not report expected version %q", tool.Version)
 		}
 		if probeErr != nil {
-			m.removeStaleStaticBinary(tool) // never keep a binary that failed verification
+			m.removeStaleStaticBinary(ctx, tool) // never keep a binary that failed verification
 			return fmt.Errorf("tool %q: post-install version probe failed: %w (output: %s)",
 				tool.Name, probeErr, truncForLog(out))
 		}
@@ -399,6 +401,15 @@ const versionProbeTimeout = 10 * time.Second
 const (
 	probeTransientAttempts = 3
 	probeRetryBackoff      = 100 * time.Millisecond
+)
+
+// The deletion half of the same antivirus/sharing window the probe constants
+// above cover the spawn half of: a kernel that can transiently refuse to
+// spawn a freshly written exe can also refuse to delete it microseconds
+// later.
+const (
+	removeTransientAttempts = 4
+	removeRetryBackoff      = 100 * time.Millisecond
 )
 
 func (m *Manager) probeBinaryVersion(ctx context.Context, binPath string) (string, error) {
@@ -487,7 +498,7 @@ func (m *Manager) installStatic(ctx context.Context, tool ToolSpec, cacheDir str
 
 	// Bytes secured — clear the destination so the installer's exists
 	// short-circuit cannot leave a stale binary under the recorded new version.
-	m.removeStaleStaticBinary(tool)
+	m.removeStaleStaticBinary(ctx, tool)
 
 	m.reportProgress(ToolProgress{Tool: tool.Name, Stage: StageExtract})
 	if _, err := m.Installer.InstallStaticBinary(result.ArchivePath, tool, m.BinDir); err != nil {
@@ -528,7 +539,9 @@ func (m *Manager) cleanupOldArchives(tool ToolSpec, cacheDir string) {
 func (m *Manager) installPython(ctx context.Context, tool ToolSpec) error {
 	// The attempt-start python_bootstrap report is installOne's, emitted
 	// before this call; the offline pass never reaches installPython at all.
-	m.removeStalePythonEnv(tool)
+	if err := m.removeStalePythonEnv(tool); err != nil {
+		return err
+	}
 	step := func(detail string) {
 		m.reportProgress(ToolProgress{Tool: tool.Name, Stage: StagePythonBootstrap, Detail: detail})
 	}
@@ -544,24 +557,53 @@ func (m *Manager) installPython(ctx context.Context, tool ToolSpec) error {
 // ride InstallPythonPackage's existence short-circuit past the upgrade (a
 // silent security gap). The uv-managed interpreter (python/install/) stays,
 // reinstalled idempotently.
-func (m *Manager) removeStalePythonEnv(tool ToolSpec) {
+func (m *Manager) removeStalePythonEnv(tool ToolSpec) error {
 	wrapperPath := m.binaryPath(tool.Name, tool.Type)
 	if err := os.Remove(wrapperPath); err != nil && !os.IsNotExist(err) {
-		m.Logger.Warn("failed to remove stale wrapper", "tool", tool.Name, "path", wrapperPath, "error", err)
+		return fmt.Errorf("remove stale wrapper for %q: %w", tool.Name, err)
 	}
 	venvDir := filepath.Join(m.PythonDir, "venv")
 	if err := os.RemoveAll(venvDir); err != nil {
-		m.Logger.Warn("failed to remove stale venv", "path", venvDir, "error", err)
+		return fmt.Errorf("remove stale venv: %w", err)
 	}
+	return nil
 }
 
 // removeStaleStaticBinary deletes the installed binary — only once the
 // replacement bytes are secured or the post-install probe has failed; never
-// ahead of the download, so an offline cache miss keeps the working binary.
-func (m *Manager) removeStaleStaticBinary(tool ToolSpec) {
+// ahead of the download, so an offline cache miss keeps the working binary
+// (specs/domains/tool-manager.md). Transient removal refusals are retried:
+// a swallowed one leaves the stale binary for the installer's
+// destination-exists short-circuit, and the fail-closed post-install probe
+// then deletes the binary anyway — a healthy upgrade silently degraded to
+// not-Ready (observed as a Windows CI flake: antivirus held the exe
+// microseconds after the staleness probe, the window isTransientSpawnError
+// already retries for spawns).
+func (m *Manager) removeStaleStaticBinary(ctx context.Context, tool ToolSpec) {
 	binPath := m.binaryPath(tool.Name, tool.Type)
-	if err := os.Remove(binPath); err != nil && !os.IsNotExist(err) {
+	if err := removeWithTransientRetry(ctx, binPath, os.Remove); err != nil {
 		m.Logger.Warn("failed to remove stale binary", "tool", tool.Name, "path", binPath, "error", err)
+	}
+}
+
+// removeWithTransientRetry removes path, retrying the kernel's transient
+// holds (isTransientRemoveError) with removeRetryBackoff, bounded by
+// removeTransientAttempts. ctx cancellation only cuts the wait short — the
+// last removal error is returned so the caller reports the real cause. A
+// file that vanished mid-retry is success (removal is idempotent).
+func removeWithTransientRetry(ctx context.Context, path string, remove func(string) error) error {
+	for attempt := 1; ; attempt++ {
+		err := remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		if attempt >= removeTransientAttempts || !isTransientRemoveError(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(removeRetryBackoff):
+		}
 	}
 }
 

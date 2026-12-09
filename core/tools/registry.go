@@ -81,7 +81,7 @@ type SilentModeState struct {
 	AskUser     string
 }
 
-// ToolRegistry layers group policy enforcement on the embedded sp4rk registry.
+// ToolRegistry layers group policy enforcement on the embedded fl1nt/tools registry.
 // TODO(S-14): compose instead of embedding; delegate only core's methods.
 type ToolRegistry struct {
 	// Deprecated: embedded for backward compatibility (TODO(S-14), see the type doc).
@@ -183,7 +183,7 @@ func NewToolRegistry() *ToolRegistry {
 	}
 }
 
-// Clone returns a copy sharing the sp4rk registry (tools are stateless and
+// Clone returns a copy sharing the fl1nt/tools registry (tools are stateless and
 // shared) with independent policy state, so mutations never leak across
 // sessions; parent records the posture source for RefreshAutonomyPosture.
 func (r *ToolRegistry) Clone() *ToolRegistry {

@@ -1,5 +1,8 @@
 # PART D — End-to-end cross-repo verification evidence
 
+> **Historical snapshot.** The checkout paths, pins, and commands are evidence from the
+> verification run below, not current setup instructions.
+
 Date: 2026-10-07 (MSK). Scope: verify all fixes across c0wrk **and** sp4rk, run the
 acceptance scenarios, and confirm no sleep/timeout debt was added.
 

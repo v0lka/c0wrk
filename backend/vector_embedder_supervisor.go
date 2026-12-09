@@ -1,7 +1,7 @@
 // vector_embedder_supervisor.go — the embedder supervisor behind the
 // restartable vector-index launcher. Every batch embed call is bounded by a
 // constant deadline; an expiry returns a TRANSIENT error and consults the
-// authoritative liveness probe (sp4rk embedding.Embedder.Wedged over the
+// authoritative liveness probe (embedding.Embedder.Wedged over the
 // ONNX worker's per-job heartbeat) to decide whether the expiry was a
 // genuine wedge — an ONNX inference stuck inside a C call that no ctx can
 // interrupt. A confirmed wedge restarts the embedder on a FRESH instance
@@ -31,7 +31,7 @@ const (
 	// embedCallDeadline bounds one batch embed call. The ONNX inference
 	// itself is uninterruptible, so this is NOT a cancellation: expiry means
 	// the caller gets a transient error while the underlying job keeps
-	// flowing on the instance it captured. ~3× sp4rk's slow-job evidence
+	// flowing on the instance it captured. ~3× the embedder's slow-job evidence
 	// threshold, comfortably above the largest realistic batch on the CPU
 	// provider, and tight enough that a wedged thread surfaces within
 	// minutes instead of stalling an indexing pass forever.
@@ -48,7 +48,7 @@ const (
 var (
 	// errEmbedCallTimeout marks the bounded call's deadline expiry. It is
 	// deliberately distinct from ctx cancellation: the pass that receives it
-	// may retry on the (possibly restarted) embedder, and sp4rk's heartbeat
+	// may retry on the (possibly restarted) embedder, and the embedder's heartbeat
 	// — not this error — decides whether a restart actually happens.
 	errEmbedCallTimeout = errors.New("embed call deadline exceeded (transient; the embedder is restarted when the ONNX thread is confirmed wedged)")
 
@@ -68,7 +68,7 @@ type liveEmbedder interface {
 	Close() error
 }
 
-// Compile-time proof of the two seams the launcher wires: the sp4rk embedder
+// Compile-time proof of the two seams the launcher wires: the ONNX embedder
 // is a valid supervised instance, and the supervisor is a valid
 // ManagerConfig.BatchEmbedder.
 var (
@@ -96,7 +96,7 @@ type embedderSupervisor struct {
 
 	// wedgedProbe is the authoritative liveness probe consulted after a
 	// deadline expiry, with the embed deadline as its bound. Production
-	// default reads the LIVE instance's sp4rk heartbeat (Embedder.Wedged);
+	// default reads the live embedder's heartbeat (Embedder.Wedged);
 	// nil degrades to plain timeout semantics (transient error, no
 	// restart) — the same nil-probe contract as ManagerConfig.EmbedderWedged.
 	wedgedProbe func(bound time.Duration) bool
@@ -370,7 +370,7 @@ type queryEmbedResult struct {
 // query-side embedding function resolving the LIVE instance per call, so a
 // post-restart query embeds on the fresh instance instead of queuing behind
 // the wedged one's mutex. The call itself runs detached and races the
-// caller's ctx: sp4rk's EmbedQuery→EmbedDocuments parks on the instance
+// caller's ctx: the embedder's EmbedQuery→EmbedDocuments parks on the instance
 // mutex and honors ctx only once the lock is held, so a query that resolved
 // the wedged instance would otherwise park past any deadline — an unbounded
 // RPC. The race makes the bound every real caller already carries effective
@@ -409,12 +409,12 @@ func (sup *embedderSupervisor) queryEmbeddingFunc() func(ctx context.Context, te
 // wedging on the ONNX thread never blocks the supervisor's other paths.
 // Instances stranded by earlier restarts are intentionally NOT closed: their
 // inference thread is wedged inside a C call (Close would deadlock behind it
-// — sp4rk dispatches teardown through the same worker), and that thread dies
+// — the embedder dispatches teardown through the same worker), and that thread dies
 // only with the process.
 //
 // The LIVE instance gets the same protection, because it can be wedged too
 // (the wedge that has not triggered a restart yet, or one on the fresh
-// instance itself): sp4rk's Close parks on the instance's e.mu, which a
+// instance itself): the embedder's Close parks on the instance's e.mu, which a
 // wedged inference holds forever, so a synchronous Close would freeze
 // ShutdownAll — and with it app quit. Two bounds therefore apply: a wedged
 // verdict (the authoritative "this Close would never return") skips the

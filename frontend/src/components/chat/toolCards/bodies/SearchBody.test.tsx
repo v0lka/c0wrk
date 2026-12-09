@@ -122,7 +122,7 @@ describe('SearchBody', () => {
   })
 
   it('renders glob directory entries (trailing "/") as plain text', async () => {
-    // sp4rk glob marks directories with a trailing slash (type: dirs|all);
+    // fl1nt's glob marks directories with a trailing slash (type: dirs|all);
     // the viewer reads files only, so dir entries stay unlinked.
     await render(makeProps({
       toolName: 'glob',

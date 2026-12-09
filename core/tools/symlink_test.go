@@ -276,7 +276,7 @@ func TestSymlinkGate_BashExecWithInRootsSymlink(t *testing.T) {
 // bash binding/substitution shapes stay fully statically bound (no criterion
 // fires), while the PowerShell shapes — "$x\no-such-file" and
 // "$(Get-Date)\also-missing" — are statically unresolvable effect targets and
-// land on the hard non-canonical C6 ⊤ beside the analysis (sp4rk v0.18.0's
+// land on the hard non-canonical C6 ⊤ beside the analysis (the shell analyzer's
 // own posh corpus rows encode exactly this). The escalation that matters here
 // is ATTRIBUTION: whatever escalates must be the flowsh analysis (its
 // unbounded-analysis prose), never the symlink gate (any "symlink" reasoning

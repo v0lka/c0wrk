@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The former `StepDumpTracker` and `appendcodec` attributions in Context and Decision are provenance. The tracker lives in `core/conductor` and the codec in `fl1nt/appendcodec`; their persistence and wire-format rules are not retired.
+
 ## Context
 
 While an agent works, the backend writes a small set of strictly append-only,

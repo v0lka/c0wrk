@@ -2,7 +2,7 @@
 
 ## Role
 
-c0wrk persists and restores task state — plan, step results, reflections, facts, and attachments — across sessions on top of the engine’s `Blackboard` abstraction — c0wrk.s own forked `core/conductor` ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md)). The `Blackboard` interface, the in-memory `MapBlackboard`, and the step-output / fact / final-result / attachment store adapters are **c0wrk engine** primitives (forked verbatim from sp4rk’s orchestration); c0wrk adds SQLite-backed persistence and restore on top. See [the sp4rk blackboard spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/blackboard.md) — sp4rk’s canon for external consumers — for the pre-fork interface and adapters.
+c0wrk persists and restores task state — plan, step results, reflections, facts, and attachments — across sessions on top of the engine’s `Blackboard` abstraction. `core/conductor` owns the interface, the in-memory `MapBlackboard`, and the step-output, fact, final-result, and attachment store adapters; the backend adds SQLite-backed persistence and restore.
 
 ## Key Files
 
@@ -10,7 +10,8 @@ c0wrk persists and restores task state — plan, step results, reflections, fact
 - `core/persistent_blackboard.go` — `PersistableBlackboard` interface + `TaskPersistence` store interface (persistence contract types the orchestrator uses for BB restoration)
 - `core/orchestrator.go` / `core/orchestrator_handle.go` — Blackboard lifecycle: create per first message, restore for continuations (`opts.TaskID != ""`)
 
-Engine files (`core/conductor/blackboard.go` `MapBlackboard`, `interfaces.go` `Blackboard`, `stepoutput_adapter.go` / `factstore_adapter.go` / `finalresult_adapter.go` / `attachmentstore_adapter.go`) are documented in [the sp4rk blackboard spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/blackboard.md).
+- `core/conductor/interfaces.go` and `core/conductor/blackboard.go` — `Blackboard` and its in-memory `MapBlackboard` implementation
+- `core/conductor/stepoutput_adapter.go`, `core/conductor/factstore_adapter.go`, `core/conductor/finalresult_adapter.go`, `core/conductor/attachmentstore_adapter.go` — engine-side store adapters
 
 ## c0wrk Persistence & Restore
 
@@ -60,7 +61,7 @@ See [../goal-mode.md](../goal-mode.md) for the full goal-mode lifecycle.
 
 ## c0wrk Usage of Blackboard State
 
-c0wrk exposes Blackboard state to the agent through built-in tools — sp4rk builtins (`github.com/v0lka/fl1nt/tools/builtins`) registered by `core/tools/builtin_registration.go` (`RegisterBuiltinTools`), each backed by a sp4rk store adapter:
+c0wrk exposes Blackboard state to the agent through built-in tools — fl1nt builtins (`github.com/v0lka/fl1nt/tools/builtins`) registered by `core/tools/builtin_registration.go` (`RegisterBuiltinTools`), each backed by a c0wrk store adapter (`core/conductor`):
 
 | Tool | Backing adapter (`core/conductor`) | Purpose |
 | ---- | ----------------------- | ------- |
@@ -111,7 +112,6 @@ Committed attachments survive app restart: `PersistentBlackboard.AddAttachment` 
 
 ## Related Specs
 
-- [sp4rk blackboard](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/blackboard.md) — canonical `Blackboard` interface, `MapBlackboard`, store adapters, `Checkpointer`
 - [README.md](README.md) — memory overview
 - [../orchestration/conductor.md](../orchestration/conductor.md) — how the Conductor reads blackboard state
 - [../orchestration/delegation.md](../orchestration/delegation.md) — how `delegate` writes subagent results

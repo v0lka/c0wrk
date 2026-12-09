@@ -1,6 +1,6 @@
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { MenuSearchInput } from "@/components/ui/MenuSearchInput";
-import { FolderTree, List } from "lucide-react";
+import { FolderTree, List, FileUp } from "lucide-react";
 
 interface SessionSelectorToolbarProps {
   grouped: boolean;
@@ -8,6 +8,10 @@ interface SessionSelectorToolbarProps {
   showSearch: boolean;
   search: string;
   onSearchChange: (value: string) => void;
+  /** Import-a-session entry (experimental gate only; optional so ungated
+   *  callers never render it). Closes the menu — the import flow opens its
+   *  own dialog. */
+  onImportSession?: () => void;
 }
 
 /**
@@ -26,6 +30,7 @@ export function SessionSelectorToolbar({
   showSearch,
   search,
   onSearchChange,
+  onImportSession,
 }: SessionSelectorToolbarProps) {
   return (
     <div className="flex items-center gap-1 px-2 py-1">
@@ -40,6 +45,15 @@ export function SessionSelectorToolbar({
       >
         {grouped ? <List className="size-4" /> : <FolderTree className="size-4" />}
       </DropdownMenuItem>
+      {onImportSession && (
+        <DropdownMenuItem
+          title="Import a session archive"
+          className="h-7 w-7 shrink-0 justify-center rounded p-0 text-muted-foreground hover:bg-muted/50 active:bg-muted/30"
+          onSelect={() => onImportSession()}
+        >
+          <FileUp className="size-4" />
+        </DropdownMenuItem>
+      )}
       {showSearch && (
         <MenuSearchInput
           value={search}

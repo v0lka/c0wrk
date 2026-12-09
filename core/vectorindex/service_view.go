@@ -61,12 +61,14 @@ func (s *Service) AttachView(ctx context.Context, snapKey, rootKey string) error
 	// Idempotent re-attach: the same corpus and overlay are already bound
 	// (a re-run of initProject after a park/restore round-trip lands here
 	// with the handle released only when the state was parked).
-	if s.current.corpus != nil && s.current.corpus.key == snapKey &&
-		s.current.rootKey == rootKey && s.current.collection != nil {
+	if h := s.current.corpus; h != nil && h.key == snapKey &&
+		s.current.rootKey == rootKey && s.current.currentBranch == rootKey &&
+		s.current.collection != nil && s.current.overlayIsCurrent() && !h.isRetired() {
 		s.mu.Unlock()
 		return nil
 	}
 	s.releaseCorpusLocked(s.current)
+	s.publishIndexAvailabilityLocked()
 	s.mu.Unlock()
 
 	// Registry open performs the (shared, refcounted) decode — outside s.mu,
@@ -104,6 +106,8 @@ func (s *Service) AttachView(ctx context.Context, snapKey, rootKey string) error
 	s.releaseCorpusLocked(s.current)
 	s.current.corpus = h
 	s.current.rootKey = rootKey
+	s.current.selectLexicalFuses(rootKey, snapKey)
+	s.publishIndexAvailabilityLocked()
 	s.mu.Unlock()
 	return nil
 }
@@ -350,6 +354,7 @@ func (s *Service) CloseWorkingStoreIfCurrent(snapKey string) bool {
 // closeWorkingStoreLocked releases the working store's residents and forgets
 // the store key. The caller must hold s.mu (write).
 func (s *Service) closeWorkingStoreLocked() {
+	s.SetReady(false)
 	s.releaseBranchResidentsLocked()
 	s.current.currentBranch = ""
 	s.current.fileHashes = nil
@@ -731,22 +736,7 @@ type SearchLegHealth struct {
 	CorpusReason   string
 }
 
-// SearchLegHealth reports the current fuse state of the two lexical search
-// legs. Like the lock-free status readers (GetCollection, IndexAvailability)
-// it reads s.current without the lock — status metadata must be callable
-// while a pass holds s.mu in a write window — and takes only the state's
-// leaf fuse lock for the reason strings.
+// SearchLegHealth reports the published fuse state of the lexical legs.
 func (s *Service) SearchLegHealth() SearchLegHealth {
-	ps := s.current
-	if ps == nil {
-		return SearchLegHealth{}
-	}
-	ps.legFuseMu.Lock()
-	defer ps.legFuseMu.Unlock()
-	return SearchLegHealth{
-		OverlayDisabled: ps.overlayLexDisabled.Load(),
-		OverlayReason:   ps.overlayLexFuseReason,
-		CorpusDisabled:  ps.corpusLexDisabled.Load(),
-		CorpusReason:    ps.corpusLexFuseReason,
-	}
+	return s.SearchStatus().Legs
 }

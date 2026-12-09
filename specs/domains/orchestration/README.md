@@ -1,6 +1,6 @@
 # Orchestration
 
-> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+> **Engine ownership (ADR-142)**: c0wrk owns the execution and orchestration packages (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). They consume shared `fl1nt/agent` types.
 
 ## Purpose
 
@@ -26,7 +26,7 @@ The orchestration domain coordinates the full lifecycle of a user request: class
 - `core/executor/executor.go` — ReAct loop (Conductor and subagents are both `Executor.Run` instances)
 - `core/subagent/subagent.go` — `RunSubAgent` / `RunSubAgentsParallel` (isolated executor in goroutine)
 - `core/reflector/reflector.go` — failure analysis (Reflect), invoked via the `reflect` tool
-- `core/conductor/types.go` — `Plan` / `PlanStep` DAG types (declared by `declare_plan`, walked by the plan wave loop in `core/conductor.go`; the engine's `orchestration.FindReadySteps` in dag.go stays unused — c0wrk selects each ready wave itself)
+- `core/conductor/types.go` — `Plan` / `PlanStep` DAG types (declared by `declare_plan`, walked by the plan wave loop in `core/conductor.go`; the engine's `conductor.FindReadySteps` in dag.go stays unused — c0wrk selects each ready wave itself)
 - `core/plan_serializer.go` — Plan → Markdown serialization (`SerializePlan` renders the approve-markdown, `RandomSuffix` names the plan file; called by `conductorPublisher.Publish` behind the `declare_plan` tool — no Markdown → Plan direction exists)
 - `core/systemprompt.go` — system prompt construction with skill context
 - `github.com/v0lka/fl1nt/prompt/builder.go` — fluent prompt construction with cache-break support
@@ -116,7 +116,7 @@ type HandleOptions struct {
     ModelOverride      string                     // non-empty → use this model for all LLM calls; empty → router default
     ReasoningEffort    string                     // non-empty → native reasoning value for all LLM calls; empty → use family default
     SessionPlansDir    string                     // directory for session-scoped plan files (used by declare_plan tool)
-    PendingAttachments []orchestration.Attachment // attachments staged by AttachFiles, flushed into the blackboard before execution
+    PendingAttachments []conductor.Attachment     // attachments staged by AttachFiles, flushed into the blackboard before execution
     PendingImages      []llm.ContentBlock         // image attachments staged by AttachFiles, passed to the context window as image content blocks
     ReviewMode         bool                       // renders the Code Review prompt section (agent treats review comments as actionable code edits)
     Goal               bool                       // enter the multi-turn goal loop (see ../goal-mode.md)
@@ -128,10 +128,10 @@ type HandleOptions struct {
 type HandleResult struct {
     Output          string
     RoutingDecision *router.RoutingDecision       // c0wrk core/router type
-    Plan            *orchestration.Plan           // last plan declared via declare_plan, if any
-    Blackboard      orchestration.Blackboard
-    Reflections     []orchestration.Reflection    // reflect-tool outputs, if any
-    Status          orchestration.ExecutionStatus // success | partial | failed | aborted | cancelled | paused
+    Plan            *conductor.Plan               // last plan declared via declare_plan, if any
+    Blackboard      conductor.Blackboard
+    Reflections     []conductor.Reflection        // reflect-tool outputs, if any
+    Status          conductor.ExecutionStatus     // success | partial | failed | aborted | cancelled | paused
     Err             error                         // typed terminal cause of a degraded best-effort outcome (JSON-omitted); nil when the error is returned directly
 }
 ```
@@ -247,7 +247,7 @@ HandleMessage(ctx, message, sessionID, opts)
 │     └─ Delegation Registry injected into context
 │
 ├─ 6. Launch Conductor = RunConductor(ctx, message, bb, availableTools, deps,
-│     plansDir) → orchestration.NewConductor(cfg).Run(...), which owns the
+│     plansDir) → conductor.NewConductor(cfg).Run(...), which owns the
 │     single Executor.Run inside it
 │     └─ The Conductor owns the task until it calls finish.
 │        Planning, decomposition, interaction, reflection all happen
@@ -331,7 +331,6 @@ Note: yaml key casing is mixed within and across config sections (see the struct
 
 ## Related Specs
 
-- [sp4rk orchestration overview](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/README.md) — engine orchestration specs (historical origin) (Conductor, Executor, Router, Planner, Reflector, Subagents)
 - [conductor.md](conductor.md) — Conductor component detail
 - [delegation.md](delegation.md) — delegate tool and async delegation registry
 - [router.md](router.md) — request classification

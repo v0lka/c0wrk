@@ -51,7 +51,7 @@ type vectorIndexLauncher struct {
 	// factory through AFTER Disable parked the registry (SetFactory's
 	// non-shutdown branch would then clear the disabled flag — the off state
 	// resurrected against the user's explicit switch). Only the degrade
-	// callback's READ is lock-free: sp4rk fires OnProviderDegrade
+	// callback's READ is lock-free: the embedder fires OnProviderDegrade
 	// synchronously under the embedder's own lock, and wireIfCurrent holds mu
 	// across SetVectorRootsFactory — whose shutdown branch closes the
 	// embedder (its lock) — so a mu-based epoch read inside the callback
@@ -155,6 +155,16 @@ func (l *vectorIndexLauncher) wireIfCurrent(epoch uint64, factory func() (*vecto
 	return true
 }
 
+// settleUnavailable makes the failed launch observable to status RPCs before notifying clients.
+func (l *vectorIndexLauncher) settleUnavailable(epoch uint64, payload map[string]any) {
+	settled := make(chan struct{})
+	close(settled)
+	if l.wireIfCurrent(epoch, nil, settled, nil) {
+		l.api.Lifecycle().InitVectorIndexForActiveProject()
+		l.emit(EventVectorIndexStatus, payload)
+	}
+}
+
 // runVectorIndexInit is the background ONNX-backed vector-index init, run in
 // a goroutine after EventBackendReady so it never blocks the critical path.
 // Every config knob is read through the LIVE snapshot accessor
@@ -171,7 +181,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	defer func() {
 		if r := recover(); r != nil {
 			log.Error("vector index background init panicked", "panic", r)
-			l.emit("vector_index:status", map[string]any{"available": false, "reason": fmt.Sprint(r)})
+			l.settleUnavailable(epoch, map[string]any{"available": false, "reason": fmt.Sprint(r)})
 		}
 	}()
 
@@ -194,7 +204,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	// Create embedder directly via core/vectorindex/embedding.
 	if modelPath == "" || tokenizerPath == "" || libraryPath == "" {
 		log.Info("vector search disabled (model files not found)")
-		l.emit("vector_index:status", map[string]any{"available": false, "reason": "model files not found"})
+		l.settleUnavailable(epoch, map[string]any{"available": false, "reason": "model files not found"})
 		return
 	}
 	const (
@@ -220,7 +230,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	// session) is created once per launch (startup or an enabled=true
 	// restart) and never re-created mid-launch: changing either knob
 	// therefore requires an app restart. All four values pass through to
-	// sp4rk verbatim — "auto" walks the hardware ladder (CUDA, then
+	// the embedder verbatim — "auto" walks the hardware ladder (CUDA, then
 	// OpenVINO) and falls back to CPU with a WARN inside NewEmbedder, "cpu"
 	// forces the CPU provider, "cuda" demands the NVIDIA GPU, "openvino"
 	// demands Intel hardware.
@@ -240,7 +250,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 		ExecutionProvider: requestedProvider,
 		DeviceID:          onnxDevice,
 		Logger:            log,
-		// Runtime hardware→CPU degradation (sp4rk ADR-011): an "auto"
+		// Runtime hardware→CPU degradation: an "auto"
 		// embedder that hits the consecutive-inference-failure threshold
 		// degrades ONCE to the CPU provider mid-flight and reports the
 		// slide through this callback, so indexing and search keep working
@@ -293,7 +303,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 			"library", libraryPath)
 		embedderInfo.FallbackReason = embErr.Error()
 		l.recordEmbedderInfo(epoch, embedderInfo)
-		l.emit("vector_index:status", map[string]any{
+		l.settleUnavailable(epoch, map[string]any{
 			"available":                    false,
 			"reason":                       embErr.Error(),
 			"requested_execution_provider": requestedProvider,
@@ -308,7 +318,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	}
 	if embedderInfo.EffectiveProvider == embedding.ExecutionProviderCPU &&
 		requestedProvider == config.VectorIndexProviderAuto {
-		// "auto" degraded to the CPU provider inside sp4rk (the WARN with
+		// "auto" degraded to the CPU provider inside the embedder (the WARN with
 		// the concrete cause is logged there); keep one app-level line
 		// tying the divergence to vector search. The status payload
 		// carries requested vs effective for the same reason. An "auto"
@@ -328,7 +338,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	if embedderInfo.EffectiveProvider == embedding.ExecutionProviderOpenVINO {
 		// External verification of the device class the OpenVINO
 		// provider actually drives ("gpu" | "cpu" | "" unverified) —
-		// sp4rk resolves the concrete device inside the rung (the plugin
+		// the embedder resolves the concrete device inside the rung (the plugin
 		// uses only the first appended device, so a device it cannot
 		// compile — an Intel NPU — is skipped for the next one), which
 		// means only an external probe can tell GPU from CPU. Diagnostics
@@ -341,22 +351,22 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	// stamped infoEpoch yet — and was refused; the
 	// reconcile records the slid provider plus probeSlideFallbackReason —
 	// the same runtime-slide marker the post-init path stores — so the
-	// cause lives in the WARN chain: sp4rk's degrade WARN and the
+	// cause lives in the WARN chain: the embedder's degrade WARN and the
 	// handler's refused-window WARN).
 	if corrected, slid := reconcileProbeSlide(embedderInfo, emb.ExecutionProvider()); slid {
 		log.Warn("vector index embedder slid to the CPU provider during the init probes",
 			"requestedExecutionProvider", requestedProvider,
 			"recordedProvider", embedderInfo.EffectiveProvider,
 			"liveProvider", corrected.EffectiveProvider,
-			"hint", "sp4rk's runtime degradation fired before the embedder facts were recorded; restart the app or toggle vector indexing off and on to retry the hardware provider")
+			"hint", "The embedder's runtime degradation fired before the embedder facts were recorded; restart the app or toggle vector indexing off and on to retry the hardware provider")
 		embedderInfo = corrected
 	}
 	l.recordEmbedderInfo(epoch, embedderInfo)
 
 	// The embedder supervisor owns the live embedder instance for this
 	// launch: every batch embed call routed through it is bounded by
-	// embedCallDeadline, a timed-out call consults the authoritative sp4rk
-	// Wedged heartbeat and — on a confirmed wedge — restarts the embedder on
+	// embedCallDeadline, a timed-out call consults the embedder's
+	// authoritative Wedged heartbeat and — on a confirmed wedge — restarts the embedder on
 	// a fresh instance (new instance = new inference mutex, so new calls
 	// never queue behind the wedged one), falling back to the CPU provider
 	// after embedCPUFallbackAfterRestarts consecutive failed restarts. The
@@ -442,7 +452,7 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 			// ladder described on the supervisor.
 			BatchEmbedder: supervisor,
 			// EmbedderWedged hands the manager the authoritative liveness
-			// probe of the ONNX inference thread (sp4rk Embedder.Wedged, a
+			// probe of the ONNX inference thread (embedding.Embedder.Wedged, a
 			// per-job heartbeat stamped by the runner worker itself): when
 			// Shutdown's drain grace expires, the diagnosis consults this
 			// instead of inferring a wedge from consecutive expired waits,
@@ -553,7 +563,7 @@ const probeSlideFallbackReason = "the hardware provider started failing during t
 // reconcileProbeSlide folds a runtime hardware→CPU slide that landed during
 // the init-time verification probes into the recorded embedder facts: the
 // OpenVINO device probe drives sustained inference, so two consecutive
-// failures there reach sp4rk's runtime-degradation threshold BEFORE
+// failures there reach the embedder's runtime-degradation threshold BEFORE
 // SetVectorEmbedderInfo — the slide's own callback then lands in the
 // pre-record window (infoEpoch not yet stamped for this launch; refused),
 // and the effective provider read right after
@@ -584,7 +594,7 @@ func reconcileProbeSlide(info VectorEmbedderInfo, liveProvider string) (VectorEm
 }
 
 // vectorRuntimeDegradeErrorCode is the runtime_error error_code for the
-// runtime hardware→CPU provider slide (sp4rk ADR-011) — distinct from the
+// runtime hardware→CPU provider slide — distinct from the
 // init-time "vector_cuda_fallback"/"vector_openvino_fallback" codes so the
 // UI (and the log forensics) can tell "the provider never came up" from
 // "the provider came up and died under load".
@@ -602,7 +612,7 @@ func (l *vectorIndexLauncher) recordEmbedderInfo(epoch uint64, info VectorEmbedd
 }
 
 // onProviderDegrade builds the EmbedderConfig.OnProviderDegrade callback for
-// one launch. sp4rk fires it at most once per embedder, synchronously under
+// one launch. The embedder fires it at most once per embedder, synchronously under
 // the embedder's own lock while a degraded inference call is in flight —
 // so the handler stays quick and non-reentrant: it only flips the recorded
 // embedder facts (under vectorRootsMu, which no inference path holds) and
@@ -613,7 +623,7 @@ func (l *vectorIndexLauncher) recordEmbedderInfo(epoch uint64, info VectorEmbedd
 // slid provider to the UI within one pass.
 //
 // Guards, in order:
-//   - once: the toast is structurally single even if sp4rk ever fired
+//   - once: the toast is structurally single even if the embedder ever fired
 //     twice (the contract says once per embedder);
 //   - epoch: a launch superseded by a disable or a newer launch must not
 //     overwrite the newer state's embedder facts (the ownership rule

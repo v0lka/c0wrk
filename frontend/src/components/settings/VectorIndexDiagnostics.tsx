@@ -36,9 +36,8 @@ const BADGE_UNVERIFIED = 'border-warning/40 bg-warning/10 text-warning'
  *   legitimate, not an error; the concrete cause is WARN-logged at startup
  *   and is not part of the status payload — the empty-reason info note).
  *   The same pair WITH a non-empty provider_fallback_reason is a runtime
- *   slide (sp4rk ADR-011: the hardware winner died under load and the
- *   embedder slid to the CPU mid-flight) — the reason carries the runtime
- *   cause, and the note renders as the warning runtime-slide variant.
+ *   slide: the c0wrk embedder's hardware winner failed under load and the
+ *   embedder switched to CPU. The warning note includes the runtime cause.
  * - 'honored' — everything else, including "auto" resolving to "cuda" or
  *   "openvino" (Auto's best outcomes — a success, never a fallback).
  */
@@ -71,7 +70,7 @@ const EFFECTIVE_COLOR: Record<ProviderOutcome, string> = {
  *   or OpenVINO), info for the expected init-time Auto→CPU degradation,
  *   warning for a real explicit-"cuda"/"openvino"→CPU fallback AND for a
  *   runtime auto→CPU slide (a non-empty provider_fallback_reason on the
- *   auto→cpu pair — sp4rk ADR-011);
+ *   auto→cpu pair);
  * - the fallback reason callout (explicit "cuda"/"openvino" fallbacks only —
  *   a runtime auto→CPU slide renders its cause in the dedicated
  *   runtime-slide note instead, and the init-time ladder loss carries no
@@ -102,7 +101,7 @@ export function VectorIndexDiagnostics({ status }: { status: VectorIndexStatus }
   const showOvBadge =
     effective === 'openvino' && (ovDevice === 'gpu' || ovDevice === 'cpu')
   const ovVerified = ovDevice === 'gpu'
-  // A runtime auto→CPU slide (sp4rk ADR-011) is a FAILURE the user must
+  // A runtime auto→CPU slide is a FAILURE the user must
   // notice — the effective-provider text joins the explicit-provider
   // fallbacks in the warning color; the expected INIT-time Auto→CPU
   // degradation stays the calm info color. See classifyOutcome's doc.

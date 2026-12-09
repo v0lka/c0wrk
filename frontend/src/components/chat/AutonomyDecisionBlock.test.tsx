@@ -219,13 +219,13 @@ describe('AutonomyDecisionBlock', () => {
     expect(container.querySelector('.text-destructive.font-medium')).toBeNull()
   })
 
-  it('renders a clean fetch in the muted tone with no canonicality qualifier', () => {
+  it('renders fetch as an egress signal in the muted tone with no canonicality qualifier', () => {
     render(makeItem({
       kind: 'tool_confirm', mode: 'silent', policy: 'judge', verdict: 'allow', tool: 'bash_exec',
       network: { flow: 'fetch', hosts: ['example.com'] },
     }))
     const text = container.textContent ?? ''
-    expect(text).toContain('Network fetch to example.com')
+    expect(text).toContain('Network egress signal to example.com')
     expect(text).not.toContain('canonical')
     expect(container.querySelector('.text-warning.font-medium')).toBeNull()
     expect(container.querySelector('.text-destructive.font-medium')).toBeNull()

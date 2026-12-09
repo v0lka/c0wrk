@@ -9,7 +9,7 @@ import (
 
 // formatRouterContextSections returns the router's extra prompt sections:
 // AGENTS.md content plus, in RESEARCH mode, the research-awareness block and
-// the advisory skill-matching hints (specs/contracts/core-sp4rk.md).
+// the advisory skill-matching hints (specs/contracts/core-fl1nt.md).
 func formatRouterContextSections(ctx context.Context) string {
 	var sections []string
 	if s := formatAgentsMD(ctx); s != "" {

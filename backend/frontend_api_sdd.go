@@ -25,9 +25,8 @@ import (
 //
 //  1. WHICH SDD frameworks are installed here? — detection, decided by the
 //     agent skills each framework's `init` installs (core/sdd/detect.go).
-//  2. WHICH one is active? — the operator's per-project persisted selection,
-//     else detection's default (tree present > strongest skill tier >
-//     declaration order).
+//  2. WHICH one is active? — resolve the per-project preference and default
+//     among the selectable formats (specs/domains/specs.md).
 //  3. WHAT does its tree look like? — one declarative parse through the
 //     selected framework's definition (core/sdd/parse.go).
 //
@@ -71,14 +70,16 @@ type SpecsStatusDTO struct {
 	// Empty means no framework is installed, which hides the surface.
 	Detected []SDDFrameworkDTO `json:"detected"`
 
+	// SelectableIDs is the subset of Detected accepted by SetActiveSDD.
+	SelectableIDs []string `json:"selectable_ids"`
+
 	// ActiveID is the active framework's id; "" when none is active.
 	ActiveID string `json:"active_id,omitempty"`
 	// Active is the active framework's detection record (the matching element
 	// of Detected); nil when none is active.
 	Active *SDDFrameworkDTO `json:"active,omitempty"`
 
-	// SelectorNeeded reports that more than one framework is detected and the
-	// operator has not chosen one — the surface shows a selector.
+	// SelectorNeeded reports multiple selectable formats and no valid saved choice.
 	SelectorNeeded bool `json:"selector_needed"`
 
 	// Roots reports each declared root of the active framework.
@@ -261,18 +262,9 @@ type SDDCountsDTO struct {
 // GetSpecsStatus
 // ---------------------------------------------------------------------------
 
-// GetSpecsStatus returns the framework-aware SDD status of a project for the
-// Specs sidebar panel: which SDD frameworks are installed, which one is
-// active, and the active framework's parsed tree plus its declared actions.
-//
-// The tree follows the ACTIVE SESSION's workspace (ADR-116, ADR-099's
-// protocol), while the checkout-local operator DSL file is always read from
-// the project checkout. A missing/non-directory root parses to an empty tree
-// (`tree_present=false`), never an error; an unknown project or an
-// uninitialized subsystem is a transport-level Go error. No Project returns
-// the neutral `present=false` DTO (the defensive contract — the workspace tab
-// strip, and with it the Specs panel, is not rendered in CHAT mode at all).
-func (f *FrontendAPI) GetSpecsStatus(projectID string) (*SpecsStatusDTO, error) {
+// GetSpecsStatus parses the active framework's tree in the supplied session context.
+// See specs/contracts/desktop-frontend.md.
+func (f *FrontendAPI) GetSpecsStatus(projectID, sessionID string) (*SpecsStatusDTO, error) {
 	f.seedAcquire()
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -293,7 +285,10 @@ func (f *FrontendAPI) GetSpecsStatus(projectID string) (*SpecsStatusDTO, error) 
 		return neutralSpecsStatusDTO(""), nil
 	}
 
-	workspace := f.sddWorkspace(proj)
+	workspace, err := f.sddWorkspace(proj, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	if workspace == "" {
 		// A workspace-less project (WorkspacePath == "", but not No Project —
 		// that guard already ran) has no tree to parse and no evidence to
@@ -304,37 +299,34 @@ func (f *FrontendAPI) GetSpecsStatus(projectID string) (*SpecsStatusDTO, error) 
 		// and papers RPCs exit on WorkspacePath == "".
 		return neutralSpecsStatusDTO(""), nil
 	}
-	det, load := f.detectSDD(proj, workspace)
-
+	selection := f.resolveSDDSelection(proj, workspace)
 	persisted := f.loadActiveSDD(projectID)
 
 	dto := neutralSpecsStatusDTO(workspace)
-	dto.Warnings = append(dto.Warnings, load.Warnings...)
-	dto.Detected = sddFrameworkDTOs(det.Frameworks)
-	dto.SelectorNeeded = sddSelectorNeeded(det, persisted)
-	dto.Present = f.specsGateEnabled() && len(det.Frameworks) > 0
-
-	active, ok := pickActiveSDD(det, persisted)
-	if persisted != "" {
-		if _, found := detectionByID(det, persisted); !found {
-			// The selection persists per project while detection runs per
-			// workspace, so a worktree-only choice or a framework since
-			// uninstalled can stop being detected here. The fallback to the
-			// detection default self-heals (the row comes back when the
-			// framework returns), but the fallback is never INVISIBLE: the
-			// panel names the stale selection instead of quietly showing a
-			// different framework.
-			if ok {
-				dto.Warnings = append(dto.Warnings, fmt.Sprintf(
-					"sdd: the persisted selection %q is not detected in the current workspace; showing the detection default %q",
-					persisted, active.ID))
-			} else {
-				dto.Warnings = append(dto.Warnings, fmt.Sprintf(
-					"sdd: the persisted selection %q is not detected in the current workspace", persisted))
-			}
-		}
+	dto.Warnings = append(dto.Warnings, selection.warnings...)
+	dto.Detected = sddFrameworkDTOs(selection.detected)
+	for _, d := range selection.selectable {
+		dto.SelectableIDs = append(dto.SelectableIDs, d.ID)
 	}
-	if !ok {
+	dto.Present = f.specsGateEnabled() && len(selection.detected) > 0
+
+	active, savedIsSelectable := detectionByID(selection.selectable, persisted)
+	dto.SelectorNeeded = len(selection.selectable) > 1 && !savedIsSelectable
+	if !savedIsSelectable && len(selection.selectable) > 0 {
+		active = selection.selectable[0]
+	}
+	if persisted != "" && !savedIsSelectable {
+		reason := "does not match the confirmed formats"
+		if _, found := detectionByID(selection.detected, persisted); !found {
+			reason = "is not detected"
+		}
+		warning := fmt.Sprintf("sdd: the persisted selection %q %s in the current workspace", persisted, reason)
+		if active.ID != "" {
+			warning += fmt.Sprintf("; showing the default %q", active.ID)
+		}
+		dto.Warnings = append(dto.Warnings, warning)
+	}
+	if active.ID == "" {
 		return dto, nil
 	}
 	activeDTO := sddFrameworkDTO(active)
@@ -361,15 +353,40 @@ func (f *FrontendAPI) GetSpecsStatus(projectID string) (*SpecsStatusDTO, error) 
 	return dto, nil
 }
 
-// detectSDD assembles the merged framework catalog, collects the detection
-// evidence in workspace and runs the pure detector. The catalog reads the two
-// operator DSL files: the global one from the agent dir and the checkout-local
-// one from the project checkout (never the session tree).
-func (f *FrontendAPI) detectSDD(p *project.ProjectInfo, workspace string) (sdd.DetectResult, sdd.LoadResult) {
+type sddSelection struct {
+	detected   []sdd.Detection
+	selectable []sdd.Detection
+	warnings   []string
+}
+
+// resolveSDDSelection keeps skill detection separate from format confirmation.
+// See specs/domains/specs.md.
+func (f *FrontendAPI) resolveSDDSelection(p *project.ProjectInfo, workspace string) sddSelection {
+	if workspace == "" {
+		return sddSelection{}
+	}
 	load := sdd.Load(config.SDDPath(f.agentDir), config.ProjectSDDPath(sddCheckout(p)))
 	catalog := frameworksOf(load.Frameworks)
-	det := sdd.DetectInstalled(load.Frameworks, f.sddEvidence(workspace, catalog))
-	return det, load
+	detected := sdd.DetectInstalled(load.Frameworks, f.sddEvidence(workspace, catalog)).Frameworks
+	selection := sddSelection{detected: detected, warnings: load.Warnings}
+
+	confirmed := sdd.ProbeSignatures(workspace, load.Frameworks)
+	if len(confirmed) == 0 {
+		selection.selectable = detected
+		return selection
+	}
+	for _, d := range detected {
+		if confirmed[d.ID] {
+			selection.selectable = append(selection.selectable, d)
+		}
+	}
+	for _, def := range load.Frameworks {
+		if _, found := detectionByID(selection.selectable, def.ID); confirmed[def.ID] && !found {
+			selection.warnings = append(selection.warnings, fmt.Sprintf(
+				"sdd: format %q is confirmed in the current workspace, but its required skills are not installed", def.ID))
+		}
+	}
+	return selection
 }
 
 // frameworksOf projects the provenance-carrying definitions onto the plain
@@ -387,11 +404,9 @@ func frameworksOf(defs []sdd.Definition) []sdd.Framework {
 // ---------------------------------------------------------------------------
 
 // SetActiveSDD persists the operator's SDD framework selection for a project.
-// A non-empty id must be DETECTED for that project (the surface only offers
-// detected frameworks), otherwise the call fails; an empty id clears the
-// selection, restoring the detection default. The selection is per project and
-// survives app restart; it never affects another project.
-func (f *FrontendAPI) SetActiveSDD(projectID, sddID string) error {
+// A non-empty id must be selectable in the current workspace; an empty id clears
+// the preference. See specs/contracts/desktop-frontend.md.
+func (f *FrontendAPI) SetActiveSDD(projectID, sessionID, sddID string) error {
 	f.seedAcquire()
 	projectID = strings.TrimSpace(projectID)
 	sddID = strings.TrimSpace(sddID)
@@ -413,24 +428,14 @@ func (f *FrontendAPI) SetActiveSDD(projectID, sddID string) error {
 		return errors.New("the No Project pseudo-project has no SDD tree")
 	}
 
+	workspace, err := f.sddWorkspace(proj, sessionID)
+	if err != nil {
+		return err
+	}
 	if sddID != "" {
-		// The selector offers what GetSpecsStatus detects in the session
-		// workspace (the tree it renders), while the selection persists per
-		// project and must survive session switches. A choice is legitimate
-		// when EITHER root detects it: the project checkout (the persistence
-		// scope) or the active session workspace (the offer set) — a
-		// framework whose init ran inside the session worktree must not be
-		// offered and then refused. A worktree-only selection self-heals
-		// later: pickActiveSDD falls back to the detection default when the
-		// persisted id stops being detected anywhere.
-		det, _ := f.detectSDD(proj, sddCheckout(proj))
-		if _, ok := detectionByID(det, sddID); !ok {
-			if ws := f.sddWorkspace(proj); ws != "" && ws != sddCheckout(proj) {
-				det, _ = f.detectSDD(proj, ws)
-			}
-			if _, ok := detectionByID(det, sddID); !ok {
-				return fmt.Errorf("SDD framework %q is not detected for project %q", sddID, projectID)
-			}
+		selection := f.resolveSDDSelection(proj, workspace)
+		if _, ok := detectionByID(selection.selectable, sddID); !ok {
+			return fmt.Errorf("SDD framework %q is not selectable in the current workspace for project %q", sddID, projectID)
 		}
 	}
 
@@ -443,39 +448,13 @@ func (f *FrontendAPI) SetActiveSDD(projectID, sddID string) error {
 }
 
 // detectionByID finds one recognised framework by id.
-func detectionByID(det sdd.DetectResult, id string) (sdd.Detection, bool) {
-	for _, d := range det.Frameworks {
+func detectionByID(detections []sdd.Detection, id string) (sdd.Detection, bool) {
+	for _, d := range detections {
 		if d.ID == id {
 			return d, true
 		}
 	}
 	return sdd.Detection{}, false
-}
-
-// pickActiveSDD resolves the active framework: the persisted selection when it
-// is still detected, else detection's default. ok=false when nothing is
-// detected (the surface is hidden).
-func pickActiveSDD(det sdd.DetectResult, persisted string) (sdd.Detection, bool) {
-	if persisted != "" {
-		if d, ok := detectionByID(det, persisted); ok {
-			return d, true
-		}
-	}
-	if det.Recognized {
-		return det.Active, true
-	}
-	return sdd.Detection{}, false
-}
-
-// sddSelectorNeeded reports that the operator still has to choose: more than
-// one framework is detected and the persisted selection does not name one of
-// them.
-func sddSelectorNeeded(det sdd.DetectResult, persisted string) bool {
-	if len(det.Frameworks) <= 1 {
-		return false
-	}
-	_, ok := detectionByID(det, persisted)
-	return !ok
 }
 
 // loadActiveSDD reads the persisted selection, fail-soft: a store error leaves
@@ -740,15 +719,16 @@ func resolveDeclaredPath(workspace, declared string) (string, bool) {
 // neutralSpecsStatusDTO returns the fully allocated empty shape.
 func neutralSpecsStatusDTO(workspace string) *SpecsStatusDTO {
 	return &SpecsStatusDTO{
-		Workspace: workspace,
-		Detected:  []SDDFrameworkDTO{},
-		Roots:     []SDDRootDTO{},
-		Documents: []SDDDocumentDTO{},
-		Nodes:     []SDDNodeDTO{},
-		Views:     []SDDViewDTO{},
-		Findings:  []SDDFindingDTO{},
-		Actions:   []SDDActionDTO{},
-		Warnings:  []string{},
+		Workspace:     workspace,
+		Detected:      []SDDFrameworkDTO{},
+		SelectableIDs: []string{},
+		Roots:         []SDDRootDTO{},
+		Documents:     []SDDDocumentDTO{},
+		Nodes:         []SDDNodeDTO{},
+		Views:         []SDDViewDTO{},
+		Findings:      []SDDFindingDTO{},
+		Actions:       []SDDActionDTO{},
+		Warnings:      []string{},
 		Counts: SDDCountsDTO{
 			ByConcept:      map[string]int{},
 			FindingsByKind: map[string]int{},

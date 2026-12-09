@@ -30,7 +30,7 @@ export interface ContextFillStore {
  *   conductor's own session-level fill and is mirrored into the status-bar
  *   state immediately. Without the mirror the mid-step status bar rested on
  *   the session_tokens re-broadcast alone, which fires before ContextFill
- *   within one sp4rk executor iteration and therefore carried the previous
+ *   within one executor iteration and therefore carried the previous
  *   iteration's fill — a one-iteration lag. A subagent's own fill (no flag)
  *   must not clobber the conductor's session-level fill the status bar
  *   renders.

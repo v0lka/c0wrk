@@ -1,8 +1,8 @@
 // Package savedialog holds the pure filesystem decisions behind the native
-// save-file dialog: the default-directory precedence, the .md normalization
-// guarantee, and the overwrite guard for a name the .md normalization
-// changed. The Wails binding (desktop SaveMessageAsMarkdown) stays a thin
-// adapter that calls into this package.
+// save-file dialog: the default-directory precedence, the .md and .zip
+// normalization guarantees, and the overwrite guard for a name the
+// normalization changed. The Wails bindings (desktop SaveMessageAsMarkdown
+// and ExportSession) stay thin adapters that call into this package.
 package savedialog
 
 import (
@@ -36,23 +36,48 @@ func ensureMarkdownExtension(path string) string {
 	return path + ".md"
 }
 
-// resolveWritePath guards the one case the dialog's overwrite confirmation
-// cannot cover: when .md normalization CHANGES the name, the user confirmed
-// the literal name, so an existing normalized file is never overwritten
-// silently — the write fails and the user re-picks. A verbatim-confirmed name
-// (including dialogs that appended .md themselves) goes through, as does a
-// normalized name that does not exist yet.
-func resolveWritePath(chosen string) (string, error) {
-	normalized := ensureMarkdownExtension(chosen)
+// ensureZipExtension appends .zip when the chosen path does not already end
+// with it (case-insensitive) — platform save dialogs do not reliably append
+// the filter extension, so the session-export .zip guarantee lives here too.
+func ensureZipExtension(path string) string {
+	if strings.HasSuffix(strings.ToLower(path), ".zip") {
+		return path
+	}
+	return path + ".zip"
+}
+
+// resolveWithExtension guards the one case the dialog's overwrite
+// confirmation cannot cover: when extension normalization CHANGES the name,
+// the user confirmed the literal name, so an existing normalized file is
+// never overwritten silently — the write fails and the user re-picks.
+// A verbatim-confirmed name (including dialogs that appended the extension
+// themselves) goes through, as does a normalized name that does not exist
+// yet. ext is the suffix (".md", ".zip") named in the refusal error.
+func resolveWithExtension(chosen string, ensureExtension func(string) string, ext string) (string, error) {
+	normalized := ensureExtension(chosen)
 	if normalized == chosen {
 		return normalized, nil
 	}
 	if _, err := os.Stat(normalized); err == nil {
-		return "", fmt.Errorf("refusing to overwrite %q: the .md-normalized name differs from the one confirmed in the save dialog — pick the .md name explicitly or choose another name", normalized)
+		return "", fmt.Errorf("refusing to overwrite %q: the %s-normalized name differs from the one confirmed in the save dialog — pick the %s name explicitly or choose another name", normalized, ext, ext)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("failed to inspect save target: %w", err)
 	}
 	return normalized, nil
+}
+
+// resolveWritePath resolves a markdown save target under the .md
+// normalization guarantee and the shared overwrite guard.
+func resolveWritePath(chosen string) (string, error) {
+	return resolveWithExtension(chosen, ensureMarkdownExtension, ".md")
+}
+
+// resolveZipWritePath resolves a session-archive save target under the .zip
+// normalization guarantee and the same overwrite guard: "name.zip" is kept
+// verbatim (case-insensitive), a bare name gains ".zip", and a name the
+// normalization changed never lands on an existing file.
+func resolveZipWritePath(chosen string) (string, error) {
+	return resolveWithExtension(chosen, ensureZipExtension, ".zip")
 }
 
 // PickSaveDialogDir forwards to pickSaveDialogDir for the desktop dialog
@@ -86,4 +111,10 @@ func AttachmentFilterPattern() string {
 // adapter.
 func ResolveWritePath(chosen string) (string, error) {
 	return resolveWritePath(chosen)
+}
+
+// ResolveZipWritePath forwards to resolveZipWritePath for the desktop dialog
+// adapter.
+func ResolveZipWritePath(chosen string) (string, error) {
+	return resolveZipWritePath(chosen)
 }

@@ -1123,7 +1123,7 @@ func (l *FrontendAPILifecycle) SetVectorEmbedderInfo(info VectorEmbedderInfo) {
 }
 
 // ApplyVectorProviderDegrade folds a runtime hardware→CPU provider slide
-// (sp4rk's embedding.OnProviderDegrade callback, sp4rk ADR-011) into the
+// (embedding.EmbedderConfig.OnProviderDegrade) into the
 // stored embedder facts: the effective provider becomes `to`, the runtime
 // cause replaces FallbackReason (the slide is the last, decisive divergence
 // from the requested provider), and the hardware-path verification verdicts

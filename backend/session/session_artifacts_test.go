@@ -18,7 +18,7 @@ import (
 // zstdCLIAvailable reports whether the system zstd CLI is installed. The CLI
 // decode test names its OS exception: Windows CI legs ship no zstd binary, so
 // the integration test skips there — codec correctness is still covered on
-// every leg by the stdlib klauspost decoder in the sp4rk appendcodec tests.
+// every leg by the stdlib klauspost decoder in the fl1nt/appendcodec tests.
 func zstdCLIAvailable() bool {
 	_, err := exec.LookPath("zstd")
 	return err == nil
@@ -30,7 +30,7 @@ func zstdCLIAvailable() bool {
 func zstdCLIDecode(t *testing.T, path string) string {
 	t.Helper()
 	if !zstdCLIAvailable() {
-		t.Skip("system zstd CLI not installed (Windows CI leg); stdlib decoder coverage lives in the sp4rk appendcodec tests")
+		t.Skip("system zstd CLI not installed (Windows CI leg); stdlib decoder coverage lives in the fl1nt/appendcodec tests")
 	}
 	cmd := exec.CommandContext(context.Background(), "zstd", "-dc", path)
 	var stderr strings.Builder

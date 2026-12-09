@@ -559,7 +559,7 @@ func TestParseIndexTableRules(t *testing.T) {
 // hosts no table, and the first match wins.
 func TestParseIndexTaskHeadingDialects(t *testing.T) {
 	tests := []struct{ name, heading string }{
-		{"c0wrk and sp4rk", "Navigation by Task"},
+		{"navigation by task", "Navigation by Task"},
 		{"flowsh", "Task -> Specs"},
 		{"omnibus singular", "Task -> Spec"},
 		{"bare Tasks", "Tasks"},

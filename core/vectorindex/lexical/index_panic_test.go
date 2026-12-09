@@ -619,97 +619,51 @@ func buildSmallIndex(t *testing.T, dir string) []byte {
 	return pristine
 }
 
-// captureDefaultLogger swaps slog.Default() for a capturing handler (the
-// open-time guard reports through slog.Default() during Open — there is no
-// index handle to inject a test logger into yet) and restores it on cleanup.
-func captureDefaultLogger(t *testing.T, rec *panicRecHandler) {
-	t.Helper()
-	prev := slog.Default()
-	slog.SetDefault(slog.New(rec))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-}
-
-// damagedTempRoot creates the temp root the damaged copy lives in, managed
-// manually instead of via t.TempDir(): a recovered open-time panic leaves the
-// half-open bleve engine holding the zap segment's mmap — a handle nothing can
-// reach (the panic unwound bleve before it returned one), which locks the file
-// for the process lifetime on Windows, so t.TempDir()'s strict RemoveAll
-// cleanup would fail the test on an unlink it cannot avoid. Unix unlinks open
-// files, so the cleanup removes the tree there; the Windows leftover is a few
-// KB in the runner's temp dir.
-func damagedTempRoot(t *testing.T) string {
-	t.Helper()
-	root, err := os.MkdirTemp("", "c0wrk-lexical-damaged-")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(root); err != nil {
-			t.Logf("damaged index root %s left behind: %v (the recovered open panic leaks the segment mmap; Windows cannot unlink an open file)", root, err)
-		}
+func TestOpenBleveGuarded_PanicBecomesErrSegmentDamaged(t *testing.T) {
+	dir := t.TempDir()
+	rec := &panicRecHandler{}
+	b := &bleveIndex{dir: dir, log: slog.New(rec)}
+	_, err := openBleveGuarded(b, func() (bleve.Index, error) {
+		panic(errBoomSegment)
 	})
-	return root
+	assertRecoveredOpenPanic(t, dir, err, rec)
 }
 
-// TestOpen_DamagedSegmentFooterPanicsIntoErrSegmentDamaged pins the open
-// guard: a segment torn on its footer makes bleve.OpenUsing PANIC (the
-// scorch open path parses the same on-disk segments the queries do — the
-// zapx field-index read slices the mmap with footer-derived offsets and no
-// bounds checks), and that panic must surface as the typed
-// ErrSegmentDamaged error with the directory's lock gate released — never
-// escape the call and kill the process. Callers treat open failures
-// fail-soft (search degrades to the vector leg; the corpus attach falls
-// back or fails closed), so the sentinel-carrying open error lands in
-// existing machinery.
-func TestOpen_DamagedSegmentFooterPanicsIntoErrSegmentDamaged(t *testing.T) {
+func TestOpen_DamagedSegmentFooterLeavesStoreRemovable(t *testing.T) {
 	pristineDir := filepath.Join(t.TempDir(), "pristine")
 	pristine := buildSmallIndex(t, pristineDir)
 
-	damagedDir := filepath.Join(damagedTempRoot(t), "damaged")
-	copyDir(t, pristineDir, damagedDir)
-	corruptSectionsIndexOffset(t, damagedDir, pristine)
+	for _, tc := range []struct {
+		name string
+		open func(string) (Index, error)
+	}{
+		{"writer", Open},
+		{"reader", OpenReadOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "damaged")
+			copyDir(t, pristineDir, dir)
+			corruptSectionsIndexOffset(t, dir, bytes.Clone(pristine))
 
-	rec := &panicRecHandler{}
-	captureDefaultLogger(t, rec)
+			idx, err := tc.open(dir)
+			if idx != nil {
+				_ = idx.Close()
+				t.Fatal("damaged index unexpectedly opened")
+			}
+			if !errors.Is(err, ErrSegmentDamaged) || !strings.Contains(err.Error(), "invalid zap v17 footer") {
+				t.Fatalf("expected segment damage before entering Bleve, got %v", err)
+			}
 
-	_, err := Open(damagedDir)
-
-	assertRecoveredOpenPanic(t, damagedDir, err, rec)
-
-	// The lock gate was released on the panic path (the Close guard's rule):
-	// a fresh exclusive acquisition must succeed instead of finding the
-	// directory locked forever.
-	gate2, err := acquireGate(damagedDir, true)
-	if err != nil {
-		t.Fatalf("the gate must be released after a recovered open panic: %v", err)
+			gate, err := acquireGate(dir, true)
+			if err != nil {
+				t.Fatalf("failed open left the gate held: %v", err)
+			}
+			if err := gate.release(); err != nil {
+				t.Fatalf("releasing test gate: %v", err)
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatalf("failed open left the store locked: %v", err)
+			}
+		})
 	}
-	_ = gate2.release()
-}
-
-// TestOpenReadOnly_DamagedSegmentFooterPanicsIntoErrSegmentDamaged is the
-// shared-corpus reader twin: OpenReadOnly parses the same segments on
-// every root attach, and a footer-torn published corpus must fail the
-// attach with the typed error — gate released, process alive.
-func TestOpenReadOnly_DamagedSegmentFooterPanicsIntoErrSegmentDamaged(t *testing.T) {
-	pristineDir := filepath.Join(t.TempDir(), "pristine")
-	pristine := buildSmallIndex(t, pristineDir)
-
-	damagedDir := filepath.Join(damagedTempRoot(t), "damaged")
-	copyDir(t, pristineDir, damagedDir)
-	corruptSectionsIndexOffset(t, damagedDir, pristine)
-
-	rec := &panicRecHandler{}
-	captureDefaultLogger(t, rec)
-
-	_, err := OpenReadOnly(damagedDir)
-
-	assertRecoveredOpenPanic(t, damagedDir, err, rec)
-
-	// The SHARED gate was released: an exclusive acquisition must succeed
-	// (a stuck reader gate would refuse it within gateWait).
-	gate2, err := acquireGate(damagedDir, true)
-	if err != nil {
-		t.Fatalf("the gate must be released after a recovered read-only open panic: %v", err)
-	}
-	_ = gate2.release()
 }

@@ -295,6 +295,8 @@ export function ProviderAccordion({
                 const metaCtx = preset?.context_window ?? endpointMeta?.context_window ?? 0
                 const metaOut = preset?.output_limit ?? endpointMeta?.output_limit ?? 0
                 const metaReasoning = preset?.reasoning ?? endpointMeta?.capabilities?.reasoning ?? false
+                const advertisedProtocol = endpointMeta?.protocol === 'responses' ? 'Responses'
+                  : endpointMeta?.protocol === 'chat_completions' ? 'Chat Completions' : undefined
                 return (
                   <label
                     key={model}
@@ -307,6 +309,14 @@ export function ProviderAccordion({
                       className="h-3.5 w-3.5"
                     />
                     <span className="flex-1">{model}</span>
+                    {advertisedProtocol && (
+                      <span
+                        className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+                        title="Protocol advertised by the catalog. Review and save it under Configure."
+                      >
+                        {advertisedProtocol}
+                      </span>
+                    )}
                     {metaReasoning && (
                       <span className="rounded bg-info/10 px-1.5 py-0.5 text-xs font-medium text-info">
                         reasoning

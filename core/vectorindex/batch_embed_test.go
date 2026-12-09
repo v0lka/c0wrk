@@ -22,14 +22,14 @@ import (
 // fakeBatchEmbedder implements BatchEmbedder for tests. Every call is
 // recorded (batch sizes and texts) and each text is embedded with the same
 // deterministic algorithm as fakeEmbeddingFunc. With l2Normalize set (the
-// production-realistic mode — sp4rk's ONNX sessions mean-pool AND
+// production-realistic mode — the embedder's ONNX sessions mean-pool AND
 // L2-normalize), the vector is normalized before being returned; otherwise
 // the raw fake vector is returned, like a hypothetical non-normalizing
 // embedder.
 type fakeBatchEmbedder struct {
 	mu           sync.Mutex
 	calls        [][]string
-	l2Normalize  bool                              // return L2-normalized vectors (mirrors sp4rk's ONNX pooling)
+	l2Normalize  bool                              // return L2-normalized vectors (mirrors the embedder's ONNX pooling)
 	failErr      error                             // returned when failAfter is exceeded (or immediately, when failAfter == -1)
 	failAfter    int                               // 0: never fail; N: succeed for the first N calls, fail afterwards; -1: fail on first call
 	onSuccess    func(callIdx int, texts []string) // invoked after a call's vectors are computed
@@ -78,7 +78,7 @@ func (f *fakeBatchEmbedder) EmbedDocuments(ctx context.Context, texts []string) 
 }
 
 // l2NormalizeTest normalizes v in the test the same way chromem-go does,
-// mirroring sp4rk's meanPoolAndNormalize output contract.
+// mirroring the embedder's meanPoolAndNormalize output contract.
 func l2NormalizeTest(v []float32) []float32 {
 	var sq float64
 	for _, val := range v {
@@ -129,7 +129,7 @@ func countingWrap(counter *atomic.Int64, base chromem.EmbeddingFunc) chromem.Emb
 }
 
 // normalizedFakeEmbeddingFunc is fakeEmbeddingFunc with L2-normalized output,
-// mirroring sp4rk's production EmbeddingFunc (ONNX mean-pool + L2 normalize).
+// mirroring the embedder's production EmbeddingFunc (ONNX mean-pool + L2 normalize).
 func normalizedFakeEmbeddingFunc() chromem.EmbeddingFunc {
 	base := fakeEmbeddingFunc()
 	return func(ctx context.Context, text string) ([]float32, error) {
@@ -285,7 +285,7 @@ func TestAddDocuments_BatchEmbedder_SubBatchChunkBounds(t *testing.T) {
 // content, same metadata, same file-hash sidecar, and equivalent embeddings.
 //
 // Two embedder shapes are covered:
-//   - normalized (production-realistic: sp4rk's ONNX sessions mean-pool AND
+//   - normalized (production-realistic: the embedder's ONNX sessions mean-pool AND
 //     L2-normalize, so both paths hand chromem unit vectors) — the stored
 //     embeddings must be byte-identical;
 //   - raw (fakeEmbeddingFunc, which does not normalize) — chromem v0.7.0
@@ -304,7 +304,7 @@ func TestAddDocuments_BatchVsLegacy_MetadataAndEmbeddingEquivalence(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// In the production-shape subtest both sides use a NORMALIZING
-			// embed func, exactly like sp4rk's Embedder; in the raw subtest
+			// embed func, exactly like the embedder's Embedder; in the raw subtest
 			// both sides use fakeEmbeddingFunc as-is.
 			embed := fakeEmbeddingFunc()
 			if tc.l2Normalize {

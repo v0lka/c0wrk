@@ -3,6 +3,7 @@
 import {session} from '../models';
 import {backend} from '../models';
 import {project} from '../models';
+import {sessionexport} from '../models';
 import {workspace} from '../models';
 import {config} from '../models';
 import {desktop} from '../models';
@@ -123,6 +124,10 @@ export function DownloadUpdate():Promise<void>;
 export function DumpVectorIndexDiagnostics():Promise<backend.VectorIndexDiagnosticsDump>;
 
 export function EmitSessionEvent(arg1:session.Event):Promise<void>;
+
+export function ExportSession(arg1:string,arg2:sessionexport.Options):Promise<string>;
+
+export function ExportSessionToFile(arg1:string,arg2:sessionexport.Options,arg3:string):Promise<void>;
 
 export function Fetch(arg1:string,arg2:Array<string>):Promise<string>;
 
@@ -256,7 +261,7 @@ export function GetSessionWorkspace(arg1:string):Promise<string>;
 
 export function GetShellExecSettings():Promise<backend.ShellExecSettingsResponse>;
 
-export function GetSpecsStatus(arg1:string):Promise<backend.SpecsStatusDTO>;
+export function GetSpecsStatus(arg1:string,arg2:string):Promise<backend.SpecsStatusDTO>;
 
 export function GetStepOutput(arg1:string,arg2:string):Promise<string>;
 
@@ -282,7 +287,11 @@ export function HardenGitRepo(arg1:string):Promise<void>;
 
 export function HasDefaultModel():Promise<boolean>;
 
+export function ImportSessionArchive(arg1:string,arg2:string,arg3:sessionexport.Options):Promise<backend.SessionImportResult>;
+
 export function InitNotifications():Promise<void>;
+
+export function InspectSessionArchive(arg1:string):Promise<backend.SessionArchiveInspect>;
 
 export function InstallEmbeddedLLM():Promise<void>;
 
@@ -324,7 +333,7 @@ export function Merge(arg1:string):Promise<void>;
 
 export function MigrateResearchRoots(arg1:string):Promise<backend.ResearchStatusDTO>;
 
-export function OptimizePrompt(arg1:string):Promise<backend.OptimizePromptResponse>;
+export function OptimizePrompt(arg1:string,arg2:string):Promise<backend.OptimizePromptResponse>;
 
 export function PasteFromClipboard(arg1:string,arg2:boolean):Promise<session.PasteResult>;
 
@@ -337,6 +346,8 @@ export function PickAndImportThemes():Promise<Array<backend.ThemeImportResult>>;
 export function PickAttachmentFiles():Promise<Array<string>>;
 
 export function PickDirectory():Promise<string>;
+
+export function PickSessionArchive():Promise<string>;
 
 export function PickStudyDocument():Promise<string>;
 
@@ -434,9 +445,11 @@ export function SendMessage(arg1:string,arg2:string,arg3:Array<string>,arg4:Arra
 
 export function SendSystemNotification(arg1:string,arg2:string,arg3:Record<string, string>):Promise<void>;
 
+export function SessionExportFileName(arg1:string):Promise<string>;
+
 export function SetActiveResearch(arg1:string,arg2:string):Promise<backend.ResearchStatusDTO>;
 
-export function SetActiveSDD(arg1:string,arg2:string):Promise<void>;
+export function SetActiveSDD(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SetEmbeddedLLMAutoUnload(arg1:boolean,arg2:number):Promise<void>;
 

@@ -1545,7 +1545,7 @@ type TaskStore interface {
 	SaveFacts(ctx context.Context, taskID string, factsJSON json.RawMessage) error
 	LoadFacts(ctx context.Context, taskID string) (json.RawMessage, error)
 	// SaveAttachments inserts or replaces the attachments JSON blob
-	// (JSON-marshaled []orchestration.Attachment) for a task.
+	// (JSON-marshaled []conductor.Attachment) for a task.
 	SaveAttachments(ctx context.Context, taskID string, attachmentsJSON json.RawMessage) error
 	// LoadAttachments loads the attachments JSON blob for a task.
 	// Returns nil, nil when no attachments have been persisted.

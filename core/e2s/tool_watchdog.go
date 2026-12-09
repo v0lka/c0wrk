@@ -11,9 +11,8 @@ import (
 )
 
 // ErrToolTimeout — a single action's tool call exceeded Config.ToolCallTimeout
-// (wrapped with the tool name at the dispatch site); the E2S dispatch has
-// no way to reach the executor's watchdog, so it reuses the sp4rk
-// executor's sentinel.
+// (wrapped with the tool name at dispatch). E2S and the executor share the
+// fl1nt/agent sentinel despite using separate watchdogs.
 var ErrToolTimeout = agent.ErrToolTimeout
 
 // defaultToolWatchdogInterval is the watchdog's pause-poll cadence while a
@@ -53,7 +52,7 @@ type toolCallOutcome struct {
 // Abandoning the wait cancels only the call's child context: the tool is
 // asked to stop, never preempted — a tool past its last cancellation check
 // may still complete detached, so its side effects must be treated as
-// possibly having occurred. Mirrors the sp4rk executor's watchdog; must run
+// possibly having occurred. Mirrors the c0wrk executor's watchdog; must run
 // on the Run goroutine, registry non-nil.
 func (l *Loop) executeToolCall(ctx context.Context, name string, input json.RawMessage) (sdktools.ToolResult, error) {
 	// A cancellable child so abandon paths dismiss a still-pending call

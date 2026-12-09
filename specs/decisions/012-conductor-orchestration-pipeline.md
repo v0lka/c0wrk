@@ -6,6 +6,8 @@ Accepted
 
 > **Drift note (2026-08-25, vibespec-check):** The Conductor tool-surface table lists `set_step_status`; no tool by that name exists today — the todo-progress tool is `update_checklist` (sp4rk) and step lifecycle uses `declare_step_complete` (core/tools); `set_step_status` survives only as a legacy compat alias and a circuit-breaker name in sp4rk.
 
+> **Historical scope (2026-12-06):** The checklist tooling attribution in the status drift note, implementation history in Context, delegate/reflect origins and planner, orchestration, executor, subagent and reflector source locations in Decision, test locations in Consequences, upstream link, and plan-mode relocation in Historical Note are decision-time records, not live pointers. Use the [orchestration specs](../domains/orchestration/README.md) for the current host engine and tool lifecycle.
+
 ## Context
 
 The orchestration pipeline prior to this ADR was **system-driven**: a fixed
@@ -325,7 +327,7 @@ skill works because the Conductor has the tools and owns the loop.
 
 ## Related Specs
 
-- Canonical sp4rk decision: [sp4rk: specs/decisions/005-conductor-orchestration-pipeline.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/005-conductor-orchestration-pipeline.md) — the conductor-driven ReAct pipeline framed from the engine's perspective
+- Related sp4rk decision: [sp4rk: specs/decisions/005-conductor-orchestration-pipeline.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/005-conductor-orchestration-pipeline.md) — the conductor-driven ReAct pipeline framed from the engine's perspective
 - [../domains/orchestration/README.md](../domains/orchestration/README.md) — rewritten orchestration domain overview
 - [../domains/orchestration/conductor.md](../domains/orchestration/conductor.md) — Conductor component detail
 - [../domains/orchestration/delegation.md](../domains/orchestration/delegation.md) — delegate tool and async delegation registry

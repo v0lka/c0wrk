@@ -24,12 +24,12 @@ func quietLogger() *slog.Logger {
 
 // canonicalTempRoot returns the symlink-resolved form of a t.TempDir()
 // directory. The SkillManager scan canonicalizes every discovery root through
-// filepath.EvalSymlinks (sp4rk/skills/manager.go), so SkillPath — and the
+// filepath.EvalSymlinks (fl1nt/skills/manager.go), so SkillPath — and the
 // resolved resource path built on top of it — always carries the canonical
 // prefix. On macOS that differs from t.TempDir()'s raw form (/var/folders/…
 // vs /private/var/folders/…, /var is a symlink to /private/var). Canonicalizing
 // the expected roots keeps the string comparisons platform-independent (an
-// identity on Linux, matching sp4rk/skills/extra_test.go's precedent).
+// identity on Linux, matching fl1nt/skills/extra_test.go's precedent).
 func canonicalTempRoot(t *testing.T, dir string) string {
 	t.Helper()
 	resolved, err := filepath.EvalSymlinks(dir)

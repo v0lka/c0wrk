@@ -385,7 +385,7 @@ export interface AgentMetricsCounters {
   readonly fruitless: number
   readonly parse: number
   readonly truncation: number
-  /** Schema-validation rejections (sp4rk `input for "…` renders and the
+  /** Schema-validation rejections (fl1nt `input for "…` renders and c0wrk's
    *  batch pre-flight aggregate); serialized by Go even when zero. */
   readonly validation: number
 }
@@ -1213,7 +1213,7 @@ export interface GlobalEventMap {
   readonly 'agents:changed': void
   readonly 'skills:changed': void
   readonly 'git:status_changed': string
-  readonly 'vector_index:status': VectorIndexStatus
+  readonly 'vector_index:status': VectorIndexStatus | { focus_generation: number } | { available: false; reason: string; requested_execution_provider?: string }
   readonly 'project:created': ProjectInfo
   readonly 'project:deleted': string
   readonly 'project:renamed': { readonly id: string; readonly name: string }
@@ -2165,12 +2165,25 @@ export function isNotificationClickedData(d: unknown): d is NotificationClickedD
 // transition out of it (literals pinned in events.boundary.test.ts).
 const VALID_VECTOR_STATES: ReadonlySet<string> = new Set(['idle', 'indexing', 'ready', 'reindexing', 'unavailable', 'loading', 'disabled', 'preparing', 'migration-rebuild'])
 
+export function isVectorStatusInvalidation(d: unknown): d is { focus_generation: number } {
+  return isObjLocal(d) && Object.keys(d).length === 1 &&
+    typeof d.focus_generation === 'number' && Number.isSafeInteger(d.focus_generation) && d.focus_generation >= 0
+}
+
 export function isVectorIndexPayload(d: unknown): d is VectorIndexStatus {
   if (!isObjLocal(d)) return false
   if (typeof d.state !== 'string' || !VALID_VECTOR_STATES.has(d.state)) return false
   if (typeof d.progress !== 'number') return false
   if (typeof d.files_indexed !== 'number') return false
   if (typeof d.total_files !== 'number') return false
+  if (d.focus_generation !== undefined &&
+    (typeof d.focus_generation !== 'number' || !Number.isSafeInteger(d.focus_generation) || d.focus_generation < 0)) return false
+  if (d.legs !== undefined) {
+    const legs = d.legs
+    if (!isObjLocal(legs) || typeof legs.OverlayDisabled !== 'boolean' ||
+      typeof legs.CorpusDisabled !== 'boolean' || typeof legs.OverlayReason !== 'string' ||
+      typeof legs.CorpusReason !== 'string') return false
+  }
   // `provider_fallback_reason` is optional (omitempty) but reaches
   // .trim() in VectorIndexDiagnostics — pin the string type when present.
   if (d.provider_fallback_reason !== undefined && typeof d.provider_fallback_reason !== 'string') return false

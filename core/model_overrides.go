@@ -169,12 +169,10 @@ func serviceModelResolutionFingerprint(llmRouter *llm.Router, configured map[str
 }
 
 // pinnedModelCaller wraps an agent.LLMCaller so every Call pins the resolved
-// provider+model while exposing the pin as the caller's active model. The
-// pinning itself is sp4rk's modelProviderOverrideCaller contract (ADR-012
-// per-request provider routing; the router fills req.Model only when empty, so
-// a pre-set req.Model bypasses active-model selection) — this wrapper reuses
-// sdkagent.NewModelProviderOverrideCaller as its inner layer and adds the
-// ActiveModel reporting the ToolJudge's activeModelSource probe looks for.
+// provider+model while exposing the pin as the caller's active model.
+// The executor's modelProviderOverrideCaller stamps the request before the
+// router can fill an empty req.Model. This wrapper adds the ActiveModel
+// reporting the ToolJudge's activeModelSource probe looks for.
 //
 // The pin is immune to Router.SetModel: every Call re-stamps req.Model (and
 // req.Provider), so a mid-task switch never redirects a pinned service call.
@@ -202,7 +200,7 @@ var (
 )
 
 // newPinnedModelCaller pins provider+model onto every Call of inner. With both
-// empty it degrades to a plain ActiveModel-reporting wrapper (sp4rk returns
+// empty it degrades to a plain ActiveModel-reporting wrapper (the executor returns
 // inner unchanged) — the resolver never produces such an entry.
 func newPinnedModelCaller(inner agent.LLMCaller, provider, model string) *pinnedModelCaller {
 	composite := provider
@@ -321,7 +319,7 @@ func (b *OrchestratorBuilder) resolveServiceModels(llmRouter *llm.Router, config
 // effort immune to every session-side re-stamp path (build time,
 // ApplyRequestOverrides, resume — ADR-131); "" (the pin's family unknown to
 // the catalog) sends no reasoning field at all — the fail-closed
-// service-policy spelling, where sp4rk's SetReasoningEffort("") would instead
+// service-policy spelling, where fl1nt/llm's SetReasoningEffort("") would instead
 // clear the override and fall back to the session identity's spelling. The
 // oneshot service sites and the judge are NOT stamped here: they resolve
 // their own kind tier from the pin before/at the call.

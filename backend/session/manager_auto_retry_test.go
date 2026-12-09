@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	oai "github.com/openai/openai-go"
@@ -34,7 +35,7 @@ import (
 // transient-but-unclassified 5xx (500/503/504), the excluded TransportKind
 // labels (tls/eof/other), the llmbudget budget-death wrapper, empty ErrKind
 // on a non-matching status — never arms the auto-resend. Real error chains
-// are used for the network rows so the sp4rk TransportKind classification is
+// are used for the network rows so the fl1nt/llm TransportKind classification is
 // exercised, not restated.
 func TestIsAutoRetryableCause(t *testing.T) {
 	budgetDeath := fmt.Errorf(
@@ -383,46 +384,50 @@ func TestMaybeAutoRetryAt_RateLimitSemanticsUnchanged(t *testing.T) {
 	})
 }
 
-// stubRoundTripper returns a fixed error from every RoundTrip — the minimal
-// base for driving the llmbudget transport's own-expiry path.
-type stubRoundTripper struct{ err error }
+// budgetWaitingTransport models a stalled upstream that honors request cancellation.
+type budgetWaitingTransport struct{}
 
-func (s *stubRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, s.err
+func (budgetWaitingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer func() { _ = req.Body.Close() }()
+	}
+	ctx := req.Context()
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, errors.New("budget transport did not arm a request deadline")
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
-// realBudgetDeathError drives the REAL llmbudget transport into its
-// own-budget-expiry path (a stub base dying of context.DeadlineExceeded under
-// a live armed budget) and returns the exact error the session layer sees.
-// The test fails loudly if the transport's wrapper signature drifts — that
-// drift is precisely what would silently re-admit budget deaths to the
-// network class (ADR-128's "one seam" coupling).
-func realBudgetDeathError(t *testing.T) error {
+// realBudgetDeathError waits for the real transport's child deadline while
+// its parent stays live. Returning DeadlineExceeded before that deadline
+// would model a provider timeout instead (specs/decisions/128-auto-resend-network-errors.md).
+func realBudgetDeathError(t *testing.T) (budgetErr error) {
 	t.Helper()
-	tr := llmbudget.NewTransport(&stubRoundTripper{err: context.DeadlineExceeded}, llmbudget.TransportOptions{
-		Wire:            llmbudget.WireJSONModel,
-		Class:           llmbudget.ClassLocal,
-		AdaptiveEnabled: true,
-	})
-	body := strings.NewReader(`{"model":"budget-death-test","messages":[]}`)
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://127.0.0.1:1/v1/chat/completions", body)
-	if err != nil {
-		t.Fatalf("build request: %v", err)
-	}
-	resp, berr := tr.RoundTrip(req)
-	if berr == nil {
+	synctest.Test(t, func(t *testing.T) {
+		tr := llmbudget.NewTransport(budgetWaitingTransport{}, llmbudget.TransportOptions{
+			Wire:            llmbudget.WireJSONModel,
+			Class:           llmbudget.ClassLocal,
+			AdaptiveEnabled: true,
+		})
+		body := strings.NewReader(`{"model":"budget-death-test","messages":[]}`)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://127.0.0.1:1/v1/chat/completions", body)
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		resp, err := tr.RoundTrip(req)
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
-		t.Fatal("expected the budget-exhaustion error from the transport")
+		budgetErr = err
+	})
+	if !errors.Is(budgetErr, context.DeadlineExceeded) {
+		t.Fatalf("budget error must chain context.DeadlineExceeded; got %v", budgetErr)
 	}
-	if !errors.Is(berr, context.DeadlineExceeded) {
-		t.Fatalf("budget error must chain context.DeadlineExceeded; got %v", berr)
+	if !llmbudget.IsOwnBudgetExpiry(budgetErr) {
+		t.Fatalf("expected the llmbudget transport's own-budget-expiry error; got %v", budgetErr)
 	}
-	if !strings.Contains(berr.Error(), "adaptive request budget exhausted") {
-		t.Fatalf("the llmbudget transport no longer emits the own-budget-expiry signature the exclusion keys on; got %q", berr.Error())
-	}
-	return berr
+	return budgetErr
 }
 
 // TestMaybeAutoRetryAt_RealBudgetDeathNeverArms pins the ADR-128 budget-death

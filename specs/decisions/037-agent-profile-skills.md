@@ -4,6 +4,8 @@
 
 Accepted — note [ADR-076](./076-unified-slash-mentions.md): `/` is now the single mention trigger for skills and subagents. This ADR's `/skill-name` references remain valid (a skill may also be named via the collision-qualified `/skill: name` form); the `skills:` field semantics are unchanged.
 
+> **Historical scope (2026-12-06):** The old `agents` package attributions in Context, Decision §1 and Consequences are provenance. The parser is now in `fl1nt/agents`; validation semantics and the mention amendment above are unchanged.
+
 ## Context
 
 [ADR-021](021-subagents.md) introduced Subagent Profiles: `.agents/agents/<name>/AGENT.md`

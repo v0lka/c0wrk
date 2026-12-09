@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { Check, X, Target, Terminal, RefreshCw, CheckCircle2 } from 'lucide-react'
+import { Check, X, Target, Terminal, RefreshCw } from 'lucide-react'
+import { GoalVerdictView } from './GoalVerdictView'
 import { goal } from '@/api'
 import type { DisplayItem } from '@/types/messages'
 import { isResolved } from '@/types/messages'
@@ -9,8 +10,6 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useGoalStore, useActiveGoal } from '@/stores/goalStore'
 import type { ActiveGoal } from '@/stores/goalStore'
-import { FileLink } from '@/components/chat/toolCards/shared/FileLink'
-import type { GoalEvidence } from '@/types/events'
 import { logger } from '@/lib/logger'
 
 interface GoalProposalPanelProps {
@@ -19,80 +18,14 @@ interface GoalProposalPanelProps {
 
 type Decision = 'approve' | 'cancel'
 
-// --- Settled-goal verdict rendering ---
-//
-// Once a goal reaches a verdict (met / not_met / partial …), the approved
-// proposal card surfaces the verdict badge, its reason, and the backing
-// evidence so a verdict is never a bare assertion. File-typed evidence renders
-// as a clickable FileLink; other evidence types show their ref inline. When the
-// independent verifier confirmed the goal, the verifier's structured outcome
-// (reason + evidence) is preferred over the agent's own, since it is the
-// authoritative confirmation.
-
-const EVIDENCE_TYPE_FILE = 'file'
-
-/** Map a verdict string to a Tailwind color class for the badge. */
-function verdictBadgeClass(verdict: string): string {
-  switch (verdict) {
-    case 'met': return 'text-success border-success/40 bg-success/10'
-    case 'not_met': return 'text-destructive border-destructive/40 bg-destructive/10'
-    case 'partial': return 'text-warning border-warning/40 bg-warning/10'
-    case 'blocked': return 'text-warning border-warning/40 bg-warning/10'
-    default: return 'text-muted-foreground border-border bg-background/50'
-  }
-}
-
-/** A single evidence entry: clickable file link for type=file, inline ref
- *  otherwise, with the human-readable summary appended. Shared with
- *  GoalVerdictBlock (the chat verdict card) so verdict evidence renders one
- *  way everywhere. */
-export function GoalEvidenceItem({ evidence }: { evidence: GoalEvidence }) {
-  return (
-    <span className="flex items-start gap-1">
-      {evidence.type === EVIDENCE_TYPE_FILE ? (
-        <FileLink path={evidence.ref} />
-      ) : (
-        <code className="font-mono text-xs text-info break-all">{evidence.ref}</code>
-      )}
-      {evidence.summary ? <span className="text-muted-foreground/70">— {evidence.summary}</span> : null}
-    </span>
-  )
-}
-
-/** Renders the verdict badge, reason, and evidence list for a settled goal.
- *  Pure presentational helper fed by the session's ActiveGoal snapshot. */
-export function GoalVerdictBody({ goal }: { goal: ActiveGoal }) {
+function GoalVerdictBody({ goal }: { goal: ActiveGoal }) {
   const verdict = goal.verdict
   if (!verdict) return null
   const verified = goal.verification === 'confirmed'
-  // Prefer the independent verifier's outcome when it confirmed the goal;
-  // otherwise fall back to the agent's own verdict reason/evidence.
-  // NB: reason uses || (not ??) because the backend's nil-verifier seam
-  // emits an empty string (not null) for verification_reason; || falls back to
-  // the agent's reason, while evidence keeps ?? since an unset slice marshals
-  // to null and ?? handles it correctly.
+  // An empty verifier reason falls back, but an explicitly empty evidence list does not.
   const reason = verified ? (goal.verificationReason || goal.reason) : goal.reason
   const evidence = verified ? (goal.verificationEvidence ?? goal.evidence) : goal.evidence
-  return (
-    <div className="mt-1.5 space-y-1.5">
-      <span
-        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide ${verdictBadgeClass(verdict)}`}
-      >
-        {verdict}
-        {verified ? <CheckCircle2 className="h-3 w-3" aria-label="verified" /> : null}
-      </span>
-      {reason ? <p className="text-xs text-muted-foreground whitespace-pre-wrap">{reason}</p> : null}
-      {evidence && evidence.length > 0 ? (
-        <ul className="space-y-0.5">
-          {evidence.map((ev, i) => (
-            <li key={`${ev.type}-${ev.ref}-${i}`} className="text-xs">
-              <GoalEvidenceItem evidence={ev} />
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
-  )
+  return <GoalVerdictView verdict={verdict} reason={reason} evidence={evidence} verified={verified} />
 }
 
 // --- Per-goal verification mode ---

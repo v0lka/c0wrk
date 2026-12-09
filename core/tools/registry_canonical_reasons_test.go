@@ -16,7 +16,7 @@ import (
 // below. The platform shell judge cases are supplied by platformShellJudgeCases
 // (registry_canonical_reasons_unix_test.go / _windows_test.go) because the
 // bash_exec and posh_exec constructors live behind opposing build tags in
-// sp4rk, and the two judges do not expose identical hard stages.
+// fl1nt, and the two judges do not expose identical hard stages.
 type canonicalJudgeCase struct {
 	name          string
 	outcome       sdktools.JudgeOutcome
@@ -26,9 +26,9 @@ type canonicalJudgeCase struct {
 // TestCanonicalHardReasonCodes_FromRealBuiltinJudges is the drift guard for
 // the cross-repository contract behind the Smart Approve backstop (ADR-026):
 // isCanonicalHardReason keys off sdktools.JudgeReasonCode, so the backstop is
-// only as strong as the codes the REAL sp4rk builtin judges attach. This test
+// only as strong as the codes the REAL fl1nt builtin judges attach. This test
 // drives the real judges — not prose copies in mocks — so a reworded reason or
-// a dropped ReasonCode in sp4rk fails here instead of silently making a fired
+// a dropped ReasonCode in fl1nt fails here instead of silently making a fired
 // security control clearable by the strict judge. The platform shell judge
 // (bash_exec on Unix, posh_exec on Windows) is driven through
 // platformShellJudgeCases so this file never references a platform-only
@@ -81,7 +81,7 @@ func TestCanonicalHardReasonCodes_FromRealBuiltinJudges(t *testing.T) {
 				t.Errorf("real judge severity = %v, want hard (outcome %+v)", tt.outcome.Severity, tt.outcome)
 			}
 			if tt.outcome.ReasonCode == "" {
-				t.Errorf("real judge attached no ReasonCode (prose %q); an unclassified hard reason is invisible to the backstop — classify it in sp4rk/tools/safety.go", tt.outcome.Reason)
+				t.Errorf("real judge attached no ReasonCode (prose %q); an unclassified hard reason is invisible to the backstop — classify it in the corresponding fl1nt built-in judge", tt.outcome.Reason)
 			}
 			if got := isCanonicalHardReason(tt.outcome.ReasonCode); got != tt.wantCanonical {
 				t.Errorf("isCanonicalHardReason(%q) = %v, want %v (prose: %q)", tt.outcome.ReasonCode, got, tt.wantCanonical, tt.outcome.Reason)
@@ -219,7 +219,7 @@ func TestSplitSafetyReasons_CanonicalSymlinkNotMaskedByNonCanonicalJudge(t *test
 }
 
 // TestSymlinkHardReason_ReturnsTypedEscapeCode drives the real host-side
-// symlink gate (sp4rk's walker + this registry's escape classification) and
+// symlink gate (fl1nt's walker + this registry's escape classification) and
 // verifies the hard reason carries the canonical ReasonCodeSymlinkEscape the
 // backstop keys off — the prose alone is not a contract.
 func TestSymlinkHardReason_ReturnsTypedEscapeCode(t *testing.T) {

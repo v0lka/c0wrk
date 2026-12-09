@@ -2,7 +2,7 @@
 //
 // Tests for the GetBuiltinModelNames RPC wrapper in api/config.ts: boundary
 // validation of the backend response (an array of non-empty strings — the
-// sorted model names of the sp4rk built-in registry).
+// sorted model names of fl1nt's built-in registry).
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 

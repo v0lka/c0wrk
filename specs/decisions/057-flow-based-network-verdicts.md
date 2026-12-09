@@ -6,6 +6,8 @@ Accepted — amends [ADR-052](./052-flowsh-command-analysis.md) (criteria C5–C
 
 Amended by [ADR-061](./061-package-runner-resolution-exec-scope.md): a new hard **non-canonical** criterion **C10** (`command_exec_outside_roots`) is appended, the criteria set extends to **C1–C10**, the digest is bumped to **`sp4rk-shell-analysis/v4`** (over flowsh v0.4.0's binder-level runner/bin-path resolution), and winner selection is now by **severity first** (ties broken by the fixed priority order). Every "C1–C9" reference below reads **C1–C10**, and every digest "v3" reference below reads **v4**, under this amendment.
 
+> **Historical scope (2026-12-06):** The engine location and digest literal in the status amendments, the v3 identifier in Decision and the old source path in References are historical. The current criteria and digest are in `fl1nt/tools` (`fl1nt-shell-analysis/v1`); the flow verdicts and the later C10/severity-ordering amendment still apply.
+
 ## Context
 
 [ADR-052](./052-flowsh-command-analysis.md) made the deterministic download-cradle criterion (**C5**, `command_download_cradle`, hard **canonical**) fire on the **co-occurrence** of analyzer ⊤/conservative **and** `NetEgress`, and then required **"cradle evidence"** to keep that canonical verdict honest — the **C5 consistency rule**: the egress had to be pinned to a concrete host/URL destination, or paired with a real secret→sink exfil pairing, else the verdict degraded to the non-canonical C6.

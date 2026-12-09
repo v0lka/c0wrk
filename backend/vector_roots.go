@@ -84,8 +84,9 @@ type VectorRoots struct {
 	// build VectorRoots structs literally.
 	corpus *vectorindex.CorpusRegistry
 
-	mu    sync.Mutex
-	roots map[string]*vectorRootEntry // key: canonical (filepath.Clean) root
+	statusEmitMu sync.Mutex // orders focus changes and event handoff; acquired before mu
+	mu           sync.Mutex
+	roots        map[string]*vectorRootEntry // key: canonical (filepath.Clean) root
 	// closing tracks in-flight LRU evictions: root → channel closed when the
 	// evicted manager's Shutdown has RETURNED. ManagerForRoot waits (bounded)
 	// on it before building a fresh manager, so single-flight-per-root holds
@@ -95,8 +96,9 @@ type VectorRoots struct {
 	// evictWait overrides vectorRootsEvictWait when positive. Tests only:
 	// the production bound sits above the manager's own grace periods and can
 	// only be observed through the "still shutting down" retry surface.
-	evictWait time.Duration
-	focus     string // canonical focus root; "" = none yet
+	evictWait       time.Duration
+	focus           string // canonical focus root; "" = none yet
+	focusGeneration uint64 // under mu; identifies the focused status source (specs/domains/frontend/loading-states.md)
 
 	// factory builds a fresh manager wired to the process-global embedder; nil
 	// until the desktop background ONNX init succeeds. Once ready is closed
@@ -165,9 +167,11 @@ func (f *FrontendAPI) vectorCorpusRegistry() *vectorindex.CorpusRegistry {
 // the registry's mutex behind that native lock for the whole wait, so the
 // registry's lock edges never point toward the embedder's own lock.
 func (vr *VectorRoots) SetFactory(factory func() (*vectorindex.Manager, error), ready <-chan struct{}, closeEmbedder func() error) {
+	vr.statusEmitMu.Lock()
 	vr.mu.Lock()
 	if vr.shutdown {
 		vr.mu.Unlock()
+		vr.statusEmitMu.Unlock()
 		vr.f.log().Warn("vector roots: factory wired after shutdown; closing the embedder")
 		if closeEmbedder != nil {
 			if err := closeEmbedder(); err != nil {
@@ -183,7 +187,8 @@ func (vr *VectorRoots) SetFactory(factory func() (*vectorindex.Manager, error), 
 	// (startup or an UpdateIndexingSettings enabled=true restart): the
 	// registry is back on, so a previous Disable() no longer applies.
 	vr.disabled = false
-	vr.mu.Unlock()
+	vr.focusGeneration++
+	vr.unlockStatusTransition(true)
 }
 
 // FactoryReady reports whether the registry can build managers: the factory
@@ -618,6 +623,35 @@ func carryStatusReason(state vectorindex.IndexState, kind string) bool {
 		kind == string(vectorindex.IndexErrorKindSuspended)
 }
 
+// emitFocusedStatus samples search health in publication order. The reader
+// must be lock-free: a progress producer can hold the service's write lock.
+func (vr *VectorRoots) emitFocusedStatus(root string, mgr *vectorindex.Manager, snapshot func() VectorIndexStatus, searchStatus func() vectorindex.SearchStatusSnapshot) {
+	focusedRoot, generation := vr.statusFocus()
+	if focusedRoot == root {
+		vr.emitStatusForVisit(root, generation, mgr, snapshot(), searchStatus)
+	}
+}
+
+func (vr *VectorRoots) emitStatusForVisit(root string, generation uint64, mgr *vectorindex.Manager, st VectorIndexStatus, searchStatus func() vectorindex.SearchStatusSnapshot) {
+	vr.f.applyEmbedderInfo(&st)
+	vr.statusEmitMu.Lock()
+	defer vr.statusEmitMu.Unlock()
+
+	vr.mu.Lock()
+	entry := vr.roots[root]
+	focused := vr.focus == root && vr.focusGeneration == generation &&
+		(mgr == nil || (!vr.disabled && !vr.shutdown && entry != nil && entry.mgr == mgr))
+	vr.mu.Unlock()
+	if !focused || vr.f.emitEvent == nil {
+		return
+	}
+	st.FocusGeneration = generation
+	if searchStatus != nil {
+		applySearchStatus(&st, searchStatus())
+	}
+	vr.f.emitEvent(EventVectorIndexStatus, st)
+}
+
 // rootCallbacks builds the SwitchProject status callbacks for root: the
 // vector_index:status stream is a single UI channel, so only the focus root
 // emits — non-focus managers log the same facts instead.
@@ -627,16 +661,11 @@ func carryStatusReason(state vectorindex.IndexState, kind string) bool {
 // carries the cause and its kind — the pill must never render a bare broken
 // state.
 func (vr *VectorRoots) rootCallbacks(root string, mgr *vectorindex.Manager) vectorindex.ProjectCallbacks {
-	emitIfFocused := func(st VectorIndexStatus) {
-		vr.mu.Lock()
-		focused := vr.focus == root
-		vr.mu.Unlock()
-		if !focused {
-			return
-		}
-		vr.f.applyEmbedderInfo(&st)
-		vr.f.emitEvent(EventVectorIndexStatus, st)
+	var searchStatus func() vectorindex.SearchStatusSnapshot
+	if mgr != nil && mgr.Service() != nil {
+		searchStatus = mgr.Service().SearchStatus
 	}
+	readStatus := func() VectorIndexStatus { return vr.f.vectorIndexStatusFromManager(mgr) }
 	// reasonOf reads the manager's recorded explanation. Used for any emission
 	// that reports "unavailable": the cause is recorded before the callback
 	// runs (notifyInitFailure writes it under statusMu, wrapProgress records a
@@ -651,40 +680,39 @@ func (vr *VectorRoots) rootCallbacks(root string, mgr *vectorindex.Manager) vect
 	}
 	return vectorindex.ProjectCallbacks{
 		OnProgress: func(phase vectorindex.IndexPhase, state vectorindex.IndexState, indexed, total int, file string) {
-			st := VectorIndexStatus{
-				State:        string(state),
-				Phase:        string(phase),
-				Indices:      []string{"vector", "lexical"},
-				Progress:     progressFraction(indexed, total),
-				FilesIndexed: indexed,
-				TotalFiles:   total,
-				CurrentFile:  file,
-			}
-			// reasonOf is read for every push (not just unavailable ones): the
-			// carry decision needs the stored kind — the ADR-122 suspension
-			// rides even a terminal ready report, so the UI's event stream
-			// can never repaint the silent suspension as a bare, healthy
-			// ready.
-			if lastErr, kind := reasonOf(); carryStatusReason(state, kind) {
-				st.LastError, st.ErrorKind = lastErr, kind
-			}
-			emitIfFocused(st)
+			vr.emitFocusedStatus(root, mgr, func() VectorIndexStatus {
+				st := VectorIndexStatus{
+					State:        string(state),
+					Phase:        string(phase),
+					Progress:     progressFraction(indexed, total),
+					FilesIndexed: indexed,
+					TotalFiles:   total,
+					CurrentFile:  file,
+				}
+				// reasonOf is read for every push (not just unavailable ones): the
+				// carry decision needs the stored kind — the ADR-122 suspension
+				// rides even a terminal ready report, so the UI's event stream
+				// can never repaint the silent suspension as a bare, healthy
+				// ready.
+				if lastErr, kind := reasonOf(); carryStatusReason(state, kind) {
+					st.LastError, st.ErrorKind = lastErr, kind
+				}
+				return st
+			}, searchStatus)
+		},
+		OnSearchStatusChange: func() {
+			vr.emitFocusedStatus(root, mgr, readStatus, searchStatus)
 		},
 		OnStallChange: func(snap vectorindex.StallSnapshot) {
-			// The pass-liveness transition (the 5-minute no-progress
-			// threshold, opened and closed by the pass watchdog). The payload
-			// is a FULL status snapshot read back from the manager, so the
-			// push stream and GetVectorIndexStatus cannot disagree about the
-			// sub-status (or lose the progress/branch context the pill
-			// already renders); emitIfFocused keeps the single-UI-channel
-			// rule — only the focus root streams.
-			st := vr.f.vectorIndexStatusFromManager(mgr)
-			vr.f.applyEmbedderInfo(&st)
-			emitIfFocused(st)
+			vr.emitFocusedStatus(root, mgr, readStatus, searchStatus)
 		},
 		OnFailure: func(err error) {
+			focused, generation := vr.statusFocus()
 			vr.f.log().Warn("vector index init failed; search unavailable for this root",
 				"root", root, "error", err)
+			if focused != root {
+				return
+			}
 			lastErr, kind := reasonOf()
 			if lastErr == "" {
 				// The manager records the cause before invoking us; a bare
@@ -692,12 +720,12 @@ func (vr *VectorRoots) rootCallbacks(root string, mgr *vectorindex.Manager) vect
 				lastErr = vectorindex.InitFailureReason(err)
 				kind = string(vectorindex.ClassifyInitError(err))
 			}
-			emitIfFocused(VectorIndexStatus{
+			vr.emitStatusForVisit(root, generation, mgr, VectorIndexStatus{
 				State:     string(vectorindex.IndexStateUnavailable),
 				Indices:   []string{},
 				LastError: lastErr,
 				ErrorKind: kind,
-			})
+			}, nil)
 		},
 	}
 }
@@ -711,18 +739,18 @@ func (vr *VectorRoots) ApplyFocus(ctx context.Context, root string) error {
 	if root == "" {
 		return errVectorNoTarget
 	}
-	vr.mu.Lock()
-	vr.focus = root
-	vr.mu.Unlock()
+	return vr.refreshFocusStatus(ctx, root, vr.changeStatusFocus(root))
+}
 
+func (vr *VectorRoots) refreshFocusStatus(ctx context.Context, root string, generation uint64) error {
 	mgr, err := vr.ManagerForRoot(ctx, root)
 	if err != nil {
 		vr.f.log().Warn("vector roots: focus manager unavailable", "root", root, "error", err)
+		vr.emitStatusForVisit(root, generation, nil, vr.f.vectorIndexStatusFromRegistryError(err), nil)
 		return err
 	}
 	st := vr.f.vectorIndexStatusFromManager(mgr)
-	vr.f.applyEmbedderInfo(&st)
-	vr.f.emitEvent(EventVectorIndexStatus, st)
+	vr.emitStatusForVisit(root, generation, mgr, st, mgr.Service().SearchStatus)
 	return nil
 }
 
@@ -730,9 +758,45 @@ func (vr *VectorRoots) ApplyFocus(ctx context.Context, root string) error {
 // search against). Live managers are untouched — their sessions keep running
 // and searching their own trees.
 func (vr *VectorRoots) LeaveFocus() {
+	vr.changeStatusFocus("")
+}
+
+func (vr *VectorRoots) changeStatusFocus(root string) uint64 {
+	vr.statusEmitMu.Lock()
 	vr.mu.Lock()
-	vr.focus = ""
+	changed := vr.setFocusLocked(root)
+	generation := vr.focusGeneration
+	vr.unlockStatusTransition(changed)
+	return generation
+}
+
+func (vr *VectorRoots) setFocusLocked(root string) bool {
+	if vr.focus == root {
+		return false
+	}
+	vr.focus = root
+	vr.focusGeneration++
+	return true
+}
+
+type vectorStatusInvalidation struct {
+	FocusGeneration uint64 `json:"focus_generation"`
+}
+
+// unlockStatusTransition publishes the source change before another handoff can pass it.
+func (vr *VectorRoots) unlockStatusTransition(changed bool) {
+	generation := vr.focusGeneration
 	vr.mu.Unlock()
+	defer vr.statusEmitMu.Unlock()
+	if changed && vr.f != nil && vr.f.emitEvent != nil {
+		vr.f.emitEvent(EventVectorIndexStatus, vectorStatusInvalidation{FocusGeneration: generation})
+	}
+}
+
+func (vr *VectorRoots) statusFocus() (root string, generation uint64) {
+	vr.mu.Lock()
+	defer vr.mu.Unlock()
+	return vr.focus, vr.focusGeneration
 }
 
 // FocusRoot returns the current focus root ("" when unset).
@@ -842,12 +906,11 @@ func (vr *VectorRoots) NotifyFileChangeForRoot(root string) {
 // caller can clean the root's persisted data. Nil when none was live.
 func (vr *VectorRoots) Release(root string) *vectorindex.Manager {
 	root = canonicalRoot(root)
+	vr.statusEmitMu.Lock()
 	vr.mu.Lock()
 	e, ok := vr.roots[root]
 	delete(vr.roots, root)
-	if ok && vr.focus == root {
-		vr.focus = ""
-	}
+	changed := ok && vr.focus == root && vr.setFocusLocked("")
 	var closed chan struct{}
 	if ok {
 		// Park the root in the closing set around the Shutdown drain,
@@ -862,7 +925,7 @@ func (vr *VectorRoots) Release(root string) *vectorindex.Manager {
 		}
 		vr.closing[root] = closed
 	}
-	vr.mu.Unlock()
+	vr.unlockStatusTransition(changed)
 	if !ok {
 		return nil
 	}
@@ -879,6 +942,7 @@ func (vr *VectorRoots) Release(root string) *vectorindex.Manager {
 // ReleaseProject shuts down and forgets every manager belonging to projectID,
 // returning them for the caller's data cleanup.
 func (vr *VectorRoots) ReleaseProject(projectID string) []*vectorindex.Manager {
+	vr.statusEmitMu.Lock()
 	vr.mu.Lock()
 	var released []*vectorindex.Manager
 	type closingEntry struct {
@@ -886,6 +950,7 @@ func (vr *VectorRoots) ReleaseProject(projectID string) []*vectorindex.Manager {
 		closed chan struct{}
 	}
 	var closing []closingEntry
+	changed := false
 	for root, e := range vr.roots {
 		if e.projectID != projectID {
 			continue
@@ -893,7 +958,7 @@ func (vr *VectorRoots) ReleaseProject(projectID string) []*vectorindex.Manager {
 		released = append(released, e.mgr)
 		delete(vr.roots, root)
 		if vr.focus == root {
-			vr.focus = ""
+			changed = vr.setFocusLocked("")
 		}
 		// Park the root in the closing set exactly like the LRU eviction
 		// above (see VectorRoots.closing): a search issued while this
@@ -906,7 +971,7 @@ func (vr *VectorRoots) ReleaseProject(projectID string) []*vectorindex.Manager {
 		vr.closing[root] = closed
 		closing = append(closing, closingEntry{root: root, closed: closed})
 	}
-	vr.mu.Unlock()
+	vr.unlockStatusTransition(changed)
 	for i, mgr := range released {
 		mgr.Shutdown()
 		e := closing[i]
@@ -927,9 +992,11 @@ func (vr *VectorRoots) ShutdownAll() {
 	if vr == nil {
 		return
 	}
+	vr.statusEmitMu.Lock()
 	vr.mu.Lock()
 	if vr.shutdown {
 		vr.mu.Unlock()
+		vr.statusEmitMu.Unlock()
 		return
 	}
 	vr.shutdown = true
@@ -940,7 +1007,8 @@ func (vr *VectorRoots) ShutdownAll() {
 	}
 	closeEmbedder := vr.closeEmbedder
 	vr.focus = ""
-	vr.mu.Unlock()
+	vr.focusGeneration++
+	vr.unlockStatusTransition(true)
 
 	for _, mgr := range managers {
 		mgr.Shutdown()
@@ -977,12 +1045,14 @@ func (vr *VectorRoots) Disable() {
 	if vr == nil {
 		return
 	}
+	vr.statusEmitMu.Lock()
 	vr.mu.Lock()
-	if vr.shutdown {
-		vr.mu.Unlock()
+	if vr.shutdown || vr.disabled {
+		vr.unlockStatusTransition(false)
 		return
 	}
 	vr.disabled = true
+	vr.focusGeneration++
 	managers := make([]*vectorindex.Manager, 0, len(vr.roots))
 	for root, e := range vr.roots {
 		managers = append(managers, e.mgr)
@@ -996,7 +1066,7 @@ func (vr *VectorRoots) Disable() {
 	vr.factory = nil
 	vr.ready = nil
 	vr.closeEmbedder = nil
-	vr.mu.Unlock()
+	vr.unlockStatusTransition(true)
 
 	for _, mgr := range managers {
 		mgr.Shutdown()
@@ -1033,12 +1103,16 @@ func (vr *VectorRoots) ReloadPolicy(ctx context.Context) {
 	if vr == nil {
 		return
 	}
+	vr.statusEmitMu.Lock()
 	vr.mu.Lock()
 	if vr.shutdown || vr.disabled {
-		vr.mu.Unlock()
+		vr.unlockStatusTransition(false)
 		return
 	}
-	focus := vr.focus
+	changed := vr.roots[vr.focus] != nil
+	if changed {
+		vr.focusGeneration++
+	}
 	type closingEntry struct {
 		root   string
 		closed chan struct{}
@@ -1055,7 +1129,7 @@ func (vr *VectorRoots) ReloadPolicy(ctx context.Context) {
 		vr.closing[root] = closed
 		closing = append(closing, closingEntry{root: root, closed: closed})
 	}
-	vr.mu.Unlock()
+	vr.unlockStatusTransition(changed)
 
 	for i, mgr := range released {
 		mgr.Shutdown()
@@ -1074,8 +1148,8 @@ func (vr *VectorRoots) ReloadPolicy(ctx context.Context) {
 	// policy takes effect without waiting for the next routed search. The
 	// factory snapshots the live config, so the rebuilt manager carries the
 	// policy that was just persisted.
-	if focus != "" {
-		if err := vr.ApplyFocus(ctx, focus); err != nil {
+	if focus, generation := vr.statusFocus(); focus != "" {
+		if err := vr.refreshFocusStatus(ctx, focus, generation); err != nil {
 			vr.f.log().Warn("vector roots: focus rebuild after policy change failed", "root", focus, "error", err)
 		}
 	}

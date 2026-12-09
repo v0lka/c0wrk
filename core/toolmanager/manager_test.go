@@ -116,6 +116,7 @@ func makeTestDirs(t *testing.T) (toolsDir, binDir, pythonDir string) {
 
 func TestManager_EnsureCriticalTools_AllUpToDate(t *testing.T) {
 	toolsDir, binDir, pythonDir := makeTestDirs(t)
+	seedPinnedPythonEnv(t, pythonDir)
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -254,6 +255,7 @@ func TestNewManager_ProductionDefaults(t *testing.T) {
 
 func TestManager_NeedsInstall_AllUpToDate(t *testing.T) {
 	toolsDir, binDir, pythonDir := makeTestDirs(t)
+	seedPinnedPythonEnv(t, pythonDir)
 	mgr := &Manager{
 		ToolsDir:   toolsDir,
 		BinDir:     binDir,
@@ -504,6 +506,7 @@ func TestManager_EnsureCriticalTools_LockRefreshRebuildsEnv(t *testing.T) {
 // downloader proves nothing was reinstalled anywhere in the pass.
 func TestManager_EnsureCriticalTools_MatchingLockSkipsRebuild(t *testing.T) {
 	toolsDir, binDir, pythonDir := makeTestDirs(t)
+	seedPinnedPythonEnv(t, pythonDir)
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -576,6 +579,7 @@ func TestManager_NeedsInstall_LockHashMismatch(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			toolsDir, binDir, pythonDir := makeTestDirs(t)
+			seedPinnedPythonEnv(t, pythonDir)
 			mgr := &Manager{
 				ToolsDir:   toolsDir,
 				BinDir:     binDir,

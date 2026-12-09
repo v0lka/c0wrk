@@ -44,7 +44,7 @@ func ovLogger() (*ovRecHandler, *slog.Logger) {
 // embedder-info device string: threshold crossing → "gpu", a concluded
 // below-threshold window → "cpu", and — critically — ANY error → ""
 // (unverified). A probe failure must never be misreported as a "cpu"
-// verdict, even when the sp4rk result carried verified=true alongside the
+// verdict, even when the verification result carried verified=true alongside the
 // error.
 func TestOvDeviceVerdict(t *testing.T) {
 	tests := []struct {
@@ -100,8 +100,8 @@ func TestOvDeviceVerdict(t *testing.T) {
 }
 
 // TestVerifyEmbedderOvDevice_MissingXpuSmi pins the one distinction the
-// sp4rk boolean cannot carry: with xpu-smi absent from PATH the verdict is
-// unverified "" — never "cpu" (sp4rk reports the absent tool as (false, nil),
+// verification boolean cannot carry: with xpu-smi absent from PATH the verdict is
+// unverified "" — never "cpu" (VerifyOpenVINOExecution reports the absent tool as (false, nil),
 // the same shape as a below-threshold window; the LookPath guard must turn
 // it into "" plus the visible WARN).
 func TestVerifyEmbedderOvDevice_MissingXpuSmi(t *testing.T) {

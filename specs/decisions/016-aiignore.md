@@ -8,6 +8,8 @@ Accepted
 > - The documented ripgrep limitation ("nested .aiignore not honoured by rg; root-level only via --ignore-file") has since been lifted — ripgrep results are now post-filtered per entry through the ignore checker (sp4rk/tools/builtins/ripgrep.go), honouring root AND nested .aiignore uniformly; no --ignore-file flag is passed.
 > - The Multi construction described as `ignore.NewMulti(workspace + workDirectories...)` is now per-root Resolver construction (fault-isolated, symlink-resolved, deduplicated) combined via NewMultiFromResolvers (backend/session/manager_execution.go).
 
+> **Historical scope (2026-12-06):** The ripgrep source path in the status drift note, the ignore package import in Decision, and its ownership in Consequences are historical implementation locations. The shared ignore primitive and built-in ripgrep now live in fl1nt ([ADR-141](141-fl1nt-extraction.md)); this does not reinstate the old root-only limitation.
+
 ## Context
 
 c0wrk historically controlled which files and directories were excluded from the

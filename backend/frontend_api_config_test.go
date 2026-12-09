@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -1757,6 +1758,21 @@ func TestGetModelConfig_UnknownModelSurfacesDetectedMetadata(t *testing.T) {
 	}
 }
 
+func TestGetModelConfig_ProtocolOverrideMatchingDefault(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	f.config.LLM.Models = map[string]config.ModelOverride{
+		"gpt-4o": {Protocol: "chat_completions"},
+	}
+
+	resp, err := f.GetModelConfig("gpt-4o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.HasProtocolOverride || resp.Protocol != resp.DefaultProtocol {
+		t.Errorf("GetModelConfig(gpt-4o) = %q (default %q), explicit %t; want explicit factory protocol", resp.Protocol, resp.DefaultProtocol, resp.HasProtocolOverride)
+	}
+}
+
 func TestGetModelConfig_WithMetadataOverride(t *testing.T) {
 	f, _, _ := newTestAPI(t)
 	// Override tokenizer, family, protocol, and capabilities.
@@ -1860,7 +1876,6 @@ func TestSetModelConfig_MetaDataFieldsDefaultOmitted(t *testing.T) {
 		OutputLimit:   16384,                                                                                         // == default → omitted
 		TokenizerType: "tiktoken/o200k_base",                                                                         // == default → omitted
 		Family:        "openai_flagship",                                                                             // == default → omitted
-		Protocol:      "chat_completions",                                                                            // == default → omitted
 		Capabilities:  &llm.ModelCapabilities{Attachment: true, Reasoning: false, Temperature: true, ToolCall: true}, // == default → omitted
 	})
 	if err != nil {
@@ -1922,18 +1937,17 @@ func TestSetModelConfig_RejectsInvalidEnumValues(t *testing.T) {
 
 func TestSetModelConfig_AllMetadataDefaultsRemovesEntry(t *testing.T) {
 	f, _, _ := newTestAPI(t)
-	// Seed an entry with metadata overrides.
+	// Seed an entry with metadata overrides, including a factory-valued pin.
 	f.config.LLM.Models = map[string]config.ModelOverride{
-		"gpt-4o": {TokenizerType: "approximate", Family: "mistral"},
+		"gpt-4o": {TokenizerType: "approximate", Family: "mistral", Protocol: "chat_completions"},
 	}
 
-	// Setting every field to the built-in default removes the entry entirely.
+	// Reset sends an empty protocol to inherit.
 	err := f.SetModelConfig("gpt-4o", ModelConfigRequest{
 		ContextWindow: 128000,
 		OutputLimit:   16384,
 		TokenizerType: "tiktoken/o200k_base",
 		Family:        "openai_flagship",
-		Protocol:      "chat_completions",
 		Capabilities:  &llm.ModelCapabilities{Attachment: true, Reasoning: false, Temperature: true, ToolCall: true},
 	})
 	if err != nil {
@@ -1941,6 +1955,51 @@ func TestSetModelConfig_AllMetadataDefaultsRemovesEntry(t *testing.T) {
 	}
 	if _, ok := f.config.LLM.Models["gpt-4o"]; ok {
 		t.Error("expected gpt-4o override removed when all fields match defaults")
+	}
+}
+
+func TestSetModelConfig_FactoryProtocolPinRoundTrip(t *testing.T) {
+	f, _, path := newTestAPI(t)
+	const model = "gpt-4o"
+	cfg, err := f.GetModelConfig(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultProtocol == "" {
+		t.Fatalf("GetModelConfig(%q) returned an empty factory protocol", model)
+	}
+	req := ModelConfigRequest{
+		ContextWindow: cfg.DefaultContextWindow,
+		OutputLimit:   cfg.DefaultOutputLimit,
+	}
+	for _, step := range []struct {
+		name     string
+		protocol string
+	}{
+		{name: "accept factory-valued suggestion", protocol: cfg.DefaultProtocol},
+		{name: "save existing pin", protocol: cfg.DefaultProtocol},
+		{name: "reset to inheritance"},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			req.Protocol = step.protocol
+			if err := f.SetModelConfig(model, req); err != nil {
+				t.Fatalf("SetModelConfig(%q, protocol=%q): %v", model, req.Protocol, err)
+			}
+			reloaded, err := config.Load(path)
+			if err != nil {
+				t.Fatalf("reload config: %v", err)
+			}
+			f.config = reloaded
+			got, err := f.GetModelConfig(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantPin := req.Protocol != ""
+			if got.Protocol != cfg.DefaultProtocol || got.HasProtocolOverride != wantPin || got.HasOverride != wantPin {
+				t.Errorf("GetModelConfig(%q) after reload: protocol=%q, protocol override=%v, entry=%v; want %q, %v, %v",
+					model, got.Protocol, got.HasProtocolOverride, got.HasOverride, cfg.DefaultProtocol, wantPin, wantPin)
+			}
+		})
 	}
 }
 
@@ -4179,6 +4238,60 @@ func TestSetLogLevel_InvalidLevel(t *testing.T) {
 
 // --- ListProviderModels ---
 
+func TestListProviderModels_OpenCodeGoCatalogDTO(t *testing.T) {
+	entries := []string{
+		`{"id":"Model","api":{"responses":{}}}`,
+		`{"id":"model","api":{"chat-completions":{}}}`,
+		`{"id":"MODEL"}`,
+		`{"id":"Model"}`,
+		`{"id":"Model","api":{"responses":{}}}`,
+		`{"id":"conflict","api":{"responses":{}},"max_model_len":512000}`,
+		`{"id":"conflict","api":{"chat-completions":{}}}`,
+		`{"id":"mixed","api":{"responses":{},"chat-completions":{}}}`,
+		`{"id":"mixed","api":{"responses":{}}}`,
+		`{"id":"unsupported","api":{"chat-completions":{}}}`,
+		`{"id":"unsupported","api":{"messages":{}}}`,
+	}
+	want := ProviderModelsResponse{
+		Models: []string{"MODEL", "Model", "conflict", "mixed", "model", "unsupported"},
+		Metadata: map[string]ModelMetadataInfo{
+			"Model":    {Protocol: "responses"},
+			"model":    {Protocol: "chat_completions"},
+			"conflict": {ContextWindow: 512000},
+		},
+	}
+	f, _, _ := newTestAPI(t)
+	f.builderOverride = &core.OrchestratorBuilder{}
+	req := ListProviderModelsRequest{
+		Provider: "fixture-go", Type: "openai", APIKey: "fixture-key",
+		BaseURL: "https://opencode.ai/inference/go/openai/v1",
+	}
+
+	// Keep serial while replacing the default transport used by the direct client.
+	originalTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+	for _, order := range []string{"forward", "reversed"} {
+		t.Run(order, func(t *testing.T) {
+			body := `{"data":[` + strings.Join(entries, ",") + `]}`
+			http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || r.URL.String() != "https://opencode.ai/inference/go/v1/models" {
+					t.Errorf("ListProviderModels request = %s %s, want GET on the official catalog", r.Method, r.URL)
+					return nil, errors.New("unexpected catalog request")
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			got, err := f.ListProviderModels(req)
+			if err != nil {
+				t.Fatalf("ListProviderModels(%q): %v", req.Provider, err)
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("ListProviderModels(%q) DTO mismatch (-want +got):\n%s", req.Provider, diff)
+			}
+		})
+		slices.Reverse(entries)
+	}
+}
+
 func TestListProviderModels_Delegates(t *testing.T) {
 	f, mock, _ := newTestAPI(t)
 	mock.listProviderModelsRes = core.ProviderModelsListing{
@@ -6260,7 +6373,7 @@ func TestGetConfig_NoEmbeddedProviderWhenNotInstalled(t *testing.T) {
 // TestGetConfig_EmbeddedReasoningCombobox pins the end-to-end data the
 // reasoning-effort combobox renders for the embedded model. The override shape
 // is the real one: SyncEmbeddedProvider writes ONLY the resolved RAM-tier
-// context_window, so before the sp4rk catalog carried the checkpoint the
+// context_window, so before the fl1nt/llm catalog carried the checkpoint the
 // resolved family fell back to DetectFamily's "default" and collectAllModels
 // emitted Reasoning=nil — the picker showed no effort control at all for a
 // model whose chat template natively accepts reasoning_effort.
@@ -6314,7 +6427,7 @@ func TestGetConfig_EmbeddedReasoningCombobox(t *testing.T) {
 	// through a registry that carries NO c0wrk override at all.
 	bare, _ := llm.NewModelRegistry(nil).ResolveLocal(config.EmbeddedLLMModelName)
 	if bare.Family == "" {
-		t.Fatal("the sp4rk catalog resolves no family for the embedded model — the assertion below would be vacuous")
+		t.Fatal("the fl1nt/llm catalog resolves no family for the embedded model — the assertion below would be vacuous")
 	}
 	if got.Family != bare.Family {
 		t.Errorf("Family = %q, want %q (the catalog's, inherited through a context-window-only override)", got.Family, bare.Family)

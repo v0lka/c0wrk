@@ -131,7 +131,7 @@ func BenchmarkIndexingPipeline(b *testing.B) {
 
 // realONNXEmbedder caches the process-wide ONNX embedder for
 // BenchmarkRealONNXIndexingPersistence. The ONNX Runtime environment is a
-// process-global singleton guarded by sync.Once inside sp4rk: the first
+// process-global singleton guarded by sync.Once inside core/vectorindex/embedding: the first
 // initialization is final and can never be repeated, even after Close
 // destroyed the environment (see embedding/main_test.go). A benchmark
 // function may be invoked several times within one test binary, so the

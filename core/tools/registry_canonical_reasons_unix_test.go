@@ -14,7 +14,7 @@ import (
 )
 
 // platformShellJudgeCases drives the REAL bash_exec judge for the canonical
-// hard-reason drift guard: sp4rk's bash.go is //go:build !windows, so the
+// hard-reason drift guard: bash.go in fl1nt/tools/builtins is //go:build !windows, so the
 // constructor cannot be called from the platform-neutral test file (it would
 // fail to compile on Windows with "undefined: builtins.NewBashExecTool").
 //

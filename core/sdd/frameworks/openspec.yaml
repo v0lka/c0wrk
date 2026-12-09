@@ -14,6 +14,11 @@ docs_url: https://github.com/Fission-AI/OpenSpec
 priority: 20
 
 detect:
+  signature:
+    any_of:
+      - 'openspec/specs/*/spec.md'
+      - 'openspec/changes/*/proposal.md'
+      - 'openspec/changes/archive/*/proposal.md'
   markers:
     - openspec/config.yaml
     - openspec/specs

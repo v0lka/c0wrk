@@ -8,11 +8,14 @@ package vectorindex
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/v0lka/c0wrk/core/vectorindex/lexical"
 )
 
 // TestReindex_NoLiveCollectionReattachesSnapshotView reproduces the incident
@@ -93,4 +96,35 @@ func corpusLexicalLegs(t *testing.T, storageRoot, key string) []string {
 	}
 	legs = append(legs, lexicalIndexPath(storageRoot, key))
 	return legs
+}
+
+func TestSearchRepair_ManagerReattachesIncompleteView(t *testing.T) {
+	for _, scope := range []QuarantineScope{QuarantineCorpusStore, QuarantineOverlayStore} {
+		t.Run(scope.String(), func(t *testing.T) {
+			f, svc, key, _ := attachDamageFixture(t)
+			mgr := &Manager{service: svc, logger: svc.logger, workspacePath: f.root, storageRoot: f.storage, indexer: f.newIndexer(svc, nil, nil)}
+			svc.onSearchRepair = mgr.onSearchRepair
+			t.Cleanup(mgr.Shutdown)
+			var invalidated bool
+			mgr.projectCallbacks.OnSearchStatusChange = func() {
+				if scope == QuarantineOverlayStore {
+					invalidated = !svc.IsReady() && !svc.HasCollection()
+				} else {
+					invalidated = svc.HasCollection() && !svc.CorpusAttached()
+				}
+			}
+			if scope == QuarantineCorpusStore {
+				bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
+			} else {
+				bindOverlayLexical(t, svc, &damagedLexFake{damage: true})
+			}
+			if _, err := svc.HybridSearch(t.Context(), SearchOptions{Query: "corpus", Mode: ModeLexical}); !errors.Is(err, lexical.ErrSegmentDamaged) {
+				t.Fatalf("search error: %v", err)
+			}
+			mgr.indexingWG.Wait()
+			if !invalidated || !svc.HasCollection() || !svc.CorpusAttached() || !svc.IsReady() {
+				t.Fatalf("repair did not restore the view: invalidated=%t collection=%t corpus=%t ready=%t", invalidated, svc.HasCollection(), svc.CorpusAttached(), svc.IsReady())
+			}
+		})
+	}
 }

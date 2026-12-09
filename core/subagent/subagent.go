@@ -58,11 +58,24 @@ func RunSubAgent(ctx context.Context, stepID string, executor *agent.Executor, c
 			logger = executor.Log()
 		}
 
-		// A panic anywhere in sub-agent execution must not tear down the host
-		// process. Execution runs on this goroutine, so the host cannot wrap it
-		// with its own recover — guard here, log the stack, emit a failed
-		// completion, and hand the conductor an error so the step fails in
-		// isolation and execution continues.
+		emitTerminal := func(paused, success bool, duration time.Duration, errMsg string) {
+			// Notification failure must not change the result or retry the callback.
+			defer func() {
+				if recover() != nil {
+					logger.Error("subagent terminal callback panicked",
+						"step_id", stepID,
+						"stack", string(debug.Stack()),
+					)
+				}
+			}()
+			if paused {
+				emitter.SubAgentPaused(stepID, duration)
+			} else {
+				emitter.SubAgentComplete(stepID, success, duration, errMsg)
+			}
+		}
+
+		// The host cannot recover a panic on this goroutine.
 		defer func() {
 			if r := recover(); r != nil {
 				logger.Error("subagent execution panicked",
@@ -71,7 +84,7 @@ func RunSubAgent(ctx context.Context, stepID string, executor *agent.Executor, c
 					"stack", string(debug.Stack()),
 				)
 				panicErr := fmt.Errorf("subagent %s panicked: %v", stepID, r)
-				emitter.SubAgentComplete(stepID, false, time.Since(startTime), panicErr.Error())
+				emitTerminal(false, false, time.Since(startTime), panicErr.Error())
 				ch <- agent.SubAgentResult{
 					StepID: stepID,
 					Error:  panicErr,
@@ -133,15 +146,7 @@ func RunSubAgent(ctx context.Context, stepID string, executor *agent.Executor, c
 			}
 		}
 
-		// Emit subagent completion. A cooperative pause (PauseChecker tripped at
-		// a step boundary, surfaced as agent.ErrPaused) is a recoverable checkpoint,
-		// not a failure — emit a distinct SubAgentPaused event instead of
-		// SubAgentComplete(success=false) so hosts can tell the two apart.
-		if isPaused(err) {
-			emitter.SubAgentPaused(stepID, duration)
-		} else {
-			emitter.SubAgentComplete(stepID, success, duration, errMsg)
-		}
+		emitTerminal(isPaused(err), success, duration, errMsg)
 
 		if err != nil {
 			var steps []agent.Step

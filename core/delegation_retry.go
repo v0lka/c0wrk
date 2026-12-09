@@ -21,7 +21,7 @@ import (
 //
 // The transient class is the ADR-065/ADR-128 taxonomy: rate_limit/overloaded
 // (HTTP 429/529 or the transport-independent ErrKind) plus connection-level
-// failures in sp4rk's dns/connect/reset/timeout set (StatusCode 0) — with the
+// failures in fl1nt/llm's dns/connect/reset/timeout set (StatusCode 0) — with the
 // llmbudget transport's own-budget-expiry wrapper carved out (ADR-071 owns
 // that recovery; the chained context.DeadlineExceeded would otherwise satisfy
 // a naive timeout predicate). tls/eof/other and every budget death never

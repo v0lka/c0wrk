@@ -4,6 +4,8 @@
 
 Accepted (storage isolation superseded by ADR-104's shared-store-plus-overlays; since ADR-104's residency stage, an LRU-evicted root manager leaves its shared corpora under the process-wide corpus-residency budget — `vector_index.corpus_residency_*`, default off — so a rebuilt root re-attaches without a re-decode while the memory story stays bounded by the owner, not by the manager count)
 
+> **Historical scope (2026-12-06):** The old module named in the “untouched” consequence records what that change did not modify, not a current import boundary. The storage and residency amendments above still apply.
+
 ## Context
 
 The vector index was a process-wide singleton: one `vectorindex.Manager`

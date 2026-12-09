@@ -84,13 +84,22 @@ func TestCategoryContract(t *testing.T) {
 	}
 	ci := read(".github/workflows/ci.yml")
 	// The CI default-test step keeps -v (stray diagnostics from passing
-	// tests must stay visible) but pipes the stream through an awk
-	// pass-through filter that drops only the verbose pass markers, so a
-	// clean run logs nothing. shell: bash is required for pipefail: the
-	// Windows default (pwsh) would mask go test's exit code through the
-	// pipeline.
+	// tests must stay visible) but shows only the filtered view: the
+	// unfiltered stream is written to a file first and pass markers are
+	// dropped from the printed view, so a clean run logs nothing while
+	// every failure, skip and stray diagnostic stays visible. A pipe
+	// filter is deliberately avoided: its block-buffered tail was lost
+	// when a failed run aborted the step (exit 1 with zero diagnostics on
+	// the Windows leg). shell: bash is required: the Windows default
+	// (pwsh) would mask the shell logic and the explicit exit status.
 	compactGoTest := "shell: bash\n" +
-		"        run: go test -count=1 -v -skip '^TestStress' ./... 2>&1 | awk '!/^( *--- PASS|=== (RUN|PAUSE|CONT|NAME)|PASS$|ok[ \\t])/'"
+		"        run: |\n" +
+		"          log=\"$RUNNER_TEMP/gotest-default.log\"\n" +
+		"          status=0\n" +
+		"          go test -count=1 -v -skip '^TestStress' ./... >\"$log\" 2>&1 || status=$?"
+	compactLogFilter := "          LC_ALL=C grep -avE '^( *--- PASS|=== (RUN|PAUSE|CONT|NAME)|PASS$|ok[[:space:]])' \"$log\""
+	compactRawTail := "            tail -n 120 \"$log\" | tr -d '\\000' || true"
+	compactExit := "          exit \"$status\""
 	for _, job := range []string{"linux", "macos", "windows"} {
 		t.Run(job, func(t *testing.T) {
 			start := strings.Index(ci, "\n  "+job+":\n")
@@ -101,7 +110,7 @@ func TestCategoryContract(t *testing.T) {
 			if next := regexp.MustCompile(`(?m)^ {2}[a-z]+:`).FindStringIndex(body); next != nil {
 				body = body[:next[0]]
 			}
-			for _, command := range []string{compactGoTest, "run: go run ./internal/teststress", "if: ${{ !cancelled() }}"} {
+			for _, command := range []string{compactGoTest, compactLogFilter, compactRawTail, compactExit, "run: go run ./internal/teststress", "if: ${{ !cancelled() }}"} {
 				if !strings.Contains(body, command) {
 					t.Errorf("CI job %s lacks required driver %q", job, command)
 				}
@@ -119,7 +128,7 @@ func TestCategoryContract(t *testing.T) {
 	}
 }
 
-// TestCILogFilterContract extracts the compact-log awk pattern from ci.yml
+// TestCILogFilterContract extracts the compact-log filter pattern from ci.yml
 // and keeps it honest: only verbose pass markers may be dropped, while every
 // failure, skip and stray diagnostic line stays in the CI log.
 func TestCILogFilterContract(t *testing.T) {
@@ -133,18 +142,18 @@ func TestCILogFilterContract(t *testing.T) {
 		t.Fatalf("read ci.yml: %v", err)
 	}
 	ci := string(data)
-	const marker = `awk '!/^(`
+	const marker = `LC_ALL=C grep -avE '^(`
 	start := strings.Index(ci, marker)
 	if start < 0 {
-		t.Fatal("CI default-test awk filter is missing")
+		t.Fatal("CI default-test log filter is missing")
 	}
 	rest := ci[start+len(marker):]
-	end := strings.Index(rest, `)/'`)
+	end := strings.Index(rest, `)' "$log"`)
 	if end < 0 {
-		t.Fatal("CI default-test awk filter is unterminated")
+		t.Fatal("CI default-test log filter is unterminated")
 	}
-	// The awk program is `!<regex>`; Go's RE2 accepts the same ERE body
-	// (anchors, groups, alternation, the \t escape), so compile the exact
+	// The grep pattern is `^<regex>`; Go's RE2 accepts the same ERE body
+	// (anchors, groups, alternation, POSIX classes), so compile the exact
 	// text extracted from ci.yml to catch any drift in the workflow.
 	filter, err := regexp.Compile("^(" + rest[:end] + ")")
 	if err != nil {

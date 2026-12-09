@@ -18,12 +18,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-
-	chromem "github.com/philippgille/chromem-go"
+	"time"
 
 	"github.com/v0lka/c0wrk/core/vectorindex/lexical"
 )
@@ -40,8 +38,9 @@ type damagedLexFake struct {
 	mu          sync.Mutex
 	queryCalls  int
 	closeCalls  int
-	damage      bool  // Query returns the ErrSegmentDamaged verdict
-	countDamage bool  // Count returns the ErrSegmentDamaged verdict
+	damage      bool // Query returns the ErrSegmentDamaged verdict
+	countDamage bool // Count returns the ErrSegmentDamaged verdict
+	countErr    error
 	plainErr    error // when set (and !damage), Query returns this instead
 }
 
@@ -61,6 +60,9 @@ func (f *damagedLexFake) Query(_ context.Context, _ string, _ int) ([]lexical.Hi
 func (f *damagedLexFake) Count() (uint64, error) {
 	if f.countDamage {
 		return 0, fmt.Errorf("lexical count at /fake/lexical: %w: boom", lexical.ErrSegmentDamaged)
+	}
+	if f.countErr != nil {
+		return 0, f.countErr
 	}
 	return 5, nil // non-zero: the mode resolution must keep the leg alive
 }
@@ -101,17 +103,12 @@ func attachDamageFixture(t *testing.T) (f *repairFixture, svc *Service, snapKey,
 	return f, svc, snapKey, rootKey
 }
 
-// emptyMemoryCollection builds the chromem collection a hand-bound corpus
-// handle needs (corpusVectorCandidates refuses a legless v1 handle); empty,
-// because only the LEXICAL leg under test is consulted by these tests and
-// an empty collection short-circuits the vector side harmlessly.
-func emptyMemoryCollection(t *testing.T) *chromem.Collection {
+func reattachDamageFixture(t *testing.T, f *repairFixture, svc *Service) {
 	t.Helper()
-	col, err := chromem.NewDB().CreateCollection("leg-damage-test", nil, fakeEmbeddingFunc())
-	if err != nil {
-		t.Fatalf("CreateCollection: %v", err)
+	if err := f.newIndexer(svc, nil, nil).AttachSnapshot(context.Background(), f.root, ""); err != nil {
+		t.Fatalf("reattach: %v", err)
 	}
-	return col
+	svc.SetReady(true)
 }
 
 // closeReplacedLeg releases the lexical index a bind helper swapped out.
@@ -168,6 +165,10 @@ func TestHybridSearch_DamagedCorpusLexicalLegQuarantinesCorpus(t *testing.T) {
 	f, svc, key, rootKey := attachDamageFixture(t)
 	genDir, snapLex, _ := assertNativeCorpusShape(t, f, key)
 
+	if !pathExists(branchRootPath(f.storage, rootKey)) {
+		t.Fatal("fixture did not create the overlay branch directory")
+	}
+
 	bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
 
 	res, err := svc.HybridSearch(context.Background(), SearchOptions{Query: "corpus", Mode: ModeHybrid})
@@ -195,7 +196,7 @@ func TestHybridSearch_DamagedCorpusLexicalLegQuarantinesCorpus(t *testing.T) {
 	}
 
 	// The overlay store is untouched by the corpus scope.
-	if !pathExists(filepath.Join(f.storage, "branches")) && !pathExists(branchRootPath(f.storage, rootKey)) {
+	if !pathExists(branchRootPath(f.storage, rootKey)) {
 		t.Error("the overlay store directory must survive the corpus quarantine")
 	}
 	if !pathExists(rootStateDir(genDir, rootKey)) {
@@ -369,7 +370,7 @@ func TestLexicalOnlySearch_DamagedLegsQuarantineTheirStores(t *testing.T) {
 // vector legs (the tripwire damages only if the exclusion leaks), and the
 // process stays alive throughout.
 func TestHybridSearch_SecondCorpusDamageTripsFuse(t *testing.T) {
-	_, svc, key, _ := attachDamageFixture(t)
+	f, svc, key, _ := attachDamageFixture(t)
 	ctx := context.Background()
 
 	// Damage #1: quarantine #1, streak 1, fuse intact.
@@ -387,10 +388,8 @@ func TestHybridSearch_SecondCorpusDamageTripsFuse(t *testing.T) {
 	// The rebuild: a fresh handle of the same snapshot whose lexical leg
 	// damages AGAIN — the deterministic-defect shape the fuse exists to
 	// stop (without the fuse this would quarantine and rebuild forever).
-	h2 := &CorpusHandle{key: key, collection: emptyMemoryCollection(t), lexical: &damagedLexFake{damage: true}}
-	svc.mu.Lock()
-	svc.current.corpus = h2
-	svc.mu.Unlock()
+	reattachDamageFixture(t, f, svc)
+	bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
 
 	if _, err := svc.HybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}); !errors.Is(err, lexical.ErrSegmentDamaged) {
 		t.Fatalf("damage #2 must fail with the sentinel, got %v", err)
@@ -406,10 +405,8 @@ func TestHybridSearch_SecondCorpusDamageTripsFuse(t *testing.T) {
 	// The leg is excluded: a rebuilt, HEALTHY-looking corpus re-attaches,
 	// and its lexical leg is never queried again (vector-only serving).
 	tripwire := &damagedLexFake{damage: true}
-	h3 := &CorpusHandle{key: key, collection: emptyMemoryCollection(t), lexical: tripwire}
-	svc.mu.Lock()
-	svc.current.corpus = h3
-	svc.mu.Unlock()
+	reattachDamageFixture(t, f, svc)
+	bindCorpusLexical(t, svc, key, tripwire)
 
 	res, err := svc.HybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid})
 	if err != nil {
@@ -424,7 +421,7 @@ func TestHybridSearch_SecondCorpusDamageTripsFuse(t *testing.T) {
 	// The trip froze the fuse: no further quarantine of any store ran for
 	// the excluded leg, and the corpus binding stays bound.
 	svc.mu.RLock()
-	attached := svc.current.corpus == h3
+	attached := svc.current.corpus != nil && svc.current.corpus.key == key
 	streak = svc.current.corpusLexDamageStreak.Load()
 	svc.mu.RUnlock()
 	if !attached {
@@ -460,6 +457,7 @@ func TestHybridSearch_SecondOverlayDamageTripsFuse(t *testing.T) {
 	if err := svc.SwitchBranch(ctx, rootKey); err != nil {
 		t.Fatalf("re-opening the overlay after quarantine #1: %v", err)
 	}
+	svc.SetReady(true)
 
 	// Damage #2: the rebuilt store damages again — the fuse trips.
 	d2 := &damagedLexFake{damage: true}
@@ -492,6 +490,7 @@ func TestHybridSearch_SecondOverlayDamageTripsFuse(t *testing.T) {
 	if err := svc.SwitchBranch(ctx, rootKey); err != nil {
 		t.Fatalf("re-opening the overlay after the trip: %v", err)
 	}
+	svc.SetReady(true)
 	tripwire := &damagedLexFake{damage: true}
 	bindOverlayLexical(t, svc, tripwire)
 
@@ -578,7 +577,7 @@ func TestHybridSearch_DualLegDamageHealsBothStoresInOneVerdict(t *testing.T) {
 // nothing.
 func TestHybridSearch_HealthyLegQueryResetsDamageStreak(t *testing.T) {
 	t.Run("corpus", func(t *testing.T) {
-		_, svc, key, _ := attachDamageFixture(t)
+		f, svc, key, _ := attachDamageFixture(t)
 		ctx := context.Background()
 
 		// Damage #1: quarantine #1, streak 1, fuse intact.
@@ -596,10 +595,8 @@ func TestHybridSearch_HealthyLegQueryResetsDamageStreak(t *testing.T) {
 		// The rebuild lands: a HEALTHY corpus leg serves a query — the
 		// streak must reset to zero.
 		healthy := &damagedLexFake{}
-		h2 := &CorpusHandle{key: key, collection: emptyMemoryCollection(t), lexical: healthy}
-		svc.mu.Lock()
-		svc.current.corpus = h2
-		svc.mu.Unlock()
+		reattachDamageFixture(t, f, svc)
+		bindCorpusLexical(t, svc, key, healthy)
 
 		res, err := svc.HybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid})
 		if err != nil {
@@ -667,6 +664,7 @@ func TestHybridSearch_HealthyLegQueryResetsDamageStreak(t *testing.T) {
 		if err := svc.SwitchBranch(ctx, rootKey); err != nil {
 			t.Fatalf("re-opening the overlay store: %v", err)
 		}
+		svc.SetReady(true)
 		svc.mu.RLock()
 		streak = svc.current.overlayLexDamageStreak.Load()
 		svc.mu.RUnlock()
@@ -790,6 +788,7 @@ func TestHybridSearch_ConcurrentOverlayObserversBurnOneStrike(t *testing.T) {
 	if err := svc.SwitchBranch(ctx, rootKey); err != nil {
 		t.Fatalf("re-opening the overlay after quarantine #1: %v", err)
 	}
+	svc.SetReady(true)
 	bindOverlayLexical(t, svc, &damagedLexFake{damage: true})
 	_, err3 := svc.hybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}, true)
 	if !errors.Is(err3, lexical.ErrSegmentDamaged) {
@@ -811,7 +810,7 @@ func TestHybridSearch_ConcurrentOverlayObserversBurnOneStrike(t *testing.T) {
 // corpus handle the state no longer binds (the first heal's quarantine
 // released it) and must not burn the second strike.
 func TestHybridSearch_ConcurrentCorpusObserversBurnOneStrike(t *testing.T) {
-	_, svc, key, _ := attachDamageFixture(t)
+	f, svc, key, _ := attachDamageFixture(t)
 	ctx := context.Background()
 
 	bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
@@ -853,10 +852,8 @@ func TestHybridSearch_ConcurrentCorpusObserversBurnOneStrike(t *testing.T) {
 	}
 
 	// The rebuilt corpus (a fresh handle) that damages again trips the fuse.
-	h2 := &CorpusHandle{key: key, collection: emptyMemoryCollection(t), lexical: &damagedLexFake{damage: true}}
-	svc.mu.Lock()
-	svc.current.corpus = h2
-	svc.mu.Unlock()
+	reattachDamageFixture(t, f, svc)
+	bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
 	_, err3 := svc.hybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeHybrid}, true)
 	if !errors.Is(err3, lexical.ErrSegmentDamaged) {
 		t.Fatalf("the rebuilt corpus's damage must fail with the sentinel, got %v", err3)
@@ -868,5 +865,201 @@ func TestHybridSearch_ConcurrentCorpusObserversBurnOneStrike(t *testing.T) {
 	}
 	if !strings.Contains(svc.SearchLegHealth().CorpusReason, lexical.ErrSegmentDamaged.Error()) {
 		t.Errorf("the trip reason must name the damage cause, got %q", svc.SearchLegHealth().CorpusReason)
+	}
+}
+
+func TestSearchRepair_StaleVerdictCannotRemoveRebuiltStores(t *testing.T) {
+	for _, scope := range []QuarantineScope{QuarantineCorpusStore, QuarantineOverlayStore} {
+		t.Run(scope.String(), func(t *testing.T) {
+			f, svc, key, rootKey := attachDamageFixture(t)
+			ctx := t.Context()
+			var lex lexical.Index
+			if scope == QuarantineOverlayStore {
+				lex = svc.GetLexical()
+			}
+			svc.mu.RLock()
+			verdict := svc.damagedLegErr(scope, scope.String(), lexical.ErrSegmentDamaged, lex)
+			svc.mu.RUnlock()
+			svc.healDamagedLeg(ctx, verdict)
+			reattachDamageFixture(t, f, svc)
+			_, corpusPath, _ := assertNativeCorpusShape(t, f, key)
+			svc.healDamagedLeg(ctx, verdict)
+			if !svc.IsReady() || !svc.CorpusAttached() || !pathExists(corpusPath) || !pathExists(branchRootPath(f.storage, rootKey)) {
+				t.Fatal("late verdict removed or detached a healthy replacement")
+			}
+		})
+	}
+}
+
+func TestSearchRepair_NoWaitReturnsBeforeLeaseAndSurvivesCancellation(t *testing.T) {
+	f, svc, key, _ := attachDamageFixture(t)
+	_, snapLex, _ := assertNativeCorpusShape(t, f, key)
+	bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
+	svc.mu.RLock()
+	cs := svc.current.corpus.store
+	svc.mu.RUnlock()
+	if started, _ := cs.beginBuild(key); !started {
+		t.Fatal("fixture did not acquire the lease")
+	}
+	var once sync.Once
+	release := func() { once.Do(func() { cs.endBuild(key, nil) }) }
+	t.Cleanup(release)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.HybridSearchNoWait(ctx, SearchOptions{Query: "corpus", Mode: ModeLexical})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, lexical.ErrSegmentDamaged) {
+			t.Fatalf("search error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("fail-fast search waited for the build lease")
+	}
+	cancel()
+	// Remove only the completion marker, simulating a lease that settled
+	// without publishing a replacement.
+	svc.mu.RLock()
+	gen := svc.current.corpus.generation
+	svc.mu.RUnlock()
+	unpublishSnapshotTable(gen, key)
+	release()
+	svc.repairWG.Wait()
+	if pathExists(snapLex) || svc.CorpusAttached() {
+		t.Fatal("request cancellation prevented repair of the observed generation")
+	}
+}
+
+func TestSearchRepair_RetiredCorpusIsNotReissued(t *testing.T) {
+	f, svc, key, _ := attachDamageFixture(t)
+	fp, dims := svc.EmbeddingEra()
+	cs := svc.current.corpus.store
+	bindCorpusLexical(t, svc, key, &damagedLexFake{damage: true})
+	second, err := cs.open(t.Context(), key, fakeEmbeddingFunc(), fp, dims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var release sync.Once
+	t.Cleanup(func() { release.Do(second.Release) })
+	if _, err := svc.HybridSearch(t.Context(), SearchOptions{Query: "corpus", Mode: ModeLexical}); !errors.Is(err, lexical.ErrSegmentDamaged) {
+		t.Fatalf("search error: %v", err)
+	}
+	if third, err := cs.open(t.Context(), key, fakeEmbeddingFunc(), fp, dims); err == nil {
+		third.Release()
+		t.Fatal("registry reissued a quarantined corpus while a reader still held it")
+	}
+	release.Do(second.Release)
+	reattachDamageFixture(t, f, svc)
+	if svc.current.corpus == second {
+		t.Fatal("registry reused the retired generation after reattach")
+	}
+}
+
+func TestSearchRepair_PreflightSkipsFailedCorpusCount(t *testing.T) {
+	_, svc, key, _ := attachDamageFixture(t)
+	cause := errors.New("test corpus count failure")
+	corpus := &damagedLexFake{countErr: cause, plainErr: errors.New("ineligible corpus queried")}
+	bindCorpusLexical(t, svc, key, corpus)
+	svc.mu.Lock()
+	svc.current.overlayLexDisabled.Store(true)
+	svc.mu.Unlock()
+	if _, err := svc.HybridSearch(t.Context(), SearchOptions{Query: "corpus", Mode: ModeLexical}); !errors.Is(err, cause) {
+		t.Fatalf("lexical-only lost Count cause: %v", err)
+	}
+	bindOverlayLexical(t, svc, &damagedLexFake{})
+	svc.mu.Lock()
+	svc.current.overlayLexDisabled.Store(false)
+	svc.current.overlayLexDamageStreak.Store(1)
+	svc.mu.Unlock()
+	for _, mode := range []SearchMode{ModeLexical, ModeHybrid} {
+		if _, err := svc.HybridSearch(t.Context(), SearchOptions{Query: "corpus", Mode: mode}); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		if corpus.queries() != 0 {
+			t.Fatalf("%s queried an ineligible corpus leg", mode)
+		}
+		if svc.current.overlayLexDamageStreak.Load() != 0 {
+			t.Fatalf("%s did not reset the healthy overlay's streak", mode)
+		}
+	}
+}
+
+func TestSearchRepair_BothLegsClassifiedInEachLexicalMode(t *testing.T) {
+	for _, countDamage := range []bool{false, true} {
+		for _, mode := range []SearchMode{ModeLexical, ModeHybrid} {
+			t.Run(fmt.Sprintf("%s/count=%t", mode, countDamage), func(t *testing.T) {
+				f, svc, key, rootKey := attachDamageFixture(t)
+				_, snapLex, _ := assertNativeCorpusShape(t, f, key)
+				bindCorpusLexical(t, svc, key, &damagedLexFake{damage: !countDamage, countDamage: countDamage})
+				bindOverlayLexical(t, svc, &damagedLexFake{damage: !countDamage, countDamage: countDamage})
+				res, err := svc.HybridSearch(t.Context(), SearchOptions{Query: "corpus", Mode: mode})
+				var verdict *damagedLegError
+				if !errors.As(err, &verdict) || len(verdict.legs) != 2 || res != nil {
+					t.Fatalf("wanted two damage causes and no results, got %v / %v", err, res)
+				}
+				if pathExists(snapLex) || pathExists(branchRootPath(f.storage, rootKey)) {
+					t.Fatal("one of the two damaged stores survived quarantine")
+				}
+			})
+		}
+	}
+}
+
+func TestSearchRepair_SameKeyRepublishedCorpusSurvives(t *testing.T) {
+	f, svc, key, _ := attachDamageFixture(t)
+	gen, snapLex, _ := assertNativeCorpusShape(t, f, key)
+	svc.mu.RLock()
+	verdict := svc.damagedLegErr(QuarantineCorpusStore, "corpus-lexical", lexical.ErrSegmentDamaged, nil)
+	svc.mu.RUnlock()
+	_, marker := snapshotTablePaths(snapshotDir(gen, key))
+	contents, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(marker+".replacement", contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(marker+".replacement", marker); err != nil {
+		t.Fatal(err)
+	}
+	svc.healDamagedLeg(t.Context(), verdict)
+	if !pathExists(marker) || !pathExists(snapLex) || !svc.CorpusAttached() {
+		t.Fatal("late verdict removed a new publication of the same snapshot")
+	}
+}
+
+func TestSearchStatus_FuseFollowsLogicalSnapshot(t *testing.T) {
+	_, svc, key, rootKey := attachDamageFixture(t)
+	svc.mu.Lock()
+	ps := svc.current
+	ps.corpusLexDamageStreak.Store(legFuseLimit)
+	ps.corpusLexFuseReason = "test fuse reason"
+	ps.corpusLexDisabled.Store(true)
+	svc.publishIndexAvailabilityLocked()
+	ps.selectLexicalFuses(rootKey, "other-snapshot")
+	svc.publishIndexAvailabilityLocked()
+	other := svc.SearchStatus()
+	ps.selectLexicalFuses(rootKey, key)
+	svc.publishIndexAvailabilityLocked()
+	svc.mu.Unlock()
+	if other.Legs.CorpusDisabled || other.Legs.CorpusReason != "" {
+		t.Fatalf("new snapshot inherited prior fuse: %+v", other.Legs)
+	}
+	got := make(chan SearchStatusSnapshot, 1)
+	svc.mu.Lock()
+	go func() { got <- svc.SearchStatus() }()
+	select {
+	case st := <-got:
+		svc.mu.Unlock()
+		if !st.Legs.CorpusDisabled || st.Legs.CorpusReason != "test fuse reason" {
+			t.Fatalf("returning to the same snapshot lost its fuse: %+v", st.Legs)
+		}
+	case <-time.After(5 * time.Second):
+		svc.mu.Unlock()
+		<-got
+		t.Fatal("status blocked on the service write lock")
 	}
 }

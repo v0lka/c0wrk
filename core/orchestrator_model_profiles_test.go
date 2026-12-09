@@ -438,7 +438,7 @@ func TestApplyModelProfilesToolFilter_CompactsDescriptions(t *testing.T) {
 // #agent mention threaded into the context (enrichAgentContext →
 // WithUserAgents), the WHOLE delegation lifecycle survives the filter even
 // though none of it is pinned, protected, or MCP-sourced — `delegate` plus
-// the tools its own result and the sp4rk finish guard name (cancel,
+// the tools its own result and the finish guard names (cancel,
 // wait_for_one/wait_for_all, read_step_output). The "## Requested Subagents"
 // directive and the delegate result must never reference a tool the model
 // cannot call. The call mirrors the production wiring in HandleMessage's task

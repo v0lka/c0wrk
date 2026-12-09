@@ -1,10 +1,12 @@
 package subagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -207,6 +209,87 @@ func TestRunSubAgent_Paused(t *testing.T) {
 	}
 }
 
+func TestRunSubAgent_TerminalCallbackPanicPreservesResult(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		caller     agent.LLMCaller
+		pause      bool
+		wantErr    error
+		wantOutput string
+		wantEvent  string
+	}{
+		{
+			name:       "success",
+			caller:     &mockLLMCaller{responses: []*llm.ChatResponse{llmResponseFinish("done", "output")}},
+			wantOutput: "output",
+			wantEvent:  "complete",
+		},
+		{
+			name:      "execution panic",
+			caller:    panickingLLMCaller{},
+			wantErr:   errors.New("subagent step_1 panicked: boom"),
+			wantEvent: "complete",
+		},
+		{
+			name:      "pause",
+			caller:    &mockLLMCaller{},
+			pause:     true,
+			wantErr:   agent.ErrPaused,
+			wantEvent: "paused",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			exec := newExecutorDefaultHITL(tc.caller, newMockToolExecutor(), &mockTokenCounter{}, 10, nil, false, agent.ToolResultBudget{}, defaultCircuitBreakerConfig)
+			exec.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+			if tc.pause {
+				exec.SetPauseChecker(func(context.Context) bool { return true })
+			}
+			events := &panickingTerminalEvents{}
+			ch := RunSubAgent(t.Context(), "step_1", exec, newMockContextManager(), nil, "task", "", events, nil)
+			result, ok := <-ch
+			if !ok || result.StepID != "step_1" || result.Output != tc.wantOutput {
+				t.Fatalf("result = %+v (received=%v), want step_1 with output %q", result, ok, tc.wantOutput)
+			}
+			if tc.pause {
+				if !errors.Is(result.Error, tc.wantErr) {
+					t.Errorf("result error = %v, want %v", result.Error, tc.wantErr)
+				}
+			} else if (result.Error == nil) != (tc.wantErr == nil) ||
+				(result.Error != nil && tc.wantErr != nil && result.Error.Error() != tc.wantErr.Error()) {
+				t.Errorf("result error = %v, want %v", result.Error, tc.wantErr)
+			}
+			if extra, ok := <-ch; ok {
+				t.Fatalf("unexpected second result: %+v", extra)
+			}
+			if len(events.terminal) != 1 || events.terminal[0] != tc.wantEvent {
+				t.Errorf("terminal callback attempts = %v, want [%s]", events.terminal, tc.wantEvent)
+			}
+			if got := strings.Count(logs.String(), `level=ERROR msg="subagent terminal callback panicked" step_id=step_1`); got != 1 {
+				t.Errorf("terminal callback panic logged %d times, want 1", got)
+			}
+			if strings.Contains(logs.String(), "terminal callback failed") {
+				t.Error("terminal callback panic payload must not appear in logs")
+			}
+		})
+	}
+}
+
+type panickingTerminalEvents struct {
+	agent.NoopEvents
+	terminal []string
+}
+
+func (e *panickingTerminalEvents) SubAgentComplete(string, bool, time.Duration, string) {
+	e.terminal = append(e.terminal, "complete")
+	panic("terminal callback failed")
+}
+
+func (e *panickingTerminalEvents) SubAgentPaused(string, time.Duration) {
+	e.terminal = append(e.terminal, "paused")
+	panic("terminal callback failed")
+}
+
 func TestRunSubAgent_LLMError(t *testing.T) {
 	mockLLM := &mockLLMCaller{
 		errors: []error{errors.New("llm failed")},
@@ -373,52 +456,81 @@ func TestRunSubAgentsParallel_MixedResults(t *testing.T) {
 	}
 }
 
-// peakConcurrencyCaller is a shared LLMCaller that records the peak number of
-// simultaneous calls and parks each call on a release gate, making the
-// observation deterministic: every arrived call signals on `entered`
-// (buffered, so a worker never blocks on the signal) and then parks on
-// `release`; armRelease closes the gate once the expected cohort has arrived,
-// so exactly that many calls are in flight simultaneously. Each subagent
-// performs exactly one call, so peak in-flight calls == peak concurrent
-// subagents (and, since a subagent only calls the LLM once it has acquired a
-// running slot, it also equals the peak SubAgentLaunch event rate).
+// peakConcurrencyCaller holds each LLM call until the test observes the cohort.
 type peakConcurrencyCaller struct {
-	entered   chan struct{} // one signal per arrived call (buffered: never blocks a worker)
-	release   chan struct{} // closed once the expected cohort is in flight
+	entered   chan struct{}
+	release   chan struct{}
 	active    int32
 	maxActive int32
 }
 
-func newPeakConcurrencyCaller() *peakConcurrencyCaller {
+func newPeakConcurrencyCaller(tasks int) *peakConcurrencyCaller {
 	return &peakConcurrencyCaller{
-		entered: make(chan struct{}, 64),
+		entered: make(chan struct{}, tasks),
 		release: make(chan struct{}),
 	}
 }
 
-// armRelease closes the release gate once cohort calls have arrived. It runs
-// on its own goroutine because RunSubAgentsParallel blocks the caller.
-func (m *peakConcurrencyCaller) armRelease(cohort int) {
-	go func() {
-		for i := 0; i < cohort; i++ {
-			<-m.entered
-		}
-		close(m.release)
-	}()
-}
-
-func (m *peakConcurrencyCaller) Call(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+func (m *peakConcurrencyCaller) Call(ctx context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
 	cur := atomic.AddInt32(&m.active, 1)
+	defer atomic.AddInt32(&m.active, -1)
 	for {
 		prev := atomic.LoadInt32(&m.maxActive)
 		if cur <= prev || atomic.CompareAndSwapInt32(&m.maxActive, prev, cur) {
 			break
 		}
 	}
-	m.entered <- struct{}{}
-	<-m.release // hold the running slot until the expected cohort is observed
-	atomic.AddInt32(&m.active, -1)
-	return llmResponseFinish("done", "ok"), nil
+	select {
+	case m.entered <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case <-m.release:
+		return llmResponseFinish("done", "ok"), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func runPeakConcurrencyTasks(t *testing.T, caller *peakConcurrencyCaller, agents []SubAgentTask, cohort int, opts ...RunSubAgentsParallelOption) []agent.SubAgentResult {
+	t.Helper()
+	const watchdog = 5 * time.Second
+	ctx, cancel := context.WithCancel(t.Context())
+	release := sync.OnceFunc(func() { close(caller.release) })
+	var results []agent.SubAgentResult
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		release()
+		select {
+		case <-done:
+		case <-time.After(watchdog):
+			t.Error("subagent workers did not exit after cancellation and release")
+		}
+	})
+	go func() {
+		defer close(done)
+		results = RunSubAgentsParallel(ctx, agents, opts...)
+	}()
+
+	timer := time.NewTimer(watchdog)
+	defer timer.Stop()
+	for arrived := 0; arrived < cohort; arrived++ {
+		select {
+		case <-caller.entered:
+		case <-timer.C:
+			t.Fatalf("only %d of %d subagents reached the barrier (peak in-flight calls: %d)", arrived, cohort, atomic.LoadInt32(&caller.maxActive))
+		}
+	}
+	release()
+	select {
+	case <-done:
+		return results
+	case <-time.After(watchdog):
+		t.Fatal("subagent workers did not finish after release")
+		return nil
+	}
 }
 
 // peakTaskSet builds n subagent tasks whose single LLM call shares one
@@ -447,9 +559,8 @@ func TestRunSubAgentsParallel_MaxParallelSubagents(t *testing.T) {
 
 	t.Run("cap binds concurrency", func(t *testing.T) {
 		const limit = 3
-		caller := newPeakConcurrencyCaller()
-		caller.armRelease(limit)
-		results := RunSubAgentsParallel(context.Background(), peakTaskSet(tasks, caller), WithMaxParallelSubagents(limit))
+		caller := newPeakConcurrencyCaller(tasks)
+		results := runPeakConcurrencyTasks(t, caller, peakTaskSet(tasks, caller), limit, WithMaxParallelSubagents(limit))
 
 		if len(results) != tasks {
 			t.Fatalf("got %d results, want %d", len(results), tasks)
@@ -468,9 +579,8 @@ func TestRunSubAgentsParallel_MaxParallelSubagents(t *testing.T) {
 	})
 
 	t.Run("no cap is unbounded", func(t *testing.T) {
-		caller := newPeakConcurrencyCaller()
-		caller.armRelease(tasks)
-		results := RunSubAgentsParallel(context.Background(), peakTaskSet(tasks, caller))
+		caller := newPeakConcurrencyCaller(tasks)
+		results := runPeakConcurrencyTasks(t, caller, peakTaskSet(tasks, caller), tasks)
 		if len(results) != tasks {
 			t.Fatalf("got %d results, want %d", len(results), tasks)
 		}
@@ -541,14 +651,13 @@ func TestRunSubAgentsParallel_PeakEventRateBounded(t *testing.T) {
 	)
 
 	events := &concurrencyGaugeEvents{}
-	caller := newPeakConcurrencyCaller()
-	caller.armRelease(limit)
+	caller := newPeakConcurrencyCaller(tasks)
 	agents := peakTaskSet(tasks, caller)
 	for i := range agents {
 		agents[i].Emitter = events
 	}
 
-	results := RunSubAgentsParallel(context.Background(), agents, WithMaxParallelSubagents(limit))
+	results := runPeakConcurrencyTasks(t, caller, agents, limit, WithMaxParallelSubagents(limit))
 	if len(results) != tasks {
 		t.Fatalf("got %d results, want %d", len(results), tasks)
 	}

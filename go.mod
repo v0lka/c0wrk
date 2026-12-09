@@ -19,7 +19,7 @@ require (
 	github.com/philippgille/chromem-go v0.7.0
 	github.com/shirou/gopsutil/v4 v4.26.8
 	github.com/sugarme/tokenizer v0.3.0
-	github.com/v0lka/fl1nt v0.1.0
+	github.com/v0lka/fl1nt v0.2.1-0.20261207230515-5359b0a37f2d
 	github.com/wailsapp/wails/v2 v2.16.0
 	github.com/yalue/onnxruntime_go v1.29.0
 	github.com/zalando/go-keyring v0.2.6
@@ -109,7 +109,7 @@ require (
 	github.com/tklauser/go-sysconf v0.3.16 // indirect
 	github.com/tklauser/numcpus v0.11.0 // indirect
 	github.com/tkrajina/go-reflector v0.5.8 // indirect
-	github.com/v0lka/flowsh v0.9.1 // indirect
+	github.com/v0lka/flowsh v0.9.2 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
 	github.com/valyala/fasttemplate v1.2.2 // indirect
 	github.com/wailsapp/go-webview2 v1.0.22 // indirect

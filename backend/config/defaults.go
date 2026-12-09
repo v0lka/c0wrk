@@ -98,8 +98,8 @@ func ApplyDefaults(cfg *Config) {
 		cfg.Agents.MaxParallelSubagents = 4
 	}
 
-	// LLM retry defaults — kept in sync with the sp4rk Router defaults
-	// (sp4rk/llm/router.go); they cover transient failures (429/502/503/529, blips).
+	// LLM retry defaults — kept in sync with the fl1nt/llm Router defaults
+	// (fl1nt/llm/router.go); they cover transient failures (429/502/503/529, blips).
 	if cfg.LLM.Retry.MaxRetries == 0 {
 		cfg.LLM.Retry.MaxRetries = 3
 	}
@@ -193,7 +193,7 @@ func ApplyDefaults(cfg *Config) {
 	if cfg.Executor.Compaction.SafetyMarginPercent == 0 {
 		cfg.Executor.Compaction.SafetyMarginPercent = 5
 	}
-	// Forecast seeds left unset: core resolves sp4rk's conservative defaults
+	// Forecast seeds left unset: core resolves fl1nt/memory's conservative defaults
 	// (0.3 / 0.15 / 0.3); applying here would double-default and blur an
 	// explicit "0" (invalid ratio) vs "unset".
 
@@ -245,7 +245,7 @@ func ApplyDefaults(cfg *Config) {
 		// K-step quantum for eviction/pruning boundaries: between boundaries
 		// consecutive requests share a byte-stable prefix, so provider prompt
 		// caches stop being invalidated every turn. 1 = legacy per-step
-		// advance (sp4rk treats every value <= 1 that way); negatives are
+		// advance (the executor treats every value <= 1 that way); negatives are
 		// meaningless and normalize to the default.
 		cfg.Executor.HistoryMutation.CohortSize = 5
 	}
@@ -400,11 +400,11 @@ func ApplyDefaults(cfg *Config) {
 		cfg.Timeouts.ToolCallTimeout = intPtr(300)
 	}
 	// The ceiling's exempt tool-name set is left nil when absent: nil
-	// threads nil-guarded to sp4rk, which applies its OWN built-in exempt
+	// threads nil-guarded to fl1nt/agent, which applies its OWN built-in exempt
 	// set at execution time (agent/tool_watchdog.go) — no drift, and never
 	// frozen into config.yaml on a first save. An explicit list is passed
 	// through verbatim ("no exemptions" = explicit empty) — but the three
-	// wait tools stay exempt unconditionally regardless (sp4rk's
+	// wait tools stay exempt unconditionally regardless (fl1nt/agent's
 	// alwaysExemptWaitTools): a replacement can only add exemptions, never
 	// remove the waits'.
 	if cfg.Timeouts.WebFetchTimeout == 0 {

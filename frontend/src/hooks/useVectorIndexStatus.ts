@@ -2,72 +2,131 @@ import { useEffect } from 'react'
 import { subscribe } from '@/api/runtime'
 import { getVectorIndexStatus } from '@/api/vector'
 import { useProjectStore } from '@/stores/projectStore'
+import { useSessionStore } from '@/stores/sessionStore'
 import { useVectorIndexStore } from '@/stores/vectorIndexStore'
-import { isVectorIndexPayload } from '@/types/events'
+import { isVectorIndexPayload, isVectorStatusInvalidation } from '@/types/events'
 import { logger } from '@/lib/logger'
 
-/**
- * Keeps `vectorIndexStore.status` truthful for the whole app lifetime.
- *
- * Why a seed is required: the store's default is `idle`, and before this hook
- * it was ONLY ever filled by `vector_index:status` push events. The backend
- * emits those while a pass runs (and for No Project / init failure), but it
- * emits nothing for an already-built index when a project is restored at
- * startup — so the status bar rendered nothing at all (IndexingStatus hides
- * itself on the `idle` default) and the vector search panel claimed
- * "Select a project to search" while a project WAS selected.
- *
- * The getter `GetVectorIndexStatus` already reports the truthful state
- * (ready / indexing / reindexing / loading / unavailable) for the active
- * project, and is cheap (an in-memory snapshot). It is fetched on mount,
- * whenever the active project changes, and again once the backend signals
- * readiness — the mount fetch can land before `backend:ready`.
- *
- * The push subscription stays alongside it so live progress still streams in.
- */
-export function useVectorIndexStatus(): void {
-  const activeProjectId = useProjectStore((s) => s.activeProjectId)
+const PUSH_REFRESH_DELAY_MS = 100
+const ACTION_ACK_TIMEOUT_MS = 2_000
 
+let requestRefresh: (() => Promise<void>) | undefined
+
+export async function refreshVectorIndexStatusAfterAction(): Promise<void> {
+  await requestRefresh?.()
+}
+
+/** Seeds and refreshes the status; see specs/domains/frontend/loading-states.md. */
+export function useVectorIndexStatus(): void {
   useEffect(() => {
     let cancelled = false
+    let revision = 0
+    let focusGeneration = 0
+    let reading = false
+    let pendingGeneration: number | undefined
+    let pendingReadyGeneration: number | undefined
+    let pendingLifecycle = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // A read already in flight cannot acknowledge a completed action.
+    const actionWaiters = new Map<() => void, number>()
+
+    const supersedeRead = () => {
+      if (!reading) return
+      revision++
+      reading = false
+    }
+
+    const scheduleRefresh = () => {
+      if (cancelled || reading || timer !== undefined) return
+      if (!pendingLifecycle && pendingGeneration === undefined && actionWaiters.size === 0) return
+      timer = setTimeout(() => {
+        timer = undefined
+        if (pendingLifecycle || pendingGeneration !== undefined || actionWaiters.size > 0) void refresh()
+      }, PUSH_REFRESH_DELAY_MS)
+    }
 
     const refresh = async (): Promise<void> => {
+      clearTimeout(timer)
+      timer = undefined
+      const requestedRevision = ++revision
+      const isCurrent = () => !cancelled && requestedRevision === revision
+      reading = true
+      const readyGeneration = pendingReadyGeneration
+      pendingGeneration = undefined
+      pendingReadyGeneration = undefined
+      pendingLifecycle = false
       try {
         const status = await getVectorIndexStatus()
-        if (cancelled) return
-        if (!isVectorIndexPayload(status)) return
-        useVectorIndexStore.getState().setStatus(status)
+        if (!isCurrent() || !isVectorIndexPayload(status)) return
+        const generation = status.focus_generation ?? 0
+        if (generation < focusGeneration) return
+        focusGeneration = generation
+        if (pendingGeneration !== undefined && pendingGeneration < generation) {
+          pendingGeneration = undefined
+        }
+        useVectorIndexStore.getState().setStatus(status, status.state === 'ready' && generation === readyGeneration)
       } catch (err) {
-        // Backend not ready yet (or no manager wired): the push event / the
-        // next project change re-seeds this. Never surface as an app error.
-        logger.debug('[vector] initial index status fetch failed:', err)
+        if (isCurrent()) logger.debug('[vector] index status fetch failed:', err)
+      } finally {
+        if (isCurrent()) {
+          for (const [settle, minimumRevision] of actionWaiters) {
+            if (requestedRevision >= minimumRevision) settle()
+          }
+          reading = false
+          scheduleRefresh()
+        }
       }
     }
 
+    requestRefresh = () => new Promise<void>((resolve) => {
+      const settle = () => {
+        clearTimeout(deadline)
+        actionWaiters.delete(settle)
+        resolve()
+      }
+      const deadline = setTimeout(() => {
+        settle()
+        if (actionWaiters.size === 0) supersedeRead()
+        scheduleRefresh()
+      }, ACTION_ACK_TIMEOUT_MS)
+      actionWaiters.set(settle, revision + 1)
+      scheduleRefresh()
+    })
+
+    const unsubscribeStatus = subscribe('vector_index:status', (data: unknown) => {
+      if (cancelled || (!isVectorStatusInvalidation(data) && !isVectorIndexPayload(data))) return
+      const generation = data.focus_generation
+      if (generation !== undefined) {
+        if (generation < focusGeneration) return
+        if (generation > focusGeneration) supersedeRead()
+        focusGeneration = generation
+        pendingGeneration = generation
+      } else {
+        pendingLifecycle = true
+      }
+      if ('state' in data && data.state === 'ready') {
+        pendingReadyGeneration = Math.max(pendingReadyGeneration ?? 0, generation ?? 0)
+      }
+      scheduleRefresh()
+    })
+    const unsubscribeReady = subscribe('backend:ready', () => { void refresh() })
+    const unsubscribeProject = useProjectStore.subscribe((current, previous) => {
+      if (current.activeProjectId !== previous.activeProjectId) void refresh()
+    })
+    const unsubscribeSession = useSessionStore.subscribe((current, previous) => {
+      if (current.activeSessionId !== previous.activeSessionId) void refresh()
+    })
     void refresh()
 
     return () => {
       cancelled = true
+      requestRefresh = undefined
+      for (const settle of actionWaiters.keys()) settle()
+      clearTimeout(timer)
+      unsubscribeSession()
+      unsubscribeProject()
+      unsubscribeReady()
+      unsubscribeStatus()
     }
-  }, [activeProjectId])
-
-  useEffect(() => {
-    return subscribe('backend:ready', () => {
-      void getVectorIndexStatus()
-        .then((status) => {
-          if (!isVectorIndexPayload(status)) return
-          useVectorIndexStore.getState().setStatus(status)
-        })
-        .catch((err: unknown) => {
-          logger.debug('[vector] index status refresh on backend:ready failed:', err)
-        })
-    })
-  }, [])
-
-  useEffect(() => {
-    return subscribe('vector_index:status', (data: unknown) => {
-      if (!isVectorIndexPayload(data)) return
-      useVectorIndexStore.getState().setStatus(data)
-    })
   }, [])
 }

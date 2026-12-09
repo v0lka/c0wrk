@@ -489,7 +489,7 @@ func resolveEmbeddedModelMetadata(t *testing.T, cfg *Config) llm.ModelMetadata {
 //     touches context_window only) and stays AUTHORITATIVE in the registry the
 //     router is built from;
 //   - with no family authored — the shape SyncEmbeddedProvider itself writes —
-//     the effective family comes from the sp4rk catalog ("qwen" for the Bonsai
+//     the effective family comes from the fl1nt/llm catalog ("qwen" for the Bonsai
 //     checkpoint), not from DetectFamily's "default" fallback. c0wrk never
 //     spells the family out, so a catalog correction needs no c0wrk change.
 func TestSyncEmbeddedProviderFamilyResolution(t *testing.T) {
@@ -536,7 +536,7 @@ func TestSyncEmbeddedProviderFamilyResolution(t *testing.T) {
 
 		meta := resolveEmbeddedModelMetadata(t, cfg)
 		if meta.Family != "qwen" {
-			t.Errorf("resolved family = %q, want qwen from the sp4rk catalog", meta.Family)
+			t.Errorf("resolved family = %q, want qwen from the fl1nt/llm catalog", meta.Family)
 		}
 		if meta.ContextWindow != 32768 {
 			t.Errorf("resolved context_window = %d, want the override's 32768 to win over the catalog", meta.ContextWindow)

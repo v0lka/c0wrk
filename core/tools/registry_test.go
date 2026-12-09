@@ -1026,7 +1026,7 @@ func newMockJudgerTool(name string, allow bool, reasoning string) *mockJudgerToo
 // newMockHardJudgerTool builds a judger tool whose outcome is a HARD
 // security-control trigger (command blacklist / SSRF posture). The code is
 // the typed classification the Smart Approve backstop keys off — mirrors the
-// real generators in sp4rk/tools/builtins.
+// real generators in fl1nt/tools/builtins.
 func newMockHardJudgerTool(name, reasoning string, code sdktools.JudgeReasonCode) *mockJudgerTool {
 	tool := newMockJudgerTool(name, false, reasoning)
 	tool.outcome.Severity = sdktools.JudgeSeverityHard
@@ -2224,7 +2224,7 @@ func TestSmartApprove_UserConfirmFlow(t *testing.T) {
 		{name: "strict allow executes without UI", mode: AutonomyModeAssisted, judgeResponse: "VERDICT: ALLOW\nREASON: safe and relevant", setJudge: true, wantJudgeCalls: 1},
 		{name: "strict deny terminates without UI or execution", mode: AutonomyModeAssisted, judgeResponse: "VERDICT: DENY\nREASON: destructive write to a system path", setJudge: true, wantJudgeCalls: 1, wantResultError: true},
 		{name: "strict confirm uses manual UI", mode: AutonomyModeAssisted, judgeResponse: "VERDICT: CONFIRM\nREASON: destructive operation", setJudge: true, wantConfirm: true, wantDisableJudge: true, wantJudgeCalls: 1},
-		// wantJudgeCalls 3: the unified sp4rk nudge loop retries an unparseable
+		// wantJudgeCalls 3: the unified oneshot nudge loop retries an unparseable
 		// response twice (two nudges, three attempts) before failing safe to
 		// CONFIRM.
 		{name: "unparseable uses manual UI", mode: AutonomyModeAssisted, judgeResponse: "probably fine", setJudge: true, wantConfirm: true, wantDisableJudge: true, wantJudgeCalls: 3},
@@ -2608,7 +2608,7 @@ func TestSilentMode_ToolConfirm_Terminals(t *testing.T) {
 		{
 			name: "judge unparseable auto-denies",
 			mode: SilentToolConfirmJudge, judgeResponse: "probably fine", setJudge: true,
-			// 3 calls: the unified sp4rk nudge loop retries an unparseable
+			// 3 calls: the unified oneshot nudge loop retries an unparseable
 			// response twice (two nudges, three attempts) before the
 			// fail-closed CONFIRM.
 			wantErr: true, wantJudgeCalls: 3,

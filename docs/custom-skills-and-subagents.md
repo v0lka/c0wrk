@@ -834,7 +834,7 @@ The two mechanisms compose naturally. Common patterns:
 - `specs/decisions/021-subagents.md` — Subagent Profiles, `/agent` mentions, plan-step targeting.
 - `specs/decisions/037-agent-profile-skills.md` — profile-required skills and inheritance.
 - `specs/decisions/076-unified-slash-mentions.md` — one `/` trigger for skills and subagents, collision-qualified syntax, `#` removal.
-- `specs/decisions/006-skills-mcp-layer.md` — skills (and MCP) live in sp4rk.
+- `specs/decisions/006-skills-mcp-layer.md` — the skills/MCP layering decision. fl1nt provides the reusable skill and MCP gateway packages; c0wrk wires them into the app.
 - `specs/decisions/024-group-policies.md` — capability-group policies; skills grant no permissions.
 - `specs/domains/orchestration/delegation.md` and `…/conductor.md` — the delegation pipeline and prompt assembly.
 - `specs/domains/research.md` — the built-in research methodology and its seeded pack.

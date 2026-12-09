@@ -124,7 +124,7 @@ export function SpecsHeader({
   isLoading = false,
 }: {
   status: SpecsStatus
-  /** Detected frameworks (the selector's list); rendered only when >1. */
+  /** Selectable frameworks; the selector renders only when more than one can be chosen. */
   frameworks: SDDFramework[]
   /** The selection to render — the operator's intent, pending switches
    *  included. */

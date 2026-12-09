@@ -37,6 +37,19 @@ var deniedMethods = map[string]string{
 	// is running — an OS-wide exfiltration channel. Mirrored UIs paste via
 	// the browser's own clipboard access instead.
 	"PasteFromClipboard": "host clipboard content is not exposed to the browser (OS-level exfiltration surface)",
+
+	// ExportSessionToFile writes the session archive to an arbitrary
+	// caller-named path with O_TRUNC. The desktop flow resolves that path
+	// through the native save dialog — the user's consent gate — and the
+	// browser has no equivalent: over the web transport the method is a
+	// path-taking file-overwrite primitive running with the app user's
+	// permissions (SECURITY.md ASI04). ImportSessionArchive stays exposed —
+	// its ADR-143 trade-off is append-only into app-managed directories;
+	// export keeps its consent gate desktop-side. InspectSessionArchive
+	// stays exposed with it: the path-taking but read-only manifest probe
+	// leaks only "is this path a valid session archive" (a low-value oracle,
+	// and the import dialog needs it over the web surface too).
+	"ExportSessionToFile": "arbitrary-path file writes are not exposed to the browser (the native save dialog is the consent gate)",
 }
 
 // DefaultDenylist returns a copy of the web-transport denylist (method →
@@ -97,10 +110,29 @@ func bodyLimitFor(method string) int64 {
 	return maxBodyBytes
 }
 
+// baseWriter unwraps a response-writer middleware chain down to the
+// server's own writer. http.MaxBytesReader signals an oversize body via a
+// DIRECT type assertion to an interface carrying the unexported method
+// requestTooLarge() — only the server's concrete *http.response satisfies
+// it, so handing it a wrapper (even one with Unwrap) silently drops the
+// close-after-reply flag: the 413 stays correct, but the server drains up
+// to maxPostHandlerReadBytes of the oversize body and reuses the
+// connection instead of closing it. Unwrap down before every
+// MaxBytesReader call.
+func baseWriter(w http.ResponseWriter) http.ResponseWriter {
+	for {
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return w
+		}
+		w = u.Unwrap()
+	}
+}
+
 // readAllLimited reads the request body under the given limit via
 // http.MaxBytesReader; an oversize body is reported as errBodyTooLarge.
 func readAllLimited(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	r.Body = http.MaxBytesReader(baseWriter(w), r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		var mbe *http.MaxBytesError
@@ -155,8 +187,16 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("method %q expects %d argument(s), got %d", method, mt.NumIn(), len(rawArgs)))
 		return
 	}
+	// json.Unmarshal accepts null into a string without setting it.
+	// Keep the Specs string contract local; see specs/contracts/desktop-frontend.md.
+	specsRPC := method == "GetSpecsStatus" || method == "SetActiveSDD"
 	args := make([]reflect.Value, len(rawArgs))
 	for i, raw := range rawArgs {
+		if specsRPC && string(raw) == "null" {
+			writeJSONError(w, http.StatusBadRequest,
+				fmt.Sprintf("argument %d of %q: expected a JSON string", i+1, method))
+			return
+		}
 		ptr := reflect.New(mt.In(i))
 		if err := json.Unmarshal(raw, ptr.Interface()); err != nil {
 			writeJSONError(w, http.StatusBadRequest,
@@ -249,13 +289,15 @@ func (s *Server) Dispatchable(method string) bool {
 }
 
 // recoverWrap turns any panic in the wrapped handler into a 500 envelope.
-// It wraps every route (outermost) so injected middleware and the static
-// handler are covered too; JSON handlers write only after all fallible
-// work, so a pre-write panic lands cleanly in the envelope. Panics are
-// logged with the stack, never with request bodies (secrets such as login
-// tokens).
-func (s *Server) recoverWrap(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// It wraps every route so injected middleware and the static handler are
+// covered too; on the gzip routes it sits INSIDE gzipHandlerFunc, so a
+// panic's 500 flows through the wrapper (identity) instead of landing in a
+// response done() has already committed as an implicit 200. JSON handlers
+// write only after all fallible work, so a pre-write panic lands cleanly in
+// the envelope. Panics are logged with the stack, never with request bodies
+// (secrets such as login tokens).
+func (s *Server) recoverWrap(next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if p := recover(); p != nil {
 				s.log.Error("webaccess: handler panic",
@@ -265,5 +307,5 @@ func (s *Server) recoverWrap(next http.Handler) http.Handler {
 			}
 		}()
 		next.ServeHTTP(w, r)
-	})
+	}
 }

@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The former Responses adapter ownership in Context is provenance. The adapter now lives in `fl1nt/llm`; the strict-schema behavior and the host’s schema correction remain applicable.
+
 ## Context
 
 [Issue #263](https://github.com/v0lka/c0wrk/issues/263) reports that the ChatGPT Responses API rejects the entire request when the `ask_user` schema contains an untyped option-level `recommended` property. The Responses adapter in sp4rk uses strict function calling and makes every declared property required. ADR-133 declared the option-level key solely to give misplaced arguments a tailored validation error.
