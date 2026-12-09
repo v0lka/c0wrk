@@ -110,10 +110,29 @@ func bodyLimitFor(method string) int64 {
 	return maxBodyBytes
 }
 
+// baseWriter unwraps a response-writer middleware chain down to the
+// server's own writer. http.MaxBytesReader signals an oversize body via a
+// DIRECT type assertion to an interface carrying the unexported method
+// requestTooLarge() — only the server's concrete *http.response satisfies
+// it, so handing it a wrapper (even one with Unwrap) silently drops the
+// close-after-reply flag: the 413 stays correct, but the server drains up
+// to maxPostHandlerReadBytes of the oversize body and reuses the
+// connection instead of closing it. Unwrap down before every
+// MaxBytesReader call.
+func baseWriter(w http.ResponseWriter) http.ResponseWriter {
+	for {
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return w
+		}
+		w = u.Unwrap()
+	}
+}
+
 // readAllLimited reads the request body under the given limit via
 // http.MaxBytesReader; an oversize body is reported as errBodyTooLarge.
 func readAllLimited(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	r.Body = http.MaxBytesReader(baseWriter(w), r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		var mbe *http.MaxBytesError
