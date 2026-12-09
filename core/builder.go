@@ -128,6 +128,12 @@ type OrchestratorBuilder struct {
 	// (SetSubscriptionTokenSource); without it cached routers run signed-out. Guarded by b.mu.
 	subscriptionAuth BuilderSubscriptionAuthConfig
 
+	// providerKeyResolver: builder-level provider-credential seam (SetProviderKeyResolver)
+	// — the per-request source static-key router entries follow, so a Settings key change
+	// reaches routers this builder already built, live sessions included. nil = build-time
+	// keys ride unchanged. Guarded by b.mu.
+	providerKeyResolver ProviderKeyResolver
+
 	// askUserFunc is the ask_user callback supplied at construction, retained so a runtime
 	// silent-mode toggle can re-register live/nil (reconcileAskUser) without a restart.
 	askUserFunc tools.AskUserFunc
@@ -1931,6 +1937,7 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 		pc := cfg.LLM.ProviderConfigs[name]
 		providers = append(providers, providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, embedded, budget, subscription, cfg.ExpandEnvVars, b.log(), b))
 	}
+	providers = b.attachProviderKeyFollowers(providers, overrides)
 
 	// Model Profiles context-management override: keeps the router's token
 	// budget in sync with the executor tightening applied in Build.
