@@ -439,8 +439,13 @@ func TestStaticGzipCacheAndRange(t *testing.T) {
 	if ce := header.Get("Content-Encoding"); ce != "gzip" {
 		t.Fatalf("Content-Encoding = %q, want gzip", ce)
 	}
-	if ct := header.Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
-		t.Errorf("Content-Type = %q, want text/javascript", ct)
+	// mime.TypeByExtension(".js") is environment-sourced: the builtin
+	// table serves text/javascript on Linux/macOS, the Windows registry
+	// application/javascript. RFC 9239 siblings — browsers treat them
+	// identically and the compressibility gate accepts both.
+	ct := header.Get("Content-Type")
+	if !strings.HasPrefix(ct, "text/javascript") && !strings.HasPrefix(ct, "application/javascript") {
+		t.Errorf("Content-Type = %q, want a JavaScript media type", ct)
 	}
 	if vary := header.Get("Vary"); !strings.Contains(vary, "Accept-Encoding") {
 		t.Errorf("Vary = %q, want Accept-Encoding", vary)
