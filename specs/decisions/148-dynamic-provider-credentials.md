@@ -1,4 +1,4 @@
-# ADR-143: Static Provider API Keys Follow Settings Changes Without a Restart
+# ADR-148: Static Provider API Keys Follow Settings Changes Without a Restart
 
 ## Status
 

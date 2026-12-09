@@ -659,7 +659,7 @@ func TestPublishProviderCredentialsExpandsEnvVars(t *testing.T) {
 // provider shadowing a fixed one (a user openai_compatible record named
 // "anthropic") must resolve to the same winning record on both sides —
 // otherwise the follower's per-request key and the entry's build-time key
-// would silently drift apart (ADR-143).
+// would silently drift apart (ADR-148).
 func TestProviderCredentialSnapshotMatchesEntryConfig(t *testing.T) {
 	f, _, _, app := newTestAPIWithApp(t)
 	f.configMu.Lock()
