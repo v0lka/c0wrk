@@ -652,6 +652,40 @@ func TestPublishProviderCredentialsExpandsEnvVars(t *testing.T) {
 	}
 }
 
+// TestProviderCredentialSnapshotMatchesEntryConfig pins the name-collision
+// contract behind the follower: the credential snapshot and the builder
+// entries derive from the SAME GetAllProviderConfigs iteration, so a custom
+// provider shadowing a fixed one (a user openai_compatible record named
+// "anthropic") must resolve to the same winning record on both sides —
+// otherwise the follower's per-request key and the entry's build-time key
+// would silently drift apart (ADR-143).
+func TestProviderCredentialSnapshotMatchesEntryConfig(t *testing.T) {
+	f, _, _, app := newTestAPIWithApp(t)
+	f.configMu.Lock()
+	f.config.LLM.Anthropic.APIKey = "fixed-anthropic-key"
+	f.config.LLM.Anthropic.Models = []string{"claude-x"}
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"anthropic": {Models: []string{"qwen3-6"}, APIKey: "custom-shadow-key"},
+		"lmstudio":  {Models: []string{"qwen3-6"}, APIKey: "lm-key"},
+	}
+	f.configMu.Unlock()
+
+	app.publishProviderCredentials(f.config)
+	bc := ToBuilderConfig(f.config, nil)
+
+	snapKey, ok := app.providerCredentialResolver("anthropic")
+	entryKey := bc.LLM.ProviderConfigs["anthropic"].APIKey
+	if !ok || snapKey != "custom-shadow-key" || entryKey != "custom-shadow-key" {
+		t.Errorf("shadowed \"anthropic\": snapshot = %q (present %t), entry = %q; both sides must resolve to the same winning record (custom-shadow-key)", snapKey, ok, entryKey)
+	}
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "lm-key" {
+		t.Errorf("unshadowed lmstudio snapshot key = %q, want lm-key", got)
+	}
+	if got := bc.LLM.ProviderConfigs["lmstudio"].APIKey; got != "lm-key" {
+		t.Errorf("unshadowed lmstudio entry key = %q, want lm-key", got)
+	}
+}
+
 // TestUpdateLLMConfig_RepublishesNetworkAutoRetryInterval pins the ADR-128
 // wiring on the Settings path: the global network-class interval rides the
 // SAME published snapshot (a nil config pointer resolves to the materialized

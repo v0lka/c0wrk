@@ -33,7 +33,7 @@ Swapping a live session's router after a save was considered and rejected: sessi
 
 `attachProviderKeyFollowers` (one call in `buildRouter`) installs the follower only on entries whose models all authenticate on a shape the follower can refresh in place:
 
-- **Google-protocol models are excluded** — the delegate authenticates via the `?key=` query parameter, which a token source cannot refresh (fl1nt drops it only when a Bearer access token resolves, and a raw API key is not a valid OAuth bearer). Eligibility resolves the protocol the way the model registry does: explicit `llm.models` override (including the local-google remap write), then the built-in catalog, then name detection — so an unlisted `gemini`-named checkpoint on a keyed entry is excluded too.
+- **Google-protocol models on an openai-typed entry are excluded** — they authenticate via the `?key=` query parameter, which a token source cannot refresh (fl1nt drops it only when a Bearer access token resolves, and a raw API key is not a valid OAuth bearer). Anthropic-typed entries dispatch every model on the anthropic wire — fl1nt's delegation runs openai→anthropic only — so a `gemini`-named model on one still refreshes through the `x-api-key` shape and stays eligible. Eligibility resolves the protocol the way the model registry does at Resolve time: the explicit `llm.models` override (including the local-google remap write) matched case-insensitively — the registry lowercases override keys at construction and resolves by the lowercased id — then the built-in catalog, then name detection; so an unlisted `gemini`-named checkpoint on a keyed openai-typed entry is excluded too. The registry's runtime-entry, fuzzy and network tiers are not approximated: a model resolvable only through them rides name detection.
 - **Anthropic-protocol models on an openai-typed entry are excluded** — those dispatch through the co-located Anthropic delegate (e.g. a gateway serving Claude on an OpenAI-compatible entry), where a Bearer access token would replace the delegate's `x-api-key` credential and break auth. Anthropic-typed entries keep all their models eligible (the `x-api-key` refresh shape).
 
 Excluded entries keep their build-time keys; their keys update through the existing paths (next `RebuildRouter`, new session) as before. This is a documented limitation, not a regression.
@@ -58,6 +58,6 @@ Positive:
 Negative (accepted):
 
 - Follower entries run without in-SDK retries (see Decision §4); operators relying on the SDK's silent transport-level retries now depend on the router's retry configuration.
-- Keyed entries with google-protocol or delegated-anthropic models still need a rebuild/new session to observe a key change (excluded from the follower by design).
+- Keyed openai-typed entries with google-protocol or delegated-anthropic models still need a rebuild/new session to observe a key change (excluded from the follower by design); anthropic-typed entries are always covered.
 - One extra atomic load + map lookup per outgoing LLM request on follower entries — immeasurable next to a network round-trip.
 - The credential snapshot lives in process memory alongside the config it mirrors; it never reaches logs, events or RPC results, and is published only through the same trust boundary that already holds the keys.

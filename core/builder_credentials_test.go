@@ -131,6 +131,8 @@ func TestAttachProviderKeyFollowersRules(t *testing.T) {
 		{Name: "claudedetect", ProviderType: "openai", APIKey: "k", Models: []string{"unlisted-claude-proxy"}},
 		{Name: "anthro", ProviderType: "anthropic", APIKey: "k", Models: []string{"claude-via-anthro"}},
 		{Name: "remapped", ProviderType: "openai", APIKey: "k", Models: []string{"remapped-local"}},
+		{Name: "gemcase", ProviderType: "openai", APIKey: "k", Models: []string{"GEMINI-PINNED"}},
+		{Name: "anthrogem", ProviderType: "anthropic", APIKey: "k", Models: []string{"unlisted-gemini-checkpoint"}},
 	}
 	got := b.attachProviderKeyFollowers(entries, overrides)
 
@@ -150,6 +152,12 @@ func TestAttachProviderKeyFollowersRules(t *testing.T) {
 	}
 	if _, ok := got[8].TokenSource.(*dynamicAPIKeySource); !ok {
 		t.Errorf("remapped google-checkpoint entry source = %v, want a dynamicAPIKeySource (chat_completions wire)", got[8].TokenSource)
+	}
+	if got[9].TokenSource != nil {
+		t.Errorf("cased google override entry source = %v; tier-1 parity must exclude it (the registry resolves overrides case-insensitively)", got[9].TokenSource)
+	}
+	if _, ok := got[10].TokenSource.(*dynamicAPIKeySource); !ok {
+		t.Errorf("anthropic-typed google-named entry source = %v, want a dynamicAPIKeySource (x-api-key dispatch wire)", got[10].TokenSource)
 	}
 
 	noSeam := newSubscriptionRouterBuilder()
@@ -245,5 +253,41 @@ func TestEntrySupportsDynamicKeyRefreshTiers(t *testing.T) {
 	}
 	if !entrySupportsDynamicKeyRefresh((&llm.ProviderEntry{ProviderType: "anthropic", Models: []string{"claude-3"}}), overrides) {
 		t.Error("anthropic-typed entries refresh via x-api-key and stay eligible")
+	}
+	// An anthropic-typed entry dispatches every model on the anthropic wire
+	// (delegation runs openai→anthropic only), so the google exclusion is
+	// scoped to openai-typed entries.
+	if !entrySupportsDynamicKeyRefresh((&llm.ProviderEntry{ProviderType: "anthropic", Models: []string{"unlisted-gemini-checkpoint"}}), overrides) {
+		t.Error("google-named model on an anthropic-typed entry must stay eligible (x-api-key dispatch wire)")
+	}
+	// Tier-1 parity: the registry resolves overrides case-insensitively, so a
+	// cased model id must hit the same override — exclusion and eligibility
+	// alike.
+	if !entrySupportsDynamicKeyRefresh(entry("EXPLICIT"), overrides) {
+		t.Error("cased override hit must keep the entry refreshable (registry tier-1 parity)")
+	}
+	if entrySupportsDynamicKeyRefresh(entry("EXPLICIT", "unlisted-gemini-checkpoint"), overrides) {
+		t.Error("cased override hit + google-named model must still exclude (registry tier-1 parity)")
+	}
+}
+
+// TestEffectiveModelProtocolCaseParity pins tier-1 registry parity: the model
+// registry lowercases llm.models keys at construction and resolves by the
+// lowercased id, so an override must be found whatever the casing split
+// between the config key and the entry's model name.
+func TestEffectiveModelProtocolCaseParity(t *testing.T) {
+	overrides := map[string]llm.ModelMetadata{
+		"gemini-pinned":  {Protocol: llm.ProtocolGoogle},
+		"Remapped-Local": {Protocol: llm.ProtocolChatCompletions},
+	}
+	for model, want := range map[string]llm.APIProtocol{
+		"gemini-pinned":  llm.ProtocolGoogle,
+		"GEMINI-PINNED":  llm.ProtocolGoogle,
+		"remapped-local": llm.ProtocolChatCompletions,
+		"REMAPPED-LOCAL": llm.ProtocolChatCompletions,
+	} {
+		if got := effectiveModelProtocol(model, overrides); got != want {
+			t.Errorf("effectiveModelProtocol(%q) = %v, want %v", model, got, want)
+		}
 	}
 }
