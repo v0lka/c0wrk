@@ -7,6 +7,7 @@ import {
   isOverflowing,
   nextTabLeft,
   prevTabLeft,
+  revealSpanLeft,
 } from './tabStripScroll'
 import type { StripMetrics, TabSpan } from './tabStripScroll'
 
@@ -127,6 +128,47 @@ describe('tabStripScroll — prevTabLeft (left edge)', () => {
   it('is a no-op when no tab is clipped at the left edge', () => {
     expect(prevTabLeft(metrics(0, clientWidth, scrollWidth), fourTabs)).toBe(0)
     expect(prevTabLeft(metrics(150, clientWidth, scrollWidth), [])).toBe(150)
+  })
+})
+
+describe('tabStripScroll — revealSpanLeft (one specific tab)', () => {
+  // Viewport [scrollLeft, scrollLeft + 100) over the same four tabs.
+  const m = (scrollLeft: number): StripMetrics => metrics(scrollLeft, clientWidth, scrollWidth)
+
+  it('is a no-op when the tab is already fully visible', () => {
+    // Tab [90,170) inside the viewport [70,170): nothing is clipped, so the
+    // strip must not move (no re-centre, no jump).
+    expect(revealSpanLeft(m(70), fourTabs[1]!)).toBe(70)
+    expect(revealSpanLeft(m(0), fourTabs[0]!)).toBe(0)
+  })
+
+  it('aligns a tab clipped at the right edge with that edge', () => {
+    // Viewport [0,100) clips [90,170): 170 - 100 = 70.
+    expect(revealSpanLeft(m(0), fourTabs[1]!)).toBe(70)
+  })
+
+  it('aligns a tab clipped at the left edge with that edge', () => {
+    // Viewport [170,270) hides the start of [90,170): align it at 90.
+    expect(revealSpanLeft(m(170), fourTabs[1]!)).toBe(90)
+  })
+
+  it('settles a tab wider than the viewport on its end edge', () => {
+    // A span that cannot fit is never fully revealed: the right-align rule
+    // wins while its start is in view, and its start edge once it is clipped
+    // at the left.
+    const wide: TabSpan = { start: 40, end: 340 }
+    expect(revealSpanLeft(m(0), wide)).toBe(240)
+    expect(revealSpanLeft(m(100), wide)).toBe(40)
+  })
+
+  it('reveals the last tab of an exactly fitting strip without moving', () => {
+    const fitting = metrics(0, 300, 300)
+    const spans: TabSpan[] = [
+      { start: 0, end: 100 },
+      { start: 100, end: 200 },
+      { start: 200, end: 300 },
+    ]
+    expect(revealSpanLeft(fitting, spans[2]!)).toBe(0)
   })
 })
 

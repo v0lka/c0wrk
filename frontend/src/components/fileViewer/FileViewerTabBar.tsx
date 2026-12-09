@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { X, ChevronDown, PanelRightClose, PanelRightOpen, Pin, PinOff, FlaskConical, History } from "lucide-react";
 import { useFileViewerStore } from "@/stores/fileViewerStore";
 import { RESEARCH_TAB_PATH } from "@/stores/researchStore";
@@ -14,6 +14,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { fileNameFromPath } from "@/lib/fileViewerUtils";
+import { revealSpanLeft } from "@/lib/tabStripScroll";
+import { getUiZoomFactor } from "@/stores/uiScaleStore";
 import { FileViewerTabContextMenu } from "./FileViewerTabContextMenu";
 
 interface FileViewerTabBarProps {
@@ -75,18 +77,64 @@ export function FileViewerTabBar({ onToggleCollapse, collapsed }: FileViewerTabB
     return () => el.removeEventListener("wheel", onWheel);
   }, [hasTabs]);
 
-  const scrollToTab = useCallback((path: string) => {
-    const el = tabsRef.current?.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(path)}"]`);
-    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // Reveal one tab inside the horizontally scrolled strip, with the minimal
+  // scroll delta that unclips it. The maths is done against the scroller
+  // itself rather than `scrollIntoView`: the viewer sits inside the app shell,
+  // so an into-view call can also drag ancestor scroll containers (the chat
+  // area) around. A tab that is already fully visible is left alone — the
+  // strip never re-centres or jumps. Compared by raw `data-file-path` (no
+  // `CSS.escape` round-trip) since the value is an arbitrary filesystem path.
+  const revealTab = useCallback((path: string) => {
+    const scroller = tabsRef.current;
+    if (!scroller) return;
+    const el = Array.from(scroller.querySelectorAll<HTMLElement>("[data-file-path]")).find(
+      (tab) => tab.dataset.filePath === path,
+    );
+    if (!el) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const tabRect = el.getBoundingClientRect();
+    // Layout-less environments (jsdom) report zero rects — writing scrollLeft
+    // from them would only produce noise.
+    if (tabRect.width === 0) return;
+    // getBoundingClientRect() reports VISUAL px (layout × zoom — the UI Scale
+    // applies CSS `zoom` on <html>) while scrollLeft/clientWidth are LAYOUT px,
+    // so every measured rect is divided by the factor before it is combined
+    // with the scroller's own scroll offset; identity at 100 %. See
+    // specs/domains/frontend/ui-scale.md — the coordinate model.
+    const zoom = getUiZoomFactor();
+    const tabLeft = (tabRect.left - scrollerRect.left) / zoom + scroller.scrollLeft;
+    scroller.scrollLeft = revealSpanLeft(
+      {
+        scrollLeft: scroller.scrollLeft,
+        clientWidth: scroller.clientWidth,
+        scrollWidth: scroller.scrollWidth,
+      },
+      { start: tabLeft, end: tabLeft + tabRect.width / zoom },
+    );
   }, []);
 
   const handleTabClick = useCallback(
     (path: string) => {
       setActiveFile(path);
-      scrollToTab(path);
+      // Re-clicking the tab that is ALREADY active changes no store value, so
+      // the activation effect below would not fire — reveal explicitly.
+      revealTab(path);
     },
-    [setActiveFile, scrollToTab],
+    [setActiveFile, revealTab],
   );
+
+  // Activation frequently moves the pointer with no pointer interaction on
+  // the strip at all: a chat link, the file tree, the all-files dropdown, a
+  // restored project's tabs. A freshly opened tab is also APPENDED past the
+  // right edge. Either way the strip has to follow the active tab itself, so
+  // the reveal is keyed on `activeFile`, not on a click. Layout timing, not a
+  // post-paint `useEffect`, so a just-opened tab is never painted off-screen
+  // for a frame. It also runs on mount, which is what re-reveals the active
+  // tab after a collapsed-then-expanded viewer remounts this bar.
+  useLayoutEffect(() => {
+    if (activeFile === null) return;
+    revealTab(activeFile);
+  }, [activeFile, revealTab]);
 
   // Middle-click closes the tab — browser-native semantics, so the user
   // doesn't have to aim at the 12px close X. `onAuxClick` fires for non-
