@@ -122,6 +122,14 @@ type Application struct {
 	// specs/decisions/134-network-retry-schedule.md.
 	autoRetryIntervals atomic.Pointer[autoRetrySnapshot]
 
+	// providerCredentials is the published provider-credential snapshot: the
+	// expanded static API key per provider name. The builder's key resolver
+	// reads it per request, so a Settings key change reaches every router the
+	// builder already built — live sessions included — without a rebuild.
+	// Immutable once stored; the pointer swap is the only synchronization.
+	// See specs/domains/llm-providers.md.
+	providerCredentials atomic.Pointer[map[string]string]
+
 	// vectorRootsPtr late-binds the per-root vector-index registry (ADR-081),
 	// which lives on FrontendAPI (constructed after the Application);
 	// registered search closures resolve it at call time and surface the
@@ -224,6 +232,13 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 		return nil, err
 	}
 	app.builder = builder
+
+	// Static provider keys resolve per request from the published snapshot, so
+	// a Settings key change reaches routers this builder already built (live
+	// sessions included) without a rebuild. Installed before any session can
+	// exist; the startup-built app-level router carries the startup keys
+	// until its next rebuild regardless (specs/domains/llm-providers.md).
+	app.builder.SetProviderKeyResolver(app.providerCredentialResolver)
 
 	// 3a. Vector search (per-root router, ADR-081): late-binds the
 	// FrontendAPI-owned registry (SetVectorRoots) and resolves the workspace
@@ -426,6 +441,7 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 	// resolve from the published snapshot.
 	// See specs/decisions/065-auto-resend-retryable-errors.md.
 	app.publishAutoRetryIntervals(cfg.Config)
+	app.publishProviderCredentials(cfg.Config)
 	manager.SetAutoRetryResolver(func(provider string) int {
 		return app.autoRetryIntervalSnapshot()[provider]
 	})
@@ -779,4 +795,32 @@ func (a *Application) networkAutoRetryIntervalSnapshot() int {
 		return p.networkInterval
 	}
 	return 0
+}
+
+// publishProviderCredentials rebuilds and stores the atomic provider→expanded-key
+// snapshot — at Application construction and after every committed LLM config
+// mutation (a failed persist republishes the restored state on the same route).
+// Keys expand at publish time with the same ${VAR} rule the router build uses.
+// See specs/domains/llm-providers.md.
+func (a *Application) publishProviderCredentials(cfg *config.Config) {
+	keys := make(map[string]string)
+	if cfg != nil {
+		for _, provider := range cfg.LLM.GetAllProviderConfigs() {
+			if key := config.ExpandEnvVars(provider.APIKey); key != "" {
+				keys[provider.Name] = key
+			}
+		}
+	}
+	a.providerCredentials.Store(&keys)
+}
+
+// providerCredentialResolver adapts the published snapshot to the builder's
+// key-resolver contract: an unknown provider yields ("", false), so that
+// entry's build-time key keeps riding (empty values are never stored).
+func (a *Application) providerCredentialResolver(provider string) (string, bool) {
+	if p := a.providerCredentials.Load(); p != nil {
+		key, ok := (*p)[provider]
+		return key, ok
+	}
+	return "", false
 }

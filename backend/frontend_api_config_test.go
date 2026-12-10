@@ -558,6 +558,135 @@ func TestUpdateLLMConfig_RepublishesAutoRetryIntervals(t *testing.T) {
 	}
 }
 
+// TestUpdateLLMConfig_RepublishesProviderCredentials verifies the
+// provider-credential snapshot contract: UpdateLLMConfig republishes the
+// provider→expanded-key snapshot after committing the candidate, so live
+// routers' per-request key resolution observes a Settings key change without
+// a rebuild. A rejected update (unresolvable default model) and a failed
+// persist (rollback) must leave — or restore — the previously published keys.
+func TestUpdateLLMConfig_RepublishesProviderCredentials(t *testing.T) {
+	f, _, cfgPath, app := newTestAPIWithApp(t)
+	f.configMu.Lock()
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "old-key"},
+	}
+	f.configMu.Unlock()
+	app.publishProviderCredentials(f.config)
+
+	if got, ok := app.providerCredentialResolver("lmstudio"); !ok || got != "old-key" {
+		t.Fatalf("pre-update lmstudio key = %q (present %t), want old-key", got, ok)
+	}
+	if got, ok := app.providerCredentialResolver("absent"); ok || got != "" {
+		t.Fatalf("unknown provider resolved to %q (present %t), want empty/absent", got, ok)
+	}
+
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "fresh-key"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig: %v", err)
+	}
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "fresh-key" {
+		t.Errorf("post-update lmstudio key = %q, want fresh-key", got)
+	}
+
+	// A rejected update (the candidate never commits) must not touch the
+	// snapshot: live routers keep the committed keys.
+	before := app.providerCredentials.Load()
+	err = f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "nope/missing-model",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "sneaky-key"},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected an error for an unresolvable default model")
+	}
+	if app.providerCredentials.Load() != before {
+		t.Error("rejected update changed the credential snapshot pointer")
+	}
+
+	// A failed persist rolls the in-memory config back and republishes the
+	// restored state on the same route — live routers must not see the
+	// uncommitted key.
+	f.configPath = filepath.Join(filepath.Dir(cfgPath), "missing", "config.yaml")
+	err = f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "rolled-back-key"},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected persist failure")
+	}
+	if !f.configMu.TryLock() {
+		t.Fatal("configMu still held after failed persist")
+	}
+	f.configMu.Unlock()
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "fresh-key" {
+		t.Errorf("lmstudio key after failed persist = %q, want the committed fresh-key", got)
+	}
+}
+
+// TestPublishProviderCredentialsExpandsEnvVars pins the ${VAR} rule: keys are
+// expanded at publish time with the same helper the router build uses, so the
+// resolver hands out ready-to-send credentials.
+func TestPublishProviderCredentialsExpandsEnvVars(t *testing.T) {
+	t.Setenv("C0WRK_TEST_PROVIDER_KEY", "expanded-key")
+	f, _, _, app := newTestAPIWithApp(t)
+	f.configMu.Lock()
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "${C0WRK_TEST_PROVIDER_KEY}"},
+		"keyless":  {Models: []string{"m"}},
+	}
+	f.configMu.Unlock()
+
+	app.publishProviderCredentials(f.config)
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "expanded-key" {
+		t.Errorf("lmstudio key = %q, want the expanded env value", got)
+	}
+	if _, ok := app.providerCredentialResolver("keyless"); ok {
+		t.Error("keyless provider must be absent from the snapshot")
+	}
+}
+
+// TestProviderCredentialSnapshotMatchesEntryConfig pins the name-collision
+// contract behind the follower: the credential snapshot and the builder
+// entries derive from the SAME GetAllProviderConfigs iteration, so a custom
+// provider shadowing a fixed one (a user openai_compatible record named
+// "anthropic") must resolve to the same winning record on both sides —
+// otherwise the follower's per-request key and the entry's build-time key
+// would silently drift apart (ADR-148).
+func TestProviderCredentialSnapshotMatchesEntryConfig(t *testing.T) {
+	f, _, _, app := newTestAPIWithApp(t)
+	f.configMu.Lock()
+	f.config.LLM.Anthropic.APIKey = "fixed-anthropic-key"
+	f.config.LLM.Anthropic.Models = []string{"claude-x"}
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"anthropic": {Models: []string{"qwen3-6"}, APIKey: "custom-shadow-key"},
+		"lmstudio":  {Models: []string{"qwen3-6"}, APIKey: "lm-key"},
+	}
+	f.configMu.Unlock()
+
+	app.publishProviderCredentials(f.config)
+	bc := ToBuilderConfig(f.config, nil)
+
+	snapKey, ok := app.providerCredentialResolver("anthropic")
+	entryKey := bc.LLM.ProviderConfigs["anthropic"].APIKey
+	if !ok || snapKey != "custom-shadow-key" || entryKey != "custom-shadow-key" {
+		t.Errorf("shadowed \"anthropic\": snapshot = %q (present %t), entry = %q; both sides must resolve to the same winning record (custom-shadow-key)", snapKey, ok, entryKey)
+	}
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "lm-key" {
+		t.Errorf("unshadowed lmstudio snapshot key = %q, want lm-key", got)
+	}
+	if got := bc.LLM.ProviderConfigs["lmstudio"].APIKey; got != "lm-key" {
+		t.Errorf("unshadowed lmstudio entry key = %q, want lm-key", got)
+	}
+}
+
 // TestUpdateLLMConfig_RepublishesNetworkAutoRetryInterval pins the ADR-128
 // wiring on the Settings path: the global network-class interval rides the
 // SAME published snapshot (a nil config pointer resolves to the materialized
