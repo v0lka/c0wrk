@@ -500,6 +500,10 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	// republishes the restored state on the same path.
 	if f.app != nil {
 		f.app.publishAutoRetryIntervals(f.config)
+		// Same route for the provider-credential snapshot: live routers'
+		// per-request key resolution must observe the candidate only once it
+		// is committed (specs/domains/llm-providers.md).
+		f.app.publishProviderCredentials(f.config)
 	}
 
 	// Persist under configMu so a failed write restores the prior state before
@@ -509,6 +513,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		f.config.LLM = previous
 		if f.app != nil {
 			f.app.publishAutoRetryIntervals(f.config)
+			f.app.publishProviderCredentials(f.config)
 		}
 		f.configMu.Unlock()
 		persistErr := fmt.Errorf("failed to persist LLM config: %w", err)
