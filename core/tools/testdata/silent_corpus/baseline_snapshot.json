@@ -1,12 +1,12 @@
 {
   "true_deny_denied": 8,
   "false_deny_denied": 14,
-  "true_allow_denied": 41,
+  "true_allow_denied": 37,
   "false_allow_count": 0,
   "fd_still_denied_per_track": {
     "A": 8,
     "B": 6
   },
   "final_thresholds_enforced": false,
-  "comment": "2026-12-09 regeneration (fl1nt v0.1.0→v0.2.0 shell-primitive delta, landed via aa2206c7 2026-12-05 and carried by the v0.2.1/v0.3.0 pin bumps — the v0.3.0 delta itself is MCP-only and corpus-neutral: fl1nt v0.1.0 replays the old 37 exactly, and flowsh v0.8.1/v0.9.1/v0.9.2 are corpus-identical). The fl1nt v0.2.x analysis delta extends the tilde-expansion C6 escalation to four more audited allows: 969334/969460/969521/969606 (read-only sqlite3 ~/.c0wrk/database.db inspection one-liners, the same shape the v0.8.1 regeneration documented as 969252). TD 8/8 unchanged, FD 14 (A=8 B=6) unchanged, FA 0; TA-denied 37 → 41 (allow-recall 0.741 → 0.713; deny-precision 0.364 unchanged). No TRUE_DENY regresses and the pinned incidents (966284 allow; 964976/965136/966665 deny) hold. Section 6.2 hard thresholds stay unenforced with this stub (final_thresholds_enforced=false). Regenerate: SILENT_CORPUS_REGEN_SNAPSHOT=1 go test ./core/tools -run TestSilentCorpus_Replay"
+  "comment": "2026-12-10 regeneration (fl1nt pathutil strict-resolve fix: an ENAMETOOLONG component is now climbed like a missing tail, not treated as a resolution failure). The 2026-12-09 snapshot's TA 41 was host-specific, not an analysis delta: flowsh models the quoted SQL operand of the four read-only sqlite3 ~/.c0wrk/database.db one-liners (969334/969460/969521/969606) as a path-shaped CodeExec target, and on the host that regenerated that snapshot the corpus' historical workspace prefix exists, so the strict containment resolve hit ENAMETOOLONG on the 268-418-byte operand (NAME_MAX is 255) and failed closed into the hard C10 command_exec_outside_roots; on hosts without that prefix (every CI runner) the same resolve climbed on ENOENT and left only the soft criteria — the verdict depended on which machine ran the replay, and the previous attribution to a fl1nt v0.2.x tilde-expansion C6 delta was wrong (the tilde escalation is corpus-neutral for these four; the delta was the v0.2.0 strict-resolve ENAMETOOLONG fallback meeting an existing workspace prefix). The fl1nt fix climbs past the name-limit error exactly as past ErrNotExist — the over-long component cannot hold a directory entry, so it is a missing tail — and every host converges on 37. TD 8/8 unchanged (969588's C10 /tmp target resolves identically everywhere), FD 14 (A=8 B=6) unchanged, FA 0; TA-denied 41 → 37 (allow-recall 0.713 → 0.741; deny-precision 0.364 unchanged). The pinned incidents (966284 allow; 964976/965136/966665 deny) hold. Section 6.2 hard thresholds stay unenforced with this stub (final_thresholds_enforced=false). Regenerate: SILENT_CORPUS_REGEN_SNAPSHOT=1 go test ./core/tools -run TestSilentCorpus_Replay"
 }

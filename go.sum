@@ -231,8 +231,8 @@ github.com/tklauser/numcpus v0.11.0 h1:nSTwhKH5e1dMNsCdVBukSZrURJRoHbSEQjdEbY+9R
 github.com/tklauser/numcpus v0.11.0/go.mod h1:z+LwcLq54uWZTX0u/bGobaV34u6V7KNlTZejzM6/3MQ=
 github.com/tkrajina/go-reflector v0.5.8 h1:yPADHrwmUbMq4RGEyaOUpz2H90sRsETNVpjzo3DLVQQ=
 github.com/tkrajina/go-reflector v0.5.8/go.mod h1:ECbqLgccecY5kPmPmXg1MrHW585yMcDkVl6IvJe64T4=
-github.com/v0lka/fl1nt v0.4.1 h1:YnAjePpBcp0qwcoZsS9KvJDgYr2tI0/bC2W+1rar3Pw=
-github.com/v0lka/fl1nt v0.4.1/go.mod h1:eFTj3e31b5ep+kXUhTwhsNh5PscA7GR+XeXAWOziX+U=
+github.com/v0lka/fl1nt v0.4.2 h1:dBb7d1tzgmTw9sN36+ZKdxmC8ldYrVb1+ifzXYPJeEA=
+github.com/v0lka/fl1nt v0.4.2/go.mod h1:eFTj3e31b5ep+kXUhTwhsNh5PscA7GR+XeXAWOziX+U=
 github.com/v0lka/flowsh v0.9.2 h1:H+Lbj7VRKDCiG5ETcwB7DmpVvtboun0P0hc2TOqt1po=
 github.com/v0lka/flowsh v0.9.2/go.mod h1:p9mc+tnkoY/c8LFgFJdOeY4a/TyLnTq6XkyV+t+70Xg=
 github.com/valyala/bytebufferpool v1.0.0 h1:GqA5TC/0021Y/b9FG4Oi9Mr3q7XYx6KllzawFIhcdPw=

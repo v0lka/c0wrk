@@ -19,7 +19,7 @@ require (
 	github.com/philippgille/chromem-go v0.7.0
 	github.com/shirou/gopsutil/v4 v4.26.8
 	github.com/sugarme/tokenizer v0.3.0
-	github.com/v0lka/fl1nt v0.4.1
+	github.com/v0lka/fl1nt v0.4.2
 	github.com/wailsapp/wails/v2 v2.16.0
 	github.com/yalue/onnxruntime_go v1.29.0
 	github.com/zalando/go-keyring v0.2.6
