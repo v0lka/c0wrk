@@ -40,7 +40,7 @@ func TestBuilderContractBreakerInExecutorFactories(t *testing.T) {
 		},
 	}, ExpandEnvVars: identityExpand}
 	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
-	builder, err := NewOrchestratorBuilder(cfg, nil, nil, logger)
+	builder, err := NewOrchestratorBuilder(cfg, nil, nil, nil, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

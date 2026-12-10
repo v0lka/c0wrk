@@ -178,6 +178,7 @@ describe('#32 getPendingActions per-element validation', () => {
       step_limits: null,
       plan_approvals: null,
       ask_user: [{ request_id: 'r3', questions: null }],
+      mcp_input: null,
       goal_proposals: null,
       goal_suggestions: null,
     }))
@@ -187,9 +188,31 @@ describe('#32 getPendingActions per-element validation', () => {
       step_limits: [],
       plan_approvals: [],
       ask_user: [],
+      mcp_input: [],
       goal_proposals: [],
       goal_suggestions: [],
     })
+  })
+
+  it('drops malformed mcp_input elements and keeps the well-formed ones', async () => {
+    mockApp.GetPendingActions = vi.fn(() => Promise.resolve({
+      tool_confirms: null,
+      step_limits: null,
+      plan_approvals: null,
+      ask_user: null,
+      mcp_input: [
+        { request_id: 'mi-1', server: 'weather', message: 'Which city?', schema: '{"type":"object","properties":{"city":{"type":"string"}}}' },
+        { request_id: 'mi-2', server: 'weather', message: 'no schema field' },
+        { request_id: 7, server: 'weather', message: 'x', schema: '{}' },
+        null,
+      ],
+      goal_proposals: null,
+      goal_suggestions: null,
+    }))
+    const pending = await getPendingActions('s1')
+    expect(pending!.mcp_input).toEqual([
+      { request_id: 'mi-1', server: 'weather', message: 'Which city?', schema: '{"type":"object","properties":{"city":{"type":"string"}}}' },
+    ])
   })
 })
 

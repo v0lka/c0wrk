@@ -23,8 +23,9 @@
 // the live one (open while the task runs); every earlier segment is settled
 // (collapsed, superseded-by-a-step → completed status, not interrupted).
 //
-// Unresolved pending-action panels (tool_confirm, ask_user, step_limit,
-// plan_review, goal_proposal, goal_suggestion, resume_action) are LIFTED
+// Unresolved pending-action panels (tool_confirm, ask_user, mcp_input,
+// step_limit, plan_review, goal_proposal, goal_suggestion,
+// resume_action) are LIFTED
 // out of the work region into the tail in BOTH shapes — with or without a
 // committed answer.
 // They are blocking interactive affordances, and a collapsed collapsible
@@ -74,6 +75,7 @@ export interface TurnWorkSplit {
 const ACTION_KINDS: ReadonlySet<DisplayItem['kind']> = new Set<DisplayItem['kind']>([
   'tool_confirm',
   'ask_user',
+  'mcp_input',
   'step_limit',
   'plan_review',
   'goal_proposal',

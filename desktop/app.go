@@ -84,6 +84,7 @@ type App struct {
 	// Wails event-listener infrastructure (used only in startup.go listeners)
 	pendingConfirmations   sync.Map
 	pendingAskUser         sync.Map
+	pendingMCPInput        sync.Map
 	pendingStepLimit       sync.Map
 	pendingPlanApprovals   sync.Map
 	pendingGoalProposals   sync.Map

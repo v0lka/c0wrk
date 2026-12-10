@@ -69,8 +69,14 @@ config.Config (backend/config package)
 ToBuilderConfig(cfg, modelProfilesCatalog, logger...) → core.BuilderConfig
          │
          ▼
-core.NewOrchestratorBuilder(builderCfg, askUserFunc, planApprovalFunc, logger)
+core.NewOrchestratorBuilder(builderCfg, askUserFunc, planApprovalFunc, mcpInputFunc, logger)
 ```
+
+The fourth function parameter is the MRTR elicitation seam (the desktop
+`mcp_input` bridge, `backend.ApplicationConfig.MCPInputFunc`): a function
+cannot travel through the data-only `ToBuilderConfig` conversions, so the
+builder owns it write-once at construction and snapshots it into the MCP
+gateway config ([ADR-151](../decisions/151-mrtr-elicitation-hitl.md)).
 
 All config field mapping happens in this one function. The third parameter is
 an optional variadic `logger ...*slog.Logger`: residual inconsistencies a
@@ -208,7 +214,7 @@ backend.NewApplication(ApplicationConfig)    (backend/application.go, Phase 5)
   ▼
 ToBuilderConfig(cfg, modelProfilesCatalog, logger...)   (backend/configadapter.go — see Config Adapter)
   ▼
-core.NewOrchestratorBuilder(builderCfg, askUserFunc, planApprovalFunc, logger)
+core.NewOrchestratorBuilder(builderCfg, askUserFunc, planApprovalFunc, mcpInputFunc, logger)
   ▼
 OrchestratorFactory closure → Build() per session   (see Factory Pattern)
 ```

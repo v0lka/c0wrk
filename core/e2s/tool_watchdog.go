@@ -23,13 +23,31 @@ const defaultToolWatchdogInterval = 250 * time.Millisecond
 // toolCallTimeoutExemptTools names the E2S-available tools exempt from
 // Config.ToolCallTimeout — they block inside Execute by design (on a human,
 // on blocking delegate sub-work, or — for wait — on a wall-clock timer the
-// caller asked for), so a wall clock would fail a healthy run. Deliberately
-// NOT operator-configurable: the timeouts knob covers only the
+// caller asked for), so a wall clock would fail a healthy run. MCP-sourced
+// calls join the class by SOURCE, not name (isMCPToolCall): the engine
+// bounds them with its own budgets — the human-wait budgets (the
+// elicitation budget mcp.mrtr.input_timeout and the task budget
+// mcp.tasks.timeout) sit above the ceiling at their documented defaults,
+// and the per-leg call_timeout already sits below it and bounds ordinary
+// legs. The executor's watchdog applies the same exemption.
+// Deliberately NOT operator-configurable: the timeouts knob covers only the
 // Conductor/executor loops.
 var toolCallTimeoutExemptTools = map[string]struct{}{
 	"ask_user": {},
 	"delegate": {},
 	"wait":     {},
+}
+
+// isMCPToolCall reports whether name resolves to an MCP-sourced tool (any
+// non-core source — the registry's MCP server tag; the executor's watchdog
+// applies the identical predicate via agent.ToolExecutor.GetToolSource).
+// See toolCallTimeoutExemptTools for why these calls are ceiling-exempt.
+func (l *Loop) isMCPToolCall(name string) bool {
+	if l.registry == nil {
+		return false
+	}
+	source := l.registry.ToolSource(name)
+	return source != "" && source != "core"
 }
 
 // toolCallOutcome carries the detached Registry.Execute result back to
@@ -46,8 +64,9 @@ type toolCallOutcome struct {
 // goroutine and select races completion, ctx.Done() (→ ctx.Err()), the pause
 // checker polled every l.watchdogInterval (→ ErrPaused — c0wrk pause does
 // not cancel ctx, so the poll is the only mid-call observation), and
-// Config.ToolCallTimeout (→ ErrToolTimeout; zero disables, exempt tools
-// unbounded).
+// Config.ToolCallTimeout (→ ErrToolTimeout; zero disables, exempt tools and
+// MCP-sourced calls unbounded — see toolCallTimeoutExemptTools and
+// isMCPToolCall).
 //
 // Abandoning the wait cancels only the call's child context: the tool is
 // asked to stop, never preempted — a tool past its last cancellation check
@@ -91,11 +110,11 @@ func (l *Loop) executeToolCall(ctx context.Context, name string, input json.RawM
 		tickCh = ticker.C
 	}
 
-	// The timeout arm arms only for a positive ceiling on a non-exempt tool;
-	// zero means "no timeout".
+	// The timeout arm arms only for a positive ceiling on a non-exempt,
+	// non-MCP-sourced tool; zero means "no timeout".
 	var timeoutCh <-chan time.Time
 	if l.cfg.ToolCallTimeout > 0 {
-		if _, exempt := toolCallTimeoutExemptTools[name]; !exempt {
+		if _, exempt := toolCallTimeoutExemptTools[name]; !exempt && !l.isMCPToolCall(name) {
 			timer := time.NewTimer(l.cfg.ToolCallTimeout)
 			defer timer.Stop()
 			timeoutCh = timer.C

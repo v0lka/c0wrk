@@ -27,6 +27,7 @@ const service = () => ({ kind: 'service', id: `svc-${++seq}`, variant: 'status',
 const errorItem = () => ({ kind: 'error', message: mkMsg('error', 'boom') }) as DisplayItem
 const toolConfirm = () => ({ kind: 'tool_confirm', message: mkMsg('tool_confirm', 'Allow bash?') }) as DisplayItem
 const askUser = () => ({ kind: 'ask_user', message: mkMsg('ask_user', 'Which one?') }) as DisplayItem
+const mcpInput = () => ({ kind: 'mcp_input', message: mkMsg('mcp_input', 'MCP server input') }) as DisplayItem
 const goalSuggestion = (resolved = false) => ({
   kind: 'goal_suggestion',
   message: { ...mkMsg('goal_suggestion', 'goal-shaped'), metadata: resolved ? { resolved: true, decision: 'decline' } : { resolved: false } },
@@ -114,12 +115,13 @@ describe('splitTurnWork', () => {
     const fin = assistant('Need your input.')
     const tc = toolConfirm()
     const au = askUser()
+    const mcpi = mcpInput()
     const cl = activeChecklist()
-    const { segments, tail } = splitTurnWork([u, tl, fin, tc, au, cl])
+    const { segments, tail } = splitTurnWork([u, tl, fin, tc, au, mcpi, cl])
 
     expect(segments).toHaveLength(1)
     expect(idsOf(segments[0]!.work)).toEqual(idsOf([tl]))
-    expect(idsOf(tail)).toEqual(idsOf([fin, tc, au, cl]))
+    expect(idsOf(tail)).toEqual(idsOf([fin, tc, au, mcpi, cl]))
   })
 
   it('lifts an unresolved panel out of the work region while the turn is still running (no answer yet)', () => {
@@ -136,6 +138,23 @@ describe('splitTurnWork', () => {
     expect(idsOf(segments[0]!.work)).toEqual(idsOf([tl]))
     expect(idsOf(tail)).toEqual(idsOf([tc]))
     expect(tail[0]).toBe(tc)
+  })
+
+  it('lifts an unresolved mcp_input panel out of the work region (no answer yet — the elicitation wait shape)', () => {
+    // The MRTR elicitation wait is this same shape: the agent's MCP leg
+    // asks for input mid-work with no assistant item yet, so the
+    // anchor-only split would bury the card inside the collapsible work
+    // container (its collapsed content is unmounted — unreachable exactly
+    // when the user must act on it).
+    const u = user()
+    const tl = tool()
+    const mcpi = mcpInput()
+    const { segments, tail } = splitTurnWork([u, tl, mcpi])
+
+    expect(segments).toHaveLength(1)
+    expect(idsOf(segments[0]!.work)).toEqual(idsOf([tl]))
+    expect(idsOf(tail)).toEqual(idsOf([mcpi]))
+    expect(tail[0]).toBe(mcpi)
   })
 
   it('lifts an unresolved goal_suggestion out of the work region (the gate blocks before any answer)', () => {

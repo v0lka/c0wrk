@@ -1349,6 +1349,16 @@ export interface MCPServerStatus {
   tool_count: number
   tools: string[]
   error?: string
+  /** The MCP protocol revision negotiated for the live connection
+   *  ("2026-07-28" and later = stateless era; earlier dates = initialize
+   *  era). Mirrors the backend's embedded mcp.ServerStatus.ProtocolVersion:
+   *  filled while connected, reset on every close, omitted for a server
+   *  that never completed its handshake (never-connected entries and the
+   *  config-only entries the status merge synthesizes). Informational only —
+   *  rendered as a small secondary badge beside the transport badge on the
+   *  MCP settings server card (ADR-150 Layer 2 render of the Layer 1 wire
+   *  field); an omitted field renders no badge. */
+  protocol_version?: string
   /** Configured per-context activation modes ("auto" | "manual" | "disabled";
    *  capabilities.mcp.<name>). Always set by GetMCPStatus, including on the
    *  synthetic `_gateway` startup placeholder (auto/auto). A server disabled

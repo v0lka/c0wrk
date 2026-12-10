@@ -820,3 +820,20 @@ func TestEventPersister_FlushWithoutWriterIsNoop(t *testing.T) {
 		t.Fatalf("expected 1 synchronously persisted row, got %d", len(rows))
 	}
 }
+
+// TestPersist_MCPInputTransient pins the mcp_input transient contract (like
+// tool_confirm): the prompt event is chat-visible but never persisted — the
+// resurfacing path after a reload is the GetPendingActions sweep, so
+// persisting would add one dead event_unknown-equivalent card per prompt.
+func TestEventPersister_MCPInputIsTransient(t *testing.T) {
+	store := &captureStore{}
+	p := NewEventPersister(store)
+
+	p.Persist(Event{SessionID: "s1", Type: "mcp_input", Data: MCPInputPayload{
+		RequestID: "r1", Server: "srv", Message: "City?", Schema: `{"type":"string"}`,
+	}})
+
+	if rows := store.snapshot(); len(rows) != 0 {
+		t.Fatalf("expected 0 persisted rows for mcp_input, got %d: %+v", len(rows), rows)
+	}
+}

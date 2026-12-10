@@ -1,5 +1,6 @@
 // Tests for the hitl_resolved multi-surface convergence event: every HITL
-// resolution funnel (the six response handlers plus the two shared goal
+// resolution funnel (the seven response handlers — five direct (tool_confirm,
+// ask_user, mcp_input, step_limit, plan_review) plus the two shared goal
 // resolvers) must broadcast exactly one settlement event carrying the kind,
 // the prompt id, and the EFFECTIVE (first-responder) decision, so a surface
 // that did not perform the resolution retires its card immediately and a
@@ -10,6 +11,8 @@
 package desktop
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/v0lka/c0wrk/backend"
@@ -17,6 +20,7 @@ import (
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/mcp"
 )
 
 // hitlResolvedEvents returns every flattened hitl_resolved event for sess-1
@@ -170,6 +174,156 @@ func TestHitlResolved_AskUser(t *testing.T) {
 	// The answers are agent-owned payload, not UI state: the event settles
 	// the card with an empty decision.
 	assertSingleResolved(t, a, rec, session.HitlResolvedAskUser, "au-1", "")
+}
+
+// --- mcp_input ---
+
+func TestHitlResolved_MCPInputAccept(t *testing.T) {
+	a := &App{}
+	rec := &emitRecorder{}
+	a.wailsEmit = rec.emit
+
+	ch := make(chan mcp.ElicitationAnswer, 1)
+	a.pendingMCPInput.Store("mi-1", &pendingMCPInputEntry{
+		ch:        ch,
+		sessionID: "sess-1",
+		payload:   session.MCPInputPayload{RequestID: "mi-1", Server: "weather"},
+	})
+	t.Cleanup(func() { a.pendingMCPInput.Delete("mi-1") })
+
+	a.handleMCPInputResponse(map[string]any{
+		"request_id": "mi-1",
+		"action":     "accept",
+		"content":    `{"city":"Berlin"}`,
+	}, silentLogger())
+
+	// The elicitation broadcast carries the EFFECTIVE action (unlike
+	// ask_user, whose answers are agent-owned payload): sibling surfaces
+	// retire the card and learn what the first responder chose (ADR-151
+	// decision 2).
+	assertSingleResolved(t, a, rec, session.HitlResolvedMCPInput, "mi-1", "accept")
+	resp := <-ch
+	if resp.Action != mcp.ElicitationActionAccept {
+		t.Errorf("channel action = %q, want accept", resp.Action)
+	}
+	if string(resp.Content) != `{"city":"Berlin"}` {
+		t.Errorf("channel content = %q, want the sent JSON", string(resp.Content))
+	}
+}
+
+func TestHitlResolved_MCPInputFirstResponderWins(t *testing.T) {
+	a := &App{}
+	rec := &emitRecorder{}
+	a.wailsEmit = rec.emit
+
+	ch := make(chan mcp.ElicitationAnswer, 1)
+	a.pendingMCPInput.Store("mi-2", &pendingMCPInputEntry{
+		ch:        ch,
+		sessionID: "sess-1",
+		payload:   session.MCPInputPayload{RequestID: "mi-2", Server: "weather"},
+	})
+	t.Cleanup(func() { a.pendingMCPInput.Delete("mi-2") })
+
+	// Two surfaces answer the same card: the FIRST response wins and the
+	// broadcast carries the winner's action so the losing surface converges
+	// on what actually drove the agent. The late answer finds no pending
+	// entry (delete-before-deliver) and emits nothing.
+	a.handleMCPInputResponse(map[string]any{"request_id": "mi-2", "action": "decline"}, silentLogger())
+	a.handleMCPInputResponse(map[string]any{
+		"request_id": "mi-2",
+		"action":     "accept",
+		"content":    `{"city":"Oslo"}`,
+	}, silentLogger())
+
+	events := hitlResolvedEvents(t, a, rec)
+	if len(events) != 1 {
+		t.Fatalf("got %d hitl_resolved events for two responses, want 1: %+v", len(events), events)
+	}
+	if events[0].Decision != "decline" {
+		t.Errorf("decision = %q, want the first responder's decline", events[0].Decision)
+	}
+	if resp := <-ch; resp.Action != mcp.ElicitationActionDecline {
+		t.Errorf("channel action = %q, want decline", resp.Action)
+	}
+}
+
+// TestHitlResolved_MCPInputConcurrentAnswersSettleOnce pins the
+// concurrent double-answer race the delete-as-ownership gate closes: two
+// surfaces answering the same card in the same window (both past their Load
+// before either deletes — the desktop webview and a web-access tab ride this
+// one handler) must produce exactly ONE channel delivery and ONE
+// hitl_resolved broadcast. The eager consumer mirrors the live bridge (it
+// drains the channel the moment an answer lands): under a plain
+// Delete-then-deliver the loser's buffered send would succeed into the
+// drained channel and broadcast a second decision the agent never saw; the
+// CompareAndDelete gate makes the loser return without delivering, so the
+// single-delivery/single-broadcast invariant holds for EVERY interleaving.
+func TestHitlResolved_MCPInputConcurrentAnswersSettleOnce(t *testing.T) {
+	a := &App{}
+	rec := &emitRecorder{}
+	a.wailsEmit = rec.emit
+
+	ch := make(chan mcp.ElicitationAnswer, 1)
+	a.pendingMCPInput.Store("mi-race", &pendingMCPInputEntry{
+		ch:        ch,
+		sessionID: "sess-1",
+		payload:   session.MCPInputPayload{RequestID: "mi-race", Server: "weather"},
+	})
+	t.Cleanup(func() { a.pendingMCPInput.Delete("mi-race") })
+
+	// The eager consumer: counts deliveries and exits only after a final
+	// drain, so the count is stable once both handlers have returned.
+	var delivered atomic.Int32
+	consumerDone := make(chan struct{})
+	stop := make(chan struct{})
+	go func() {
+		defer close(consumerDone)
+		for {
+			select {
+			case <-ch:
+				delivered.Add(1)
+			case <-stop:
+				for {
+					select {
+					case <-ch:
+						delivered.Add(1)
+					default:
+						return
+					}
+				}
+			}
+		}
+	}()
+
+	log := silentLogger()
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.handleMCPInputResponse(map[string]any{
+				"request_id": "mi-race",
+				"action":     "decline",
+			}, log)
+		}()
+	}
+	wg.Wait()
+	close(stop)
+	<-consumerDone
+
+	if got := delivered.Load(); got != 1 {
+		t.Fatalf("two concurrent answers delivered %d responses, want exactly 1", got)
+	}
+	events := hitlResolvedEvents(t, a, rec)
+	if len(events) != 1 {
+		t.Fatalf("got %d hitl_resolved events for two concurrent responses, want 1: %+v", len(events), events)
+	}
+	if events[0].Decision != "decline" {
+		t.Errorf("decision = %q, want the settling responder's decline", events[0].Decision)
+	}
+	if events[0].ID != "mi-race" {
+		t.Errorf("id = %q, want %q", events[0].ID, "mi-race")
+	}
 }
 
 // --- step_limit ---

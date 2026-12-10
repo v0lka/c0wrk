@@ -52,6 +52,8 @@ export function bookmarkDefaultTitle(item: DisplayItem): string {
       return collapseTitle(item.message.content) || 'Confirm tool'
     case 'ask_user':
       return collapseTitle(item.message.content) || 'Question'
+    case 'mcp_input':
+      return collapseTitle(item.message.content) || 'MCP server input'
     case 'step_limit':
       return collapseTitle(item.message.content) || 'Step limit'
     case 'resume_action':

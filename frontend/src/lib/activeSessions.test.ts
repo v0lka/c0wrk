@@ -61,7 +61,7 @@ function flags(overrides: Partial<LiveSessionFlags> = {}): LiveSessionFlags {
 }
 
 function emptyPending(): PendingActionsResponse {
-  return { tool_confirms: [], step_limits: [], plan_approvals: [], ask_user: [], goal_proposals: [], goal_suggestions: [] }
+  return { tool_confirms: [], step_limits: [], plan_approvals: [], ask_user: [], mcp_input: [], goal_proposals: [], goal_suggestions: [] }
 }
 
 describe('isLiveSession', () => {
@@ -337,6 +337,7 @@ describe('hasPendingActions', () => {
       { step_limits: [{ request_id: 'r1', current_step: 5, max_steps: 5 }] },
       { plan_approvals: [{ request_id: 'r2', plan_path: 'p', plan_content: '' }] },
       { ask_user: [{ request_id: 'r3', questions: [] }] },
+      { mcp_input: [{ request_id: 'r6', server: 'weather', message: 'Which city?', schema: '{}' }] },
       { goal_proposals: [{ request_id: 'r4', condition: 'c', verify: 'v' }] },
       { goal_suggestions: [{ request_id: 'r5', reason: 'goal-shaped task' }] },
     ]

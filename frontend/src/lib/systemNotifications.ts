@@ -102,6 +102,20 @@ export function classifyNotificationContent(
         title: 'Your input is needed',
         body: 'The agent asked a question and is waiting for your answer.',
       }
+    case 'mcp_input': {
+      // Untrusted-channel parity: the banner names the ASKING SERVER, not the
+      // server's own message text (readString would forward ≤200 chars of
+      // server-authored content into the OS notification center — the banner
+      // must stay c0wrk-authored, only attributing the source).
+      const server = readString(data, 'server')
+      return {
+        kind: 'attention',
+        title: 'MCP server requests input',
+        body: server
+          ? `MCP server "${server}" is waiting for your answer.`
+          : 'An MCP server is waiting for your answer.',
+      }
+    }
     case 'step_limit':
       return {
         kind: 'attention',

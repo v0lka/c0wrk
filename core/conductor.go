@@ -2515,7 +2515,8 @@ func compactionStrategyForDomain(domain string, complexity int) string {
 
 // conductorGuidanceForComplexity renders the Conductor Guidance section;
 // band semantics + orthogonality are specified in router.md / delegation.md.
-func conductorGuidanceForComplexity(complexity int) string {
+// Requested subagents (agentsRequested) always select the full band.
+func conductorGuidanceForComplexity(complexity int, agentsRequested bool) string {
 	// Emitted once above the bands so a band edit cannot silently drop it (the
 	// regression that broke the `explore` skill's Plan Mode entry). See
 	// specs/domains/orchestration/router.md.
@@ -2528,19 +2529,20 @@ func conductorGuidanceForComplexity(complexity int) string {
 		"They are ORTHOGONAL — never mix them. Once a plan is declared, delegate is disabled; use execute_plan to execute plan steps.\n"
 
 	switch {
-	case complexity <= 1:
+	case complexity <= 1 && !agentsRequested:
 		return skillClause +
 			"## Conductor Guidance\nYou are the Conductor: you own this task end-to-end. This is a simple task — handle it inline (read files, search, answer, call finish). No checklist, delegate, or plan needed.\n"
 	default:
-		// complexity >= 2: planning is recommended, never mandatory (the
-		// skill clause above is the only mandatory trigger).
+		// complexity >= 2, or a simple task with requested subagents:
+		// planning is recommended, never mandatory (the skill clause above
+		// is the only mandatory trigger).
 		return skillClause +
 			"## Conductor Guidance\n" +
 			"You are the Conductor: you own this task end-to-end. You decide whether this task needs a plan.\n\n" +
 			"Planning is RECOMMENDED (not required) when complexity is high (>3) OR when the task decomposes into ordered steps — call declare_plan with mode=await_approval so the user signs off before any implementation, then execute_plan runs the steps in dependency-ordered parallel waves after approval. Use mode=present (display-only) only for low-stakes progress-shaping. Otherwise handle it plan-less: proceed inline, or delegate coherent units to subagents. The decision is yours — weigh whether user sign-off or parallelism genuinely helps before planning.\n\n" +
 			"Every plan task MUST declare depends_on — list the prerequisite task ids whose output, artifacts, or decisions it consumes, or declare an explicit [] (empty array) for a task with no dependencies; omitting the field fails validation. A spurious edge only serializes; a missing edge runs the steps in parallel.\n\n" +
 			"If you go plan-less, you MUST build a checklist (update_checklist with an empty step_id) at the start and report progress on each item as you complete it.\n\n" +
-			"You MAY call delegate to break coherent units of work into isolated subagents — to keep your context lean or to parallelize work. Each delegate also builds its own checklist and reports progress. delegate does NOT require a plan. When a named subagent fits the work (see the \"Available Subagents\" section), target it via delegate(agent: \"name\") so the work runs with that agent's specialty and tool budget. If the user named specific subagents via #mentions (see \"Requested Subagents\"), you MUST delegate the corresponding work to those agents rather than handling it inline.\n\n" +
+			"You MAY call delegate to break coherent units of work into isolated subagents — to keep your context lean or to parallelize work. Each delegate also builds its own checklist and reports progress. delegate does NOT require a plan. When a named subagent fits the work (see the \"Available Subagents\" section), target it via delegate(agent: \"name\") so the work runs with that agent's specialty and tool budget. If the user named specific subagents via /-mentions (see \"Requested Subagents\"), you MUST delegate the corresponding work to those agents rather than handling it inline.\n\n" +
 			"When the trajectory looks wrong, call reflect.\n\n" +
 			"Call finish when the task is complete." + orthogonality
 	}
@@ -2605,7 +2607,7 @@ func RunConductor(
 	if deps.forceCompactionStrategy != "" {
 		compactionStrategy = deps.forceCompactionStrategy
 	}
-	guidance := conductorGuidanceForComplexity(complexity)
+	guidance := conductorGuidanceForComplexity(complexity, len(UserAgentsFromContext(ctx)) > 0)
 
 	// Inject Conductor-specific context values so the tools (delegate,
 	// declare_plan, reflect, cancel_delegation) can find their dependencies.

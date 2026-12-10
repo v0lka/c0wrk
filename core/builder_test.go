@@ -162,7 +162,7 @@ func TestNewOrchestratorBuilder_NilExpandEnvVars(t *testing.T) {
 		// ExpandEnvVars intentionally omitted.
 	}
 
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
 	if err != nil {
 		t.Fatalf("NewOrchestratorBuilder failed: %v", err)
 	}
@@ -246,7 +246,7 @@ func TestBuilder_Build_FullPipeline(t *testing.T) {
 		ExpandEnvVars: func(s string) string { return s },
 	}
 
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil)
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("NewOrchestratorBuilder failed: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestBuildModelRegistryOwnershipMatchesOutcome(t *testing.T) {
 		ExpandEnvVars: func(s string) string { return s },
 	}
 
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil)
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("NewOrchestratorBuilder failed: %v", err)
 	}
@@ -584,7 +584,7 @@ func TestListProviderModels_DeduplicatesOpenAI(t *testing.T) {
 			},
 		},
 	}
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
 	if err != nil {
 		t.Fatalf("NewOrchestratorBuilder failed: %v", err)
 	}
@@ -630,7 +630,7 @@ func TestListProviderModels_DeduplicatesAnthropicCompatible(t *testing.T) {
 			},
 		},
 	}
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
 	if err != nil {
 		t.Fatalf("NewOrchestratorBuilder failed: %v", err)
 	}
@@ -1251,7 +1251,7 @@ func TestRegisterVectorSearch_StoresWaitTimeout(t *testing.T) {
 		Security:      BuilderSecurityConfig{},
 		ExpandEnvVars: func(string) string { return "" },
 	}
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
 	if err != nil {
 		t.Fatalf("NewOrchestratorBuilder: %v", err)
 	}
@@ -1311,7 +1311,7 @@ func TestSetVectorSearchEnabled_UnregistersAndRestores(t *testing.T) {
 		Security:      BuilderSecurityConfig{},
 		ExpandEnvVars: func(string) string { return "" },
 	}
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
 	if err != nil {
 		t.Fatalf("NewOrchestratorBuilder: %v", err)
 	}
@@ -1402,7 +1402,7 @@ func TestSetVectorSearchEnabled_NeverRegisteredIsNoOp(t *testing.T) {
 		Security:      BuilderSecurityConfig{},
 		ExpandEnvVars: func(string) string { return "" },
 	}
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil, expectedCoreLogger(t, expectedStartupDiagnostic(), expectedCoreDiagnostic{"WARN", "rebuildJudge: failed to build LLM router for judge", map[string]string{"error": "no providers configured"}}, expectedCoreDiagnostic{"WARN", "tool judge rebuild failed: judge will not be available for on-demand evaluation", nil}))
 	if err != nil {
 		t.Fatalf("NewOrchestratorBuilder: %v", err)
 	}

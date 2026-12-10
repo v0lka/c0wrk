@@ -205,6 +205,66 @@ func (a *App) handleAskUserResponse(payload map[string]any, log *slog.Logger) {
 	}
 }
 
+// handleMCPInputResponse is the body of the EventMCPInputResponse listener:
+// it parses the {request_id, action, content} payload, resolves the pending
+// mcp_input card, and broadcasts the settlement. A malformed response
+// (unknown action, accept without content, accept content that is not valid
+// JSON or exceeds hitlwire.MaxAnswerContentBytes) is REJECTED, not consumed —
+// the pending card stays alive for a valid retry, mirroring the
+// plan-approval/goal-proposal decision discipline.
+func (a *App) handleMCPInputResponse(payload map[string]any, log *slog.Logger) {
+	requestID, ok := hitlwire.StringField(payload, "request_id", "mcp_input response", log)
+	if !ok {
+		return
+	}
+
+	resp, ok := hitlwire.MCPInputAnswers(payload, log)
+	if !ok {
+		return
+	}
+
+	chVal, ok := a.pendingMCPInput.Load(requestID)
+	if !ok {
+		log.Warn("no pending mcp_input for request_id", "request_id", requestID)
+		return
+	}
+	entry, ok := chVal.(*pendingMCPInputEntry)
+	if !ok {
+		log.Warn("pending mcp_input channel has wrong type", "request_id", requestID)
+		a.pendingMCPInput.Delete(requestID)
+		return
+	}
+
+	// Delete BEFORE delivering, and make the deletion the delivery
+	// OWNERSHIP gate: CompareAndDelete hands the entry to exactly ONE
+	// responder. Two surfaces can answer the same card concurrently (the
+	// desktop webview and a web-access tab ride this one handler); a plain
+	// Delete would let both pass their Load and both deliver — the waiting
+	// consumer drains the winner's answer in the gap between the two sends,
+	// the loser's buffered send then succeeds, and a SECOND hitl_resolved
+	// would broadcast a decision the agent never saw. The CAS loser returns
+	// without delivering, the same discipline as the no-pending path above.
+	if !a.pendingMCPInput.CompareAndDelete(requestID, entry) {
+		log.Debug("mcp_input response lost the race: the card is already settled",
+			"request_id", requestID)
+		return
+	}
+
+	sent := hitlwire.DeliverResponse(entry.ch, resp)
+	if !sent {
+		log.Warn("mcp_input response dropped: channel full or receiver gone",
+			"request_id", requestID)
+	}
+
+	// Transient prompt (no persisted row to resolve — the GetPendingActions
+	// sweep is the reload path), so the resolved event is the only
+	// multi-surface convergence: it carries the EFFECTIVE action so sibling
+	// surfaces retire the card and learn what the first responder chose.
+	if sent {
+		a.emitHitlResolved(entry.sessionID, session.HitlResolvedMCPInput, requestID, string(resp.Action))
+	}
+}
+
 // handlePlanApprovalResponse is the body of the EventPlanApprovalResponse listener.
 func (a *App) handlePlanApprovalResponse(payload map[string]any, log *slog.Logger) {
 	requestID, ok := hitlwire.StringField(payload, "request_id", "plan_approval response", log)

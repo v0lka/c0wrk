@@ -44,6 +44,13 @@ type ApplicationConfig struct {
 	ConfirmFunc      sdktools.ConfirmFunc   // tool confirmation callback
 	HITLHandler      agent.HITLHandler      // step limit and tool confirmation callback
 	GoalProposer     coretools.GoalProposer // propose_goal approval flow (nil disables goal mode)
+	// MCPInputFunc is the MRTR elicitation seam — the desktop mcp_input
+	// bridge that turns an MCP server's form-mode question into a Wails
+	// pending action and waits for the user's answer (nil keeps Layer-1
+	// behavior: no elicitation capability is declared and an
+	// input_required result fails with the clean missing-handler error).
+	// See specs/decisions/151-mrtr-elicitation-hitl.md.
+	MCPInputFunc mcp.ElicitationFunc
 
 	// Vector search callbacks (optional — nil disables semantic_search tool).
 	VectorSearchFunc     builtins.VectorSearchFunc
@@ -220,7 +227,7 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 		return toolmanager.VenvPythonPath(config.ToolsDir(cfg.AgentDir))
 	}
 	builderCfg.MarkitdownPythonPath = markitdownPython
-	builder, err := core.NewOrchestratorBuilder(builderCfg, cfg.AskUserFunc, cfg.PlanApprovalFunc, cfg.Logger)
+	builder, err := core.NewOrchestratorBuilder(builderCfg, cfg.AskUserFunc, cfg.PlanApprovalFunc, cfg.MCPInputFunc, cfg.Logger)
 	if err != nil {
 		return nil, err
 	}

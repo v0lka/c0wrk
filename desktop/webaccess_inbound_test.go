@@ -20,6 +20,7 @@ import (
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/mcp"
 )
 
 // webInboundFrame builds the {name, args} envelope a browser tab sends over
@@ -550,4 +551,60 @@ func TestWebInbound_HotRestartRewiresInbound(t *testing.T) {
 		t.Fatalf("enable: %v", err)
 	}
 	resolve("wire-second")
+}
+
+// TestDispatchWebInboundFrame_MCPInputAllowed pins the whitelist case: the
+// browser twin of the Wails listener accepts mcp_input_response frames and
+// routes them into the shared handler; off-whitelist names still drop at
+// Debug with the connection alive.
+func TestDispatchWebInboundFrame_MCPInputAllowed(t *testing.T) {
+	a := &App{}
+	ch := make(chan mcp.ElicitationAnswer, 1)
+	a.pendingMCPInput.Store("mi-w", &pendingMCPInputEntry{
+		ch:        ch,
+		sessionID: "s-w",
+		payload:   session.MCPInputPayload{RequestID: "mi-w"},
+	})
+	t.Cleanup(func() { a.pendingMCPInput.Delete("mi-w") })
+
+	frame := `{"name":"mcp_input_response","args":[{"request_id":"mi-w","action":"decline"}]}`
+	a.dispatchWebInboundFrame([]byte(frame), func(session.Event) {}, silentLogger())
+
+	select {
+	case resp := <-ch:
+		if resp.Action != mcp.ElicitationActionDecline {
+			t.Errorf("delivered action = %q, want decline", resp.Action)
+		}
+	default:
+		t.Fatal("the whitelisted frame did not reach the pending channel")
+	}
+}
+
+// TestDispatchWebInboundFrame_MCPInputOffWhitelistDropped pins that an
+// unknown event name — or a mcp_input-shaped frame with a malformed payload —
+// is dropped silently and never resolves a pending card.
+func TestDispatchWebInboundFrame_MCPInputOffWhitelistDropped(t *testing.T) {
+	a := &App{}
+	ch := make(chan mcp.ElicitationAnswer, 1)
+	a.pendingMCPInput.Store("mi-x", &pendingMCPInputEntry{
+		ch:        ch,
+		sessionID: "s-x",
+		payload:   session.MCPInputPayload{RequestID: "mi-x"},
+	})
+	t.Cleanup(func() { a.pendingMCPInput.Delete("mi-x") })
+
+	a.dispatchWebInboundFrame([]byte(`{"name":"mcp_input_resolve_all","args":[{"request_id":"mi-x","action":"accept","content":"{}"}]}`),
+		func(session.Event) {}, silentLogger())
+	select {
+	case resp := <-ch:
+		t.Errorf("an off-whitelist frame must never resolve a card, got %+v", resp)
+	default:
+	}
+
+	// Malformed payload (missing the single-object arg): dropped, entry alive.
+	a.dispatchWebInboundFrame([]byte(`{"name":"mcp_input_response","args":[]}`),
+		func(session.Event) {}, silentLogger())
+	if _, alive := a.pendingMCPInput.Load("mi-x"); !alive {
+		t.Error("a malformed frame must not consume the pending entry")
+	}
 }

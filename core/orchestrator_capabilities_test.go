@@ -229,7 +229,7 @@ func TestNewOrchestratorBuilder_CapabilitySnapshots(t *testing.T) {
 	// configured"); inject a test-local logger so it stays out of the test
 	// output (the sibling builder tests do the same).
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, quiet)
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil, quiet)
 	if err != nil {
 		t.Fatalf("NewOrchestratorBuilder: %v", err)
 	}

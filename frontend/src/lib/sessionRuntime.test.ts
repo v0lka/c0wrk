@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest'
 import { reconcileRuntimeStatus, reconcilePendingActions, refreshCompactionAvailability, stalePromptMatchField, applyRuntimeTaskFlags } from './sessionRuntime'
 import { handleSessionPausedEvent, handleSessionResumedEvent } from '@/hooks/events/sessionLifecycleHandlers'
 import { useChatStore } from '@/stores/chatStore'
+import { selectSessionMessages } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useGoalStore } from '@/stores/goalStore'
 import type { ChatMessageUI } from '@/types/messages'
@@ -651,11 +652,32 @@ describe('reconcilePendingActions', () => {
       step_limits: [],
       plan_approvals: [],
       ask_user: [{ request_id: 'r1', questions: [{ question: 'Proceed?', options: [] }] }],
+      mcp_input: [],
       goal_proposals: [],
       goal_suggestions: [],
     } as unknown as PendingActionsResponse)
 
     expect(useChatStore.getState().activityStatus[SESSION]).toBe('Waiting for your response...')
+  })
+
+  it('resurfaces a pending mcp_input card from the sweep and resolves the stale one', () => {
+    // The prompt event is transient — the sweep is the only reload path, so
+    // a pending entry must re-add the card verbatim.
+    reconcilePendingActions(SESSION, {
+      ...EMPTY_PENDING,
+      mcp_input: [{ request_id: 'mi-1', server: 'weather', message: 'City?', schema: '{}' }],
+    } as PendingActionsResponse)
+    const added = selectSessionMessages(useChatStore.getState(), SESSION).find(m => m.id === 'mcp-input-mi-1')
+    expect(added).toBeDefined()
+    expect(added!.type).toBe('mcp_input')
+    expect(added!.metadata).toMatchObject({ request_id: 'mi-1', server: 'weather', message: 'City?', schema: '{}' })
+
+    // The pending entry is gone (answered elsewhere / timed out) → the card
+    // settles as stale instead of blocking the pending bar forever.
+    reconcilePendingActions(SESSION, EMPTY_PENDING)
+    const settled = selectSessionMessages(useChatStore.getState(), SESSION).find(m => m.id === 'mcp-input-mi-1')
+    expect(settled?.metadata?.resolved).toBe(true)
+    expect(settled?.metadata?.stale).toBe(true)
   })
 
   // After an app restart the in-memory pending maps are empty, so every
@@ -665,6 +687,7 @@ describe('reconcilePendingActions', () => {
     step_limits: [],
     plan_approvals: [],
     ask_user: [],
+    mcp_input: [],
     goal_proposals: [],
     goal_suggestions: [],
   }

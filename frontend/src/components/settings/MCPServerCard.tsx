@@ -104,6 +104,15 @@ export function MCPServerCard({ server, tools, expanded, onToggleExpand, onEdit,
               </Badge>
             )}
             <Badge variant="secondary" className="text-xs">{server.transport}</Badge>
+            {/* Negotiated MCP protocol revision (ADR-150): the Layer 2 render
+                of the Layer 1 wire field. "2026-07-28" and later = stateless
+                era, earlier dates = initialize era. Optional on the wire
+                (omitempty) — a server that never completed its handshake
+                renders no badge, mirroring the transport badge only when the
+                field is present. */}
+            {server.protocol_version && (
+              <Badge variant="secondary" className="text-xs">{server.protocol_version}</Badge>
+            )}
             <span className="text-xs text-muted-foreground">{server.tool_count} tools</span>
           </div>
         </CollapsibleTrigger>

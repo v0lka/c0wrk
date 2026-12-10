@@ -228,12 +228,15 @@ export function isMCPServerStatus(v: unknown): v is MCPServerStatus {
     // rendering, so both must be present enum members (the backend always
     // sets them; rejecting here would drop the entry rather than render a
     // wrong mode). (`tools` stays presence-only: it is a Go slice the
-    // backend legitimately marshals as null when empty.)
+    // backend legitimately marshals as null when empty. `protocol_version`
+    // is optional with omitempty on the backend — older payloads omit it,
+    // newer ones carry a string — so it validates as string-when-present.)
     return isObj(v) && has(v, 'name', 'connected', 'chat_mode', 'code_mode')
         && typeof v.name === 'string'
         && typeof v.connected === 'boolean'
         && isMCPServerMode(v.chat_mode)
         && isMCPServerMode(v.code_mode)
+        && (v.protocol_version === undefined || typeof v.protocol_version === 'string')
 }
 
 /** Whether v is one of the three per-context capability mode values
