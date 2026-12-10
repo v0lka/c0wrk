@@ -11,14 +11,24 @@ import (
 // time: (provider name) → (expanded key, found). The backend republishes the
 // resolver's backing snapshot on every committed LLM config change, so live
 // session routers follow a Settings key edit without a rebuild. An unknown
-// provider or empty key must yield ("", false); safe for concurrent use and
-// free of I/O — fl1nt resolves it on every outgoing request.
+// provider must yield ("", false) — that entry's build-time key keeps riding;
+// a KNOWN provider with no key (cleared in Settings, or deleted and carried
+// as a tombstone) yields ("", true), and the follower actively strips the
+// entry's credential so live requests fail auth instead of riding a stale
+// key. Safe for concurrent use and free of I/O — fl1nt resolves it on every
+// outgoing request.
 type ProviderKeyResolver func(provider string) (string, bool)
 
 // anthropicCredentialHeader is the credential header the Anthropic SDK sends
 // for a static key. fl1nt clears it only when a Bearer access token resolves,
 // so refreshing the key via ExtraHeaders keeps the static wire shape.
 const anthropicCredentialHeader = "x-api-key"
+
+// openAIAuthorizationHeader is the credential header the OpenAI SDKs apply
+// from the static option.WithAPIKey. fl1nt's applyBearerToken deletes any
+// ExtraHeaders entry carrying an empty value, so an empty value under this
+// header strips the build-time credential from the outgoing request.
+const openAIAuthorizationHeader = "Authorization"
 
 // SetProviderKeyResolver installs the builder-level provider-credential
 // resolver consumed by every static-key router entry's follower; nil withdraws
@@ -40,9 +50,15 @@ type dynamicAPIKeySource struct {
 	providerType string
 }
 
-// Token implements llm.TokenSource. It never fails: an unresolvable key
-// returns the empty token, which fl1nt defines as "leave the request's
-// existing credentials untouched" — the build-time key rides unchanged.
+// Token implements llm.TokenSource. It never fails. An unknown provider
+// (absent from the snapshot) returns the empty token, which fl1nt defines as
+// "leave the request's existing credentials untouched" — the build-time key
+// rides unchanged. A known provider with an empty key returns the strip
+// token: the empty-value ExtraHeaders entry makes fl1nt delete the entry's
+// credential header from the outgoing request, so a cleared or deleted
+// provider's key stops being sent immediately (the request fails auth — the
+// honest signal that no key exists anymore) instead of silently succeeding
+// on the stale build-time credential.
 func (d *dynamicAPIKeySource) Token(_ context.Context) (llm.BearerToken, error) {
 	if d == nil || d.builder == nil {
 		return llm.BearerToken{}, nil
@@ -54,8 +70,15 @@ func (d *dynamicAPIKeySource) Token(_ context.Context) (llm.BearerToken, error) 
 		return llm.BearerToken{}, nil
 	}
 	key, ok := resolver(d.providerName)
-	if !ok || key == "" {
+	if !ok {
 		return llm.BearerToken{}, nil
+	}
+	if key == "" {
+		// Known provider, no current key: strip the build-time credential.
+		if d.providerType == "anthropic" {
+			return llm.BearerToken{ExtraHeaders: map[string]string{anthropicCredentialHeader: ""}}, nil
+		}
+		return llm.BearerToken{ExtraHeaders: map[string]string{openAIAuthorizationHeader: ""}}, nil
 	}
 	if d.providerType == "anthropic" {
 		// Same header the SDK sends for the static key, refreshed in place.
