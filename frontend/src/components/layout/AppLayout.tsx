@@ -125,11 +125,12 @@ export function AppLayout() {
   // keyboard) lands anywhere outside it. Disabled while pinned or already
   // collapsed. This keeps the floating panel from permanently covering the
   // chat on narrow displays — it recedes as soon as the user works elsewhere.
-  // The decision rules (Radix popper portal heuristics + the guard that only
+  // The decision rules (Radix popper portal heuristics, the guard that only
   // an actual focus *exit* from the viewer collapses it — Radix menus restore
-  // focus to their trigger a tick after an item's onSelect opened the viewer)
-  // live in ./floatingViewerOutside.ts. The handler is recreated on every
-  // re-expansion, which resets its "viewer held focus" state.
+  // focus to their trigger a tick after an item's onSelect opened the viewer —
+  // and the suspension while a modal Dialog layer is mounted) live in
+  // ./floatingViewerOutside.ts. The handler is recreated on
+  // every re-expansion, which resets its "viewer held focus" state.
   const floating = !viewerPinned && !viewerCollapsed
   useEffect(() => {
     if (!floating) return
