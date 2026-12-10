@@ -7,6 +7,7 @@
 package hitlwire
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/mcp"
 )
 
 // ExtractPayload performs the standard data[0].(map[string]any) shape check
@@ -215,6 +217,85 @@ func parseAskUserAnswers(payload map[string]any) tools.AskUserResponse {
 // field is missing or has the wrong type.
 func StringField(payload map[string]any, key, eventName string, log *slog.Logger) (string, bool) {
 	return stringField(payload, key, eventName, log)
+}
+
+// MaxAnswerContentBytes bounds the accept content of one mcp_input
+// response. It mirrors the engine's elicitation-schema cap (fl1nt's
+// maxElicitationSchemaBytes, 64KiB): a question whose schema is engine-bounded
+// at that figure never needs a larger typed answer, and the
+// mcp_input_response event arrives over the network-reachable web-access
+// inbound whitelist — an unbounded content string there is a memory and
+// forwarding abuse vector, not an answer. Over-cap content is rejected like
+// any other malformed response, so the pending card stays alive.
+const MaxAnswerContentBytes = 64 * 1024
+
+// MCPInputAnswers extracts and validates the mcp_input answer from the
+// untyped JSON payload: the action must be one of the elicitation actions
+// ("accept" / "decline" / "cancel"), and an accept must carry content that
+// is non-empty, VALID JSON (the answer becomes a json.RawMessage the engine
+// marshals onto the wire — non-JSON content would fail downstream and
+// consume the pending entry with a doomed answer), and no larger than
+// MaxAnswerContentBytes (fl1nt fails closed on an accept without content;
+// refusing every malformed shape here keeps the pending entry alive for a
+// valid retry instead of consuming it). ok=false on
+// missing/unknown/malformed values, with a warning logged.
+func MCPInputAnswers(payload map[string]any, log *slog.Logger) (mcp.ElicitationAnswer, bool) {
+	return parseMCPInputAnswers(payload, log)
+}
+
+// parseMCPInputAnswers is MCPInputAnswers' implementation; see it.
+func parseMCPInputAnswers(payload map[string]any, log *slog.Logger) (mcp.ElicitationAnswer, bool) {
+	var answer mcp.ElicitationAnswer
+
+	actionVal, ok := payload["action"]
+	if !ok {
+		log.Warn("mcp_input response missing action field")
+		return answer, false
+	}
+	action, ok := actionVal.(string)
+	if !ok {
+		log.Warn("mcp_input response action is not string", "type", fmt.Sprintf("%T", actionVal))
+		return answer, false
+	}
+	switch mcp.ElicitationAction(action) {
+	case mcp.ElicitationActionAccept, mcp.ElicitationActionDecline, mcp.ElicitationActionCancel:
+		answer.Action = mcp.ElicitationAction(action)
+	default:
+		log.Warn("unknown mcp_input action", "action", action)
+		return answer, false
+	}
+
+	if answer.Action == mcp.ElicitationActionAccept {
+		contentVal, present := payload["content"]
+		if !present {
+			log.Warn("mcp_input accept response missing content field")
+			return answer, false
+		}
+		content, ok := contentVal.(string)
+		if !ok {
+			log.Warn("mcp_input response content is not string", "type", fmt.Sprintf("%T", contentVal))
+			return answer, false
+		}
+		if content == "" {
+			log.Warn("mcp_input accept response has empty content")
+			return answer, false
+		}
+		if len(content) > MaxAnswerContentBytes {
+			log.Warn("mcp_input accept response content exceeds the size cap",
+				"bytes", len(content), "cap", MaxAnswerContentBytes)
+			return answer, false
+		}
+		// The content becomes a json.RawMessage the engine marshals onto
+		// the wire — non-JSON bytes would fail that marshaling after the
+		// pending entry is already consumed. Reject here instead: the card
+		// stays alive for a valid retry.
+		if !json.Valid([]byte(content)) {
+			log.Warn("mcp_input accept response content is not valid JSON")
+			return answer, false
+		}
+		answer.Content = json.RawMessage(content)
+	}
+	return answer, true
 }
 
 // stringField extracts a string field from a payload, logging a warning if the

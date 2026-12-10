@@ -371,6 +371,7 @@ function pendingToolConfirm(): PendingActionsResponse {
     step_limits: [],
     plan_approvals: [],
     ask_user: [],
+    mcp_input: [],
     goal_proposals: [],
     goal_suggestions: [],
   }

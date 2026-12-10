@@ -50,6 +50,7 @@ export function classifySessionEvent(event: SessionEventKey, data: unknown): Sou
 
     // --- attention: any interactive prompt requiring the user ---
     case 'ask_user':
+    case 'mcp_input':
     case 'step_limit':
     case 'tool_confirm':
     case 'plan_review_ready':
@@ -151,6 +152,7 @@ export const CUED_SESSION_EVENTS: readonly SessionEventKey[] = [
   'task_cancelled',
   'error',
   'ask_user',
+  'mcp_input',
   'step_limit',
   'tool_confirm',
   'plan_review_ready',

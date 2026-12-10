@@ -25,6 +25,7 @@ import (
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/mcp"
 )
 
 // pendingConfirmData holds the state for a pending tool confirmation,
@@ -54,6 +55,17 @@ type pendingAskUserEntry struct {
 	ch        chan coretools.AskUserResponse
 	sessionID string
 	payload   session.AskUserPayload
+}
+
+// pendingMCPInputEntry wraps the MRTR elicitation answer channel with the
+// session ID and payload, so GetPendingActions can filter by session. The
+// carried answer is the fl1nt-native ElicitationAnswer (accept/decline/cancel
+// + content) — the wire parsing lives in core/hitlwire, the desktop layer
+// only delivers. See specs/decisions/151-mrtr-elicitation-hitl.md.
+type pendingMCPInputEntry struct {
+	ch        chan mcp.ElicitationAnswer
+	sessionID string
+	payload   session.MCPInputPayload
 }
 
 // pendingPlanApprovalEntry wraps the plan-approval response channel with
@@ -299,6 +311,15 @@ func (a *App) Startup(ctx context.Context) {
 	// ── Phase 5: Callbacks + Application + FrontendAPI ───────────────
 	uiEmitFunc := a.buildUIEmitFunc()
 	askUserFunc := a.buildAskUserCallback(uiEmitFunc)
+	// The MRTR elicitation bridge (mcp.mrtr): the config resolvers bound the
+	// human-wait budget (invalid persisted values were healed at load, the
+	// default answers an unset one) — resolved ONCE here, at startup, and
+	// captured by the bridge closure (the section is config-file-only, no
+	// settings-UI surface, so an edit applies at the next launch; the
+	// enabled flag and max_round_trips ride the live gateway reconfigure at
+	// the core builder seam instead — configToGatewayConfig /
+	// applyElicitationSeam).
+	mcpInputFunc := a.buildMCPInputCallback(uiEmitFunc, config.ResolveMRTRInputTimeout(cfg.MCP.MRTR))
 	planApprovalFunc := a.buildPlanApprovalCallback(uiEmitFunc)
 	goalProposer := a.buildGoalProposalCallback(uiEmitFunc)
 	goalSuggestionProposer := a.buildGoalSuggestionCallback(uiEmitFunc)
@@ -337,6 +358,7 @@ func (a *App) Startup(ctx context.Context) {
 		TaskStore:                   sessStore,
 		UIEmitFunc:                  uiEmitFunc,
 		AskUserFunc:                 askUserFunc,
+		MCPInputFunc:                mcpInputFunc,
 		PlanApprovalFunc:            planApprovalFunc,
 		GoalProposer:                goalProposer,
 		ConfirmFunc:                 confirmFunc,
@@ -577,6 +599,9 @@ func (a *App) Shutdown(ctx context.Context) {
 		a.pendingAskUser.Delete(key)
 		return true
 	})
+	// The mcp_input drain resolves every pending elicitation card with
+	// CANCEL (drainPendingMCPInput).
+	a.drainPendingMCPInput()
 	a.pendingStepLimit.Range(func(key, value any) bool {
 		if e, ok := value.(*pendingStepLimitEntry); ok {
 			select {
@@ -663,6 +688,26 @@ func (a *App) drainPendingGoalSuggestions() {
 	})
 }
 
+// drainPendingMCPInput resolves every pending elicitation card with CANCEL —
+// an app quit is not a user answer, but the MRTR loop needs a terminal
+// answer to fail the blocked tool call cleanly instead of leaking a
+// goroutine; cancel is the action that asks the server's retry to stop (the
+// same terminal semantics the ask-user drain's empty response and the
+// confirmation drain's DenyAndStop carry). Extracted for a direct unit test,
+// mirroring drainPendingGoalSuggestions.
+func (a *App) drainPendingMCPInput() {
+	a.pendingMCPInput.Range(func(key, value any) bool {
+		if e, ok := value.(*pendingMCPInputEntry); ok {
+			select {
+			case e.ch <- mcp.ElicitationAnswer{Action: mcp.ElicitationActionCancel}:
+			default:
+			}
+		}
+		a.pendingMCPInput.Delete(key)
+		return true
+	})
+}
+
 // wireWailsEventListeners subscribes to the Wails frontend HITL events; each
 // handler body lives in desktop/event_handlers.go so it is unit-testable
 // without a running Wails runtime.
@@ -689,6 +734,14 @@ func (a *App) wireWailsEventListeners(log *slog.Logger, uiEmitFunc func(session.
 			return
 		}
 		a.handleAskUserResponse(payload, log)
+	})
+
+	wailsRuntime.EventsOn(a.wailsCtx(), backend.EventMCPInputResponse, func(data ...any) {
+		payload, ok := hitlwire.ExtractPayload("mcp_input response", data, log)
+		if !ok {
+			return
+		}
+		a.handleMCPInputResponse(payload, log)
 	})
 
 	wailsRuntime.EventsOn(a.wailsCtx(), backend.EventStepLimitResponse, func(data ...any) {

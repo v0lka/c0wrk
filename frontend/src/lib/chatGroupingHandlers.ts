@@ -11,7 +11,7 @@ export type ToolLike = DisplayItem & { kind: 'tool' }
 export type PlanStep = DisplayItem & { kind: 'plan_step' }
 export type SubAgentItem = DisplayItem & { kind: 'subagent' }
 export type StepLikeItem = PlanStep | SubAgentItem
-export type ActionDisplayItem = Extract<DisplayItem, { kind: 'tool_confirm' | 'ask_user' | 'step_limit' | 'plan_review' | 'resume_action' | 'goal_proposal' | 'goal_suggestion' }>
+export type ActionDisplayItem = Extract<DisplayItem, { kind: 'tool_confirm' | 'ask_user' | 'mcp_input' | 'step_limit' | 'plan_review' | 'resume_action' | 'goal_proposal' | 'goal_suggestion' }>
 
 /**
  * Narrow one persisted-metadata field to a string.
@@ -455,6 +455,12 @@ export function handleActionMessage(
       item = { kind: 'tool_confirm', message: msg }; break
     case 'ask_user':
       item = { kind: 'ask_user', message: msg }; break
+    case 'mcp_input':
+      // An MCP server's elicitation question (ADR-151). Transient — live
+      // events and the GetPendingActions sweep are the only producers (no
+      // persisted rows); the metadata carries the raw payload
+      // (request_id/server/message/schema), which the panel reads defensively.
+      item = { kind: 'mcp_input', message: msg }; break
     case 'task_failed_resumable':
       item = { kind: 'resume_action', message: msg }; break
     case 'step_limit':

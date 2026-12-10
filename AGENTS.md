@@ -229,7 +229,7 @@ Cross-component scroll coordination uses a React context (`ScrollContext.tsx`), 
 
 - Backend persists `ChatMessage` (id, session_id, role, content, reasoning_content, tool_calls, metadata JSON, created_at).
 - Frontend converts to `ChatMessageUI` (semantic string ID, sessionId, MessageType, content, metadata, timestamp).
-- `groupMessages()` transforms flat `ChatMessageUI[]` into a `DisplayItem[]` tree (22 kinds: user, assistant, thought, thought_group, tool, tool_confirm, ask_user, step_limit, autonomy_decision, resume_action, error, service, plan_step, subagent, reflection, step_finish, context_compaction, memory_read, plan_review, goal_proposal, goal_suggestion, checklist — the `DisplayItemKind` union in `frontend/src/types/messages.ts` is the authoritative list).
+- `groupMessages()` transforms flat `ChatMessageUI[]` into a `DisplayItem[]` tree (24 kinds: user, assistant, thought, thought_group, tool, tool_confirm, ask_user, mcp_input, step_limit, resume_action, error, service, plan_step, subagent, reflection, step_finish, context_compaction, memory_read, plan_review, checklist, autonomy_decision, goal_proposal, goal_suggestion, goal_verdict — the `DisplayItemKind` union in `frontend/src/types/messages.ts` is the authoritative list).
 - Grouping handles: plan step nesting, tool call/result correlation (via tool_call_id or composite key), thought collapsing, pending action extraction, special tool handling (subagent skipped, finish/memory compact).
 
 ### Key components

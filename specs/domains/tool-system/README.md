@@ -146,7 +146,7 @@ timeouts:
   bashWaitDelay: 5 # seconds
   ripgrepTimeout: 60 # seconds
   globTimeout: 30 # seconds; single glob walk wall-clock budget. omit = 30; 0 = no timeout
-  toolCallTimeout: 300 # seconds; per-tool-call ceiling (main + subagent + E2S). omit = 300; 0 = disabled
+  toolCallTimeout: 300 # seconds; per-tool-call ceiling (main + subagent + E2S; MCP-sourced calls are exempt — the engine's own per-leg/elicitation/task budgets bound them). omit = 300; 0 = disabled
   webFetchTimeout: 30 # seconds
   webFetchProxyTimeout: 30 # seconds; per-attempt web fetch timeout when the proxy is enabled
   webFetchRetries: 2 # retry count (not seconds); each retry doubles the active web fetch timeout

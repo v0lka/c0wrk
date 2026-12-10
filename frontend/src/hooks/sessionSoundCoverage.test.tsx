@@ -423,6 +423,7 @@ describe('sound coverage across CHAT↔CODE toggles', () => {
 const VALID_HITL_PAYLOADS: Record<string, unknown> = {
   tool_confirm: { confirm_id: 'c1', tool: 'bash', args: '{}' },
   ask_user: { request_id: 'r1', questions: [{ id: 'q1', question: 'Proceed?', options: [{ label: 'Yes', value: 'yes' }] }] },
+  mcp_input: { request_id: 'm1', server: 'weather', message: 'Which city?', schema: '{"type":"object","properties":{"city":{"type":"string"}}}' },
   step_limit: { request_id: 'r2', current_step: 25, max_steps: 25 },
   plan_review_ready: { request_id: 'r3', plan_path: '/tmp/p.md', plan_content: '# Plan' },
   goal_proposal: { request_id: 'r4', session_id: A, condition: 'finish', verify: 'tests pass' },
@@ -474,7 +475,7 @@ describe('notification coverage across CHAT↔CODE toggles', () => {
     expect(content.title).toContain('Task completed')
   })
 
-  it('all ten cued events of a background session raise exactly one notification each', async () => {
+  it('all eleven cued events of a background session raise exactly one notification each', async () => {
     seedRunning(A)
     seedRunning(B)
     await act(async () => {
@@ -501,7 +502,7 @@ describe('notification coverage across CHAT↔CODE toggles', () => {
       // One event → exactly one notification.
       expect(sendSystemNotificationMock, `event ${event}`).toHaveBeenCalledTimes(1)
     }
-    expect(CUED_SESSION_EVENTS).toHaveLength(10)
+    expect(CUED_SESSION_EVENTS).toHaveLength(11)
   })
 
   it('a background HITL event with a malformed payload sends NO notification (guard first)', async () => {

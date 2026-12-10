@@ -46,6 +46,8 @@ func (a *App) dispatchWebInboundFrame(data []byte, uiEmit func(session.Event), l
 		dispatch = func(payload map[string]any) { a.handleToolJudgeRequest(payload, uiEmit, log) }
 	case backend.EventAskUserResponse:
 		dispatch = func(payload map[string]any) { a.handleAskUserResponse(payload, log) }
+	case backend.EventMCPInputResponse:
+		dispatch = func(payload map[string]any) { a.handleMCPInputResponse(payload, log) }
 	case backend.EventStepLimitResponse:
 		dispatch = func(payload map[string]any) { a.handleStepLimitResponse(payload, log) }
 	case backend.EventPlanApprovalResponse:

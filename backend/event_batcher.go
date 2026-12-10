@@ -282,6 +282,7 @@ func isImmediateFlushEvent(eventType string) bool {
 	switch eventType {
 	case "task_complete", "task_cancelled", "error", "task_failed_resumable",
 		"ask_user", "tool_confirm", "step_limit", "plan_review_ready", "goal_proposal",
+		"mcp_input",
 		"hitl_resolved":
 		return true
 	default:

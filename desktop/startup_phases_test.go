@@ -3,10 +3,13 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,10 +18,12 @@ import (
 	"github.com/v0lka/c0wrk/backend"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/session"
+	"github.com/v0lka/c0wrk/core/hitlwire"
 	"github.com/v0lka/c0wrk/core/toolmanager"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/mcp"
 )
 
 // testLogger returns a logger that drops everything to a buffer for inspection.
@@ -171,13 +176,11 @@ func TestBuildConfirmCallback_NoSessionID_DenyAndStop(t *testing.T) {
 
 func TestBuildConfirmCallback_HappyPath(t *testing.T) {
 	a := &App{ctx: context.Background()}
-	var emittedEvents []session.Event
-	var mu sync.Mutex
-	uiEmit := func(e session.Event) {
-		mu.Lock()
-		emittedEvents = append(emittedEvents, e)
-		mu.Unlock()
-	}
+	// A channel collector replaces a slice+poll: the event arrival itself is
+	// the barrier the test waits on (no scheduling sleeps — the repo's timer
+	// conventions allow only bounded watchdogs for hang detection).
+	events := make(chan session.Event, 4)
+	uiEmit := func(e session.Event) { events <- e }
 	cb := a.buildConfirmCallback(uiEmit)
 
 	ctx := session.ContextWithSessionID(context.Background(), "sess-xyz")
@@ -192,24 +195,12 @@ func TestBuildConfirmCallback_HappyPath(t *testing.T) {
 	}()
 
 	// Wait for the event to arrive, then send a response on the pending channel.
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		n := len(emittedEvents)
-		mu.Unlock()
-		if n > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	mu.Lock()
-	if len(emittedEvents) == 0 {
-		mu.Unlock()
+	var evt session.Event
+	select {
+	case evt = <-events:
+	case <-time.After(2 * time.Second):
 		t.Fatal("expected tool_confirm event to be emitted")
 	}
-	evt := emittedEvents[0]
-	mu.Unlock()
 
 	if evt.SessionID != "sess-xyz" {
 		t.Errorf("session ID = %q, want sess-xyz", evt.SessionID)
@@ -691,5 +682,369 @@ func TestEmitToolManagerProgress_CarriesFullPayload(t *testing.T) {
 	}
 	if failed := mapPayload(t, events[2]); failed["stage"] != "failed" || failed["error"] != "checksum mismatch" {
 		t.Errorf("failed payload = %+v, want the failure cause", failed)
+	}
+}
+
+// --- buildMCPInputCallback (the MRTR elicitation bridge) ---
+
+func TestBuildMCPInputCallback_NoAppContext(t *testing.T) {
+	a := &App{} // a.ctx == nil
+	uiEmit := func(session.Event) {}
+	cb := a.buildMCPInputCallback(uiEmit, time.Minute)
+
+	_, err := cb(context.Background(), mcp.ElicitationQuestion{Server: "srv"})
+	if err == nil || !strings.Contains(err.Error(), "no UI context") {
+		t.Fatalf("err = %v, want the no-UI-context error", err)
+	}
+}
+
+func TestBuildMCPInputCallback_NoSessionInContext(t *testing.T) {
+	a := &App{ctx: context.Background()}
+	uiEmit := func(session.Event) {}
+	cb := a.buildMCPInputCallback(uiEmit, time.Minute)
+
+	_, err := cb(context.Background(), mcp.ElicitationQuestion{Server: "srv"})
+	if err == nil || !strings.Contains(err.Error(), "no session context") {
+		t.Fatalf("err = %v, want the no-session-context error", err)
+	}
+}
+
+func TestBuildMCPInputCallback_HappyPath(t *testing.T) {
+	a := &App{ctx: context.Background()}
+	// Channel collector — event arrival is the barrier (see the confirm
+	// callback's HappyPath test for the same shape).
+	events := make(chan session.Event, 4)
+	uiEmit := func(e session.Event) { events <- e }
+	cb := a.buildMCPInputCallback(uiEmit, time.Minute)
+
+	ctx := session.ContextWithSessionID(context.Background(), "sess-mrtr")
+	question := mcp.ElicitationQuestion{
+		Server:          "server-x",
+		Message:         "Which city?",
+		RequestedSchema: []byte(`{"type":"string","enum":["Copenhagen","Berlin"]}`),
+	}
+
+	done := make(chan struct{})
+	var answer mcp.ElicitationAnswer
+	go func() {
+		answer, _ = cb(ctx, question)
+		close(done)
+	}()
+
+	// Wait for the prompt event, then answer through the pending channel.
+	var evt session.Event
+	select {
+	case evt = <-events:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected the mcp_input prompt event to be emitted")
+	}
+	select {
+	case extra := <-events:
+		t.Fatalf("emitted %d+ events, want exactly 1 (extra: %+v)", 2, extra)
+	default:
+	}
+	if evt.SessionID != "sess-mrtr" || evt.Type != "mcp_input" {
+		t.Fatalf("event = {session %q, type %q}, want {sess-mrtr, mcp_input}", evt.SessionID, evt.Type)
+	}
+	payload, ok := evt.Data.(session.MCPInputPayload)
+	if !ok {
+		t.Fatalf("payload type = %T, want session.MCPInputPayload", evt.Data)
+	}
+	if payload.Server != "server-x" || payload.Message != "Which city?" || payload.Schema != string(question.RequestedSchema) {
+		t.Errorf("payload = %+v, want the question mirrored verbatim", payload)
+	}
+
+	// Resolve through the pending map — the same path
+	// handleMCPInputResponse drives.
+	entry, ok := a.pendingMCPInput.Load(payload.RequestID)
+	if !ok {
+		t.Fatalf("no pending mcp_input entry for %q", payload.RequestID)
+	}
+	pending, ok := entry.(*pendingMCPInputEntry)
+	if !ok {
+		t.Fatalf("pending mcp_input entry has wrong type %T", entry)
+	}
+	if !hitlwire.DeliverResponse(pending.ch, mcp.ElicitationAnswer{
+		Action:  mcp.ElicitationActionAccept,
+		Content: []byte(`"Copenhagen"`),
+	}) {
+		t.Fatal("answer delivery failed: channel full")
+	}
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("callback did not return after the answer was delivered")
+	}
+	if answer.Action != mcp.ElicitationActionAccept || string(answer.Content) != `"Copenhagen"` {
+		t.Errorf("answer = %+v, want the delivered accept answer", answer)
+	}
+	// The pending entry's deletion is the HANDLER's contract
+	// (delete-before-deliver, asserted in event_handlers_test.go); a direct
+	// channel delivery leaves the entry in place, mirroring the ask_user
+	// callback's split of duties.
+}
+
+func TestBuildMCPInputCallback_InputTimeout(t *testing.T) {
+	a := &App{ctx: context.Background()}
+	// Channel collector — the prompt event and then the settlement
+	// broadcast are the barriers (the same shape as the HappyPath test).
+	events := make(chan session.Event, 2)
+	uiEmit := func(e session.Event) { events <- e }
+	cb := a.buildMCPInputCallback(uiEmit, 20*time.Millisecond)
+
+	ctx := session.ContextWithSessionID(context.Background(), "sess-t")
+	start := time.Now()
+	_, err := cb(ctx, mcp.ElicitationQuestion{Server: "srv"})
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err = %v, want the input-timeout error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("timeout took %v, want ~20ms", elapsed)
+	}
+
+	// First event: the transient prompt itself.
+	select {
+	case evt := <-events:
+		if evt.Type != "mcp_input" || evt.SessionID != "sess-t" {
+			t.Fatalf("first event = {type %q, session %q}, want the mcp_input prompt", evt.Type, evt.SessionID)
+		}
+		prompt, ok := evt.Data.(session.MCPInputPayload)
+		if !ok {
+			t.Fatalf("mcp_input payload type = %T, want session.MCPInputPayload", evt.Data)
+		}
+		requestID := prompt.RequestID
+		// The pending entry is consumed by the expiry.
+		if _, still := a.pendingMCPInput.Load(requestID); still {
+			t.Errorf("pending mcp_input entry %q survived the timeout", requestID)
+		}
+	default:
+		t.Fatal("expected the mcp_input prompt event to be emitted")
+	}
+	// Second event: the settlement broadcast with an EMPTY decision — the
+	// prompt was consumed without a user answer (event-catalog.md's
+	// hitl_resolved row). A timeout with the task still live fires no
+	// task-level event, so this broadcast is the only sibling-surface
+	// convergence; deleting it strands live cards on every non-answering
+	// surface until the next reconcile.
+	select {
+	case evt := <-events:
+		if evt.Type != "hitl_resolved" || evt.SessionID != "sess-t" {
+			t.Fatalf("second event = {type %q, session %q}, want the hitl_resolved broadcast", evt.Type, evt.SessionID)
+		}
+		data, ok := evt.Data.(session.HitlResolvedData)
+		if !ok {
+			t.Fatalf("hitl_resolved data type = %T, want session.HitlResolvedData", evt.Data)
+		}
+		if data.Kind != session.HitlResolvedMCPInput || data.Decision != "" {
+			t.Errorf("hitl_resolved data = %+v, want kind mcp_input with an empty decision", data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected the hitl_resolved settlement broadcast after the input timeout")
+	}
+	// Exactly two events: nothing else may ride the funnel.
+	select {
+	case extra := <-events:
+		t.Fatalf("emitted 3+ events, want exactly 2 (extra: %+v)", extra)
+	default:
+	}
+}
+
+// TestBuildMCPInputCallback_DeadlineVsAnswerRace pins the deadline-vs-answer
+// CONTRACT of the Done branch: an answer already sitting in the buffered
+// channel when the deadline is observed must WIN over the deadline — select
+// picks uniformly among ready cases, so when both cases are ready at the
+// select's entry the callback must return the answer (not the timeout
+// error), consume the entry, and leave the handler's effective-action
+// broadcast as the single settlement (the catalog's "emitted ONCE"
+// contract). The gated emit makes the interleaving deterministic instead of
+// scheduler-luck: the closure's prompt emit BLOCKS until the test has run
+// the real handler — whose buffered delivery lands while the closure is
+// still pre-select — so the select entry always observes BOTH cases ready,
+// and the only randomness left is the select's own pick. On the fixed code
+// BOTH arms return the answer — the drain is the direct path, the CAS-loss
+// receive the backstop (an in-buffer answer implies the handler already
+// claimed the entry) — so the contract holds whichever arm the select
+// favors, while reverting the Done branch to the pre-fix shape (undrained
+// AND ungated: the answer is discarded and a second, contradictory
+// empty-decision settlement follows the handler's) fails the repetitions
+// (observed at iteration 0 in the mutation run). The test pins the
+// CONTRACT, not the drain mechanism: removing the drain alone still passes
+// (the CAS-loss arm recovers the buffered answer — mutation-verified), so
+// the drain's presence is upheld by code review, not by this test.
+func TestBuildMCPInputCallback_DeadlineVsAnswerRace(t *testing.T) {
+	// GOMAXPROCS(1) makes the deadline's expiry deterministic: the closure
+	// parking inside the gated emit is a scheduling point where the runtime
+	// fires the already-expired timer, so Done is closed before the closure
+	// can reach its select. Restored for the rest of the suite.
+	prev := runtime.GOMAXPROCS(1)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+	for i := 0; i < 40; i++ {
+		func() {
+			a := &App{ctx: context.Background()}
+			// Split transports, mirroring the two sibling patterns: the
+			// closure's own funnel (prompt + empty-decision settlement) rides
+			// the gated channel — the phases-test pattern with a block step —
+			// while the handler's settlement rides the REAL batcher path
+			// through a.wailsEmit into the recorder (the hitl_resolved-test
+			// pattern).
+			events := make(chan session.Event, 2)
+			release := make(chan struct{})
+			uiEmit := func(e session.Event) {
+				events <- e
+				<-release
+			}
+			rec := &emitRecorder{}
+			a.wailsEmit = rec.emit
+			cb := a.buildMCPInputCallback(uiEmit, time.Microsecond)
+
+			sctx := session.ContextWithSessionID(context.Background(), "sess-race")
+			type cbOutcome struct {
+				resp mcp.ElicitationAnswer
+				err  error
+			}
+			cbDone := make(chan cbOutcome, 1)
+			go func() {
+				resp, err := cb(sctx, mcp.ElicitationQuestion{Server: "srv"})
+				cbDone <- cbOutcome{resp, err}
+			}()
+
+			// The prompt arrives through the gated emit — the closure is
+			// parked INSIDE uiEmit (pre-select) with the deadline running.
+			var requestID string
+			select {
+			case evt := <-events:
+				if evt.Type != "mcp_input" {
+					t.Fatalf("iteration %d: first event = %q, want the mcp_input prompt", i, evt.Type)
+				}
+				payload, ok := evt.Data.(session.MCPInputPayload)
+				if !ok {
+					t.Fatalf("iteration %d: mcp_input payload type = %T, want session.MCPInputPayload", i, evt.Data)
+				}
+				requestID = payload.RequestID
+			case <-time.After(2 * time.Second):
+				t.Fatalf("iteration %d: callback never emitted the prompt", i)
+			}
+
+			// The answer rides the REAL handler path (parse, CAS ownership,
+			// buffered delivery, effective-action broadcast) while the
+			// closure is still parked in its emit: the delivery lands in the
+			// buffer BEFORE the closure reaches the select.
+			a.handleMCPInputResponse(map[string]any{
+				"request_id": requestID,
+				"action":     "accept",
+				"content":    `{"city":"Berlin"}`,
+			}, silentLogger())
+
+			// Release the gate: the closure proceeds to its select, which now
+			// observes BOTH the buffered answer and the fired deadline.
+			close(release)
+
+			var out cbOutcome
+			select {
+			case out = <-cbDone:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("iteration %d: callback never returned", i)
+			}
+			// Join the batcher's flusher goroutine so the handler's
+			// broadcast has been delivered to the recorder (the
+			// hitlResolvedEvents discipline).
+			a.stopEventBatcher()
+
+			// The buffered answer must WIN: the callback returns it with no
+			// error (both the ch arm and the Done arm's drain do), the entry
+			// is consumed, and the single settlement is the handler's
+			// effective-action broadcast — the closure's empty-decision
+			// broadcast must NOT fire after it.
+			if out.err != nil {
+				t.Fatalf("iteration %d: the buffered answer lost the deadline race: %v", i, out.err)
+			}
+			if out.resp.Action != mcp.ElicitationActionAccept {
+				t.Fatalf("iteration %d: callback returned action %q, want accept", i, out.resp.Action)
+			}
+			if _, still := a.pendingMCPInput.Load(requestID); still {
+				t.Errorf("iteration %d: pending mcp_input entry %q survived the race", i, requestID)
+			}
+			var settlements []session.HitlResolvedData
+			for _, ev := range flattenEmittedBatches(t, rec.snapshot()) {
+				if ev.Name != "session:sess-race:hitl_resolved" {
+					continue
+				}
+				if len(ev.Data) != 1 {
+					t.Fatalf("iteration %d: hitl_resolved carries %d data args, want 1", i, len(ev.Data))
+				}
+				data, ok := ev.Data[0].(session.HitlResolvedData)
+				if !ok {
+					t.Fatalf("iteration %d: hitl_resolved payload type = %T, want HitlResolvedData", i, ev.Data[0])
+				}
+				settlements = append(settlements, data)
+			}
+			// The closure-side funnel carried only the prompt (consumed
+			// above): a second, empty-decision settlement would land here.
+			select {
+			case extra := <-events:
+				t.Fatalf("iteration %d: closure-side event after the prompt (a double settlement?): %+v", i, extra)
+			default:
+			}
+			if len(settlements) != 1 {
+				t.Fatalf("iteration %d: got %d hitl_resolved events, want exactly 1: %+v", i, len(settlements), settlements)
+			}
+			if settlements[0].Kind != session.HitlResolvedMCPInput || settlements[0].ID != requestID ||
+				settlements[0].Decision != string(mcp.ElicitationActionAccept) {
+				t.Errorf("iteration %d: settlement = %+v, want the handler's effective-action broadcast {mcp_input, %q, accept}",
+					i, settlements[0], requestID)
+			}
+		}()
+	}
+}
+
+func TestBuildMCPInputCallback_ContextCancel(t *testing.T) {
+	a := &App{ctx: context.Background()}
+	uiEmit := func(session.Event) {}
+	cb := a.buildMCPInputCallback(uiEmit, time.Hour)
+
+	ctx, cancel := context.WithCancel(session.ContextWithSessionID(context.Background(), "sess-c"))
+	go cancel()
+	_, err := cb(ctx, mcp.ElicitationQuestion{Server: "srv"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+// TestBuildMCPInputCallback_NonPositiveTimeoutFallsBack pins the budget
+// guard: a non-positive configured timeout selects the mcpinput default
+// rather than disarming the wait (an unbounded hang is never the posture).
+func TestBuildMCPInputCallback_NonPositiveTimeoutFallsBack(t *testing.T) {
+	a := &App{ctx: context.Background()}
+	// The prompt event is the barrier proving the wait ARMED (the callback
+	// emits before it blocks): observing it, then cancelling the parent, is
+	// deterministic — a disarmed budget would return an error before any
+	// event was emitted and trip the watchdog instead.
+	events := make(chan session.Event, 1)
+	uiEmit := func(e session.Event) { events <- e }
+	cb := a.buildMCPInputCallback(uiEmit, 0)
+
+	ctx, cancel := context.WithCancel(session.ContextWithSessionID(context.Background(), "sess-z"))
+	defer cancel()
+	done := make(chan struct{})
+	var err error
+	go func() {
+		_, err = cb(ctx, mcp.ElicitationQuestion{Server: "srv"})
+		close(done)
+	}()
+
+	select {
+	case <-events:
+	case <-time.After(2 * time.Second):
+		t.Fatal("callback returned before emitting the prompt — the default budget did not arm")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("callback did not return after the parent was cancelled")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled (the parent, not an instant timeout)", err)
 	}
 }

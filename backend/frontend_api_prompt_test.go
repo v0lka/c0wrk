@@ -101,7 +101,7 @@ func TestOptimizePromptOpenCodeGoWireIdentity(t *testing.T) {
 			Models: map[string]core.BuilderModelOverride{model: {Protocol: string(llm.ProtocolChatCompletions)}},
 		},
 		Timeouts: core.BuilderTimeoutsConfig{LLMRequestTimeout: 5},
-	}, nil, nil, logger)
+	}, nil, nil, nil, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

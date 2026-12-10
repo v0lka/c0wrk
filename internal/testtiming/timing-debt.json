@@ -75,7 +75,6 @@
   "desktop/event_handlers_test.go | sleep: time.Sleep(5 * time.Millisecond)": 1,
   "desktop/notifications_linux_test.go | sleep: time.Sleep(2 * time.Millisecond)": 2,
   "desktop/startup_embedded_test.go | sleep: time.Sleep(50 * time.Millisecond)": 1,
-  "desktop/startup_phases_test.go | sleep: time.Sleep(5 * time.Millisecond)": 1,
   "desktop/startup_step_limit_test.go | sleep: time.Sleep(2 * time.Millisecond)": 1,
   "desktop/window_activation_linux_live_test.go | sleep: time.Sleep(100 * time.Millisecond)": 1,
   "desktop/window_activation_linux_live_test.go | sleep: time.Sleep(50 * time.Millisecond)": 1,

@@ -342,6 +342,20 @@ export interface PendingAskUser {
   questions: Array<{ id: string; question: string; options: Array<{ label: string; value: string }>; multi_select?: boolean; recommended?: string[] }>
 }
 
+/**
+ * One pending MRTR elicitation question from an MCP server (ADR-151) — the
+ * card the frontend renders from `schema` and answers via the
+ * mcp_input_response event. `message` and `schema` are UNTRUSTED
+ * server-authored content (rendered as plain text); `schema` is the JSON
+ * Schema of the expected answer as raw JSON text.
+ */
+export interface PendingMCPInput {
+  request_id: string
+  server: string
+  message: string
+  schema: string
+}
+
 export interface PendingGoalProposal {
   request_id: string
   condition: string
@@ -361,6 +375,7 @@ export interface PendingActionsResponse {
   step_limits: PendingStepLimit[]
   plan_approvals: PendingPlanApproval[]
   ask_user: PendingAskUser[]
+  mcp_input: PendingMCPInput[]
   goal_proposals: PendingGoalProposal[]
   goal_suggestions: PendingGoalSuggestion[]
 }
@@ -377,7 +392,7 @@ export interface PendingActionsResponse {
 function isPendingActionsResponse(d: unknown): boolean {
   if (typeof d !== 'object' || d === null) return false
   const o = d as Record<string, unknown>
-  const kinds = [o.tool_confirms, o.step_limits, o.plan_approvals, o.ask_user, o.goal_proposals, o.goal_suggestions]
+  const kinds = [o.tool_confirms, o.step_limits, o.plan_approvals, o.ask_user, o.mcp_input, o.goal_proposals, o.goal_suggestions]
   return kinds.every(k => k === undefined || k === null || Array.isArray(k))
 }
 
@@ -418,6 +433,17 @@ function isPendingAskUser(v: unknown): v is PendingAskUser {
     && q.options.every((opt) => isObj(opt) && typeof opt.label === 'string' && typeof opt.value === 'string'))
 }
 
+function isPendingMCPInput(v: unknown): v is PendingMCPInput {
+  // All four fields are rendered by the card (server in the header, message
+  // as text, schema as the form source) and are required strings on the Go
+  // struct — a wrong-typed value must be dropped per-element, not rendered.
+  return isObj(v)
+    && typeof v.request_id === 'string'
+    && typeof v.server === 'string'
+    && typeof v.message === 'string'
+    && typeof v.schema === 'string'
+}
+
 function isPendingGoalProposal(v: unknown): v is PendingGoalProposal {
   return isObj(v)
     && typeof v.request_id === 'string'
@@ -440,8 +466,8 @@ function filterKind<T>(raw: unknown, guard: (v: unknown) => v is T): T[] {
 
 /**
  * Fetch all pending HITL prompts (tool_confirm, step_limit, plan_review,
- * ask_user, goal_proposal, goal_suggestion) currently blocking a session's
- * agent goroutine. Called on
+ * ask_user, mcp_input, goal_proposal, goal_suggestion) currently blocking a
+ * session's agent goroutine. Called on
  * session switch to resurface prompts whose events were missed while the
  * session was in the background, and to reconcile stale persisted prompts
  * (a persisted HITL message NOT in this response has already been resolved).
@@ -466,6 +492,7 @@ export async function getPendingActions(sessionId: string): Promise<PendingActio
       step_limits: filterKind<PendingStepLimit>(o.step_limits, isPendingStepLimit),
       plan_approvals: filterKind<PendingPlanApproval>(o.plan_approvals, isPendingPlanApproval),
       ask_user: filterKind<PendingAskUser>(o.ask_user, isPendingAskUser),
+      mcp_input: filterKind<PendingMCPInput>(o.mcp_input, isPendingMCPInput),
       goal_proposals: filterKind<PendingGoalProposal>(o.goal_proposals, isPendingGoalProposal),
       goal_suggestions: filterKind<PendingGoalSuggestion>(o.goal_suggestions, isPendingGoalSuggestion),
     }
