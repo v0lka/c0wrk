@@ -1,4 +1,4 @@
-// Unit tests for the pure mcp_input schema-subset parser (ADR-148).
+// Unit tests for the pure mcp_input schema-subset parser (ADR-151).
 import { describe, it, expect } from 'vitest'
 import {
   parseMCPFormFields,

@@ -214,7 +214,7 @@ func taskWireEnvelope(status string, payload map[string]any) map[string]any {
 }
 
 // taskWireSeam is the elicitation seam stand-in: the production default
-// (mcp.mrtr.enabled, ADR-148) installs a host callback on the gateway, so
+// (mcp.mrtr.enabled, ADR-151) installs a host callback on the gateway, so
 // the raw tools/call path is active even when tasks are disabled — the
 // configuration under which the undeclared-extension contract is observable
 // on the wire. The seam itself is never invoked by these scripts.

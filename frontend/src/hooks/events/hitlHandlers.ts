@@ -124,7 +124,7 @@ export function handleAskUserEvent(sessionId: string, data: AskUserData): void {
 }
 
 /** Handle an mcp_input event for a session (active or background): an MCP
- *  server's form-mode elicitation question (ADR-148) that blocks the tool
+ *  server's form-mode elicitation question (ADR-151) that blocks the tool
  *  call until answered on mcp_input_response. The card is transient (never
  *  persisted) — the reload resurfacing path is the GetPendingActions sweep.
  *  The payload is UNTRUSTED server-authored content: it rides verbatim in the

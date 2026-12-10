@@ -265,7 +265,7 @@ refinement `user_confirm` (`confirm`|`deny`|`escalate`, see below), `step_limit`
 `ask_user` at tool registration (registration-scoped: follows Settings immediately), and
 `step_limit.mode: auto` through the backend's `ResolveSilentStepLimit`. The
 MRTR elicitation channel (an MCP server's `mcp_input` question,
-[ADR-148](../decisions/148-mrtr-elicitation-hitl.md)) shares the `ask_user`
+[ADR-151](../decisions/151-mrtr-elicitation-hitl.md)) shares the `ask_user`
 sub-policy: `disable` fail-fasts the elicitation seam with the explicit
 `mcp_input is not available in this mode` error (the same live-update
 semantics ask_user's re-registration carries — the seam consults the shared

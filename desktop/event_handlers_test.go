@@ -513,7 +513,7 @@ func TestHandleMCPInputResponse_UnknownRequestID(t *testing.T) {
 }
 
 // TestDrainPendingMCPInputResolvesCancel pins the shutdown-drain contract
-// (ADR-148 decision 2): every pending elicitation card receives CANCEL — an
+// (ADR-151 decision 2): every pending elicitation card receives CANCEL — an
 // app quit is not a user answer, but the MRTR loop needs the terminal
 // answer — and is removed from the pending map (the goal-suggestion drain's
 // test shape).

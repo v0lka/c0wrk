@@ -181,7 +181,7 @@ type AskUserPayload struct {
 
 // MCPInputPayload is sent when an MCP server answers a tools/call with
 // input_required and asks a form-mode elicitation question through the MRTR
-// round-trip loop (specs/decisions/148-mrtr-elicitation-hitl.md). One event
+// round-trip loop (specs/decisions/151-mrtr-elicitation-hitl.md). One event
 // per question — the fl1nt seam calls the host once per elicitation request,
 // in the server's deterministic id order, blocking the tool call until the
 // user's answer arrives on the mcp_input_response event. Transient (the

@@ -83,7 +83,7 @@ describe('MCPServerCard', () => {
 
   it('renders the negotiated protocol revision as a secondary badge beside the transport badge', () => {
     // Stateless era ("2026-07-28" and later): the Layer 2 render of the
-    // ADR-147 Layer 1 wire field.
+    // ADR-150 Layer 1 wire field.
     setup({ name: 'context7', transport: 'http', connected: true, starting: false, tool_count: 2, tools: ['a', 'b'], protocol_version: '2026-07-28' })
     // The secondary badges of the collapsed header, in DOM order: transport,
     // then the protocol revision.

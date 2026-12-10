@@ -620,7 +620,7 @@ export function reconcilePendingActions(
     })
   }
 
-  // MRTR elicitation questions (ADR-148) — transient, so this sweep is their
+  // MRTR elicitation questions (ADR-151) — transient, so this sweep is their
   // ONLY reload resurfacing path (like the tool_confirm add-missing branch,
   // but with no persisted twin at all). The card is built from the raw
   // payload; MCPInputPanel renders it (untrusted plain text + schema form).

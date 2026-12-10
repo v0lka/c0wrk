@@ -89,7 +89,7 @@ it as a small secondary badge beside the transport badge on the server card
 (`frontend/src/components/settings/MCPServerCard.tsx`, the Layer 2 render of
 the Layer 1 wire field, landed with the same wave; an omitted field renders no
 badge). This is Layer 1 of the layered adoption
-([ADR-147](../../decisions/147-mcp-2026-07-28-layered-adoption.md)).
+([ADR-150](../../decisions/150-mcp-2026-07-28-layered-adoption.md)).
 
 **MRTR/elicitation is wired (Layer 2, first wave).** The stateless era also
 carries server-initiated round-trips (MRTR — elicitation). The elicitation
@@ -98,15 +98,15 @@ wave landed as the `mcp_input` HITL action behind the `mcp.mrtr` section
 (`mcp.GatewayConfig.ElicitationFunc`) and a modern-era server's
 `input_required` result round-trips through the user — see
 [MRTR elicitation](#mrtr-elicitation-mcpmrtr-layer-2) and
-[ADR-148](../../decisions/148-mrtr-elicitation-hitl.md). With
+[ADR-151](../../decisions/151-mrtr-elicitation-hitl.md). With
 `mcp.mrtr.enabled: false` the behavior is exactly Layer 1: no elicitation
 capability is declared to servers, and an `input_required` result fails the
 call with the clean missing-handler error — no hang, no unhealthy streak, no
 prompt surfaced.
 
-**The Layer 2 waves** ([ADR-147](../../decisions/147-mcp-2026-07-28-layered-adoption.md)):
-MRTR elicitation ([ADR-148](../../decisions/148-mrtr-elicitation-hitl.md)) and
-MCP tasks ([ADR-149](../../decisions/149-mcp-tasks.md), the section below) have
+**The Layer 2 waves** ([ADR-150](../../decisions/150-mcp-2026-07-28-layered-adoption.md)):
+MRTR elicitation ([ADR-151](../../decisions/151-mrtr-elicitation-hitl.md)) and
+MCP tasks ([ADR-152](../../decisions/152-mcp-tasks.md), the section below) have
 landed; cache hints arrive as a separate wave with its own design and ADR
 (fl1nt's raw path answers a cache-hint result with a clean not-supported error
 until then).
@@ -124,7 +124,7 @@ per-request caps (≤8 questions, message ≤8KiB, schema ≤64KiB, form-mode
 only, schema required) and the round-trip budget, and calls the host seam
 once per question with the CALLER's context — deliberately without a
 per-leg deadline, because the human wait is the host's budget to bind.
-c0wrk's half ([ADR-148](../../decisions/148-mrtr-elicitation-hitl.md)):
+c0wrk's half ([ADR-151](../../decisions/151-mrtr-elicitation-hitl.md)):
 
 - **Injection.** `desktop/startup_phases.go buildMCPInputCallback` (the
   ask-user callback shape: guards, UUID request ID, buffered-1 channel in
@@ -187,7 +187,7 @@ reusing the MRTR elicitation seam (the same `mcp_input` cards, caps, and
 round-trip budget), a typed cancelled error, and cooperative `tasks/cancel`
 on context cancellation — all engine mechanics
 ([fl1nt ADR-019](https://github.com/v0lka/fl1nt/blob/main/specs/decisions/019-mrtr-elicitation-raw-call-path.md)).
-c0wrk's half ([ADR-149](../../decisions/149-mcp-tasks.md)):
+c0wrk's half ([ADR-152](../../decisions/152-mcp-tasks.md)):
 
 - **Wiring (pure data, no host seam).** `backend/configadapter.go` resolves
   the section into `core.BuilderTasksConfig{Enabled, Timeout}`;
@@ -261,13 +261,13 @@ mcp:
       headers:
         Authorization: "Bearer ${MCP_TOKEN}"
 
-  # MRTR elicitation (default on; see the MRTR section and ADR-148)
+  # MRTR elicitation (default on; see the MRTR section and ADR-151)
   mrtr:
     enabled: true
     input_timeout: "15m"
     max_round_trips: 3
 
-  # Asynchronous tasks (default on; see the Tasks section and ADR-149)
+  # Asynchronous tasks (default on; see the Tasks section and ADR-152)
   tasks:
     enabled: true
     timeout: "30m"
@@ -277,7 +277,7 @@ Env vars are expanded as `${VAR}`. Transport types (stdio/http), schema sanitiza
 
 ### MRTR elicitation knobs (`mcp.mrtr`)
 
-Three keys gate and bound the elicitation channel ([ADR-148](../../decisions/148-mrtr-elicitation-hitl.md)):
+Three keys gate and bound the elicitation channel ([ADR-151](../../decisions/151-mrtr-elicitation-hitl.md)):
 
 - `enabled` — the master switch (default **true**; an absent section resolves on). `false` keeps Layer-1 behavior: no elicitation capability is declared, and an `input_required` result fails with the clean missing-handler error.
 - `input_timeout` — a Go duration string bounding the human wait for ONE elicitation answer. Default **15m**; bounds **[1s, 24h]** (`core/mcpinput`). Invalid values fail soft at load (warned, default applied) and are refused at save. Resolved once by the desktop bridge at startup (`desktop/startup.go`) and captured in the elicitation closure — the section is config-file-only (no settings-UI surface), so a change applies at the next app start, unlike `enabled`/`max_round_trips`, which ride the live gateway reconfigure.
@@ -285,7 +285,7 @@ Three keys gate and bound the elicitation channel ([ADR-148](../../decisions/148
 
 ### Task channel knobs (`mcp.tasks`)
 
-Two keys gate and bound the asynchronous task channel ([ADR-149](../../decisions/149-mcp-tasks.md)):
+Two keys gate and bound the asynchronous task channel ([ADR-152](../../decisions/152-mcp-tasks.md)):
 
 - `enabled` — the master switch (default **true**; an absent section resolves on). `false` leaves the tasks extension undeclared on the wire: task-serving servers answer the spec's **-32021** (`MISSING_REQUIRED_CLIENT_CAPABILITY`) — a clean mapped error — and a task handle returned anyway fails with the clean capability-contract error. No hang, no unhealthy mark.
 - `timeout` — a Go duration string bounding the OVERALL lifetime of ONE task (the polling loop and every task leg together; the human `input_required` wait is `mcp.mrtr.input_timeout`'s budget, never charged here). Default **30m**; bounds **[1m, 24h]** (`core/mcpinput`). Invalid values fail soft at load (warned, default applied) and are refused at save.
@@ -474,9 +474,9 @@ unchanged and still applies **on top** of the server gate.
 - [fl1nt mcp-gateway](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md) — canonical Gateway/Server/mcp.Tool lifecycle, transports, schema sanitization
 - [fl1nt ADR-018](https://github.com/v0lka/fl1nt/blob/main/specs/decisions/018-mcp-go-v1-protocol-2026-07-28.md) — the engine-side mcp-go v1.8.0 bump: era negotiation, wire decoration, the unwired MRTR seam
 - [fl1nt ADR-019](https://github.com/v0lka/fl1nt/blob/main/specs/decisions/019-mrtr-elicitation-raw-call-path.md) — the engine-side raw `tools/call` MRTR loop, caps, budgets and the host seam this wiring bridges (its tasks block: the SEP-2663 polling loop, budgets, cooperative cancellation, the capability contract)
-- [ADR-147](../../decisions/147-mcp-2026-07-28-layered-adoption.md) — the layered adoption decision: Layer 1 (the wire) now, Layer 2 waves each with its own ADR — MRTR→HITL (ADR-148) and tasks (ADR-149) landed in the same change set, while cache hints and the SSE-fallback removal remain future work
-- [ADR-148](../../decisions/148-mrtr-elicitation-hitl.md) — the MRTR→HITL wiring: the mcp_input action, the builder-owned seam, the wait/retry budgets, the silent-mode degradation, the untrusted-channel controls
-- [ADR-149](../../decisions/149-mcp-tasks.md) — the tasks-channel wiring: the `mcp.tasks` kill-switch and budget, the pure-data projection onto every server entry, the verified cooperative-cancellation chain
+- [ADR-150](../../decisions/150-mcp-2026-07-28-layered-adoption.md) — the layered adoption decision: Layer 1 (the wire) now, Layer 2 waves each with its own ADR — MRTR→HITL (ADR-151) and tasks (ADR-152) landed in the same change set, while cache hints and the SSE-fallback removal remain future work
+- [ADR-151](../../decisions/151-mrtr-elicitation-hitl.md) — the MRTR→HITL wiring: the mcp_input action, the builder-owned seam, the wait/retry budgets, the silent-mode degradation, the untrusted-channel controls
+- [ADR-152](../../decisions/152-mcp-tasks.md) — the tasks-channel wiring: the `mcp.tasks` kill-switch and budget, the pure-data projection onto every server entry, the verified cooperative-cancellation chain
 - [ADR-084](../../decisions/084-per-capability-chat-code-activation-modes.md) — the per-context capability-mode decision governing the modes this page documents
 - [ADR-077](../../decisions/077-explicit-mcp-server-mentions.md) — the superseded single-mode decision; its mention grammar, task-scoped mention durability, and gated-complement mechanics carry over unchanged
 - [ADR-063](../../decisions/063-mcp-tool-timeouts.md) — the per-server `timeout` / `call_timeout` decision and its unhealthy-mark policy

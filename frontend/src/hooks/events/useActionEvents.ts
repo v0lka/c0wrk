@@ -21,7 +21,7 @@ export function useActionEvents(sessionId: string | null): void {
       }),
     )
 
-    // --- mcp_input (MRTR elicitation question, ADR-148) ---
+    // --- mcp_input (MRTR elicitation question, ADR-151) ---
     // An MCP server's form-mode question blocks the tool call until answered
     // on mcp_input_response. The payload is untrusted server-authored
     // content; the handler stores it verbatim and the panel renders it as

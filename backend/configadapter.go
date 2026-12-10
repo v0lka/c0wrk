@@ -336,7 +336,7 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 				// layers agree by construction. input_timeout is NOT carried
 				// on the builder data path — the desktop host bridge resolves
 				// it once at startup and binds it in the elicitation closure
-				// (a host-owned budget, ADR-148 decision 3).
+				// (a host-owned budget, ADR-151 decision 3).
 				Enabled:       cfg.MCP.MRTR.MRTREnabled(),
 				MaxRoundTrips: config.ResolveMRTRMaxRoundTrips(cfg.MCP.MRTR),
 			},

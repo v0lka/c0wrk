@@ -555,7 +555,7 @@ type mcpSourcedBlockingTool struct {
 func (m *mcpSourcedBlockingTool) GetToolSource(string) string { return "weather" }
 
 // TestExecutor_ToolCallTimeout_MCPSourcedCallUnbounded pins the MCP-source
-// ceiling exemption (ADR-148/149 budget composition): an MCP-sourced call
+// ceiling exemption (ADR-151/149 budget composition): an MCP-sourced call
 // blocking on the server — an elicitation human wait or a long-running task
 // — must NOT be failed by the generic tool-call ceiling. The engine's own
 // budgets bound it — the human-wait budgets (mcp.mrtr.input_timeout default

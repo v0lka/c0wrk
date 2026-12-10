@@ -104,7 +104,7 @@ export function MCPServerCard({ server, tools, expanded, onToggleExpand, onEdit,
               </Badge>
             )}
             <Badge variant="secondary" className="text-xs">{server.transport}</Badge>
-            {/* Negotiated MCP protocol revision (ADR-147): the Layer 2 render
+            {/* Negotiated MCP protocol revision (ADR-150): the Layer 2 render
                 of the Layer 1 wire field. "2026-07-28" and later = stateless
                 era, earlier dates = initialize era. Optional on the wire
                 (omitempty) — a server that never completed its handshake

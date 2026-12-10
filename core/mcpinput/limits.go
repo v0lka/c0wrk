@@ -7,8 +7,8 @@
 // can walk around by hand-editing config.yaml. (The package's own bounds
 // live next to their subject.) Every ceiling is an OVERFLOW or absurdity
 // guard, not a tuning opinion, in the spirit of core/embeddedllm/limits.go.
-// See specs/decisions/148-mrtr-elicitation-hitl.md and
-// specs/decisions/149-mcp-tasks.md.
+// See specs/decisions/151-mrtr-elicitation-hitl.md and
+// specs/decisions/152-mcp-tasks.md.
 package mcpinput
 
 import "time"

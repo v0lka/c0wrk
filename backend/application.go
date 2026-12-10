@@ -49,7 +49,7 @@ type ApplicationConfig struct {
 	// pending action and waits for the user's answer (nil keeps Layer-1
 	// behavior: no elicitation capability is declared and an
 	// input_required result fails with the clean missing-handler error).
-	// See specs/decisions/148-mrtr-elicitation-hitl.md.
+	// See specs/decisions/151-mrtr-elicitation-hitl.md.
 	MCPInputFunc mcp.ElicitationFunc
 
 	// Vector search callbacks (optional — nil disables semantic_search tool).

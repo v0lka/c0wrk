@@ -1356,7 +1356,7 @@ export interface MCPServerStatus {
    *  that never completed its handshake (never-connected entries and the
    *  config-only entries the status merge synthesizes). Informational only —
    *  rendered as a small secondary badge beside the transport badge on the
-   *  MCP settings server card (ADR-147 Layer 2 render of the Layer 1 wire
+   *  MCP settings server card (ADR-150 Layer 2 render of the Layer 1 wire
    *  field); an omitted field renders no badge. */
   protocol_version?: string
   /** Configured per-context activation modes ("auto" | "manual" | "disabled";

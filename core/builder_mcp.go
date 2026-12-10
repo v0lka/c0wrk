@@ -180,7 +180,7 @@ func mcpServerModesFromConfig(cfg *BuilderConfig) map[string]CapabilityModes {
 // injected at construction. Callers hold b.mu (RLock suffices — the field is
 // write-once at construction). The round-trip budget is carried by
 // configToGatewayConfig (pure data). See
-// specs/decisions/148-mrtr-elicitation-hitl.md.
+// specs/decisions/151-mrtr-elicitation-hitl.md.
 func (b *OrchestratorBuilder) applyElicitationSeam(mcpCfg *mcp.GatewayConfig, cfg *BuilderConfig) {
 	if !cfg.MCP.MRTR.Enabled {
 		mcpCfg.ElicitationFunc = nil
@@ -215,7 +215,7 @@ func configToGatewayConfig(cfg *BuilderConfig) mcp.GatewayConfig {
 			// overall task budget are per-server in fl1nt, but c0wrk exposes
 			// no per-server task override — one master switch, one budget
 			// (fl1nt's configChanged diffs both, so an effective flip is
-			// reconnect-worthy). See specs/decisions/149-mcp-tasks.md.
+			// reconnect-worthy). See specs/decisions/152-mcp-tasks.md.
 			TasksEnabled: cfg.MCP.Tasks.Enabled,
 			TaskTimeout:  cfg.MCP.Tasks.Timeout,
 		}

@@ -456,7 +456,7 @@ export function handleActionMessage(
     case 'ask_user':
       item = { kind: 'ask_user', message: msg }; break
     case 'mcp_input':
-      // An MCP server's elicitation question (ADR-148). Transient — live
+      // An MCP server's elicitation question (ADR-151). Transient — live
       // events and the GetPendingActions sweep are the only producers (no
       // persisted rows); the metadata carries the raw payload
       // (request_id/server/message/schema), which the panel reads defensively.

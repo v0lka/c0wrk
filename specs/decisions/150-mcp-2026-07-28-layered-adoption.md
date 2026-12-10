@@ -1,4 +1,4 @@
-# ADR-147: Layered adoption of the 2026-07-28 MCP protocol era
+# ADR-150: Layered adoption of the 2026-07-28 MCP protocol era
 
 ## Status
 
@@ -46,14 +46,14 @@ Adopt the era in layers: the wire now, the host-facing features as separate futu
 ## Historical Note
 
 2026-12-10: The first Layer 2 wave named in decision 3 landed as
-[ADR-148](./148-mrtr-elicitation-hitl.md) — the elicitation→HITL wiring
+[ADR-151](./151-mrtr-elicitation-hitl.md) — the elicitation→HITL wiring
 (the `mcp_input` action behind `mcp.mrtr`), built on fl1nt ADR-019's raw
 `tools/call` round-trip loop rather than a `WithManualInputRoundTrips`-style
-option. MCP tasks landed alongside as [ADR-149](./149-mcp-tasks.md) (the
+option. MCP tasks landed alongside as [ADR-152](./152-mcp-tasks.md) (the
 `mcp.tasks` channel, same change set), and the `protocol_version` badge
 named in decision 1 shipped in the same change set as this wave's
 settings-UI render of the Layer 1 wire field; the remaining wave (cache
 hints) and the SSE-fallback removal are still future work. Decision 2's
 "MRTR/elicitation stays unwired" statement describes the Layer 1 state at
-decision time; it is superseded by ADR-148 whenever `mcp.mrtr.enabled` is on
+decision time; it is superseded by ADR-151 whenever `mcp.mrtr.enabled` is on
 (the default).

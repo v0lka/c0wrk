@@ -61,7 +61,7 @@ type pendingAskUserEntry struct {
 // session ID and payload, so GetPendingActions can filter by session. The
 // carried answer is the fl1nt-native ElicitationAnswer (accept/decline/cancel
 // + content) — the wire parsing lives in core/hitlwire, the desktop layer
-// only delivers. See specs/decisions/148-mrtr-elicitation-hitl.md.
+// only delivers. See specs/decisions/151-mrtr-elicitation-hitl.md.
 type pendingMCPInputEntry struct {
 	ch        chan mcp.ElicitationAnswer
 	sessionID string

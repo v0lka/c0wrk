@@ -8,7 +8,7 @@ import (
 )
 
 // This file owns the mcp.tasks section's validation and resolution
-// (specs/decisions/149-mcp-tasks.md). The numeric bounds come from
+// (specs/decisions/152-mcp-tasks.md). The numeric bounds come from
 // core/mcpinput — the SAME figures the builder layer forwards to the fl1nt
 // engine — so a bound at only one layer is not a bound an operator can walk
 // around by hand-editing config.yaml (the embeddedllm limits doctrine, same

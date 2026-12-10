@@ -1570,9 +1570,9 @@ type MCPConfig struct {
 	// a modern-era MCP server may answer tools/call with input_required and
 	// a form-mode question the user must answer before the call retries.
 	// The section's master switch installs the elicitation seam on the
-	// gateway (nil = Layer-1 behavior; see ADR-147/148). Validated against
+	// gateway (nil = Layer-1 behavior; see ADR-150/148). Validated against
 	// the core/mcpinput limits: load fails soft (warn + reset), save fails
-	// closed. See specs/decisions/148-mrtr-elicitation-hitl.md.
+	// closed. See specs/decisions/151-mrtr-elicitation-hitl.md.
 	MRTR MRTRConfig `yaml:"mrtr,omitempty" json:"mrtr,omitempty"`
 
 	// Tasks configures the asynchronous task channel (SEP-2663): a
@@ -1580,9 +1580,9 @@ type MCPConfig struct {
 	// instead of a final result. The section's master switch declares the
 	// tasks extension to servers (the single handshake point); disabled
 	// keeps the extension undeclared and a task-shaped result fails with
-	// the clean capability-contract error (see ADR-147/149). Validated
+	// the clean capability-contract error (see ADR-150/149). Validated
 	// against the core/mcpinput limits: load fails soft (warn + reset),
-	// save fails closed. See specs/decisions/149-mcp-tasks.md.
+	// save fails closed. See specs/decisions/152-mcp-tasks.md.
 	Tasks TasksConfig `yaml:"tasks,omitempty" json:"tasks,omitempty"`
 }
 
@@ -1618,7 +1618,7 @@ type MRTRConfig struct {
 	// desktop mcp_input bridge on the MCP gateway; false keeps Layer-1
 	// behavior — no elicitation capability is declared to servers and an
 	// input_required result fails with the clean "no elicitation handler
-	// configured" error (ADR-147 decision 2). Pointer so an absent section
+	// configured" error (ADR-150 decision 2). Pointer so an absent section
 	// resolves to the TRUE default, not the bool zero value.
 	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 
@@ -2934,13 +2934,13 @@ func LoadWithResult(path string) (*LoadResult, error) {
 	// Validate the mcp.mrtr elicitation knobs (fail-soft: warned and reset
 	// to their defaults — the resolvers answer for the reset values at
 	// consumption). Same pipeline position/surfacing as
-	// normalizeMCPTimeouts; see mcp_mrtr.go / ADR-148.
+	// normalizeMCPTimeouts; see mcp_mrtr.go / ADR-151.
 	mrtrWarnings := normalizeMRTR(&cfg)
 
 	// Validate the mcp.tasks task-budget knob (fail-soft: warned and reset
 	// to the default — the resolver answers for the reset value at
 	// consumption). Same pipeline position/surfacing as normalizeMRTR; see
-	// mcp_tasks.go / ADR-149.
+	// mcp_tasks.go / ADR-152.
 	tasksWarnings := normalizeTasks(&cfg)
 
 	// Fold the legacy per-server MCP activation key into capabilities.mcp and
@@ -3007,12 +3007,12 @@ func Save(cfg *Config, path string) error {
 		return fmt.Errorf("refusing to save config: %w", err)
 	}
 	// Fail-closed mcp.mrtr gate: refuse to persist an elicitation knob the
-	// load path would have to heal — same doctrine. See mcp_mrtr.go / ADR-148.
+	// load path would have to heal — same doctrine. See mcp_mrtr.go / ADR-151.
 	if err := validateMRTRForSave(cfg); err != nil {
 		return fmt.Errorf("refusing to save config: %w", err)
 	}
 	// Fail-closed mcp.tasks gate: refuse to persist a task-budget knob the
-	// load path would have to heal — same doctrine. See mcp_tasks.go / ADR-149.
+	// load path would have to heal — same doctrine. See mcp_tasks.go / ADR-152.
 	if err := validateTasksForSave(cfg); err != nil {
 		return fmt.Errorf("refusing to save config: %w", err)
 	}

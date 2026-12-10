@@ -938,8 +938,8 @@ func TestToBuilderConfig_E2SToolsMapping(t *testing.T) {
 // resolves the nil-as-true default polarity, and the max_round_trips knob
 // resolves through the shared core/mcpinput figures — both layers must
 // agree by construction (the embeddedllm limits doctrine; see
-// specs/decisions/148-mrtr-elicitation-hitl.md). input_timeout is NOT
-// mapped: the desktop host bridge resolves it once at startup (ADR-148
+// specs/decisions/151-mrtr-elicitation-hitl.md). input_timeout is NOT
+// mapped: the desktop host bridge resolves it once at startup (ADR-151
 // decision 3), so a set value in the config is valid but builder-invisible.
 func TestToBuilderConfig_MRTR(t *testing.T) {
 	// Absent section: enabled (the default posture), resolver defaults.
@@ -972,7 +972,7 @@ func TestToBuilderConfig_MRTR(t *testing.T) {
 // resolves the nil-as-true default polarity, and the timeout resolves
 // through the shared core/mcpinput figures — both layers must agree by
 // construction (the embeddedllm limits doctrine; see
-// specs/decisions/149-mcp-tasks.md).
+// specs/decisions/152-mcp-tasks.md).
 func TestToBuilderConfig_Tasks(t *testing.T) {
 	// Absent section: enabled (the default posture), resolver default.
 	cfg := &config.Config{}

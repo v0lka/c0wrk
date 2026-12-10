@@ -1,6 +1,6 @@
 // Pure JSON-Schema-subset parser for MCP elicitation (MRTR) forms.
 //
-// An mcp_input card (ADR-148) carries the server's JSON Schema of the
+// An mcp_input card (ADR-151) carries the server's JSON Schema of the
 // expected answer as RAW JSON TEXT (engine-capped at 64KiB). The frontend
 // renders a typed form from the subset it understands — an object whose
 // properties are string/number/boolean, optionally with a closed enum — and

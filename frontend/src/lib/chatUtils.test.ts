@@ -1650,7 +1650,7 @@ describe('groupMessages — plan_review sinking', () => {
 
 describe('groupMessages — mcp_input grouping', () => {
   // The metadata shape handleMCPInputEvent writes (the mcp_input event's
-  // payload mirrored verbatim, ADR-148).
+  // payload mirrored verbatim, ADR-151).
   function makeUI(overrides: Partial<ChatMessageUI>): ChatMessageUI {
     return {
       id: 'mi-1',

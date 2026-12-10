@@ -127,7 +127,7 @@ export type ResumeDecision = 'resumed' | 'cancelled'
 export type PlanReviewDecision = 'approve' | 'request_changes' | 'abandon'
 /**
  * The elicitation action that settled an mcp_input card (the MCP wire
- * vocabulary, ADR-148): `accept` = the user submitted an answer, `decline` =
+ * vocabulary, ADR-151): `accept` = the user submitted an answer, `decline` =
  * the user refused to answer (the server may re-ask), `cancel` = the
  * question was dismissed outright. These are the same strings the backend
  * carries on the hitl_resolved decision field and expects on the

@@ -75,7 +75,7 @@ func ApplyDefaults(cfg *Config) {
 	}
 
 	// mcp.mrtr master switch: ON by default (the MRTR elicitation channel
-	// is the documented default posture — ADR-148); seeded explicitly so a
+	// is the documented default posture — ADR-151); seeded explicitly so a
 	// saved config carries the switch a user can flip. input_timeout /
 	// max_round_trips stay unset (the resolvers answer the defaults at
 	// consumption, mirroring the MCP per-server timeout contract).
@@ -85,7 +85,7 @@ func ApplyDefaults(cfg *Config) {
 	}
 
 	// mcp.tasks master switch: ON by default (the asynchronous task
-	// channel is the documented default posture — ADR-149); seeded
+	// channel is the documented default posture — ADR-152); seeded
 	// explicitly so a saved config carries the switch a user can flip.
 	// timeout stays unset (the resolver answers the default at
 	// consumption, mirroring the mcp.mrtr contract).

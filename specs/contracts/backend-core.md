@@ -76,7 +76,7 @@ The fourth function parameter is the MRTR elicitation seam (the desktop
 `mcp_input` bridge, `backend.ApplicationConfig.MCPInputFunc`): a function
 cannot travel through the data-only `ToBuilderConfig` conversions, so the
 builder owns it write-once at construction and snapshots it into the MCP
-gateway config ([ADR-148](../decisions/148-mrtr-elicitation-hitl.md)).
+gateway config ([ADR-151](../decisions/151-mrtr-elicitation-hitl.md)).
 
 All config field mapping happens in this one function. The third parameter is
 an optional variadic `logger ...*slog.Logger`: residual inconsistencies a

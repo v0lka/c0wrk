@@ -343,7 +343,7 @@ export interface PendingAskUser {
 }
 
 /**
- * One pending MRTR elicitation question from an MCP server (ADR-148) — the
+ * One pending MRTR elicitation question from an MCP server (ADR-151) — the
  * card the frontend renders from `schema` and answers via the
  * mcp_input_response event. `message` and `schema` are UNTRUSTED
  * server-authored content (rendered as plain text); `schema` is the JSON

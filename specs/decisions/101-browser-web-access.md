@@ -128,6 +128,6 @@ decision above is unchanged.
 ## Historical Note
 
 2026-12-10: The whitelist's membership grew from seven to eight with
-[ADR-148](./148-mrtr-elicitation-hitl.md) — `mcp_input_response` joined the
+[ADR-151](./151-mrtr-elicitation-hitl.md) — `mcp_input_response` joined the
 resolved HITL events. Decision 8's "exactly the seven" describes the
 membership at decision time; the whitelist mechanism is unchanged.

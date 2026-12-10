@@ -199,7 +199,7 @@ func TestHitlResolved_MCPInputAccept(t *testing.T) {
 
 	// The elicitation broadcast carries the EFFECTIVE action (unlike
 	// ask_user, whose answers are agent-owned payload): sibling surfaces
-	// retire the card and learn what the first responder chose (ADR-148
+	// retire the card and learn what the first responder chose (ADR-151
 	// decision 2).
 	assertSingleResolved(t, a, rec, session.HitlResolvedMCPInput, "mi-1", "accept")
 	resp := <-ch

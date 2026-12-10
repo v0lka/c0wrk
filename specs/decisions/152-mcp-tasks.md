@@ -1,4 +1,4 @@
-# ADR-149: The MCP tasks channel — config surface, budgets, cooperative cancellation (`mcp.tasks`)
+# ADR-152: The MCP tasks channel — config surface, budgets, cooperative cancellation (`mcp.tasks`)
 
 ## Status
 
@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-[ADR-147](./147-mcp-2026-07-28-layered-adoption.md) adopted the 2026-07-28 protocol wire in Layer 1 and left the protocol's asynchronous task channel (SEP-2663) as a named future wave: fl1nt's raw `tools/call` path answered a `task`-shaped result with a clean not-supported error, and no tasks extension was ever declared to servers. The engine side of the loop now exists (fl1nt ADR-019's tasks block, `tools/mcp/tasks.go`): a modern-era server MAY answer a `tools/call` with a flat task handle instead of a final result, and the engine — when the client declared the extension — drives the task to its terminal state: observation-driven `tasks/get` polling at the server's advertised interval (1s fallback), `input_required` prompts reusing the MRTR elicitation seam (same trust model, same caps, same round-trip budget), a typed `TaskCancelledError`, an overall task budget optionally shortened by the task's live TTL window, and cooperative `tasks/cancel` on context cancellation.
+[ADR-150](./150-mcp-2026-07-28-layered-adoption.md) adopted the 2026-07-28 protocol wire in Layer 1 and left the protocol's asynchronous task channel (SEP-2663) as a named future wave: fl1nt's raw `tools/call` path answered a `task`-shaped result with a clean not-supported error, and no tasks extension was ever declared to servers. The engine side of the loop now exists (fl1nt ADR-019's tasks block, `tools/mcp/tasks.go`): a modern-era server MAY answer a `tools/call` with a flat task handle instead of a final result, and the engine — when the client declared the extension — drives the task to its terminal state: observation-driven `tasks/get` polling at the server's advertised interval (1s fallback), `input_required` prompts reusing the MRTR elicitation seam (same trust model, same caps, same round-trip budget), a typed `TaskCancelledError`, an overall task budget optionally shortened by the task's live TTL window, and cooperative `tasks/cancel` on context cancellation.
 
 What was missing is the host half: c0wrk owns the operator surface. The questions this decision answers: which config section gates the channel, where its numeric bounds live, how the values reach the engine, what `enabled: false` means on the wire, and whether the session's pause/stop actually reaches the engine's cancellation leg.
 
@@ -29,7 +29,7 @@ Add the `mcp.tasks` config section (kill-switch + overall task budget), wire it 
 - `config.yaml` gains the `mcp.tasks` section on the next save (`enabled: true` materialized by defaults; `timeout` stays unset — the resolver answers the default at consumption, the `mcp.mrtr` contract). `config.example.yaml` documents it.
 - A modern-era task-serving MCP server's long-running call now completes transparently: the tool call simply takes as long as the task, bounded by `timeout` (and the server's TTL), with its questions surfacing as `mcp_input` cards.
 - Session pause and stop now carry a cooperative `tasks/cancel` to every in-flight task server — verified by the existing watchdog tests (the pause-abandoned-tool contract) plus the engine's own cancellation tests; no c0wrk cancellation test was added because no c0wrk cancellation code changed.
-- The ADR-147 Layer-2 ledger closes its tasks line: MRTR (ADR-148) and tasks (this ADR) are landed; cache hints remain the last future wave.
+- The ADR-150 Layer-2 ledger closes its tasks line: MRTR (ADR-151) and tasks (this ADR) are landed; cache hints remain the last future wave.
 - The c0wrk-side tests pin the three contracts: config validation (both layers — `backend/config` fail-soft/fail-closed plus the `core/mcpinput` figures), value propagation to `GatewayConfig`/every `ServerEntry`, and the enabled=false wire form (no declaration, -32021 mapped clean, capability-contract error for a violating server) through a hand-rolled modern-era server behind the real `StartGateway`.
 
 ## Alternatives Considered
@@ -42,8 +42,8 @@ Add the `mcp.tasks` config section (kill-switch + overall task budget), wire it 
 
 ## Related
 
-- [ADR-147](./147-mcp-2026-07-28-layered-adoption.md) — the layered adoption this completes a wave of (Layer 2, tasks).
-- [ADR-148](./148-mrtr-elicitation-hitl.md) — the sibling Layer-2 wave whose elicitation seam the task loop reuses for `input_required`, and whose config doctrine (`mcp.mrtr`) this section mirrors.
+- [ADR-150](./150-mcp-2026-07-28-layered-adoption.md) — the layered adoption this completes a wave of (Layer 2, tasks).
+- [ADR-151](./151-mrtr-elicitation-hitl.md) — the sibling Layer-2 wave whose elicitation seam the task loop reuses for `input_required`, and whose config doctrine (`mcp.mrtr`) this section mirrors.
 - [fl1nt ADR-019](https://github.com/v0lka/fl1nt/blob/main/specs/decisions/019-mrtr-elicitation-raw-call-path.md) — the engine-side raw path and its tasks block (polling, budgets, cooperative cancellation, the capability contract).
 - [MCP gateway](../domains/tool-system/mcp-gateway.md) — the Tasks wiring section (normative).
 - [fl1nt mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md) — the canonical Tasks (SEP-2663) engine mechanics.

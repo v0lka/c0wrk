@@ -253,7 +253,7 @@ func (a *App) buildAskUserCallback(uiEmit func(session.Event)) coretools.AskUser
 // the mcp_input_response event, erroring cleanly when no UI or session
 // context is available. inputTimeout is the host-side budget the engine
 // seam deliberately leaves to the host (mcp.mrtr.input_timeout; the config
-// resolvers bound it). See specs/decisions/148-mrtr-elicitation-hitl.md.
+// resolvers bound it). See specs/decisions/151-mrtr-elicitation-hitl.md.
 func (a *App) buildMCPInputCallback(uiEmit func(session.Event), inputTimeout time.Duration) mcp.ElicitationFunc {
 	return func(ctx context.Context, question mcp.ElicitationQuestion) (mcp.ElicitationAnswer, error) {
 		if a.wailsCtx() == nil {

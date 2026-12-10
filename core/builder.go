@@ -2876,7 +2876,7 @@ func (b *OrchestratorBuilder) reconcileAskUser(cfg *BuilderConfig) {
 // (a posture flip reaches in-flight elicitations without a restart), while
 // the confirmation gates stay pinned per task via RefreshAutonomyPosture —
 // the two user-question channels move together, the gates keep their
-// per-task contract. See specs/decisions/148-mrtr-elicitation-hitl.md.
+// per-task contract. See specs/decisions/151-mrtr-elicitation-hitl.md.
 // A nil fn wraps to nil (the seam was never installed).
 func (b *OrchestratorBuilder) wrapElicitationSilentGate(fn mcp.ElicitationFunc) mcp.ElicitationFunc {
 	if fn == nil {

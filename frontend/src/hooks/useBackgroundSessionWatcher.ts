@@ -225,7 +225,7 @@ export function useBackgroundSessionWatcher(): void {
           handleAskUserEvent(sessionId, data)
         }),
       )
-      // mcp_input — an MCP server's elicitation question (ADR-148) blocks the
+      // mcp_input — an MCP server's elicitation question (ADR-151) blocks the
       // tool call until the user answers. Without this listener the event is
       // lost and the background session hangs (HITL parity with ask_user).
       // The cue fires only after the payload validates, like every HITL kind.

@@ -1099,8 +1099,8 @@ func (e *Executor) isToolCallTimeoutExempt(name string) bool {
 // non-core source IS an MCP tool). MCP calls are exempt from the
 // toolCallTimeout ceiling: the fl1nt engine bounds those with its own
 // budgets — the elicitation human-wait budget (mcp.mrtr.input_timeout,
-// default 15m, ADR-148) and the overall task budget (mcp.tasks.timeout,
-// default 30m, ADR-149) sit above the ceiling's default 300s, and the
+// default 15m, ADR-151) and the overall task budget (mcp.tasks.timeout,
+// default 30m, ADR-152) sit above the ceiling's default 300s, and the
 // per-leg call_timeout (default 60s) already sits below it and bounds
 // ordinary legs — so applying the ceiling would fail a healthy
 // human-paced elicitation wait at minute five and make the ADR budgets

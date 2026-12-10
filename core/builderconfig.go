@@ -564,7 +564,7 @@ type BuilderMCPConfig struct {
 	// desktop host bridge resolves it once at startup and binds it in the
 	// elicitation closure (the same host-ownership rule as the
 	// ElicitationFunc seam itself: a host budget, not data-path data). See
-	// specs/decisions/148-mrtr-elicitation-hitl.md.
+	// specs/decisions/151-mrtr-elicitation-hitl.md.
 	MRTR BuilderMRTRConfig
 
 	// Tasks configures the asynchronous task channel (mcp.tasks,
@@ -573,7 +573,7 @@ type BuilderMCPConfig struct {
 	// — a task-shaped result then fails with the clean capability-contract
 	// error. Timeout is the overall per-task budget (polling + every task
 	// leg; the elicitation wait is MRTR's own). See
-	// specs/decisions/149-mcp-tasks.md.
+	// specs/decisions/152-mcp-tasks.md.
 	Tasks BuilderTasksConfig
 }
 

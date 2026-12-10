@@ -518,7 +518,7 @@ func (r *ToolRegistry) SilentMode() SilentModeState {
 // re-registration, reconcileAskUser) and the MRTR elicitation seam's
 // fail-fast degradation — the two user-question channels share the one
 // sub-policy so an unattended posture silences both coherently
-// (specs/decisions/148-mrtr-elicitation-hitl.md).
+// (specs/decisions/151-mrtr-elicitation-hitl.md).
 func (r *ToolRegistry) AskUserDisabled() bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

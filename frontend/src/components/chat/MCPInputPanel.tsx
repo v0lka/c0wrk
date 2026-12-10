@@ -15,7 +15,7 @@ type MCPInputItem = Extract<DisplayItem, { kind: 'mcp_input' }>
 type FieldValue = string | boolean
 
 /**
- * The mcp_input Pending Actions Bar card (ADR-148): an MCP server's form-mode
+ * The mcp_input Pending Actions Bar card (ADR-151): an MCP server's form-mode
  * elicitation question, rendered from the event's / sweep's payload. One card
  * per request — a server asking several questions in one round-trip emits one
  * event per question (the fl1nt seam calls the host once per elicitation

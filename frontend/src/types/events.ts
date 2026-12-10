@@ -146,7 +146,7 @@ export interface StepLimitData { request_id: string; current_step: number; max_s
 
 /**
  * Payload of the session-scoped `mcp_input` event (backend MCPInputPayload,
- * backend/session/events.go; ADR-148): an MCP server's form-mode elicitation
+ * backend/session/events.go; ADR-151): an MCP server's form-mode elicitation
  * question — one event per question (the fl1nt seam calls the host once per
  * elicitation request, in the server's deterministic id order), blocking the
  * tool call until the user answers on the `mcp_input_response` event.
@@ -838,7 +838,7 @@ export interface SessionEventMap {
   readonly tool_result: ToolResultData
   readonly tool_confirm: ToolConfirmData
   readonly ask_user: AskUserData
-  /** An MCP server's form-mode elicitation question (MRTR, ADR-148) — one
+  /** An MCP server's form-mode elicitation question (MRTR, ADR-151) — one
    *  event per question; see MCPInputData. */
   readonly mcp_input: MCPInputData
   readonly step_limit: StepLimitData
