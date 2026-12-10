@@ -25,8 +25,9 @@ import { useInputModeStore } from '@/stores/inputModeStore'
 // --- Row annotations ---------------------------------------------------------
 
 /** The per-row chat-search annotations a transcript row renders as data
- *  attributes (`data-search-hit` / `data-search-active`, deliberately
- *  unpainted — the inline marks are the only visual cue). */
+ *  attributes (`data-search-hit` / `data-search-active`, painted by
+ *  index.css as a left accent line — the inline marks stay the token-level
+ *  cue; the accent covers the mark-less surfaces). */
 export interface SearchRowAnnotations {
   /** In search mode AND the item's key has ≥1 match in the last run. */
   readonly isSearchHit: boolean

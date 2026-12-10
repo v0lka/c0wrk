@@ -50,6 +50,23 @@ describe('stripAnsiText', () => {
     expect(stripAnsiText('ok \x1b]0;title cut')).toBe('ok ')
     // dangling lone ESC
     expect(stripAnsiText('ok \x1b')).toBe('ok ')
+    // dangling ESC + one byte — a two-byte command cut right after its
+    // introducer by a byte-cap truncation
+    expect(stripAnsiText('ok \x1bD')).toBe('ok ')
+    expect(stripAnsiText('ok \x1bM')).toBe('ok ')
+    expect(stripAnsiText('ok \x1b7')).toBe('ok ')
+    expect(stripAnsiText('ok \x1b(')).toBe('ok ')
+  })
+
+  it('keeps mid-stream two-byte ESC commands (end-anchored alternative cannot eat them)', () => {
+    // The one-byte truncated-tail alternative is END-ANCHORED: mid-stream
+    // these commands are complete data and NO pass touches them — the ESC
+    // survives verbatim (pinned the same way by the mixed-stream test's
+    // `\x1b7saved` tail; the ≤20-line branch's converter shows the stray
+    // second byte, the documented divergence). Only the end-of-input form
+    // is buffered as Incomplete by the converter and stripped here.
+    expect(stripAnsiText('a\x1bDb')).toBe('a\x1bDb')
+    expect(stripAnsiText('a\x1b7b')).toBe('a\x1b7b')
   })
 
   it('strips a malformed OSC that carries an embedded escape (complete pass cannot match it)', () => {

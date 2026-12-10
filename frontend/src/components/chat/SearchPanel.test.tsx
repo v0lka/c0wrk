@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { SearchPanel } from './SearchPanel'
 import { SEARCH_CATEGORIES } from '@/lib/chatSearch'
 import { useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 import { useChatStore } from '@/stores/chatStore'
 import type { ChatMessageUI } from '@/types/messages'
 
@@ -86,10 +87,10 @@ function counter(): string {
   return el?.textContent ?? ''
 }
 
-function pressEnter(): void {
+function pressEnter(mods: KeyboardEventInit = {}): void {
   act(() => {
     queryInput().dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...mods }),
     )
   })
 }
@@ -339,5 +340,49 @@ describe('SearchPanel session handling', () => {
     clickButton('search-run')
     expect(counter()).toBe('0 results')
     expect(container.querySelector('[data-testid="search-error"]')).toBeNull()
+  })
+})
+
+describe('SearchPanel keyboard', () => {
+  it('Escape leaves search mode (find-bar convention); the query survives', () => {
+    useInputModeStore.setState({ mode: 'search' })
+    renderPanel()
+    typeQuery('findme')
+    act(() => {
+      queryInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(useInputModeStore.getState().mode).toBe('chat')
+    // The store's retention contract keeps the scratch input for re-entry.
+    expect(useSearchStore.getState().query).toBe('findme')
+  })
+
+  it('Shift+Enter walks BACKWARDS without re-running the search', () => {
+    seedTranscript('s1')
+    renderPanel()
+    typeQuery('findme')
+    pressEnter()
+    expect(counter()).toBe('1 of 3')
+    pressEnter({ shiftKey: true })
+    // step(-1) wrapped to the LAST match — a re-run would have reset the
+    // navigation to the first one.
+    expect(counter()).toBe('3 of 3')
+  })
+
+  it('an IME composition Enter is a no-op (no re-run, no navigation)', () => {
+    seedTranscript('s1')
+    renderPanel()
+    typeQuery('findme')
+    pressEnter()
+    clickButton('search-next')
+    expect(counter()).toBe('2 of 3')
+    const composing = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    // jsdom may not expose the init key — pin the property on the instance
+    // (React reads e.nativeEvent.isComposing, this exact object).
+    Object.defineProperty(composing, 'isComposing', { value: true })
+    act(() => {
+      queryInput().dispatchEvent(composing)
+    })
+    // A re-run would have reset the navigation to the first match.
+    expect(counter()).toBe('2 of 3')
   })
 })

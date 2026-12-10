@@ -212,6 +212,11 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
         // The chunk load outlived this session: the switch effect has already
         // wiped the store — do not resurrect the old corpus's matches.
         if (sessionIdRef.current !== scheduledFor) return
+        // The chunk load outlived the mode too: running outside search mode
+        // would reset the navigation and flip the registry latches without a
+        // user trigger (the same gate the debounced recompute enforces; the
+        // refresh-on-enter subscription re-scans at the next mode entry).
+        if (useInputModeStore.getState().mode !== 'search') return
         // The chunk load outlived the query too: the edit dropped the results
         // and deactivated the query, so running now would scan a query the
         // user never activated. The edited query is scanned once it is

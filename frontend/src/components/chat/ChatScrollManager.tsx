@@ -9,6 +9,7 @@ import { ChatBlockOverflowToolbar } from './ChatBlockOverflowToolbar'
 import { NAVIGATION_SUPPRESS_MS, useOversizedBlockNav } from './useOversizedBlockNav'
 import { collapsibleRegistry } from './collapsibleRegistry'
 import { turnWorkOwners } from './turnWorkOwners'
+import { useInputModeStore } from '@/stores/inputModeStore'
 import { useSearchStore } from '@/stores/searchStore'
 
 interface ChatScrollManagerProps {
@@ -488,7 +489,7 @@ export function ChatScrollManager({
   // node), and the navigation-supersede check (a newer navigation kills the
   // loop mid-chain).
   const MAX_REVEAL_HOPS = 5
-  const revealThenFind = useCallback((key: string, find: (viewport: HTMLElement) => Element | null, land: (anchor: Element) => void) => {
+  const revealThenFind = useCallback((key: string, find: (viewport: HTMLElement) => Element | null, land: (anchor: Element) => void, modeGate: (() => boolean) | null = null) => {
     const viewport = viewportRef.current
     if (!viewport) return
     // Supersede guard for the hop loop itself: the generation captured here
@@ -508,6 +509,12 @@ export function ChatScrollManager({
     let hops = 0
     const step = (): void => {
       if (navGenerationRef.current !== generation) return
+      // Optional per-hop activity gate: the search path passes one keyed on
+      // the input mode — a reveal chain must not keep unfolding collapsibles
+      // after the user left search mode (Escape / segment switch), when no
+      // navigation is left to serve. Bookmark/step navigation passes no
+      // gate: it legitimately runs in chat mode.
+      if (modeGate && !modeGate()) return
       const vp = viewportRef.current
       if (!vp || vp !== viewport) return
       const a = find(vp)
@@ -530,13 +537,6 @@ export function ChatScrollManager({
   // Expand-then-retry fallback for anchors that the DOM scan misses; see
   // {@link revealThenFind} for the collapse-chain mechanics.
   const navigateWithCollapsedReveal = useCallback((key: string, find: (viewport: HTMLElement) => Element | null) => {
-    // Entry bump (mirrors scrollToMatchFn): THIS navigation supersedes any
-    // in-flight navigation wait of the other paths. A mark-wait poll started
-    // by an older scrollToMatch captured the pre-bump generation — without
-    // this increment it survives until a LANDING bump, and when its awaited
-    // mark mounts first it lands instead, its own navigateToMark bump killing
-    // this reveal loop mid-chain (the bookmark/step click strands between
-    // collapsibles). The reveal loop below captures the already-bumped value.
     // Entry bump (mirrors scrollToMatchFn): THIS navigation supersedes any
     // in-flight navigation wait of the other paths. A mark-wait poll started
     // by an older scrollToMatch captured the pre-bump generation — without
@@ -633,6 +633,11 @@ export function ChatScrollManager({
           // A newer scrollToMatch superseded this poll: exit silently — no
           // landing on the outdated anchor, no deadline fallback either.
           if (navGenerationRef.current !== generation) return
+          // Search mode left (Escape / segment switch): the marks are gone,
+          // so no active mark can ever mount — waiting out the poll would
+          // burn its whole budget and then fire the deadline fallback,
+          // scrolling to a match the user already walked away from.
+          if (useInputModeStore.getState().mode !== 'search') return
           const vp = viewportRef.current
           // Session switch remounts the manager and swaps viewportRef — a
           // stale poll abandons instead of scrolling a detached node.
@@ -680,8 +685,10 @@ export function ChatScrollManager({
         return
       }
       // Collapsed owner chain (fold → card → child): peel one collapsible
-      // layer per hop, then land (see {@link revealThenFind}).
-      revealThenFind(key, (vp) => findBookmarkAnchor(vp, key), landOnAnchor)
+      // layer per hop, then land (see {@link revealThenFind}). The mode gate
+      // stops the chain the moment search mode is left — the latches it
+      // opens are search-scoped.
+      revealThenFind(key, (vp) => findBookmarkAnchor(vp, key), landOnAnchor, () => useInputModeStore.getState().mode === 'search')
     }
     setScrollToMatch(scrollToMatchFn)
     return () => setScrollToMatch(null)

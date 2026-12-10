@@ -116,7 +116,7 @@ describe('extractFields', () => {
       ['service', ['content']],
       ['plan_step', ['title', 'description']],
       ['subagent', []],
-      ['reflection', ['summary', 'suggestedAction', 'rootCause', 'failureAnalysis', 'actionPlan', 'reasoning', 'hypotheses.0', 'hypotheses.1']],
+      ['reflection', ['summary', 'suggestedAction', 'rootCause', 'failureAnalysis', 'actionPlan', 'hypotheses.0', 'hypotheses.1', 'reasoning']],
       ['step_finish', []],
       ['context_compaction', []],
       ['memory_read', ['content']],

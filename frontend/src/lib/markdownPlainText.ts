@@ -16,22 +16,26 @@
 // identity-pinned single source), then walks the resulting tree collecting
 // exactly the nodes that render as DOM text:
 //
-//   - text / inlineCode / code → their value (highlight.js splits code text
-//     into spans but preserves the concatenated string),
-//   - break → '\n' (renders as <br>, splitting the surrounding text nodes),
+//   - text / inlineCode → their value; code → its value (highlight.js splits
+//     code text into spans but preserves the concatenated string) EXCEPT
+//     mermaid fences (the value re-renders through MermaidBlock, whose
+//     handoff collapses marks — counting it would promise unmarkable
+//     matches),
+//   - break → dropped (renders <br>, no DOM text node — a regex '\n' query
+//     must not count what no mark surface can highlight),
 //   - html / image / imageReference / definition / footnoteReference →
 //     dropped (react-markdown renders no raw HTML; alt/src/URLs are
 //     attributes; footnote references render as chrome numerals),
-//   - containers → children joined with '\n' between FLOW siblings
-//     (paragraph/heading/table-row boundaries are separate DOM text nodes,
-//     so a literal query must not bridge them), '' within a paragraph's
-//     inline run (adjacent inline text nodes are directly contiguous in the
-//     hast tree the mark plugin walks).
+//   - containers → children concatenated with NO separator: the projection
+//     is EXACTLY the string the DOM's textContent exposes for the same
+//     document (adjacent blocks are distinct text nodes with nothing
+//     between them).
 //
 // Known residual edge (documented, accepted): a match spanning two ADJACENT
-// inline nodes (e.g. text split by a `**bold**` boundary) exists in the
-// projection but the mark plugin scans per text node — the same class of
-// pathological false positive the pre-projection raw scan had everywhere.
+// nodes (text split by a `**bold**` boundary, or two adjacent blocks) exists
+// in the projection but the mark plugin scans per text node — the same class
+// of pathological false positive the pre-projection raw scan had everywhere,
+// and exactly what the DOM's own textContent would report.
 //
 // Pure lib module: no React, no stores. Results are memoized in a bounded
 // LRU keyed by the raw content (the projection is deterministic in it).
@@ -48,6 +52,8 @@ import { remarkPlugins } from './markdownPlugins'
 interface MdNode {
   type: string
   value?: string
+  /** Fenced-code info string's language (`code` nodes only). */
+  lang?: string | null
   children?: MdNode[]
 }
 
@@ -58,29 +64,22 @@ interface MdNode {
  *  mdast sees before the rehype pass. */
 const processor = unified().use(remarkParse).use(remarkPlugins)
 
-/** Container node types whose children are FLOW content: the rendered
- *  siblings are distinct DOM blocks, so the projection separates them with
- *  '\n' (a literal query bridging two paragraphs must not match, exactly
- *  like it cannot bridge the DOM's text nodes). */
-const FLOW_CONTAINERS = new Set([
-  'root',
-  'blockquote',
-  'list',
-  'listItem',
-  'table',
-  'tableRow',
-  'footnoteDefinition',
-])
-
 function emit(node: MdNode, out: string[]): void {
   switch (node.type) {
     case 'text':
     case 'inlineCode':
+      out.push(node.value ?? '')
+      return
     case 'code':
+      // Mermaid is excluded: its value re-renders through MermaidBlock,
+      // whose handoff collapses marks — counting it would promise matches
+      // nothing can highlight (see the module docstring).
+      if ((node.lang ?? '').toLowerCase() === 'mermaid') return
       out.push(node.value ?? '')
       return
     case 'break':
-      out.push('\n')
+      // <br> renders no text node: no projection character (a synthetic
+      // '\n' would let a regex '\n' query count unmarkable matches).
       return
     // Raw HTML never reaches the DOM as text (react-markdown renders no raw
     // HTML); images put alt/src into attributes; definitions are invisible;
@@ -93,12 +92,8 @@ function emit(node: MdNode, out: string[]): void {
       return
     default: {
       const children = node.children
-      if (!children || children.length === 0) return
-      const joiner = FLOW_CONTAINERS.has(node.type) ? '\n' : ''
-      for (let i = 0; i < children.length; i++) {
-        if (i > 0 && joiner !== '') out.push(joiner)
-        emit(children[i]!, out)
-      }
+      if (!children) return
+      for (const child of children) emit(child, out)
     }
   }
 }

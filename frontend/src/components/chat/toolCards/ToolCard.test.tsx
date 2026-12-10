@@ -10,6 +10,8 @@ import { SearchHighlightContext } from '@/components/chat/SearchHighlightContext
 import type { SearchRenderState } from '@/components/chat/SearchHighlightContext'
 import type { SearchMatch } from '@/lib/chatSearch'
 import { bookmarkKey } from '@/lib/bookmarks'
+import { useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 
 // The two resolvers ToolCard wires into FileLink, plus the viewer store, are
 // mocked so click tests assert which path reaches the viewer without a Wails
@@ -85,6 +87,13 @@ describe('ToolCard', () => {
     // Restore real timers only after unmount: the unmount cleanup cleared any
     // pending Radix timer, so nothing fires into a dead tree.
     vi.useRealTimers()
+    // The body-latch test seeds the search store + input mode; a failure
+    // before its in-body reset would leak them into every later test (every
+    // card here shares makeItem's id, so a leaked result would match them
+    // all). The failure-safe cleanup lives HERE, not only on the success
+    // path.
+    useSearchStore.getState().clear()
+    useInputModeStore.setState({ mode: 'chat' })
     frameQueue = []
     vi.unstubAllGlobals()
     container.remove()
@@ -621,5 +630,39 @@ describe('ToolCard', () => {
   it('renders no header marks without the highlight context (out-of-search rendering)', () => {
     render(makeItem({ toolName: 'bash_exec', args: '{"command":"grep -rn npm package.json"}' }))
     expect(container.querySelector('mark[data-search-mark]')).toBeNull()
+  })
+
+  it('the body-facing searchActive is mode-gated: a stale active match cannot latch the fold', () => {
+    // The store retention-keeps the last run's results after search mode is
+    // left, so this card owns the RAW active match while the panel is closed
+    // (mode 'chat'). The body's reveal latch must not arm from it — the
+    // observable is GenericBody's truncation: latched = full text, unlatched
+    // = 200-char preview + '...'.
+    const long = 'x'.repeat(260)
+    const item = makeItem({ toolName: 'wait', args: `{"note":"${long}"}`, result: 'ok' })
+    act(() => {
+      useSearchStore.setState({
+        results: [{ itemKey: bookmarkKey(item), fieldId: 'args', start: 0, end: 3 }],
+        activeIndex: 0,
+      })
+      useInputModeStore.setState({ mode: 'chat' })
+    })
+    render(item)
+    const bodyText = () => container.querySelector('pre')?.textContent ?? ''
+    expect(bodyText().endsWith('...')).toBe(true)
+
+    // Entering search mode (the panel re-runs and re-marks on entry) arms it.
+    act(() => {
+      useInputModeStore.setState({ mode: 'search' })
+    })
+    expect(bodyText().endsWith('...')).toBe(false)
+    expect(bodyText().length).toBeGreaterThan(220)
+
+    // Leave the stores clean for the rest of the file (every card here
+    // shares makeItem's id, so a leaked result would match them all).
+    act(() => {
+      useSearchStore.getState().clear()
+      useInputModeStore.setState({ mode: 'chat' })
+    })
   })
 })

@@ -560,14 +560,17 @@ export function extractFields(item: DisplayItem): SearchField[] {
         ['error', item.status === 'failed' ? (item.error ?? '') : ''],
       ])
     case 'reflection':
+      // Field order = render order (ReflectionBlock): hypotheses render
+      // between actionPlan and reasoning, so next/prev walks the card
+      // top-to-bottom.
       return collect([
         ['summary', item.summary],
         ['suggestedAction', item.suggestedAction],
         ['rootCause', item.rootCause],
         ['failureAnalysis', item.failureAnalysis],
         ['actionPlan', item.actionPlan],
-        ['reasoning', item.reasoning],
         ...item.hypotheses.map((h, i) => [`hypotheses.${i}`, h] as const),
+        ['reasoning', item.reasoning],
       ])
     case 'memory_read':
       return collect([['content', item.content]])

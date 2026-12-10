@@ -1,17 +1,20 @@
 // Unit tests for the plain-text markdown projection
-// (lib/markdownPlainText.ts): the chat-search corpus must count only matches
-// the mark surfaces can light up (renderer-parity rule), so every FLOW
-// container separates its children with '\n' — a literal query must never
-// bridge two DOM blocks. The nested-list case is the pinned regression: a
-// listItem and its nested list used to concatenate into one corpus string,
-// producing bridge-matches no surface could highlight.
+// (lib/markdownPlainText.ts): the projection is EXACTLY the concatenation of
+// the DOM text nodes the mark plugin walks (hast parity) — no synthetic
+// separators, and nodes that render no text (break, mermaid handoff, raw
+// HTML) contribute nothing. Pinned regressions: a regex '\n' query counts
+// nothing a mark surface couldn't highlight (synthetic separators once made
+// it match block boundaries), real code newlines keep matching, and mermaid
+// source never enters the corpus.
 import { describe, it, expect } from 'vitest'
 import { projectMarkdownText } from './markdownPlainText'
 import { compileQuery } from './searchMatcher'
 
-/** Literal-mode match count of `query` over the projection of `markdown`. */
-function matchesIn(markdown: string, query: string): number {
-  const outcome = compileQuery(query)
+/** Match count of `query` over the projection of `markdown` (regex mode
+ *  when `regex` is set — the '\n' pins need it: in literal mode the query
+ *  would be a backslash+n pair, not a newline). */
+function matchesIn(markdown: string, query: string, regex = false): number {
+  const outcome = compileQuery(query, { regex })
   if (!outcome.ok) throw new Error(`query failed to compile: ${outcome.error.message}`)
   const scanner = outcome.compiled.scanner(projectMarkdownText(markdown))
   let n = 0
@@ -19,48 +22,57 @@ function matchesIn(markdown: string, query: string): number {
   return n
 }
 
-describe('projectMarkdownText FLOW separation', () => {
-  const NESTED_LIST = '- item text\n  - nested one'
-
-  it('separates a list item from its nested list with a newline', () => {
-    // listItem is a FLOW container: its paragraph and its nested list render
-    // as distinct DOM blocks, so the projection must join them with '\n' —
-    // not concatenate them into "item textnested one".
-    expect(projectMarkdownText(NESTED_LIST)).toBe('item text\nnested one')
+describe('projectMarkdownText hast parity', () => {
+  it('a soft line break contributes no character (break renders <br>)', () => {
+    const BROKEN = 'line one\nline two'
+    expect(projectMarkdownText(BROKEN)).toBe('line oneline two')
+    // The pinned regression: a regex '\n' query counts nothing on break
+    // boundaries — the mark plugin can never highlight there.
+    expect(matchesIn(BROKEN, '\\n', true)).toBe(0)
+    expect(matchesIn(BROKEN, 'line one')).toBe(1)
+    expect(matchesIn(BROKEN, 'line two')).toBe(1)
   })
 
-  it('a query spanning the item text and the nested item no longer matches', () => {
-    // The pre-separator concatenation let a literal query bridge the item
-    // text and the nested item ("textnested") — a corpus match no mark
-    // surface could ever highlight. The '\n' kills it, while each side
-    // stays findable on its own.
-    expect(matchesIn(NESTED_LIST, 'textnested')).toBe(0)
+  it('adjacent blocks concatenate exactly like the DOM textContent', () => {
+    const NESTED_LIST = '- item text\n  - nested one'
+    expect(projectMarkdownText(NESTED_LIST)).toBe('item textnested one')
+    expect(matchesIn(NESTED_LIST, '\\n', true)).toBe(0)
     expect(matchesIn(NESTED_LIST, 'item text')).toBe(1)
     expect(matchesIn(NESTED_LIST, 'nested one')).toBe(1)
+    // Accepted residual edge (module docstring): a literal spanning two
+    // blocks bridges in the projection exactly like it would in the DOM's
+    // own textContent — the same false-positive class as adjacent inline
+    // nodes, which the per-text-node mark scan cannot light.
+    expect(matchesIn(NESTED_LIST, 'textnested')).toBe(1)
   })
 
-  it('a query spanning two block-level paragraphs no longer matches either', () => {
-    // Same FLOW contract at the root container: paragraphs are separate DOM
-    // blocks, so a literal query must not bridge them across the '\n'.
-    expect(matchesIn('first block\n\nsecond block', 'blocksecond')).toBe(0)
-    expect(matchesIn('first block\n\nsecond block', 'first block')).toBe(1)
-  })
-
-  it('separates table cells of one row with a newline (tableRow is a FLOW container)', () => {
-    // A GFM table renders <td>alpha</td><td>beta</td> — distinct DOM text
-    // nodes with nothing between them, so the projection must join the cells
-    // of a row with '\n' and keep the inline run INSIDE one cell contiguous
-    // (a tableCell is paragraph-like, not a FLOW container).
+  it('paragraph and table boundaries contribute no character either', () => {
     const TABLE = '| alpha | beta |\n| ----- | ---- |\n| one two | three |'
-    expect(projectMarkdownText(TABLE)).toBe('alpha\nbeta\none two\nthree')
-  })
-
-  it('a query spanning two adjacent cells no longer matches; each cell stays findable', () => {
-    const TABLE = '| alpha | beta |\n| ----- | ---- |\n| one two | three |'
-    expect(matchesIn(TABLE, 'alphabeta')).toBe(0)
-    expect(matchesIn(TABLE, 'betaone')).toBe(0)
+    expect(projectMarkdownText(TABLE)).toBe('alphabetaone twothree')
+    expect(projectMarkdownText('first block\n\nsecond block')).toBe('first blocksecond block')
+    expect(matchesIn(TABLE, '\\n', true)).toBe(0)
     expect(matchesIn(TABLE, 'alpha')).toBe(1)
     expect(matchesIn(TABLE, 'one two')).toBe(1)
-    expect(matchesIn(TABLE, 'three')).toBe(1)
+  })
+
+  it('REAL newlines inside a code block keep matching (they are DOM text)', () => {
+    const CODE = '```text\nalpha\nbeta\n```'
+    expect(projectMarkdownText(CODE)).toBe('alpha\nbeta')
+    // Positive control for the break/block pins: code value newlines are
+    // real text-node content, so a regex '\n' query counts them — and the
+    // mark plugin can highlight there.
+    expect(matchesIn(CODE, '\\n', true)).toBe(1)
+    expect(matchesIn(CODE, 'alpha')).toBe(1)
+  })
+
+  it('a mermaid fence never enters the corpus (MermaidBlock collapses marks)', () => {
+    const MERMAID = '```mermaid\ngraph TD\nA-->B\n```'
+    expect(projectMarkdownText(MERMAID)).toBe('')
+    expect(matchesIn(MERMAID, 'graph')).toBe(0)
+    // The same body under any other language stays corpus (exclusion is
+    // mermaid-specific, not a fence-wide change).
+    expect(projectMarkdownText('```text\ngraph TD\nA-->B\n```')).toBe('graph TD\nA-->B')
+    // Language case is normalized.
+    expect(projectMarkdownText('```Mermaid\nA-->B\n```')).toBe('')
   })
 })

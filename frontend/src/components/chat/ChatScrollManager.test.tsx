@@ -11,6 +11,7 @@ import { ScrollProvider, useScrollContext } from './ScrollContext'
 import { collapsibleRegistry } from './collapsibleRegistry'
 import { turnWorkOwners } from './turnWorkOwners'
 import { useChatStore } from '@/stores/chatStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 import { useSearchStore } from '@/stores/searchStore'
 import type { ChatMessageUI } from '@/types/messages'
 
@@ -92,11 +93,18 @@ beforeEach(() => {
   navigateBookmark = null
   navigateStep = null
   navigateMatch = null
+  // The search-path navigation (navigateMatch → scrollToMatch) is gated on
+  // the input mode in production — the panel only steps matches while the
+  // search UI is up, and the mark-wait poll / reveal chain exit silently
+  // once it closes. Seed the mode for every test here (inert for the
+  // bookmark/step paths, which pass no gate).
+  useInputModeStore.setState({ mode: 'search' })
 })
 
 afterEach(() => {
   act(() => root?.unmount())
   root = null
+  useInputModeStore.setState({ mode: 'chat' })
 })
 
 describe('ChatScrollManager bookmark/step navigation under the floating bar', () => {

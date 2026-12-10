@@ -84,7 +84,8 @@ export interface QueryOptions {
 // resolves; the mark surfaces compile only for highlight tokens derived
 // from such a run's results), so the branch is defensive, not load-bearing.
 // Vitest setup awaits the preload globally, keeping synchronous tests
-// deterministic.
+// deterministic; resetSearchEngineForTests() restores the not-loaded state
+// where a test needs the defensive outcome.
 
 /** Constructor type of the lazily imported engine (type-only: erases from
  *  the runtime graph, keeps re2js out of the eager bundle). */
@@ -119,6 +120,19 @@ export function preloadSearchEngine(): Promise<SearchEngine> {
 /** True once the engine chunk has loaded — compileQuery can run synchronously. */
 export function searchEngineReady(): boolean {
   return engine !== null
+}
+
+/** Test-only reset back to the not-loaded state: compileQuery reports its
+ *  defensive `engine_loading` outcome until the next preload resolves.
+ *  `enginePromise` resets too — a memoized promise would resolve WITHOUT
+ *  re-running the assignment that sets `engine`. The compile memo resets as
+ *  well: its entries were produced under the loaded engine, and a cached
+ *  entry must not mask the loading state the seam restores.
+ *  @internal vitest seam — never call from production code. */
+export function resetSearchEngineForTests(): void {
+  engine = null
+  enginePromise = null
+  compileCache.clear()
 }
 
 /** The typed error for a FAILED engine-chunk load (a rejected preload — a

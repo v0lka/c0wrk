@@ -234,6 +234,34 @@ describe('useSessionSearch deferred chunk-load runs', () => {
     expect(s.error).toBeNull()
   })
 
+  it('a chunk-load continuation landing outside search mode does not run', async () => {
+    seedTranscripts()
+    renderProbe('s1')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    engineGate.defer = true
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().results).toHaveLength(0)
+
+    // The user leaves search mode while the chunk loads (Escape). Executing
+    // the parked run then would reset the navigation and flip the ungated
+    // registry latches without a user trigger; the refresh-on-enter
+    // subscription re-scans at the next mode entry instead.
+    act(() => {
+      useInputModeStore.setState({ mode: 'chat' })
+    })
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    const s = useSearchStore.getState()
+    expect(s.results).toHaveLength(0)
+    expect(s.countsByItem.size).toBe(0)
+    expect(s.error).toBeNull()
+  })
+
   it('a chunk-load continuation still scans the submitted query when it is unchanged', async () => {
     seedTranscripts()
     renderProbe('s1')

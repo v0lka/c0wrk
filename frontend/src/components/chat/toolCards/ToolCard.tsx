@@ -3,6 +3,7 @@ import { Check, X, Loader2, AlertTriangle, AlertCircle } from 'lucide-react'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { bookmarkKey } from '@/lib/bookmarks'
 import { useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
 import { collapsibleRegistry } from '@/components/chat/collapsibleRegistry'
 import type { DisplayItem } from '@/types/messages'
@@ -68,6 +69,13 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   // (body collapsed or not), so a header match needs no latch to mount.
   const titleHighlight = useMarkdownSearchHighlight(itemKey, 'headerTitle')
   const isSearchActive = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === itemKey)
+  // The BODY-facing `searchActive` is gated by mode visibility: the store
+  // retention-keeps the last run after search mode is left, so the raw value
+  // would re-arm the bodies' local reveal latches from a stale active match
+  // (a card remounted by a Radix fold reopens without a single mark on
+  // screen). The registry latch above stays RAW on purpose — navigation
+  // itself is mode-scoped (useSearchReveal.ts documents the gated/raw split).
+  const searchVisible = useInputModeStore((s) => s.mode === 'search')
   useEffect(() => {
     if (isSearchActive) collapsibleRegistry.get(itemKey)?.(true)
   }, [isSearchActive, itemKey])
@@ -296,7 +304,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
         toolName={baseTool}
         resultHighlight={resultHighlight}
         argsHighlight={argsHighlight}
-        searchActive={isSearchActive}
+        searchActive={searchVisible && isSearchActive}
       />
     </CollapsibleBlock>
   )

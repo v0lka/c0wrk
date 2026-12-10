@@ -13,9 +13,10 @@ import type { DisplayItem } from '@/types/messages'
  * and hide every other star. The `group` class is retained for other hover
  * revealers (e.g. the Copy/Save actions in MessageFooter), not for the star.
  *
- * Chat-search annotations (DELIBERATELY UNPAINTED — no CSS keys off these
- * attributes; the inline mark[data-search-mark] highlights are the only
- * visual cue, and they exist for the tests and the CDP verify rig):
+ * Chat-search annotations (painted by index.css as a left accent line —
+ * the token-level cue stays the inline mark[data-search-mark] highlights,
+ * but the accent is what makes a hit visible on the mark-less surfaces like
+ * diff rows and search/listing results):
  *  - `data-search-hit` — the item's key has ≥1 match in the last run
  *    (`countsByItem`; a match's itemKey IS the bookmarkKey — the same
  *    itemKeyOf formula, see lib/chatSearch.ts);

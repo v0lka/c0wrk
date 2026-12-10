@@ -30,15 +30,21 @@
 //     payload + terminator would otherwise survive as raw bytes. The
 //     converter swallows the run through its terminator (Incomplete-style)
 //     and displays none of it; this pass removes it whole.
-//  6. TRUNCATED escape tails — an incomplete CSI, an unterminated OSC or a
-//     dangling lone ESC at end-of-input: the converter buffers such a packet
-//     as Incomplete and never displays any of it.
+//  6. TRUNCATED escape tails — an incomplete CSI, an unterminated OSC, a
+//     dangling lone ESC or a dangling ESC + one byte (a two-byte command cut
+//     after its introducer: ESC D / ESC M / ESC 7) at end-of-input: the
+//     converter buffers such a packet as Incomplete and never displays any
+//     of it. The single-byte alternative is END-ANCHORED by construction —
+//     the same two-byte commands MID-stream stay in place, where the
+//     converter consumes the ESC and leaves the stray second byte visible.
 //
 // Residual ansi_up quirks (documented divergence, both benign for counts):
 // the converter displays a few byte-level leftovers this stripper
 // deliberately removes — a colon-parameter SGR leaves `[38:2::…m` visible in
 // the ≤20-line branch, 2-byte ESC commands outside the designation class
-// (ESC 7 / ESC 8 cursor save/restore) leave a stray `7`/`8` there, and
+// (ESC 7 / ESC 8 cursor save/restore) leave a stray `7`/`8` there MID-STREAM
+// (their end-of-input form is stripped by the truncated-tail pass instead —
+// the converter buffers it as Incomplete and shows nothing), and
 // stripped OSC payloads leave a bare `0;title`-style fragment. The contract
 // is the TERMINAL-VISIBLE text, not byte-parity with the converter's quirks:
 // those fragments are converter artifacts, not content, so the corpus (and
@@ -85,10 +91,16 @@ const ANSI_CHARSET_PATTERN = /\x1b[#()*+][\x30-\x7e]/g
 const ANSI_OSC_LEFTOVER_PATTERN = /\x1b\][^\x07\x1b]*(?:\x1b\\|\x07)?/g
 
 /** Truncated escape tails at end-of-input: an incomplete CSI (params and/or
- *  intermediates, no final byte), an unterminated OSC, or a dangling lone
- *  ESC. ansi_up buffers all three as Incomplete and displays none of them. */
+ *  intermediates, no final byte), an unterminated OSC, a dangling lone ESC,
+ *  or a dangling ESC + one byte — a two-byte command (ESC D / ESC M / ESC 7)
+ *  cut right after its introducer by a byte-cap truncation. ansi_up buffers
+ *  all of these as Incomplete at end-of-input and displays none of them, so
+ *  stripping is display-parity. The one-byte alternative is END-ANCHORED by
+ *  construction: the same two-byte commands MID-stream are complete data
+ *  there (the converter consumes the ESC and leaves the stray second byte
+ *  visible — see the residual-quirks note), so they must survive. */
 // eslint-disable-next-line no-control-regex -- ESC is the byte this pattern exists to strip; the subject is tool stdout, never a user-supplied pattern
-const ANSI_TRUNCATED_TAIL_PATTERN = /\x1b(?:\[[0-?]*[ -/]*$|\][^\x07\x1b]*$|$)/g
+const ANSI_TRUNCATED_TAIL_PATTERN = /\x1b(?:\[[0-?]*[ -/]*$|\][^\x07\x1b]*$|.$|$)/g
 
 /** The terminal-visible text of `text`: every escape-sequence class above
  *  removed (see the module docstring for the classes and the residual

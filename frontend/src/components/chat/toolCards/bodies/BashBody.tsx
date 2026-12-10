@@ -40,6 +40,8 @@ export const BashBody = React.memo(function BashBody({ result, status, resultHig
     return applySearchMarksToHtml(html, resultHighlight)
   }, [lines, result, resultHighlight])
 
+  const stripped = useMemo(() => stripAnsiText(result ?? ''), [result])
+
   if (status === 'running') {
     return (
       <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
@@ -58,7 +60,7 @@ export const BashBody = React.memo(function BashBody({ result, status, resultHig
             bytes), and the corpus counts the stripped text — rendering the
             raw bytes here would both show escape garbage and promise dead
             matches across escape boundaries. */}
-        <TruncatedContent content={stripAnsiText(result)} maxLines={20} highlight={resultHighlight ?? null} forceExpand={searchActive} />
+        <TruncatedContent content={stripped} maxLines={20} highlight={resultHighlight ?? null} forceExpand={searchActive} />
       </div>
     )
   }

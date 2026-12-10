@@ -127,7 +127,22 @@ function launchChromium() {
     ],
     { stdio: ['ignore', 'ignore', 'pipe'] },
   )
+  // Watchdog for the DevTools-endpoint wait, held OUTSIDE the promise so the
+  // success path can disarm it: the nine-phase rig routinely outlives 20s,
+  // and a timer that survives the resolve SIGKILLs a healthy browser
+  // mid-session — the CDP socket dies and the next cdp.send throws.
+  let watchdog = null
   return new Promise((resolve, reject) => {
+    // Every settle disarms the watchdog exactly once (promise settlement is
+    // one-shot, but the 'exit'/'error' handlers may still fire afterwards;
+    // against a cleared or already-fired timer clearTimeout is a no-op).
+    const settle = (done, value) => {
+      if (watchdog) {
+        clearTimeout(watchdog)
+        watchdog = null
+      }
+      done(value)
+    }
     // A spawn failure (missing binary, EACCES — the documented macOS/Nix/WSL
     // case) emits 'error' on the child AFTER spawn() returned; without this
     // handler Node raises it as an uncaught exception and the process dies
@@ -138,13 +153,13 @@ function launchChromium() {
       } catch {
         /* already gone */
       }
-      reject(new Error(`chromium could not be launched (${CHROMIUM_BIN}): ${err.message}`))
+      settle(reject, new Error(`chromium could not be launched (${CHROMIUM_BIN}): ${err.message}`))
     })
     let buf = ''
     child.stderr.on('data', (d) => {
       buf += d.toString()
       const m = buf.match(/DevTools listening on (ws:\/\/\S+)/)
-      if (m) resolve({ child, wsUrl: m[1] })
+      if (m) settle(resolve, { child, wsUrl: m[1] })
     })
     child.on('exit', (code) => {
       try {
@@ -152,17 +167,12 @@ function launchChromium() {
       } catch {
         /* already gone */
       }
-      reject(new Error(`chromium exited early (code ${code})`))
+      settle(reject, new Error(`chromium exited early (code ${code})`))
     })
-    const t = setTimeout(() => {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        /* already gone */
-      }
-      reject(new Error('chromium did not expose a DevTools endpoint within 20s'))
+    watchdog = setTimeout(() => {
+      settle(reject, new Error('chromium did not expose a DevTools endpoint within 20s'))
     }, 20_000)
-    t.unref?.()
+    watchdog.unref?.()
   })
 }
 
@@ -540,8 +550,10 @@ try {
 
     // one prev from wherever we are (wrap check backwards)
     await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="search-prev"]')?.click()`)
-    await sleep(800)
-    const prevMeasure = await callPageFn(cdp, sessionId, MEASURE)
+    // The shared settle policy (see waitScrollSettled above), not a fixed
+    // sleep: the reveal chain behind prev easily runs 350–700+ms, and a
+    // mid-flight measurement would record DEAD/DRIFT for a healthy app.
+    const prevMeasure = await waitScrollSettled(cdp, sessionId)
     const prevFile = path.join(outDir, 'prev-wrap.png')
     await screenshot(cdp, sessionId, prevFile)
     report.prevWrap = {
@@ -832,11 +844,13 @@ console.log(
 // viewport on any step; a dead category/header navigation step; checkbox-row
 // drift (the search-type-* row incomplete or not all checked); the next/prev
 // cluster intersecting the input expand/collapse button (or the buttons
-// going missing); an unrestored count after ANY phase's toggles; and zero
-// separability on a transcript that had matches at all (no checkbox affects
-// the counter — a wiring regression; a SINGLE silent toggle may be
-// legitimately data-dependent — a category with no matches in this
-// transcript — so only the all-silent case fails).
+// going missing); an unrestored count after ANY phase's toggles; the
+// backward wrap step landing its mark outside the viewport (prev-wrap —
+// same viewport contract as the forward steps); and zero separability on a
+// transcript that had matches at all (no checkbox affects the counter — a
+// wiring regression; a SINGLE silent toggle may be legitimately
+// data-dependent — a category with no matches in this transcript — so only
+// the all-silent case fails).
 const categoryDead = report.categoryHonesty ? report.categoryHonesty.deadSteps.length : 0
 const headerDead = report.headerSearch && report.headerSearch.deadSteps ? report.headerSearch.deadSteps.length : 0
 const types = report.typeToggle
@@ -854,4 +868,5 @@ const typesFail =
 const restoredFail =
   (report.categoryHonesty && report.categoryHonesty.restoredExactly !== true) ||
   (report.headerSearch && report.headerSearch.restoredExactly !== true)
-if (report.error || bad.length > 0 || categoryDead > 0 || headerDead > 0 || typesFail || restoredFail) process.exitCode = 1
+const prevWrapFail = report.prevWrap?.markInViewport !== true
+if (report.error || bad.length > 0 || categoryDead > 0 || headerDead > 0 || typesFail || restoredFail || prevWrapFail) process.exitCode = 1

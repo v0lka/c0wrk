@@ -4,6 +4,7 @@ import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { useResize } from '@/hooks/useResize'
 import { useTabController } from '@/hooks/useTabController'
 import { useTabHotkeys } from '@/hooks/useTabHotkeys'
+import { useSearchHotkey } from '@/hooks/useSearchHotkey'
 import { ResizeHandle } from '@/components/ResizeHandle'
 import { Sidebar } from './Sidebar'
 import { TabBar } from './TabBar'
@@ -59,6 +60,10 @@ export function AppLayout() {
   // tab layer at event time, so a disabled or single-tab layer leaves the
   // keypress untouched. Every activation rides the same engine chain.
   useTabHotkeys(tabController)
+
+  // Ctrl/Cmd+F enters the chat-search mode (Escape leaves it — the
+  // SearchPanel input handler's find-bar convention).
+  useSearchHotkey()
 
   const sidebarResize = useResize({
     initialWidth: sidebarCollapsed ? COLLAPSED_WIDTH : sidebarWidth,

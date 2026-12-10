@@ -1054,17 +1054,28 @@ body {
 }
 
 /* ==========================================================================
-   Chat search — match annotations (BookmarkableRow)
+   Chat search — row annotations (BookmarkableRow)
    Every row with ≥1 search match carries [data-search-hit]; the row owning
    the currently navigated match additionally carries [data-search-active]
    (the store's wrap-around prev/next moves it, and scrollToMatch scrolls it
    into view — revealing a collapsed owner first when needed).
-   DELIBERATELY UNPAINTED: the attributes are structural telemetry for the
-   tests and the CDP verify rig (which measures the active row), not a visual
-   cue — the inline mark[data-search-mark] highlights below are the ONLY
-   paint, and mark-centered landing keeps the actual token in view, so a band
-   around a tall row would shout far from the token it points at.
+   PAINTED as a left accent line (box-shadow: no layout shift): the inline
+   mark[data-search-mark] highlights below are the token-level cue, but the
+   mark-less surfaces — diff rows, search/listing results — have no mark to
+   light, so the accent is the only visible pointer there. The attributes
+   render ONLY while the search panel is open (the mode visibility gate in
+   BookmarkableRow/useSearchRowAnnotations), so the accent never shows in
+   plain chat. Kept to an accent line rather than a row band: on a tall row
+   a band would shout far from the tokens it points at.
    ========================================================================== */
+
+[data-search-hit] {
+    box-shadow: inset 2px 0 0 color-mix(in srgb, var(--color-highlight) 45%, transparent);
+}
+
+[data-search-active] {
+    box-shadow: inset 2px 0 0 var(--color-highlight);
+}
 
 /* ==========================================================================
    Chat search — inline markdown hits (rehypeSearchMark)
@@ -1074,7 +1085,8 @@ body {
    The hit tint is a translucent --color-highlight so the surrounding text
    stays readable; the active one (the match navigation points at) is the
    full highlight with background text — visibly brighter. These marks are
-   the ONLY search paint: the row annotations carry no styling at all.
+   the token-level paint; the row annotations above add the accent line that
+   carries the mark-less surfaces (diff rows, search/listing results).
    ========================================================================== */
 
 mark[data-search-mark='hit'] {

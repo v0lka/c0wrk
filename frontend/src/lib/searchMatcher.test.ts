@@ -8,6 +8,9 @@ import { describe, it, expect } from 'vitest'
 import {
   compileQuery,
   compiledQueryCacheSize,
+  preloadSearchEngine,
+  resetSearchEngineForTests,
+  searchEngineReady,
   type CompiledQuery,
   type CompileQueryOutcome,
 } from './searchMatcher'
@@ -81,5 +84,30 @@ describe('compileQuery memo', () => {
     const bad = compileQuery('([bad', { regex: true })
     expect(bad.ok).toBe(false)
     expect(compiledQueryCacheSize()).toBe(before)
+  })
+})
+
+describe('resetSearchEngineForTests', () => {
+  it('restores the typed engine_loading outcome and never caches it', async () => {
+    resetSearchEngineForTests()
+    try {
+      expect(searchEngineReady()).toBe(false)
+      const loading = compileQuery('reset-seam')
+      expect(loading.ok).toBe(false)
+      if (!loading.ok) expect(loading.error.code).toBe('engine_loading')
+
+      // The load completes and the SAME query compiles: had the loading
+      // outcome been memoized, this call would return it forever (the memo
+      // is keyed by query+flags alone — it cannot see the engine state).
+      await preloadSearchEngine()
+      const after = compileQuery('reset-seam')
+      expect(after.ok).toBe(true)
+      const compiled = expectCompiled(after)
+      expect(countMatches(compiled, 'needle reset-seam needle')).toBe(1)
+    } finally {
+      // Restore the globally preloaded state the rest of the suite assumes.
+      await preloadSearchEngine()
+      expect(searchEngineReady()).toBe(true)
+    }
   })
 })
