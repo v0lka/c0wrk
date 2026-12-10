@@ -801,13 +801,30 @@ func (a *Application) networkAutoRetryIntervalSnapshot() int {
 // snapshot — at Application construction and after every committed LLM config
 // mutation (a failed persist republishes the restored state on the same route).
 // Keys expand at publish time with the same ${VAR} rule the router build uses.
-// See specs/domains/llm-providers.md.
+// A provider with no key is stored with an EMPTY value — a known-but-keyless
+// provider makes live followers strip their build-time credential (ADR-148) —
+// and a provider that vanished from the config is carried forward from the
+// previous snapshot as an empty tombstone, so deletion also stops the stale
+// key on already-built routers; tombstones live only in process memory,
+// bounded by the names ever configured since start, cleared on restart.
+// A provider never seen by any publish stays absent, and absence keeps the
+// build-time key riding. See specs/domains/llm-providers.md.
 func (a *Application) publishProviderCredentials(cfg *config.Config) {
 	keys := make(map[string]string)
 	if cfg != nil {
 		for _, provider := range cfg.LLM.GetAllProviderConfigs() {
-			if key := config.ExpandEnvVars(provider.APIKey); key != "" {
-				keys[provider.Name] = key
+			keys[provider.Name] = config.ExpandEnvVars(provider.APIKey)
+		}
+		// Tombstones: a provider deleted in Settings disappears from the
+		// config iteration, but routers built while it existed still carry
+		// its follower — carry its name forward as an empty value so the
+		// follower strips the build-time credential instead of riding the
+		// stale key until the next rebuild.
+		if prev := a.providerCredentials.Load(); prev != nil {
+			for name := range *prev {
+				if _, ok := keys[name]; !ok {
+					keys[name] = ""
+				}
 			}
 		}
 	}
@@ -816,7 +833,9 @@ func (a *Application) publishProviderCredentials(cfg *config.Config) {
 
 // providerCredentialResolver adapts the published snapshot to the builder's
 // key-resolver contract: an unknown provider yields ("", false), so that
-// entry's build-time key keeps riding (empty values are never stored).
+// entry's build-time key keeps riding; a known provider without a key
+// (cleared in Settings, deleted, or simply keyless) yields ("", true), and
+// the follower actively strips the credential.
 func (a *Application) providerCredentialResolver(provider string) (string, bool) {
 	if p := a.providerCredentials.Load(); p != nil {
 		key, ok := (*p)[provider]

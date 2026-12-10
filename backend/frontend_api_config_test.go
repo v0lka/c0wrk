@@ -593,6 +593,57 @@ func TestUpdateLLMConfig_RepublishesProviderCredentials(t *testing.T) {
 		t.Errorf("post-update lmstudio key = %q, want fresh-key", got)
 	}
 
+	// An emptied API key in a candidate KEEPS the committed key: the
+	// debounced full-form save sends masked/empty keys for every configured
+	// provider, so treating "" as a clear would wipe keys on every save
+	// (ProviderConfigRequest masked-keep contract; the Settings wire cannot
+	// clear a configured key — removal happens by deleting the provider,
+	// tombstoned below). The snapshot must mirror the committed config.
+	err = f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig (empty key keeps): %v", err)
+	}
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "fresh-key" {
+		t.Errorf("lmstudio after empty-key candidate = %q, want the kept fresh-key", got)
+	}
+
+	// Deleting a provider tombstones it: the name is carried forward from
+	// the previous snapshot as an empty value, so already-built routers'
+	// followers strip the stale credential until the entry is rebuilt away.
+	err = f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}},
+			"temp":     {Models: []string{"m1"}, APIKey: "temp-key"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig (add temp): %v", err)
+	}
+	if got, _ := app.providerCredentialResolver("temp"); got != "temp-key" {
+		t.Errorf("temp key = %q, want temp-key", got)
+	}
+	err = f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig (delete temp): %v", err)
+	}
+	if got, ok := app.providerCredentialResolver("temp"); !ok || got != "" {
+		t.Errorf("deleted temp = %q (present %t), want the empty tombstone", got, ok)
+	}
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "fresh-key" {
+		t.Errorf("lmstudio after temp legs = %q, want the kept fresh-key", got)
+	}
+
 	// A rejected update (the candidate never commits) must not touch the
 	// snapshot: live routers keep the committed keys.
 	before := app.providerCredentials.Load()
@@ -626,8 +677,53 @@ func TestUpdateLLMConfig_RepublishesProviderCredentials(t *testing.T) {
 		t.Fatal("configMu still held after failed persist")
 	}
 	f.configMu.Unlock()
+	// The rollback republishes the restored (last committed) state: the kept
+	// lmstudio key comes back and the temp tombstone survives the failed
+	// candidate — the uncommitted key never reaches the snapshot.
 	if got, _ := app.providerCredentialResolver("lmstudio"); got != "fresh-key" {
-		t.Errorf("lmstudio key after failed persist = %q, want the committed fresh-key", got)
+		t.Errorf("lmstudio key after failed persist = %q, want the restored committed fresh-key", got)
+	}
+	if got, ok := app.providerCredentialResolver("temp"); !ok || got != "" {
+		t.Errorf("temp tombstone after failed persist = %q (present %t), want the empty tombstone", got, ok)
+	}
+}
+
+// TestUpdateLLMConfig_RollbackTombstonesCandidateProvider pins the rollback
+// diff property of the tombstone carry-forward: when a candidate that ADDS a
+// provider fails to persist, the rollback republishes the restored config and
+// the candidate-only name drops out of that publish's config iteration — so
+// it is tombstoned as an empty value. Harmless (no built router references a
+// provider that never committed) and bounded to process memory; the
+// committed providers' values are restored verbatim (ADR-148).
+func TestUpdateLLMConfig_RollbackTombstonesCandidateProvider(t *testing.T) {
+	f, _, cfgPath, app := newTestAPIWithApp(t)
+	f.configMu.Lock()
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "kept-key"},
+	}
+	f.configMu.Unlock()
+	app.publishProviderCredentials(f.config)
+
+	f.configPath = filepath.Join(filepath.Dir(cfgPath), "missing", "config.yaml")
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "kept-key"},
+			"newp":     {Models: []string{"m1"}, APIKey: "uncommitted-key"},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected persist failure")
+	}
+	if !f.configMu.TryLock() {
+		t.Fatal("configMu still held after failed persist")
+	}
+	f.configMu.Unlock()
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "kept-key" {
+		t.Errorf("lmstudio after failed persist = %q, want the committed kept-key", got)
+	}
+	if got, ok := app.providerCredentialResolver("newp"); !ok || got != "" {
+		t.Errorf("candidate-only newp = %q (present %t), want the empty rollback tombstone", got, ok)
 	}
 }
 
@@ -648,8 +744,11 @@ func TestPublishProviderCredentialsExpandsEnvVars(t *testing.T) {
 	if got, _ := app.providerCredentialResolver("lmstudio"); got != "expanded-key" {
 		t.Errorf("lmstudio key = %q, want the expanded env value", got)
 	}
-	if _, ok := app.providerCredentialResolver("keyless"); ok {
-		t.Error("keyless provider must be absent from the snapshot")
+	// A keyless provider stays a KNOWN provider: the snapshot stores its
+	// empty value so a live follower strips the build-time credential
+	// instead of riding the no-op (ADR-148).
+	if got, ok := app.providerCredentialResolver("keyless"); !ok || got != "" {
+		t.Errorf("keyless provider = %q (present %t), want empty/present (known-but-keyless)", got, ok)
 	}
 }
 

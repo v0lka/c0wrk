@@ -67,11 +67,21 @@ func TestDynamicAPIKeySourceTokenHeaderShapes(t *testing.T) {
 			t.Fatalf("token = %+v, err = %v; want the empty no-op token", tok, err)
 		}
 	})
-	t.Run("empty resolved key is a no-op", func(t *testing.T) {
+	t.Run("empty resolved key strips the build-time credential", func(t *testing.T) {
 		snap.set("empty", "")
 		tok, err := (&dynamicAPIKeySource{builder: b, providerName: "empty", providerType: "openai"}).Token(t.Context())
-		if err != nil || !noopToken(tok) {
-			t.Fatalf("token = %+v, err = %v; want the empty no-op token", tok, err)
+		if err != nil {
+			t.Fatalf("Token: %v", err)
+		}
+		if tok.AccessToken != "" || len(tok.ExtraHeaders) != 1 || tok.ExtraHeaders["Authorization"] != "" {
+			t.Fatalf("openai strip token = %+v, want empty access token and ExtraHeaders {\"Authorization\": \"\"}", tok)
+		}
+		tok, err = (&dynamicAPIKeySource{builder: b, providerName: "empty", providerType: "anthropic"}).Token(t.Context())
+		if err != nil {
+			t.Fatalf("Token: %v", err)
+		}
+		if tok.AccessToken != "" || len(tok.ExtraHeaders) != 1 || tok.ExtraHeaders["x-api-key"] != "" {
+			t.Fatalf("anthropic strip token = %+v, want empty access token and ExtraHeaders {\"x-api-key\": \"\"}", tok)
 		}
 	})
 	t.Run("nil resolver and nil builder degrade to the static key", func(t *testing.T) {
@@ -103,6 +113,17 @@ func TestDynamicAPIKeySourceFollowsSnapshotSwap(t *testing.T) {
 	snap.set("p", "key-b")
 	if tok, _ := source.Token(t.Context()); tok.AccessToken != "key-b" {
 		t.Fatalf("token = %+v, want key-b after the swap", tok)
+	}
+	// The key cleared in Settings publishes as a known-but-empty snapshot
+	// entry: the next request must stop carrying the credential entirely
+	// (the strip token), not ride the last known key.
+	snap.set("p", "")
+	tok, err := source.Token(t.Context())
+	if err != nil {
+		t.Fatalf("Token after clearing: %v", err)
+	}
+	if tok.AccessToken != "" || len(tok.ExtraHeaders) != 1 || tok.ExtraHeaders["Authorization"] != "" {
+		t.Fatalf("token = %+v after clearing, want the strip token {\"Authorization\": \"\"}", tok)
 	}
 	b.SetProviderKeyResolver(nil)
 	if tok, _ := source.Token(t.Context()); !noopToken(tok) {
