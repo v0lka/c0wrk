@@ -109,7 +109,8 @@ The Conductor chooses how to handle a task based on its system prompt, not on a 
 
 | Signal | Guidance |
 | ------ | -------- |
-| Task is a single read/answer | Handle inline; do not call `delegate`. |
+| Task is a single read/answer | Handle inline; do not call `delegate` — unless the user `/`-mentioned subagents (see the next row). |
+| User `/`-mentioned subagents (`## Requested Subagents`) | MUST delegate the corresponding work to them via `delegate(agent: "name")`, whatever the complexity; see [router.md](router.md). |
 | Task involves multiple files or subsystems and warrants user sign-off | Call `declare_plan` with `mode: "await_approval"`, then `execute_plan` to run the steps. |
 | Declaring a plan step's dependencies | EVERY plan task MUST declare `depends_on` — list the prerequisite task ids whose output, artifacts, or decisions it consumes, or declare an explicit `[]` (empty array) for a task with no dependencies; omitting the field fails validation at declaration (a spurious edge only serializes; a missing edge runs the steps in parallel). See [ADR-069](../../decisions/069-plan-step-dependencies-mandatory.md). |
 | Plan-less task needs context optimization | Call `delegate` with one task per coherent unit of work. |
