@@ -1565,6 +1565,78 @@ func validateEmbeddedLLMTuning(t *TuningConfig) error {
 // MCPConfig holds MCP server configurations.
 type MCPConfig struct {
 	Servers map[string]MCPServerConfig `yaml:"servers"`
+
+	// MRTR configures the multi round-trip elicitation channel (SEP-2322):
+	// a modern-era MCP server may answer tools/call with input_required and
+	// a form-mode question the user must answer before the call retries.
+	// The section's master switch installs the elicitation seam on the
+	// gateway (nil = Layer-1 behavior; see ADR-147/148). Validated against
+	// the core/mcpinput limits: load fails soft (warn + reset), save fails
+	// closed. See specs/decisions/148-mrtr-elicitation-hitl.md.
+	MRTR MRTRConfig `yaml:"mrtr,omitempty" json:"mrtr,omitempty"`
+
+	// Tasks configures the asynchronous task channel (SEP-2663): a
+	// modern-era MCP server may answer tools/call with a task handle
+	// instead of a final result. The section's master switch declares the
+	// tasks extension to servers (the single handshake point); disabled
+	// keeps the extension undeclared and a task-shaped result fails with
+	// the clean capability-contract error (see ADR-147/149). Validated
+	// against the core/mcpinput limits: load fails soft (warn + reset),
+	// save fails closed. See specs/decisions/149-mcp-tasks.md.
+	Tasks TasksConfig `yaml:"tasks,omitempty" json:"tasks,omitempty"`
+}
+
+// TasksConfig is the mcp.tasks section.
+type TasksConfig struct {
+	// Enabled gates the tasks extension declaration: true (the default)
+	// declares "io.modelcontextprotocol/tasks" on every modern-era
+	// tools/call and drives task results to their terminal state (polling,
+	// elicitation re-use, cooperative cancellation); false keeps the
+	// extension undeclared — a task-serving server then answers its own
+	// error (e.g. -32021) or a task-shaped result fails with the clean
+	// capability-contract error. Pointer so an absent section resolves to
+	// the TRUE default, not the bool zero value.
+	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+
+	// Timeout bounds the OVERALL lifetime of one task (a Go duration
+	// string, e.g. "30m") — the polling loop and every task leg together;
+	// the human elicitation wait between them is mcp.mrtr.input_timeout's
+	// own budget. Default 30m; bounded to [1m, 24h] by core/mcpinput (load
+	// fails soft, save fails closed).
+	Timeout string `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+}
+
+// TasksEnabled reports the resolved master switch: nil (absent) is the TRUE
+// default; an explicit false is honored.
+func (t TasksConfig) TasksEnabled() bool {
+	return t.Enabled == nil || *t.Enabled
+}
+
+// MRTRConfig is the mcp.mrtr section.
+type MRTRConfig struct {
+	// Enabled gates the elicitation seam: true (the default) installs the
+	// desktop mcp_input bridge on the MCP gateway; false keeps Layer-1
+	// behavior — no elicitation capability is declared to servers and an
+	// input_required result fails with the clean "no elicitation handler
+	// configured" error (ADR-147 decision 2). Pointer so an absent section
+	// resolves to the TRUE default, not the bool zero value.
+	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+
+	// InputTimeout bounds the human wait for ONE elicitation answer (a
+	// Go duration string, e.g. "15m"). Default 15m; bounded to
+	// [1s, 24h] by core/mcpinput (load fails soft, save fails closed).
+	InputTimeout string `yaml:"input_timeout,omitempty" json:"input_timeout,omitempty"`
+
+	// MaxRoundTrips bounds the elicitation round-trips one tools/call may
+	// take. Default 3; bounded to [1, 10] (the fl1nt engine clamps to the
+	// same 10 ceiling).
+	MaxRoundTrips int `yaml:"max_round_trips,omitempty" json:"max_round_trips,omitempty"`
+}
+
+// MRTREnabled reports the resolved master switch: nil (absent) is the TRUE
+// default; an explicit false is honored.
+func (m MRTRConfig) MRTREnabled() bool {
+	return m.Enabled == nil || *m.Enabled
 }
 
 // MCPServerConfig defines how to launch an MCP server.
@@ -2156,7 +2228,7 @@ type TimeoutsConfig struct {
 	BashWaitDelay   int  `yaml:"bashWaitDelay"`   // seconds, default: 5
 	RipgrepTimeout  int  `yaml:"ripgrepTimeout"`  // seconds, default: 60
 	GlobTimeout     *int `yaml:"globTimeout"`     // seconds; wall-clock budget for a single glob walk (nil = default 30; 0 = no timeout)
-	ToolCallTimeout *int `yaml:"toolCallTimeout"` // seconds; ceiling for a SINGLE tool call in the ReAct loop, applied to the main and every subagent executor (nil = default 300 (5 min); 0 = disabled)
+	ToolCallTimeout *int `yaml:"toolCallTimeout"` // seconds; ceiling for a SINGLE tool call in the ReAct loop, applied to the main and every subagent executor (nil = default 300 (5 min); 0 = disabled); MCP-sourced calls are exempt — the engine's own per-leg/elicitation/task budgets bound them
 	// ToolCallTimeoutExemptTools replaces the ceiling's exempt tool-NAME set
 	// (Conductor/executor loops only — not a capability group; the E2S
 	// watchdog keeps its own set). Absent (nil) follows fl1nt/agent's built-in
@@ -2859,6 +2931,18 @@ func LoadWithResult(path string) (*LoadResult, error) {
 	// the user via the UI's configLoadErrors channel.
 	mcpWarnings := normalizeMCPTimeouts(&cfg)
 
+	// Validate the mcp.mrtr elicitation knobs (fail-soft: warned and reset
+	// to their defaults — the resolvers answer for the reset values at
+	// consumption). Same pipeline position/surfacing as
+	// normalizeMCPTimeouts; see mcp_mrtr.go / ADR-148.
+	mrtrWarnings := normalizeMRTR(&cfg)
+
+	// Validate the mcp.tasks task-budget knob (fail-soft: warned and reset
+	// to the default — the resolver answers for the reset value at
+	// consumption). Same pipeline position/surfacing as normalizeMRTR; see
+	// mcp_tasks.go / ADR-149.
+	tasksWarnings := normalizeTasks(&cfg)
+
 	// Fold the legacy per-server MCP activation key into capabilities.mcp and
 	// erase it (dead state after load; the next save drops the key). Fail-soft
 	// to "auto"; same pipeline position/surfacing as normalizeMCPTimeouts.
@@ -2889,6 +2973,8 @@ func LoadWithResult(path string) (*LoadResult, error) {
 	warnings = append(warnings, shellExecWarnings...)
 	warnings = append(warnings, webAccessWarnings...)
 	warnings = append(warnings, mcpWarnings...)
+	warnings = append(warnings, mrtrWarnings...)
+	warnings = append(warnings, tasksWarnings...)
 	warnings = append(warnings, mcpModeWarnings...)
 	warnings = append(warnings, capWarnings...)
 	warnings = append(warnings, artifactWarnings...)
@@ -2918,6 +3004,16 @@ func Save(cfg *Config, path string) error {
 	// algorithm or an out-of-range zstd window — same doctrine. See
 	// session_artifacts.go / ADR-121.
 	if err := validateSessionArtifactsForSave(cfg); err != nil {
+		return fmt.Errorf("refusing to save config: %w", err)
+	}
+	// Fail-closed mcp.mrtr gate: refuse to persist an elicitation knob the
+	// load path would have to heal — same doctrine. See mcp_mrtr.go / ADR-148.
+	if err := validateMRTRForSave(cfg); err != nil {
+		return fmt.Errorf("refusing to save config: %w", err)
+	}
+	// Fail-closed mcp.tasks gate: refuse to persist a task-budget knob the
+	// load path would have to heal — same doctrine. See mcp_tasks.go / ADR-149.
+	if err := validateTasksForSave(cfg); err != nil {
 		return fmt.Errorf("refusing to save config: %w", err)
 	}
 	data, err := yaml.Marshal(cfg)

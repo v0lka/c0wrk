@@ -101,6 +101,7 @@ export type HitlResolvedKind =
   | 'plan_review'
   | 'goal_proposal'
   | 'goal_suggestion'
+  | 'mcp_input'
 
 /** Payload of the `hitl_resolved` session event: broadcast to EVERY surface
  *  (desktop webview plus all web-access tabs) when a pending HITL prompt is
@@ -142,6 +143,31 @@ export interface AskUserQuestion {
 }
 export interface AskUserData { request_id: string; questions: AskUserQuestion[] }
 export interface StepLimitData { request_id: string; current_step: number; max_steps: number; reason?: string }
+
+/**
+ * Payload of the session-scoped `mcp_input` event (backend MCPInputPayload,
+ * backend/session/events.go; ADR-148): an MCP server's form-mode elicitation
+ * question — one event per question (the fl1nt seam calls the host once per
+ * elicitation request, in the server's deterministic id order), blocking the
+ * tool call until the user answers on the `mcp_input_response` event.
+ * Transient (not persisted — the resurfacing path is the GetPendingActions
+ * sweep, like tool_confirm).
+ *
+ * UNTRUSTED CHANNEL: `message` and `schema` are server-authored content (an
+ * MCP server can ask anything); the engine caps them (message ≤8KiB, schema
+ * ≤64KiB) before this payload is built, and the frontend renders them as
+ * plain inert text — never markdown. `schema` is the JSON Schema of the
+ * expected answer as RAW JSON TEXT (not a parsed object).
+ */
+export interface MCPInputData {
+  request_id: string
+  /** The asking MCP server's name, so one handler can attribute and render questions from many servers. */
+  server: string
+  /** The server's human-readable explanation of what is being asked and why (engine-capped at 8KiB). */
+  message: string
+  /** The JSON Schema of the expected answer, as raw JSON text (engine-capped at 64KiB). */
+  schema: string
+}
 
 /** The network data-flow a shell-exec (bash_exec/posh_exec) autonomy decision
  *  adjudicated — WHICH flow the deterministic analysis proved, the resolved
@@ -812,6 +838,9 @@ export interface SessionEventMap {
   readonly tool_result: ToolResultData
   readonly tool_confirm: ToolConfirmData
   readonly ask_user: AskUserData
+  /** An MCP server's form-mode elicitation question (MRTR, ADR-148) — one
+   *  event per question; see MCPInputData. */
+  readonly mcp_input: MCPInputData
   readonly step_limit: StepLimitData
   /** Settlement of a pending HITL prompt (any kind), broadcast to every
    *  surface — multi-surface convergence; see HitlResolvedData. */
@@ -1389,7 +1418,7 @@ export function toolResultImages(d: ToolResultData): ToolResultImage[] | undefin
 export function isToolConfirmData(d: unknown): d is ToolConfirmData {
   return isObj(d) && typeof d.confirm_id === 'string' && typeof d.tool === 'string' && typeof d.args === 'string'
 }
-const HITL_RESOLVED_KINDS: readonly string[] = ['tool_confirm', 'ask_user', 'step_limit', 'plan_review', 'goal_proposal', 'goal_suggestion']
+const HITL_RESOLVED_KINDS: readonly string[] = ['tool_confirm', 'ask_user', 'step_limit', 'plan_review', 'goal_proposal', 'goal_suggestion', 'mcp_input']
 export function isHitlResolvedData(d: unknown): d is HitlResolvedData {
   if (!isObj(d)) return false
   if (typeof d.id !== 'string' || d.id === '') return false
@@ -1417,6 +1446,22 @@ export function isAskUserData(d: unknown): d is AskUserData {
   // maps over it and renders every question/option directly. (The Go producer
   // rejects a question with zero options, so `options` is never null.)
   return isObj(d) && typeof d.request_id === 'string' && isArrayOf(d.questions, isAskUserQuestion)
+}
+/**
+ * Guard for the `mcp_input` event payload. All four fields are required
+ * strings on the wire (the Go struct has no omitempty), and every one of them
+ * is rendered — `server` in the card header, `message` as text, `schema` as
+ * the form source. The payload is UNTRUSTED server-authored content, so a
+ * value of the wrong type must fail the guard before any render path sees it
+ * (a non-string `message` reaching the panel would render a React child
+ * error instead of a dropped event).
+ */
+export function isMCPInputData(d: unknown): d is MCPInputData {
+  return isObj(d)
+    && typeof d.request_id === 'string'
+    && typeof d.server === 'string'
+    && typeof d.message === 'string'
+    && typeof d.schema === 'string'
 }
 export function isStepLimitData(d: unknown): d is StepLimitData { return isObj(d) && has(d, 'request_id', 'current_step', 'max_steps') }
 export function isAutonomyDecisionData(d: unknown): d is AutonomyDecisionData {

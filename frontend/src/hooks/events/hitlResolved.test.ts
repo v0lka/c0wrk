@@ -8,7 +8,7 @@ import { useChatStore, selectSessionMessages } from '@/stores/chatStore'
 import { useGoalStore } from '@/stores/goalStore'
 import { useActiveSessionsStore } from '@/stores/activeSessionsStore'
 import { getPendingActions, type PendingActionsResponse } from '@/api/chat'
-import { handleToolConfirmEvent, handleAskUserEvent, handleStepLimitEvent, handlePlanReviewEvent, handleHitlResolvedEvent, resolveConfirmForToolResult } from './hitlHandlers'
+import { handleToolConfirmEvent, handleAskUserEvent, handleMCPInputEvent, handleStepLimitEvent, handlePlanReviewEvent, handleHitlResolvedEvent, resolveConfirmForToolResult } from './hitlHandlers'
 import { handleGoalProposalEvent, handleGoalSuggestionEvent } from './goalHandlers'
 import type { HitlResolvedData } from '@/types/events'
 
@@ -264,6 +264,76 @@ describe('resolveConfirmForToolResult — tool_result backstop', () => {
   })
 })
 
+describe('handleHitlResolvedEvent — mcp_input', () => {
+  const card = (sessionId: string) => findMsg(sessionId, 'mcp-input-mi-1')
+
+  it('retires an open mcp_input card and records the effective action', () => {
+    const sessionId = `sess-mcp-resolved-${idc++}`
+    handleMCPInputEvent(sessionId, {
+      request_id: 'mi-1',
+      server: 'weather',
+      message: 'Which city?',
+      schema: '{"type":"object","properties":{"city":{"type":"string"}}}',
+    })
+    expect(card(sessionId)?.metadata?.resolved).toBeUndefined()
+
+    resolve(sessionId, { kind: 'mcp_input', id: 'mi-1', decision: 'decline' })
+
+    const settled = card(sessionId)
+    expect(settled?.metadata?.resolved).toBe(true)
+    expect(settled?.metadata?.decision).toBe('decline')
+    // The activity label drops with the card.
+    expect(useChatStore.getState().activityStatus[sessionId]).toBeUndefined()
+  })
+
+  it('settles a raced card on the effective action instead of its own optimistic answer', () => {
+    const sessionId = `sess-mcp-raced-${idc++}`
+    handleMCPInputEvent(sessionId, {
+      request_id: 'mi-1', server: 'weather', message: 'Which city?', schema: '{}',
+    })
+    // This surface answered accept locally (optimistic settle)…
+    useChatStore.getState().updateMessage(sessionId, 'mcp-input-mi-1', {
+      metadata: { resolved: true, decision: 'accept', answer: '{"city":"Berlin"}' },
+    })
+    // …but another surface's cancel won first-responder-wins.
+    resolve(sessionId, { kind: 'mcp_input', id: 'mi-1', decision: 'cancel' })
+    expect(card(sessionId)?.metadata?.decision).toBe('cancel')
+  })
+
+  it('settles neutrally when the wire decision is unrecognized (never coerced)', () => {
+    const sessionId = `sess-mcp-unknown-${idc++}`
+    handleMCPInputEvent(sessionId, {
+      request_id: 'mi-1', server: 'weather', message: 'Which city?', schema: '{}',
+    })
+    resolve(sessionId, { kind: 'mcp_input', id: 'mi-1', decision: 'maybe' })
+    const settled = card(sessionId)
+    expect(settled?.metadata?.resolved).toBe(true)
+    expect(settled?.metadata?.decision).toBeUndefined()
+  })
+
+  it('settles neutrally on an EMPTY decision — the input_timeout expiry broadcast', () => {
+    // The desktop bridge broadcasts {kind: mcp_input, decision: ''} when the
+    // mcp.mrtr.input_timeout budget expires (startup_phases.go): the prompt
+    // was consumed without a user answer, and the task is still live, so
+    // this broadcast is the only sibling-surface convergence.
+    const sessionId = `sess-mcp-timeout-${idc++}`
+    handleMCPInputEvent(sessionId, {
+      request_id: 'mi-1', server: 'weather', message: 'Which city?', schema: '{}',
+    })
+    resolve(sessionId, { kind: 'mcp_input', id: 'mi-1', decision: '' })
+    const settled = card(sessionId)
+    expect(settled?.metadata?.resolved).toBe(true)
+    expect(settled?.metadata?.decision).toBeUndefined()
+    expect(useChatStore.getState().activityStatus[sessionId]).toBeUndefined()
+  })
+
+  it('is a no-op when the card was never rendered on this surface', () => {
+    const sessionId = `sess-mcp-ghost-${idc++}`
+    resolve(sessionId, { kind: 'mcp_input', id: 'mi-ghost', decision: 'accept' })
+    expect(findMsg(sessionId, 'mcp-input-mi-ghost')).toBeUndefined()
+  })
+})
+
 describe('handleHitlResolvedEvent — goal store convergence', () => {
   beforeEach(() => {
     useGoalStore.getState().clearAll()
@@ -345,6 +415,7 @@ const EMPTY_PENDING: PendingActionsResponse = {
   step_limits: [],
   plan_approvals: [],
   ask_user: [],
+  mcp_input: [],
   goal_proposals: [],
   goal_suggestions: [],
 }

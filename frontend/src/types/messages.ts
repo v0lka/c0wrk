@@ -7,6 +7,7 @@ export type { AskUserOption, AskUserQuestion }
 export type MessageType =
   | 'user' | 'assistant' | 'thinking' | 'step_done' | 'tool_call' | 'tool_result'
   | 'tool_confirm' | 'ask_user' | 'routing' | 'reflection' | 'plan' | 'error' | 'thought'
+  | 'mcp_input'
   | 'plan_step_start' | 'plan_step_complete' | 'plan_step_paused' | 'retry' | 'step_retry'
   | 'subagent_launch' | 'subagent_complete' | 'subagent_paused' | 'status'
   | 'task_failed_resumable' | 'task_resumed' | 'step_limit' | 'context_compaction'
@@ -29,7 +30,7 @@ export interface ChatMessageUI {
 
 export type DisplayItemKind =
   | 'user' | 'assistant' | 'thought' | 'thought_group' | 'tool' | 'tool_confirm'
-  | 'ask_user' | 'step_limit' | 'resume_action' | 'error' | 'service' | 'plan_step'
+  | 'ask_user' | 'mcp_input' | 'step_limit' | 'resume_action' | 'error' | 'service' | 'plan_step'
   | 'subagent' | 'reflection' | 'step_finish'
   | 'context_compaction' | 'memory_read' | 'plan_review' | 'checklist'
   | 'autonomy_decision'
@@ -61,6 +62,7 @@ export type DisplayItem =
       images?: ToolResultImage[] }
   | { kind: 'tool_confirm'; message: ChatMessageUI }
   | { kind: 'ask_user'; message: ChatMessageUI }
+  | { kind: 'mcp_input'; message: ChatMessageUI }
   | { kind: 'step_limit'; message: ChatMessageUI }
   | { kind: 'resume_action'; message: ChatMessageUI }
   | { kind: 'error'; message: ChatMessageUI }
@@ -123,11 +125,24 @@ export type ToolConfirmDecision = 'confirmed' | 'denied'
 export type StepLimitDecision = 'allow_once' | 'allow_more' | 'allow_always' | 'deny'
 export type ResumeDecision = 'resumed' | 'cancelled'
 export type PlanReviewDecision = 'approve' | 'request_changes' | 'abandon'
+/**
+ * The elicitation action that settled an mcp_input card (the MCP wire
+ * vocabulary, ADR-148): `accept` = the user submitted an answer, `decline` =
+ * the user refused to answer (the server may re-ask), `cancel` = the
+ * question was dismissed outright. These are the same strings the backend
+ * carries on the hitl_resolved decision field and expects on the
+ * mcp_input_response action field.
+ */
+export type MCPInputDecision = 'accept' | 'decline' | 'cancel'
 
 interface ToolConfirmResolved { resolved: true; decision: ToolConfirmDecision; [key: string]: unknown }
 interface StepLimitResolved { resolved: true; decision: StepLimitDecision; [key: string]: unknown }
 interface AskUserResolved { resolved: true; answer: string; [key: string]: unknown }
 interface ResumeResolved { resolved: true; decision: ResumeDecision; [key: string]: unknown }
+/** The settle record for an mcp_input card: the elicitation action that ended
+ *  it, plus (on accept) the JSON content the user sent — kept for the settled
+ *  card's audit display, never re-used as an answer. */
+interface MCPInputResolved { resolved: true; decision: MCPInputDecision; answer?: string; [key: string]: unknown }
 
 export function toolConfirmResolved(decision: ToolConfirmDecision): ToolConfirmResolved {
   return { resolved: true, decision }
@@ -139,6 +154,15 @@ export function stepLimitResolved(decision: StepLimitDecision): StepLimitResolve
 
 export function askUserResolved(answer: string): AskUserResolved {
   return { resolved: true, answer }
+}
+
+/**
+ * Build the settle record for an mcp_input card. `answer` carries the JSON
+ * content the user submitted on accept (shown on the settled card; empty for
+ * decline/cancel, which send no content).
+ */
+export function mcpInputResolved(decision: MCPInputDecision, answer?: string): MCPInputResolved {
+  return answer !== undefined ? { resolved: true, decision, answer } : { resolved: true, decision }
 }
 
 export function resumeResolved(decision: ResumeDecision): ResumeResolved {
@@ -168,6 +192,21 @@ export function getStepLimitResolution(metadata: Record<string, unknown> | undef
 export function getAskUserResolution(metadata: Record<string, unknown> | undefined): string | null {
   if (!isObj(metadata) || metadata.resolved !== true) return null
   return typeof metadata.answer === 'string' ? metadata.answer : ''
+}
+
+const MCP_INPUT_DECISIONS: ReadonlySet<string> = new Set(['accept', 'decline', 'cancel'])
+
+/**
+ * Read the decision that settled an mcp_input card, validated against the
+ * elicitation action vocabulary; null = not resolved (or an unrecognized
+ * non-empty value, which settles the card neutrally — never an unchecked
+ * cast, the same discipline as the other HITL kinds).
+ */
+export function getMCPInputResolution(metadata: Record<string, unknown> | undefined): MCPInputDecision | null {
+  if (!isObj(metadata) || metadata.resolved !== true) return null
+  return typeof metadata.decision === 'string' && MCP_INPUT_DECISIONS.has(metadata.decision)
+    ? metadata.decision as MCPInputDecision
+    : null
 }
 
 const RESUME_DECISIONS: ReadonlySet<string> = new Set(['resumed', 'cancelled'])

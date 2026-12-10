@@ -17,11 +17,13 @@ import (
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/session"
 	core "github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/mcpinput"
 	"github.com/v0lka/c0wrk/core/toolmanager"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/safeio"
 	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/mcp"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -240,6 +242,120 @@ func (a *App) buildAskUserCallback(uiEmit func(session.Event)) coretools.AskUser
 		case <-a.wailsCtx().Done():
 			a.pendingAskUser.Delete(requestID)
 			return coretools.AskUserResponse{}, a.wailsCtx().Err()
+		}
+	}
+}
+
+// buildMCPInputCallback returns the MRTR elicitation closure — the desktop
+// mcp_input bridge: an MCP server's form-mode question (surfaced by the
+// fl1nt raw tools/call round-trip loop) becomes a Wails mcp_input event and
+// a pending action, and the closure blocks until the frontend answers on
+// the mcp_input_response event, erroring cleanly when no UI or session
+// context is available. inputTimeout is the host-side budget the engine
+// seam deliberately leaves to the host (mcp.mrtr.input_timeout; the config
+// resolvers bound it). See specs/decisions/148-mrtr-elicitation-hitl.md.
+func (a *App) buildMCPInputCallback(uiEmit func(session.Event), inputTimeout time.Duration) mcp.ElicitationFunc {
+	return func(ctx context.Context, question mcp.ElicitationQuestion) (mcp.ElicitationAnswer, error) {
+		if a.wailsCtx() == nil {
+			return mcp.ElicitationAnswer{}, errors.New("mcp_input not available: no UI context")
+		}
+		sessionID := session.SessionIDFromContext(ctx)
+		if sessionID == "" {
+			return mcp.ElicitationAnswer{}, errors.New("mcp_input not available: no session context")
+		}
+
+		// The host binds the human-wait budget: the engine hands the caller's
+		// ctx through WITHOUT a per-leg deadline precisely so this wrap owns
+		// the timeout. A non-positive configured budget falls back to the
+		// mcpinput default rather than disarming the wait entirely (an
+		// unbounded hang is never the documented posture).
+		if inputTimeout <= 0 {
+			inputTimeout = mcpinput.DefaultInputTimeout
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, inputTimeout)
+		defer cancel()
+
+		requestID := uuid.New().String()
+		ch := make(chan mcp.ElicitationAnswer, 1)
+		payload := session.MCPInputPayload{
+			RequestID: requestID,
+			Server:    question.Server,
+			Message:   question.Message,
+			Schema:    string(question.RequestedSchema),
+		}
+		entry := &pendingMCPInputEntry{
+			ch:        ch,
+			sessionID: sessionID,
+			payload:   payload,
+		}
+		a.pendingMCPInput.Store(requestID, entry)
+		// Raw uiEmit (transient, like the ask_user prompt path): the event
+		// is chat-visible but not persisted — the resurfacing path after a
+		// reload is the GetPendingActions sweep, mirroring tool_confirm.
+		uiEmit(session.Event{SessionID: sessionID, Type: "mcp_input", Data: payload})
+
+		select {
+		case resp := <-ch:
+			return resp, nil
+		case <-waitCtx.Done():
+			// A delivered answer may already sit in the buffered channel:
+			// select picks uniformly among ready cases, so this Done arm can
+			// win even when an in-time answer is also ready — drain FIRST so
+			// that answer takes the direct return path. The drain is
+			// defense-in-depth, not the sole guard: an answer in the buffer
+			// implies the handler already claimed the entry (its order is
+			// validate → claim → deliver), so the CompareAndDelete below
+			// fails and the CAS-loss arm receives that unconditional send —
+			// either route returns the in-time answer, and the claim keeps
+			// hitl_resolved emitted ONCE, at the moment the pending entry is
+			// consumed (event-catalog contract).
+			select {
+			case resp := <-ch:
+				return resp, nil
+			default:
+			}
+			// DeadlineExceeded names the input timeout; anything else is the
+			// parent context (task cancel, app shutdown) and surfaces as-is.
+			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+				// Claim the entry CAS-style so the settlement below fires from
+				// exactly one owner (the handler's own ownership gate). Losing
+				// the CAS means the handler claimed it in the drain window:
+				// its send is unconditional on the winning path
+				// (DeliverResponse into the just-drained cap-1 buffer) —
+				// receive and return that answer; its effective-action
+				// settlement already went out. The live parent ctx arms the
+				// (unreachable) escape should that invariant ever break.
+				if !a.pendingMCPInput.CompareAndDelete(requestID, entry) {
+					select {
+					case resp := <-ch:
+						return resp, nil
+					case <-ctx.Done():
+						return mcp.ElicitationAnswer{}, ctx.Err()
+					}
+				}
+				// The budget expired with the task still LIVE — no
+				// task-level event will fire, so the settlement broadcast is
+				// the only convergence for sibling surfaces (the prompt event
+				// is transient, a late answer hits the no-pending warn path
+				// and is dropped). The decision is empty — the prompt was
+				// consumed without a user answer (the hitl_resolved row's
+				// documented shape); the tool call itself carries the named
+				// timeout error.
+				uiEmit(session.Event{
+					SessionID: sessionID,
+					Type:      "hitl_resolved",
+					Data: session.HitlResolvedData{
+						Kind: session.HitlResolvedMCPInput,
+						ID:   requestID,
+					},
+				})
+				return mcp.ElicitationAnswer{}, fmt.Errorf("mcp_input timed out after %s", inputTimeout)
+			}
+			a.pendingMCPInput.Delete(requestID)
+			return mcp.ElicitationAnswer{}, waitCtx.Err()
+		case <-a.wailsCtx().Done():
+			a.pendingMCPInput.Delete(requestID)
+			return mcp.ElicitationAnswer{}, a.wailsCtx().Err()
 		}
 	}
 }

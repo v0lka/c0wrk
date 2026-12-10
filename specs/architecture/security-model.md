@@ -263,7 +263,14 @@ refinement `user_confirm` (`confirm`|`deny`|`escalate`, see below), `step_limit`
 (`auto`|`allow_once`|`allow_more`|`allow_always`|`deny`|`stop`), and `ask_user`
 (`disable`|`enable`) — the sub-policies are live **only** in this mode (the former `enabled` master switch no longer exists; the enum value is the switch). The posture is a plain value with **per-task delivery**: a Settings save updates the shared registry immediately (`ApplySecurityState`) while live per-session clones receive group policies and auto-approval (`ApplyGroupPolicies`) plus the tightening-only posture exception (`ApplyAutonomyPostureIfTightening` — a *revoked* unattended posture stops auto-approving at once); the rest of the posture is pinned at task launch (`RefreshAutonomyPosture`, called by the session manager at fresh sends and every resume path), so a running task keeps the posture it started with — enabling silent never converts a live interactive task mid-run — and a resumed task adopts the current Settings. `tool_confirm` acts in the registry,
 `ask_user` at tool registration (registration-scoped: follows Settings immediately), and
-`step_limit.mode: auto` through the backend's `ResolveSilentStepLimit`. (The historical `review_prompt` sub-policy, for the removed post-task code-review prompt, was deleted by
+`step_limit.mode: auto` through the backend's `ResolveSilentStepLimit`. The
+MRTR elicitation channel (an MCP server's `mcp_input` question,
+[ADR-148](../decisions/148-mrtr-elicitation-hitl.md)) shares the `ask_user`
+sub-policy: `disable` fail-fasts the elicitation seam with the explicit
+`mcp_input is not available in this mode` error (the same live-update
+semantics ask_user's re-registration carries — the seam consults the shared
+registry at call time), so an unattended run never blocks on a server's
+question. (The historical `review_prompt` sub-policy, for the removed post-task code-review prompt, was deleted by
 [ADR-060](../decisions/060-remove-post-task-review-prompt.md) — silent mode now
 performs no post-task UI interception at all.) See
 [ADR-053](../decisions/053-silent-mode.md) and

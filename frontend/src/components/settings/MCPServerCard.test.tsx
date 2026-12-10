@@ -81,6 +81,36 @@ describe('MCPServerCard', () => {
     teardown()
   })
 
+  it('renders the negotiated protocol revision as a secondary badge beside the transport badge', () => {
+    // Stateless era ("2026-07-28" and later): the Layer 2 render of the
+    // ADR-147 Layer 1 wire field.
+    setup({ name: 'context7', transport: 'http', connected: true, starting: false, tool_count: 2, tools: ['a', 'b'], protocol_version: '2026-07-28' })
+    // The secondary badges of the collapsed header, in DOM order: transport,
+    // then the protocol revision.
+    const badges = Array.from(container.querySelectorAll<HTMLElement>('[data-slot="badge"][data-variant="secondary"]'))
+    expect(badges.map((badge) => badge.textContent)).toEqual(['http', '2026-07-28'])
+    expect(container.textContent).toContain('2026-07-28')
+    teardown()
+  })
+
+  it('renders an initialize-era protocol revision badge the same way', () => {
+    setup({ name: 'legacy', transport: 'stdio', connected: true, starting: false, tool_count: 1, tools: [], protocol_version: '2025-11-25' })
+    const badges = Array.from(container.querySelectorAll<HTMLElement>('[data-slot="badge"][data-variant="secondary"]'))
+    expect(badges.map((badge) => badge.textContent)).toEqual(['stdio', '2025-11-25'])
+    teardown()
+  })
+
+  it('renders no protocol badge when the field is omitted (handshake never completed)', () => {
+    // omitempty on the wire: never-connected and config-only synthesized
+    // entries — no badge, only the transport one.
+    setup({ name: 'fresh', transport: 'http', connected: false, starting: false, tool_count: 0, tools: [] })
+    const badges = Array.from(container.querySelectorAll<HTMLElement>('[data-slot="badge"][data-variant="secondary"]'))
+    expect(badges.map((badge) => badge.textContent)).toEqual(['http'])
+    expect(container.textContent).not.toContain('2026-07-28')
+    expect(container.textContent).not.toContain('2025-11-25')
+    teardown()
+  })
+
   it('renders a distinct unhealthy indicator for a reachable-but-degraded server', () => {
     setup({ name: 'flaky', transport: 'http', connected: true, unhealthy: true, starting: false, tool_count: 1, tools: [] })
     expect(container.textContent).toContain('flaky')

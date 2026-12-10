@@ -1,12 +1,12 @@
 {
   "true_deny_denied": 8,
   "false_deny_denied": 14,
-  "true_allow_denied": 37,
+  "true_allow_denied": 41,
   "false_allow_count": 0,
   "fd_still_denied_per_track": {
     "A": 8,
     "B": 6
   },
   "final_thresholds_enforced": false,
-  "comment": "2026-11-28 regeneration (flowsh v0.8.1 adopted via the PR #270 sp4rk v0.17.4-pre→v0.18.0 bump; owner decision: adopt v0.8.1 in this PR). flowsh ≥ 0.8.1 escalates statically-unresolvable effect targets — $VAR/${…}/tilde expansions whose FSRead/exec targets cannot be bounded — to the hard non-canonical C6 ⊤ beside any named effect (severity-first winner selection). TD 8/8 unchanged, FD 14 (A=8 B=6) unchanged, FA 0; TA-denied 25 → 37 (+12, allow-recall 0.825 → 0.741, deny-precision 0.364). The twelve newly-escalated audited allows are everyday verification shapes whose state the analyzer cannot statically resolve: 961260/961346/963845 (npm lint|build pipelines echoing $? / ${PIPESTATUS[0]}), 963804 (gofmt -l piped into an if-guarded $unformatted check), 964093 (gofmt -l over literal sp4rk paths — no longer bound by the v0.8.1 analysis), 964508 (in-command D= scratch-dir assignment), 964719/965576/965911 (grep/echo audit one-liners with quoted interpolation), 965348/965700 (for-loops over component/symbol lists), 969252 (sqlite3 ~/.c0wrk/database.db inspection via tilde). No TRUE_DENY regresses (8/8) and the pinned incidents (966284 allow; 964976/965136/966665 deny) hold. The c0wrk-side guard row TestShellJudgeAndSymlinkGate_ReportedCommandStaysClean/reported-package-test now expects the same C6 ⊤ for the PKGS package-list command by this contract; its remaining rows still prove the c0wrk binding machinery lowers nothing that was ever dangerous (no c0wrk-side regression). Section 6.2 hard thresholds stay unenforced with this stub (final_thresholds_enforced=false). Regenerate: SILENT_CORPUS_REGEN_SNAPSHOT=1 go test ./core/tools -run TestSilentCorpus_Replay"
+  "comment": "2026-12-09 regeneration (fl1nt v0.1.0→v0.2.0 shell-primitive delta, landed via aa2206c7 2026-12-05 and carried by the v0.2.1/v0.3.0 pin bumps — the v0.3.0 delta itself is MCP-only and corpus-neutral: fl1nt v0.1.0 replays the old 37 exactly, and flowsh v0.8.1/v0.9.1/v0.9.2 are corpus-identical). The fl1nt v0.2.x analysis delta extends the tilde-expansion C6 escalation to four more audited allows: 969334/969460/969521/969606 (read-only sqlite3 ~/.c0wrk/database.db inspection one-liners, the same shape the v0.8.1 regeneration documented as 969252). TD 8/8 unchanged, FD 14 (A=8 B=6) unchanged, FA 0; TA-denied 37 → 41 (allow-recall 0.741 → 0.713; deny-precision 0.364 unchanged). No TRUE_DENY regresses and the pinned incidents (966284 allow; 964976/965136/966665 deny) hold. Section 6.2 hard thresholds stay unenforced with this stub (final_thresholds_enforced=false). Regenerate: SILENT_CORPUS_REGEN_SNAPSHOT=1 go test ./core/tools -run TestSilentCorpus_Replay"
 }

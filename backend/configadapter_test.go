@@ -11,6 +11,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/mcpinput"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	sdktools "github.com/v0lka/fl1nt/tools"
 )
@@ -930,5 +931,77 @@ func TestToBuilderConfig_E2SToolsMapping(t *testing.T) {
 	}
 	if len(bc.E2S.Tools.Deny) != 1 || bc.E2S.Tools.Deny[0] != "web_search" {
 		t.Errorf("E2S.Tools.Deny = %v, want [web_search]", bc.E2S.Tools.Deny)
+	}
+}
+
+// TestToBuilderConfig_MRTR pins the mcp.mrtr mapping: the master switch
+// resolves the nil-as-true default polarity, and the max_round_trips knob
+// resolves through the shared core/mcpinput figures — both layers must
+// agree by construction (the embeddedllm limits doctrine; see
+// specs/decisions/148-mrtr-elicitation-hitl.md). input_timeout is NOT
+// mapped: the desktop host bridge resolves it once at startup (ADR-148
+// decision 3), so a set value in the config is valid but builder-invisible.
+func TestToBuilderConfig_MRTR(t *testing.T) {
+	// Absent section: enabled (the default posture), resolver defaults.
+	cfg := &config.Config{}
+	got := ToBuilderConfig(cfg, nil, nil)
+	if !got.MCP.MRTR.Enabled {
+		t.Error("MCP.MRTR.Enabled = false for an absent section, want true (the default posture)")
+	}
+	if got.MCP.MRTR.MaxRoundTrips != mcpinput.DefaultMaxRoundTrips {
+		t.Errorf("MCP.MRTR.MaxRoundTrips = %d, want %d", got.MCP.MRTR.MaxRoundTrips, mcpinput.DefaultMaxRoundTrips)
+	}
+
+	// Explicit values travel through the resolvers.
+	disabled := false
+	cfg = &config.Config{MCP: config.MCPConfig{MRTR: config.MRTRConfig{
+		Enabled:       &disabled,
+		InputTimeout:  "90s",
+		MaxRoundTrips: 5,
+	}}}
+	got = ToBuilderConfig(cfg, nil, nil)
+	if got.MCP.MRTR.Enabled {
+		t.Error("MCP.MRTR.Enabled = true for an explicit false, want false")
+	}
+	if got.MCP.MRTR.MaxRoundTrips != 5 {
+		t.Errorf("MCP.MRTR.MaxRoundTrips = %d, want 5", got.MCP.MRTR.MaxRoundTrips)
+	}
+}
+
+// TestToBuilderConfig_Tasks pins the mcp.tasks mapping: the master switch
+// resolves the nil-as-true default polarity, and the timeout resolves
+// through the shared core/mcpinput figures — both layers must agree by
+// construction (the embeddedllm limits doctrine; see
+// specs/decisions/149-mcp-tasks.md).
+func TestToBuilderConfig_Tasks(t *testing.T) {
+	// Absent section: enabled (the default posture), resolver default.
+	cfg := &config.Config{}
+	got := ToBuilderConfig(cfg, nil, nil)
+	if !got.MCP.Tasks.Enabled {
+		t.Error("MCP.Tasks.Enabled = false for an absent section, want true (the default posture)")
+	}
+	if got.MCP.Tasks.Timeout != mcpinput.DefaultTaskTimeout {
+		t.Errorf("MCP.Tasks.Timeout = %v, want the %v default", got.MCP.Tasks.Timeout, mcpinput.DefaultTaskTimeout)
+	}
+
+	// Explicit values travel through the resolver; an invalid one resolves
+	// to the default (the safety net for hand-built configs).
+	disabled := false
+	cfg = &config.Config{MCP: config.MCPConfig{Tasks: config.TasksConfig{
+		Enabled: &disabled,
+		Timeout: "2h",
+	}}}
+	got = ToBuilderConfig(cfg, nil, nil)
+	if got.MCP.Tasks.Enabled {
+		t.Error("MCP.Tasks.Enabled = true for an explicit false, want false")
+	}
+	if got.MCP.Tasks.Timeout != 2*time.Hour {
+		t.Errorf("MCP.Tasks.Timeout = %v, want 2h", got.MCP.Tasks.Timeout)
+	}
+
+	cfg = &config.Config{MCP: config.MCPConfig{Tasks: config.TasksConfig{Timeout: "bogus"}}}
+	got = ToBuilderConfig(cfg, nil, nil)
+	if got.MCP.Tasks.Timeout != mcpinput.DefaultTaskTimeout {
+		t.Errorf("MCP.Tasks.Timeout = %v for an unparseable value, want the %v default", got.MCP.Tasks.Timeout, mcpinput.DefaultTaskTimeout)
 	}
 }

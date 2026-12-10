@@ -49,7 +49,7 @@ func TestOpenCodeGoSessionScopes(t *testing.T) {
 		}
 		return openCodeGoTestResponse(http.StatusOK, fmt.Sprintf(`{"id":"fixture","model":"manual-model","choices":[{"index":0,"message":{"role":"assistant","content":%s},"finish_reason":"stop"}]}`, encoded)), nil
 	})
-	b, err := NewOrchestratorBuilder(cfg, nil, nil, slog.New(slog.NewTextHandler(t.Output(), nil)))
+	b, err := NewOrchestratorBuilder(cfg, nil, nil, nil, slog.New(slog.NewTextHandler(t.Output(), nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

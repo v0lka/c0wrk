@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   isAskUserData,
+  isMCPInputData,
   isErrorData,
   isGoalStatusData,
   isGoalVerdictData,
@@ -206,6 +207,39 @@ describe('isAskUserData (#32 questions element validation)', () => {
 
   it('rejects a non-string request_id', () => {
     expect(isAskUserData({ request_id: 1, questions: [question] })).toBe(false)
+  })
+})
+
+describe('isMCPInputData (mcp_input event guard)', () => {
+  const payload = {
+    request_id: 'mi-1',
+    server: 'weather',
+    message: 'Which city should the forecast cover?',
+    schema: '{"type":"object","properties":{"city":{"type":"string"}}}',
+  }
+
+  it('accepts a canonical payload', () => {
+    expect(isMCPInputData(payload)).toBe(true)
+  })
+
+  it('rejects a missing or non-string request_id', () => {
+    expect(isMCPInputData({ ...payload, request_id: undefined })).toBe(false)
+    expect(isMCPInputData({ ...payload, request_id: 7 })).toBe(false)
+  })
+
+  it('rejects a missing or non-string server (the header attributes the question)', () => {
+    expect(isMCPInputData({ ...payload, server: undefined })).toBe(false)
+    expect(isMCPInputData({ ...payload, server: null })).toBe(false)
+  })
+
+  it('rejects a non-string message or schema (both render as plain text)', () => {
+    expect(isMCPInputData({ ...payload, message: 42 })).toBe(false)
+    expect(isMCPInputData({ ...payload, schema: { type: 'object' } })).toBe(false)
+  })
+
+  it('rejects a non-object payload', () => {
+    expect(isMCPInputData(null)).toBe(false)
+    expect(isMCPInputData('mcp_input')).toBe(false)
   })
 })
 

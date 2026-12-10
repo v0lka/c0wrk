@@ -93,6 +93,7 @@ describe('classifySessionEvent', () => {
   it('maps interactive prompts to the attention tone', () => {
     const attentionEvents: SessionEventKey[] = [
       'ask_user',
+      'mcp_input',
       'step_limit',
       'tool_confirm',
       'plan_review_ready',

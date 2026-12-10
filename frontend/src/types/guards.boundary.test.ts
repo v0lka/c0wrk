@@ -158,7 +158,7 @@ describe('isFileEntry (file tree string methods + render)', () => {
 })
 
 describe('isMCPServerStatus', () => {
-  const base = { name: 'srv', transport: 'stdio', connected: true, starting: false, tool_count: 0, tools: [], chat_mode: 'auto', code_mode: 'auto' }
+  const base = { name: 'srv', transport: 'stdio', connected: true, starting: false, tool_count: 0, tools: [], protocol_version: '2026-07-28', chat_mode: 'auto', code_mode: 'auto' }
 
   it('accepts a canonical payload', () => {
     expect(isMCPServerStatus(base)).toBe(true)
@@ -166,6 +166,14 @@ describe('isMCPServerStatus', () => {
 
   it('accepts a null tools array (Go nil slice → JSON null)', () => {
     expect(isMCPServerStatus({ ...base, tools: null })).toBe(true)
+  })
+
+  it('accepts an omitted protocol_version (older backends; the field is omitempty on the wire)', () => {
+    expect(isMCPServerStatus({ ...base, protocol_version: undefined })).toBe(true)
+  })
+
+  it('rejects a non-string protocol_version', () => {
+    expect(isMCPServerStatus({ ...base, protocol_version: 20260728 })).toBe(false)
   })
 
   it('rejects a non-string name and a non-boolean connected', () => {

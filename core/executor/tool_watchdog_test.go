@@ -545,6 +545,78 @@ func TestExecutor_SetToolCallTimeoutExempt_ExemptToolSurvivesCeiling(t *testing.
 	}
 }
 
+// mcpSourcedBlockingTool wraps the blocking executor with an MCP source tag —
+// the registry shape a gateway-registered tool has (any non-core source; the
+// MCP gateway is the only RegisterWithSource caller in production).
+type mcpSourcedBlockingTool struct {
+	*blockingToolExecutor
+}
+
+func (m *mcpSourcedBlockingTool) GetToolSource(string) string { return "weather" }
+
+// TestExecutor_ToolCallTimeout_MCPSourcedCallUnbounded pins the MCP-source
+// ceiling exemption (ADR-148/149 budget composition): an MCP-sourced call
+// blocking on the server — an elicitation human wait or a long-running task
+// — must NOT be failed by the generic tool-call ceiling. The engine's own
+// budgets bound it — the human-wait budgets (mcp.mrtr.input_timeout default
+// 15m, mcp.tasks.timeout default 30m) sit above the ceiling's 300s default,
+// and the per-leg call_timeout (default 60s) already sits below the ceiling
+// and bounds ordinary legs — so applying the ceiling would make the human
+// budgets unreachable at the default configuration. The name is NOT in the
+// exempt set: the source tag alone must keep the ceiling off. The release
+// barrier fires AFTER the ceiling would have: with the exemption intact the
+// call survives and completes at release time, while a broken exemption
+// fails the call at the 20ms ceiling (the negative control
+// TestExecutor_Run_ToolCallTimeout_BlockingToolReturns shows a core-sourced
+// block_tool IS bounded); pause and stop stay live for these calls (the
+// other watchdog arms are unaffected).
+func TestExecutor_ToolCallTimeout_MCPSourcedCallUnbounded(t *testing.T) {
+	blocking := &mcpSourcedBlockingTool{blockingToolExecutor: newBlockingToolExecutor()}
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(blocking.release) }) })
+
+	mockLLM := &mockLLMCaller{
+		responses: []*llm.ChatResponse{
+			llmResponseWithToolCall("call the blocking tool", "block_tool", json.RawMessage(`{}`)),
+			llmResponseFinish("done", "finished"),
+		},
+	}
+	exec := NewExecutor(mockLLM, blocking, 10)
+	exec.SetToolCallTimeout(20 * time.Millisecond)
+	// Deliberately NO name exemption: the MCP source alone must un-bound the
+	// call (the extension point of the sibling test stays untouched).
+
+	// Release the blocking tool AFTER the ceiling would have fired, the same
+	// sanctioned two-case barrier as the E2S twin
+	// (TestRun_MCPSourcedToolNotBoundedByTimeout): the 80ms deadline either
+	// passes and the release fires, or the test ends. An immediate release
+	// would race the 20ms ceiling instead of crossing it — the test must
+	// observe the call surviving past the point where the timer fires, so
+	// deleting the exemption fails it (ErrToolTimeout at 20ms).
+	go func() {
+		select {
+		case <-time.After(80 * time.Millisecond):
+			releaseOnce.Do(func() { close(blocking.release) })
+		case <-t.Context().Done():
+		}
+	}()
+
+	result, err := runExecutorBounded(context.Background(), t, exec, blockToolDescriptors())
+	if err != nil {
+		t.Fatalf("MCP-sourced tool must not be bounded by the ceiling: %v", err)
+	}
+	released := false
+	for _, s := range result.Steps {
+		if strings.Contains(s.Observation, "released") {
+			released = true
+			break
+		}
+	}
+	if !released {
+		t.Error("expected the MCP-sourced blocking tool's result in the trajectory")
+	}
+}
+
 // TestExecutor_SetToolCallTimeoutExempt_ClearRestoresBound: clearing the set
 // (no names) bounds every ordinary tool again — the wait tools stay exempt
 // unconditionally (see alwaysExemptWaitTools), so this test's block_tool is

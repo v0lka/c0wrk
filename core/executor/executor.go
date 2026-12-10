@@ -689,7 +689,10 @@ type Executor struct {
 	// stuck tool cannot block the ReAct loop indefinitely. Zero (the default)
 	// disables the bound, preserving the pre-watchdog behavior. Set via
 	// WithToolCallTimeout or SetToolCallTimeout. Tools named in
-	// toolCallTimeoutExempt are never bounded (see that field).
+	// toolCallTimeoutExempt are never bounded (see that field), and neither
+	// are MCP-sourced calls (isMCPToolCall): the MCP engine bounds those with
+	// its own budgets, and this generic ceiling's default (300s) sits below
+	// the documented 15m/30m elicitation/task budgets.
 	toolCallTimeout time.Duration
 
 	// toolCallTimeoutExempt names the tools exempt from toolCallTimeout. They
@@ -1088,6 +1091,25 @@ func (e *Executor) isToolCallTimeoutExempt(name string) bool {
 	}
 	_, ok := e.toolCallTimeoutExempt[name]
 	return ok
+}
+
+// isMCPToolCall reports whether name resolves to an MCP-sourced tool (any
+// non-core source — the same convention toolResultMeta uses for
+// meta.IsMCP; the MCP gateway is the only RegisterWithSource caller, so a
+// non-core source IS an MCP tool). MCP calls are exempt from the
+// toolCallTimeout ceiling: the fl1nt engine bounds those with its own
+// budgets — the elicitation human-wait budget (mcp.mrtr.input_timeout,
+// default 15m, ADR-148) and the overall task budget (mcp.tasks.timeout,
+// default 30m, ADR-149) sit above the ceiling's default 300s, and the
+// per-leg call_timeout (default 60s) already sits below it and bounds
+// ordinary legs — so applying the ceiling would fail a healthy
+// human-paced elicitation wait at minute five and make the ADR budgets
+// unreachable at the default configuration. Pause and
+// stop stay live for these calls: only the ceiling arm is skipped, the
+// ctx.Done and pause-poll arms are not.
+func (e *Executor) isMCPToolCall(name string) bool {
+	source := e.tools.GetToolSource(name)
+	return source != "" && source != "core"
 }
 
 // copyToolNameSet returns a shallow copy of src (nil when src is empty) so a

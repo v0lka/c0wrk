@@ -254,6 +254,7 @@ describe('activeSessionsStore', () => {
         step_limits: [],
         plan_approvals: [],
         ask_user: [{ request_id: 'r1', questions: [] }],
+        mcp_input: [],
         goal_proposals: [],
           goal_suggestions: [],
       })
@@ -267,6 +268,7 @@ describe('activeSessionsStore', () => {
         step_limits: [],
         plan_approvals: [],
         ask_user: [],
+        mcp_input: [],
         goal_proposals: [],
           goal_suggestions: [],
       })
@@ -404,6 +406,7 @@ describe('activeSessionsStore', () => {
         step_limits: [],
         plan_approvals: [],
         ask_user: [],
+        mcp_input: [],
         goal_proposals: [],
         goal_suggestions: [],
       })
@@ -440,6 +443,7 @@ describe('activeSessionsStore', () => {
         step_limits: [],
         plan_approvals: [],
         ask_user: [{ request_id: 'r1', questions: [] }],
+        mcp_input: [],
         goal_proposals: [],
         goal_suggestions: [],
       })
@@ -467,6 +471,7 @@ describe('activeSessionsStore', () => {
         step_limits: [],
         plan_approvals: [],
         ask_user: [{ request_id: 'r1', questions: [] }],
+        mcp_input: [],
         goal_proposals: [],
           goal_suggestions: [],
       })

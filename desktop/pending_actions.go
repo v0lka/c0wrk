@@ -11,6 +11,7 @@ type PendingActionsResponse struct {
 	StepLimits      []PendingStepLimit      `json:"step_limits"`
 	PlanApprovals   []PendingPlanApproval   `json:"plan_approvals"`
 	AskUser         []PendingAskUser        `json:"ask_user"`
+	MCPInput        []PendingMCPInput       `json:"mcp_input"`
 	GoalProposals   []PendingGoalProposal   `json:"goal_proposals"`
 	GoalSuggestions []PendingGoalSuggestion `json:"goal_suggestions"`
 }
@@ -42,6 +43,16 @@ type PendingAskUser struct {
 	Questions []coretools.AskUserQuestion `json:"questions"`
 }
 
+// PendingMCPInput describes one pending MRTR elicitation question from an
+// MCP server — the card the frontend renders from Schema and answers via
+// the mcp_input_response event. See specs/contracts/desktop-frontend.md.
+type PendingMCPInput struct {
+	RequestID string `json:"request_id"`
+	Server    string `json:"server"`
+	Message   string `json:"message"`
+	Schema    string `json:"schema"`
+}
+
 type PendingGoalProposal struct {
 	RequestID        string `json:"request_id"`
 	Condition        string `json:"condition"`
@@ -68,6 +79,7 @@ func (a *App) GetPendingActions(sessionID string) (*PendingActionsResponse, erro
 		StepLimits:      []PendingStepLimit{},
 		PlanApprovals:   []PendingPlanApproval{},
 		AskUser:         []PendingAskUser{},
+		MCPInput:        []PendingMCPInput{},
 		GoalProposals:   []PendingGoalProposal{},
 		GoalSuggestions: []PendingGoalSuggestion{},
 	}
@@ -124,6 +136,20 @@ func (a *App) GetPendingActions(sessionID string) (*PendingActionsResponse, erro
 		resp.AskUser = append(resp.AskUser, PendingAskUser{
 			RequestID: e.payload.RequestID,
 			Questions: e.payload.Questions,
+		})
+		return true
+	})
+
+	a.pendingMCPInput.Range(func(_, value any) bool {
+		e, ok := value.(*pendingMCPInputEntry)
+		if !ok || e.sessionID != sessionID {
+			return true
+		}
+		resp.MCPInput = append(resp.MCPInput, PendingMCPInput{
+			RequestID: e.payload.RequestID,
+			Server:    e.payload.Server,
+			Message:   e.payload.Message,
+			Schema:    e.payload.Schema,
 		})
 		return true
 	})
