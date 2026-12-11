@@ -11,6 +11,7 @@ import { collapsibleRegistry } from './collapsibleRegistry'
 import { turnWorkOwners } from './turnWorkOwners'
 import { useInputModeStore } from '@/stores/inputModeStore'
 import { useSearchStore } from '@/stores/searchStore'
+import { SEARCH_MARK_ACTIVE } from '@/lib/rehypeSearchMark'
 
 interface ChatScrollManagerProps {
   /** Session whose transcript this viewport shows. The component remounts per
@@ -37,6 +38,11 @@ interface ChatScrollManagerProps {
 // "at the bottom" — the single threshold behind stick-to-bottom engagement,
 // the new-activity pill and the restored-position re-check.
 const AT_BOTTOM_THRESHOLD_PX = 50
+
+// DOM selector of the currently navigated hit's inline mark — built from the
+// marking pipeline's own constant (lib/rehypeSearchMark) so the poll and the
+// renderer cannot drift apart.
+const ACTIVE_MARK_SELECTOR = `mark[data-search-mark="${SEARCH_MARK_ACTIVE}"]`
 
 // DOM scan for a `[data-bookmark-id]` anchor by exact key. Bookmark keys and
 // chat-search match itemKeys can contain arbitrary characters (message ids,
@@ -629,6 +635,11 @@ export function ChatScrollManager({
         // collapsible (tool card body) the awaited mark may sit behind.
         collapsibleRegistry.get(key)?.(true)
         const deadline = Date.now() + SEARCH_MARK_WAIT_MS
+        // Located row anchor, cached across frames: while it stays connected
+        // the getAttribute scan (findBookmarkAnchor) is skipped; only a
+        // mid-poll unmount of the row (the transcript re-rendering around
+        // the awaited highlighted render) triggers a rescan.
+        let rowAnchor: Element | null = null
         const poll = (): void => {
           // A newer scrollToMatch superseded this poll: exit silently — no
           // landing on the outdated anchor, no deadline fallback either.
@@ -642,13 +653,14 @@ export function ChatScrollManager({
           // Session switch remounts the manager and swaps viewportRef — a
           // stale poll abandons instead of scrolling a detached node.
           if (!vp || vp !== viewport) return
-          const a = findBookmarkAnchor(vp, key) ?? anchor
+          if (!rowAnchor || !rowAnchor.isConnected) rowAnchor = findBookmarkAnchor(vp, key)
+          const a = rowAnchor ?? anchor
           // Prefer the LAST active mark in the row: surfaces that render one
           // corpus field twice (a failed step's error — truncated header
           // suffix + full body copy) mount two active marks, and the body
           // copy is the intended landing (the header suffix clips under its
           // truncate). Single-mark rows are unaffected.
-          const activeMarks = a.querySelectorAll('mark[data-search-mark="active"]')
+          const activeMarks = a.querySelectorAll(ACTIVE_MARK_SELECTOR)
           const m = activeMarks.length > 0 ? activeMarks[activeMarks.length - 1] : null
           // The `?? anchor` fallback above can hand back the CAPTURED anchor
           // after its row unmounted mid-poll (the transcript re-rendered

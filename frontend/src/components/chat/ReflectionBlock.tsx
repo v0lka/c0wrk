@@ -50,10 +50,12 @@ export const ReflectionBlock = memo(function ReflectionBlock({ item }: { item: R
   const planHighlight = useMarkdownSearchHighlight(key, 'actionPlan')
   const reasoningHighlight = useMarkdownSearchHighlight(key, 'reasoning')
   // `key` IS bookmarkKey(item) (the same id formula), so the reveal resolves
-  // the Details collapsible's own registration.
+  // the Details collapsible's own registration. Gated on search mode like
+  // every reveal latch — the retained last run must not self-open the
+  // Details on a remount.
   useSearchRevealLatch(key, () => {
     collapsibleRegistry.get(key)?.(true)
-  }, { enabled: hasDetails, matchesField: isDetailsField })
+  }, { gated: true, enabled: hasDetails, matchesField: isDetailsField })
 
   return (
     <div className="border-l-2 border-warning/60 rounded pl-3 py-2">

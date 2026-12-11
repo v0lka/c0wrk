@@ -1060,13 +1060,13 @@ body {
    (the store's wrap-around prev/next moves it, and scrollToMatch scrolls it
    into view — revealing a collapsed owner first when needed).
    PAINTED as a left accent line (box-shadow: no layout shift): the inline
-   mark[data-search-mark] highlights below are the token-level cue, but the
-   mark-less surfaces — diff rows, search/listing results — have no mark to
-   light, so the accent is the only visible pointer there. The attributes
-   render ONLY while the search panel is open (the mode visibility gate in
-   BookmarkableRow/useSearchRowAnnotations), so the accent never shows in
-   plain chat. Kept to an accent line rather than a row band: on a tall row
-   a band would shout far from the tokens it points at.
+   mark[data-search-mark] highlights are the token-level cue and the accent
+   adds the row-level pointer — on a tall row the marked token can sit
+   off-screen, and the line keeps the hit row findable while scrolling. The
+   attributes render ONLY while the search panel is open (the mode visibility
+   gate in BookmarkableRow/useSearchRowAnnotations), so the accent never
+   shows in plain chat. Kept to an accent line rather than a row band: on a
+   tall row a band would shout far from the tokens it points at.
    ========================================================================== */
 
 [data-search-hit] {
@@ -1083,8 +1083,10 @@ body {
    <mark data-search-mark="hit|active"> (plugin order before rehype-sanitize
    is what lets these survive; the schema allows mark + the data attribute).
    The hit tint is a translucent --color-highlight so the surrounding text
-   stays readable; the active one (the match navigation points at) is the
-   full highlight with background text — visibly brighter. These marks are
+   stays readable; the active one (the match navigation points at) is a
+   denser tint of the same translucent highlight plus the ring — visibly
+   stronger while the mark keeps the surrounding text's own color, so the
+   contrast holds in every theme. These marks are
    the token-level paint; the row annotations above add the accent line that
    carries the mark-less surfaces (diff rows, search/listing results).
    ========================================================================== */
@@ -1097,8 +1099,8 @@ mark[data-search-mark='hit'] {
 }
 
 mark[data-search-mark='active'] {
-    background-color: var(--color-highlight);
-    color: var(--color-background);
+    background-color: color-mix(in srgb, var(--color-highlight) 55%, transparent);
+    color: inherit;
     border-radius: 0.1875rem;
     padding-inline: 0.0625rem;
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-highlight) 55%, transparent);

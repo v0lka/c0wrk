@@ -19,11 +19,13 @@ interface UserMessageProps {
   /**
    * True when this message renders WITHOUT the BookmarkableRow wrapper
    * (sticky pinned rows and bookmark-tooltip previews): the message div
-   * itself must carry the bookmark/search-row anchors. In the default chat
-   * stream the wrapper already carries them — duplicating them here would
-   * mean duplicate `closest('[data-bookmark-id]')` targets and doubled
-   * per-row store subscriptions (review 6a), so the anchors render here
-   * only when the wrapper is absent.
+   * itself must carry the bookmark anchor. The search-row annotations are
+   * not part of bare — the only bare non-sticky render is the bookmark
+   * tooltip preview, never a navigation target, so it renders no
+   * hit/active attributes (the sticky row and BookmarkableRow own them).
+   * In the default chat stream the wrapper already carries the anchors —
+   * duplicating them here would mean duplicate `closest('[data-bookmark-id]')`
+   * targets and doubled per-row store subscriptions (review 6a).
    */
   bare?: boolean
 }
@@ -123,8 +125,9 @@ export const UserMessage = memo(function UserMessage({ item, sticky = false, boo
   // search mode clears rings and marks via the shared visibility gate.
   // Non-sticky renders are either wrapped in BookmarkableRow (the wrapper
   // owns the anchors and the latch target) or bare tooltip previews (never
-  // navigation targets) — the latch stays sticky-only, and the annotations
-  // flow into the DOM only for the bare non-wrapper case.
+  // navigation targets) — the latch stays sticky-only, the annotations
+  // render on the sticky row and the wrapper, and a bare preview carries
+  // the bookmark anchor only.
   const { isSearchHit, isSearchActive } = useSearchRowAnnotations(itemKey)
   const { dismiss } = useSearchRevealLatch(itemKey, () => { setExpanded(true) }, {
     gated: true,
@@ -137,8 +140,6 @@ export const UserMessage = memo(function UserMessage({ item, sticky = false, boo
         className="group flex justify-end"
         data-message-id={item.message.id}
         data-bookmark-id={bare ? item.message.id : undefined}
-        data-search-hit={bare && isSearchHit ? '' : undefined}
-        data-search-active={bare && isSearchActive ? '' : undefined}
       >
         <div className="relative flex flex-col gap-1 max-w-[80%] min-w-0">
           <div className="bg-secondary text-foreground rounded-2xl rounded-tr-sm px-4 py-2.5 w-full overflow-hidden min-w-0 break-words shrink-0">

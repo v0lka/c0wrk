@@ -47,13 +47,15 @@ export function useCardSearchReveal(item: WorkCardItem): CardSearchReveal {
   // unmounts the content), so when the active match targets this card the
   // latch opens it through the registry before the scroll looks for the
   // mark. hasDetails-aware: a card with no body content stays collapsed —
-  // nothing to reveal.
+  // nothing to reveal. Gated on search mode like every reveal latch: the
+  // store retains the last run after Exit, and an ungated registry-open
+  // would self-expand a freshly mounted card.
   const hasBodyContent = !!item.description
     || (item.status === 'failed' && !!item.error)
     || item.children.length > 0
   useSearchRevealLatch(itemKey, () => {
     collapsibleRegistry.get(itemKey)?.(true)
-  }, { enabled: hasBodyContent })
+  }, { gated: true, enabled: hasBodyContent })
 
   // Publish this card as the collapse-owner of its CHILDREN's anchor keys:
   // the corpus indexes nested rows (silent-mode autonomy audit rows, delegated

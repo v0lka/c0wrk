@@ -16,7 +16,7 @@
 //    it fires only while the input is IN search mode (the store
 //    deliberately retention-keeps the last query after the mode is left —
 //    scanning in chat/terminal mode would spend a full scan on results
-//    nobody sees, flip the ungated registry latches and reset the
+//    nobody sees, flip the registry latches and reset the
 //    navigation without a user trigger), only for the ACTIVATED query (the
 //    one an explicit run or the mode entry last scanned — a half-typed edit
 //    has dropped the results and must not be scanned in the background),
@@ -50,7 +50,7 @@
 // the SearchPanel falls back to its standalone behavior — searching an empty
 // transcript there is a zero-result no-op either way.
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { EMPTY_COUNTS, EMPTY_RESULTS, useSearchStore } from '@/stores/searchStore'
 import { engineLoadError, preloadSearchEngine, searchEngineReady } from '@/lib/searchMatcher'
 import { useInputModeStore } from '@/stores/inputModeStore'
@@ -194,7 +194,10 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
   // and must not be scanned by a run the user never asked for (the same gate
   // the debounced recompute enforces before scheduling; re-typing the
   // activated text re-matches the snapshot, and the debounce would scan it
-  // too). A chunk-fetch failure clears the run signature (the debounced
+  // too). The run signature is recorded here, at execution time — in the
+  // sync branch and after the continuation's gates — so a dropped
+  // continuation leaves none behind and the next mode entry / refresh
+  // re-runs. A chunk-fetch failure clears the run signature (the debounced
   // recompute cannot be skipped by a run that never happened) AND surfaces
   // the typed engine error in the store — the panel's `role="alert"` row
   // explains the dead counter instead of the failure staying silent.
@@ -204,6 +207,7 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
   const executeRun = useCallback((runItems: readonly DisplayItem[], scheduledFor: string | null, resetActive: boolean) => {
     const activatedQuery = useSearchStore.getState().query
     if (searchEngineReady()) {
+      lastRunRef.current = currentSignature(runItems)
       useSearchStore.getState().run(runItems, resetActive ? undefined : { preserveActive: true })
       return
     }
@@ -222,12 +226,17 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
         // user never activated. The edited query is scanned once it is
         // activated again (Enter / Search / mode entry).
         if (useSearchStore.getState().query !== activatedQuery) return
+        lastRunRef.current = currentSignature(runItems)
         useSearchStore.getState().run(runItems, resetActive ? undefined : { preserveActive: true })
       },
       () => {
         lastRunRef.current = null
         if (sessionIdRef.current === scheduledFor) {
-          useSearchStore.setState({ error: engineLoadError() })
+          // The engine is dead for this run, so the stale results go with
+          // it — an error row over live-looking results would promise
+          // matches no navigation can reach. Same shared-identity drop as
+          // the session switch below.
+          useSearchStore.setState({ results: EMPTY_RESULTS, countsByItem: EMPTY_COUNTS, activeIndex: 0, error: engineLoadError() })
         }
       },
     )
@@ -235,7 +244,6 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
 
   // --- Immediate run: Search button / Enter ---
   const runNow = useCallback(() => {
-    lastRunRef.current = currentSignature(items)
     submittedQueryRef.current = useSearchStore.getState().query
     executeRun(items, sessionId, true)
   }, [items, sessionId, executeRun])
@@ -281,7 +289,6 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
       if (submittedQueryRef.current === null || s.query !== submittedQueryRef.current) return
       const last = lastRunRef.current
       if (last && sameSignature(last, currentSignature(items))) return
-      lastRunRef.current = currentSignature(items)
       executeRun(items, sessionId, false)
     }, CONTENT_DEBOUNCE_MS)
     return () => clearTimeout(timer)
@@ -298,15 +305,19 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
   // ref-indirected (latest-closure pattern) so it never resubscribes per
   // corpus change.
   const refreshOnEnterRef = useRef<() => void>(() => {})
-  refreshOnEnterRef.current = () => {
-    const s = useSearchStore.getState()
-    if (s.query.length === 0) return
-    submittedQueryRef.current = s.query
-    const last = lastRunRef.current
-    if (last && sameSignature(last, currentSignature(items))) return
-    lastRunRef.current = currentSignature(items)
-    executeRun(items, sessionId, false)
-  }
+  // The latest-closure assignment rides the commit (useLayoutEffect), not
+  // the render body: a render-phase ref write can be discarded by a
+  // concurrent re-render and clobber the committed closure.
+  useLayoutEffect(() => {
+    refreshOnEnterRef.current = () => {
+      const s = useSearchStore.getState()
+      if (s.query.length === 0) return
+      submittedQueryRef.current = s.query
+      const last = lastRunRef.current
+      if (last && sameSignature(last, currentSignature(items))) return
+      executeRun(items, sessionId, false)
+    }
+  })
   useEffect(() => {
     return useInputModeStore.subscribe((state, prev) => {
       if (state.mode !== 'search' || prev.mode === 'search') return

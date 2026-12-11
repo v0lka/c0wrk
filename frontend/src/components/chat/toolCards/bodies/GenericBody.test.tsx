@@ -23,6 +23,14 @@ function renderBody(props: Partial<ToolBodyProps>): HTMLElement {
   return container
 }
 
+/** Re-render into the SAME root: a props update, component state preserved —
+ *  the shape a real next/prev step arrives in. */
+function rerenderBody(props: Partial<ToolBodyProps>): void {
+  act(() => {
+    root!.render(<GenericBody {...({ args: '{"path":"main.go"}', status: 'success', ...props } as ToolBodyProps)} />)
+  })
+}
+
 function toggleButton(container: HTMLElement): HTMLButtonElement {
   const button = [...container.querySelectorAll('button')].find(
     (b) => b.textContent === 'Show less' || b.textContent === 'Show more',
@@ -60,5 +68,18 @@ describe('GenericBody search-reveal latch', () => {
     expect(container.textContent).toContain('line 39')
     act(() => { toggleButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     expect(container.textContent).not.toContain('line 39')
+  })
+
+  it('a nav-stamp step re-opens the fold after an explicit Show less (next landing within the same card)', () => {
+    const container = renderBody({ result: LONG_RESULT, searchActive: true, searchNavStamp: 0 })
+    expect(container.textContent).toContain('line 39')
+    // The user collapses while the match stays active...
+    act(() => { toggleButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(container.textContent).not.toContain('line 39')
+    // ...and next lands on the SECOND match of the same card: searchActive
+    // never flipped, only the stamp moved — the landing must reveal again
+    // (the latch keyed on the boolean alone stayed dismissed here).
+    rerenderBody({ result: LONG_RESULT, searchActive: true, searchNavStamp: 1 })
+    expect(container.textContent).toContain('line 39')
   })
 })

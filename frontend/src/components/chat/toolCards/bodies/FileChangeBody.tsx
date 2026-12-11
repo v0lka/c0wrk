@@ -2,6 +2,7 @@ import React, { useMemo } from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { FileLink } from '../shared/FileLink'
 import { SearchMarkText } from '@/components/chat/SearchMarkText'
+import { useLineMarkOffsets } from '@/components/chat/useLineMarkOffsets'
 import { makeWorkspacePathResolver } from '../shared/workspacePathResolver'
 import { DIFF_PREVIEW_MAX_LINES, diffPreviewLines, hasDiffMarkers } from '@/lib/diffPreview'
 
@@ -11,6 +12,14 @@ export const FileChangeBody = React.memo(function FileChangeBody({ result, statu
   // normalized. Computed unconditionally — hooks stay above the early
   // returns.
   const resolvePath = useMemo(() => makeWorkspacePathResolver(), [])
+
+  // The diff preview lines, computed unconditionally (hooks above the early
+  // returns) — the same lib/diffPreview.ts slice the chat-search corpus
+  // counts for a diff card, so a counted match is always displayed text.
+  const diffLines = useMemo(() => diffPreviewLines(result ?? ''), [result])
+  // Cumulative pre-line match counts translate the corpus field's global
+  // active rank into each row's local one (see useLineMarkOffsets).
+  const offsets = useLineMarkOffsets(resultHighlight ?? null, diffLines)
 
   if (status === 'running') {
     return (
@@ -46,11 +55,11 @@ export const FileChangeBody = React.memo(function FileChangeBody({ result, statu
 
   // Render the diff preview: the EXACT lines lib/diffPreview.ts slices — the
   // same +/-/@@ subset the chat-search corpus counts, so a counted match is
-  // always displayed text. The rows are a mark-less surface (the match
-  // pipeline has no per-row node here): matches navigate card-level, and the
-  // "more lines" note counts the RAW result lines past the preview cap.
+  // always displayed text. Each row renders its own inline marks through
+  // SearchMarkText with the cumulative pre-line offset, so the field's
+  // global active rank lands on the right row. The "more lines" note counts
+  // the RAW result lines past the preview cap.
   const rawLineCount = result!.split('\n').length
-  const diffLines = diffPreviewLines(result!)
 
   return (
     <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
@@ -61,7 +70,11 @@ export const FileChangeBody = React.memo(function FileChangeBody({ result, statu
           else if (line.startsWith('-') && !line.startsWith('---')) cls = 'text-destructive'
           else if (line.startsWith('@@')) cls = 'text-info'
           const key = `${line.slice(0, 60)}-${i}`
-          return <div key={key} className={cls}>{line}</div>
+          return (
+            <div key={key} className={cls}>
+              <SearchMarkText text={line} token={resultHighlight ?? null} activeOccurrenceOffset={offsets[i] ?? 0} />
+            </div>
+          )
         })}
       </pre>
       {rawLineCount > DIFF_PREVIEW_MAX_LINES && (

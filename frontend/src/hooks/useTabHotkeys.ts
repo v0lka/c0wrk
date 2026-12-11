@@ -129,6 +129,17 @@ export function isTerminalKeyEvent(target: EventTarget | null): boolean {
 }
 
 /**
+ * True when a key event originates inside the file viewer's CodeMirror
+ * editor — the container marked `data-code-editor-root`
+ * (CodeMirrorFileViewer). The read-only editor is the natural Ctrl/Cmd+F
+ * find-in-file target, so the chord must not yank focus into the
+ * transcript's search panel from there. Pure and exported for tests.
+ */
+export function isCodeEditorKeyEvent(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('[data-code-editor-root]') !== null
+}
+
+/**
  * Mount the system tab-cycling shortcuts. Takes the app's single
  * TabController (AppLayout's mount) — activation failures are the engine's
  * concern (activate never rejects), so the handler stays fire-and-forget.

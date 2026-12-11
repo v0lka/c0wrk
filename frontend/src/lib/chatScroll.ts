@@ -93,6 +93,10 @@ const MIN_TARGET_VISIBLE_PX = 80
  *  ancestor (see `scrollMarkCenterIntoView`). */
 const MARK_REVEAL_MARGIN_PX = 24
 
+/** Visual-px slack for the "sticky bar currently stuck at the scrollport
+ *  top" test (a stuck `top: 0` bar sits exactly at the viewport top). */
+const STUCK_SLACK_PX = 2
+
 /**
  * Scroll `viewport` so the search mark (`mark[data-search-mark="active"]`)
  * is vertically CENTERED — browser-find landing semantics: a tall tool/plan
@@ -101,6 +105,8 @@ const MARK_REVEAL_MARGIN_PX = 24
  * mark horizontally inside every scrollable ancestor between it and the
  * viewport (markdown fenced blocks scroll `pre` independently), since a
  * clipped `overflow-x` container keeps the mark measurable but invisible.
+ * A mark pinned inside a STUCK sticky user-message bar is already on screen
+ * and no scrollTop can move it — the vertical landing is skipped for it.
  *
  * Smooth-animated; zoom-aware — getBoundingClientRect reports VISUAL px while
  * scrollTop/scrollLeft are LAYOUT px (the ui-scale coordinate model, see
@@ -110,9 +116,26 @@ export function scrollMarkCenterIntoView(viewport: HTMLElement, mark: Element): 
   const zoom = getUiZoomFactor()
   const markRect = mark.getBoundingClientRect()
   const vpRect = viewport.getBoundingClientRect()
-  const centerOffset = (markRect.top - vpRect.top) / zoom + markRect.height / (2 * zoom)
-  const top = Math.max(0, viewport.scrollTop + centerOffset - viewport.clientHeight / 2)
-  viewport.scrollTo({ top, behavior: 'smooth' })
+  // A mark living INSIDE the sticky user-message bar (a match in the pinned
+  // message) cannot be centered by scrolling while the bar is STUCK at the
+  // scrollport top: its rect is pinned and no scrollTop moves it, so the
+  // centering math below would scroll ~clientHeight/2 AWAY from it. When
+  // stuck, the mark is already on screen — skip the vertical landing (the
+  // horizontal reveal still runs). An unstuck bar sits in normal flow, its
+  // rect moves 1:1 with scrollTop, and the plain math stays correct.
+  let pinnedInStuckBar = false
+  for (let p: HTMLElement | null = mark.parentElement; p && p !== viewport; p = p.parentElement) {
+    if (p.matches(STICKY_USER_MESSAGE_SELECTOR) &&
+        p.getBoundingClientRect().top - vpRect.top <= STUCK_SLACK_PX) {
+      pinnedInStuckBar = true
+      break
+    }
+  }
+  if (!pinnedInStuckBar) {
+    const centerOffset = (markRect.top - vpRect.top) / zoom + markRect.height / (2 * zoom)
+    const top = Math.max(0, viewport.scrollTop + centerOffset - viewport.clientHeight / 2)
+    viewport.scrollTo({ top, behavior: 'smooth' })
+  }
   // Horizontal reveal. The mark rect is captured ONCE, before the vertical
   // write AND before any horizontal scrollLeft write below: a mark inside
   // TWO nested horizontal scrollers makes the outer ancestor compute from

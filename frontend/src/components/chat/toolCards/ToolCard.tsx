@@ -1,9 +1,9 @@
-import React, { useEffect, useMemo } from 'react'
+import React, { useMemo } from 'react'
 import { Check, X, Loader2, AlertTriangle, AlertCircle } from 'lucide-react'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { bookmarkKey } from '@/lib/bookmarks'
+import { useSearchRevealLatch } from '@/hooks/useSearchReveal'
 import { useSearchStore } from '@/stores/searchStore'
-import { useInputModeStore } from '@/stores/inputModeStore'
 import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
 import { collapsibleRegistry } from '@/components/chat/collapsibleRegistry'
 import type { DisplayItem } from '@/types/messages'
@@ -68,17 +68,20 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   // the verb prefix and badges stay chrome. The header is ALWAYS rendered
   // (body collapsed or not), so a header match needs no latch to mount.
   const titleHighlight = useMarkdownSearchHighlight(itemKey, 'headerTitle')
-  const isSearchActive = useSearchStore((s) => s.results[s.activeIndex]?.itemKey === itemKey)
-  // The BODY-facing `searchActive` is gated by mode visibility: the store
-  // retention-keeps the last run after search mode is left, so the raw value
-  // would re-arm the bodies' local reveal latches from a stale active match
-  // (a card remounted by a Radix fold reopens without a single mark on
-  // screen). The registry latch above stays RAW on purpose — navigation
-  // itself is mode-scoped (useSearchReveal.ts documents the gated/raw split).
-  const searchVisible = useInputModeStore((s) => s.mode === 'search')
-  useEffect(() => {
-    if (isSearchActive) collapsibleRegistry.get(itemKey)?.(true)
-  }, [isSearchActive, itemKey])
+  // Navigation latch (the shared useSearchRevealLatch, gated like every
+  // reveal latch): the store retention-keeps the last run after search mode
+  // is left, so an ungated registry-open would self-expand a freshly
+  // remounted card without any navigation. The gated `active` doubles as the
+  // BODY-facing `searchActive` — the same visibility gate the bodies' local
+  // reveal latches key on.
+  const { active: searchActive } = useSearchRevealLatch(itemKey, () => {
+    collapsibleRegistry.get(itemKey)?.(true)
+  }, { gated: true })
+  // Navigation stamp the body latches re-arm on: the store's activeIndex
+  // changes on every next/prev step — including steps WITHIN this card,
+  // where `searchActive` alone stays true and cannot see the navigation
+  // (see ToolBodyProps.searchNavStamp).
+  const searchNavStamp = useSearchStore((s) => s.activeIndex)
 
 
   // Detect cached tool (tool_result_read emitted as "original_tool (cached)")
@@ -304,7 +307,8 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
         toolName={baseTool}
         resultHighlight={resultHighlight}
         argsHighlight={argsHighlight}
-        searchActive={searchVisible && isSearchActive}
+        searchActive={searchActive}
+        searchNavStamp={searchNavStamp}
       />
     </CollapsibleBlock>
   )

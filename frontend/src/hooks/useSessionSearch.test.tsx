@@ -554,6 +554,38 @@ describe('useSessionSearch search-mode gating', () => {
     expect(useSearchStore.getState().error).toBeNull()
     expect(useSearchStore.getState().results.map((m) => m.itemKey)).toEqual(['a1'])
   })
+
+  it('a failed chunk load drops the stale results alongside the error', async () => {
+    seedTranscripts()
+    renderProbe('s2')
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().results.map((m) => m.itemKey)).toEqual(['b1', 'b2'])
+    act(() => {
+      useSearchStore.getState().step(1)
+    })
+    expect(useSearchStore.getState().activeIndex).toBe(1)
+    // The next run parks behind a re-deferred engine load that then fails:
+    // the stale results drop together with the error — an error row over
+    // live-looking results would promise matches no navigation can reach.
+    engineGate.defer = true
+    engineGate.failAll()
+    act(() => {
+      capturedApi!.runNow()
+    })
+    await act(async () => {
+      engineGate.releaseAll()
+    })
+    const s = useSearchStore.getState()
+    expect(s.error?.code).toBe('engine_loading')
+    expect(s.results).toHaveLength(0)
+    expect(s.countsByItem.size).toBe(0)
+    expect(s.activeIndex).toBe(0)
+  })
 })
 
 describe('useSessionSearch session switches', () => {

@@ -1,24 +1,29 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { FileLink } from '../shared/FileLink'
+import { SearchMarkText } from '@/components/chat/SearchMarkText'
+import { useLineMarkOffsets } from '@/components/chat/useLineMarkOffsets'
 import { extractToolPathArg, makeWorkspacePathResolver } from '../shared/workspacePathResolver'
 import { parseListEntry } from '../shared/listDirEntry'
 
 const MAX_ENTRIES = 20
 
-export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, result, status, searchActive }: ToolBodyProps) {
+export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, result, status, resultHighlight, searchActive, searchNavStamp }: ToolBodyProps) {
   const [showAll, setShowAll] = useState(false)
   // Search-reveal latch (see SearchBody): entries beyond the fold open when
   // this card owns the active match. The latch defers to an EXPLICIT user
   // collapse — the "Show less" click clears it together with showAll — so
   // the button keeps working after a search navigation landed here.
-  // Per-line marks are not drawn (entry rows render link chips over
-  // truncated line text) and no per-row cue exists: matches navigate
-  // card-level via the row-start fallback.
+  // Each entry line renders its inline marks through SearchMarkText with the
+  // cumulative pre-line offset (useLineMarkOffsets).
   const [revealed, setRevealed] = useState(false)
+  // The navStamp dep (the store's activeIndex) re-arms the latch after an
+  // explicit "Show less": the next landing WITHIN this card — next/prev,
+  // where searchActive itself stays true — must reveal again (the
+  // useSearchReveal landing contract).
   useEffect(() => {
     if (searchActive) setRevealed(true)
-  }, [searchActive])
+  }, [searchActive, searchNavStamp])
 
   // Entry names are relative to the LISTED directory, so clicks resolve each
   // name against the call's own `path` argument (falling back to the chat
@@ -30,6 +35,11 @@ export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, r
     [listedDir],
   )
 
+  // Entry display lines, computed unconditionally (hooks above the early
+  // returns) — blank lines drop from the display exactly as before.
+  const entries = useMemo(() => (result ?? '').split('\n').filter(l => l.trim()), [result])
+  const offsets = useLineMarkOffsets(resultHighlight ?? null, entries)
+
   if (status === 'running') {
     return (
       <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
@@ -40,21 +50,20 @@ export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, r
 
   if (!result) return null
 
-  const entries = result.split('\n').filter(l => l.trim())
   const entriesExpanded = showAll || revealed
   const visible = entriesExpanded ? entries : entries.slice(0, MAX_ENTRIES)
   const hasMore = entries.length > MAX_ENTRIES
 
   return (
     <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0 space-y-0.5">
-      {visible.map((entry) => {
+      {visible.map((entry, i) => {
         const parsed = parseListEntry(entry)
         if (!parsed || parsed.kind === 'dir') {
           // Directories and unparsed lines (truncation markers) carry no
           // link — the full raw line stays the display text.
           return (
             <div key={entry} className="text-xs truncate text-muted-foreground font-mono">
-              {entry}
+              <SearchMarkText text={entry} token={resultHighlight ?? null} activeOccurrenceOffset={offsets[i] ?? 0} />
             </div>
           )
         }
@@ -62,7 +71,11 @@ export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, r
         // never leak into the link: the click opens exactly the entry name.
         return (
           <div key={entry} className="text-xs truncate">
-            <FileLink path={parsed.name} label={entry} resolve={resolveEntry} />
+            <FileLink
+              path={parsed.name}
+              label={<SearchMarkText text={entry} token={resultHighlight ?? null} activeOccurrenceOffset={offsets[i] ?? 0} />}
+              resolve={resolveEntry}
+            />
           </div>
         )
       })}
@@ -78,4 +91,3 @@ export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, r
     </div>
   )
 })
-

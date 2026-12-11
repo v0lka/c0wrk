@@ -2,7 +2,7 @@ import React from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { TruncatedContent } from '../shared/TruncatedContent'
 
-export const WebFetchBody = React.memo(function WebFetchBody({ result, status, resultHighlight, searchActive }: ToolBodyProps) {
+export const WebFetchBody = React.memo(function WebFetchBody({ result, status, resultHighlight, searchActive, searchNavStamp }: ToolBodyProps) {
   if (status === 'running') {
     return (
       <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
@@ -15,7 +15,7 @@ export const WebFetchBody = React.memo(function WebFetchBody({ result, status, r
 
   return (
     <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
-      <TruncatedContent content={result} maxLines={15} highlight={resultHighlight ?? null} forceExpand={searchActive} />
+      <TruncatedContent content={result} maxLines={15} highlight={resultHighlight ?? null} forceExpand={searchActive} navStamp={searchNavStamp} />
     </div>
   )
 })

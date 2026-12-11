@@ -70,6 +70,16 @@ describe('useSearchHotkey', () => {
     expect(useInputModeStore.getState().mode).toBe('chat')
   })
 
+  it('yields to the viewer code editor (find-in-file owns the chord there)', () => {
+    const editor = document.createElement('div')
+    editor.setAttribute('data-code-editor-root', '')
+    const content = document.createElement('div')
+    editor.appendChild(content)
+    document.body.appendChild(editor)
+    expect(press('f', { ctrlKey: true }, content)).toBe(false)
+    expect(useInputModeStore.getState().mode).toBe('chat')
+  })
+
   it('plain f without modifiers is untouched', () => {
     expect(press('f')).toBe(false)
     expect(useInputModeStore.getState().mode).toBe('chat')

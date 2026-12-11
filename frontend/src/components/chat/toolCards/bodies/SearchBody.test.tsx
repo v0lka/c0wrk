@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import { SearchBody } from './SearchBody'
 import type { ToolBodyProps } from '../toolCardRegistry'
+import { buildSearchHighlightToken } from '@/lib/rehypeSearchMark'
 
 // The click path resolves entry paths against the chat workspace root (the
 // search root for relative shapes), then opens the viewer — both seams are
@@ -223,5 +224,76 @@ describe('SearchBody', () => {
       await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
       expect(links()).toHaveLength(15)
     })
+
+    it('a nav-stamp step re-opens the fold after an explicit Show less (next landing within the card)', async () => {
+      await render(makeProps({ toolName: 'ripgrep', result: LONG_RESULT, searchActive: true, searchNavStamp: 0 }))
+      expect(links()).toHaveLength(25)
+      // The user collapses while the match stays active...
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(15)
+      // ...and next lands on the SECOND match of the SAME card: searchActive
+      // never flipped, only the stamp moved — the landing must reveal again
+      // (the latch keyed on the boolean alone stayed dismissed here).
+      await render(makeProps({ toolName: 'ripgrep', result: LONG_RESULT, searchActive: true, searchNavStamp: 1 }))
+      expect(links()).toHaveLength(25)
+    })
+  })
+})
+
+describe('SearchBody per-line search marks', () => {
+  let container: HTMLElement
+  let root: Root
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.replaceChildren(container)
+    root = createRoot(container)
+  })
+
+  afterEach(() => {
+    act(() => {
+      root.unmount()
+    })
+    container.remove()
+    document.body.replaceChildren()
+  })
+
+  const render = (props: ToolBodyProps) =>
+    act(async () => {
+      root.render(<SearchBody {...props} />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+  it('marks every counted line and lands the global active rank on the right line', async () => {
+    // Unknown-producer lines render plain (no path shape): 1 / 0 / 2 matches
+    // for 'ab' — cumulative offsets 0 / 1 / 1.
+    const token = buildSearchHighlightToken({ query: 'ab', activeOccurrence: 2 })
+    await render(makeProps({ result: 'ab here\nno match\nab ab', resultHighlight: token }))
+    const rows = container.querySelectorAll('.space-y-0\\.5 > div')
+    expect(rows).toHaveLength(3)
+    expect(container.querySelectorAll('mark[data-search-mark]')).toHaveLength(3)
+    expect(rows[0]!.querySelectorAll('mark[data-search-mark]')).toHaveLength(1)
+    expect(rows[1]!.querySelectorAll('mark[data-search-mark]')).toHaveLength(0)
+    expect(rows[2]!.querySelectorAll('mark[data-search-mark]')).toHaveLength(2)
+    // Global rank 2 = the SECOND 'ab' of the third line (offset 1, local 1).
+    const active = container.querySelectorAll('mark[data-search-mark="active"]')
+    expect(active).toHaveLength(1)
+    expect(rows[2]!.contains(active[0]!)).toBe(true)
+    // No token — no marks (the matchless body renders plain text).
+    await render(makeProps({ result: 'ab here\nno match\nab ab', resultHighlight: null }))
+    expect(container.querySelectorAll('mark')).toHaveLength(0)
+  })
+
+  it('marks survive inside the file links (glob path entries)', async () => {
+    const token = buildSearchHighlightToken({ query: 'src' })
+    await render(makeProps({ toolName: 'glob', result: 'src/a.ts\nsrc/b.ts\nno matching files found', resultHighlight: token }))
+    const links = container.querySelectorAll('span[role="button"]')
+    expect(links).toHaveLength(2)
+    expect(links[0]!.querySelectorAll('mark[data-search-mark]')).toHaveLength(1)
+    expect(links[1]!.querySelectorAll('mark[data-search-mark]')).toHaveLength(1)
+    // The zero-match summary line stays unmarked plain text.
+    const rows = container.querySelectorAll('.space-y-0\\.5 > div')
+    expect(rows[2]!.querySelectorAll('mark')).toHaveLength(0)
   })
 })

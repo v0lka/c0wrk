@@ -11,7 +11,7 @@ import { TruncatedContent } from '../shared/TruncatedContent'
  * Uses TruncatedContent so large recovered outputs (e.g. delegation step
  * dumps) collapse instead of flooding the chat.
  */
-export const MemoryBody = React.memo(function MemoryBody({ result, status, parsedArgs, args, resultHighlight, argsHighlight, searchActive }: ToolBodyProps) {
+export const MemoryBody = React.memo(function MemoryBody({ result, status, parsedArgs, args, resultHighlight, argsHighlight, searchActive, searchNavStamp }: ToolBodyProps) {
   if (status === 'running') {
     return (
       <div className="mt-2 border-l-2 border-accent/30 bg-muted/30 rounded p-3 min-w-0">
@@ -36,6 +36,7 @@ export const MemoryBody = React.memo(function MemoryBody({ result, status, parse
         maxLines={30}
         highlight={(result ? resultHighlight : argsHighlight) ?? null}
         forceExpand={searchActive}
+        navStamp={searchNavStamp}
       />
     </div>
   )

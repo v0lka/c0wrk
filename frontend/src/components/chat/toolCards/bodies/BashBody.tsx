@@ -8,7 +8,7 @@ import { stripAnsiText } from '@/lib/ansiText'
 const ansiConverter = new AnsiUp()
 ansiConverter.use_classes = false
 
-export const BashBody = React.memo(function BashBody({ result, status, resultHighlight, searchActive }: ToolBodyProps) {
+export const BashBody = React.memo(function BashBody({ result, status, resultHighlight, searchActive, searchNavStamp }: ToolBodyProps) {
   // The ANSI conversion + mark round-trip are consumed ONLY by the
   // short-finished branch (≤20 lines, dangerouslySetInnerHTML). The running
   // branch renders a static label and the >20-line branch renders the
@@ -40,7 +40,12 @@ export const BashBody = React.memo(function BashBody({ result, status, resultHig
     return applySearchMarksToHtml(html, resultHighlight)
   }, [lines, result, resultHighlight])
 
-  const stripped = useMemo(() => stripAnsiText(result ?? ''), [result])
+  // Stripped only for the >20-line branch that renders it (lines === null with
+  // a finished result); short/running results never read it.
+  const stripped = useMemo(
+    () => (result && status !== 'running' && lines === null ? stripAnsiText(result) : ''),
+    [result, status, lines],
+  )
 
   if (status === 'running') {
     return (
@@ -60,7 +65,7 @@ export const BashBody = React.memo(function BashBody({ result, status, resultHig
             bytes), and the corpus counts the stripped text — rendering the
             raw bytes here would both show escape garbage and promise dead
             matches across escape boundaries. */}
-        <TruncatedContent content={stripped} maxLines={20} highlight={resultHighlight ?? null} forceExpand={searchActive} />
+        <TruncatedContent content={stripped} maxLines={20} highlight={resultHighlight ?? null} forceExpand={searchActive} navStamp={searchNavStamp} />
       </div>
     )
   }

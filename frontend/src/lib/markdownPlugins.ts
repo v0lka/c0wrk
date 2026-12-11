@@ -26,8 +26,7 @@ import type { PluggableList } from 'unified'
 export const remarkPlugins: PluggableList = [remarkGfm, remarkEmoji, remarkBreaks]
 
 // Custom sanitize schema — extends default to allow highlight.js classes,
-// heading IDs, task list inputs, mermaid container styles, and the search
-// highlight marks.
+// heading IDs, task list inputs, and the search highlight marks.
 export const customSanitizeSchema = {
   ...defaultSchema,
   // `mark` is not in the default tag-name allow-list: the search-highlight
@@ -39,7 +38,10 @@ export const customSanitizeSchema = {
     code: ['className'],
     pre: ['className'],
     span: ['className'],
-    div: ['className', 'style'],
+    // No `style`: an inline-style channel past the sanitizer is a latent
+    // CSS-injection vector (nothing in the pipeline emits inline styles —
+    // styling goes through classes).
+    div: ['className'],
     h1: ['id'],
     h2: ['id'],
     h3: ['id'],

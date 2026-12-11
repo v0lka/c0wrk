@@ -612,6 +612,14 @@ try {
       return { nextFound: true, expandFound: true, intersect, next: { right: Math.round(a.right), bottom: Math.round(a.bottom) }, expand: { left: Math.round(b.left), top: Math.round(b.top), right: Math.round(b.right), bottom: Math.round(b.bottom) } }
     }`
     const before = await waitCountSettled(cdp, sessionId, TYPE_STATE)
+    // Toggle comparisons read the counter's TOTAL, not the raw label: an
+    // explicit re-run resets the navigation to #1, so after this phase's
+    // stepping/prev-wrap the labels sit on "N of M" with N != 1 and never
+    // string-match again. A category holding no matches keeps the total
+    // (changed=false, restoredExactly=true); a label-format drift parses to
+    // null and breaks restoredExactly, so the gate fails closed.
+    const beforeTotal = parseCounter(before.count)?.total ?? null
+    const toggleTotal = (m) => parseCounter(m.count)?.total ?? null
     const toggles = []
     for (const id of TYPE_IDS) {
       await callPageFn(cdp, sessionId, `() => document.querySelector('[data-testid="${id}"]')?.click()`)
@@ -622,8 +630,8 @@ try {
         id,
         off: off.count,
         restored: back.count,
-        changed: off.count !== before.count,
-        restoredExactly: back.count === before.count,
+        changed: beforeTotal !== null && toggleTotal(off) !== beforeTotal,
+        restoredExactly: beforeTotal !== null && toggleTotal(back) === beforeTotal,
       })
     }
     const typesFile = path.join(outDir, 'types-filtered.png')
@@ -781,25 +789,34 @@ try {
       await callPageFn(cdp, sessionId, TYPE_AND_RUN, [pick.term])
       await pollPage(cdp, sessionId, `() => { const c = document.querySelector('[data-testid="search-results-count"]'); return !!c && /\\d/.test(c.textContent) }`, [], 10_000)
       const restoredAfter9 = await waitCountSettled(cdp, sessionId, TYPE_STATE)
+      // Restore check reads the counter's TOTAL, not the raw label — the
+      // same rule as [7/7]: the explicit TYPE_AND_RUN above reset the
+      // navigation to "#1 of M", while `before` was captured after the
+      // stepping/prev-wrap phases sitting on "N of M" (N != 1), so the raw
+      // labels can never string-match again and the rig failed a healthy
+      // app. Totals compare the restored RUN, not the navigation position;
+      // an unparseable label fails closed through beforeTotal's null guard.
+      const restoredExactly9 =
+        beforeTotal !== null && (parseCounter(restoredAfter9.count)?.total ?? null) === beforeTotal
       report.headerSearch = headerFile
         ? {
             term: headerTerm,
             deadSteps: headerDead,
             allLandOnMarks: headerDead.length === 0,
-            restoredExactly: restoredAfter9.count === before.count,
+            restoredExactly: restoredExactly9,
             file: path.basename(headerFile),
           }
         : {
             term: headerTerm,
             skipped: 'no matches',
-            restoredExactly: restoredAfter9.count === before.count,
+            restoredExactly: restoredExactly9,
           }
       console.log(
         headerFile
           ? `[9/9] header term "${headerTerm}", 5 next steps: ${headerDead.length === 0 ? 'every step landed on a mark' : `DEAD steps: ${headerDead.map((d) => `#${d.i} (${d.label})`).join(', ')}`}` +
-              ` | restored primary term: ${restoredAfter9.count === before.count ? 'yes' : 'NO'}`
+              ` | restored primary term: ${restoredExactly9 ? 'yes' : 'NO'}`
           : `[9/9] header term "${headerTerm}": 0 results — stepping skipped` +
-              ` | restored primary term: ${restoredAfter9.count === before.count ? 'yes' : 'NO'}`,
+              ` | restored primary term: ${restoredExactly9 ? 'yes' : 'NO'}`,
       )
     } else {
       report.warnings.push(`header-term search "${headerTerm}" could not run (search input missing)`)

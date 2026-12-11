@@ -310,6 +310,38 @@ describe('scrollMarkCenterIntoView', () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
   })
 
+  it('skips the vertical landing when the mark sits inside a STUCK sticky bar (match in the pinned message)', () => {
+    const { viewport, scrollTo } = makeCenteringViewport(400)
+    // The bar is stuck: flush with the scrollport top, the mark inside it is
+    // pinned with it — no scrollTop can move either rect.
+    const bar = withRect(stickyBar(), { top: 0, height: 80 })
+    const mark = searchMark({ top: 10, height: 20 })
+    withRect(viewport, { top: 0, height: 600 })
+    bar.append(mark)
+    viewport.append(bar)
+
+    scrollMarkCenterIntoView(viewport, mark)
+
+    // The mark is already on screen; the rect-based math would have scrolled
+    // ~clientHeight/2 AWAY from it (top = 400 + 20 - 300 = 120).
+    expect(scrollTo).not.toHaveBeenCalled()
+  })
+
+  it('keeps the plain centering when the sticky ancestor is in natural flow (not stuck)', () => {
+    const { viewport, scrollTo } = makeCenteringViewport(100)
+    const bar = withRect(stickyBar(), { top: 1000, height: 80 }) // below the viewport, unstuck
+    const mark = searchMark({ top: 1020, height: 20 })
+    withRect(viewport, { top: 100, height: 600 })
+    bar.append(mark)
+    viewport.append(bar)
+
+    scrollMarkCenterIntoView(viewport, mark)
+
+    // Unstuck bar: its rect moves 1:1 with scrollTop — plain math is exact:
+    // centerOffset = (1020 - 100) + 10 = 930; top = 100 + 930 - 300 = 730.
+    expect(scrollTo).toHaveBeenCalledWith({ top: 730, behavior: 'smooth' })
+  })
+
   it('divides the VISUAL-px offsets by the zoom factor (LAYOUT px)', () => {
     useUiScaleStore.setState({ scale: 200 })
     const { viewport, scrollTo } = makeCenteringViewport(100)

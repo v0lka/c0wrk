@@ -2,7 +2,7 @@ import React from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { TruncatedContent } from '../shared/TruncatedContent'
 
-export const FileReadBody = React.memo(function FileReadBody({ result, status, parsedArgs, args, resultHighlight, searchActive }: ToolBodyProps) {
+export const FileReadBody = React.memo(function FileReadBody({ result, status, parsedArgs, args, resultHighlight, searchActive, searchNavStamp }: ToolBodyProps) {
   if (status === 'running') {
     return (
       <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
@@ -24,7 +24,7 @@ export const FileReadBody = React.memo(function FileReadBody({ result, status, p
           Lines {startLine}{endLine ? `-${endLine}` : '+'}
         </span>
       )}
-      <TruncatedContent content={result} maxLines={30} highlight={resultHighlight ?? null} forceExpand={searchActive} />
+      <TruncatedContent content={result} maxLines={30} highlight={resultHighlight ?? null} forceExpand={searchActive} navStamp={searchNavStamp} />
     </div>
   )
 })

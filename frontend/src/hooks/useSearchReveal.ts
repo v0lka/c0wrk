@@ -27,7 +27,7 @@ import { useInputModeStore } from '@/stores/inputModeStore'
 /** The per-row chat-search annotations a transcript row renders as data
  *  attributes (`data-search-hit` / `data-search-active`, painted by
  *  index.css as a left accent line — the inline marks stay the token-level
- *  cue; the accent covers the mark-less surfaces). */
+ *  cue; the accent is the row-level pointer on tall rows). */
 export interface SearchRowAnnotations {
   /** In search mode AND the item's key has ≥1 match in the last run. */
   readonly isSearchHit: boolean
@@ -70,9 +70,9 @@ export interface SearchRevealLatchOptions {
   matchesField?: (fieldId: string) => boolean
   /** Gate on search-mode visibility (input area is in search mode). The
    *  searchStore deliberately retains the last run while out of search mode,
-   *  so an ungated local-state latch would re-fire on a stale active match;
-   *  registry-revealed blocks latch ungated (opening is sticky there and the
-   *  collapse-repositioning keeps the viewport sane). */
+   *  so an ungated latch would re-fire on a stale active match — most
+   *  visibly on a remount, where it would self-open a freshly collapsed
+   *  block without any navigation. Every reveal latch gates. */
   gated?: boolean
   /** Extra enable condition — the latch fires only while true. Carries the
    *  hasDetails-style guard (don't auto-open a block with nothing to reveal)

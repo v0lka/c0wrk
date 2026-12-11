@@ -635,9 +635,9 @@ describe('ToolCard', () => {
   it('the body-facing searchActive is mode-gated: a stale active match cannot latch the fold', () => {
     // The store retention-keeps the last run's results after search mode is
     // left, so this card owns the RAW active match while the panel is closed
-    // (mode 'chat'). The body's reveal latch must not arm from it — the
-    // observable is GenericBody's truncation: latched = full text, unlatched
-    // = 200-char preview + '...'.
+    // (mode 'chat'). The navigation latch is GATED like every reveal latch:
+    // the stale match can neither open the collapsible (the fold's content —
+    // and its `pre` — stays unmounted) nor arm the body's reveal latch.
     const long = 'x'.repeat(260)
     const item = makeItem({ toolName: 'wait', args: `{"note":"${long}"}`, result: 'ok' })
     act(() => {
@@ -649,9 +649,10 @@ describe('ToolCard', () => {
     })
     render(item)
     const bodyText = () => container.querySelector('pre')?.textContent ?? ''
-    expect(bodyText().endsWith('...')).toBe(true)
+    expect(bodyText()).toBe('')
 
-    // Entering search mode (the panel re-runs and re-marks on entry) arms it.
+    // Entering search mode (the panel re-runs and re-marks on entry) latches
+    // the fold open and arms the body.
     act(() => {
       useInputModeStore.setState({ mode: 'search' })
     })

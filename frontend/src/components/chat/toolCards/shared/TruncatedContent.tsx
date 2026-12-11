@@ -19,17 +19,27 @@ interface TruncatedContentProps {
    * button keeps working after a search navigation landed here.
    */
   forceExpand?: boolean
+  /**
+   * Navigation stamp (ToolBodyProps.searchNavStamp): re-arms the latch after
+   * an explicit collapse when the next match lands in the SAME content —
+   * `forceExpand` alone stays true across that within-card navigation and
+   * cannot see it.
+   */
+  navStamp?: number
 }
 
-export function TruncatedContent({ content, maxLines = 20, className, highlight, forceExpand }: TruncatedContentProps) {
+export function TruncatedContent({ content, maxLines = 20, className, highlight, forceExpand, navStamp }: TruncatedContentProps) {
   const [expanded, setExpanded] = useState(false)
   const [revealed, setRevealed] = useState(false)
 
   // Latch the fold open when search navigation lands on this card — the
   // active match must be visible, and Radix-adjacent truncation would hide it.
+  // The navStamp dep re-arms the latch after an explicit "Show less": the
+  // next landing in the same card (a navStamp step; forceExpand never
+  // flipped) must reveal again.
   useEffect(() => {
     if (forceExpand) setRevealed(true)
-  }, [forceExpand])
+  }, [forceExpand, navStamp])
 
   const isExpanded = expanded || revealed
 

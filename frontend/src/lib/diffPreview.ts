@@ -18,10 +18,10 @@
 // registry test pins DIFF_PREVIEW_TOOLS to the configs rendering
 // FileChangeBody.
 //
-// Bound (like SearchBody's link-chip strip): the preview rows are a mark-less
-// surface — the card draws no inline marks, matches navigate card-level
-// (scroll to the card + hit/active row telemetry). Every counted match is
-// still text the card displays.
+// Bound (like SearchBody's link-chip strip): the preview rows render their
+// inline marks per line (FileChangeBody, cumulative offsets via
+// useLineMarkOffsets) — every counted match is text the card displays and
+// marks.
 
 /** Tool names whose cards render the filtered diff preview body. */
 export const DIFF_PREVIEW_TOOLS: ReadonlySet<string> = new Set([

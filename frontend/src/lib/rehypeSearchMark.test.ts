@@ -6,6 +6,8 @@ import {
   rehypeSearchMark,
   buildSearchHighlightToken,
   parseSearchHighlightToken,
+  compileMatcher,
+  splitAtMatches,
   SEARCH_MARK_PROPERTY,
   SEARCH_MARK_HIT,
   SEARCH_MARK_ACTIVE,
@@ -201,6 +203,13 @@ describe('rehypeSearchMark guards', () => {
     const body = Array.from({ length: paras }, () => `<p>${'ab '.repeat(per)}</p>`).join('')
     const root = mark(body, { query: 'ab' })
     expect(allMarks(root)).toHaveLength(MAX_SEARCH_MARKS)
+  })
+
+  it('a spent budget (≤ 0) adds no mark — the value returns unsplit', () => {
+    const matcher = compileMatcher({ query: 'ab' })
+    const unsplit = [{ text: 'ab ab', hit: false, active: false }]
+    expect(splitAtMatches('ab ab', matcher, 0, 0)).toEqual(unsplit)
+    expect(splitAtMatches('ab ab', matcher, 0, -1)).toEqual(unsplit)
   })
 
   it('does nothing without options (plugin defaults to a disabled state)', () => {

@@ -76,7 +76,9 @@ export interface SearchMarkSegment {
  * node in flight add up to its own budget after the document total already
  * reached the limit (~2× overshoot on the boundary node). Plain-text
  * SearchMarkText callers keep the default: each call renders one node with
- * the full per-node budget.
+ * the full per-node budget. A spent (≤ 0) budget marks nothing: the value
+ * returns unsplit, so a caller passing its remaining budget can never push
+ * one mark past an exhausted cap.
  *
  * Null matcher (empty/overlong query, invalid regex — the typed failures
  * runSearch reports, degraded to a silent no-op because the search surface
@@ -88,6 +90,7 @@ export function splitAtMatches(
   activeOccurrence: number,
   budget: number = MAX_SEARCH_MARKS,
 ): SearchMarkSegment[] {
+  if (budget <= 0) return [{ text: value, hit: false, active: false }]
   if (!matcher) return [{ text: value, hit: false, active: false }]
   const segments: SearchMarkSegment[] = []
   let last = 0

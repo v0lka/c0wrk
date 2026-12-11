@@ -11,7 +11,7 @@ let root: Root | null = null
 
 const CONTENT = Array.from({ length: 30 }, (_, i) => `row ${i}`).join('\n')
 
-function renderContent(props: { forceExpand?: boolean }): HTMLElement {
+function renderContent(props: { forceExpand?: boolean; navStamp?: number }): HTMLElement {
   const container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -19,6 +19,14 @@ function renderContent(props: { forceExpand?: boolean }): HTMLElement {
     root!.render(<TruncatedContent content={CONTENT} maxLines={5} {...props} />)
   })
   return container
+}
+
+/** Re-render into the SAME root: a props update, component state preserved —
+ *  the shape a real next/prev step arrives in. */
+function rerender(props: { forceExpand?: boolean; navStamp?: number }): void {
+  act(() => {
+    root!.render(<TruncatedContent content={CONTENT} maxLines={5} {...props} />)
+  })
 }
 
 function toggleButton(container: HTMLElement): HTMLButtonElement {
@@ -57,5 +65,18 @@ describe('TruncatedContent forceExpand latch', () => {
     expect(container.textContent).toContain('row 29')
     act(() => { toggleButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     expect(container.textContent).not.toContain('row 29')
+  })
+
+  it('a nav-stamp step re-opens the fold after an explicit Show less (next landing within the same content)', () => {
+    const container = renderContent({ forceExpand: true, navStamp: 0 })
+    expect(container.textContent).toContain('row 29')
+    // The user collapses while the match stays active...
+    act(() => { toggleButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(container.textContent).not.toContain('row 29')
+    // ...and next lands on the SECOND match of the same content: forceExpand
+    // never flipped, only the stamp moved — the landing must reveal again
+    // (the latch keyed on the boolean alone stayed dismissed here).
+    rerender({ forceExpand: true, navStamp: 1 })
+    expect(container.textContent).toContain('row 29')
   })
 })

@@ -3,17 +3,20 @@ import type { ToolBodyProps } from '../toolCardRegistry'
 import { SearchMarkText } from '@/components/chat/SearchMarkText'
 import { formatGenericArgs } from '@/lib/toolCardExtractors'
 
-export const GenericBody = React.memo(function GenericBody({ args, parsedArgs, result, resultLen, resultHighlight, argsHighlight, searchActive }: ToolBodyProps) {
+export const GenericBody = React.memo(function GenericBody({ args, parsedArgs, result, resultLen, resultHighlight, argsHighlight, searchActive, searchNavStamp }: ToolBodyProps) {
   const [showFull, setShowFull] = useState(false)
   // Search-reveal latch: when this card owns the active match, the fold opens
   // and stays open (the highlighted text must be on screen; snapping shut on
   // the next step would fight the user). The latch defers to an EXPLICIT user
   // collapse — the "Show less" click clears it together with showFull, so the
-  // button keeps working after a search navigation landed here.
+  // button keeps working after a search navigation landed here. The navStamp
+  // dep re-arms it after that collapse: the next landing WITHIN this card
+  // (searchActive itself stays true across next/prev here) must reveal again
+  // (the useSearchReveal landing contract).
   const [revealed, setRevealed] = useState(false)
   useEffect(() => {
     if (searchActive) setRevealed(true)
-  }, [searchActive])
+  }, [searchActive, searchNavStamp])
   const expanded = showFull || revealed
   const MAX_PREVIEW = 200
 

@@ -361,8 +361,10 @@ describe('UserMessage chat-search annotations', () => {
 // Anchor ownership (review 6a): a NON-STICKY user message renders inside a
 // BookmarkableRow in the default chat stream — the wrapper owns the
 // data-bookmark-id / data-search-* anchors, so the message div duplicates
-// none of them. Only the bare non-wrapper cases (sticky rows and
-// bookmark-tooltip previews) carry their own.
+// none of them. The bare non-wrapper cases split: the sticky row carries
+// bookmark AND search anchors (it is a navigation target), the tooltip
+// preview carries the bookmark anchor only — it is never a navigation
+// target, so it renders no search attributes.
 describe('UserMessage non-sticky anchor ownership (bare prop)', () => {
   beforeEach(() => {
     document.body.replaceChildren()
@@ -398,11 +400,11 @@ describe('UserMessage non-sticky anchor ownership (bare prop)', () => {
     expect(message?.hasAttribute('data-search-active')).toBe(false)
   })
 
-  it('a bare message (no wrapper — tooltip preview) carries its own anchors', () => {
+  it('a bare message (no wrapper — tooltip preview) carries the bookmark anchor and no search attributes', () => {
     const container = renderNonSticky(true)
     const message = findStickyRow(container)
     expect(message?.getAttribute('data-bookmark-id')).toBe('user-1')
-    expect(message?.hasAttribute('data-search-hit')).toBe(true)
-    expect(message?.hasAttribute('data-search-active')).toBe(true)
+    expect(message?.hasAttribute('data-search-hit')).toBe(false)
+    expect(message?.hasAttribute('data-search-active')).toBe(false)
   })
 })

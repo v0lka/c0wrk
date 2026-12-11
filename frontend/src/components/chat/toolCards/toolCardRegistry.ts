@@ -55,6 +55,15 @@ export interface ToolBodyProps {
    * on screen, not hidden behind a "Show more"/"Show all" fold).
    */
   searchActive?: boolean
+  /**
+   * Navigation stamp for the reveal latch (the search store's activeIndex):
+   * it changes on every next/prev step, INCLUDING steps within this card,
+   * where `searchActive` itself stays true. Bodies include it in the latch
+   * effect's deps so an explicit "Show less" still re-opens on the NEXT
+   * landing in the same card — the useSearchReveal contract (an explicit
+   * landing re-arms the latch: the highlighted text must be on screen).
+   */
+  searchNavStamp?: number
 }
 
 export interface CardConfig {
