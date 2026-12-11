@@ -11,6 +11,11 @@ c0wrk wires fl1nt's MCP (Model Context Protocol) gateway into the orchestration 
 - `backend/frontend_api_mcp.go` — `GetMCPStatus` (live per-server status; `isMCPStartupPlaceholder` suppresses the config merge behind the synthetic `_gateway` entry) / `GetMCPMentionableServers` / `UpdateMCPServers` (persist config + hot-reload, which calls `OrchestratorBuilder.ReconfigureMCP`) surface for the frontend MCP management UI
 - `backend/config/mcp_mode.go` — the shared `auto`/`manual`/`disabled` enum, the legacy `mcp.servers.<name>.mode` fold, load normalization and the strict save gate
 - `backend/config/mcp_timeout.go` — `timeout` / `call_timeout` parsing, fallback resolution and the load-warning channel
+- `backend/config/mcp_mrtr.go` — the `mcp.mrtr` validation and resolvers: load fail-soft (warn + reset), the fail-closed Save gate, and the shared `core/mcpinput` bounds
+- `backend/config/mcp_tasks.go` — the `mcp.tasks` validation and resolver (the `mcp_mrtr.go` twin): load fail-soft, the fail-closed Save gate, the same shared bounds
+- `core/mcpinput/limits.go` — the numeric bounds shared across the layer boundary (the embeddedllm limits doctrine): MRTR elicitation (15m / 3 round-trips, [1s, 24h] / [1, 10] — the 10 mirroring fl1nt's clamp) and the task channel (30m default, [1m, 24h])
+- `desktop/startup_phases.go` — `buildMCPInputCallback`: the mcp_input bridge (the ask-user callback shape, host-bound `input_timeout`)
+- `desktop/event_handlers.go` — `handleMCPInputResponse`: the answer path (delete-before-deliver, hitlwire validation, `hitl_resolved` convergence)
 - `core/orchestrator_mcp_prepare.go` — synchronous durable intent preparation before send/resume execution
 - `core/orchestrator_mcp.go` — session-kind context resolution, per-context mode projection, and the gated set
 - `core/tools/mcp_gate.go` — `WithGatedMCPServers` / `GatedMCPServersFromContext`: the gated-complement carrier consulted by dispatch Gate 2b
@@ -52,7 +57,7 @@ MCP tools are wrapped in fl1nt `mcp.Tool` (implements the `Tool` interface) and 
 
 ### Status Reporting (frontend UI)
 
-`gateway.Status()` returns per-server `ServerStatus` (`Name`, `Transport`, `Connected`, `Unhealthy`, `Starting`, `ToolCount`, `Tools`, `Error`). The frontend MCP management UI consumes it via `GetMCPStatus`, whose payload wraps each entry in `MCPServerStatusInfo` — the gateway status plus the configured per-context activation modes `chat_mode`/`code_mode` (`auto` | `manual` | `disabled` each; gateway-only names default to `auto` in both contexts).
+`gateway.Status()` returns per-server `ServerStatus` (`Name`, `Transport`, `Connected`, `Unhealthy`, `Starting`, `ToolCount`, `Tools`, `Error`, `ProtocolVersion` — the negotiated protocol revision, see [Protocol era negotiation](#protocol-era-negotiation-layer-1)). The frontend MCP management UI consumes it via `GetMCPStatus`, whose payload wraps each entry in `MCPServerStatusInfo` — the gateway status plus the configured per-context activation modes `chat_mode`/`code_mode` (`auto` | `manual` | `disabled` each; gateway-only names default to `auto` in both contexts).
 
 Every **configured** server is always visible in the settings UI, unavailable ones rendered with a red indicator:
 
@@ -62,6 +67,177 @@ Every **configured** server is always visible in the settings UI, unavailable on
 - While the gateway startup placeholder (`_gateway`, `Starting: true`) is active, the merge is suppressed — availability is unknown; the UI shows "Starting…" and refreshes on `mcp:ready`.
 
 `GetMCPMentionableServers` complements the status surface with a secret-free `{name, chat_mode, code_mode}` listing of every configured server (name-sorted, modes normalized; stale names filtered) for the chat-input `/`-completion and the send path — it carries no transport details and no credentials by construction. The visibility filter is applied frontend-side and reads the **active session's context column** (`isMentionableInContext`): a server is mentionable in a context unless it is `disabled` there, and a `manual`-in-context entry carries the "mention to enable" detail — the same single source the completion sections and the mention partition consume (see [capabilities.md](../capabilities.md)).
+
+### Protocol era negotiation (Layer 1)
+
+MCP revision `2026-07-28` introduced the stateless core: negotiation through
+`server/discover`, every request carrying the negotiated revision and a
+client-capability declaration in `_meta`, `Mcp-Method`/`Mcp-Name` headers on
+the wire. Earlier revisions keep the initialize/initialized handshake. Which
+era a connection speaks is a **fl1nt primitive**: the engine's `Initialize`
+probes `server/discover`, falls back to the handshake, pins no revision, and
+mirrors the negotiated value into `ServerStatus.ProtocolVersion`
+([fl1nt ADR-018](https://github.com/v0lka/fl1nt/blob/main/specs/decisions/018-mcp-go-v1-protocol-2026-07-28.md)).
+c0wrk carries no per-era configuration and adds no protocol code of its own:
+`MCPServerStatusInfo` embeds `mcp.ServerStatus`, so the revision reaches the
+frontend through `GetMCPStatus` as the optional `protocol_version` field
+(`omitempty` — filled by `Server.Status()` from the live connection, reset on
+every close path, omitted for a server that never completed its handshake:
+never-connected `failedServers` entries and the config-only entries the status
+merge synthesizes). The field is informational — the MCP settings UI renders
+it as a small secondary badge beside the transport badge on the server card
+(`frontend/src/components/settings/MCPServerCard.tsx`, the Layer 2 render of
+the Layer 1 wire field, landed with the same wave; an omitted field renders no
+badge). This is Layer 1 of the layered adoption
+([ADR-150](../../decisions/150-mcp-2026-07-28-layered-adoption.md)).
+
+**MRTR/elicitation is wired (Layer 2, first wave).** The stateless era also
+carries server-initiated round-trips (MRTR — elicitation). The elicitation
+wave landed as the `mcp_input` HITL action behind the `mcp.mrtr` section
+(default on): c0wrk installs the host elicitation seam
+(`mcp.GatewayConfig.ElicitationFunc`) and a modern-era server's
+`input_required` result round-trips through the user — see
+[MRTR elicitation](#mrtr-elicitation-mcpmrtr-layer-2) and
+[ADR-151](../../decisions/151-mrtr-elicitation-hitl.md). With
+`mcp.mrtr.enabled: false` the behavior is exactly Layer 1: no elicitation
+capability is declared to servers, and an `input_required` result fails the
+call with the clean missing-handler error — no hang, no unhealthy streak, no
+prompt surfaced.
+
+**The Layer 2 waves** ([ADR-150](../../decisions/150-mcp-2026-07-28-layered-adoption.md)):
+MRTR elicitation ([ADR-151](../../decisions/151-mrtr-elicitation-hitl.md)) and
+MCP tasks ([ADR-152](../../decisions/152-mcp-tasks.md), the section below) have
+landed; cache hints arrive as a separate wave with its own design and ADR
+(fl1nt's raw path answers a cache-hint result with a clean not-supported error
+until then).
+
+The SSE fallback leg stays until the protocol's announced deprecation horizon
+(~2027-07) materializes in the ecosystem — dropping it is future work with its
+own decision, not part of the era adoption.
+
+### MRTR elicitation (`mcp.mrtr`, Layer 2)
+
+A modern-era (2026-07-28+) server may answer a `tools/call` with
+`input_required` and form-mode elicitation questions. The engine's raw
+`tools/call` path (fl1nt ADR-019) drives the retries, enforces the
+per-request caps (≤8 questions, message ≤8KiB, schema ≤64KiB, form-mode
+only, schema required) and the round-trip budget, and calls the host seam
+once per question with the CALLER's context — deliberately without a
+per-leg deadline, because the human wait is the host's budget to bind.
+c0wrk's half ([ADR-151](../../decisions/151-mrtr-elicitation-hitl.md)):
+
+- **Injection.** `desktop/startup_phases.go buildMCPInputCallback` (the
+  ask-user callback shape: guards, UUID request ID, buffered-1 channel in
+  `App.pendingMCPInput`, a transient `mcp_input` session event,
+  `select{ch, ctx, wailsCtx}`) → `backend.ApplicationConfig.MCPInputFunc` →
+  `core.NewOrchestratorBuilder`'s fourth function parameter → the
+  builder-owned `b.elicitationFunc`, wrapped with the silent-mode fail-fast
+  gate. `applyElicitationSeam` (`core/builder_mcp.go`) snapshots the seam
+  into `mcp.GatewayConfig.ElicitationFunc` in `runMCPInit` and
+  `ReconfigureMCP` alike, gated by `cfg.MCP.MRTR.Enabled`; the
+  `ElicitationMaxRoundTrips` budget rides `configToGatewayConfig` (pure
+  data). The seam is builder-owned because a function cannot travel through
+  the data-only `ToBuilderConfig` conversions — every conversion product
+  would silently drop it.
+- **The wait budget.** `mcp.mrtr.input_timeout` (default 15m, bounds
+  [1s, 24h] from `core/mcpinput`) wraps the caller's context in the desktop
+  bridge, which resolves it ONCE at app startup and captures it in the
+  elicitation closure; expiry fails the blocked call with the named budget
+  AND broadcasts the settlement (`hitl_resolved`, kind `mcp_input`, empty
+  decision) through the same emitter funnel as the prompt — the task is
+  still live at that moment, so without the broadcast no event would retire
+  the card on non-answering surfaces, and a late answer would hit the
+  no-pending warn path and be dropped while the card's own surface paints
+  it "Answered". The expiry arm cannot race away an in-time answer: it
+  drains the answer channel before declaring the timeout and claims the
+  pending entry compare-and-delete style (mirroring the response handler's
+  own ownership gate), so a delivered answer WINS — it is returned to the
+  agent and the handler's effective-action broadcast is the one settlement
+  — while the empty-decision broadcast fires only from a still-unconsumed
+  entry: exactly one settlement per card for every interleaving.
+  The round-trip legs themselves keep their per-call ADR-063 budgets — only
+  the human wait between legs is charged to `input_timeout`. The executor's
+  generic per-tool-call ceiling (`timeouts.toolCallTimeout`, default 300s)
+  does NOT bound this wait: both watchdogs (`core/executor` and `core/e2s`)
+  exempt MCP-sourced calls by tool source, so `input_timeout` is the
+  operative bound of the human wait — without the exemption the 300s default
+  would sit below the documented 15m budget and fail a healthy wait at
+  minute five.
+- **Self-sufficiency.** No per-mode wiring: E2S, the verifier, and
+  subagents all dispatch through `ToolRegistry.Execute` → `mcp.Tool.Execute`
+  → `Server.CallTool` → the raw path → the seam, with the session ID
+  already in the caller's context.
+- **Degradation.** Silent mode (`security.autonomy_mode: "silent"` with the
+  `ask_user` sub-policy `disable`) fail-fasts the seam with the explicit
+  "mcp_input is not available in this mode" error — the same posture
+  ask_user itself takes. A nil injected callback (a headless embedder)
+  leaves the seam nil regardless of the enabled flag.
+- **Reconnect semantics.** A nil⇄non-nil seam flip (the `mcp.mrtr.enabled`
+  toggle riding a settings save into `ReconfigureMCP`) is reconnect-worthy
+  in fl1nt's `configChanged`; the round-trip budget normalizes through the
+  same resolver on both sides.
+
+### Tasks (`mcp.tasks`, Layer 2)
+
+A modern-era (2026-07-28+) server MAY answer a `tools/call` with a flat
+asynchronous task handle (SEP-2663) instead of a final result. The engine
+drives the task to its terminal state — observation-driven `tasks/get`
+polling at the server's advertised interval, `input_required` prompts
+reusing the MRTR elicitation seam (the same `mcp_input` cards, caps, and
+round-trip budget), a typed cancelled error, and cooperative `tasks/cancel`
+on context cancellation — all engine mechanics
+([fl1nt ADR-019](https://github.com/v0lka/fl1nt/blob/main/specs/decisions/019-mrtr-elicitation-raw-call-path.md)).
+c0wrk's half ([ADR-152](../../decisions/152-mcp-tasks.md)):
+
+- **Wiring (pure data, no host seam).** `backend/configadapter.go` resolves
+  the section into `core.BuilderTasksConfig{Enabled, Timeout}`;
+  `configToGatewayConfig` projects BOTH onto EVERY `mcp.ServerEntry`
+  (`TasksEnabled`, `TaskTimeout`) — c0wrk exposes no per-server task
+  override: one master switch, one budget (the MRTR posture). The budget is resolved at the
+  `ToBuilderConfig` boundary (`ResolveTaskTimeout`, 30m default) before it
+  travels, so an entry never carries the engine's raw zero fallback (fl1nt
+  answers a zero `TaskTimeout` with its own 60s `defaultMCPTimeout` — the
+  safety net for a hand-built `BuilderConfig`'s raw zero, unreachable from
+  c0wrk's wiring).
+- **The budget owns the machine time, never the human time.**
+  `mcp.tasks.timeout` bounds the OVERALL lifetime of one task — the polling
+  loop, its interval waits, and every `tasks/get`/`tasks/update`/
+  `tasks/cancel` leg together; the human wait for an `input_required` prompt
+  between legs stays `mcp.mrtr.input_timeout`'s own budget. Unlike
+  `call_timeout` it does NOT inherit the per-server handshake `timeout` —
+  a task legitimately outlives a handshake bound. Expiry is a typed timeout
+  error that does not grow the unhealthy streak.
+- **The kill-switch is a wire-form contract.** `mcp.tasks.enabled: false`
+  leaves the extension undeclared (the per-request
+  `_meta.clientCapabilities.extensions` entry is its single handshake
+  point): a task server then answers the spec's JSON-RPC **-32021**
+  (`MISSING_REQUIRED_CLIENT_CAPABILITY`, naming the undeclared extension),
+  which maps to a typed clean error; a spec-violating server that returns a
+  task handle anyway fails with the engine's clean capability-contract
+  error. Either way: a clean error tool result — no hang, no retry loop, no
+  unhealthy mark. The raw path itself stays active while `mcp.mrtr.enabled`
+  is on (the elicitation seam), so the disabled state is observable on the
+  wire as "elicitations declared, tasks not".
+- **Cooperative cancellation is structural.** The executor's tool-call
+  watchdog (`core/executor/tool_watchdog.go`, mirrored in E2S) runs every
+  tool call on a context derived from the run context and cancels it on
+  every abandon arm — UI Stop (`Manager.CancelTask` → `session.cancel()`),
+  UI Pause (the universal pause signal observed by the 250 ms watchdog
+  poll; the deferred `cancelCall()` dismisses the in-flight call), and the
+  tool-call timeout ceiling (host-native tools only: MCP-sourced calls are
+  ceiling-exempt by tool source — the engine's own per-leg/elicitation/task
+  budgets bound them, and the 300s default sits below the documented 15m/30m
+  budgets). That derived context is the context the fl1nt
+  tool chain threads into `runTask`, whose `ctx.Done` arm fires the engine's
+  best-effort `tasks/cancel` and fails the call with the caller's context
+  error (mapped to the cooperative pause checkpoint by
+  `pauseManifestedAsCancel`). No task-specific cancellation code exists in
+  c0wrk — the existing chain covers every arm.
+- **Reconnect semantics.** fl1nt's `configChanged` diffs `TasksEnabled` and
+  the resolved `TaskTimeout` (the same normalization `Server.Connect`
+  applies), so an effective flip of either knob riding a settings save into
+  `ReconfigureMCP` reconnects the affected servers while an equivalent
+  no-op edit does not churn the connection.
 
 ## Configuration
 
@@ -84,15 +260,43 @@ mcp:
       url: "http://localhost:8080/mcp"
       headers:
         Authorization: "Bearer ${MCP_TOKEN}"
+
+  # MRTR elicitation (default on; see the MRTR section and ADR-151)
+  mrtr:
+    enabled: true
+    input_timeout: "15m"
+    max_round_trips: 3
+
+  # Asynchronous tasks (default on; see the Tasks section and ADR-152)
+  tasks:
+    enabled: true
+    timeout: "30m"
 ```
 
 Env vars are expanded as `${VAR}`. Transport types (stdio/http), schema sanitization, and server connection behavior are engine concerns — see [the fl1nt mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md).
+
+### MRTR elicitation knobs (`mcp.mrtr`)
+
+Three keys gate and bound the elicitation channel ([ADR-151](../../decisions/151-mrtr-elicitation-hitl.md)):
+
+- `enabled` — the master switch (default **true**; an absent section resolves on). `false` keeps Layer-1 behavior: no elicitation capability is declared, and an `input_required` result fails with the clean missing-handler error.
+- `input_timeout` — a Go duration string bounding the human wait for ONE elicitation answer. Default **15m**; bounds **[1s, 24h]** (`core/mcpinput`). Invalid values fail soft at load (warned, default applied) and are refused at save. Resolved once by the desktop bridge at startup (`desktop/startup.go`) and captured in the elicitation closure — the section is config-file-only (no settings-UI surface), so a change applies at the next app start, unlike `enabled`/`max_round_trips`, which ride the live gateway reconfigure.
+- `max_round_trips` — bounds the elicitation round-trips one `tools/call` may take before failing with "exceeded the elicitation round-trip budget". Default **3**; bounds **[1, 10]** — the same ceiling the fl1nt engine clamps.
+
+### Task channel knobs (`mcp.tasks`)
+
+Two keys gate and bound the asynchronous task channel ([ADR-152](../../decisions/152-mcp-tasks.md)):
+
+- `enabled` — the master switch (default **true**; an absent section resolves on). `false` leaves the tasks extension undeclared on the wire: task-serving servers answer the spec's **-32021** (`MISSING_REQUIRED_CLIENT_CAPABILITY`) — a clean mapped error — and a task handle returned anyway fails with the clean capability-contract error. No hang, no unhealthy mark.
+- `timeout` — a Go duration string bounding the OVERALL lifetime of ONE task (the polling loop and every task leg together; the human `input_required` wait is `mcp.mrtr.input_timeout`'s budget, never charged here). Default **30m**; bounds **[1m, 24h]** (`core/mcpinput`). Invalid values fail soft at load (warned, default applied) and are refused at save.
+
+Both knobs are global — projected onto every server entry (`ServerEntry.TasksEnabled` / `ServerEntry.TaskTimeout`); there is no per-server override.
 
 ### Per-server timeouts
 
 Each server entry accepts two optional duration keys (Go duration strings — a unit suffix is required, e.g. `60s`, `2m`, `500ms`; [ADR-063](../../decisions/063-mcp-tool-timeouts.md)):
 
-- `timeout` — bounds the server's **initialization handshake** (`initialize` + `tools/list`) and is the **default bound for every `tools/call`** on that server. Default **60s**.
+- `timeout` — bounds the server's **initialization handshake** (era negotiation + `tools/list`; the `server/discover` probe runs inside the same handshake-bounded `Initialize`, so a server that holds every request spends at most twice the bound before `Connect` fails) and is the **default bound for every `tools/call`** on that server. Default **60s**.
 - `call_timeout` — optional **per-call override** for a single `tools/call`; unset inherits `timeout`, so a per-call wire timeout is always in effect.
 
 A key that is omitted, empty, unparseable, or non-positive resolves to its fallback: `timeout` to the built-in **60s** default, and `call_timeout` to the resolved `timeout` (so a bad `call_timeout` under `timeout: 5m` yields 5m, not 60s; 60s only when `timeout` is itself unset). The UI save path rejects an invalid value up front; on the load path a bad value **fails soft** to that fallback with a load warning — surfaced through the config load-warnings channel (`configLoadErrors`) and logged at WARN — so it never prevents the server from starting. The resolved bounds are captured at connect time, so editing a timeout re-applies it by reconnecting that server (a timeout-only change is reconnect-worthy). The bound mechanics and the unhealthy flag are engine concerns — see [the fl1nt mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md).
@@ -245,9 +449,17 @@ unchanged and still applies **on top** of the server gate.
 - MCP tools default to `PolicyUserConfirm` (never auto-execute untrusted external tools)
 - All MCP tools are untrusted (`IsUntrusted()` returns `true`)
 - `ReconfigureMCP()` is atomic: old servers stopped before new ones started
-- Every MCP server has a bounded initialization handshake (`initialize` + `tools/list`) and a bounded per-call wire timeout; both default to 60s, and an unset `call_timeout` inherits `timeout` — a server never operates with an unbounded handshake or call
+- Every MCP server has a bounded initialization handshake (era negotiation + `tools/list`) and a bounded per-call wire timeout; both default to 60s, and an unset `call_timeout` inherits `timeout` — a server never operates with an unbounded handshake or call
 - A server is marked `Unhealthy` after **3 consecutive** `tools/call` timeouts; the mark is advisory and never disconnects the server (a timeout does not kill or close the connection), and a clean call clears it
 - Timeout errors surface to the agent loop as a typed error (never swallowed); the server stays connected
+- A server speaks the wire era its negotiated protocol revision implies — `2026-07-28` and later use the stateless core, earlier revisions keep the initialize handshake — with the era negotiated per connection by the engine and no c0wrk-side per-era configuration
+- The negotiated revision reaches the frontend through `GetMCPStatus` as the optional `protocol_version` field of the embedded `ServerStatus`: `Server.Status()` fills it from the live connection, every close path resets it, and a never-connected entry omits it
+- A tool result of `input_required` resolves through the MRTR loop when `mcp.mrtr.enabled` is on (the default): the host elicitation seam is installed on the gateway, the server's form-mode question surfaces as a pending `mcp_input` action bounded by `mcp.mrtr.input_timeout`, and the retry budget is `mcp.mrtr.max_round_trips` (default 3, ceiling 10). With the switch off — or no host callback injected — the Layer-1 contract holds: the call fails as a tool error naming the missing round-trip handler, never a prompt surfaced, never an unhealthy mark
+- The elicitation payload is untrusted server input: fl1nt's caps (≤8 questions, message ≤8KiB, schema ≤64KiB, form-mode only, schema required) validate BEFORE the host seam is called, and the answer path (hitlwire) rejects unknown actions, accept-without-content, and accept content that is not valid JSON or exceeds the 64KiB cap (`hitlwire.MaxAnswerContentBytes`, mirroring the engine's schema cap — the response event rides the network-reachable web-inbound whitelist) at the parse boundary — a malformed response never consumes the pending card
+- In the silent posture with the `ask_user` sub-policy `disable`, the elicitation seam fail-fasts with the explicit "mcp_input is not available in this mode" error — an unattended run never blocks on a server's question
+- A `task`-shaped `tools/call` result is driven to its terminal state only when `mcp.tasks.enabled` (the default) declared the tasks extension on the wire; with the switch off the extension is never declared, a task server's **-32021** answer surfaces as the typed `MISSING_REQUIRED_CLIENT_CAPABILITY` error, and a task handle returned without the declaration fails with the clean capability-contract error — never a hang, never a silent drop, never an unhealthy mark
+- One task's OVERALL lifetime is bounded by `mcp.tasks.timeout` (default 30m, bounds [1m, 24h] from `core/mcpinput`; load fail-soft, save fail-closed) — the polling loop and every task leg together, while the human `input_required` wait between legs stays `mcp.mrtr.input_timeout`'s own budget; the task budget never inherits a per-server handshake or call bound, and its expiry does not grow the unhealthy streak
+- Session pause and stop reach every in-flight task cooperatively: the executor's tool-call watchdog cancels the derived tool-call context (Stop via `session.cancel()`, Pause via the pause-signal poll's deferred dismiss), and that context is the one the engine's task loop observes to send its best-effort `tasks/cancel` — no task-specific cancellation path exists in c0wrk
 - A server is never dialed only when **both** of its context slots are `disabled`: it never appears in `mcp.GatewayConfig`, so the gateway neither spawns its process nor opens its connection — at startup and on every reconfigure alike; a single-context-disabled server stays dialed for its other context and is gated only in the disabling one
 - An unrecognized capability mode value never prevents a server from starting: the load path resets it to `auto` with a warning (and a legacy `mcp.servers.<name>.mode` migrates into `capabilities.mcp.<name>` at load), and the save path rejects it up front
 - A task's allowed MCP set is `auto ∪ (manual ∩ mentioned)` evaluated in the session's context, carried as the **gated complement** — a server absent from the mode map (gateway-only or added mid-task) stays allowed
@@ -260,6 +472,11 @@ unchanged and still applies **on top** of the server gate.
 ## Related Specs
 
 - [fl1nt mcp-gateway](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md) — canonical Gateway/Server/mcp.Tool lifecycle, transports, schema sanitization
+- [fl1nt ADR-018](https://github.com/v0lka/fl1nt/blob/main/specs/decisions/018-mcp-go-v1-protocol-2026-07-28.md) — the engine-side mcp-go v1.8.0 bump: era negotiation, wire decoration, the unwired MRTR seam
+- [fl1nt ADR-019](https://github.com/v0lka/fl1nt/blob/main/specs/decisions/019-mrtr-elicitation-raw-call-path.md) — the engine-side raw `tools/call` MRTR loop, caps, budgets and the host seam this wiring bridges (its tasks block: the SEP-2663 polling loop, budgets, cooperative cancellation, the capability contract)
+- [ADR-150](../../decisions/150-mcp-2026-07-28-layered-adoption.md) — the layered adoption decision: Layer 1 (the wire) now, Layer 2 waves each with its own ADR — MRTR→HITL (ADR-151) and tasks (ADR-152) landed in the same change set, while cache hints and the SSE-fallback removal remain future work
+- [ADR-151](../../decisions/151-mrtr-elicitation-hitl.md) — the MRTR→HITL wiring: the mcp_input action, the builder-owned seam, the wait/retry budgets, the silent-mode degradation, the untrusted-channel controls
+- [ADR-152](../../decisions/152-mcp-tasks.md) — the tasks-channel wiring: the `mcp.tasks` kill-switch and budget, the pure-data projection onto every server entry, the verified cooperative-cancellation chain
 - [ADR-084](../../decisions/084-per-capability-chat-code-activation-modes.md) — the per-context capability-mode decision governing the modes this page documents
 - [ADR-077](../../decisions/077-explicit-mcp-server-mentions.md) — the superseded single-mode decision; its mention grammar, task-scoped mention durability, and gated-complement mechanics carry over unchanged
 - [ADR-063](../../decisions/063-mcp-tool-timeouts.md) — the per-server `timeout` / `call_timeout` decision and its unhealthy-mark policy

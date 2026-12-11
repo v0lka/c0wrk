@@ -49,6 +49,12 @@ func (b *OrchestratorBuilder) ReconfigureMCP(ctx context.Context, cfg *BuilderCo
 	// or replacing — the gateway then would resurrect servers nothing stops.
 	b.mu.RLock()
 	mcpCfg.HTTPClient = b.proxyClient
+	// Builder-owned elicitation seam, gated by the MRTR enabled flag riding
+	// the reconfigured cfg — the same snapshot rule runMCPInit applies, so
+	// the initial gateway and every reconfigure agree on the seam; fl1nt's
+	// configChanged treats the resulting nil⇄non-nil flip as
+	// reconnect-worthy (applyElicitationSeam).
+	b.applyElicitationSeam(&mcpCfg, cfg)
 	gw := b.gateway
 	stopping = b.mcpStopping
 	b.mu.RUnlock()
@@ -167,6 +173,22 @@ func mcpServerModesFromConfig(cfg *BuilderConfig) map[string]CapabilityModes {
 	return modes
 }
 
+// applyElicitationSeam attaches the builder-owned elicitation seam to one
+// gateway config, gated by the MRTR enabled flag: the func is nil (Layer-1
+// behavior — an input_required result fails with "no elicitation handler
+// configured") unless mcp.mrtr.enabled armed it AND a host callback was
+// injected at construction. Callers hold b.mu (RLock suffices — the field is
+// write-once at construction). The round-trip budget is carried by
+// configToGatewayConfig (pure data). See
+// specs/decisions/151-mrtr-elicitation-hitl.md.
+func (b *OrchestratorBuilder) applyElicitationSeam(mcpCfg *mcp.GatewayConfig, cfg *BuilderConfig) {
+	if !cfg.MCP.MRTR.Enabled {
+		mcpCfg.ElicitationFunc = nil
+		return
+	}
+	mcpCfg.ElicitationFunc = b.elicitationFunc
+}
+
 // configToGatewayConfig converts BuilderConfig to MCP GatewayConfig.
 func configToGatewayConfig(cfg *BuilderConfig) mcp.GatewayConfig {
 	entries := make(map[string]mcp.ServerEntry, len(cfg.MCP.Servers))
@@ -188,10 +210,24 @@ func configToGatewayConfig(cfg *BuilderConfig) mcp.GatewayConfig {
 			WorkDir:     srv.WorkDir,
 			Timeout:     srv.Timeout,
 			CallTimeout: srv.CallTimeout,
+			// The task channel (mcp.tasks, SEP-2663) is a global knob
+			// projected onto every entry: the extension declaration and the
+			// overall task budget are per-server in fl1nt, but c0wrk exposes
+			// no per-server task override — one master switch, one budget
+			// (fl1nt's configChanged diffs both, so an effective flip is
+			// reconnect-worthy). See specs/decisions/152-mcp-tasks.md.
+			TasksEnabled: cfg.MCP.Tasks.Enabled,
+			TaskTimeout:  cfg.MCP.Tasks.Timeout,
 		}
 	}
 	return mcp.GatewayConfig{
 		Servers:        entries,
 		DefaultWorkDir: cfg.MCP.DefaultWorkDir,
+		// The round-trip budget rides the data conversion (fl1nt resolves
+		// unset/negative to 3 and clamps above 10 — the same figures
+		// core/mcpinput pins). The ElicitationFunc itself is builder-owned
+		// (a function cannot travel through this data-only conversion) and
+		// is attached by the callers' seam snapshot.
+		ElicitationMaxRoundTrips: cfg.MCP.MRTR.MaxRoundTrips,
 	}
 }

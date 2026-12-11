@@ -512,6 +512,19 @@ func (r *ToolRegistry) SilentMode() SilentModeState {
 	return r.silentMode
 }
 
+// AskUserDisabled reports whether the agent may block on a user question in
+// the current posture: autonomy mode "silent" AND the ask_user sub-policy
+// "disable" (the default). It governs both the ask_user tool (nil-callback
+// re-registration, reconcileAskUser) and the MRTR elicitation seam's
+// fail-fast degradation — the two user-question channels share the one
+// sub-policy so an unattended posture silences both coherently
+// (specs/decisions/151-mrtr-elicitation-hitl.md).
+func (r *ToolRegistry) AskUserDisabled() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.autonomyMode == AutonomyModeSilent && r.silentMode.AskUser == SilentAskUserDisable
+}
+
 // GroupPolicies returns a copy of the current group→policy map.
 func (r *ToolRegistry) GroupPolicies() map[sdktools.ToolGroup]sdktools.ToolPolicy {
 	r.mu.RLock()

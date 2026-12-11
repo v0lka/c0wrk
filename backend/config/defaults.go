@@ -74,6 +74,26 @@ func ApplyDefaults(cfg *Config) {
 		cfg.LogLevel = "INFO"
 	}
 
+	// mcp.mrtr master switch: ON by default (the MRTR elicitation channel
+	// is the documented default posture — ADR-151); seeded explicitly so a
+	// saved config carries the switch a user can flip. input_timeout /
+	// max_round_trips stay unset (the resolvers answer the defaults at
+	// consumption, mirroring the MCP per-server timeout contract).
+	if cfg.MCP.MRTR.Enabled == nil {
+		enabled := true
+		cfg.MCP.MRTR.Enabled = &enabled
+	}
+
+	// mcp.tasks master switch: ON by default (the asynchronous task
+	// channel is the documented default posture — ADR-152); seeded
+	// explicitly so a saved config carries the switch a user can flip.
+	// timeout stays unset (the resolver answers the default at
+	// consumption, mirroring the mcp.mrtr contract).
+	if cfg.MCP.Tasks.Enabled == nil {
+		tasksEnabled := true
+		cfg.MCP.Tasks.Enabled = &tasksEnabled
+	}
+
 	// Skills discovery defaults (nil => apply defaults; empty slice => user
 	// explicitly opted out of base dirs, keep it empty).
 	if cfg.Skills.Dirs == nil {

@@ -14,6 +14,7 @@ import { PlanStepBlock } from './PlanStepBlock'
 import { SubAgentBlock } from './SubAgentBlock'
 import { ToolConfirmation } from './ToolConfirmation'
 import { AskUserPanel } from './AskUserPanel'
+import { MCPInputPanel } from './MCPInputPanel'
 import { ResumeActionPanel } from './ResumeActionPanel'
 import { StepLimitPrompt } from './StepLimitPrompt'
 import { ErrorBlock } from './ErrorBlock'
@@ -76,6 +77,7 @@ const renderers: Record<DisplayItemKind, ItemRenderer> = {
   tool: ToolCard as ItemRenderer,
   tool_confirm: ToolConfirmation as ItemRenderer,
   ask_user: AskUserPanel as ItemRenderer,
+  mcp_input: MCPInputPanel as ItemRenderer,
   step_limit: StepLimitPrompt as ItemRenderer,
   resume_action: ResumeActionPanel as ItemRenderer,
   error: ErrorBlock as ItemRenderer,

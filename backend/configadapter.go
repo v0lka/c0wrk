@@ -329,6 +329,25 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 		},
 		MCP: core.BuilderMCPConfig{
 			Servers: mcpServers,
+			MRTR: core.BuilderMRTRConfig{
+				// The master switch resolves the nil-as-true default here
+				// (the builder layer sees a plain bool); max_round_trips
+				// resolves through the shared core/mcpinput limits so both
+				// layers agree by construction. input_timeout is NOT carried
+				// on the builder data path — the desktop host bridge resolves
+				// it once at startup and binds it in the elicitation closure
+				// (a host-owned budget, ADR-151 decision 3).
+				Enabled:       cfg.MCP.MRTR.MRTREnabled(),
+				MaxRoundTrips: config.ResolveMRTRMaxRoundTrips(cfg.MCP.MRTR),
+			},
+			Tasks: core.BuilderTasksConfig{
+				// The master switch resolves the nil-as-true default here
+				// (the builder layer sees a plain bool); the timeout
+				// resolves through the shared core/mcpinput limits so both
+				// layers agree by construction (mcp.mrtr's contract).
+				Enabled: cfg.MCP.Tasks.TasksEnabled(),
+				Timeout: config.ResolveTaskTimeout(cfg.MCP.Tasks),
+			},
 		},
 		// Capability modes for the skill/agent catalogs are carried verbatim
 		// from capabilities.skills / capabilities.agents — the same contract

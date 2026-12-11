@@ -72,6 +72,11 @@ function hasOpenRadixPopupInside(viewer: HTMLElement): boolean {
  *  - a `focusin` on the document root while a viewer-anchored popup is open
  *    (Radix restores focus to the trigger a tick later; the root focus is a
  *    transient artefact of closing the popup).
+ *
+ * Modal Dialog portals are NOT resolved here — the handler classifies
+ * dialog-layer events (see `isInsideDialogLayer`) BEFORE calling this
+ * function, since a controlled dialog has no DOM link back to its opener
+ * and its full-screen overlay covers the viewer's own region.
  */
 export function isInsideViewer(target: Node, viewer: HTMLElement, event?: Event): boolean {
   if (viewer.contains(target)) return true
@@ -102,6 +107,45 @@ export function isInsideViewer(target: Node, viewer: HTMLElement, event?: Event)
 }
 
 /**
+ * Whether a node sits inside a mounted modal Radix Dialog layer: the dialog
+ * content (`role="dialog"`) or overlay (`data-slot="dialog-overlay"`), plus
+ * any popper portal (dropdown menu / select) whose trigger lives inside that
+ * layer. A Dialog portals its content and overlay as direct children of
+ * `document.body` — no `[data-radix-popper-content-wrapper]`, and no trigger
+ * to walk back to: the Git History dialogs (tag / hard-reset, the branch
+ * picker) are controlled from state, so no `DialogTrigger`/`aria-controls`
+ * pair exists that could tie the layer to its opener inside the viewer. The
+ * layer is therefore recognized by itself.
+ *
+ * The match is deliberately data-state-agnostic. Radix unmounts closed
+ * dialogs, so a `data-state="closed"` node exists only during the exit
+ * animation — a layer still covering the app while unmounting, whose events
+ * must keep the suspension (a habitual double-click on the backdrop lands
+ * the second pointerdown on exactly that node).
+ *
+ * Radix Popover content also carries `role="dialog"` and is intentionally
+ * matched: a popover anchored outside the viewer cannot be open while the
+ * floating viewer is up (its opening pointerdown/focusin already collapsed
+ * the panel), and one anchored inside the viewer merely suspends instead of
+ * arming the focus guard — Radix restores focus to the viewer-side trigger
+ * on close, which re-arms it, so the net collapse behavior is unchanged.
+ */
+export function isInsideDialogLayer(target: Node): boolean {
+  const element = target instanceof Element ? target : (target?.parentElement ?? null)
+  if (element === null) return false
+  if (
+    element.closest('[role="dialog"]') !== null ||
+    element.closest('[data-slot="dialog-overlay"]') !== null
+  ) {
+    return true
+  }
+  // A dropdown/select opened from a control INSIDE the dialog portals to
+  // document.body, outside the content subtree — walk it back to its trigger.
+  const trigger = resolveRadixPortalTrigger(target)
+  return trigger !== null && trigger.closest('[role="dialog"]') !== null
+}
+
+/**
  * Create the document-level handler that collapses the floating (unpinned)
  * viewer when the user works outside it: any outside pointerdown always
  * collapses, and an outside focusin collapses only once the viewer has
@@ -119,6 +163,18 @@ export function isInsideViewer(target: Node, viewer: HTMLElement, event?: Event)
  * an exit from the viewer, so it is ignored until the user actually interacts
  * with the viewer and then moves focus away.
  *
+ * While a mounted modal Dialog layer is seen, the collapse is suspended: the
+ * dialog swallows the app behind it (its auto-focused portal content is a
+ * `document.body` child, i.e. "outside" the viewer for every check above),
+ * and unmounting the focused content on close drops focus onto the document
+ * root — consumed once, because it is a transient artefact of the close, not
+ * the user moving to another surface. A dialog opened from outside the
+ * viewer has already collapsed it via the outside pointerdown or focusin
+ * that opened it, so the suspension only ever protects dialogs whose opener
+ * lives inside the viewer (e.g. a context-menu item on the Git History
+ * page). Dialog events do not arm the focus guard — dialog interaction is
+ * not viewer interaction.
+ *
  * A fresh handler starts with `viewerHadFocus` false: AppLayout recreates it
  * every time the viewer re-expands (the effect depends on `floating`).
  */
@@ -127,14 +183,36 @@ export function createFloatingViewerOutsideHandler(
   collapseViewer: () => void,
 ): (event: Event) => void {
   let viewerHadFocus = false
+  let dialogLayerActive = false
   return (event: Event) => {
     const viewer = getViewer()
     const target = event.target as Node | null
     if (!viewer || !target) return
+    // Dialog-layer events are classified BEFORE the viewer heuristics: the
+    // dialog's full-screen overlay covers the floating panel's region too,
+    // so a pointerdown on it whose point lands over the viewer rect is still
+    // a dialog event, not the user aiming at the viewer — the coordinate
+    // heuristic in isInsideViewer would misread it. Interacting with the
+    // dialog is not interacting with the viewer, either: dialog events
+    // neither arm the focus guard nor keep the panel as "holding focus".
+    if (isInsideDialogLayer(target)) {
+      dialogLayerActive = true
+      return
+    }
     if (isInsideViewer(target, viewer, event)) {
       // Any pointer/focus interaction inside the viewer (or its anchored
-      // popups) marks it as holding focus from here on.
+      // popups) marks it as holding focus from here on, and ends any dialog
+      // suspension — the user is back in the viewer.
       viewerHadFocus = true
+      dialogLayerActive = false
+      return
+    }
+    // Root focus right after a dialog layer was active: unmounting the
+    // focused dialog content drops focus onto the document root — a one-shot
+    // transient artefact of the close, not the user moving to another
+    // surface. (The popper twin of this check lives in `isInsideViewer`.)
+    if (event.type === 'focusin' && isDocumentRoot(target) && dialogLayerActive) {
+      dialogLayerActive = false
       return
     }
     if (event.type === 'focusin' && !viewerHadFocus) return

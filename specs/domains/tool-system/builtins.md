@@ -242,7 +242,7 @@ Non-truncation tool limits:
 | `ShellBlocklist`             | shell-exec (`bash_exec`/`posh_exec`) | [] (user-authored regex patterns, empty by default — ADR-052) |
 | `WebSearchLimits.MaxResults` | web_search                | 5                   |
 | `GlobLimits` (`toolLimits.globMaxEntries` / `globMaxResults`, `timeouts.globTimeout`) | `glob` walk bounds (entries / results / wall-clock) | 500000 / 10000 / 30s (each `0` = disabled) |
-| `ToolCallTimeout` (`timeouts.toolCallTimeout`) | per-tool-call ceiling, applied to the main, every subagent, and the E2S executor | 300s (`0` = disabled) |
+| `ToolCallTimeout` (`timeouts.toolCallTimeout`) | per-tool-call ceiling, applied to the main, every subagent, and the E2S executor (MCP-sourced calls are exempt by tool source — the MCP engine's own per-leg/elicitation/task budgets bound them; see [mcp-gateway.md](mcp-gateway.md)) | 300s (`0` = disabled) |
 
 The per-tool-call ceiling bounds a single tool call's **execution**. A
 user-confirmation wait (the `user_confirm` group policy gate, which blocks

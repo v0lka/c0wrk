@@ -551,6 +551,70 @@ type BuilderSearchConfig struct {
 type BuilderMCPConfig struct {
 	Servers        map[string]BuilderMCPServer
 	DefaultWorkDir string
+
+	// MRTR configures the multi round-trip elicitation channel
+	// (mcp.mrtr, SEP-2322): Enabled gates the elicitation seam the
+	// ElicitationFunc carrier (the builder field) installs on the gateway;
+	// disabled keeps Layer-1 behavior — the raw tools/call path stays dark
+	// unless a server needs tasks, and an input_required result fails with
+	// "no elicitation handler configured". MaxRoundTrips is the retry budget
+	// the gateway consumes (projected into GatewayConfig.
+	// ElicitationMaxRoundTrips); the host-side wait budget
+	// (mcp.mrtr.input_timeout) is deliberately NOT carried here — the
+	// desktop host bridge resolves it once at startup and binds it in the
+	// elicitation closure (the same host-ownership rule as the
+	// ElicitationFunc seam itself: a host budget, not data-path data). See
+	// specs/decisions/151-mrtr-elicitation-hitl.md.
+	MRTR BuilderMRTRConfig
+
+	// Tasks configures the asynchronous task channel (mcp.tasks,
+	// SEP-2663): Enabled declares the tasks extension on every server
+	// entry the gateway consumes; disabled keeps the extension undeclared
+	// — a task-shaped result then fails with the clean capability-contract
+	// error. Timeout is the overall per-task budget (polling + every task
+	// leg; the elicitation wait is MRTR's own). See
+	// specs/decisions/152-mcp-tasks.md.
+	Tasks BuilderTasksConfig
+}
+
+// BuilderMRTRConfig is the mcp.mrtr section of BuilderMCPConfig. The
+// ElicitationFunc itself is a builder-owned seam (a function cannot travel
+// through the data-only BuilderConfig conversions) — the enabled flag here
+// selects whether that seam is installed on the gateway.
+type BuilderMRTRConfig struct {
+	// Enabled installs the elicitation seam on the MCP gateway (the raw
+	// tools/call path with the MRTR loop). False = Layer-1 behavior.
+	Enabled bool
+
+	// MaxRoundTrips bounds the elicitation round-trips one tools/call may
+	// take on the raw path. Zero or negative selects the default (3); the
+	// value is bounded by core/mcpinput limits (mirrors the fl1nt ceiling).
+	MaxRoundTrips int
+}
+
+// BuilderTasksConfig is the mcp.tasks section of BuilderMCPConfig: pure data
+// (unlike the MRTR elicitation seam, tasks need no host callback — the
+// polling loop and the cooperative cancellation live in the fl1nt engine).
+type BuilderTasksConfig struct {
+	// Enabled declares the tasks extension on every server entry
+	// (ServerEntry.TasksEnabled): with the gate on, a task-shaped
+	// tools/call result is driven to its terminal state by the engine's
+	// task loop; false keeps the extension undeclared and a task result
+	// fails with the clean capability-contract error.
+	Enabled bool
+
+	// Timeout bounds the OVERALL lifetime of one task on every server
+	// entry (ServerEntry.TaskTimeout) — the polling loop and every
+	// tasks/get / tasks/update / tasks/cancel leg together; the human
+	// elicitation wait between them is the MRTR input timeout's own
+	// budget. Zero or negative travels VERBATIM through this pure-data
+	// layer: the backend adapter resolves the default (30m,
+	// config.ResolveTaskTimeout / mcpinput.DefaultTaskTimeout) before a
+	// production BuilderConfig is built, and a hand-built zero falls to
+	// fl1nt's own 60s fallback (resolveTaskTimeout) — resolve it before
+	// construction. The configured value is bounded by core/mcpinput
+	// limits.
+	Timeout time.Duration
 }
 
 // CapabilityModes is one capability entry's activation modes per execution

@@ -262,7 +262,7 @@ export function groupMessages(messages: ChatMessageUI[], workUnitStatus?: Record
       }
       case 'tool_call': handleToolCall(msg, meta, planStepId, stepIndexMap, toolItemsByKey, pendingResults, pushItem, toolItemById); break
       case 'tool_result': handleToolResult(meta, toolItemsByKey, pendingResults); break
-      case 'tool_confirm': case 'ask_user': case 'task_failed_resumable': case 'step_limit': case 'plan_review': case 'goal_proposal': case 'goal_suggestion':
+      case 'tool_confirm': case 'ask_user': case 'mcp_input': case 'task_failed_resumable': case 'step_limit': case 'plan_review': case 'goal_proposal': case 'goal_suggestion':
         handleActionMessage(msg, meta, items, activeActions, toolItemById); break
       case 'context_compaction': {
         const bp = (meta?.before_percent as number) ?? 0

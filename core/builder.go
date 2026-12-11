@@ -128,9 +128,25 @@ type OrchestratorBuilder struct {
 	// (SetSubscriptionTokenSource); without it cached routers run signed-out. Guarded by b.mu.
 	subscriptionAuth BuilderSubscriptionAuthConfig
 
+	// providerKeyResolver: builder-level provider-credential seam (SetProviderKeyResolver)
+	// — the per-request source static-key router entries follow, so a Settings key change
+	// reaches routers this builder already built, live sessions included. nil = build-time
+	// keys ride unchanged. Guarded by b.mu.
+	providerKeyResolver ProviderKeyResolver
+
 	// askUserFunc is the ask_user callback supplied at construction, retained so a runtime
 	// silent-mode toggle can re-register live/nil (reconcileAskUser) without a restart.
 	askUserFunc tools.AskUserFunc
+
+	// elicitationFunc is the MRTR elicitation seam supplied at construction
+	// (the desktop mcp_input bridge, already wrapped with the silent-mode
+	// fail-fast gate). Builder-owned rather than BuilderConfig-carried
+	// because a function cannot travel through the data-only config→builder
+	// conversions — the gateway snapshot reads it under b.mu in runMCPInit
+	// and ReconfigureMCP, gated by cfg.MCP.MRTR.Enabled (the fl1nt gateway
+	// treats a nil⇄non-nil seam flip as reconnect-worthy). Guarded by b.mu;
+	// never mutated after construction.
+	elicitationFunc mcp.ElicitationFunc
 
 	// reasoningEffort is the cached profile seed (applyModelProfilesPresets); per-request
 	// overrides flow through HandleOptions.ReasoningEffort → Orchestrator.SetReasoningEffort.
@@ -184,7 +200,7 @@ func (b *OrchestratorBuilder) asyncRunner() func(func()) {
 // NewOrchestratorBuilder creates the shared infrastructure (tool registry, built-in
 // tools, MCP gateway, LLM router, tool judge) from cfg; runtime changes go through the
 // Rebuild*/Reconfigure* methods (gateway/router init async, specs/domains/llm-providers.md).
-func NewOrchestratorBuilder(cfg *BuilderConfig, askUserFunc tools.AskUserFunc, planApprovalFunc tools.ApprovalFunc, logger *slog.Logger) (*OrchestratorBuilder, error) {
+func NewOrchestratorBuilder(cfg *BuilderConfig, askUserFunc tools.AskUserFunc, planApprovalFunc tools.ApprovalFunc, elicitationFunc mcp.ElicitationFunc, logger *slog.Logger) (*OrchestratorBuilder, error) {
 	// Defensive default: no-op expander so downstream callers (proxy/MCP/LLM
 	// config) never see a nil function pointer; the backend supplies the real one.
 	if cfg.ExpandEnvVars == nil {
@@ -228,9 +244,15 @@ func NewOrchestratorBuilder(cfg *BuilderConfig, askUserFunc tools.AskUserFunc, p
 	toolsCfg.HTTPClient = b.proxyClient
 	toolsCfg.Logger = logger
 	b.askUserFunc = askUserFunc
+	// The elicitation seam is wrapped BEFORE the gateway snapshot: the
+	// silent-mode gate must sit between the raw desktop bridge and fl1nt,
+	// and the registry it consults exists only after the tool-registration
+	// block below — so the wrap happens right after it (see
+	// wrapElicitationSilentGate).
 	if err := tools.RegisterBuiltinTools(b.registry, toolsCfg); err != nil {
 		return nil, fmt.Errorf("registering built-in tools: %w", err)
 	}
+	b.elicitationFunc = b.wrapElicitationSilentGate(elicitationFunc)
 
 	// 1a. read_skill_resource resolves over the skills activated on the current request
 	// (ActiveSkills); per-session SkillManagers are lazy in Build, so local dirs don't race.
@@ -279,6 +301,13 @@ func (b *OrchestratorBuilder) runMCPInit(cfg *BuilderConfig) {
 	// RebuildProxy past waitReady may write b.proxyClient concurrently.
 	b.mu.RLock()
 	mcpCfg.HTTPClient = b.proxyClient
+	// The elicitation seam is builder-owned (set at construction, before this
+	// goroutine starts) and snapshotted in the same critical section as the
+	// proxy client so a concurrent reader never observes a torn pair; the
+	// MRTR enabled flag rides the config — the settings-save path flips it
+	// through ReconfigureMCP, where fl1nt treats the nil⇄non-nil seam flip
+	// as reconnect-worthy (applyElicitationSeam).
+	b.applyElicitationSeam(&mcpCfg, cfg)
 	b.mu.RUnlock()
 	gw, err := mcp.StartGateway(ctx, mcpCfg, b.registry.ToolRegistry, cfg.ExpandEnvVars, b.logger)
 	if err != nil {
@@ -1953,6 +1982,7 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	if err := ValidateOpenCodeGoModelIDs(providers, slices.Sorted(maps.Keys(overrides))); err != nil {
 		return nil, nil, err
 	}
+	providers = b.attachProviderKeyFollowers(providers, overrides)
 
 	// Model Profiles context-management override: keeps the router's token
 	// budget in sync with the executor tightening applied in Build.
@@ -2840,6 +2870,31 @@ func (b *OrchestratorBuilder) reconcileAskUser(cfg *BuilderConfig) {
 		askUser = nil
 	}
 	b.registry.Register(tools.NewAskUserTool(askUser))
+}
+
+// wrapElicitationSilentGate wraps the MRTR elicitation seam with the
+// silent-mode fail-fast: when the shared registry's posture is silent AND
+// the ask_user sub-policy is "disable" (the default), an elicitation
+// question resolves to the explicit "not available" error instead of
+// blocking an unattended task on a human answer — the same degradation
+// ask_user itself takes (a nil callback resolving
+// "ask_user is not available in this mode"). The check consults the SHARED
+// registry, mirroring reconcileAskUser's live re-registration semantics
+// (a posture flip reaches in-flight elicitations without a restart), while
+// the confirmation gates stay pinned per task via RefreshAutonomyPosture —
+// the two user-question channels move together, the gates keep their
+// per-task contract. See specs/decisions/151-mrtr-elicitation-hitl.md.
+// A nil fn wraps to nil (the seam was never installed).
+func (b *OrchestratorBuilder) wrapElicitationSilentGate(fn mcp.ElicitationFunc) mcp.ElicitationFunc {
+	if fn == nil {
+		return nil
+	}
+	return func(ctx context.Context, question mcp.ElicitationQuestion) (mcp.ElicitationAnswer, error) {
+		if b.registry != nil && b.registry.AskUserDisabled() {
+			return mcp.ElicitationAnswer{}, errors.New("mcp_input is not available in this mode")
+		}
+		return fn(ctx, question)
+	}
 }
 
 // parseGroupPolicy maps the security.groups.<group>.policy short enum onto sdktools

@@ -123,12 +123,16 @@ func (e *Executor) executeToolCall(ctx context.Context, name string, input json.
 		tickCh = ticker.C
 	}
 
-	// The timeout arm is armed only when a positive ceiling is configured and
-	// the tool is not exempt; otherwise the timer channel stays nil (disabled).
-	// A zero value means "no timeout", preserving the pre-watchdog behavior for
-	// callers that do not opt in.
+	// The timeout arm is armed only when a positive ceiling is configured, the
+	// tool is not exempt, and the call is not MCP-sourced; otherwise the timer
+	// channel stays nil (disabled). A zero value means "no timeout", preserving
+	// the pre-watchdog behavior for callers that do not opt in. MCP-sourced
+	// calls carry the engine's own budgets — the human-wait budgets (the
+	// elicitation input_timeout and the task budget) sit above this ceiling at
+	// their documented defaults, and the per-leg call_timeout already sits
+	// below it and bounds ordinary legs — see isMCPToolCall.
 	var timeoutCh <-chan time.Time
-	if e.toolCallTimeout > 0 && !e.isToolCallTimeoutExempt(name) {
+	if e.toolCallTimeout > 0 && !e.isToolCallTimeoutExempt(name) && !e.isMCPToolCall(name) {
 		timer := time.NewTimer(e.toolCallTimeout)
 		defer timer.Stop()
 		timeoutCh = timer.C
