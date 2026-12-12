@@ -130,7 +130,7 @@ The native desktop window separately persists validated width, height, and maxim
 
 ### Sidebar header
 
-The header row (`components/layout/SidebarHeader.tsx`) is an `@container` holding, in order: the collapse button, a spacer, the live-sessions indicator, the CHAT/CODE segmented toggle, a spacer, and the Settings gear.
+The header row (`components/layout/SidebarHeader.tsx`) is an `@container` holding, in order: the collapse button, a spacer, the live-sessions indicator, the CHAT/CODE segmented toggle, a spacer, the keyboard-shortcuts help button (circled question, opens the F1 modal — see [keyboard-help.md](keyboard-help.md)), and the Settings gear.
 
 The CHAT/CODE segmented toggle:
 - **CHAT**: switches to No Project (pseudo-project with semantic_search disabled, per-session workspaces)

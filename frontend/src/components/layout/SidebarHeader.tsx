@@ -2,9 +2,10 @@ import { useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useProjectStore } from '@/stores/projectStore'
+import { useKeyboardHelpStore } from '@/stores/keyboardHelpStore'
 import { useProjectSwitchState } from '@/hooks/useProjectSwitchState'
 import { cn } from '@/lib/utils'
-import { PanelLeftClose, PanelLeftOpen, Settings, MessageCircle, Code2 } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, Settings, MessageCircle, Code2, CircleHelp } from 'lucide-react'
 import { ActiveSessionsIndicator } from './ActiveSessionsIndicator'
 
 interface SidebarHeaderProps {
@@ -19,6 +20,7 @@ export function SidebarHeader({ onToggleCollapse, collapsed }: SidebarHeaderProp
   const lastRealProjectId = useProjectStore((s) => s.lastRealProjectId)
   const setCreateProjectDialogOpen = useProjectStore((s) => s.setCreateProjectDialogOpen)
   const switchProjectWithState = useProjectSwitchState()
+  const openHelp = useKeyboardHelpStore((s) => s.openHelp)
 
   const noProject = projects?.find((p) => p.is_no_project)
   const isChatMode = noProject ? activeProjectId === noProject.id : false
@@ -87,6 +89,15 @@ export function SidebarHeader({ onToggleCollapse, collapsed }: SidebarHeaderProp
         </div>
       )}
       <div className="flex-1" />
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onClick={openHelp}
+        aria-label="Keyboard shortcuts (F1)"
+        title="Keyboard shortcuts (F1)"
+      >
+        <CircleHelp className="size-4" />
+      </Button>
       <Button variant="ghost" size="icon-sm" onClick={() => openSettings()} aria-label="Settings" title="Settings">
         <Settings className="size-4" />
       </Button>
