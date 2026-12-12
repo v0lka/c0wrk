@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/v0lka/c0wrk/internal/teststack"
 )
 
 // captureHandler and its helpers (count, snapshot) live in webaccess_test.go
@@ -281,7 +283,11 @@ func TestWSWritePumpRecoversFromPanic(t *testing.T) {
 func TestEventTapRecoversFromPanic(t *testing.T) {
 	// A registry entry with a nil srv makes the fan-out's Warn path
 	// dereference nil inside the tap — the tap's recover must contain it
-	// so the desktop event goroutine (its caller) is never touched.
+	// so the desktop event goroutine (its caller) is never touched. The
+	// deref is a real hardware fault: recovering one on Windows runs the
+	// OS exception dispatch below SP, so pre-grow the stack first
+	// (golang/go#81238; specs/domains/testing.md).
+	teststack.GrowForRecoveredFault()
 	capture := &captureHandler{}
 	srv := &Server{log: slog.New(capture), wsConns: make(map[*WSConn]struct{})}
 	srv.wsConns[&WSConn{}] = struct{}{}

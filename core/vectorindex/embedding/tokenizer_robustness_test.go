@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/v0lka/c0wrk/internal/teststack"
 )
 
 // TestTokenizer_Encode_MalformedBytesRegression is a regression test for
@@ -109,6 +111,11 @@ func TestTokenizer_Encode_ValidUTF8Unaffected(t *testing.T) {
 // drop the guard if the library made it unreachable — rather than a silent
 // behavior change.
 func TestTokenizer_Encode_PanicConvertedToError(t *testing.T) {
+	// The nil inner tokenizer below takes a real hardware fault (the
+	// library derefs the nil receiver): recovering one on Windows runs the
+	// OS exception dispatch below SP, so pre-grow the stack first
+	// (golang/go#81238; specs/domains/testing.md).
+	teststack.GrowForRecoveredFault()
 	tok := &Tokenizer{} // inner == nil: EncodeSingle dereferences it and panics
 
 	_, _, _, err := tok.Encode("hello", 8)
