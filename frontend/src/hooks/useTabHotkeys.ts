@@ -140,6 +140,19 @@ export function isCodeEditorKeyEvent(target: EventTarget | null): boolean {
 }
 
 /**
+ * True when a key event originates anywhere inside the file viewer's
+ * expanded surface — the tabbed root marked `data-file-viewer-root`
+ * (FileViewerPanel): the read-only code editor, the markdown preview, the
+ * Git History page, image/diff views. The viewer is find-in-file territory,
+ * so the search-mode chord must not yank focus into the transcript's search
+ * panel from ANY of its surfaces (not only the CodeMirror editor). Pure and
+ * exported for tests.
+ */
+export function isFileViewerKeyEvent(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('[data-file-viewer-root]') !== null
+}
+
+/**
  * Mount the system tab-cycling shortcuts. Takes the app's single
  * TabController (AppLayout's mount) — activation failures are the engine's
  * concern (activate never rejects), so the handler stays fire-and-forget.

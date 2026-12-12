@@ -6,6 +6,8 @@ import { describe, it, expect } from 'vitest'
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
 import { formatToolConfirmArgs } from './toolConfirmText'
 import { DIFF_PREVIEW_MAX_LINES } from './diffPreview'
+import { lineResultDisplayLines } from './lineResultTools'
+import { capUntrustedText } from '@/lib/mcpInputSchema'
 import {
   buildSearchCorpus,
   categoryOf,
@@ -61,6 +63,7 @@ function itemOfEveryKind(): DisplayItem[] {
     toolCard('file contents'),
     confirm(true),
     { kind: 'ask_user', message: msg('ask_user', 'which option?') },
+    { kind: 'mcp_input', message: msg('mcp_input', 'mcp asks?') },
     { kind: 'step_limit', message: msg('step_limit', 'step limit reached') },
     { kind: 'resume_action', message: msg('task_failed_resumable', 'resume?') },
     { kind: 'error', message: msg('error', 'boom failed') },
@@ -105,6 +108,9 @@ describe('extractFields', () => {
       ['tool', ['headerTitle', 'result']],
       ['tool_confirm', []],
       ['ask_user', []],
+      // mcp_input's fixture carries no metadata → a PENDING card whose
+      // question lives in metadata.message (absent here) → no fields.
+      ['mcp_input', []],
       ['step_limit', []],
       // resume_action's fixture carries no metadata → pending failure banner
       // → the banner shows the message content (renderer parity).
@@ -133,7 +139,7 @@ describe('extractFields', () => {
       expect(item, `missing builder for kind ${kind}`).toBeDefined()
       expect(extractFields(item!).map((f) => f.id), `field ids for ${kind}`).toEqual(fieldIds)
     }
-    expect(expected).toHaveLength(23)
+    expect(expected).toHaveLength(24)
   })
 
   // The approval panel renders the plan body only while the review is
@@ -437,7 +443,9 @@ describe('extractFields', () => {
       }
       const fields = extractFields(cachedWrite)
       expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'result'])
-      expect(fields.find((f) => f.id === 'result')!.text).toBe('@@ -1,2 +1,2 @@\n+added line')
+      // The preview rows enter SEGMENT-PARTITIONED (NUL join — one markable
+      // node per rendered row, segment-local scans).
+      expect(fields.find((f) => f.id === 'result')!.text).toBe('@@ -1,2 +1,2 @@\u0000+added line')
     })
 
     it('an MCP-sourced card keeps args out (McpBody renders only the result)', () => {
@@ -643,6 +651,114 @@ describe('write/edit diff-preview honesty (extractFields mirrors FileChangeBody)
   })
 })
 
+// Entry-listing bodies (SearchBody: glob / ripgrep / semantic_search /
+// web_search; ListDirBody: list_directory) render the result ONE LINE PER
+// NODE and drop blank lines from the display. The corpus counts exactly
+// those display lines, joined with the SEGMENT separator, so runSearch
+// scans the field segment-locally: a regex cannot count a cross-line match
+// no per-line SearchMarkText node could ever highlight (see
+// lib/lineResultTools.ts — the SAME splitter both bodies render through).
+describe('entry-listing result honesty (extractFields mirrors SearchBody/ListDirBody)', () => {
+  const listingCard = (toolName: string, overrides: Partial<Extract<DisplayItem, { kind: 'tool' }>>): DisplayItem => ({
+    kind: 'tool', id: `tool-lr-${++seq}`, toolName, args: '{"path":"src"}', status: 'success', ...overrides,
+  })
+
+  it('list_directory counts exactly the non-blank display lines, segment-partitioned', () => {
+    const item = listingCard('list_directory', { result: 'main.go\tfile\t1200\n\nsubdir/\tdir\t-\n' })
+    const fields = extractFields(item)
+    expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'result'])
+    // The blank line never renders, so it never counts: the field is the
+    // display lines joined on the NUL segment separator (not '\n').
+    expect(fields.find((f) => f.id === 'result')!.text).toBe('main.go\tfile\t1200\u0000subdir/\tdir\t-')
+  })
+
+  it('a regex cannot count a cross-line match (segment-local scans)', () => {
+    const item = listingCard('glob', { result: 'alpha.go\n\nbeta.ts\nwarning: walk capped' })
+    const corpus = buildSearchCorpus([user('anchor'), item])
+    const across = runSearch(corpus, 'alpha\\.go[\\s\\S]beta', { regex: true })
+    expect(across.ok && across.matches).toEqual([])
+    // A within-line occurrence still counts, at its rebased joined offset.
+    const within = runSearch(corpus, 'beta')
+    const fieldText = extractFields(item).find((f) => f.id === 'result')!.text
+    expect(within.ok && within.matches.map((m) => [m.fieldId, m.start]))
+      .toEqual([['result', fieldText.indexOf('beta')]])
+  })
+
+  it('an error status still counts (SearchBody renders diagnostics through the same line path)', () => {
+    const item = listingCard('ripgrep', { result: 'glob error: malformed pattern\nsecond line', status: 'error' })
+    expect(extractFields(item).map((f) => f.id)).toEqual(['headerTitle', 'result'])
+    const corpus = buildSearchCorpus([user('anchor'), item])
+    const r = runSearch(corpus, 'malformed')
+    expect(r.ok && r.matches).toHaveLength(1)
+  })
+
+  it('running renders chrome only — no result field', () => {
+    expect(extractFields(listingCard('web_search', { status: 'running', result: 'partial' })).map((f) => f.id))
+      .toEqual(['headerTitle'])
+  })
+
+  it('display lines come from the SAME splitter the bodies render (lib/lineResultTools)', () => {
+    const result = 'one\n\n  \ntwo\n'
+    expect(lineResultDisplayLines(result)).toEqual(['one', 'two'])
+    for (const toolName of ['glob', 'ripgrep', 'semantic_search', 'web_search', 'list_directory']) {
+      const item = listingCard(toolName, { result })
+      expect(extractFields(item).find((f) => f.id === 'result')!.text).toBe('one\u0000two')
+    }
+  })
+})
+
+// MCPInputPanel parity (ADR-151, the ask_user discipline): the pending card
+// renders the capped server question through FieldMarkedText (`message`);
+// the settled ACCEPT card renders the capped persisted answer (`answer`);
+// decline / cancel / a neutral settlement collapse to static chips (no
+// fields). The server name, the form labels and the collapsed schema stay
+// chrome (see lib/chatSearch.ts 'mcp_input').
+describe('mcp_input renderer parity (extractFields mirrors MCPInputPanel)', () => {
+  const mcpItem = (metadata?: Record<string, unknown>): Extract<DisplayItem, { kind: 'mcp_input' }> => ({
+    kind: 'mcp_input',
+    message: { ...msg('mcp_input', 'question'), metadata },
+  })
+
+  it('pending card: the question counts exactly the capped slice FieldMarkedText displays', () => {
+    const long = 'deployment token '.repeat(500) // past MAX_MESSAGE_DISPLAY_CHARS
+    const item = mcpItem({ request_id: 'r1', server: 'acme', message: long })
+    const fields = extractFields(item)
+    expect(fields.map((f) => f.id)).toEqual(['message'])
+    expect(fields[0]!.text).toBe(capUntrustedText(long))
+    // A real corpus scan finds a within-cap occurrence under 'message'.
+    const corpus = buildSearchCorpus([user('anchor'), item])
+    const r = runSearch(corpus, 'token')
+    expect(r.ok && r.matches.every((m) => m.itemKey === itemKeyOf(item) && m.fieldId === 'message')).toBe(true)
+    expect(r.ok && r.matches.length).toBeGreaterThan(0)
+  })
+
+  it('settled accept card: the persisted answer counts, capped at the card display cap', () => {
+    const answer = JSON.stringify({ token: 'x'.repeat(1000) })
+    const item = mcpItem({ resolved: true, decision: 'accept', answer })
+    const fields = extractFields(item)
+    expect(fields.map((f) => f.id)).toEqual(['answer'])
+    expect(fields[0]!.text).toBe(capUntrustedText(answer, 400))
+  })
+
+  it('accept without a recorded answer renders "Answered" chrome only', () => {
+    expect(extractFields(mcpItem({ resolved: true, decision: 'accept' }))).toEqual([])
+  })
+
+  it('decline/cancel and a neutral settlement (stale card without a decision) render chips only', () => {
+    expect(extractFields(mcpItem({ resolved: true, decision: 'decline', server: 'acme' }))).toEqual([])
+    expect(extractFields(mcpItem({ resolved: true, decision: 'cancel' }))).toEqual([])
+    expect(extractFields(mcpItem({ resolved: true, decision: 'bogus' }))).toEqual([])
+  })
+
+  it('the server name, the form schema and an absent message stay chrome (never corpus fields)', () => {
+    const schema = JSON.stringify({ type: 'object', properties: { region: { type: 'string', title: 'Region' } } })
+    expect(extractFields(mcpItem({ request_id: 'r1', server: 'acme', schema })).map((f) => f.id)).toEqual([])
+    const item = mcpItem({ request_id: 'r1', server: 'acme', message: 'pick region', schema })
+    expect(extractFields(item).map((f) => f.id)).toEqual(['message'])
+    expect(extractFields(item)[0]!.text).toBe('pick region')
+  })
+})
+
 // MemoBody (update_checklist / declare_step_complete) and MemoryBody's
 // store_fact render `result || <payload extracted from args>` — exactly one
 // of the two texts is ever on screen, and the raw args JSON never renders.
@@ -768,7 +884,7 @@ describe('buildSearchCorpus', () => {
   })
 
   /** The kind→category truth: kept as a shared table so the partition test
-   *  below can regroup it without duplicating 23 entries. */
+   *  below can regroup it without duplicating 24 entries. */
   const KIND_CATEGORY_TABLE: ReadonlyArray<[string, SearchCategory]> = [
     ['user', 'messages'],
     ['assistant', 'messages'],
@@ -779,6 +895,7 @@ describe('buildSearchCorpus', () => {
     ['subagent', 'plans'],
     ['tool_confirm', 'system'],
     ['ask_user', 'system'],
+    ['mcp_input', 'system'],
     ['step_limit', 'system'],
     ['autonomy_decision', 'system'],
     ['resume_action', 'system'],
@@ -803,7 +920,7 @@ describe('buildSearchCorpus', () => {
       expect(item, `missing builder for kind ${kind}`).toBeDefined()
       expect(categoryOf(item!.kind), `category for ${kind}`).toBe(category)
     }
-    expect(expected).toHaveLength(23)
+    expect(expected).toHaveLength(24)
   })
 
   it('categories partition the kind table (every checkbox non-empty, no overlaps)', () => {
@@ -824,7 +941,7 @@ describe('buildSearchCorpus', () => {
     // classification is total — no block type is left without a checkbox.
     const kinds = KIND_CATEGORY_TABLE.map(([k]) => k)
     expect(new Set(kinds).size, 'no kind in two categories').toBe(kinds.length)
-    expect(kinds).toHaveLength(23)
+    expect(kinds).toHaveLength(24)
   })
 
   it('corpus entries carry their block-type category', () => {

@@ -37,7 +37,11 @@
 //    SearchPanel (mounted inside the transcript's ScrollProvider, in the
 //    input shell) consumes it and additionally pairs `step` with
 //    scrollToMatch (it is the component inside the provider tree, so the
-//    scroll side of the navigation lives there — see ScrollContext).
+//    scroll side of the navigation lives there — see ScrollContext). The
+//    value is IDENTITY-STABLE across streaming chunks: runNow reads the
+//    corpus through a commit-synced ref (latest-closure), so the context —
+//    and every consumer of it — re-renders only on a session switch, never
+//    per chunk.
 //  - `highlight` — the SearchHighlightContext value (query/flags + ordered
 //    results + active index as direct store references) the markdown
 //    renderers derive their highlight tokens from. A value-stable memo: it
@@ -243,10 +247,23 @@ export function useSessionSearch(sessionId: string | null, items: readonly Displ
   }, [])
 
   // --- Immediate run: Search button / Enter ---
+  // Latest-closure corpus: `items` rides a ref (assigned on every commit in
+  // the layout effect below), NOT a callback dependency — a streaming
+  // transcript changes the array identity per chunk, and a per-chunk runNow
+  // identity would churn the SessionSearchContext value (and with it
+  // SearchPanelControls) all through every stream. A click always scans the
+  // LATEST COMMITTED corpus (browser-find semantics: what is on screen
+  // now); the debounced content sync below handles the rest. `sessionId`
+  // stays a real dependency — a session switch legitimately re-creates the
+  // callback (executeRun's scheduledFor session) and never churns per chunk.
+  const itemsRef = useRef(items)
+  useLayoutEffect(() => {
+    itemsRef.current = items
+  })
   const runNow = useCallback(() => {
     submittedQueryRef.current = useSearchStore.getState().query
-    executeRun(items, sessionId, true)
-  }, [items, sessionId, executeRun])
+    executeRun(itemsRef.current, sessionId, true)
+  }, [sessionId, executeRun])
 
   // --- Active-match navigation (the scroll pairing lives in SearchPanel) ---
   const step = useCallback((delta: number) => {

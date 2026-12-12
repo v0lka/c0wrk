@@ -4,6 +4,7 @@ import { FileLink } from '../shared/FileLink'
 import { SearchMarkText } from '@/components/chat/SearchMarkText'
 import { useLineMarkOffsets } from '@/components/chat/useLineMarkOffsets'
 import { extractToolPathArg, makeWorkspacePathResolver } from '../shared/workspacePathResolver'
+import { lineResultDisplayLines } from '@/lib/lineResultTools'
 import { parseListEntry } from '../shared/listDirEntry'
 
 const MAX_ENTRIES = 20
@@ -36,8 +37,10 @@ export const ListDirBody = React.memo(function ListDirBody({ parsedArgs, args, r
   )
 
   // Entry display lines, computed unconditionally (hooks above the early
-  // returns) — blank lines drop from the display exactly as before.
-  const entries = useMemo(() => (result ?? '').split('\n').filter(l => l.trim()), [result])
+  // returns) — the SAME shared splitter the corpus counts
+  // (lib/lineResultTools): blank lines drop from the display exactly as
+  // before, and a counted match is always a rendered line.
+  const entries = useMemo(() => lineResultDisplayLines(result ?? ''), [result])
   const offsets = useLineMarkOffsets(resultHighlight ?? null, entries)
 
   if (status === 'running') {

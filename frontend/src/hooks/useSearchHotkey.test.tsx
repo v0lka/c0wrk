@@ -80,6 +80,27 @@ describe('useSearchHotkey', () => {
     expect(useInputModeStore.getState().mode).toBe('chat')
   })
 
+  it('yields anywhere inside the file viewer surface (markdown preview, Git History)', () => {
+    const viewer = document.createElement('div')
+    viewer.setAttribute('data-file-viewer-root', '')
+    // NOT a code editor: a plain preview/markdown surface inside the viewer.
+    const preview = document.createElement('div')
+    viewer.appendChild(preview)
+    document.body.appendChild(viewer)
+    expect(press('f', { ctrlKey: true }, preview)).toBe(false)
+    expect(useInputModeStore.getState().mode).toBe('chat')
+
+    // The tab bar inside the same root yields too (closest matches the root).
+    const tabBarButton = document.createElement('button')
+    viewer.appendChild(tabBarButton)
+    expect(press('f', { metaKey: true }, tabBarButton)).toBe(false)
+    expect(useInputModeStore.getState().mode).toBe('chat')
+
+    // Outside the viewer the chord still works.
+    expect(press('f', { ctrlKey: true })).toBe(true)
+    expect(useInputModeStore.getState().mode).toBe('search')
+  })
+
   it('plain f without modifiers is untouched', () => {
     expect(press('f')).toBe(false)
     expect(useInputModeStore.getState().mode).toBe('chat')

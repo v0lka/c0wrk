@@ -25,11 +25,13 @@
 // Pure data transform: no React, no stores, no mutation of the input.
 
 import type { DisplayItem } from '@/types/messages'
-import { getAskUserResolution, isResolved, parseAskUserQuestions } from '@/types/messages'
+import { getAskUserResolution, getMCPInputResolution, isResolved, parseAskUserQuestions } from '@/types/messages'
 import { isAutonomyDecisionData } from '@/types/events'
 import { autonomyDecisionVerdictLine } from '@/lib/autonomyDecision'
+import { capUntrustedText } from '@/lib/mcpInputSchema'
 import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
 import { NO_ARGS_TEXT_TOOLS } from '@/lib/noArgsTextTools'
+import { LINE_RESULT_TOOLS, lineResultDisplayLines } from '@/lib/lineResultTools'
 import { DIFF_PREVIEW_TOOLS, diffPreviewLines, hasDiffMarkers } from '@/lib/diffPreview'
 import { toolHeaderTitle, baseToolName } from '@/lib/toolCardTitles'
 import { parseSegments, segmentMarkableText } from '@/lib/userMessageSegments'
@@ -75,9 +77,9 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
  *  - plans: plan steps and subagent cards (their CHILDREN keep their own
  *    kind's category — a tool inside a subagent is still 'tools').
  *  - system: everything else — errors, service rows, autonomy decisions,
- *    reflections, memory reads, checklists, goal cards, plan reviews, and
- *    the field-free pending panels (classification must stay total even
- *    where the corpus has no text). */
+ *    reflections, memory reads, checklists, goal cards, plan reviews, the
+ *    pending-action panels, and the field-free pings (classification must
+ *    stay total even where the corpus has no text). */
 export function categoryOf(kind: DisplayItem['kind']): SearchCategory {
   switch (kind) {
     case 'user':
@@ -93,6 +95,7 @@ export function categoryOf(kind: DisplayItem['kind']): SearchCategory {
       return 'plans'
     case 'tool_confirm':
     case 'ask_user':
+    case 'mcp_input':
     case 'step_limit':
     case 'autonomy_decision':
     case 'resume_action':
@@ -352,6 +355,32 @@ export function extractFields(item: DisplayItem): SearchField[] {
         ]),
       )
     }
+    case 'mcp_input': {
+      // MCPInputPanel parity (ADR-151, the ask_user discipline): the pending
+      // card renders the server's question as capped plain text through
+      // FieldMarkedText → `message` counts exactly the SAME capUntrustedText
+      // slice the node displays (the " (truncated)" suffix stays chrome).
+      // The settled ACCEPT card renders the persisted answer capped at 400
+      // chars the same way → `answer`; decline/cancel/neutral (a stale card
+      // reconciled without a decision) collapse to static chips → no fields.
+      // The server name renders on every card but stays chrome (short
+      // backend metadata, never a mark target in the other HITL panels);
+      // the typed form's labels/descriptions and the raw-JSON textarea are
+      // INPUTS (no mark pipeline can light up inside a controlled input);
+      // the requested-schema <pre> renders only behind a collapsed <details>
+      // the navigation never opens (no marks inside → never a landing
+      // target), so all three stay out — counting them would promise marks
+      // nothing can light.
+      const md = item.message.metadata
+      const decision = getMCPInputResolution(md)
+      if (decision === 'accept') {
+        const answer = typeof md?.answer === 'string' ? md.answer : ''
+        return collect([['answer', capUntrustedText(answer, 400)]])
+      }
+      if (decision !== null || md?.resolved === true) return []
+      const message = typeof md?.message === 'string' ? md.message : ''
+      return collect([['message', capUntrustedText(message)]])
+    }
     case 'step_limit': {
       // StepLimitPrompt parity: settled cards are static decision chips; the
       // pending prompt shows the circuit-breaker reason text (its no-reason
@@ -470,7 +499,11 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // card prints the FULL result through SearchMarkText; success /
       // awaiting-confirmation cards print the preview when hunk headers are
       // present and collapse to static "File updated" chrome otherwise;
-      // running renders no text at all.
+      // running renders no text at all. The preview rows render ONE mark
+      // node per line (useLineMarkOffsets), so the slice enters the corpus
+      // SEGMENT-PARTITIONED (join on SEARCH_FIELD_SEPARATOR — see
+      // LINE_RESULT_TOOLS below): runSearch scans segment-locally, so a
+      // regex cannot count a cross-row match no single row could highlight.
       if (DIFF_PREVIEW_TOOLS.has(baseName)) {
         const fields: Array<readonly [id: string, text: string]> = [
           ['headerTitle', toolHeaderTitle(item)],
@@ -479,7 +512,7 @@ export function extractFields(item: DisplayItem): SearchField[] {
         if (item.status === 'error') {
           if (result.length > 0) fields.push(['result', result])
         } else if (item.status !== 'running' && hasDiffMarkers(result)) {
-          fields.push(['result', diffPreviewLines(result).join('\n')])
+          fields.push(['result', diffPreviewLines(result).join(SEARCH_FIELD_SEPARATOR)])
         }
         return collect(fields)
       }
@@ -500,6 +533,26 @@ export function extractFields(item: DisplayItem): SearchField[] {
           fields.push(['result', result])
         } else {
           fields.push(['args', argsPayloadSlice(baseName, item)])
+        }
+        return collect(fields)
+      }
+      // Entry-listing bodies (lib/lineResultTools.ts — the shared splitter):
+      // SearchBody (glob / ripgrep / semantic_search / web_search) and
+      // ListDirBody (list_directory) render the result ONE LINE PER NODE and
+      // DROP blank lines from the display, so the corpus counts exactly the
+      // display lines (lineResultDisplayLines — the SAME function both
+      // bodies' entries memos run), SEGMENT-PARTITIONED: runSearch's
+      // scanSegments keeps every match inside one line, so a regex (`\n`,
+      // `[\s\S]`) cannot count a cross-row match that no per-line
+      // SearchMarkText node could ever highlight. Their args JSON never
+      // renders (the header hint is chrome), so args stay out entirely.
+      if (LINE_RESULT_TOOLS.has(baseName)) {
+        const fields: Array<readonly [id: string, text: string]> = [
+          ['headerTitle', toolHeaderTitle(item)],
+        ]
+        if (item.status !== 'running') {
+          const displayLines = lineResultDisplayLines(item.result ?? '')
+          if (displayLines.length > 0) fields.push(['result', displayLines.join(SEARCH_FIELD_SEPARATOR)])
         }
         return collect(fields)
       }

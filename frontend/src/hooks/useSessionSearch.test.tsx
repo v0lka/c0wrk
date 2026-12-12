@@ -183,6 +183,41 @@ describe('useSessionSearch immediate runs', () => {
     expect(capturedHighlight?.query).toBe('x')
   })
 
+  it('api identity survives streaming corpus changes; runNow scans the LATEST items', () => {
+    seedTranscripts()
+    renderProbe('s1')
+    const first = capturedApi
+    expect(first).not.toBeNull()
+    act(() => {
+      useSearchStore.getState().set({ query: 'findme' })
+    })
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().results).toHaveLength(1)
+
+    // Streaming: s1 grows a matching message — a NEW items array identity
+    // per chunk. The context api must keep its identity (a per-chunk
+    // callback would churn SessionSearchContext and re-render every
+    // consumer all through the stream)…
+    act(() => {
+      useChatStore.setState((s) => ({
+        messages: {
+          ...s.messages,
+          s1: { ...s.messages.s1!, a3: msg('s1', 'a3', 'assistant', 'later findme tail') },
+        },
+        messageOrder: { ...s.messageOrder, s1: ['a1', 'a2', 'a3'] },
+      }))
+    })
+    expect(capturedApi).toBe(first)
+    // …while a click still scans the LATEST COMMITTED corpus (the
+    // latest-closure ref, not the stale first-render array).
+    act(() => {
+      capturedApi!.runNow()
+    })
+    expect(useSearchStore.getState().results.map((m) => m.itemKey)).toEqual(['a1', 'a3'])
+  })
+
   it('api step moves the active match and the highlight value follows the store', () => {
     seedTranscripts()
     renderProbe('s2')

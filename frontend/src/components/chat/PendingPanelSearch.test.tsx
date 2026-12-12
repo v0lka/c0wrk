@@ -14,15 +14,18 @@ import { ResumeActionPanel } from './ResumeActionPanel'
 import { GoalProposalPanel } from './GoalProposalPanel'
 import { PlanApprovalPanel } from './PlanApprovalPanel'
 import { GoalSuggestionPanel } from './GoalSuggestionPanel'
+import { MCPInputPanel } from './MCPInputPanel'
 import { SearchHighlightContext, type SearchRenderState } from './SearchHighlightContext'
 import { useSessionStore } from '@/stores/sessionStore'
 import { extractFields, itemKeyOf } from '@/lib/chatSearch'
+import { capUntrustedText } from '@/lib/mcpInputSchema'
 import { formatToolConfirmArgs } from '@/lib/toolConfirmText'
 
 /** resume_action's message type is `task_failed_resumable`; the rest match 1:1. */
 const PANEL_MSG_TYPES = {
   tool_confirm: 'tool_confirm',
   ask_user: 'ask_user',
+  mcp_input: 'mcp_input',
   step_limit: 'step_limit',
   resume_action: 'task_failed_resumable',
   goal_proposal: 'goal_proposal',
@@ -200,5 +203,32 @@ describe('pending-action panels render a mark for every counted field', () => {
     // …and the non-targeted reason line stays plain (one mark total).
     expect(c.textContent).toContain('tests keep failing on npm ci')
     expect(c.querySelectorAll('mark[data-search-mark]')).toHaveLength(1)
+  })
+
+  it('MCPInputPanel pending: the capped server question marks on the message field', () => {
+    const item = panelItem('mcp_input', 'question', { request_id: 'r1', server: 'acme', message: 'Provide the npm deploy token' })
+    const c = render(<MCPInputPanel item={item as Extract<DisplayItem, { kind: 'mcp_input' }>} />, stateFor(itemKeyOf(item), 'message', 'token'))
+    expect(activeMarks(c)).toHaveLength(1)
+    expect(activeMarks(c)[0]!.textContent).toBe('token')
+  })
+
+  it('MCPInputPanel pending: the message corpus field is the capped slice the node displays', () => {
+    const long = 'deployment token '.repeat(500)
+    const item = panelItem('mcp_input', 'question', { request_id: 'r1', server: 'acme', message: long })
+    expect(extractFields(item).find((f) => f.id === 'message')!.text).toBe(capUntrustedText(long))
+  })
+
+  it('MCPInputPanel settled accept: the capped answer marks on the answer field', () => {
+    const item = panelItem('mcp_input', 'question', { resolved: true, decision: 'accept', answer: '{"token":"npm-value"}' })
+    const c = render(<MCPInputPanel item={item as Extract<DisplayItem, { kind: 'mcp_input' }>} />, stateFor(itemKeyOf(item), 'answer', 'npm'))
+    expect(activeMarks(c)).toHaveLength(1)
+    expect(activeMarks(c)[0]!.textContent).toBe('npm')
+  })
+
+  it('MCPInputPanel settled decline: static chips render plain (no corpus fields)', () => {
+    const decline = panelItem('mcp_input', 'question', { resolved: true, decision: 'decline', server: 'acme' })
+    expect(extractFields(decline)).toEqual([])
+    const c = render(<MCPInputPanel item={decline as Extract<DisplayItem, { kind: 'mcp_input' }>} />, NO_MATCH)
+    expect(anyMarks(c)).toHaveLength(0)
   })
 })

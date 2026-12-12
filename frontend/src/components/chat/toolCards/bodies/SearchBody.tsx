@@ -4,6 +4,7 @@ import { FileLink } from '../shared/FileLink'
 import { SearchMarkText } from '@/components/chat/SearchMarkText'
 import { useLineMarkOffsets } from '@/components/chat/useLineMarkOffsets'
 import { extractToolPathArg, makeWorkspacePathResolver } from '../shared/workspacePathResolver'
+import { lineResultDisplayLines } from '@/lib/lineResultTools'
 
 const MAX_ENTRIES = 15
 
@@ -37,17 +38,17 @@ export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs,
   )
 
   // Entry display lines, computed unconditionally (hooks above the early
-  // returns). An errored call's result text is a diagnostic ("glob error:
-  // malformed pattern …", "path error: …"), never path data — render it
-  // plain so no error line becomes a file link.
+  // returns) — the SAME shared splitter the corpus counts
+  // (lib/lineResultTools): non-blank lines, in order. parseEntries decorates
+  // those lines with link paths; the display text stays the raw line.
+  const displayLines = useMemo(() => lineResultDisplayLines(result ?? ''), [result])
   const entries = useMemo(() => (
     status === 'error'
-      ? (result ?? '').split('\n').filter(l => l.trim()).map((line): Entry => ({ display: line }))
-      : parseEntries(result ?? '', toolName ?? '')
-  ), [result, status, toolName])
+      ? displayLines.map((line): Entry => ({ display: line }))
+      : parseEntries(displayLines, toolName ?? '')
+  ), [displayLines, status, toolName])
   // Stable array identity: useLineMarkOffsets memoizes per token+lines, so an
   // inline .map() here would re-scan every entry line on each render.
-  const displayLines = useMemo(() => entries.map((e) => e.display), [entries])
   const offsets = useLineMarkOffsets(resultHighlight ?? null, displayLines)
 
   if (status === 'running') {
@@ -97,8 +98,7 @@ export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs,
 
 interface Entry { path?: string; line?: number; display: string }
 
-function parseEntries(result: string, toolName: string): Entry[] {
-  const lines = result.split('\n').filter(l => l.trim())
+function parseEntries(lines: readonly string[], toolName: string): Entry[] {
   // ripgrep format: path:line:content or path-line-content (context lines).
   // The tool resolves its search root to an absolute path before invoking
   // rg, so the paths arrive absolute; anything that does not match the
