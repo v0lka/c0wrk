@@ -17,7 +17,7 @@
  * the next reload).
  */
 import type { PendingActionsResponse, SessionRuntimeStatus, WorkUnitSnapshot } from '@/api/chat'
-import { getSessionRuntimeStatus } from '@/api/chat'
+import { getSessionRuntimeStatus, resolveStalePrompt } from '@/api/chat'
 import { useChatStore, selectSessionMessages } from '@/stores/chatStore'
 import { useGoalStore } from '@/stores/goalStore'
 import type { ChatMessageUI, MessageType, WorkUnitBlockStatus } from '@/types/messages'
@@ -67,6 +67,41 @@ function resolveStaleHitlPrompts(sessionId: string): ChatMessageUI[] {
     }
   }
   return resolvedStale
+}
+
+/**
+ * Live backstop for a task's terminal transition (task_cancelled / error /
+ * task_failed_resumable): the backend's abandonment broadcast (an
+ * empty-decision hitl_resolved per dead prompt) normally retires the cards
+ * first, so this sweep resolves whatever a missed broadcast left — every
+ * unresolved HITL card of the session settles {resolved, stale}, the
+ * goal-store mirrors are cleared only for exactly those ids (a newer
+ * prompt's mirror is never wiped — the handleHitlResolvedEvent rule), and
+ * each resolution persists fire-and-forget so the reload never resurfaces
+ * it. Idempotent with the broadcast convergence: already-resolved cards are
+ * skipped. session_paused deliberately does NOT sweep — a live task owns its
+ * prompts (specs/domains/session-lifecycle.md).
+ */
+export function sweepAbandonedHitlPrompts(sessionId: string): ChatMessageUI[] {
+  const resolved = resolveStaleHitlPrompts(sessionId)
+  if (resolved.length === 0) return resolved
+  const goal = useGoalStore.getState()
+  for (const msg of resolved) {
+    const rid = typeof msg.metadata?.request_id === 'string' ? msg.metadata.request_id : undefined
+    if (msg.type === 'goal_proposal' && rid && goal.pendingProposal[sessionId]?.request_id === rid) {
+      goal.clearPendingProposal(sessionId)
+    } else if (msg.type === 'goal_suggestion' && rid && goal.pendingSuggestion[sessionId]?.request_id === rid) {
+      goal.clearPendingSuggestion(sessionId)
+    }
+    // mcp_input / tool_confirm carry no persisted row (null field) — the
+    // in-memory settle is their whole lifecycle; the rest persists.
+    const field = stalePromptMatchField(msg.type)
+    const value = field !== null ? msg.metadata?.[field] : undefined
+    if (field !== null && typeof value === 'string') {
+      void resolveStalePrompt(sessionId, msg.type, field, value, { resolved: true, stale: true })
+    }
+  }
+  return resolved
 }
 
 /**

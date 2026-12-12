@@ -13,7 +13,9 @@ import {
 } from '@/hooks/events/useChatEvents'
 import { useSubagentEvents } from '@/hooks/events/useSubagentEvents'
 import { useChatStore, selectSessionMessages } from '@/stores/chatStore'
+import { useGoalStore } from '@/stores/goalStore'
 import { reportDroppedEvent } from '@/api/runtime'
+import { resolveStalePrompt } from '@/api/chat'
 import { groupMessages } from '@/lib/chatUtils'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useAutonomyStore } from '@/stores/autonomyStore'
@@ -49,6 +51,7 @@ vi.mock('@/api/runtime', () => ({
 // the Wails-backed wrapper.
 vi.mock('@/api/chat', () => ({
   getSessionRuntimeStatus: vi.fn(async () => null),
+  resolveStalePrompt: vi.fn(async () => undefined),
 }))
 
 // The auto-review loop reopen calls loadReview → getReview; stub it with a
@@ -355,6 +358,26 @@ describe('useChatEvents terminal events → live unfinished-task overlay', () =>
 
     expect(liveStatus()).toBe('')
     expect(isSessionBusy(SESSION)).toBe(false)
+  })
+
+  it('task_cancelled sweeps unresolved HITL cards stale and clears the goal mirror', () => {
+    useChatStore.getState().addMessage(SESSION, {
+      id: 'goal-proposal-r1',
+      sessionId: SESSION,
+      type: 'goal_proposal',
+      content: 'c',
+      metadata: { request_id: 'r1', condition: 'c', verify: 'v' },
+      timestamp: Date.now(),
+    })
+    useGoalStore.getState().setPendingProposal(SESSION, { request_id: 'r1', session_id: SESSION, condition: 'c', verify: 'v' })
+
+    emit('task_cancelled')
+
+    const card = selectSessionMessages(useChatStore.getState(), SESSION).find(m => m.id === 'goal-proposal-r1')
+    expect(card?.metadata?.resolved).toBe(true)
+    expect(card?.metadata?.stale).toBe(true)
+    expect(useGoalStore.getState().pendingProposal[SESSION]).toBeUndefined()
+    expect(vi.mocked(resolveStalePrompt)).toHaveBeenCalledWith(SESSION, 'goal_proposal', 'request_id', 'r1', { resolved: true, stale: true })
   })
 
   it('a terminal error clears the overlay', () => {

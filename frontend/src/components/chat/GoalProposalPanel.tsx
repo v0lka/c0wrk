@@ -162,10 +162,18 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
         verificationMode,
       })
     } catch (err) {
-      logger.error('Failed to confirm goal proposal:', err)
-      useChatStore.getState().updateMessage(sessionId, item.message.id, {
-        metadata: { ...item.message.metadata, error: 'Failed to approve goal' },
-      })
+      // The proposal may already be dead — the task was stopped after the card
+      // rendered (its abandonment broadcast was missed). A no-pending
+      // rejection settles the card stale instead of surfacing an error for a
+      // prompt nobody owns; anything else is a real failure.
+      if (err instanceof Error && err.message.includes('no pending goal proposal')) {
+        markResolved('cancel', { stale: true })
+      } else {
+        logger.error('Failed to confirm goal proposal:', err)
+        useChatStore.getState().updateMessage(sessionId, item.message.id, {
+          metadata: { ...item.message.metadata, error: 'Failed to approve goal' },
+        })
+      }
     } finally {
       setSubmitting(false)
     }
@@ -177,10 +185,14 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
       await goal.cancelGoal(sessionId, requestId)
       markResolved('cancel')
     } catch (err) {
-      logger.error('Failed to cancel goal proposal:', err)
-      useChatStore.getState().updateMessage(sessionId, item.message.id, {
-        metadata: { ...item.message.metadata, error: 'Failed to cancel goal' },
-      })
+      if (err instanceof Error && err.message.includes('no pending goal proposal')) {
+        markResolved('cancel', { stale: true })
+      } else {
+        logger.error('Failed to cancel goal proposal:', err)
+        useChatStore.getState().updateMessage(sessionId, item.message.id, {
+          metadata: { ...item.message.metadata, error: 'Failed to cancel goal' },
+        })
+      }
     } finally {
       setSubmitting(false)
     }

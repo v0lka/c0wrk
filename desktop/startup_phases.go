@@ -237,7 +237,12 @@ func (a *App) buildAskUserCallback(uiEmit func(session.Event)) coretools.AskUser
 		case resp := <-ch:
 			return resp, nil
 		case <-ctx.Done():
-			a.pendingAskUser.Delete(requestID)
+			// LoadAndDelete gates the abandonment on this arm actually owning
+			// the entry: a user answer that claimed it first already settled
+			// the prompt with its real decision.
+			if _, loaded := a.pendingAskUser.LoadAndDelete(requestID); loaded {
+				a.abandonPendingPrompt(sessionID, "ask_user", "request_id", requestID, session.HitlResolvedAskUser)
+			}
 			return coretools.AskUserResponse{}, ctx.Err()
 		case <-a.wailsCtx().Done():
 			a.pendingAskUser.Delete(requestID)
@@ -351,7 +356,13 @@ func (a *App) buildMCPInputCallback(uiEmit func(session.Event), inputTimeout tim
 				})
 				return mcp.ElicitationAnswer{}, fmt.Errorf("mcp_input timed out after %s", inputTimeout)
 			}
-			a.pendingMCPInput.Delete(requestID)
+			// LoadAndDelete gates the abandonment on this arm owning the
+			// entry (the parent ctx died — task cancel, not the input
+			// timeout, which settles above); mcp_input carries no persisted
+			// row, so the broadcast is the whole settlement.
+			if _, loaded := a.pendingMCPInput.LoadAndDelete(requestID); loaded {
+				a.abandonPendingPrompt(sessionID, "", "", requestID, session.HitlResolvedMCPInput)
+			}
 			return mcp.ElicitationAnswer{}, waitCtx.Err()
 		case <-a.wailsCtx().Done():
 			a.pendingMCPInput.Delete(requestID)
@@ -455,7 +466,12 @@ func (g *goalSuggestionAdapter) ProposeGoalSuggestion(ctx context.Context, sessi
 		}
 		return resp.Decision == "accept", nil
 	case <-ctx.Done():
-		g.app.pendingGoalSuggestions.Delete(requestID)
+		// LoadAndDelete gates the abandonment on this arm owning the entry:
+		// a user answer that claimed it first already settled the prompt
+		// with its real decision.
+		if _, loaded := g.app.pendingGoalSuggestions.LoadAndDelete(requestID); loaded {
+			g.app.abandonPendingPrompt(sessionID, "goal_suggestion", "request_id", requestID, session.HitlResolvedGoalSuggestion)
+		}
 		return false, ctx.Err()
 	case <-g.ctx.Done():
 		g.app.pendingGoalSuggestions.Delete(requestID)
@@ -513,7 +529,12 @@ func (g *goalProposerAdapter) Propose(ctx context.Context, proposal coretools.Go
 			VerificationMode: resp.VerificationMode,
 		}, nil
 	case <-ctx.Done():
-		g.app.pendingGoalProposals.Delete(requestID)
+		// LoadAndDelete gates the abandonment on this arm owning the entry:
+		// a user answer that claimed it first already settled the prompt
+		// with its real decision.
+		if _, loaded := g.app.pendingGoalProposals.LoadAndDelete(requestID); loaded {
+			g.app.abandonPendingPrompt(sessionID, "goal_proposal", "request_id", requestID, session.HitlResolvedGoalProposal)
+		}
 		return coretools.GoalProposalResponse{}, ctx.Err()
 	case <-g.ctx.Done():
 		g.app.pendingGoalProposals.Delete(requestID)
@@ -567,7 +588,12 @@ func (a *App) buildPlanApprovalCallback(uiEmit func(session.Event)) coretools.Ap
 		case resp := <-ch:
 			return resp.Decision, resp.Feedback, nil
 		case <-ctx.Done():
-			a.pendingPlanApprovals.Delete(requestID)
+			// LoadAndDelete gates the abandonment on this arm owning the
+			// entry: a user answer that claimed it first already settled the
+			// prompt with its real decision.
+			if _, loaded := a.pendingPlanApprovals.LoadAndDelete(requestID); loaded {
+				a.abandonPendingPrompt(sessionID, "plan_review", "request_id", requestID, session.HitlResolvedPlanReview)
+			}
 			return "", "", ctx.Err()
 		case <-a.wailsCtx().Done():
 			a.pendingPlanApprovals.Delete(requestID)
@@ -641,7 +667,14 @@ func (a *App) buildConfirmCallback(uiEmit func(session.Event)) sdktools.ConfirmF
 		case resp := <-ch:
 			return resp, nil
 		case <-ctx.Done():
-			a.pendingConfirmations.Delete(requestID)
+			// LoadAndDelete gates the abandonment on this arm owning the
+			// entry: a user answer that claimed it first already settled the
+			// prompt with its real decision. tool_confirm carries no
+			// persisted row (transient, mirroring the persister), so the
+			// broadcast is the whole settlement.
+			if _, loaded := a.pendingConfirmations.LoadAndDelete(requestID); loaded {
+				a.abandonPendingPrompt(sessionID, "tool_confirm", "confirm_id", requestID, session.HitlResolvedToolConfirm)
+			}
 			return sdktools.ConfirmDenyAndStop, ctx.Err()
 		case <-a.wailsCtx().Done():
 			a.pendingConfirmations.Delete(requestID)
@@ -657,6 +690,7 @@ func (a *App) buildStepLimitCallback(uiEmit func(session.Event)) agent.HITLHandl
 		ctx:              a.wailsCtx(),
 		pendingStepLimit: &a.pendingStepLimit,
 		uiEmit:           uiEmit,
+		app:              a,
 		resolver:         appStepLimitResolver{app: a},
 	}
 }
@@ -688,6 +722,9 @@ type stepLimitHITLAdapter struct {
 	ctx              context.Context
 	pendingStepLimit *sync.Map
 	uiEmit           func(session.Event)
+	// app carries the abandonment funnel for the task-cancel arm; nil only in
+	// hand-built test adapters that never exercise cancellation.
+	app *App
 	// resolver, when non-nil, offers an autonomous silent-mode decision before
 	// the interactive prompt. See stepLimitResolver.
 	resolver stepLimitResolver
@@ -736,7 +773,17 @@ func (s *stepLimitHITLAdapter) OnStepLimit(ctx context.Context, currentStep, max
 	case resp := <-ch:
 		return resp, nil
 	case <-ctx.Done():
-		s.pendingStepLimit.Delete(requestID)
+		// LoadAndDelete gates the abandonment on this arm owning the entry:
+		// a user answer that claimed it first already settled the prompt
+		// with its real decision. A nil app (hand-built test adapter) skips
+		// the settlement — the Delete below still releases the entry.
+		if s.app != nil {
+			if _, loaded := s.pendingStepLimit.LoadAndDelete(requestID); loaded {
+				s.app.abandonPendingPrompt(sessionID, "step_limit", "request_id", requestID, session.HitlResolvedStepLimit)
+			}
+		} else {
+			s.pendingStepLimit.Delete(requestID)
+		}
 		return agent.StepLimitDeny, ctx.Err()
 	case <-s.ctx.Done():
 		s.pendingStepLimit.Delete(requestID)

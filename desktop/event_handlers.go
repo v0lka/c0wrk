@@ -30,6 +30,30 @@ func (a *App) emitHitlResolved(sessionID string, kind session.HitlResolvedKind, 
 	})
 }
 
+// abandonPendingPrompt settles a pending HITL prompt whose owning task died
+// (the adapter's task-ctx.Done arm) as consumed-without-a-user-answer: an
+// empty-decision hitl_resolved broadcast retires the card on every surface,
+// and the persisted row (skipped via role == "" for kinds with no durable
+// row) is patched {resolved, stale} so a reload never resurfaces it as
+// pending. The caller LoadAndDeletes its map entry first, so a user answer
+// that already claimed the prompt suppresses this settlement entirely —
+// see specs/contracts/event-catalog.md (hitl_resolved) and
+// specs/domains/session-lifecycle.md (CancelTask).
+func (a *App) abandonPendingPrompt(sessionID, role, matchField, id string, kind session.HitlResolvedKind) {
+	if sessionID == "" || id == "" {
+		return
+	}
+	if role != "" {
+		if err := a.resolvePendingMessage(sessionID, role, matchField, id, map[string]any{
+			"resolved": true,
+			"stale":    true,
+		}); err != nil {
+			a.log().Warn("failed to resolve abandoned pending prompt", "role", role, "id", id, "error", err)
+		}
+	}
+	a.emitHitlResolved(sessionID, kind, id, "")
+}
+
 // handleToolConfirmResponse is the body of the EventToolConfirmResponse
 // listener (extracted so it is unit-testable without a live Wails runtime).
 func (a *App) handleToolConfirmResponse(payload map[string]any, log *slog.Logger) {

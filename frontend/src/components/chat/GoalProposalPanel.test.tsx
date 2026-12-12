@@ -172,6 +172,40 @@ describe('GoalProposalPanel', () => {
     }
   })
 
+  it('a no-pending rejection settles the card stale instead of an error badge', async () => {
+    // The task was stopped after the card rendered; the RPC rejects with the
+    // backend's no-pending error. The card must settle as a dismissed stale
+    // prompt — not paint an error for a prompt nobody owns.
+    try {
+      confirmGoal.mockRejectedValueOnce(new Error('no pending goal proposal for request_id "req-1"'))
+      const approveBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => (b.textContent ?? '').includes('Approve'),
+      )! as HTMLButtonElement
+      await act(async () => { approveBtn.click() })
+      expect(updateMessage).toHaveBeenCalledTimes(1)
+      const patch = updateMessage.mock.calls[0]?.[2] as { metadata: Record<string, unknown> }
+      expect(patch.metadata).toMatchObject({ resolved: true, decision: 'cancel', stale: true })
+      expect(patch.metadata.error).toBeUndefined()
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('a real confirm failure surfaces the error badge', async () => {
+    try {
+      confirmGoal.mockRejectedValueOnce(new Error('backend gone'))
+      const approveBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => (b.textContent ?? '').includes('Approve'),
+      )! as HTMLButtonElement
+      await act(async () => { approveBtn.click() })
+      const patch = updateMessage.mock.calls[0]?.[2] as { metadata: Record<string, unknown> }
+      expect(patch.metadata.error).toBe('Failed to approve goal')
+      expect(patch.metadata.resolved).toBeUndefined()
+    } finally {
+      cleanup()
+    }
+  })
+
   it('renders graceful "Dismissed" card for a legacy decision=clarify', () => {
     // A persisted proposal from the removed needs_clarification mode carries
     // decision='clarify', which no longer matches the 'approve'/'cancel'

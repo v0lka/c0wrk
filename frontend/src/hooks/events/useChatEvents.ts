@@ -11,7 +11,7 @@ import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { useProjectStore, selectIsNoProject } from '@/stores/projectStore'
 import { isSilentMode } from '@/stores/autonomyStore'
 import { generateMessageId } from '@/lib/ids'
-import { refreshCompactionAvailability } from '@/lib/sessionRuntime'
+import { refreshCompactionAvailability, sweepAbandonedHitlPrompts } from '@/lib/sessionRuntime'
 import type { ChatMessageUI } from '@/types/messages'
 import { handleSessionPausedEvent, handleSessionResumedEvent } from './sessionLifecycleHandlers'
 
@@ -217,6 +217,9 @@ export function useChatEvents(sessionId: string | null): void {
         // backend's task_failed_resumable event, which re-arms it as 'failed'
         // (see useActionEvents).
         useChatStore.getState().setUnfinishedTaskStatus(sessionId, '')
+        // Same abandonment backstop as task_cancelled: the errored run's
+        // pending prompts are dead — settle whatever a missed broadcast left.
+        sweepAbandonedHitlPrompts(sessionId)
         // The failed exchange still grew the conversation history — refresh
         // the compaction no-op flag (the compact button's disabled state).
         refreshCompactionAvailability(sessionId)
@@ -338,6 +341,11 @@ export function useChatEvents(sessionId: string | null): void {
         // unfinished-task overlay so every status dot repaints idle live and
         // the busy check releases the session.
         useChatStore.getState().setUnfinishedTaskStatus(sessionId, '')
+        // The cancelled task's pending HITL prompts are dead (the backend
+        // broadcasts their abandonment first — this sweep retires whatever a
+        // missed broadcast left, persisting each so the reload never
+        // resurfaces it).
+        sweepAbandonedHitlPrompts(sessionId)
         // A cancelled task still records its exchange in the conversation
         // history (the orchestrator's cancellation epilogue appends the user
         // message + cancellation note), so a previously-no-op session may be
