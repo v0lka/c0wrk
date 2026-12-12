@@ -14,6 +14,8 @@ import {
   smoothingToCss,
   type FontSmoothingSetting,
 } from '@/stores/fontStore'
+import { HighlightedText } from './search/HighlightedText'
+import { APPEARANCE_FONTS_UNIT } from './search/settingsSearchUnits'
 
 /**
  * Sentinel option standing for "c0wrk's default stack" — the store's `null`.
@@ -247,7 +249,9 @@ export function FontSettings() {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Type className="h-4 w-4 text-muted-foreground" />
-          <span className="text-sm font-medium">Fonts</span>
+          <span className="text-sm font-medium">
+            <HighlightedText text={APPEARANCE_FONTS_UNIT.title} />
+          </span>
         </div>
         <Button
           variant="outline"
@@ -262,10 +266,14 @@ export function FontSettings() {
       {/* 2×2 grid: the font pickers share the first row, and each smoothing
           knob sits directly under its font. The StringComboboxes default to
           min-w-72 for standalone use — min-w-0 here lets them shrink to the
-          half-column. */}
+          half-column. The row labels are the corpus unit's description split
+          into its four parts (the corpus documents the join), so each keeps
+          its literal here and highlights through HighlightedText. */}
       <div className="grid grid-cols-2 gap-3" data-testid="font-settings-grid">
         <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Interface font</span>
+          <span className="text-xs text-muted-foreground">
+            <HighlightedText text="Interface font" />
+          </span>
           <StringCombobox
             value={uiFontFamily ?? DEFAULT_OPTION}
             options={uiOptions}
@@ -278,7 +286,9 @@ export function FontSettings() {
           />
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Monospace font</span>
+          <span className="text-xs text-muted-foreground">
+            <HighlightedText text="Monospace font" />
+          </span>
           <StringCombobox
             value={monoFontFamily ?? DEFAULT_OPTION}
             options={monoOptions}
@@ -291,7 +301,9 @@ export function FontSettings() {
           />
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Interface smoothing</span>
+          <span className="text-xs text-muted-foreground">
+            <HighlightedText text="Interface smoothing" />
+          </span>
           <StringCombobox
             value={smoothingLabel(uiFontSmoothing)}
             options={SMOOTHING_LABELS}
@@ -303,7 +315,9 @@ export function FontSettings() {
           />
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Monospace smoothing</span>
+          <span className="text-xs text-muted-foreground">
+            <HighlightedText text="Monospace smoothing" />
+          </span>
           <StringCombobox
             value={smoothingLabel(monoFontSmoothing)}
             options={SMOOTHING_LABELS}
@@ -321,7 +335,7 @@ export function FontSettings() {
           : 'System fonts not detected on this desktop.'}
       </p>
       <p className="text-xs text-muted-foreground">
-        Font changes on the desktop apply after restarting c0wrk.
+        Font changes on the desktop apply after restarting c0wrk
       </p>
     </div>
   )

@@ -1063,6 +1063,9 @@ describe('EmbeddedLLMSettings — the busy window covers the read-back', () => {
 // accelerator pool and system RAM together); the flat 16 GiB floor it replaced
 // is gone, so the copy must not state it — an 8 GiB-RAM machine with a 24 GiB
 // accelerator is admitted, and a 16 GiB-RAM-only machine is not guaranteed.
+// The both-pools phrasing and the ~8 GiB disk figure now live behind the "?"
+// affordances (SettingHint) on the block intro and the install line; the
+// visible text is the one-sentence digest of each.
 describe('EmbeddedLLMSettings — the install copy describes the real gate', () => {
   it('names no flat RAM floor anywhere in the block', async () => {
     await render()
@@ -1071,14 +1074,23 @@ describe('EmbeddedLLMSettings — the install copy describes the real gate', () 
     expect(container.textContent).not.toContain('less than 16')
   })
 
-  it('keeps the disk figure and describes the memory gate as both pools', async () => {
+  it('shows the one-line digests with the hint affordances', async () => {
     await render()
 
-    expect(container.textContent).toContain('8 GiB of disk')
+    // The block intro's digest carries the affordance holding the full story
+    // (runtime + weights download, ~8 GiB of disk, resumable, nothing loaded
+    // until asked).
+    const intro = Array.from(container.querySelectorAll('p')).find((p) =>
+      p.textContent?.includes('Run the pinned Bonsai 2 27B model'),
+    )
+    expect(intro?.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    // The install line keeps its refusal policy as the digest; the combined
+    // two-pool gate explanation sits behind its affordance.
     const hint = q('embedded-llm-install-hint')?.textContent ?? ''
-    expect(hint).toContain('accelerator memory')
-    expect(hint).toContain('system RAM')
     expect(hint).toContain('Refused up front')
+    expect(
+      q('embedded-llm-install-hint')?.querySelector('button[data-testid="setting-hint"]'),
+    ).not.toBeNull()
   })
 
   it('shows the reading hint only while the FIRST snapshot read is in flight', async () => {
@@ -1136,6 +1148,15 @@ describe('EmbeddedLLMSettings — the collapsible shell', () => {
     expect(toggle).not.toBeNull()
     expect(toggle!.getAttribute('aria-expanded')).toBe('false')
     expect(toggle!.textContent).toContain('Embedded LLM')
+    // The experimental-surface marker: the header carries the flask glyph
+    // next to the title (the block is gated on the General tab's master
+    // experimental switch). It is a superscript annotation — small, raised,
+    // theme green — not a block icon.
+    const flask = toggle!.querySelector('svg.lucide-flask-conical')
+    expect(flask).not.toBeNull()
+    expect(flask!.getAttribute('class')).toContain('text-success')
+    expect(flask!.getAttribute('class')).toContain('h-3 w-3')
+    expect(flask!.getAttribute('class')).toContain('self-start')
 
     // The content is not mounted while collapsed.
     expect(q('embedded-llm-install')).toBeNull()

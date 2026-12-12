@@ -68,6 +68,8 @@ describe('PromptSuggestionsSettings', () => {
     expect(toggleInput().disabled).toBe(false)
     expect(container.textContent).toContain('Prompt Suggestions')
     expect(container.textContent).toContain('Enabled')
+    // The one-line description trails the "?" affordance with the full hint.
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
   })
 
   it('renders the toggle off when the config gate is explicitly false', async () => {

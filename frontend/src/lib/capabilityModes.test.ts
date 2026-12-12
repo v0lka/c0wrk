@@ -30,16 +30,16 @@ describe('capabilityModeExplanation', () => {
   })
 
   it('auto: always available in that context', () => {
-    expect(capabilityModeExplanation('chat', 'auto')).toBe('Chat sessions: always available.')
+    expect(capabilityModeExplanation('chat', 'auto')).toBe('Chat sessions: always available')
   })
 
   it('manual: held back until a /name mention enables it', () => {
-    expect(capabilityModeExplanation('code', 'manual')).toBe('Code sessions: held back until a /name mention enables it for the task.')
+    expect(capabilityModeExplanation('code', 'manual')).toBe('Code sessions: held back until a /name mention enables it for the task')
   })
 
   it('disabled: never advertised in that context, other context unaffected', () => {
-    expect(capabilityModeExplanation('chat', 'disabled')).toBe('Chat sessions: never advertised — the other context is unaffected.')
-    expect(capabilityModeExplanation('code', 'disabled')).toBe('Code sessions: never advertised — the other context is unaffected.')
+    expect(capabilityModeExplanation('chat', 'disabled')).toBe('Chat sessions: never advertised — the other context is unaffected')
+    expect(capabilityModeExplanation('code', 'disabled')).toBe('Code sessions: never advertised — the other context is unaffected')
   })
 })
 

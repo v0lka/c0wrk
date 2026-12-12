@@ -401,6 +401,42 @@ describe('VectorIndexSettings — save flow', () => {
   })
 })
 
+describe('VectorIndexSettings — laconic descriptions with hover hints', () => {
+  it('shows the provider one-line digest with the hint affordance', async () => {
+    await render()
+    await flush()
+
+    // Auto is the saved provider: its digest renders under the combobox
+    // trailed by the "?" affordance, and the verbose fallback contract
+    // lives in the hover tooltip (Radix mounts it only when opened).
+    const digest = [...container.querySelectorAll('p')].find((p) =>
+      p.textContent?.includes('Tries hardware acceleration first'),
+    )
+    expect(digest).toBeDefined()
+    expect(digest!.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    expect(text()).not.toContain('never a hard failure')
+
+    // The digest is provider-scoped: picking CPU swaps it.
+    await pickOption('Embedder execution provider', 'CPU')
+    expect(text()).toContain('Always runs the embedder on CPU')
+  })
+
+  it('de-verboses the GPU-dropdown note into one sentence plus the hint affordance', async () => {
+    await render()
+    await flush()
+
+    // Two driver-reported GPUs → the named-dropdown state: the note is one
+    // sentence, and the ONNX-device-id semantics moved behind the affordance.
+    const note = [...container.querySelectorAll('p')].find((p) =>
+      p.textContent?.includes('Driver-reported NVIDIA and Intel GPUs'),
+    )
+    expect(note).toBeDefined()
+    expect(note!.textContent).toBe('Driver-reported NVIDIA and Intel GPUs')
+    expect(note!.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    expect(text()).not.toContain('scoped to the execution provider')
+  })
+})
+
 describe('VectorIndexSettings — diagnostics', () => {
   it('renders requested → effective with the fallback reason on a CUDA→CPU fallback', async () => {
     useVectorIndexStore.setState({

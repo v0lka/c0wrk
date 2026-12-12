@@ -12,6 +12,7 @@
 import { SlidersHorizontal } from 'lucide-react'
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox'
 import { NumberField } from '@/components/settings/NumberField'
+import { SettingHint } from '../SettingHint'
 import {
   CONTEXT_MODE_EXACT,
   KV_CACHE_TYPES,
@@ -122,8 +123,8 @@ export function EmbeddedLLMTuning(props: EmbeddedLLMTuningPrimaryProps) {
         </p>
       )}
       <p className="text-xs text-muted-foreground">
-        Auto leaves every launch flag to the memory planner; overrides apply to the next Load and never
-        restart a resident model.
+        Auto leaves every launch flag to the memory planner
+        <SettingHint text="Auto leaves every launch flag to the memory planner. Overrides apply on the next Load and never restart a resident model." />
       </p>
     </div>
   )

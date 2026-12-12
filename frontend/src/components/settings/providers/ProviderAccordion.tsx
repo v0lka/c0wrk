@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { ProviderConfigForm } from '../ProviderConfigForm'
 import { useModelFetch } from '../useModelFetch'
 import { ModelConfigDialog } from '../ModelConfigDialog'
+import { SettingHint } from '../SettingHint'
 import { invalidateConfigCache } from '@/hooks/useConfigData'
 import { compositeModelId, bareModel } from '@/lib/modelId'
 import { formatContextWindow } from '@/lib/chatgptFormat'
@@ -243,7 +244,14 @@ export function ProviderAccordion({
                 {presetSource === 'subscription'
                   ? `Live from your ${oauthProviderLabel} subscription — press Fetch models to refresh the list.`
                   : liveSubscriptionCatalog
-                    ? `${oauthProviderLabel} fallback preset (offline) — sign in and press Fetch models to load the models your subscription actually serves.`
+                    ? (
+                      <>
+                        {`${oauthProviderLabel} fallback preset (offline).`}
+                        <SettingHint
+                          text={`Sign in and press Fetch models to load the models your ${oauthProviderLabel} subscription actually serves.`}
+                        />
+                      </>
+                    )
                     : `${oauthProviderLabel} model preset (offline) — choose the models to enable.`}
               </span>
             )}

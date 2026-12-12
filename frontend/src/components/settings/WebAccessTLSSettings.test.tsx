@@ -157,6 +157,12 @@ describe('WebAccessTLSSettings', () => {
     await flush()
     expect(tlsToggle().checked).toBe(false)
     expect(container.textContent).toContain('Plain HTTP')
+    // De-verbosed toggle: one laconic sentence, the full explanation behind
+    // the "?" affordance (the tooltip itself stays closed here — hover
+    // plumbing is SettingHint.test.tsx's domain).
+    expect(container.textContent).toContain('Serve the browser session over TLS instead of plaintext')
+    expect(container.textContent).not.toContain('Generate mints')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
     expect(certInput().value).toBe('')
     expect(keyInput().value).toBe('')
     expect(byTestId('web-access-cert-warning')).toBeNull()

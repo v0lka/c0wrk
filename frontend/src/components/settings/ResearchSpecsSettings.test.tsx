@@ -87,6 +87,8 @@ describe('ResearchSpecsSettings', () => {
     expect(container.textContent).toContain('Sidebar Research & Specs')
     expect(container.textContent).toContain('Research')
     expect(container.textContent).toContain('Specs')
+    // Each converted setting trails its own "?" affordance with the full hint.
+    expect(container.querySelectorAll('button[data-testid="setting-hint"]')).toHaveLength(2)
   })
 
   it('renders the toggles off when the config gates are explicitly false', async () => {

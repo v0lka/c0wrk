@@ -35,6 +35,11 @@ import {
 } from '@/stores/updateStore'
 import { logger } from '@/lib/logger'
 import { formatVersion } from '@/lib/formatters'
+import { HighlightedText } from './search/HighlightedText'
+import {
+  ABOUT_CHECK_AUTOMATICALLY_UNIT,
+  ABOUT_UPDATES_UNIT,
+} from './search/settingsSearchUnits'
 
 type CheckOutcome = 'idle' | 'up-to-date' | 'error'
 
@@ -112,7 +117,7 @@ export function UpdateSettings() {
     <div className="border-t border-border pt-4">
       <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-foreground">
         <ArrowUpCircle className="h-4 w-4 text-muted-foreground" />
-        Updates
+        <HighlightedText text={ABOUT_UPDATES_UNIT.title} />
       </h3>
       <div className="space-y-3">
         <div className="flex items-center justify-between">
@@ -148,7 +153,7 @@ export function UpdateSettings() {
 
         {/* Auto-check toggle */}
         <ToggleRow
-          label="Check automatically"
+          label={ABOUT_CHECK_AUTOMATICALLY_UNIT.title}
           checked={settings ? settings.auto_check : true}
           disabled={autoCheckDisabled}
           onChange={(v) => handleToggle('auto_check', v)}
@@ -318,7 +323,12 @@ function ToggleRow({
         />
         <div className="w-9 h-5 bg-muted rounded-full peer peer-checked:bg-primary peer-disabled:opacity-50 transition-colors after:content-[''] after:absolute after:top-0.5 after:start-[2px] after:bg-background after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full" />
       </label>
-      <span className="text-sm text-foreground">{label}</span>
+      {/* The label renders through HighlightedText so a settings-search hit
+          on the row ("Check automatically") highlights in place — plain text
+          outside the search provider. */}
+      <span className="text-sm text-foreground">
+        <HighlightedText text={label} />
+      </span>
     </div>
   )
 }

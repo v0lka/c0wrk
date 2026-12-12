@@ -5,18 +5,20 @@ import { getToolList } from "@/api/mcp";
 import { logger } from "@/lib/logger";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { SettingHint } from "./SettingHint";
 import { SecurityGroupCard } from "./SecurityGroupCard";
 import { ShellExecutionCard } from "./ShellExecutionCard";
 import { TrustedReposDialog } from "./TrustedReposDialog";
 import { HardenReposDialog } from "./HardenReposDialog";
 import { SilentModeCard } from "./SilentModeCard";
+import { useSettingsSearch } from "./search/SettingsSearchContext";
 import {
   DEFAULT_GROUP_POLICY,
   EXECUTE_GROUP,
   GROUP_ORDER,
 } from "@/lib/securityGroups";
 import { DEFAULT_SILENT_POLICIES, useAutonomyStore } from "@/stores/autonomyStore";
-import { AUTONOMY_MODES, autonomyModeMeta, normalizeAutonomyMode } from "@/lib/autonomyModes";
+import { AUTONOMY_MODES, normalizeAutonomyMode } from "@/lib/autonomyModes";
 import type { SilentSubPolicyKey } from "@/lib/silentMode";
 import type {
   AutonomyMode,
@@ -39,6 +41,39 @@ const initialSettings: LocalSettings = {
   auto_approve_workspace_writes: false,
   autonomy_mode: "standard",
   silent_mode: DEFAULT_SILENT_POLICIES,
+};
+
+/**
+ * Corpus unit id of one group card: GROUP_ORDER keys use the backend's
+ * underscores while the corpus ids hyphenate the same names
+ * (local_read → security:local-read), so the mapping stays in one place.
+ * (A regex replace, not String.replaceAll — the TS lib target predates
+ * es2021.)
+ */
+const groupUnitId = (group: string): string => `security:${group.replace(/_/g, '-')}`;
+
+/**
+ * The autonomy mode's one-line digest and its full explanation (revealed by
+ * the trailing "?" affordance). The digest keeps the card laconic; the hint
+ * carries each mode's terminal difference — which gated decisions end at a
+ * human card and which resolve automatically — per the security.autonomy_mode
+ * entry in config.example.yaml. The silent hint drops the lib copy's stale
+ * "post-task review prompt" wording: that prompt was removed (ADR-060) and
+ * silent mode performs no post-task UI interception at all.
+ */
+const AUTONOMY_MODE_COPY: Record<AutonomyMode, { digest: string; hint: string }> = {
+  standard: {
+    digest: "Every gated decision waits for you",
+    hint: "Confirmation cards, step-limit halts, and ask_user questions all wait for a human: nothing executes — and nothing is denied — without you.",
+  },
+  assisted: {
+    digest: "The strict judge auto-resolves escalated tool confirmations",
+    hint: "The strict OWASP ASI judge (ASI01–ASI10) auto-evaluates escalated tool confirmations: a strict allow executes with no card, a strict deny terminates the call outright — no card, no second chance (audited as an autonomy decision) — while CONFIRM verdicts, judge failures, and canonical hard reasons still open a card. Requires a configured LLM provider; without one, every judged call degrades to the standard card.",
+  },
+  silent: {
+    digest: "The agent runs unattended — no confirmation cards open",
+    hint: "Unattended operation: no card can ever open. Tool confirmations, step-limit halts, and ask_user are resolved automatically per the sub-policies below, no post-task review interception happens, and a task can run to completion — or terminal denial — without supervision. Judge-dependent sub-policies fail closed (automatic denial) while no judge is configured.",
+  },
 };
 
 /**
@@ -75,6 +110,11 @@ export function SecuritySettings() {
   // Hardened-repositories dialog (git-config intake warnings answered with
   // "Harden") — see HardenReposDialog.
   const [hardenOpen, setHardenOpen] = useState(false);
+  // Settings search: every card gates on its corpus unit. The corpus id
+  // hyphenates a group's name (local_read → security:local-read), which
+  // `groupUnitId` below mirrors. Outside the modal's search provider the
+  // predicate is a constant true, so bare renders keep every card.
+  const { matchesUnit } = useSettingsSearch();
 
   // Fail-closed load: save() below normalizes the FULL seven-group payload
   // from local state. If the initial load failed, local state is empty and a
@@ -257,118 +297,125 @@ export function SecuritySettings() {
         </div>
       )}
       {/* Trusted repositories (dismissed git-config warnings) */}
-      <div className="flex items-center justify-between gap-3 p-4 rounded-lg border border-border bg-card/50">
-        <div className="min-w-0">
-          <p className="text-sm font-medium">Trusted repositories</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            Repositories whose &ldquo;untrusted git configuration&rdquo; warning you dismissed with
-            &ldquo;Trust this repo&rdquo;. Removing an entry re-enables the warning.
-          </p>
+      {matchesUnit("security:trusted-repositories") && (
+        <div className="flex items-center justify-between gap-3 p-4 rounded-lg border border-border bg-card/50">
+          <div className="min-w-0">
+            <p className="text-sm font-medium">Trusted repositories</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Repositories whose git-config warning you dismissed with &ldquo;Trust this repo&rdquo;
+              <SettingHint text="Each entry records a repository whose “untrusted git configuration” intake warning you dismissed with “Trust this repo”. Trust keys on the semantic fingerprint of the git-config snapshot, so a later command-bearing change evicts the trust and re-warns; removing an entry re-enables the warning." />
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            title="Trusted repos"
+            onClick={() => setTrustedOpen(true)}
+            data-testid="trusted-repos-open"
+          >
+            <FolderGit2 className="h-3.5 w-3.5" />
+            Trusted repos
+          </Button>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="shrink-0"
-          title="Trusted repos"
-          onClick={() => setTrustedOpen(true)}
-          data-testid="trusted-repos-open"
-        >
-          <FolderGit2 className="h-3.5 w-3.5" />
-          Trusted repos
-        </Button>
-      </div>
+      )}
 
       {/* Hardened repositories (git-config warnings answered with "Harden") */}
-      <div className="flex items-center justify-between gap-3 p-4 rounded-lg border border-border bg-card/50">
-        <div className="min-w-0">
-          <p className="text-sm font-medium">Hardened repositories</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            Repositories you marked &ldquo;Harden&rdquo; on the &ldquo;untrusted git
-            configuration&rdquo; warning. They are always neutralized and can never become raw-git
-            eligible. Removing an entry returns the repository to the default intake path.
-          </p>
+      {matchesUnit("security:hardened-repositories") && (
+        <div className="flex items-center justify-between gap-3 p-4 rounded-lg border border-border bg-card/50">
+          <div className="min-w-0">
+            <p className="text-sm font-medium">Hardened repositories</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Repositories you marked &ldquo;Harden&rdquo; on the git-config warning
+              <SettingHint text="Hardened repositories are always neutralized and can never become raw-git eligible: their intake warning is never suppressed and they are excluded from the trusted list. Removing an entry returns the repository to the default intake path." />
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            title="Hardened repos"
+            onClick={() => setHardenOpen(true)}
+            data-testid="harden-repos-open"
+          >
+            <ShieldBan className="h-3.5 w-3.5" />
+            Hardened repos
+          </Button>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="shrink-0"
-          title="Hardened repos"
-          onClick={() => setHardenOpen(true)}
-          data-testid="harden-repos-open"
-        >
-          <ShieldBan className="h-3.5 w-3.5" />
-          Hardened repos
-        </Button>
-      </div>
+      )}
 
       {/* Workspace auto-approve toggle */}
-      <div className="flex flex-col gap-3 p-4 rounded-lg border border-border bg-card/50">
-        <div className="flex items-center gap-3">
-          <label className="relative inline-flex items-center cursor-pointer">
-            <input
-              type="checkbox"
-              checked={settings.auto_approve_workspace_writes}
-              onChange={(e) => handleAutoApprove(e.target.checked)}
-              className="sr-only peer"
-            />
-            <div className="w-9 h-5 bg-muted rounded-full peer peer-checked:bg-primary transition-colors after:content-[''] after:absolute after:top-0.5 after:inset-s-0.5 after:bg-background after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full" />
-          </label>
-          <span className="text-sm font-medium">Auto-approve writes in workspace</span>
+      {matchesUnit("security:auto-approve") && (
+        <div className="flex flex-col gap-3 p-4 rounded-lg border border-border bg-card/50">
+          <div className="flex items-center gap-3">
+            <label className="relative inline-flex items-center cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.auto_approve_workspace_writes}
+                onChange={(e) => handleAutoApprove(e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-9 h-5 bg-muted rounded-full peer peer-checked:bg-primary transition-colors after:content-[''] after:absolute after:top-0.5 after:inset-s-0.5 after:bg-background after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full" />
+            </label>
+            <span className="text-sm font-medium">Auto-approve writes in workspace</span>
+          </div>
+          <p className="text-xs text-muted-foreground pl-12">
+            File write tools skip confirmation inside the session roots
+            <SettingHint text="When enabled, write_file, edit_file, delete_file, delete_directory, and create_directory execute without confirmation while every path in their input stays within the session roots — the workspace, the session temp directory, and any additional working directories, all treated as equal peers. Symlink traversals that resolve out of the session roots still force a confirmation. Default: off." />
+          </p>
         </div>
-        <p className="text-xs text-muted-foreground pl-12">
-          When enabled, file write tools (write_file, edit_file, delete_file, delete_directory, create_directory)
-          execute without confirmation when all paths are within the session roots — the workspace, the session temp
-          directory, and any additional working directories (equal peers). Symlink traversals that resolve out of
-          session roots are still forced to confirmation.
-        </p>
-      </div>
+      )}
 
       {/* Autonomy mode — the single 3-state control that replaced the Smart
           Approve checkbox and the silent-mode master toggle. Each mode's
-          description states the terminal difference honestly (which gated
-          decisions end at a human card vs resolve automatically); the
-          silent-mode sub-policy card renders only in Silent. */}
-      <div
-        className="flex flex-col gap-3 p-4 rounded-lg border border-border bg-card/50"
-        data-testid="autonomy-mode-card"
-      >
-        <span className="text-sm font-medium">Autonomy mode</span>
-        <SegmentedControl
-          semantic="radio"
-          ariaLabel="Autonomy mode"
-          data-testid="autonomy-mode-control"
-          items={AUTONOMY_MODES.map((m) => ({
-            value: m.value,
-            label: m.label,
-            testId: `autonomy-mode-${m.value}`,
-          }))}
-          value={settings.autonomy_mode}
-          onValueChange={handleAutonomyMode}
-        />
-        <p data-testid="autonomy-mode-description" className="text-xs text-muted-foreground">
-          {autonomyModeMeta(settings.autonomy_mode).description}
-        </p>
-        {settings.autonomy_mode === "assisted" && !judgeAvailable && (
-          <div
-            role="note"
-            data-testid="autonomy-judge-warning"
-            className="flex items-start gap-2 text-xs text-warning"
-          >
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-            <span>
-              <strong>Judge unavailable.</strong> No LLM model is configured for the strict judge —
-              every judged call degrades to a confirmation card, so Assisted currently behaves like
-              Standard. Enable at least one LLM provider in settings to arm the judge.
-            </span>
-          </div>
-        )}
-      </div>
+          one-line digest states the terminal difference honestly (which gated
+          decisions end at a human card vs resolve automatically) and trails
+          the "?" affordance with the full explanation; the silent-mode
+          sub-policy card renders only in Silent. */}
+      {matchesUnit("security:autonomy-mode") && (
+        <div
+          className="flex flex-col gap-3 p-4 rounded-lg border border-border bg-card/50"
+          data-testid="autonomy-mode-card"
+        >
+          <span className="text-sm font-medium">Autonomy mode</span>
+          <SegmentedControl
+            semantic="radio"
+            ariaLabel="Autonomy mode"
+            data-testid="autonomy-mode-control"
+            items={AUTONOMY_MODES.map((m) => ({
+              value: m.value,
+              label: m.label,
+              testId: `autonomy-mode-${m.value}`,
+            }))}
+            value={settings.autonomy_mode}
+            onValueChange={handleAutonomyMode}
+          />
+          <p data-testid="autonomy-mode-description" className="text-xs text-muted-foreground">
+            {AUTONOMY_MODE_COPY[settings.autonomy_mode].digest}
+            <SettingHint text={AUTONOMY_MODE_COPY[settings.autonomy_mode].hint} />
+          </p>
+          {settings.autonomy_mode === "assisted" && !judgeAvailable && (
+            <div
+              role="note"
+              data-testid="autonomy-judge-warning"
+              className="flex items-start gap-2 text-xs text-warning"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <span>
+                <strong>Judge unavailable.</strong> No LLM model is configured for the strict judge —
+                every judged call degrades to a confirmation card, so Assisted currently behaves like
+                Standard. Enable at least one LLM provider in settings to arm the judge.
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Silent-mode sub-policies — rendered only while the autonomy mode is
           Silent (the mode owns liveness; the card has no master switch).
           judgeAvailable drives a non-blocking warning for the selected
           judge-dependent sub-policies (see SilentModeCard). */}
-      {settings.autonomy_mode === "silent" && (
+      {settings.autonomy_mode === "silent" && matchesUnit("security:silent-mode-policies") && (
         <SilentModeCard
           mode={settings.autonomy_mode}
           value={settings.silent_mode}
@@ -381,28 +428,31 @@ export function SecuritySettings() {
           directly under the Execute group it governs. */}
       {GROUP_ORDER.map((group) => (
         <Fragment key={group}>
-          <SecurityGroupCard
-            group={group}
-            policy={settings.groups[group]?.policy ?? DEFAULT_GROUP_POLICY}
-            blocklist={group === EXECUTE_GROUP ? settings.groups[group]?.blocklist ?? [] : []}
-            tools={toolsByGroup[group] ?? []}
-            onPolicyChange={handlePolicy}
-            onBlocklistChange={handleBlocklist}
-          />
+          {matchesUnit(groupUnitId(group)) && (
+            <SecurityGroupCard
+              group={group}
+              policy={settings.groups[group]?.policy ?? DEFAULT_GROUP_POLICY}
+              blocklist={group === EXECUTE_GROUP ? settings.groups[group]?.blocklist ?? [] : []}
+              tools={toolsByGroup[group] ?? []}
+              onPolicyChange={handlePolicy}
+              onBlocklistChange={handleBlocklist}
+            />
+          )}
           {/* Shell-execution launch-shape override (the shell_exec config
               section): how the execute tool launches commands and which shell
               the command text is written in. Self-contained: loads and saves
               its own section via the shell-exec settings RPCs. */}
-          {group === EXECUTE_GROUP && <ShellExecutionCard />}
+          {group === EXECUTE_GROUP && matchesUnit("security:shell-execution") && (
+            <ShellExecutionCard />
+          )}
         </Fragment>
       ))}
 
       <div className="flex items-start gap-2 text-xs text-muted-foreground">
         <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
         <p>
-          Policies apply to entire groups, not individual tools. <strong>User Confirm</strong> requires manual
-          approval per call; <strong>Allow</strong> executes without confirmations (use with caution);{" "}
-          <strong>Deny</strong> blocks execution. Internal orchestration tools are always allowed and not listed.
+          Policies apply to entire groups, not individual tools
+          <SettingHint text="User Confirm requires manual approval per call; Allow executes without confirmations (use with caution); Deny blocks execution. Internal orchestration tools are always allowed and not listed. Read-only groups default to Allow, mutating groups to User Confirm." />
         </p>
       </div>
 

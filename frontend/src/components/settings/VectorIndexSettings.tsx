@@ -8,6 +8,7 @@ import { logger } from '@/lib/logger'
 import { isLinuxHost } from '@/lib/platform'
 import { VectorIndexDevicePicker } from './VectorIndexDevicePicker'
 import { VectorIndexDiagnostics } from './VectorIndexDiagnostics'
+import { SettingHint } from './SettingHint'
 import type { ExecutionProvider, GPUDeviceResponse } from '@/types/models'
 
 const PROVIDER_DISPLAY_NAMES: Record<ExecutionProvider, string> = {
@@ -17,11 +18,32 @@ const PROVIDER_DISPLAY_NAMES: Record<ExecutionProvider, string> = {
   openvino: 'OpenVINO (Intel GPU)',
 }
 
-const PROVIDER_DESCRIPTIONS: Record<ExecutionProvider, string> = {
-  auto: 'Try the NVIDIA CUDA provider first, then OpenVINO for Intel hardware; fall back to CPU when neither hardware provider is usable.',
-  cpu: 'Always run the embedder on CPU. Use when GPU acceleration is unwanted or unstable.',
-  cuda: 'Require an NVIDIA GPU. Falls back to CPU with a warning when CUDA init fails.',
-  openvino: 'Target Intel GPUs via the OpenVINO execution provider. Requires the OpenVINO provider plugin; falls back to CPU with a warning when it fails to load.',
+/**
+ * Per-provider visible digest + hover hint for the execution-provider
+ * setting. The digest is the one-line statement of what the provider does;
+ * the hint carries the fallback contract (mirrors the
+ * vector_index.execution_provider block in config.example.yaml: every
+ * hardware failure degrades loudly — WARN log, runtime-error toast,
+ * requested-vs-effective mismatch in the status payload — never a silent
+ * switch and never a hard failure).
+ */
+const PROVIDER_HINTS: Record<ExecutionProvider, { summary: string; hint: string }> = {
+  auto: {
+    summary: 'Tries hardware acceleration first, falling back to CPU',
+    hint: 'Try the NVIDIA CUDA provider first, then OpenVINO for Intel hardware; fall back to CPU when neither hardware provider is usable. A failed hardware attempt is logged and search continues on CPU — never a hard failure, never a silent switch.',
+  },
+  cpu: {
+    summary: 'Always runs the embedder on CPU',
+    hint: 'Always run the embedder on CPU. Use when GPU acceleration is unwanted or unstable.',
+  },
+  cuda: {
+    summary: 'Runs the embedder on an NVIDIA GPU',
+    hint: 'Require an NVIDIA GPU. When CUDA cannot come up (no GPU build, no driver, bad device id) the vector index falls back to CPU with a warning — a WARN log and a dismissable runtime-error toast, never a silent switch.',
+  },
+  openvino: {
+    summary: 'Runs the embedder on Intel GPUs via OpenVINO',
+    hint: 'Target Intel GPUs via the OpenVINO execution provider. Requires the OpenVINO provider plugin; when it fails to load, the vector index falls back to CPU with a warning — never a silent switch.',
+  },
 }
 
 const PROVIDER_OPTIONS = (Object.keys(PROVIDER_DISPLAY_NAMES) as ExecutionProvider[]).map((key) => ({
@@ -251,7 +273,8 @@ export function VectorIndexSettings() {
             options={PROVIDER_OPTIONS}
           />
           <p className="text-xs text-muted-foreground">
-            {PROVIDER_DESCRIPTIONS[config.execution_provider]}
+            {PROVIDER_HINTS[config.execution_provider].summary}
+            <SettingHint text={PROVIDER_HINTS[config.execution_provider].hint} />
           </p>
         </div>
       )}

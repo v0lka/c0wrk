@@ -163,6 +163,19 @@ const toggleFor = (labelText: string) => {
   return span?.closest('div')?.querySelector('input[type="checkbox"]') as HTMLInputElement | null
 }
 
+/**
+ * The "?" affordance of the description paragraph containing `snippet` — the
+ * de-verbose pattern keeps one laconic sentence visible and moves the full
+ * explanation behind this icon (SettingHint; the Radix tooltip itself is
+ * covered by SettingHint.test.tsx and is NOT opened here).
+ */
+const hintInParagraphContaining = (snippet: string) => {
+  const p = Array.from(container.querySelectorAll('p')).find((el) =>
+    el.textContent?.includes(snippet),
+  )
+  return p?.querySelector('button[data-testid="setting-hint"]') ?? null
+}
+
 const buttonByLabel = (label: string) =>
   container.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement | null
 
@@ -580,6 +593,9 @@ describe('ModelProfilesSettings — master toggle (model_profiles.enabled)', () 
     expect(buttonByLabel('Rename profile')).toBeNull()
     expect(toggleFor('Curate the tool subset')).toBeFalsy()
     expect(field('Temperature')).toBeNull()
+    // The master toggle's one-line digest carries the "?" affordance with the
+    // full gating semantics (master + per-variant sub-toggles).
+    expect(hintInParagraphContaining("Master switch for the active profile's overrides")).not.toBeNull()
     const text = container.textContent ?? ''
     expect(text).toContain('The Model Profiles profile is off')
     expect(text).not.toContain('Context Management')

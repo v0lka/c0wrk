@@ -3,6 +3,7 @@ import { Plus, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { validateExcludeGlob, validateExcludeGlobList } from '@/lib/indexingGlobs'
+import { SettingHint } from './SettingHint'
 
 interface ExcludeGlobsEditorProps {
   patterns: string[]
@@ -62,10 +63,8 @@ export function ExcludeGlobsEditor({ patterns, onChange }: ExcludeGlobsEditorPro
   return (
     <div className="flex flex-col gap-2" data-testid="exclude-globs-editor">
       <p className="text-xs text-muted-foreground">
-        Excluded paths (gitignore-style globs: <code className="font-mono">*</code>,{' '}
-        <code className="font-mono">**</code>, <code className="font-mono">?</code>,{' '}
-        <code className="font-mono">[...]</code>, <code className="font-mono">{'{a,b}'}</code>) —
-        matching files never enter the index:
+        Excluded paths — matching files never enter the index
+        <SettingHint text="Gitignore-style globs (doublestar syntax: *, **, ?, [...], {a,b}) matched against workspace-relative slash-separated paths. They layer on top of .gitignore/.aiignore (when respected) and are subtractive only — they exclude more, never un-ignore a file. Patterns are validated: non-empty, no '!' negation, at most 256 entries and 512 bytes per pattern." />
       </p>
       {unique.length > 0 && (
         <div className="flex flex-wrap gap-2" data-testid="exclude-globs-chips">

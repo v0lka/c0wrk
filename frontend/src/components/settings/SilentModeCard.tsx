@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { AlertTriangle, ShieldAlert } from 'lucide-react'
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox'
+import { SettingHint } from './SettingHint'
 import { UserConfirmDangerDialog } from './UserConfirmDangerDialog'
 import {
   SILENT_SUB_POLICIES,
@@ -10,6 +11,34 @@ import {
   type SilentModeSubPolicyMeta,
 } from '@/lib/silentMode'
 import type { AutonomyMode, SilentModeSettings } from '@/types/models'
+
+/**
+ * One sub-policy's one-line digest and its full explanation (revealed by the
+ * trailing "?" affordance). The digests keep the card laconic; the hints carry
+ * each mode's terminal semantics per the security.silent_mode entry in
+ * config.example.yaml and the silent terminal in core/tools/registry.go —
+ * notably corrected against the lib copy: under tool_confirm "judge" the
+ * strict judge's ALLOW is final, canonical hard reasons included (ADR-053 D4,
+ * no canonical backstop in silent mode).
+ */
+const SILENT_SUB_POLICY_COPY: Record<SilentSubPolicyKey, { digest: string; hint: string }> = {
+  tool_confirm: {
+    digest: 'How a tool-confirmation card resolves',
+    hint: 'Judge (default) routes confirmation-gated calls through the strict OWASP ASI judge, whose verdict is final: a strict allow runs — canonical hard reasons included — while a deny, a missing or failing judge, or an unparseable verdict denies; a CONFIRM falls to the user-confirm policy below. Allow runs a confirmation-gated call with no hard safety reason (a hard reason still escalates to the judge); Deny blocks them all.',
+  },
+  user_confirm: {
+    digest: 'How a fail-closed judge CONFIRM resolves',
+    hint: 'Refines only the judge terminal’s fail-closed CONFIRM outcome — a spoken CONFIRM, or a missing, failing, timed-out, or unparseable judge — never a deliberate deny or allow. Deny (default) auto-denies such a call with its reasoning; Escalate falls back to the blocking confirmation card so a human decides; Confirm runs the call unattended (audited as an allow) — the most permissive value and unsafe: it lets a confirmation-gated call execute with no human whenever the judge cannot clear it, including a canonical hard reason.',
+  },
+  step_limit: {
+    digest: 'How step-limit exhaustion resolves',
+    hint: 'A step-budget / circuit-breaker boundary. Auto (default) lets the strict judge decide from the trajectory (allow once, more, or always, or deny); a fixed value pins that response without the judge; Stop keeps the interactive card, opting this gate out of silent mode.',
+  },
+  ask_user: {
+    digest: 'Whether the ask_user tool stays available',
+    hint: 'Disable (default) registers the tool in a form that reports itself as unavailable, so the agent can never block on a question; Enable keeps it fully available.',
+  },
+}
 
 interface SilentModeCardProps {
   /**
@@ -103,7 +132,10 @@ export function SilentModeCard({ mode, value, judgeAvailable, onModeChange }: Si
           <div key={sp.key} className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-0.5 min-w-0">
               <span className="text-xs font-medium">{sp.label}</span>
-              <span className="text-xs text-muted-foreground">{sp.description}</span>
+              <span className="text-xs text-muted-foreground">
+                {SILENT_SUB_POLICY_COPY[sp.key].digest}
+                <SettingHint text={SILENT_SUB_POLICY_COPY[sp.key].hint} />
+              </span>
             </div>
             <Combobox
               ariaLabel={`${sp.label} mode`}

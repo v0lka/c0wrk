@@ -6,6 +6,8 @@ import { useExperimentalStore } from '@/stores/experimentalStore'
 import { useInputModeStore } from '@/stores/inputModeStore'
 import { logger } from '@/lib/logger'
 import { Toggle } from './ModelProfilesControls'
+import { HighlightedText } from './search/HighlightedText'
+import { GENERAL_EXPERIMENTAL_UNIT } from './search/settingsSearchUnits'
 
 /**
  * General-tab control for the experimental-features switch. The switch gates
@@ -44,14 +46,17 @@ export function ExperimentalSettings() {
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
         <FlaskConical className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium">Experimental Features</span>
+        <span className="text-sm font-medium">
+          <HighlightedText text={GENERAL_EXPERIMENTAL_UNIT.title} />
+        </span>
       </div>
       <Toggle
         checked={enabled}
         onChange={handleChange}
         disabled={!loaded || saving}
         label={enabled ? 'Enabled' : 'Disabled'}
-        description="Enable experimental features (the E2S execution mode; the embedded local model's Settings block and picker entries; the Session Statistics and Web Access settings blocks). When disabled, those surfaces are hidden and treated as off."
+        description={GENERAL_EXPERIMENTAL_UNIT.description}
+        hint="All-or-nothing gate for the features under active development: the E2S execution mode, the embedded local model's Settings block and model-picker entries, and the Session Statistics and Web Access settings blocks (the web-access sidecar mounts only while web_access.enabled is also on). Disabling hides those surfaces and treats them as off — a frontend-only gate, the backend keeps serving the embedded model's RPCs — and re-enabling does not re-arm E2S. Default off; RESEARCH and Model Profiles are unaffected."
       />
     </div>
   )

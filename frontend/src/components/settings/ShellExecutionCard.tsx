@@ -6,6 +6,7 @@ import { Combobox } from '@/components/ui/combobox'
 import { getShellExecSettings, updateShellExecSettings } from '@/api/config'
 import type { ShellExecSettingsResponse, ShellExecToolSettings, ShellExecShellKind } from '@/types/models'
 import { logger } from '@/lib/logger'
+import { SettingHint } from './SettingHint'
 
 /** The closed shell set the backend accepts (mirrors config.ShellExecToolConfig). */
 const SHELL_KINDS: { value: ShellExecShellKind; label: string }[] = [
@@ -97,10 +98,8 @@ export function ShellExecutionCard({ onSaved }: ShellExecutionCardProps) {
       <div className="flex flex-col gap-0.5">
         <span className="text-sm font-medium">Shell execution</span>
         <span className="text-xs text-muted-foreground">
-          Override how the platform shell tool launches commands and declare which shell the
-          command text is written in. The safety analysis and the agent prompts follow the declared
-          shell. Leave the shell menu at <strong>Default</strong> to keep the built-in launch shape
-          (bash -c / powershell -Command); pick a shell to declare an override.
+          Override the shell tool&rsquo;s launch shape and declared shell
+          <SettingHint text="Overrides how the platform shell tool (bash_exec on Linux/macOS, posh_exec on Windows) launches the agent’s command and declares which shell the command text is written in — the safety analysis and the agent prompts follow the declared shell, from a closed set the analysis can parse. Leave the shell menu at Default to keep the built-in launch shape (bash -c / powershell -Command); picking a shell arms the override. The saved override applies to new and running sessions." />
         </span>
       </div>
 
@@ -146,10 +145,9 @@ export function ShellExecutionCard({ onSaved }: ShellExecutionCardProps) {
       <div className="flex items-start gap-2 text-xs text-muted-foreground">
         <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
         <p>
-          The <code className="font-mono">{COMMAND_PLACEHOLDER}</code> element is replaced by the
-          agent&apos;s command as a single argument — no extra quoting. Security gates (policy,
-          blocklist, command analysis) are unaffected. verify-on-edit commands also run under this
-          shell.
+          The <code className="font-mono">{COMMAND_PLACEHOLDER}</code> argument is replaced by the
+          agent&rsquo;s command as a single argument
+          <SettingHint text="The {command} element is replaced by the agent’s command as one argv element — no string splicing, no extra quoting — and the template must carry exactly one {command}. Security gates (policy, blocklist, command analysis) are unaffected by the override; verify-on-edit commands also run under this shell." />
         </p>
       </div>
     </div>

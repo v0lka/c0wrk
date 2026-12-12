@@ -165,6 +165,49 @@ describe('EmbeddedLLMAdvancedTuning — render', () => {
     expect(row?.querySelector('button[aria-label="Parallel slots back to auto"]')).not.toBeNull()
     expect(trigger('Fit to device memory').textContent).toContain('Off')
   })
+
+  it('trails every de-verbosed digest with the "?" affordance', async () => {
+    await openSection()
+
+    // The section digest and its affordance: the visible text is one
+    // sentence; the RAM-for-speed trade and the plan-notes pointer moved
+    // behind the "?".
+    const intro = Array.from(container.querySelectorAll('p')).find((p) =>
+      p.textContent?.includes('Every knob left at Auto follows the memory planner'),
+    )
+    expect(intro?.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    expect(intro?.textContent).not.toContain('Host-side knobs trade RAM for speed')
+
+    // Each converted knob row carries its own affordance.
+    for (const id of [
+      'embedded-llm-tuning-fit',
+      'embedded-llm-tuning-kv_offload',
+      'embedded-llm-tuning-mmproj_offload',
+      'embedded-llm-tuning-split-mode',
+    ]) {
+      expect(
+        container.querySelector(`[data-testid="${id}"] button[data-testid="setting-hint"]`),
+      ).not.toBeNull()
+    }
+
+    // The digests themselves stay visible as single sentences.
+    expect(
+      container.querySelector('[data-testid="embedded-llm-tuning-fit"]')?.textContent,
+    ).toContain('Lets the runtime size the layer count and the context (--fit)')
+    expect(
+      container.querySelector('[data-testid="embedded-llm-tuning-kv_offload"]')?.textContent,
+    ).toContain('Where the KV cache lives — on the device or in system RAM')
+    expect(
+      container.querySelector('[data-testid="embedded-llm-tuning-mmproj_offload"]')?.textContent,
+    ).toContain("Where the vision projector's worst-case reserve lives")
+    expect(
+      container.querySelector('[data-testid="embedded-llm-tuning-split-mode"]')?.textContent,
+    ).toContain('How a multi-device split divides the model (--split-mode)')
+    // The verbose split-mode enumeration moved behind the affordance.
+    expect(
+      container.querySelector('[data-testid="embedded-llm-tuning-split-mode"]')?.textContent,
+    ).not.toContain('none pins one device')
+  })
 })
 
 describe('EmbeddedLLMAdvancedTuning — numeric knobs (the four cases)', () => {

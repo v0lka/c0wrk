@@ -7,6 +7,10 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useExperimentalStore } from '@/stores/experimentalStore'
+import { useAutonomyStore } from '@/stores/autonomyStore'
+import { useIndexingSettingsStore } from '@/stores/indexingSettingsStore'
+import { useModelProfilesGateStore } from '@/stores/modelProfilesGateStore'
+import { isLinuxHost } from '@/lib/platform'
 import { ConfigWarningBanner } from './ConfigWarningBanner'
 import { LogLevelSelector } from './LogLevelSelector'
 import { ThemeSelector } from './ThemeSelector'
@@ -30,8 +34,14 @@ import { SecuritySettings } from './SecuritySettings'
 import { UpdateSettings } from './UpdateSettings'
 import { ExperimentalSettings } from './ExperimentalSettings'
 import { Settings, Palette, Brain, Search, Shield, Info, Component, AlertTriangle, X, Gauge, Globe } from 'lucide-react'
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { hasDefaultModel } from '@/api/config'
+import { matchedTabs, searchUnits, type SettingsSearchFlags } from '@/lib/settingsSearch'
+import { SettingsSearchProvider } from './search/SettingsSearchContext'
+import { SettingsSearchInput } from './search/SettingsSearchInput'
+import { SettingsSearchEmptyState } from './search/SettingsSearchEmptyState'
+import { HighlightedText } from './search/HighlightedText'
+import { SETTINGS_SEARCH_UNITS, type SettingsSearchTabId } from './search/settingsSearchUnits'
 // The canonical app mark — the very same SVG Wails derives the bundled
 // appicon.png from, imported by URL so the About artwork can never drift
 // from the real icon. Served by the dev server via server.fs.allow in
@@ -86,6 +96,22 @@ const TAB_TRIGGER_CLASS = [
   'group-data-[variant=default]/tabs-list:data-[state=active]:shadow-none',
 ].join(' ')
 
+/**
+ * Corpus unit ids behind blocks that render more than one searchable
+ * surface: such a block shows while ANY of its ids matched, so a query
+ * hitting an inner row ("bypass" → proxy-bypass-list) still reveals the
+ * whole block it configures. Single-unit blocks gate on their id directly.
+ */
+const HTTP_PROXY_UNIT_IDS = [
+  'general:http-proxy',
+  'general:use-proxy',
+  'general:proxy-url',
+  'general:proxy-bypass-list',
+  'general:proxy-tls-cert-dir',
+] as const
+const SCALE_AND_FONTS_UNIT_IDS = ['appearance:ui-scale', 'appearance:fonts'] as const
+const ABOUT_UPDATES_UNIT_IDS = ['about:updates', 'about:check-automatically'] as const
+
 export function SettingsModal() {
   const open = useSettingsStore((s) => s.open)
   const activeTab = useSettingsStore((s) => s.activeTab)
@@ -96,6 +122,17 @@ export function SettingsModal() {
   // flipping the switch in ExperimentalSettings hides/reveals the blocks
   // without a reload).
   const experimentalEnabled = useExperimentalStore((s) => s.enabled)
+  // The three store-backed render-guard facts behind the corpus gates: the
+  // Silent-mode policies card (Security), the indexing rows (Search) and the
+  // Active profile picker (Model Profiles). All three stores are
+  // startup-hydrated; their Settings tabs re-sync them through authoritative
+  // reads (autonomy, model profiles) and confirmed saves (all three), so the
+  // search re-gates live when a posture or master switch flips; the render
+  // guards stay beside their matchesUnit calls for the transient in-flight
+  // window (an optimistic toggle, or a config still loading).
+  const autonomyModeSilent = useAutonomyStore((s) => s.autonomy_mode === 'silent')
+  const indexingEnabled = useIndexingSettingsStore((s) => s.enabled)
+  const modelProfilesEnabled = useModelProfilesGateStore((s) => s.enabled)
   const [bannerRefreshKey, setBannerRefreshKey] = useState(0)
   // One banner refresher shared by every writer that can move the
   // config-load-warning channel: the LLM saves (handleSettingsSaved) and the
@@ -107,6 +144,34 @@ export function SettingsModal() {
   const checkingRef = useRef(false)
   const prevOpenRef = useRef(open)
 
+  // Settings search state. The modal sits above its own provider, so it
+  // derives the matched ids and tabs locally for the nav triggers and the
+  // tab auto-switch; the provider below re-derives the same set for the
+  // content blocks' per-unit gates and the label highlighting.
+  const [query, setQuery] = useState('')
+  const searchFlags = useMemo<SettingsSearchFlags>(
+    () => ({
+      experimentalEnabled,
+      webTransport: isWebTransport(),
+      linuxHost: isLinuxHost(),
+      autonomyModeSilent,
+      indexingEnabled,
+      modelProfilesEnabled,
+    }),
+    [experimentalEnabled, autonomyModeSilent, indexingEnabled, modelProfilesEnabled],
+  )
+  const matchedIds = useMemo(
+    () => searchUnits(query, SETTINGS_SEARCH_UNITS, searchFlags),
+    [query, searchFlags],
+  )
+  const matchedTabList = useMemo(
+    () => matchedTabs(SETTINGS_SEARCH_UNITS, matchedIds) as SettingsSearchTabId[],
+    [matchedIds],
+  )
+  const matchesUnit = useCallback((id: string) => matchedIds.has(id), [matchedIds])
+  const matchesAny = useCallback((ids: readonly string[]) => ids.some(matchesUnit), [matchesUnit])
+  const noSettingsMatch = query.trim() !== '' && matchedTabList.length === 0
+
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       refreshBanner()
@@ -116,9 +181,22 @@ export function SettingsModal() {
       // remounts on open and its loadConfig reports the effective default via
       // onDefaultModelChange, repopulating this before the user can act.
       setCurrentDefaultModel('')
+    } else if (!open && prevOpenRef.current) {
+      // A fresh open must start from an empty search box, so the query dies
+      // with the dialog rather than surviving into the next open.
+      setQuery('')
     }
     prevOpenRef.current = open
   }, [open, refreshBanner])
+
+  // While a query narrows the nav, a filtered-out active tab moves to the
+  // first tab the query still reaches; a query reaching nothing leaves the
+  // tab alone (the empty state replaces the content column instead).
+  useEffect(() => {
+    if (matchedTabList.length === 0 || matchedTabList.includes(activeTab)) return
+    const firstMatched = matchedTabList[0]
+    if (firstMatched !== undefined) setActiveTab(firstMatched)
+  }, [matchedTabList, activeTab, setActiveTab])
 
   const handleDefaultModelChange = useCallback((model: string) => {
     setCurrentDefaultModel(model)
@@ -159,6 +237,10 @@ export function SettingsModal() {
         if (!hasDefault) {
           setCloseBlocked(true)
           setActiveTab('llm')
+          // The forced tab must land on a visible nav entry: a live query
+          // could have moved the selection onto a filtered tab, so it is
+          // cleared together with the switch.
+          setQuery('')
           return
         }
       } catch {
@@ -211,178 +293,217 @@ export function SettingsModal() {
             row. */}
         <ConfigWarningBanner refreshKey={bannerRefreshKey} />
 
-        <Tabs
-          value={activeTab}
-          onValueChange={(v) => setActiveTab(v as typeof activeTab)}
-          orientation="vertical"
-          className="mt-4 flex-1 flex-row gap-4 overflow-hidden min-h-0"
+        {/* The provider carries the live query into every settings block
+            the Tabs area renders (label highlighting, per-unit content
+            gates); DialogHeader and the banners above stay outside it. */}
+        <SettingsSearchProvider
+          query={query}
+          units={SETTINGS_SEARCH_UNITS}
+          flags={searchFlags}
         >
-          <TabsList className={TAB_LIST_CLASS}>
-            <TabsTrigger value="general" className={TAB_TRIGGER_CLASS}>
-              <Settings className="h-4 w-4" />
-              <span className="text-xs">General</span>
-            </TabsTrigger>
-            <TabsTrigger value="appearance" className={TAB_TRIGGER_CLASS}>
-              <Palette className="h-4 w-4" />
-              <span className="text-xs">Appearance</span>
-            </TabsTrigger>
-            <TabsTrigger value="llm" className={TAB_TRIGGER_CLASS}>
-              <Brain className="h-4 w-4" />
-              <span className="text-xs">LLM</span>
-            </TabsTrigger>
-            {/* Model Profiles is a first-class settings tab, independent of the
-                experimental-features switch (that gate covers E2S, the embedded
-                local model's frontend surfaces, and the Session Statistics
-                block — not Model Profiles). */}
-            <TabsTrigger value="model-profiles" className={TAB_TRIGGER_CLASS}>
-              <Gauge className="h-4 w-4" />
-              <span className="text-xs">Model Profiles</span>
-            </TabsTrigger>
-            <TabsTrigger value="search" className={TAB_TRIGGER_CLASS}>
-              <Search className="h-4 w-4" />
-              <span className="text-xs">Search</span>
-            </TabsTrigger>
-            <TabsTrigger value="capabilities" className={TAB_TRIGGER_CLASS}>
-              <Component className="h-4 w-4" />
-              <span className="text-xs">Capabilities</span>
-            </TabsTrigger>
-            <TabsTrigger value="security" className={TAB_TRIGGER_CLASS}>
-              <Shield className="h-4 w-4" />
-              <span className="text-xs">Security</span>
-            </TabsTrigger>
-            <TabsTrigger value="about" className={TAB_TRIGGER_CLASS}>
-              <Info className="h-4 w-4" />
-              <span className="text-xs">About</span>
-            </TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="general" className={TAB_CONTENT_CLASS}>
-            <div className="space-y-6">
-              {/* Experimental Features leads the tab: the master switch that
-                  gates later blocks (Session Statistics, Web Access) reads
-                  best before the settings it controls. First block — no
-                  border-t divider above it. */}
-              <ExperimentalSettings />
-              <LogLevelSelector />
-              <div className="border-t border-border pt-4">
-                <SoundSettings />
-              </div>
-              <div className="border-t border-border pt-4">
-                <SystemNotificationSettings />
-              </div>
-              <div className="border-t border-border pt-4">
-                <PromptSuggestionsSettings />
-              </div>
-              <div className="border-t border-border pt-4">
-                <ResearchSpecsSettings />
-              </div>
-              {/* Session Statistics is an experimental surface: rendered only
-                  while the master experimental switch is on. The toggle itself
-                  stays off by default and gates DISPLAY only — the counters
-                  are always collected. Gated here (not inside the component)
-                  so the border wrapper disappears with the block. */}
-              {experimentalEnabled && (
-                <div className="border-t border-border pt-4">
-                  <SessionStatsSettings />
-                </div>
-              )}
-              <div className="border-t border-border pt-4">
-                <WebviewGpuPolicySettings />
-              </div>
-              <div className="border-t border-border pt-4">
-                <h3 className="flex items-center gap-2 text-sm font-medium mb-3">
-                  <Globe className="h-4 w-4 text-muted-foreground" />
-                  HTTP Proxy
-                </h3>
-                <ProxySettings />
-              </div>
-              {/* Web Access is an experimental surface, gated on the master
-                  switch like Session Statistics — and a DESKTOP-window control:
-                  in the web transport the control RPCs are unreachable from a
-                  tab (ADR-101 isolation), so the section would only ever
-                  render its "Status unavailable" state. Gated here (not inside
-                  the component) so the border wrapper disappears with the
-                  block. */}
-              {experimentalEnabled && !isWebTransport() && (
-                <div className="border-t border-border pt-4">
-                  {/* ADR-102: every successful transport-affecting Web Access
-                      write recomputes the section's config-load warnings, so
-                      the banner above must re-read them. */}
-                  <WebAccessSettings onConfigChanged={refreshBanner} />
-                </div>
-              )}
+          <Tabs
+            value={activeTab}
+            onValueChange={(v) => setActiveTab(v as typeof activeTab)}
+            orientation="vertical"
+            className="mt-4 flex-1 flex-row gap-4 overflow-hidden min-h-0"
+          >
+            {/* The left column stacks the search box over the nav list; a
+                tab trigger renders only while the query reaches at least
+                one of its units (an empty query reaches all eight). */}
+            <div className="flex shrink-0 flex-col gap-2">
+              <SettingsSearchInput query={query} onChange={setQuery} />
+              <TabsList className={TAB_LIST_CLASS}>
+                {matchedTabList.includes('general') && (
+                  <TabsTrigger value="general" className={TAB_TRIGGER_CLASS}>
+                    <Settings className="h-4 w-4" />
+                    <span className="text-xs">
+                      <HighlightedText text="General" />
+                    </span>
+                  </TabsTrigger>
+                )}
+                {matchedTabList.includes('appearance') && (
+                  <TabsTrigger value="appearance" className={TAB_TRIGGER_CLASS}>
+                    <Palette className="h-4 w-4" />
+                    <span className="text-xs">
+                      <HighlightedText text="Appearance" />
+                    </span>
+                  </TabsTrigger>
+                )}
+                {matchedTabList.includes('llm') && (
+                  <TabsTrigger value="llm" className={TAB_TRIGGER_CLASS}>
+                    <Brain className="h-4 w-4" />
+                    <span className="text-xs">
+                      <HighlightedText text="LLM" />
+                    </span>
+                  </TabsTrigger>
+                )}
+                {/* Model Profiles is a first-class settings tab, independent of the
+                    experimental-features switch (that gate covers E2S, the embedded
+                    local model's frontend surfaces, and the Session Statistics
+                    block — not Model Profiles). */}
+                {matchedTabList.includes('model-profiles') && (
+                  <TabsTrigger value="model-profiles" className={TAB_TRIGGER_CLASS}>
+                    <Gauge className="h-4 w-4" />
+                    <span className="text-xs">
+                      <HighlightedText text="Model Profiles" />
+                    </span>
+                  </TabsTrigger>
+                )}
+                {matchedTabList.includes('search') && (
+                  <TabsTrigger value="search" className={TAB_TRIGGER_CLASS}>
+                    <Search className="h-4 w-4" />
+                    <span className="text-xs">
+                      <HighlightedText text="Search" />
+                    </span>
+                  </TabsTrigger>
+                )}
+                {matchedTabList.includes('capabilities') && (
+                  <TabsTrigger value="capabilities" className={TAB_TRIGGER_CLASS}>
+                    <Component className="h-4 w-4" />
+                    <span className="text-xs">
+                      <HighlightedText text="Capabilities" />
+                    </span>
+                  </TabsTrigger>
+                )}
+                {matchedTabList.includes('security') && (
+                  <TabsTrigger value="security" className={TAB_TRIGGER_CLASS}>
+                    <Shield className="h-4 w-4" />
+                    <span className="text-xs">
+                      <HighlightedText text="Security" />
+                    </span>
+                  </TabsTrigger>
+                )}
+                {matchedTabList.includes('about') && (
+                  <TabsTrigger value="about" className={TAB_TRIGGER_CLASS}>
+                    <Info className="h-4 w-4" />
+                    <span className="text-xs">
+                      <HighlightedText text="About" />
+                    </span>
+                  </TabsTrigger>
+                )}
+              </TabsList>
             </div>
-          </TabsContent>
 
-          <TabsContent value="appearance" className={TAB_CONTENT_CLASS}>
-            <div className="space-y-6">
-              <ThemeSelector />
-              <div className="border-t border-border pt-4 flex flex-col gap-6">
-                <UIScaleSelector />
-                {/* FontSettings always renders: its comboboxes are free-text
-                    fields, so they work on every OS — where the backend
-                    reports no system font the dropdown simply offers Default
-                    and the typed input carries the rest. */}
-                <FontSettings />
-              </div>
-              {/* Tabs sits last on the tab: a master switch that reshapes the
-                  whole workspace reads best after the pure appearance knobs
-                  (theme / scale / fonts) above it. Hidden in the web
-                  transport: the browser owns the tabs there, and the gate
-                  forces tabsEnabled off — a switch the user could only fight
-                  has no place in the settings. */}
-              {!isWebTransport() && (
-                <div className="border-t border-border pt-4">
-                  <TabsSettings />
-                </div>
-              )}
-            </div>
-          </TabsContent>
+            {noSettingsMatch ? (
+              <SettingsSearchEmptyState />
+            ) : (
+              <>
+                <TabsContent value="general" className={TAB_CONTENT_CLASS}>
+                  <div className="space-y-6">
+                    {/* Experimental Features leads the tab: the master switch that
+                        gates later blocks (Session Statistics, Web Access) reads
+                        best before the settings it controls. */}
+                    {matchesUnit('general:experimental-features') && <ExperimentalSettings />}
+                    {matchesUnit('general:log-level') && <LogLevelSelector />}
+                    {matchesUnit('general:sound-notifications') && <SoundSettings />}
+                    {matchesUnit('general:system-notifications') && <SystemNotificationSettings />}
+                    {matchesUnit('general:prompt-suggestions') && <PromptSuggestionsSettings />}
+                    {matchesUnit('general:sidebar-research-specs') && <ResearchSpecsSettings />}
+                    {/* Session Statistics is an experimental surface: rendered only
+                        while the master experimental switch is on. The toggle itself
+                        stays off by default and gates DISPLAY only — the counters
+                        are always collected. Gated here (not inside the component)
+                        so the whole block disappears with the switch. The search
+                        gate intersects it: the block also needs its corpus unit. */}
+                    {experimentalEnabled && matchesUnit('general:session-statistics') && (
+                      <SessionStatsSettings />
+                    )}
+                    {matchesUnit('general:webview-gpu-acceleration') && <WebviewGpuPolicySettings />}
+                    {matchesAny(HTTP_PROXY_UNIT_IDS) && (
+                      <div>
+                        <h3 className="flex items-center gap-2 text-sm font-medium mb-3">
+                          <Globe className="h-4 w-4 text-muted-foreground" />
+                          <HighlightedText text="HTTP Proxy" />
+                        </h3>
+                        <ProxySettings />
+                      </div>
+                    )}
+                    {/* Web Access is an experimental surface, gated on the master
+                        switch like Session Statistics — and a DESKTOP-window control:
+                        in the web transport the control RPCs are unreachable from a
+                        tab (ADR-101 isolation), so the section would only ever
+                        render its "Status unavailable" state. Gated here (not inside
+                        the component) so the whole block disappears with the
+                        switch, and intersected with the search unit like the rest. */}
+                    {/* ADR-102: every successful transport-affecting Web Access
+                        write recomputes the section's config-load warnings, so
+                        the banner above must re-read them. */}
+                    {experimentalEnabled && !isWebTransport() && matchesUnit('general:web-access') && (
+                      <WebAccessSettings onConfigChanged={refreshBanner} />
+                    )}
+                  </div>
+                </TabsContent>
 
-          <TabsContent value="llm" className={TAB_CONTENT_CLASS}>
-            <LLMSettings onSettingsSaved={handleSettingsSaved} onDefaultModelChange={handleDefaultModelChange} />
-          </TabsContent>
+                <TabsContent value="appearance" className={TAB_CONTENT_CLASS}>
+                  <div className="space-y-6">
+                    {matchesUnit('appearance:theme') && <ThemeSelector />}
+                    {matchesAny(SCALE_AND_FONTS_UNIT_IDS) && (
+                      <div className="flex flex-col gap-6">
+                        {/* FontSettings always renders: its comboboxes are free-text
+                            fields, so they work on every OS — where the backend
+                            reports no system font the dropdown simply offers Default
+                            and the typed input carries the rest. */}
+                        {matchesUnit('appearance:ui-scale') && <UIScaleSelector />}
+                        {matchesUnit('appearance:fonts') && <FontSettings />}
+                      </div>
+                    )}
+                    {/* Tabs sits last on the tab: a master switch that reshapes the
+                        whole workspace reads best after the pure appearance knobs
+                        (theme / scale / fonts) above it. Hidden in the web
+                        transport: the browser owns the tabs there, and the gate
+                        forces tabsEnabled off — a switch the user could only fight
+                        has no place in the settings. */}
+                    {!isWebTransport() && matchesUnit('appearance:tabs') && <TabsSettings />}
+                  </div>
+                </TabsContent>
 
-          <TabsContent value="model-profiles" className={TAB_CONTENT_CLASS}>
-            <ModelProfilesSettings />
-          </TabsContent>
+                <TabsContent value="llm" className={TAB_CONTENT_CLASS}>
+                  <LLMSettings onSettingsSaved={handleSettingsSaved} onDefaultModelChange={handleDefaultModelChange} />
+                </TabsContent>
 
-          <TabsContent value="search" className={TAB_CONTENT_CLASS}>
-            <SearchSettings />
-          </TabsContent>
+                <TabsContent value="model-profiles" className={TAB_CONTENT_CLASS}>
+                  <ModelProfilesSettings />
+                </TabsContent>
 
-          <TabsContent value="capabilities" className={TAB_CONTENT_CLASS}>
-            <CapabilitiesSettings />
-          </TabsContent>
+                <TabsContent value="search" className={TAB_CONTENT_CLASS}>
+                  <SearchSettings />
+                </TabsContent>
 
-          <TabsContent value="security" className={TAB_CONTENT_CLASS}>
-            <SecuritySettings />
-          </TabsContent>
+                <TabsContent value="capabilities" className={TAB_CONTENT_CLASS}>
+                  <CapabilitiesSettings />
+                </TabsContent>
 
-          <TabsContent value="about" className={TAB_CONTENT_CLASS}>
-            <div className="space-y-4">
-              <div className="flex items-center gap-3">
-                {/* The brand artwork itself, mirroring the real app icon, so
-                    it deliberately bypasses theme tokens. */}
-                <img
-                  src={appIconUrl}
-                  alt=""
-                  aria-hidden="true"
-                  className="size-12 shrink-0"
-                />
-                <div>
-                  <h3 className="font-semibold">c0wrk</h3>
-                  <p className="text-sm text-muted-foreground">Desktop AI assistant</p>
-                </div>
-              </div>
-              <div className="text-sm text-muted-foreground space-y-2">
-                <p>An AI-powered desktop assistant for research and development.</p>
-                <p>Built with warmth, love, and c0wrk ❤️</p>
-              </div>
-              <UpdateSettings />
-            </div>
-          </TabsContent>
-        </Tabs>
+                <TabsContent value="security" className={TAB_CONTENT_CLASS}>
+                  <SecuritySettings />
+                </TabsContent>
+
+                <TabsContent value="about" className={TAB_CONTENT_CLASS}>
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-3">
+                      {/* The brand artwork itself, mirroring the real app icon, so
+                          it deliberately bypasses theme tokens. */}
+                      <img
+                        src={appIconUrl}
+                        alt=""
+                        aria-hidden="true"
+                        className="size-12 shrink-0"
+                      />
+                      <div>
+                        <h3 className="font-semibold">c0wrk</h3>
+                        <p className="text-sm text-muted-foreground">Desktop AI assistant</p>
+                      </div>
+                    </div>
+                    <div className="text-sm text-muted-foreground space-y-2">
+                      <p>An AI-powered desktop assistant for research and development.</p>
+                      <p>Built with warmth, love, and c0wrk ❤️</p>
+                    </div>
+                    {matchesAny(ABOUT_UPDATES_UNIT_IDS) && <UpdateSettings />}
+                  </div>
+                </TabsContent>
+              </>
+            )}
+          </Tabs>
+        </SettingsSearchProvider>
       </DialogContent>
     </Dialog>
   )

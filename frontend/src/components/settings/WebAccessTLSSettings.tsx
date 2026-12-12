@@ -157,7 +157,8 @@ export function WebAccessTLSSettings({ info, onInfo, onConfigChanged }: WebAcces
         onChange={(next) => void handleToggle(next)}
         disabled={writeBusy}
         label={info.tlsEnabled ? 'HTTPS' : 'Plain HTTP'}
-        description="Serve the browser session over TLS with a PEM certificate instead of plaintext. Enabling needs a certificate pair — Generate mints the app-owned one; the switch rolls back when the sidecar cannot start with the configured pair."
+        description="Serve the browser session over TLS instead of plaintext"
+        hint="Enabling requires a PEM certificate/key pair — Generate mints the app-owned self-signed pair for the pinned address, or point the path fields at your own PEM files. A pair that fails to load is never downgraded to plain HTTP (the section stays off), and the switch rolls back with the backend's message. Changes persist and apply immediately, hot-restarting a running sidecar."
       />
       <div className="flex flex-wrap items-center gap-2">
         <Input

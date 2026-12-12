@@ -1,5 +1,6 @@
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
+import { SettingHint } from './SettingHint'
 import type { GPUDeviceResponse } from '@/types/models'
 
 interface VectorIndexDevicePickerProps {
@@ -122,7 +123,12 @@ export function VectorIndexDevicePicker({
             : !gpusLoaded
               ? 'Probing the drivers for visible GPUs...'
               : showDeviceDropdown
-                ? 'Driver-reported NVIDIA and Intel GPUs. The index is the ONNX device id used by the config, scoped to the execution provider.'
+                ? (
+                  <>
+                    Driver-reported NVIDIA and Intel GPUs
+                    <SettingHint text="Driver-reported NVIDIA and Intel GPUs. The index is the ONNX device id used by the config, scoped to the execution provider." />
+                  </>
+                )
                 : 'No GPUs reported — enter the ONNX device index directly (0 = first GPU).'}
       </p>
       {probeError && !showDeviceDropdown && <p className="text-xs text-warning">{probeError}</p>}

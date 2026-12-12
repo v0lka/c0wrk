@@ -46,6 +46,17 @@ describe('TabsSettings', () => {
     expect(toggleInput().checked).toBe(false)
   })
 
+  it('shows the one-line description with the "?" hint affordance (full text one hover away)', () => {
+    renderSection()
+    // The visible text is the laconic digest; the full explanation moved
+    // into the SettingHint tooltip, which stays closed until hover (its
+    // plumbing is covered by SettingHint.test.tsx — not opened here).
+    expect(container.textContent).toContain('Show the workspace tab bar above the chat')
+    expect(container.textContent).not.toContain('single-tab workspace')
+    const hint = container.querySelector('button[data-testid="setting-hint"]')
+    expect(hint).not.toBeNull()
+  })
+
   it('toggles uiStore.tabsEnabled on and off', () => {
     renderSection()
     act(() => {

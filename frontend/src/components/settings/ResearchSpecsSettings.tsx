@@ -5,6 +5,8 @@ import { setResearchEnabled, setSpecsEnabled } from '@/api/sidebarPacks'
 import { useSidebarPacksStore } from '@/stores/sidebarPacksStore'
 import { logger } from '@/lib/logger'
 import { Toggle } from './ModelProfilesControls'
+import { HighlightedText } from './search/HighlightedText'
+import { GENERAL_SIDEBAR_RESEARCH_SPECS_UNIT } from './search/settingsSearchUnits'
 
 /**
  * General-tab control for the sidebar surface gates (config
@@ -85,21 +87,28 @@ export function ResearchSpecsSettings() {
     <div className="flex flex-col gap-2" data-testid="research-specs-settings">
       <div className="flex items-center gap-2">
         <PanelsTopLeft className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium">Sidebar Research &amp; Specs</span>
+        <span className="text-sm font-medium">
+          <HighlightedText text={GENERAL_SIDEBAR_RESEARCH_SPECS_UNIT.title} />
+        </span>
       </div>
+      {/* The two Toggle descriptions stay split literals — the corpus unit's
+          description is their documented join, so passing it here would
+          double-render the prose; the Toggle highlights each half by itself. */}
       <Toggle
         checked={gates.research ?? false}
         onChange={(next) => void handleChange('research', next)}
         disabled={gates.research === null || saving !== null}
         label="Research"
-        description="Show the Research sidebar tab and keep its seeded skills and agents on disk (the research-* methodology skills, study-paper, the research agent). Disabling hides the tab and removes the seeded copies; locally edited copies are kept. The change applies immediately."
+        description="Show the Research sidebar tab and keep its seeded skills and agents"
+        hint="Controls the Research tab and its globally seeded pack (the research-* methodology skills, study-paper, the research agent) in ~/.c0wrk/.agents. Disabling hides the tab and removes the seeded copies — locally edited or user-authored copies are always preserved — and re-enabling reseeds the pack. The change applies immediately, without a restart."
       />
       <Toggle
         checked={gates.specs ?? false}
         onChange={(next) => void handleChange('specs', next)}
         disabled={gates.specs === null || saving !== null}
         label="Specs"
-        description="Show the Specs sidebar tab. c0wrk ships no Specs skill pack, so this toggle only shows or hides the tab — nothing is written to or removed from disk. Copies a previous version seeded (the spec-* skills, the specs agent) stay where they are and can be deleted by hand; they no longer count as framework recognition, which needs the framework's own skills (vibespec-* for VibeSpec). The change applies immediately."
+        description="Show the Specs sidebar tab"
+        hint="Pure visibility: c0wrk ships no Specs skill pack, so this toggle only shows or hides the tab — nothing is written to or removed from disk; the SDD framework installed in the workspace decides what the surface contains. Copies a previous version seeded (the spec-* skills, the specs agent) stay where they are and can be deleted by hand; they no longer count as framework recognition, which needs the framework's own skills (vibespec-* for VibeSpec). The change applies immediately."
       />
     </div>
   )

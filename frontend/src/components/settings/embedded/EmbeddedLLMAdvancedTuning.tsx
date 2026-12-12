@@ -11,6 +11,7 @@
 import { Button } from '@/components/ui/button'
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox'
 import { VariantSection } from '@/components/settings/ModelProfilesSections'
+import { SettingHint } from '../SettingHint'
 import { SPLIT_MODES, TUNING_PACKINGS } from '@/api/embeddedTuning'
 import { TRI_OFF, TRI_ON, TUNING_AUTO, TUNING_RANGES } from '@/lib/embeddedTuningDisplay'
 import { TuningDevices } from './TuningDevices'
@@ -55,16 +56,16 @@ export function EmbeddedLLMAdvancedTuning(props: EmbeddedLLMAdvancedTuningProps)
   return (
     <VariantSection title="Advanced tuning" open={props.open} onOpenChange={props.onOpenChange}>
       <p className="text-xs text-muted-foreground">
-        Every knob left at Auto follows the memory planner; explicit values replace its choice verbatim
-        on the next Load. Host-side knobs trade RAM for speed — see the plan notes in the install
-        record.
+        Every knob left at Auto follows the memory planner
+        <SettingHint text="Explicit values replace the planner's choice verbatim on the next Load. Host-side knobs trade RAM for speed — see the plan notes in the install record." />
       </p>
       <TuningTriState
         knob="fit"
         label="Fit to device memory"
         value={props.fitMode}
         options={FIT_OPTIONS}
-        hint="Let the runtime size the layer count and the context (--fit); Off computes them from the profile instead. Auto leaves the choice to the offload exclusivity rule"
+        description="Lets the runtime size the layer count and the context (--fit)"
+        hint="Off forces -fit off and the planner computes the context instead. Auto leaves the choice to the offload exclusivity rule: fit stays on unless something else pins the offload."
         planned={planNote('the recorded plan runs -fit', props.fitPlanned)}
         disabled={disabled}
         onSet={onSet}
@@ -96,7 +97,8 @@ export function EmbeddedLLMAdvancedTuning(props: EmbeddedLLMAdvancedTuningProps)
         label="KV cache on device"
         value={props.kvMode}
         options={DEVICE_OFFLOAD_OPTIONS}
-        hint="Off keeps the KV cache in system RAM (-nkvo), trading device memory for host memory. Auto leaves the choice to the memory gate"
+        description="Where the KV cache lives — on the device or in system RAM"
+        hint="Off keeps the cache in system RAM (-nkvo), trading device memory for host memory and attention bandwidth. Auto leaves the choice to the memory gate: the cache starts on the device and spills to host RAM when the accelerator cannot hold it."
         planned={planNote('the recorded plan keeps it', props.kvPlanned)}
         disabled={disabled}
         onSet={onSet}
@@ -106,7 +108,8 @@ export function EmbeddedLLMAdvancedTuning(props: EmbeddedLLMAdvancedTuningProps)
         label="Vision projector on device"
         value={props.mmprojMode}
         options={DEVICE_OFFLOAD_OPTIONS}
-        hint="Off moves the projector's worst-case reserve to system RAM (--no-mmproj-offload). Auto leaves the choice to the memory gate"
+        description="Where the vision projector's worst-case reserve lives"
+        hint="Off moves the projector's worst-case reserve to system RAM (--no-mmproj-offload). Auto leaves the choice to the memory gate — on the device until its degradation rung moves it to system RAM."
         planned={planNote('the recorded plan keeps it', props.mmprojPlanned)}
         disabled={disabled}
         onSet={onSet}
@@ -178,10 +181,8 @@ export function EmbeddedLLMAdvancedTuning(props: EmbeddedLLMAdvancedTuningProps)
               }
             />
             <p className="text-xs text-muted-foreground">
-              How a multi-device split divides the model (--split-mode): none pins one device,
-              layer distributes layers and KV, row and tensor split the weights. Auto omits the
-              flag and leaves the split to the runtime. Pinned like the devices above, it never
-              narrows the plan's device pool.
+              How a multi-device split divides the model (--split-mode)
+              <SettingHint text="None pins one device, layer distributes layers and KV, row and tensor split the weights. Auto omits the flag and leaves the split to the runtime. Pinned like the devices above, it turns fit off but never narrows the plan's device pool." />
             </p>
           </div>
         </>

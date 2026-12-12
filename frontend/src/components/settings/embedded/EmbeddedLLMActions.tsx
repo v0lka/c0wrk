@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
+import { SettingHint } from '../SettingHint'
 import type { EmbeddedLLMBusyAction } from '@/stores/embeddedLLMStore'
 import type { EmbeddedLLMRemoveScope } from '@/api/embedded'
 
@@ -256,7 +257,10 @@ export function EmbeddedLLMInstallAction({
       <p className="text-xs text-muted-foreground" data-testid="embedded-llm-install-hint">
         {statusLoading
           ? 'Reading the installed state…'
-          : 'Refused up front when neither this machine’s accelerator memory nor its system RAM can hold the smallest launch shape.'}
+          : 'Refused up front when memory cannot hold the smallest launch shape'}
+        {!statusLoading && (
+          <SettingHint text="A combined memory gate prices both of the machine's pools — accelerator memory and system RAM — against the smallest launch shape that fits, and refuses only when no modelled shape fits either. There is no flat RAM floor." />
+        )}
       </p>
     </div>
   )
@@ -288,8 +292,8 @@ export function EmbeddedLLMCleanupAction({
     <div className="flex flex-col gap-2" data-testid="embedded-llm-leftovers">
       {anyLeft && (
         <p className="text-xs text-muted-foreground">
-          Data still on disk: {parts.join(', ')}. An install re-verifies it instead of
-          re-downloading; removing clears it for good.
+          Data still on disk: {parts.join(', ')}
+          <SettingHint text="An install re-verifies the bytes instead of re-downloading them; removing clears them for good." />
         </p>
       )}
       <EmbeddedLLMSplitRemoveButton

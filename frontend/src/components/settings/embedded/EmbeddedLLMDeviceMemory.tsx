@@ -33,6 +33,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { RefreshCw, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { SettingHint } from '../SettingHint'
 import type { EmbeddedLLMDevice } from '@/api/embeddedTuning'
 import {
   refreshEmbeddedLLMDevices,
@@ -163,9 +164,8 @@ export function EmbeddedLLMDeviceMemory({ installed, engine }: { installed: bool
       )}
 
       <p className="text-xs text-muted-foreground">
-        A live view, not the plan's input: the launch budgets price total capacity, so memory held
-        by other processes changes nothing about the shape a load launches — it only decides
-        whether that shape fits right now. The plan's own snapshot lives in the install record.
+        A live view, not the plan's input
+        <SettingHint text="The launch budgets price total capacity, so memory held by other processes changes nothing about the shape a load launches — it only decides whether that shape fits right now. The plan's own snapshot lives in the install record." />
       </p>
     </div>
   )

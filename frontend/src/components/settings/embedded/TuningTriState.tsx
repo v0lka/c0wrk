@@ -18,12 +18,14 @@
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox'
 import { TRI_ON, TUNING_AUTO, type TriStateKnob } from '@/lib/embeddedTuningDisplay'
 import type { EmbeddedLLMTuningPatch } from '@/api/embeddedTuning'
+import { SettingHint } from '../SettingHint'
 
 export function TuningTriState({
   knob,
   label,
   value,
   options,
+  description,
   hint,
   planned,
   disabled,
@@ -35,8 +37,12 @@ export function TuningTriState({
   /** The tri-state spelling: 'auto' | 'on' | 'off'. */
   value: string
   options: readonly ComboboxOption[]
-  /** The knob's description sentence, WITHOUT its terminating period. */
-  hint: string
+  /** The knob's ONE-LINE digest, WITHOUT its terminating period — the line is
+   *  a setting caption (single sentence, no trailing dot); the planned clause
+   *  below appends itself with its own separator. */
+  description: string
+  /** Full hint shown by the "?" icon trailing the description sentence. */
+  hint?: string
   /** The clause quoting the recorded plan's own outcome, or null while no plan
    *  was recorded. */
   planned: string | null
@@ -61,8 +67,9 @@ export function TuningTriState({
         }
       />
       <p className="text-xs text-muted-foreground">
-        {hint}
-        {planned === null ? '.' : ` — ${planned}.`}
+        {description}
+        {planned === null ? '' : ` — ${planned}`}
+        {hint && <SettingHint text={hint} />}
       </p>
     </div>
   )

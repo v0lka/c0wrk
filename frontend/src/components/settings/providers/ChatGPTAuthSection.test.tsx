@@ -149,6 +149,21 @@ describe('ChatGPTAuthSection mode selector', () => {
     await pickOption('ChatGPT authentication mode', 'API key')
     expect(modeChanges).toEqual(['api_key'])
   })
+
+  // The mode description is de-verbosed: the oauth branch is one laconic
+  // sentence trailed by the "?" affordance (keychain / no-fallback semantics
+  // in the tooltip); the api_key branch stays a plain single line, no icon.
+  it('trails the oauth mode description with the "?" affordance, none in api_key mode', async () => {
+    renderSection('oauth')
+    await settleStatus()
+    expect(container.textContent).toContain('Requests authenticate with your ChatGPT subscription')
+    expect(container.querySelectorAll('button[data-testid="setting-hint"]')).toHaveLength(1)
+
+    renderSection('api_key')
+    await settleStatus()
+    expect(container.textContent).toContain('Requests authenticate with the static API key below.')
+    expect(container.querySelectorAll('button[data-testid="setting-hint"]')).toHaveLength(0)
+  })
 })
 
 describe('ChatGPTAuthSection sign-in flow', () => {

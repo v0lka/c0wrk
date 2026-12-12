@@ -14,11 +14,12 @@
 // pinned-but-unmeasured name renders as its own STALE row — still clickable,
 // still removable, and never a silent rider on another toggle's commit.
 //
-// The consequence a toggle carries is stated in the hint, because it is not a
-// display detail: pinning devices turns `--fit` OFF (a chosen offload sizes
-// nothing itself), the planner then prices the plan against ONLY the named
-// devices' pool, and a name the machine no longer reports refuses the LOAD —
-// fail-closed, never a silent launch on different devices.
+// The consequence a toggle carries is stated behind the trailing "?" affordance
+// (SettingHint), because it is not a display detail: pinning devices turns
+// `--fit` OFF (a chosen offload sizes nothing itself), the planner then prices
+// the plan against ONLY the named devices' pool, and a name the machine no
+// longer reports refuses the LOAD — fail-closed, never a silent launch on
+// different devices.
 //
 // A fully controlled leaf with ZERO local state, like every tuning leaf: the
 // selection lives in the persisted tuning snapshot, every toggle commits one
@@ -28,6 +29,7 @@
 import { Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { SettingHint } from '../SettingHint'
 import type { EmbeddedLLMDevice, EmbeddedLLMTuningPatch } from '@/api/embeddedTuning'
 
 /** MiB with a GiB promotion at the 1024 boundary; whole GiB without decimals
@@ -149,9 +151,8 @@ export function TuningDevices({
         </div>
       )}
       <p className="text-xs text-muted-foreground">
-        Auto uses every device the runtime finds. Picking devices pins the offload (--dev), turns
-        fit off, and prices the plan for the picked pool alone; a name the machine no longer
-        reports refuses the load. Unchecking every device returns to Auto.
+        Auto uses every device the runtime finds
+        <SettingHint text="Picking devices pins the offload (--dev), turns fit off, and prices the plan for the picked pool alone; a name the machine no longer reports refuses the load. Unchecking every device returns to Auto." />
         {probedAt === '' ? '' : ` Probed ${probedAt}.`}
       </p>
       <p className="text-xs text-muted-foreground">

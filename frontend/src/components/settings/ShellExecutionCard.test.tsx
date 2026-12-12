@@ -90,6 +90,21 @@ describe('ShellExecutionCard', () => {
     await unmountCard()
   })
 
+  it('de-verboses both descriptions to one sentence trailing the "?" affordance', async () => {
+    await renderCard()
+    const text = container.textContent ?? ''
+    // The header digest and the {command} digest are the visible text; the
+    // launch-shape, argv-template, and verify-on-edit semantics live behind
+    // the affordances (the Radix tooltips are not opened here — hover
+    // plumbing is SettingHint.test.tsx's domain).
+    expect(text).toContain('Override the shell tool’s launch shape and declared shell')
+    expect(text).not.toContain('The safety analysis and the agent prompts follow')
+    expect(text).toContain('is replaced by the agent’s command as a single argument')
+    expect(text).not.toContain('no extra quoting')
+    expect(q('shell-exec-card')?.querySelectorAll('button[data-testid="setting-hint"]')).toHaveLength(2)
+    await unmountCard()
+  })
+
   it('shows a load error when the backend rejects the read', async () => {
     getShellExecSettingsMock.mockRejectedValue(new Error('boom'))
     await renderCard()

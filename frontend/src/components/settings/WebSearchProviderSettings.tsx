@@ -7,6 +7,8 @@ import { getConfig, MASKED_API_KEY } from '@/api/config'
 import { logger } from '@/lib/logger'
 import { useSearchProviderSave, type SearchConfig } from './useSearchProviderSave'
 import { SearchProviderNotices } from './SearchProviderNotices'
+import { SettingHint } from './SettingHint'
+import { useSettingsSearch } from './search/SettingsSearchContext'
 
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   tavily: 'Tavily',
@@ -29,6 +31,13 @@ const SEARXNG_DEFAULT_BASE_URL = 'http://127.0.0.1:8888'
  * see useSearchProviderSave for the flush contract.
  */
 export function WebSearchProviderSettings() {
+  // Settings search: the picker/API-key/instance-URL rows gate on their own
+  // corpus units, while the section heading and the provider notices stay
+  // under the SearchSettings-level block gate (any family unit matched — a
+  // heading whose child matched survives with it; notices are status
+  // feedback, never search-filtered). Outside the search provider every
+  // predicate is a constant true, so a bare render keeps the full section.
+  const { matchesUnit } = useSettingsSearch()
   const [config, setConfig] = useState<SearchConfig>({ provider: 'tavily', api_key: '', base_url: '' })
   const [isLoading, setIsLoading] = useState(true)
   const [apiKeyInput, setApiKeyInput] = useState('')
@@ -130,13 +139,15 @@ export function WebSearchProviderSettings() {
           <Globe className="h-4 w-4 text-muted-foreground" />
           Web Search Provider
         </label>
-        <Combobox
-          ariaLabel="Search provider"
-          value={config.provider}
-          onChange={handleProviderChange}
-          className="min-w-[180px]"
-          options={PROVIDER_KEYS.map((key) => ({ value: key, label: PROVIDER_DISPLAY_NAMES[key] ?? key }))}
-        />
+        {matchesUnit('search:web-search-provider') && (
+          <Combobox
+            ariaLabel="Search provider"
+            value={config.provider}
+            onChange={handleProviderChange}
+            className="min-w-[180px]"
+            options={PROVIDER_KEYS.map((key) => ({ value: key, label: PROVIDER_DISPLAY_NAMES[key] ?? key }))}
+          />
+        )}
       </div>
 
       <SearchProviderNotices
@@ -148,7 +159,7 @@ export function WebSearchProviderSettings() {
         }
       />
 
-      {!NO_API_KEY_PROVIDERS.includes(config.provider) && (
+      {!NO_API_KEY_PROVIDERS.includes(config.provider) && matchesUnit('search:web-search-api-key') && (
         <div className="flex flex-col gap-2">
           <label className="text-xs text-muted-foreground">API Key</label>
           <Input
@@ -166,12 +177,12 @@ export function WebSearchProviderSettings() {
           <p className="text-xs text-muted-foreground">
             {config.api_key === MASKED_API_KEY
               ? 'API key is configured. Enter a new value to change it.'
-              : 'Enter your API key for the search provider.'}
+              : 'Enter your API key for the search provider'}
           </p>
         </div>
       )}
 
-      {config.provider === 'searxng' && (
+      {config.provider === 'searxng' && matchesUnit('search:web-search-instance-url') && (
         <div className="flex flex-col gap-2">
           <label className="text-xs text-muted-foreground">Instance URL</label>
           <Input
@@ -185,8 +196,8 @@ export function WebSearchProviderSettings() {
             className="h-9 text-sm"
           />
           <p className="text-xs text-muted-foreground">
-            URL of your self-hosted SearXNG instance. The instance must enable JSON output
-            (settings.yml: search.formats: [html, json]).
+            URL of your self-hosted SearXNG instance
+            <SettingHint text="The instance must enable JSON output (settings.yml: search.formats: [html, json]). An empty field falls back to the local default (http://127.0.0.1:8888)." />
           </p>
         </div>
       )}

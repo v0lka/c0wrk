@@ -110,6 +110,17 @@ describe('EmbeddedLLMTuning — render', () => {
     expect(container.querySelector('input[data-field="Layers"]')).toBeNull()
   })
 
+  it('trails the closing digest with the "?" affordance', async () => {
+    await render()
+
+    const section = container.querySelector('[data-testid="embedded-llm-tuning"]')
+    // The visible line is the one-sentence digest; the override semantics
+    // (next Load, never restarting a resident model) moved behind the "?".
+    expect(section?.textContent).toContain('Auto leaves every launch flag to the memory planner')
+    expect(section?.textContent).not.toContain('never restart a resident model')
+    expect(section?.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+  })
+
   it('renders the stored overrides (exact context, q8_0 KV, layer offload)', async () => {
     current = makeTuning({
       context: { mode: 'exact', tokens: 49152 },

@@ -163,4 +163,39 @@ describe('ServiceModelsSettings', () => {
     const suggest = container.querySelector<HTMLButtonElement>('[data-testid="picker-Follow-up suggestions model"]')
     expect(suggest!.dataset.unsetLabel).toBe('Not set (same as default)')
   })
+
+  it('de-verboses descriptions: the intro and the reasoning-affected rows carry the "?" affordance', () => {
+    renderBlock({}, () => {})
+    toggle()
+
+    // The intro paragraph: one laconic sentence trailed by the affordance
+    // whose tooltip holds the full semantics (fallbacks, validation).
+    expect(container.textContent).toContain('Route individual one-shot service calls to a dedicated model')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+
+    // The judge/router/reflector rows split their old two-sentence text:
+    // the first sentence stays visible, the reasoning-off semantics trail
+    // as the "?" affordance.
+    for (const key of ['judge', 'router', 'reflector']) {
+      const row = container.querySelector(`[data-testid="service-model-row-${key}"]`)
+      expect(row?.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    }
+    expect(
+      container.querySelector('[data-testid="service-model-row-judge"]')?.textContent,
+    ).toContain('Strict verdicts for assisted/silent tool confirmations')
+
+    // The remaining rows were already single laconic sentences — no icon.
+    for (const key of [
+      'title',
+      'commit_message',
+      'optimize_extract',
+      'optimize_rewrite',
+      'compaction_summarize',
+      'goal_suggest',
+      'prompt_suggest',
+    ]) {
+      const row = container.querySelector(`[data-testid="service-model-row-${key}"]`)
+      expect(row?.querySelector('button[data-testid="setting-hint"]')).toBeNull()
+    }
+  })
 })

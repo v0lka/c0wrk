@@ -8,6 +8,7 @@ import {
   selectModelProfile,
   setModelProfilesEnabled,
 } from '@/api/config'
+import { useModelProfilesGateStore } from '@/stores/modelProfilesGateStore'
 import { logger } from '@/lib/logger'
 import { Button } from '@/components/ui/button'
 import { Toggle } from './ModelProfilesControls'
@@ -20,6 +21,7 @@ import {
   LoopHardeningSection,
 } from './ModelProfilesSections'
 import { ContextSection } from './ModelProfilesContextSection'
+import { useSettingsSearch } from './search/SettingsSearchContext'
 import type {
   ModelProfilesResponse,
   ModelProfileValues,
@@ -48,6 +50,12 @@ const GENERIC_PROFILE_ID = 'generic'
  * frontend surfaces and the Session Statistics block.
  */
 export function ModelProfilesSettings() {
+  // Settings search: the master switch and the Active profile block gate on
+  // their corpus units (the corpus indexes the tab as exactly these two
+  // surfaces); the five variant sections carry no units, so search never
+  // hides them. Outside the modal's search provider the predicate is a
+  // constant true, so a bare render keeps the full tab.
+  const { matchesUnit } = useSettingsSearch()
   const [resp, setResp] = useState<ModelProfilesResponse | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -65,21 +73,30 @@ export function ModelProfilesSettings() {
     context: true,
   })
 
+  // Applies an authoritative GetModelProfiles read: the local state plus the
+  // app-wide gate store (the goal-mode gate and the settings-search corpus
+  // gate both read it), so every surface converges on the master-switch
+  // value this tab just displayed — the same authoritative-read sync
+  // SecuritySettings applies to the autonomy store. A confirmed
+  // master-toggle save flows through reload() into here too; a failed save
+  // never reaches it, so the store keeps the persisted value.
+  const applyResp = useCallback((r: ModelProfilesResponse) => {
+    setResp(r)
+    setError(null)
+    useModelProfilesGateStore.getState().setEnabled(r.enabled)
+  }, [])
+
   useEffect(() => {
     getModelProfiles()
-      .then((r) => {
-        setResp(r)
-        setError(null)
-      })
+      .then(applyResp)
       .catch((err) => logger.error('Failed to load Model Profiles profiles:', err))
       .finally(() => setIsLoading(false))
-  }, [])
+  }, [applyResp])
 
   const reload = useCallback(async () => {
     const r = await getModelProfiles()
-    setResp(r)
-    setError(null)
-  }, [])
+    applyResp(r)
+  }, [applyResp])
 
   const active = resp ? (resp.profiles.find((p) => p.id === resp.active_id) ?? null) : null
   // A dangling active id (deleted/unknown profile) resolves to generic — the
@@ -259,7 +276,14 @@ export function ModelProfilesSettings() {
         onChange={handleToggleEnabled}
         disabled={busy}
         label="Enable the Model Profiles profile"
-        description="Apply the selected profile's tool, prompt, sampling, loop and context overrides to Model Profiles runs. When off, none of the profile settings below take effect."
+        description="Master switch for the active profile's overrides"
+        hint={
+          'model_profiles.enabled gates all five variant sections — essential tools, system prompt, ' +
+          'sampling, loop hardening and context management; while off, none of the profile settings ' +
+          'take effect. Each variant additionally needs its own sub-toggle (the System Prompt variant ' +
+          'engages through Lite instead; the wait-tools knob follows this switch alone). Turning it ' +
+          'on persists and applies immediately, without a restart.'
+        }
       />
       {busy && (
         <span className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -275,7 +299,7 @@ export function ModelProfilesSettings() {
   if (!enabled) {
     return (
       <div className="flex flex-col gap-4">
-        {masterToggle}
+        {matchesUnit('model-profiles:master-switch') && masterToggle}
         <p className="text-xs text-muted-foreground">
           The Model Profiles profile is off. Turn it on to configure and apply a profile.
         </p>
@@ -292,7 +316,7 @@ export function ModelProfilesSettings() {
   if (!effective) {
     return (
       <div className="flex flex-col gap-4">
-        {masterToggle}
+        {matchesUnit('model-profiles:master-switch') && masterToggle}
         <div className="flex flex-col items-center justify-center py-8">
           <span className="text-sm text-muted-foreground">Model Profiles profile is unavailable.</span>
         </div>
@@ -310,8 +334,11 @@ export function ModelProfilesSettings() {
 
   return (
     <div className="flex flex-col gap-4">
-      {masterToggle}
-      {/* Profile block: grouped picker + kind-scoped actions. */}
+      {matchesUnit('model-profiles:master-switch') && masterToggle}
+      {/* Profile block: grouped picker + kind-scoped actions. Gated on its
+          corpus unit — the suggestion/fallback/warning banners inside ride
+          with the block they annotate. */}
+      {matchesUnit('model-profiles:active-profile') && (
       <div className="flex flex-col gap-3 p-4 rounded-lg border border-border bg-card/50">
         <h3 className="text-sm font-medium">Active profile</h3>
         <div className="flex items-center gap-3 flex-wrap">
@@ -365,7 +392,7 @@ export function ModelProfilesSettings() {
         {readOnly && (
           <p className="text-xs text-muted-foreground">
             Predefined profiles are read-only — duplicate this profile as a custom one to edit its
-            values.
+            values
           </p>
         )}
         {suggestionVisible && (
@@ -432,6 +459,7 @@ export function ModelProfilesSettings() {
           </div>
         )}
       </div>
+      )}
 
       {/* The five variant sections render for every profile kind; for
           predefined ones every control is disabled (read-only view). */}

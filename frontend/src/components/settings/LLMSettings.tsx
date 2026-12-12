@@ -12,6 +12,8 @@ import { FixedProviderForms } from './providers/FixedProviderForms'
 import { CompatibleProviderGroup } from './providers/CompatibleProviderGroup'
 import { EmbeddedLLMSettings } from './EmbeddedLLMSettings'
 import { ServiceModelsSettings } from './ServiceModelsSettings'
+import { SettingHint } from './SettingHint'
+import { useSettingsSearch } from './search/SettingsSearchContext'
 
 // ---------------------------------------------------------------------------
 // Provider name validation
@@ -85,6 +87,13 @@ export function LLMSettings({
   // flipping the switch in Settings hides/reveals within the same session
   // without a reload (the same contract as the E2S gate).
   const experimentalEnabled = useExperimentalStore((s) => s.enabled)
+
+  // Settings search: each section gates on its corpus unit. The add-provider
+  // form carries no unit (the corpus indexes no creation action), so it stays
+  // outside the gating like the About tab's brand blocks. Outside the modal's
+  // search provider the predicate is a constant true, so a bare render keeps
+  // every section.
+  const { matchesUnit } = useSettingsSearch()
 
   // --- Add-provider form state -------------------------------------------
   const [showAddForm, setShowAddForm] = useState(false)
@@ -202,35 +211,37 @@ export function LLMSettings({
   return (
     <div className="flex flex-col gap-6">
       {/* Global Default Model */}
-      <div className="flex flex-col gap-2">
-        <label className="flex items-center gap-2 text-sm font-medium">
-          <Sparkles className="h-4 w-4 text-muted-foreground" />
-          Default Model
-        </label>
-        <ModelPickerMenu
-          ariaLabel="Default model"
-          models={allEnabledModels}
-          defaultModel={defaultModel}
-          loaded={!isLoading}
-          value={defaultModel}
-          onSelect={(id) => { if (id) setDefaultModel(id) }}
-          // A "use the default" entry would be self-referential here — this
-          // picker IS the default. An empty selection stays surfaced by the
-          // warning below until a concrete model is picked.
-          hideDefaultOption
-          menuHeading="Default model"
-          className="w-full h-9 text-sm px-3 max-w-none"
-        />
-        <p className="text-xs text-muted-foreground">
-          The default model is used when no per-message override is set. It must
-          be enabled in at least one provider below.
-        </p>
-        {!defaultModel && (
-          <p className="text-xs text-destructive" role="alert">
-            Choose a default model to save your provider changes.
+      {matchesUnit('llm:default-model') && (
+        <div className="flex flex-col gap-2">
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <Sparkles className="h-4 w-4 text-muted-foreground" />
+            Default Model
+          </label>
+          <ModelPickerMenu
+            ariaLabel="Default model"
+            models={allEnabledModels}
+            defaultModel={defaultModel}
+            loaded={!isLoading}
+            value={defaultModel}
+            onSelect={(id) => { if (id) setDefaultModel(id) }}
+            // A "use the default" entry would be self-referential here — this
+            // picker IS the default. An empty selection stays surfaced by the
+            // warning below until a concrete model is picked.
+            hideDefaultOption
+            menuHeading="Default model"
+            className="w-full h-9 text-sm px-3 max-w-none"
+          />
+          <p className="text-xs text-muted-foreground">
+            Used for every request without a per-message model override
+            <SettingHint text="Requests that pick no specific model run on this one; it must be enabled in at least one provider below." />
           </p>
-        )}
-      </div>
+          {!defaultModel && (
+            <p className="text-xs text-destructive" role="alert">
+              Choose a default model to save your provider changes.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Embedded LLM — the pinned local model's whole lifecycle (install,
           per-component progress, remove, load/unload, auto unload) inside a
@@ -239,16 +250,20 @@ export function LLMSettings({
           sits directly under the default-model field. Gated by the
           experimental switch (frontend-only gate): with the switch off the
           block is not mounted and the model's entries stay out of the
-          default-model picker above. */}
-      {experimentalEnabled && <EmbeddedLLMSettings />}
+          default-model picker above. The search unit is DOUBLE-gated — the
+          corpus marks it experimental too, so a query cannot reach it while
+          the switch is off, and the render gate here keeps the section
+          hidden even when a stale match slips through. */}
+      {experimentalEnabled && matchesUnit('llm:embedded-llm') && <EmbeddedLLMSettings />}
 
       {/* Service-model overrides (ADR-131) — the SAME experimental gate as the
           embedded block above. Honest end-to-end: while the switch is off the
           backend adapter drops llm.service_models from every BuilderConfig,
           so a block rendered then would advertise pins that resolve nothing.
           The pins are part of the useLLMConfig draft, so edits save through
-          the standard debounced full-form save. */}
-      {experimentalEnabled && (
+          the standard debounced full-form save. Carries the same corpus-side
+          experimental gate as the embedded unit. */}
+      {experimentalEnabled && matchesUnit('llm:service-models') && (
         <ServiceModelsSettings
           models={allEnabledModels}
           defaultModel={defaultModel}
@@ -303,7 +318,7 @@ export function LLMSettings({
                   ]}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Choose the API protocol spoken by the custom endpoint.
+                  Choose the API protocol spoken by the custom endpoint
                 </p>
               </div>
 
@@ -381,32 +396,38 @@ export function LLMSettings({
 
       {/* Compatible provider groups — each transport type gathered under one
           heading; an accordion's label is just the provider name. An empty
-          group (no providers of that transport yet) renders no heading. */}
-      <CompatibleProviderGroup
-        heading="OpenAI-compatible providers"
-        providerNames={openaiCompatibleProviderNames}
-        providerConfigs={providerConfigs}
-        expandedProviders={expandedProviders}
-        onToggle={toggleExpanded}
-        onConfigChange={updateProviderConfig}
-        onToggleModel={toggleModel}
-        onDelete={deleteProvider}
-        defaultModel={defaultModel}
-        autoRetryMaxSeconds={autoRetryMaxSeconds}
-      />
+          group (no providers of that transport yet) renders no heading. The
+          group heading is its corpus unit's title, so the whole group gates
+          on the unit. */}
+      {matchesUnit('llm:openai-compatible-providers') && (
+        <CompatibleProviderGroup
+          heading="OpenAI-compatible providers"
+          providerNames={openaiCompatibleProviderNames}
+          providerConfigs={providerConfigs}
+          expandedProviders={expandedProviders}
+          onToggle={toggleExpanded}
+          onConfigChange={updateProviderConfig}
+          onToggleModel={toggleModel}
+          onDelete={deleteProvider}
+          defaultModel={defaultModel}
+          autoRetryMaxSeconds={autoRetryMaxSeconds}
+        />
+      )}
 
-      <CompatibleProviderGroup
-        heading="Anthropic-compatible providers"
-        providerNames={anthropicCompatibleProviderNames}
-        providerConfigs={providerConfigs}
-        expandedProviders={expandedProviders}
-        onToggle={toggleExpanded}
-        onConfigChange={updateProviderConfig}
-        onToggleModel={toggleModel}
-        onDelete={deleteProvider}
-        defaultModel={defaultModel}
-        autoRetryMaxSeconds={autoRetryMaxSeconds}
-      />
+      {matchesUnit('llm:anthropic-compatible-providers') && (
+        <CompatibleProviderGroup
+          heading="Anthropic-compatible providers"
+          providerNames={anthropicCompatibleProviderNames}
+          providerConfigs={providerConfigs}
+          expandedProviders={expandedProviders}
+          onToggle={toggleExpanded}
+          onConfigChange={updateProviderConfig}
+          onToggleModel={toggleModel}
+          onDelete={deleteProvider}
+          defaultModel={defaultModel}
+          autoRetryMaxSeconds={autoRetryMaxSeconds}
+        />
+      )}
     </div>
   )
 }

@@ -2,6 +2,7 @@ import type { ModelProfilesContext } from '@/types/models'
 import { Toggle } from './ModelProfilesControls'
 import { NumberField } from './NumberField'
 import { VariantSection } from './ModelProfilesSections'
+import { SettingHint } from './SettingHint'
 
 /**
  * Context-management variant: aggressive compaction, tool-output pruning and
@@ -25,7 +26,7 @@ export function ContextSection({ slice, patch, open, onOpenChange, disabled }: {
         onChange={(enabled) => patch({ enabled })}
         disabled={disabled}
         label="Aggressive context management"
-        description="Tighten compaction, prune tool outputs and reserve headroom for the final answer."
+        description="Tighten compaction, prune tool outputs and reserve headroom for the final answer"
       />
       {slice.enabled && (
         <>
@@ -74,8 +75,16 @@ export function ContextSection({ slice, patch, open, onOpenChange, disabled }: {
             />
           </div>
           <p className="text-xs text-muted-foreground">
-            Smaller keep/block values and a lower trigger percent compact sooner. Values apply as
-            overrides on top of the executor defaults when the profile and this variant are enabled.
+            Smaller keep/block values and a lower trigger percent compact sooner
+            <SettingHint
+              text={
+                'Each knob overrides the executor default independently, and only while the Model ' +
+                'Profiles master switch and this variant\u2019s toggle are both on (otherwise the ' +
+                'executor defaults apply unchanged). Backend validation when enabled: keep_last ≥ 2, ' +
+                'block_size ≥ 2, 1 ≤ trigger_percent < 100, tool_output_keep_last_n ≥ 1, ' +
+                'output_token_reserve ≥ 1.'
+              }
+            />
           </p>
         </>
       )}

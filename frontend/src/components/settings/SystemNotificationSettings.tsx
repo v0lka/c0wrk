@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { Bell, BellRing, Send } from 'lucide-react'
 import { useSystemNotificationStore } from '@/stores/systemNotificationStore'
 import { Toggle } from './ModelProfilesControls'
+import { SettingHint } from './SettingHint'
+import { HighlightedText } from './search/HighlightedText'
+import { GENERAL_SYSTEM_NOTIFICATIONS_UNIT } from './search/settingsSearchUnits'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import {
   checkNotificationAuthorization,
@@ -18,6 +21,7 @@ import { ensureNotificationPermission, NotificationPermissionError } from '@/api
 import { isWailsReady, isWebTransport } from '@/api/runtime'
 import { isLinuxHost } from '@/lib/platform'
 import { logger } from '@/lib/logger'
+import { useSettingsSearch } from './search/SettingsSearchContext'
 
 /** Tri-state of the section's permission view. 'checking' while the lazy
  *  mount probe runs; 'neutral' is every not-blocked state — granted, or an
@@ -80,6 +84,12 @@ function deniedHint(): string {
 export function SystemNotificationSettings() {
   const enabled = useSystemNotificationStore((s) => s.enabled)
   const setEnabled = useSystemNotificationStore((s) => s.setEnabled)
+  // Settings search: the corpus indexes this block as a single unit
+  // (general:system-notifications), so the banner-lifetime sub-row follows
+  // the block's match, intersecting with its own functional visibility
+  // (notifications on + a Linux host). Outside the modal's search provider
+  // the predicate is a constant true, so a bare render is unchanged.
+  const { matchesUnit } = useSettingsSearch()
   const [permission, setPermission] = useState<PermissionState>('checking')
   const [bannerTimeout, setBannerTimeout] = useState<number | null>(null)
 
@@ -196,15 +206,18 @@ export function SystemNotificationSettings() {
         ) : (
           <Bell className="h-4 w-4 text-muted-foreground" />
         )}
-        <span className="text-sm font-medium">System Notifications</span>
+        <span className="text-sm font-medium">
+          <HighlightedText text={GENERAL_SYSTEM_NOTIFICATIONS_UNIT.title} />
+        </span>
       </div>
       <Toggle
         checked={enabled}
         onChange={handleChange}
         label={enabled ? 'Enabled' : 'Disabled'}
-        description="Show a system notification when a task finishes, when your input is needed, or on errors. Works alongside sound notifications."
+        description={GENERAL_SYSTEM_NOTIFICATIONS_UNIT.description}
+        hint="Shows an OS-level banner when a task finishes, when your input is needed, or on errors, alongside sound notifications. Turning it on initializes the notification bridge and previews one banner; turning it off only stops future sends — already-delivered banners retire on the OS's own schedule. If notifications are denied for c0wrk, a muted hint appears and the preview is suppressed."
       />
-      {enabled && bannerTimeout !== null && (
+      {enabled && bannerTimeout !== null && matchesUnit('general:system-notifications') && (
         <div className="flex flex-col gap-1.5 pl-12" data-testid="banner-timeout-control">
           <span className="text-xs text-muted-foreground">
             How long a banner stays on screen
@@ -223,8 +236,8 @@ export function SystemNotificationSettings() {
             onValueChange={(value) => void handleBannerTimeoutChange(value)}
           />
           <p className="text-xs text-muted-foreground">
-            “Never” keeps the banner until you click or dismiss it — useful because some desktops
-            drop an expired banner silently, without keeping it in the notification history.
+            “Never” keeps the banner until you click or dismiss it
+            <SettingHint text="The “Never” option keeps the banner on screen until you click or dismiss it — useful because some desktops drop an expired banner silently, without keeping it in the notification history." />
           </p>
         </div>
       )}

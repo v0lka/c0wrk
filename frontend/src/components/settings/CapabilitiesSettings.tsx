@@ -7,6 +7,7 @@ import { getCapabilityModes, updateCapabilityModes } from '@/api/capabilities'
 import { logger } from '@/lib/logger'
 import { CapabilityCard } from './CapabilityCard'
 import { MCPSettings } from './MCPSettings'
+import { useSettingsSearch } from './search/SettingsSearchContext'
 import type { AgentDescriptor, CapabilitiesInfo, CapabilityModes, CapabilitySection, MCPServerMode, SkillDescriptor } from '@/types/models'
 
 /**
@@ -21,6 +22,11 @@ import type { AgentDescriptor, CapabilitiesInfo, CapabilityModes, CapabilitySect
  */
 export function CapabilitiesSettings() {
   const [agents, setAgents] = useState<AgentDescriptor[]>([])
+  // Settings search: each catalog section gates on its corpus unit; the
+  // section header survives together with its matched entries. Outside the
+  // modal's search provider the predicate is a constant true, so a bare
+  // render keeps all three sections.
+  const { matchesUnit } = useSettingsSearch()
   const [skills, setSkills] = useState<SkillDescriptor[]>([])
   // Null until the first load resolves: selectors stay disabled without it,
   // because updateCapabilityModes REPLACES a whole section — writing from a
@@ -128,35 +134,39 @@ export function CapabilitiesSettings() {
     <div className="flex flex-col gap-6">
       {error && <div className="flex items-start gap-2 p-3 rounded-md bg-destructive/10 border border-destructive/20 text-sm"><AlertCircle className="h-4 w-4 text-destructive flex-shrink-0 mt-0.5" /><p>{error}</p></div>}
 
-      <CapabilitySection
-        icon={<Bot className="h-4 w-4 text-muted-foreground" />}
-        title="Subagents"
-        refreshTitle="Reload subagents"
-        emptyText="No subagent profiles found."
-        entries={agents.map((a) => ({ name: a.name, description: a.description }))}
-        section="agents"
-        modes={caps?.agents ?? {}}
-        disabled={sectionDisabled}
-        isRefreshing={isRefreshing.agents}
-        onRefresh={() => { void handleRefresh('agents') }}
-        onModeChange={(name, context, mode) => { void handleModeChange('agents', name, context, mode) }}
-      />
+      {matchesUnit('capabilities:subagents') && (
+        <CapabilitySection
+          icon={<Bot className="h-4 w-4 text-muted-foreground" />}
+          title="Subagents"
+          refreshTitle="Reload subagents"
+          emptyText="No subagent profiles found."
+          entries={agents.map((a) => ({ name: a.name, description: a.description }))}
+          section="agents"
+          modes={caps?.agents ?? {}}
+          disabled={sectionDisabled}
+          isRefreshing={isRefreshing.agents}
+          onRefresh={() => { void handleRefresh('agents') }}
+          onModeChange={(name, context, mode) => { void handleModeChange('agents', name, context, mode) }}
+        />
+      )}
 
-      <MCPSettings />
+      {matchesUnit('capabilities:mcp-servers') && <MCPSettings />}
 
-      <CapabilitySection
-        icon={<Sparkles className="h-4 w-4 text-muted-foreground" />}
-        title="Skills"
-        refreshTitle="Reload skills"
-        emptyText="No skills found."
-        entries={skills.map((s) => ({ name: s.name, description: s.description }))}
-        section="skills"
-        modes={caps?.skills ?? {}}
-        disabled={sectionDisabled}
-        isRefreshing={isRefreshing.skills}
-        onRefresh={() => { void handleRefresh('skills') }}
-        onModeChange={(name, context, mode) => { void handleModeChange('skills', name, context, mode) }}
-      />
+      {matchesUnit('capabilities:skills') && (
+        <CapabilitySection
+          icon={<Sparkles className="h-4 w-4 text-muted-foreground" />}
+          title="Skills"
+          refreshTitle="Reload skills"
+          emptyText="No skills found."
+          entries={skills.map((s) => ({ name: s.name, description: s.description }))}
+          section="skills"
+          modes={caps?.skills ?? {}}
+          disabled={sectionDisabled}
+          isRefreshing={isRefreshing.skills}
+          onRefresh={() => { void handleRefresh('skills') }}
+          onModeChange={(name, context, mode) => { void handleModeChange('skills', name, context, mode) }}
+        />
+      )}
     </div>
   )
 }

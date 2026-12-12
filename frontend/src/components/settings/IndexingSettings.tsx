@@ -7,6 +7,7 @@ import { useIndexingSettingsStore } from '@/stores/indexingSettingsStore'
 import { Toggle } from './ModelProfilesControls'
 import { ExcludeGlobsEditor } from './ExcludeGlobsEditor'
 import { VectorIndexSettings } from './VectorIndexSettings'
+import { useSettingsSearch } from './search/SettingsSearchContext'
 
 /**
  * Resolved defaults mirroring the backend's nil-pointer resolution for a
@@ -40,6 +41,13 @@ const DEFAULT_POLICY: IndexingSettingsRequest = {
  * failed save surfaces the error.
  */
 export function IndexingSettings() {
+  // Settings search: the row-level units gate each control; the heading and
+  // the SearchSettings-level block gate (any family unit matched) keep the
+  // section label alive whenever one of its rows survives. The exclude-glob
+  // editor carries no corpus unit, so search never hides it — only the
+  // master switch does. Outside the search provider every predicate is a
+  // constant true, so a bare render keeps the full form.
+  const { matchesUnit } = useSettingsSearch()
   const [policy, setPolicy] = useState<IndexingSettingsRequest>(DEFAULT_POLICY)
   const [isLoading, setIsLoading] = useState(true)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -137,43 +145,55 @@ export function IndexingSettings() {
         <Database className="h-4 w-4 text-muted-foreground" />
         <span className="text-sm font-medium">Indexing</span>
       </div>
-      <Toggle
-        checked={policy.enabled}
-        onChange={(enabled) => commit({ enabled })}
-        label="Indexing enabled"
-        description="Master switch for the workspace vector index (semantic search and retrieval). Turning it off stops indexing and hides the index settings below; the web-search provider section stays."
-      />
+      {matchesUnit('search:indexing') && (
+        <Toggle
+          checked={policy.enabled}
+          onChange={(enabled) => commit({ enabled })}
+          label="Indexing enabled"
+          description="Master switch for the workspace vector index"
+          hint="Toggles the whole vector-index subsystem (semantic search and retrieval). When off, no index pass runs and search reports an absent index rather than stale results. The flip applies live without a restart, hiding the index settings below plus the Search semantics tab, the status-bar indexing indicator and Find similar; the web-search provider section stays."
+        />
+      )}
       {policy.enabled && (
         <div className="flex flex-col gap-4" data-testid="indexing-policy-controls">
           <ExcludeGlobsEditor
             patterns={policy.exclude_patterns}
             onChange={(exclude_patterns) => commit({ exclude_patterns })}
           />
-          <Toggle
-            checked={policy.index_submodules}
-            onChange={(index_submodules) => commit({ index_submodules })}
-            label="Index Git submodules"
-            description="Walk git submodules under the workspace root and index their files. Off by default — submodules are skipped unless explicitly opted in."
-          />
-          <Toggle
-            checked={policy.respect_gitignore}
-            onChange={(respect_gitignore) => commit({ respect_gitignore })}
-            label="Respect .gitignore"
-            description="Files matched by .gitignore rules stay out of the index walk."
-          />
-          <Toggle
-            checked={policy.respect_aiignore}
-            onChange={(respect_aiignore) => commit({ respect_aiignore })}
-            label="Respect .aiignore"
-            description="Files matched by .aiignore rules stay out of the index walk."
-          />
-          <div className="border-t border-border pt-4">
-            <div className="flex items-center gap-2 mb-3">
-              <Database className="h-4 w-4 text-muted-foreground" />
-              <span className="text-sm font-medium">Vector Index</span>
-            </div>
-            <VectorIndexSettings />
-          </div>
+          {matchesUnit('search:index-git-submodules') && (
+            <Toggle
+              checked={policy.index_submodules}
+              onChange={(index_submodules) => commit({ index_submodules })}
+              label="Index Git submodules"
+              description="Index files inside git submodules under the workspace root"
+              hint="Off by default: submodules are separate repositories with their own ignore files and often their own scale, so they stay out of the index unless explicitly opted in."
+            />
+          )}
+          {matchesUnit('search:respect-gitignore') && (
+            <Toggle
+              checked={policy.respect_gitignore}
+              onChange={(respect_gitignore) => commit({ respect_gitignore })}
+              label="Respect .gitignore"
+              description="Files matched by .gitignore rules stay out of the index walk"
+            />
+          )}
+          {matchesUnit('search:respect-aiignore') && (
+            <Toggle
+              checked={policy.respect_aiignore}
+              onChange={(respect_aiignore) => commit({ respect_aiignore })}
+              label="Respect .aiignore"
+              description="Files matched by .aiignore rules stay out of the index walk"
+            />
+          )}
+          {matchesUnit('search:vector-index') && (
+            <>
+              <div className="flex items-center gap-2">
+                <Database className="h-4 w-4 text-muted-foreground" />
+                <span className="text-sm font-medium">Vector Index</span>
+              </div>
+              <VectorIndexSettings />
+            </>
+          )}
         </div>
       )}
       {saveError && <p className="text-sm text-destructive">{saveError}</p>}
