@@ -452,6 +452,14 @@ type FrontendAPI struct {
 	// seedPublished flag. Nil keeps the toggle a pure config+router
 	// operation. See specs/decisions/101-browser-web-access.md.
 	onExperimentalChanged func(enabled bool)
+	// onMinimizeToTrayChanged is the desktop hook invoked by
+	// SetMinimizeToTray after a SUCCESSFUL window-state persist — the
+	// minimize-to-tray flip applies live (the desktop layer mirrors it and
+	// mounts/dismounts the tray) instead of waiting for the next launch.
+	// Installed inside Init alongside the other seed fields, before the
+	// seedPublished flag; nil keeps the toggle a pure window_state.json
+	// operation.
+	onMinimizeToTrayChanged func(enabled bool)
 
 	// builderOverride, when non-nil, replaces f.app.Builder() in the builder
 	// accessor. Test-only seam substituting a fake appBuilder so config/MCP
@@ -526,6 +534,15 @@ type FrontendAPIConfig struct {
 	// seedPublished flag. Nil keeps the toggle a pure config+router
 	// operation. See specs/decisions/101-browser-web-access.md.
 	OnExperimentalChanged func(enabled bool)
+	// OnMinimizeToTrayChanged is the desktop hook invoked by
+	// SetMinimizeToTray after a SUCCESSFUL minimize_to_tray persist
+	// (window_state.json): the flip applies without an app restart — the
+	// desktop layer mirrors the setting and mounts/dismounts the tray.
+	// Rides the same construction seam as OnExperimentalChanged, consumed
+	// by Init with the other seed fields, so the write is ordered before
+	// the seedPublished flag. Nil keeps the toggle a pure state-file
+	// operation.
+	OnMinimizeToTrayChanged func(enabled bool)
 	// WebviewGpuStderrObserved mirrors what main.go resolved at launch: the
 	// crash capture installed (and was not opted out of). The Init
 	// running-policy snapshot must consume the SAME fact the wails.Run
@@ -676,6 +693,7 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 	f.appCtx = cfg.AppCtx
 	f.quitApp = cfg.QuitApp
 	f.onExperimentalChanged = cfg.OnExperimentalChanged
+	f.onMinimizeToTrayChanged = cfg.OnMinimizeToTrayChanged
 	// Wire the session-orchestrator factory's config source to a
 	// lock-respecting conversion: the factory runs on Wails call goroutines,
 	// concurrently with Settings saves that mutate f.config's maps IN PLACE

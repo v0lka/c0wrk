@@ -117,6 +117,38 @@ type App struct {
 	// happens-before edge. Set it through setEventTap.
 	eventTap atomic.Pointer[func(name string, args []interface{})]
 
+	// trayController is the native tray handle, created by InitTrayHost
+	// BEFORE wails.Run on the main OS thread (the only creation timing the
+	// darwin status item accepts — tray spike, desktop/tray.go) and
+	// published once there, before any Wails goroutine exists — the same
+	// publication contract as webviewGpuWatchdog. Nil when InitTrayHost was
+	// never called (every test fixture; NewApp stays free of native-tray
+	// calls).
+	trayController trayController
+
+	// trayHostInit enforces InitTrayHost's one-shot contract: the method
+	// rides the Wails binding surface (the generator exports every App
+	// method — frontend/wailsjs exposes window.go.desktop.App.InitTrayHost),
+	// and a repeat invocation from a binding goroutine would re-create the
+	// native tray off the main OS thread (a hard darwin crash) and orphan
+	// the first status item. CAS-armed once, never reset.
+	trayHostInit atomic.Bool
+
+	// trayMgr is the tray lifecycle manager (flag state, refresh debounce,
+	// safety poll, click routing — desktop/tray.go), built by
+	// initTrayRuntime during Startup and flipped live by the
+	// applyMinimizeToTray hook. Atomic on purpose: an early
+	// SetMinimizeToTray RPC on a Wails binding goroutine can race the
+	// Startup goroutine that stores it.
+	trayMgr atomic.Pointer[trayManager]
+
+	// trayEventObserver, when non-nil, observes every a.emit call — the
+	// SECOND observer slot next to eventTap (which the web-access sidecar
+	// owns); the tray uses it to debounce-refresh on session events riding
+	// the batch envelopes. Same contract as the tap: never block, alter,
+	// or fail an emit; set by initTrayRuntime.
+	trayEventObserver atomic.Pointer[func(name string, args []interface{})]
+
 	// ── Web access sidecar (backend.WebAccessService, ADR-101) ───────────
 	// Contract: specs/domains/web-access.md. The sidecar's whole lifecycle —
 	// the live server handle, the transition lock, and every control
@@ -192,6 +224,18 @@ type App struct {
 	// on a Wails RPC goroutine, OnBeforeClose on the main thread.
 	updateQuitAt atomic.Value // time.Time
 
+	// trayExitIntent is the one-shot explicit-quit marker for the tray
+	// menu's Exit action: trayQuit arms it in the same breath as the quit,
+	// and ShouldPreventClose consumes it on the very pass it belongs to (a
+	// swap, not a plain load) — with minimize_to_tray on, the tray-Exit
+	// quit must run the guard's normal path (allow through, or the
+	// confirmation modal), never the hide-to-tray branch. Consumed on read
+	// so a CANCELLED interception cannot leave a stale armed marker: once
+	// the tray-Exit quit is answered, a later window-close click is a
+	// fresh gesture that must hide again. Atomic: the menu click arrives
+	// on the tray/emit thread, OnBeforeClose on the main thread.
+	trayExitIntent atomic.Bool
+
 	// activeSessionsFn, when non-nil, replaces the backend active-session
 	// lookup in the close guard. Lets tests exercise the guard without a
 	// live backend application. Production wiring keeps it nil.
@@ -249,6 +293,12 @@ type App struct {
 	// Production keeps it nil.
 	windowShowFn func(ctx context.Context)
 
+	// windowHideFn, when non-nil, replaces wailsRuntime.WindowHide in
+	// hideWindow — the minimize-to-tray close path — so tests observe the
+	// hide without a live Wails runtime, which panics on a foreign context.
+	// Production keeps it nil.
+	windowHideFn func(ctx context.Context)
+
 	// windowRaiseFn / windowUnminimiseFn / windowIsMinimisedFn are the
 	// per-call seams behind showWindow's platform branches (WindowShow /
 	// WindowUnminimise / WindowIsMinimised). Same purpose as windowShowFn:
@@ -262,6 +312,18 @@ type App struct {
 	// activation attempt in showWindow's linux branch (production:
 	// x11ActivateOwnWindow) — the test seam; production keeps it nil.
 	x11PagerActivateFn func() bool
+
+	// ── Minimize to tray (window_state.json minimize_to_tray) ─────────────
+	//
+	// minimizeToTray is the live mirror of the persisted minimize_to_tray
+	// setting: seeded once in buildFrontendAPI from the state file
+	// (fail-soft — a missing or corrupt file leaves the zero value, the
+	// default-off flag) and kept current by applyMinimizeToTray, the
+	// desktop live-apply hook the SetMinimizeToTray RPC invokes after a
+	// successful persist, so a mid-session settings flip applies without a
+	// file read or an app restart. Atomic on purpose: the hook runs on a
+	// Wails RPC goroutine while the close path reads the mirror.
+	minimizeToTray atomic.Bool
 
 	// ── System notifications (notifications.go) ────────────────────────────
 	//
@@ -680,6 +742,12 @@ func (a *App) emit(eventName string, optionalData ...any) {
 	if tap := a.eventTap.Load(); tap != nil {
 		a.invokeEventTap(*tap, eventName, optionalData)
 	}
+	// The tray's observer rides the same panic-isolated dispatch as the
+	// web-access tap (the tray must never be able to break an emit), and
+	// only ever arms a debounce timer inside notifyEvent.
+	if obs := a.trayEventObserver.Load(); obs != nil {
+		a.invokeEventTap(*obs, eventName, optionalData)
+	}
 	if a.wailsEmit != nil {
 		a.wailsEmit(eventName, optionalData...)
 		return
@@ -822,6 +890,33 @@ func (a *App) configRef() (cfg *config.Config, path string) {
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
 	return a.liveConfig, a.liveConfigPath
+}
+
+// applyMinimizeToTray is the desktop live-apply hook behind the tray
+// settings RPC (SetMinimizeToTray → the OnMinimizeToTrayChanged
+// FrontendAPIConfig seam, wired in buildFrontendAPI): the persisted
+// minimize_to_tray flip lands in the App's atomic mirror, so the close path
+// consults the live setting without re-reading window_state.json and the
+// change applies mid-session, without an app restart. The tray's own
+// mount/dismount rides this same hook (backend stays tray-agnostic: it
+// only persists the flag and invokes the injected function).
+func (a *App) applyMinimizeToTray(enabled bool) {
+	a.minimizeToTray.Store(enabled)
+	// Live mount/dismount: the tray manager (nil before initTrayRuntime
+	// and in test fixtures) toggles the native tray's visibility. Silent
+	// when absent — the flag is still persisted and mirrored; only the
+	// native side is skipped.
+	if m := a.trayMgr.Load(); m != nil {
+		m.setEnabled(enabled)
+	}
+}
+
+// seedMinimizeToTray arms the live minimize-to-tray mirror from the
+// persisted window state (buildFrontendAPI, Startup goroutine). Fail-soft
+// by LoadWindowBounds's contract: a missing or corrupt state file resolves
+// to the default-off flag and never blocks startup.
+func (a *App) seedMinimizeToTray(agentDir string) {
+	a.minimizeToTray.Store(backend.LoadWindowBounds(agentDir).MinimizeToTray)
 }
 
 // SetWebAccessStaticFS stores the SPA asset tree the sidecar serves. Exported

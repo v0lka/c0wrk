@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   setWebviewGpuPolicy: vi.fn(),
   getWebAccessInfo: vi.fn(),
   setWebAccessEnabled: vi.fn(),
+  getTraySettings: vi.fn(),
+  setMinimizeToTray: vi.fn(),
   getUpdateSettings: vi.fn(),
   getSecuritySettings: vi.fn(),
   updateSecuritySettings: vi.fn(async () => undefined),
@@ -64,6 +66,14 @@ vi.mock('@/api/webview', () => ({
 vi.mock('@/api/webAccess', () => ({
   getWebAccessInfo: mocks.getWebAccessInfo,
   setWebAccessEnabled: mocks.setWebAccessEnabled,
+}))
+
+// TraySettings (General tab, under the system notifications block) reads the
+// persisted minimize-to-tray flag on mount; without the mock it would hit the
+// real Wails runtime boundary and log an error per render.
+vi.mock('@/api/tray', () => ({
+  getTraySettings: mocks.getTraySettings,
+  setMinimizeToTray: mocks.setMinimizeToTray,
 }))
 
 // UpdateSettings (About tab) reads the persisted update preferences on
@@ -187,6 +197,10 @@ beforeEach(() => {
   // unavailable, which the section renders as its quiet off state.
   mocks.getWebAccessInfo.mockResolvedValue(null)
   mocks.setWebAccessEnabled.mockResolvedValue(undefined)
+  // TraySettings reads the persisted flag on mount; the quiet default is a
+  // plain off (the fresh-install state).
+  mocks.getTraySettings.mockResolvedValue({ minimize_to_tray: false })
+  mocks.setMinimizeToTray.mockResolvedValue({ minimize_to_tray: false })
   // UpdateSettings (About tab) reads the preferences on mount; a valid,
   // operator-enabled shape keeps the block quiet.
   mocks.getUpdateSettings.mockResolvedValue({

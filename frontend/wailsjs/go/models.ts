@@ -3286,6 +3286,18 @@ export namespace backend {
 		    return a;
 		}
 	}
+	export class TraySettings {
+	    minimize_to_tray: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new TraySettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.minimize_to_tray = source["minimize_to_tray"];
+	    }
+	}
 	export class UpdateInfo {
 	    available: boolean;
 	    current_version: string;

@@ -7,7 +7,7 @@ The search box above the Settings modal's tab navigation that narrows the whole 
 ## Key Files
 
 - `frontend/src/lib/settingsSearch.ts` — the pure matching core. `SettingsSearchUnit` (`id` / `tab` / `title` / `description` / optional `gates`) and `SettingsSearchFlags` (`experimentalEnabled`, `webTransport`, `autonomyModeSilent`, `indexingEnabled`, `linuxHost`, `modelProfilesEnabled`) are plain data; `searchUnits` is the matcher, `matchedTabs` the tab projection. No React or store imports, so the semantics stay testable and consumable from any layer.
-- `frontend/src/components/settings/search/settingsSearchUnits.ts` — the static corpus: `SETTINGS_SEARCH_UNITS` (54 units declared tab-by-tab in the modal's nav order), `SETTINGS_SEARCH_TAB_IDS` (the eight tab ids), the named `*_UNIT` constants the simple blocks render their visible text from, and `DESCRIPTION_LESS_UNIT_IDS`.
+- `frontend/src/components/settings/search/settingsSearchUnits.ts` — the static corpus: `SETTINGS_SEARCH_UNITS` (55 units declared tab-by-tab in the modal's nav order), `SETTINGS_SEARCH_TAB_IDS` (the eight tab ids), the named `*_UNIT` constants the simple blocks render their visible text from, and `DESCRIPTION_LESS_UNIT_IDS`.
 - `frontend/src/components/settings/SettingsModal.tsx` — owns the search state: the `query`, the locally re-derived `matchedIds`/`matchedTabList` for the nav row (the modal sits above its own provider), the reset-on-close effect, the tab auto-switch, the empty-state branch, the `SettingsSearchProvider` mount, and the per-unit content gates at every block call site.
 - `frontend/src/components/settings/search/SettingsSearchContext.tsx` — `SettingsSearchProvider` + `useSettingsSearch`: re-derives the matched set once per (query, units, flags) change and exposes `query`, `matchedIds`, `matchesUnit`, `isSearching` to everything the Tabs area renders; outside the provider the hook resolves a hoisted no-search default.
 - `frontend/src/components/settings/search/SettingsSearchInput.tsx` — the search box: pinned `w-44` (lines up with the tab triggers below it instead of dictating the nav column width), leading Search glyph, trailing clear button that exists only while the query is non-empty.
@@ -20,7 +20,7 @@ The search box above the Settings modal's tab navigation that narrows the whole 
 
 ### The corpus — the single source of search strings
 
-One unit per titled settings surface: a block heading, a toggle card, a settings row, or a provider accordion — 54 units over the modal's eight tabs (General, Appearance, LLM, Model Profiles, Search, Capabilities, Security, About), declared tab-by-tab in the modal's nav order. The order is load-bearing: `matchedTabs` projects the result's tab order from each tab's first appearance, so the corpus must stay grouped by tab.
+One unit per titled settings surface: a block heading, a toggle card, a settings row, or a provider accordion — 55 units over the modal's eight tabs (General, Appearance, LLM, Model Profiles, Search, Capabilities, Security, About), declared tab-by-tab in the modal's nav order. The order is load-bearing: `matchedTabs` projects the result's tab order from each tab's first appearance, so the corpus must stay grouped by tab. The General tab's tray block (the "Minimize to Tray" toggle, `general:tray`) carries no gates — the block renders on every host/transport — and its declared position after `GENERAL_SYSTEM_NOTIFICATIONS_UNIT` mirrors the modal's render order, keeping the corpus aligned with the column.
 
 Fields: `id` (a `tab:slug` identifier), `tab` (a real `SETTINGS_SEARCH_TAB_IDS` value), `title` (the block heading — a match field), `description` (a one-line summary of what the block configures — a match field), and optional `gates`.
 
@@ -92,5 +92,6 @@ None by construction. The search is a pure client-side computation over a static
 ## Related Specs
 
 - [frontend/README.md](README.md) — the frontend architecture and the Settings modal's tabs and block inventory the corpus indexes
+- [tray.md](../tray.md) — the Minimize to Tray block the `general:tray` unit indexes (the close-to-tray behavior the toggle persists and the tray icon it mounts)
 - [theming.md](../theming.md) — the `highlight` semantic design token whose quarter-alpha wash (`bg-highlight/25`) colors the matched slices, theme-aware by construction
 - [button-tooltips.md](button-tooltips.md) — the tooltip/hover-channel conventions the settings window follows (the `SettingHint` affordance's no-title-under-a-Radix-trigger rule; the search box's icon-only clear button carrying its `title`)

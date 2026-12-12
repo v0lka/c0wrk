@@ -230,6 +230,13 @@ func mainImpl() int {
 		slog.Warn("web access: embedded frontend tree unavailable; sidecar will serve API/WS only", "error", subErr)
 	}
 
+	// Create the native tray object BEFORE wails.Run, on this (main, locked)
+	// OS thread — the only creation timing the macOS status item accepts;
+	// the tray starts hidden and Startup's initTrayRuntime mounts it when
+	// the minimize_to_tray flag is on. A missing tray host degrades to a
+	// Warn, never a boot failure (desktop/tray.go, InitTrayHost).
+	app.InitTrayHost()
+
 	// Restore the persisted window size (written on resize/shutdown) so the
 	// app reopens at the size the user left it; first run returns the
 	// built-in 1400x900 default. The maximized flag is re-applied in Startup

@@ -414,6 +414,16 @@ func (a *App) Startup(ctx context.Context) {
 		},
 	}, configLoadErrors, projStore, log, startTime)
 
+	// ── System tray (desktop/tray.go) ──────────────────────────────────
+	// The native controller was created before wails.Run (main.go →
+	// InitTrayHost, the only creation timing the darwin status item
+	// accepts); here it gains its data/action seams, the emit-funnel
+	// observer, the darwin activation-policy reconciliation, and mounts if
+	// the persisted minimize_to_tray flag is on. A missing controller
+	// (InitTrayHost never called — test fixtures) leaves the subsystem
+	// inert.
+	a.initTrayRuntime(projectMgr, log)
+
 	// Late-bind the per-root vector registry (ADR-081): the search closures
 	// resolve it at call time (session workspace root for agent calls,
 	// Git-panel focus for user search). See
@@ -544,6 +554,11 @@ func (a *App) Shutdown(ctx context.Context) {
 	// after this point are delivered synchronously.
 	a.stopEventBatcher()
 	shutdownStep("stopEventBatcher")
+
+	// Stop the tray (debounce + safety poll, then the native Remove — the
+	// one moment removal is safe, with the AppKit loop already ending).
+	a.stopTray()
+	shutdownStep("stopTray")
 
 	// Release notification service resources (see cleanupNotifications); safe
 	// when notifications were never initialized.

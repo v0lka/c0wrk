@@ -526,6 +526,10 @@ export function GetToolList() {
   return window['go']['desktop']['App']['GetToolList']();
 }
 
+export function GetTraySettings() {
+  return window['go']['desktop']['App']['GetTraySettings']();
+}
+
 export function GetTrustedGitRepos() {
   return window['go']['desktop']['App']['GetTrustedGitRepos']();
 }
@@ -560,6 +564,10 @@ export function ImportSessionArchive(arg1, arg2, arg3) {
 
 export function InitNotifications() {
   return window['go']['desktop']['App']['InitNotifications']();
+}
+
+export function InitTrayHost() {
+  return window['go']['desktop']['App']['InitTrayHost']();
 }
 
 export function InspectSessionArchive(arg1) {
@@ -900,6 +908,10 @@ export function SetHypothesisPinned(arg1, arg2, arg3, arg4) {
 
 export function SetLogLevel(arg1) {
   return window['go']['desktop']['App']['SetLogLevel'](arg1);
+}
+
+export function SetMinimizeToTray(arg1) {
+  return window['go']['desktop']['App']['SetMinimizeToTray'](arg1);
 }
 
 export function SetModelConfig(arg1, arg2) {
