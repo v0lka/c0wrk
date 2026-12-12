@@ -14,7 +14,8 @@ The declarative description of an SDD (specification-driven development) framewo
 - `core/sdd/frameworks/spec-kit.yaml` - GitHub Spec Kit: `.specify/` (constitution, templates, active-feature pointer) + `specs/<feature>/` artifact sets
 - `backend/config/sdd_store.go` - `SDDPath` (`<agentDir>/specs.yaml`, i.e. `~/.c0wrk/specs.yaml`) and `ProjectSDDPath` (`<checkout>/.c0wrk/specs.yaml`, `ProjectMetaDirName`); both are read-only path derivations that never materialize a file
 - `core/sdd/detect.go` - the I/O-free detector (`DetectInstalled`, `Evidence`, `Detection`, `DetectResult`, `SkillScope`)
-- `core/sdd/parse.go` - `ParseTree`, the one filesystem entry point: root walking, concept classification, declared extraction, declared checks, containment and size caps
+- `core/sdd/signature.go` - `Signature` validation and `ProbeSignatures`, workspace-contained metadata probes independent of skill detection
+- `core/sdd/parse.go` - `ParseTree`, the selected-tree reader: root walking, concept classification, declared extraction, declared checks, containment and size caps
 - `core/sdd/model.go` - the parsed model (`Tree`, `RootState`, `Document`, `Node`, `View`, `Finding`, `Counts`, `TaskItem`, `IndexTask`); no I/O
 - `specs/domains/specs.md` - the subsystem that consumes this DSL: detection, selection, panel, gate
 
@@ -39,10 +40,12 @@ type Framework struct {                    // one complete framework document
 type Root struct { ID, Path, Label string; Required bool }   // Path is clean, workspace-relative, slash separated
 
 type Detect struct {
-    Markers []string          // tree signal only — never visibility
-    Skills  Skills            // the visibility signal
+    Markers   []string   // legacy tree-ranking signal, never visibility
+    Skills    Skills     // the detection signal
+    Signature *Signature // optional workspace-format evidence, never visibility
 }
 type Skills struct { Dirs, AllOf, AnyOf []string }           // Dirs are workspace-relative skill directories
+type Signature struct { AllOf, AnyOf []string }              // regular-file artifact patterns
 
 type Concept struct {
     Kind     string   // slug; referenced by checks, actions and views
@@ -114,13 +117,25 @@ The caller collects the evidence — the installed skill catalog with its discov
 
 ```
 visibility  := every all_of skill installed ∧ (any_of absent ∨ ≥1 any_of installed)
-default     := the first recognised framework, ordered by
+rank       := recognised frameworks, ordered by
                  1. tree present (a declared root or marker exists)
                  2. strongest skill tier (project > c0wrk global > user)
                  3. catalog order (priority, then id)
 ```
 
 Markers and roots are the TREE signal only: they never make a framework visible, because an installed framework with no tree yet is exactly the state the empty state and the bootstrap action exist for, and a foreign repository's tree would otherwise summon a panel for a framework nobody installed. Installed names are compared by exact, case-sensitive name after trimming surrounding whitespace, so a framework is recognised only by the spelling its own installer writes. An unattributed skill scope ranks last.
+
+### Format confirmation and selection
+
+Optional `detect.signature` confirms a layout independently of installed skills: every `all_of` artifact must exist and, if `any_of` is nonempty, at least one of its artifacts must exist. At least one artifact must be declared across the groups; an omitted signature never confirms a format. Artifacts are regular files at clean, slash-separated workspace-relative paths, with at most one whole `*` directory segment (e.g. `specs/*/spec.md`); a wildcard in the file name, `**`, and other glob syntax are rejected at load. `ProbeSignatures` checks only metadata inside `os.Root`, excludes paths that escape it, and considers at most 8192 entries per wildcard probe. Missing or inaccessible artifacts do not count as matches. Within a declared tree root, paths through nested directory symlinks or parser-pruned directories do not count; the root itself may resolve through an in-workspace relative symlink. Markers and roots are not substitutes for a signature.
+
+| Built-in | Artifacts required to confirm |
+| -------- | ----------------------------- |
+| VibeSpec | Both `specs/META.md` and `specs/INDEX.md` |
+| OpenSpec | At least one `openspec/specs/*/spec.md`, `openspec/changes/*/proposal.md`, or `openspec/changes/archive/*/proposal.md` |
+| Spec Kit | At least one `specs/*/spec.md` and at least one of `.specify/memory/constitution.md`, `.specify/feature.json`, `.specify/templates/spec-template.md` |
+
+Probe every merged definition, even without its skills, in the supplied session's validated workspace, or in the project checkout only when `sessionID` is explicitly empty. An unresolved non-empty `sessionID` returns an error. The operator DSL itself stays checkout-local. Under [ADR-146](../decisions/146-sdd-workspace-format-selection.md), `selectable_ids` is the ordered intersection of skill-detected and confirmed IDs if any format is confirmed; otherwise it is the full detected list in legacy order. The selector and non-empty `SetActiveSDD` use that set. A saved ID wins only while eligible; otherwise warn and ignore it without rewriting it, and choose the first eligible ID. An empty ID clears the preference. Warn for each confirmed format without detection skills. With no eligible ID there is no active framework, parse, or action; if the tab is visible it explains the lack of a compatible installed framework, without offering another workflow. Visibility remains `specs.enabled` and nonempty skill detection.
 
 ### Checks
 
@@ -166,7 +181,11 @@ An action is a gesture: `kind` (unique slug), `label`, optional `skill` (slug), 
         │                        decide VISIBILITY, tree evidence orders the
         │                        DEFAULT selection and feeds the empty state
         ▼
-  selected Definition ── ParseTree(workspaceRoot, fw)   (the ONLY filesystem entry)
+  ProbeSignatures(workspaceRoot, catalog) → confirmed formats
+        │                        select from detected ∩ confirmed, or all detected
+        │                        if none confirmed; stop if nothing is selectable
+        ▼
+  selected Definition ── ParseTree(workspaceRoot, fw)
         │                  resolve roots → walk/classify → extract declared
         │                  metadata → nodes + views → declared checks → warnings
         ▼
@@ -177,7 +196,7 @@ An action is a gesture: `kind` (unique slug), `label`, optional `skill` (slug), 
   Specs panel
 ```
 
-Everything before `ParseTree` is pure catalog and evidence work; `ParseTree` is the single filesystem entry point, and every stage after it is pure string work over what it read. The [Behavior](#behavior) subsections describe each stage in detail.
+`DetectInstalled` is I/O-free. `ProbeSignatures` reads workspace metadata only; `ParseTree` walks and reads the selected tree. The [Behavior](#behavior) subsections describe each stage in detail.
 
 ## Error Handling
 

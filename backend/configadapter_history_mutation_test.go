@@ -9,7 +9,7 @@ import (
 // The history-mutation cohort quantum (executor.historyMutation.cohortSize)
 // must reach the BuilderConfig: the ContextWindow's SetHistoryMutation call
 // replaces the whole struct, so a dropped field here would silently revert
-// the eviction/pruning cohort behavior to sp4rk's zero-value legacy advance.
+// the eviction/pruning cohort behavior to core/executor's zero-value legacy advance.
 func TestToBuilderConfig_HistoryMutationCohortSize(t *testing.T) {
 	newCfg := func() *config.Config {
 		cfg := &config.Config{}

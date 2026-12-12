@@ -101,6 +101,55 @@ func TestDispatchFailures(t *testing.T) {
 	}
 }
 
+type specsDispatchTarget struct{}
+
+func (specsDispatchTarget) GetSpecsStatus(projectID, sessionID string) (string, error) {
+	return projectID + ":" + sessionID, nil
+}
+
+func (specsDispatchTarget) SetActiveSDD(_, _, _ string) error { return nil }
+
+func TestDispatchSpecsStringArguments(t *testing.T) {
+	srv := mustNew(t, newTestOptions(specsDispatchTarget{}, nil))
+	cases := []struct {
+		name     string
+		method   string
+		args     string
+		wantBody string
+		wantErr  string
+	}{
+		{name: "read explicit session", method: "GetSpecsStatus", args: `["project","session"]`, wantBody: "\"project:session\"\n"},
+		{name: "read checkout", method: "GetSpecsStatus", args: `["project",""]`, wantBody: "\"project:\"\n"},
+		{name: "read null project", method: "GetSpecsStatus", args: `[null,"session"]`, wantErr: "argument 1"},
+		{name: "read null session", method: "GetSpecsStatus", args: `["project", null ]`, wantErr: "argument 2"},
+		{name: "read numeric session", method: "GetSpecsStatus", args: `["project",42]`, wantErr: "argument 2"},
+		{name: "select framework", method: "SetActiveSDD", args: `["project","session","framework"]`, wantBody: "null\n"},
+		{name: "clear on checkout", method: "SetActiveSDD", args: `["project","",""]`, wantBody: "null\n"},
+		{name: "select null project", method: "SetActiveSDD", args: `[null,"session","framework"]`, wantErr: "argument 1"},
+		{name: "select null session", method: "SetActiveSDD", args: `["project",null,"framework"]`, wantErr: "argument 2"},
+		{name: "select object session", method: "SetActiveSDD", args: `["project",{},"framework"]`, wantErr: "argument 2"},
+		{name: "select null framework", method: "SetActiveSDD", args: `["project","session",null]`, wantErr: "argument 3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := rpcEcho(t, srv, tc.method, tc.args)
+			if tc.wantErr == "" {
+				if status != http.StatusOK || body != tc.wantBody {
+					t.Fatalf("got (%d, %q), want (200, %q)", status, body, tc.wantBody)
+				}
+				return
+			}
+			if status != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (body %s)", status, body)
+			}
+			var env errorEnvelope
+			if err := json.Unmarshal([]byte(body), &env); err != nil || !strings.Contains(env.Error, tc.wantErr) {
+				t.Fatalf("body %q: want error envelope containing %q (decode error: %v)", body, tc.wantErr, err)
+			}
+		})
+	}
+}
+
 func TestDenylistMethodsAreUnavailable(t *testing.T) {
 	for _, method := range []string{"EmitSessionEvent", "PasteFromClipboard"} {
 		t.Run(method, func(t *testing.T) {
@@ -144,6 +193,15 @@ func TestDefaultDenylistShape(t *testing.T) {
 	for name, reason := range dl {
 		if reason == "" {
 			t.Errorf("denylist entry %q has an empty reason — every entry needs its inline justification", name)
+		}
+	}
+	// The transport-hazard set is pinned explicitly: removing an entry
+	// silently re-exposes the method over the reflection RPC (there is no
+	// other gate on it), and the surface contract test only checks
+	// consistency between the denylist and the dispatchable set.
+	for _, name := range []string{"EmitSessionEvent", "PasteFromClipboard", "ExportSessionToFile"} {
+		if _, ok := dl[name]; !ok {
+			t.Errorf("denylist entry %q is missing — its removal would silently re-expose the method over the web", name)
 		}
 	}
 	// The map returned must be a copy: mutating it must not affect the server.

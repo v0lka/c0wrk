@@ -22,6 +22,8 @@ effective only while `experimental.enabled` is on
 surface" clause of decision 1 is superseded within this record: the section
 is edited through a Settings → LLM block under the same gate.
 
+> **Historical scope (2026-12-06):** The former override-caller implementation and upstream decision citation in Decision, and the attribution of the old clearing behavior in Consequences, are non-normative. `NewModelProviderOverrideCaller` now lives in `core/executor`; pairing and reasoning inheritance semantics are unchanged by the move.
+
 ## Context
 
 Every auxiliary one-shot LLM call outside the agent execution loop — tool-call

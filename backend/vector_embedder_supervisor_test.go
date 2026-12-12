@@ -615,7 +615,7 @@ func TestEmbedderSupervisor_CallerCancelReturnsPromptly(t *testing.T) {
 }
 
 // TestEmbedderSupervisor_QueryEmbedRacesCallerContext pins the query-side
-// bound: a query embed parked inside the instance (sp4rk parks on the
+// bound: a query embed parked inside the instance (the embedder parks on the
 // instance mutex and honors ctx only once the lock is held) returns at the
 // caller's ctx bound instead of queuing forever, the fast path passes the
 // instance's vector through untouched, and the query path never drives the
@@ -721,7 +721,7 @@ func TestEmbedderSupervisor_CloseReleasesLiveInstanceAndStops(t *testing.T) {
 }
 
 // TestEmbedderSupervisor_CloseSkipsWedgedLiveInstance pins that a WEDGED live
-// instance is never Closed: sp4rk's Close parks on the instance mutex the
+// instance is never Closed: the embedder's Close parks on the instance mutex the
 // wedged inference holds forever, so closing it would freeze ShutdownAll and
 // with it app quit — the same stranded-instance stance the restart ladder
 // already takes. The supervisor is still stopped and the skip is logged.

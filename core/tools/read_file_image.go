@@ -2,12 +2,12 @@ package tools
 
 // read_file_image.go — the image branch of the read_file wrapper
 // (ReadFileDocTool): png/jpg/jpeg/gif/webp files are intercepted before the
-// document/plain-text branches, normalized through sp4rk's shared imageutil
+// document/plain-text branches, normalized through fl1nt's shared imageutil
 // (decode → white-composite → downscale → RGB JPEG), stored in the session
 // images store, and returned as a vision content block plus a short textual
 // caption. The session store path is delivered through the tool context by
 // the backend (core may not import backend/config — the same pattern as the
-// research root in mode.go and the session temp dir in sp4rk's tools).
+// research root in mode.go and the session temp dir in fl1nt's tools).
 // Vision gating resolves the ACTIVE model's vision capability through the
 // existing per-call markitdown vision resolver from the task context, so a
 // mid-session model switch applies to the very next read.

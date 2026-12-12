@@ -474,15 +474,26 @@ export function reconcilePendingActions(
   const pendingStepLimitIds = new Set(pending.step_limits.map(s => s.request_id))
   const pendingPlanReviewIds = new Set(pending.plan_approvals.map(p => p.request_id))
   const pendingAskUserIds = new Set(pending.ask_user.map(a => a.request_id))
+  const pendingMCPInputIds = new Set(pending.mcp_input.map(m => m.request_id))
 
   const resolvedStale: ChatMessageUI[] = []
 
   // Reconcile existing HITL messages: mark resolved if NOT in pending.
+  // mcp_input is transient (no persisted rows), but its live cards still need
+  // this branch: a card whose pending entry is gone was answered elsewhere
+  // (another surface) or drained (timeout / shutdown CANCEL) — leaving it
+  // unresolved would block the pending bar forever.
   for (const m of msgs) {
     if (m.metadata?.resolved === true) continue
     if (m.type === 'tool_confirm') {
       const cid = m.metadata?.confirm_id as string | undefined
       if (cid && !pendingConfirmIds.has(cid)) {
+        store.updateMessage(sessionId, m.id, { metadata: { ...m.metadata, resolved: true, stale: true } })
+        resolvedStale.push(m)
+      }
+    } else if (m.type === 'mcp_input') {
+      const rid = m.metadata?.request_id as string | undefined
+      if (rid && !pendingMCPInputIds.has(rid)) {
         store.updateMessage(sessionId, m.id, { metadata: { ...m.metadata, resolved: true, stale: true } })
         resolvedStale.push(m)
       }
@@ -604,6 +615,28 @@ export function reconcilePendingActions(
       metadata: {
         request_id: a.request_id,
         questions: a.questions,
+      } as Record<string, unknown>,
+      timestamp: Date.now(),
+    })
+  }
+
+  // MRTR elicitation questions (ADR-151) — transient, so this sweep is their
+  // ONLY reload resurfacing path (like the tool_confirm add-missing branch,
+  // but with no persisted twin at all). The card is built from the raw
+  // payload; MCPInputPanel renders it (untrusted plain text + schema form).
+  for (const m of pending.mcp_input) {
+    const id = `mcp-input-${m.request_id}`
+    if (existingIDs.has(id)) continue
+    store.addMessage(sessionId, {
+      id,
+      sessionId,
+      type: 'mcp_input',
+      content: m.message,
+      metadata: {
+        request_id: m.request_id,
+        server: m.server,
+        message: m.message,
+        schema: m.schema,
       } as Record<string, unknown>,
       timestamp: Date.now(),
     })

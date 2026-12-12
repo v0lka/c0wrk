@@ -192,7 +192,7 @@ func TestResolveTaskTools_ExplicitGroupsExactGrant(t *testing.T) {
 	}
 }
 
-// TestResolveTaskTools_ProfileLocalReadExecute wires the sp4rk profile
+// TestResolveTaskTools_ProfileLocalReadExecute wires the fl1nt/agents profile
 // pipeline into the resolver: an AGENT.md-style profile declaring
 // `tools: local-read, execute` must produce the exact system ∪ local_read ∪
 // execute toolset (acceptance criterion 1, profile entry point).

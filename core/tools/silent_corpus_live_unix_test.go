@@ -588,7 +588,7 @@ func writeLiveCorpusReport(t *testing.T, meta liveReportMeta, records []liveCorp
 	fmt.Fprintf(&b, "| Провайдер | `%s` (тип `%s`) |\n", meta.providerName, meta.providerType)
 	fmt.Fprintf(&b, "| Base URL | `%s` |\n", meta.baseURL)
 	fmt.Fprintf(&b, "| Модель судьи | `%s` (default model `%s`) |\n", meta.judgeModel, meta.defaultModel)
-	fmt.Fprintf(&b, "| Сэмплирование | pinned (deterministic, по семейству модели — sp4rk `judgeSamplingPin`) |\n")
+	fmt.Fprintf(&b, "| Сэмплирование | pinned (deterministic, по семейству модели — маршрутизатор fl1nt/llm) |\n")
 	fmt.Fprintf(&b, "| LLM-вызовов / время в LLM / общее | %d / %s / %s |\n\n", meta.judgeCalls, meta.judgeSpent, meta.elapsed)
 
 	fmt.Fprintf(&b, "## Итоговый cross-tab\n\n")

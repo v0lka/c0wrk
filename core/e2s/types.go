@@ -2,7 +2,7 @@
 // externalized state Σ, its fixed core schema, the per-step action contract,
 // the merge operator Σₜ⊕ΔΣₜ (ApplyPatch, merge.go), and the driver loop
 // (loop.go). The domain layer (types.go, merge.go) is pure data and logic;
-// the driver files (loop.go, prompt.go, steptool.go) import sp4rk by design.
+// the driver files (loop.go, prompt.go, steptool.go) import fl1nt by design.
 // See specs/domains/e2s.md.
 package e2s
 

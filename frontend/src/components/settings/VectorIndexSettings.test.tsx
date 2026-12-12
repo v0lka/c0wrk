@@ -489,7 +489,7 @@ describe('VectorIndexSettings — diagnostics', () => {
         requested_execution_provider: 'auto',
         execution_provider: 'cpu',
         // A non-empty reason on the auto→cpu pair is the runtime-slide
-        // marker (sp4rk ADR-011): the hardware provider won at init and
+        // marker: the hardware provider won at init and
         // died under load — the opposite of the expected init-time
         // degradation the info note describes.
         provider_fallback_reason: 'CUDA failure: ONNXRuntimeError (simulated GPU death)',

@@ -341,7 +341,7 @@ or older upstream version:
 
 | Framework ID | Required installed skill names | Roots | Priority |
 | --- | --- | --- | --- |
-| `vibespec` | Any of `vibespec-init`, `vibespec-explore`, `vibespec-consult`, `vibespec-update`, `vibespec-create`, `vibespec-check` | `specs/` | 10 |
+| `vibespec` | Any of `vibespec-init`, `vibespec-explore`, `vibespec-consult`, `vibespec-update`, `vibespec-create`, `vibespec-check`, `vibespec-compact` | `specs/` | 10 |
 | `openspec` | `openspec-propose` **and** any of `openspec-apply-change`, `openspec-sync-specs`, `openspec-archive-change` | `openspec/` | 20 |
 | `spec-kit` | Any of `speckit-constitution`, `speckit-specify`, `speckit-plan`, `speckit-tasks` | `specs/`, `.specify/` | 30 |
 

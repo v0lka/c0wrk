@@ -65,11 +65,13 @@ vi.mock('@/hooks/events/useSoundEvents', () => ({
 
 const handleToolConfirmEventMock = vi.fn()
 const handleAskUserEventMock = vi.fn()
+const handleMCPInputEventMock = vi.fn()
 const handleStepLimitEventMock = vi.fn()
 const handlePlanReviewEventMock = vi.fn()
 vi.mock('@/hooks/events/hitlHandlers', () => ({
   handleToolConfirmEvent: (...args: unknown[]) => handleToolConfirmEventMock(...args),
   handleAskUserEvent: (...args: unknown[]) => handleAskUserEventMock(...args),
+  handleMCPInputEvent: (...args: unknown[]) => handleMCPInputEventMock(...args),
   handleStepLimitEvent: (...args: unknown[]) => handleStepLimitEventMock(...args),
   handlePlanReviewEvent: (...args: unknown[]) => handlePlanReviewEventMock(...args),
 }))
@@ -194,6 +196,7 @@ function resetMockState(): void {
   notifySessionCueMock.mockClear()
   handleToolConfirmEventMock.mockClear()
   handleAskUserEventMock.mockClear()
+  handleMCPInputEventMock.mockClear()
   handleStepLimitEventMock.mockClear()
   handlePlanReviewEventMock.mockClear()
   handleGoalProposalEventMock.mockClear()
@@ -328,10 +331,11 @@ describe('useBackgroundSessionWatcher', () => {
 
     expect(subscriptions.has('bg-1:task_complete')).toBe(true)
     expect(subscriptions.has('bg-2:task_complete')).toBe(true)
-    // 16 events per session × 2 sessions = 32 subscriptions (14 per session
-    // before the hitl_resolved convergence subscription and the goal_verdict
-    // persistent-verdict subscription joined the set).
-    expect(subscriptions.size).toBe(32)
+    // 17 events per session × 2 sessions = 34 subscriptions (14 per session
+    // before the hitl_resolved convergence subscription, the goal_verdict
+    // persistent-verdict subscription and the mcp_input elicitation
+    // subscription joined the set).
+    expect(subscriptions.size).toBe(34)
   })
 
   it('resets taskActive to false on task_complete without touching the active session state', () => {
@@ -447,7 +451,7 @@ describe('useBackgroundSessionWatcher', () => {
     sessionStoreState.activeSessionId = 'active-1'
 
     useRenderWatcher()
-    expect(subscriptions.size).toBe(16)
+    expect(subscriptions.size).toBe(17)
 
     // Session completes via another path.
     chatStoreState.setTaskActive('bg-1', false)
@@ -567,8 +571,8 @@ describe('useBackgroundSessionWatcher', () => {
 
     useRenderWatcher()
 
-    // 16 events × 2 unique sessions = 32 — the shadowed bg-1 is not counted twice.
-    expect(subscriptions.size).toBe(32)
+    // 17 events × 2 unique sessions = 34 — the shadowed bg-1 is not counted twice.
+    expect(subscriptions.size).toBe(34)
   })
 
   // --- Sound parity: a background session gets the same audible cues the

@@ -144,16 +144,21 @@ vi.mock('@/api/fonts', () => ({
 
 // --- stores: direct-field selector mocks, no session active ---
 vi.mock('@/stores/sessionStore', () => ({
-  useSessionStore: (select: (s: { activeSessionId: string | null }) => unknown) =>
-    select({ activeSessionId: control.sessionId }),
+  useSessionStore: Object.assign(
+    (select: (s: { activeSessionId: string | null }) => unknown) =>
+      select({ activeSessionId: control.sessionId }),
+    { subscribe: () => () => {} },
+  ),
 }))
 vi.mock('@/stores/projectStore', () => ({
-  useProjectStore: (select: (s: Record<string, unknown>) => unknown) =>
-    select({
+  useProjectStore: Object.assign(
+    (select: (s: Record<string, unknown>) => unknown) => select({
       activeProjectId: null,
       createDialogOpen: false,
       setCreateProjectDialogOpen: () => {},
     }),
+    { subscribe: () => () => {} },
+  ),
 }))
 vi.mock('@/stores/settingsStore', () => ({
   useSettingsStore: Object.assign(

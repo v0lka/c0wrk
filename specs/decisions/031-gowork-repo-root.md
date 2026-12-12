@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted
+Accepted — the workspace location stands; the historical sp4rk workspace and publication recipe is superseded by [ADR-144](144-workspace-and-fl1nt-dependency-boundary.md) for current c0wrk/fl1nt development.
+
+> **Historical scope (2026-12-06):** The sample `use` block, mid-cycle pin and publishing checklist, old-checkout `GOWORK` advice, and old engine-related reasoning in Context, Consequences and Alternatives are not current instructions. The root placement and gitignore/no-`replace` rules stand under [ADR-144](144-workspace-and-fl1nt-dependency-boundary.md).
 
 ## Context
 

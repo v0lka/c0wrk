@@ -9,7 +9,7 @@ import (
 )
 
 // Heuristic continuation fast-path: c0wrk orchestration policy layered on top
-// of the sp4rk router (the engine itself is untouched). A short
+// of the c0wrk router (the engine itself is untouched). A short
 // continuation-style message ("continue", "ok", "yes", a bare acknowledgment)
 // skips the routing LLM call and reuses the routing verdict the session last
 // ran with. The cached verdict is invalidated on a session switch, a model

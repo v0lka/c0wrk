@@ -55,13 +55,8 @@ type Index interface {
 	Close() error
 }
 
-// ErrSegmentDamaged reports that the underlying bleve engine PANICKED during
-// an operation — typically because an on-disk segment (or the in-memory
-// snapshot built from it) is inconsistent with what the engine assumes.
-// The failing operation returns this sentinel wrapped with the operation
-// name and the panic value; the process must survive the event and keep
-// serving, and the broken index is recoverable by deleting its directory
-// and rebuilding it from scratch.
+// ErrSegmentDamaged reports a malformed segment footer or a recovered Bleve
+// panic. The index may be recovered by rebuilding it from scratch.
 var ErrSegmentDamaged = errors.New("lexical index segment damaged")
 
 // scorchAsyncErrorCallbackName keys this package's entry in scorch's
@@ -142,19 +137,8 @@ func Open(dir string) (Index, error) {
 		if gateErr != nil {
 			return nil, fmt.Errorf("opening lexical index at %s: %w", dir, gateErr)
 		}
-		// The open runs under the same recover pattern the Index operations
-		// carry: the scorch open path parses the on-disk segments the
-		// queries do — zapx's footer/field-index reads index the mmap with
-		// footer-derived offsets and no bounds checks — so a segment torn
-		// on its footer panics HERE, before any guarded operation exists to
-		// catch it. The shell exists so the recover can report through the
-		// same segmentPanicError the operations use; the gate is released
-		// on the returned error exactly as for a plain open failure below
-		// (the handle is dead either way — the rule Close's guard applies).
 		b := &bleveIndex{dir: dir, gate: gate, log: slog.Default()}
-		idx, err := openBleveGuarded(b, func() (bleve.Index, error) {
-			return bleve.OpenUsing(dir, scorchOptions())
-		})
+		idx, err := b.openExisting(scorchOptions())
 		if err != nil {
 			_ = gate.release()
 			return nil, fmt.Errorf("opening lexical index at %s: %w", dir, err)
@@ -220,12 +204,8 @@ func OpenReadOnly(dir string) (Index, error) {
 	if gateErr != nil {
 		return nil, fmt.Errorf("opening read-only lexical index at %s: %w", dir, gateErr)
 	}
-	// Panic guard — see Open (the read-only open parses the same segments,
-	// and the shared-corpus readers attach it on every root attach).
 	b := &bleveIndex{dir: dir, gate: gate, log: slog.Default()}
-	idx, err := openBleveGuarded(b, func() (bleve.Index, error) {
-		return bleve.OpenUsing(dir, map[string]interface{}{"read_only": true})
-	})
+	idx, err := b.openExisting(map[string]interface{}{"read_only": true})
 	if err != nil {
 		_ = gate.release()
 		return nil, fmt.Errorf("opening read-only lexical index at %s: %w", dir, err)
@@ -305,6 +285,15 @@ type bleveIndex struct {
 	// log reports recovered engine panics (segmentPanicError); nil falls
 	// back to slog.Default(), mirroring the async-error default above.
 	log *slog.Logger
+}
+
+func (b *bleveIndex) openExisting(options map[string]interface{}) (bleve.Index, error) {
+	if err := checkZapFooters(b.dir); err != nil {
+		return nil, err
+	}
+	return openBleveGuarded(b, func() (bleve.Index, error) {
+		return bleve.OpenUsing(b.dir, options)
+	})
 }
 
 // segmentPanicError converts a recovered panic value into the typed

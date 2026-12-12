@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The dependency pin delta in Consequences is release history, not a required module or current pin. The fixed-provider extension stands subject to the later class/scheduling amendments.
+
 ## Context
 
 [ADR-065](065-auto-resend-retryable-errors.md) restricted the session-layer auto-resend interval to compatible providers. Fixed Anthropic, ChatGPT and Kimi requests can exhaust the same in-flight retry budget on rate-limit or overload failures. Endpoint ownership and authentication mode do not determine whether the operator wants a whole-task resend after that failure.

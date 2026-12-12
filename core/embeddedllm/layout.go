@@ -120,17 +120,16 @@ func RuntimeDirName(backend Backend) string {
 	return runtimeDirPrefix + RuntimeTag + "-" + string(backend)
 }
 
-// mlxRuntimePrefix starts every mtplx-engine runtime directory name:
-// "mtplx-<MTPLXVersion>".
-const mlxRuntimePrefix = "mtplx-"
+const (
+	mlxRuntimePrefix        = "mtplx-"
+	mlxLegacyRuntimeDirName = mlxRuntimePrefix + "2.12.2" // before runtime_pin_set
+)
 
-// MLXRuntimeDirName is the directory name of one provisioned mtplx runtime;
-// like the llama name it changes with the pin, so a bump never reuses a stale
-// tree. The tree is RELOCATABLE plain files — no llama-style staging/retire
-// swap, because nothing executes from it while a rebuild replaces it (the
-// step-0 stop; ADR-092 records the deviation).
+var currentMLXRuntimePinSet = mlxRuntimePinSet(pythonArchiveAsset, mtplxWheelPins)
+
+// MLXRuntimeDirName identifies the runtime this build installs.
 func MLXRuntimeDirName() string {
-	return mlxRuntimePrefix + MTPLXVersion
+	return mlxRuntimePrefix + currentMLXRuntimePinSet
 }
 
 // mlxPackDirName is the pack directory inside the MLX model root. The pack is
@@ -144,10 +143,20 @@ func (l Layout) RuntimeDir(backend Backend) (string, error) {
 	return l.safeJoin(l.RuntimesRoot, RuntimeDirName(backend))
 }
 
-// MLXRuntimeDir is the installed mtplx engine tree:
-// <runtimesRoot>/mtplx-<MTPLXVersion>.
+// MLXRuntimeDir is the mtplx engine tree for the current pins.
 func (l Layout) MLXRuntimeDir() (string, error) {
 	return l.safeJoin(l.RuntimesRoot, MLXRuntimeDirName())
+}
+
+// recordedMLXRuntimeDir resolves the installed tree without upgrading it.
+func (l Layout) recordedMLXRuntimeDir(pinSet string) (string, error) {
+	if pinSet == "" {
+		return l.safeJoin(l.RuntimesRoot, mlxLegacyRuntimeDirName)
+	}
+	if !validSHA256Hex(pinSet) {
+		return "", fmt.Errorf("%w: malformed MTPLX runtime pin-set identity", ErrLaunchSpecInvalid)
+	}
+	return l.safeJoin(l.RuntimesRoot, mlxRuntimePrefix+pinSet)
 }
 
 // MLXRuntimeWorkDir is where the mtplx engine tree is built before it replaces

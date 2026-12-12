@@ -10,13 +10,16 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/backend/session"
+	"github.com/v0lka/c0wrk/core/hitlwire"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/agent"
 	sdktools "github.com/v0lka/fl1nt/tools"
+	"github.com/v0lka/fl1nt/tools/mcp"
 )
 
-// silentLogger returns a logger that discards all output. Tests assert behavior
-// (channel sends, pending-map cleanup), not log lines.
+// silentLogger returns a logger that discards all output. Used by tests
+// asserting behavior only (channel sends, pending-map cleanup) whose
+// warning side-contracts are pinned by dedicated captureLogger tests.
 func silentLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: slog.LevelError}))
 }
@@ -417,5 +420,124 @@ func TestHandleToolJudgeRequest_MissingConfirmID(t *testing.T) {
 
 	if !strings.Contains(buf.String(), "missing confirm_id") {
 		t.Errorf("expected 'missing confirm_id' warning, got %q", buf.String())
+	}
+}
+
+// --- handleMCPInputResponse ---
+
+func TestHandleMCPInputResponse_HappyPath(t *testing.T) {
+	a := &App{}
+	ch := make(chan mcp.ElicitationAnswer, 1)
+	a.pendingMCPInput.Store("mi-1", &pendingMCPInputEntry{
+		ch:        ch,
+		sessionID: "s1",
+		payload:   session.MCPInputPayload{RequestID: "mi-1", Server: "srv"},
+	})
+	t.Cleanup(func() { a.pendingMCPInput.Delete("mi-1") })
+
+	a.handleMCPInputResponse(map[string]any{
+		"request_id": "mi-1",
+		"action":     "accept",
+		"content":    `{"city":"Oslo"}`,
+	}, silentLogger())
+
+	select {
+	case resp := <-ch:
+		if resp.Action != mcp.ElicitationActionAccept || string(resp.Content) != `{"city":"Oslo"}` {
+			t.Errorf("delivered answer = %+v, want the parsed accept", resp)
+		}
+	default:
+		t.Fatal("no answer delivered on the pending channel")
+	}
+	if _, still := a.pendingMCPInput.Load("mi-1"); still {
+		t.Error("pending entry must be deleted before delivery")
+	}
+}
+
+func TestHandleMCPInputResponse_MalformedAnswerKeepsEntry(t *testing.T) {
+	a := &App{}
+	ch := make(chan mcp.ElicitationAnswer, 1)
+	a.pendingMCPInput.Store("mi-2", &pendingMCPInputEntry{
+		ch:        ch,
+		sessionID: "s2",
+		payload:   session.MCPInputPayload{RequestID: "mi-2"},
+	})
+	t.Cleanup(func() { a.pendingMCPInput.Delete("mi-2") })
+
+	// Each malformed shape is rejected at the parse boundary, BEFORE the
+	// delete-before-deliver handshake: the card stays alive for a valid
+	// retry and nothing reaches the waiting consumer — and the rejection
+	// is observable as a warning (the wire layer's documented
+	// side-contract), asserted per shape.
+	malformed := []struct {
+		payload  map[string]any
+		wantWarn string
+	}{
+		{map[string]any{"request_id": "mi-2", "action": "maybe"}, "unknown mcp_input action"},
+		{map[string]any{"request_id": "mi-2", "action": "accept", "content": "not json"}, "mcp_input accept response content is not valid JSON"},
+		{map[string]any{"request_id": "mi-2", "action": "accept", "content": `{"pad":"` + strings.Repeat("x", hitlwire.MaxAnswerContentBytes) + `"}`}, "mcp_input accept response content exceeds the size cap"},
+	}
+	for _, tt := range malformed {
+		log, buf := captureLogger()
+		a.handleMCPInputResponse(tt.payload, log)
+		if _, still := a.pendingMCPInput.Load("mi-2"); !still {
+			t.Errorf("a malformed response must NOT consume the pending entry: %v", tt.payload)
+		}
+		select {
+		case resp := <-ch:
+			t.Errorf("nothing must be delivered for a malformed response, got %+v", resp)
+		default:
+		}
+		if !strings.Contains(buf.String(), tt.wantWarn) {
+			t.Errorf("malformed response %v: expected warning %q, got %q", tt.payload, tt.wantWarn, buf.String())
+		}
+	}
+}
+
+func TestHandleMCPInputResponse_MissingRequestID(t *testing.T) {
+	a := &App{}
+	log, buf := captureLogger()
+	a.handleMCPInputResponse(map[string]any{"action": "accept", "content": "{}"}, log)
+	if !strings.Contains(buf.String(), "missing request_id") {
+		t.Errorf("expected 'missing request_id' warning, got %q", buf.String())
+	}
+}
+
+func TestHandleMCPInputResponse_UnknownRequestID(t *testing.T) {
+	a := &App{}
+	log, buf := captureLogger()
+	a.handleMCPInputResponse(map[string]any{"request_id": "ghost", "action": "decline"}, log)
+	if !strings.Contains(buf.String(), "no pending mcp_input for request_id") {
+		t.Errorf("expected 'no pending mcp_input' warning, got %q", buf.String())
+	}
+}
+
+// TestDrainPendingMCPInputResolvesCancel pins the shutdown-drain contract
+// (ADR-151 decision 2): every pending elicitation card receives CANCEL — an
+// app quit is not a user answer, but the MRTR loop needs the terminal
+// answer — and is removed from the pending map (the goal-suggestion drain's
+// test shape).
+func TestDrainPendingMCPInputResolvesCancel(t *testing.T) {
+	a := &App{}
+	ch := make(chan mcp.ElicitationAnswer, 1)
+	a.pendingMCPInput.Store("mi-drain", &pendingMCPInputEntry{
+		ch:        ch,
+		sessionID: "sess-drain",
+		payload:   session.MCPInputPayload{RequestID: "mi-drain"},
+	})
+	t.Cleanup(func() { a.pendingMCPInput.Delete("mi-drain") })
+
+	a.drainPendingMCPInput()
+
+	select {
+	case resp := <-ch:
+		if resp.Action != mcp.ElicitationActionCancel {
+			t.Errorf("drain delivered action %q, want cancel", resp.Action)
+		}
+	default:
+		t.Fatal("drain did not deliver a response to the pending entry")
+	}
+	if _, still := a.pendingMCPInput.Load("mi-drain"); still {
+		t.Error("drain left the pending entry in the map")
 	}
 }

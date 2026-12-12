@@ -10,7 +10,7 @@ import (
 )
 
 // e2sShellExecSchema builds the platform's real shell-execution tool and
-// returns its input schema. On Windows this is posh_exec (sp4rk's posh.go is
+// returns its input schema. On Windows this is posh_exec (posh.go in fl1nt/tools/builtins is
 // //go:build windows); the Unix counterpart lives in
 // shelltool_schema_unix_test.go and returns bash_exec. Splitting the
 // constructor call behind build tags keeps the test package

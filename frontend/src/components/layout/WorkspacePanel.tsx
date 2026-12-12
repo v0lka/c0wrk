@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { subscribe } from "@/api/runtime";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SegmentedControl, type SegmentedControlItem } from "@/components/ui/segmented-control";
@@ -11,7 +11,8 @@ import { SpecsPanel } from "@/components/specs";
 import { useProjectStore, selectIsNoProject } from "@/stores/projectStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useSddStore } from "@/stores/sddStore";
-import { useSpecsStore } from "@/stores/specsStore";
+import { isSpecsContextCurrent, useSpecsStore, useSpecsWorkspaceKey } from "@/stores/specsStore";
+import { useSidebarPacksStore } from "@/stores/sidebarPacksStore";
 import { useGitPanelStore } from "@/stores/gitPanelStore";
 import { useUIStore, selectWorkspaceTab, type WorkspaceTab } from "@/stores/uiStore";
 import { useProjectGitRepo } from "@/hooks/useProjectGitRepo";
@@ -83,78 +84,66 @@ export function WorkspacePanel() {
   const workspaceTab = useUIStore((s) => selectWorkspaceTab(s, activeProjectId));
   const setWorkspaceTab = useUIStore((s) => s.setWorkspaceTab);
 
-  // One detection probe per project switch, through the SAME single RPC the
-  // panel uses (no second source of truth, no extra parse when this project
-  // already has one). Without it a workspace whose only framework is detected
-  // through files the tab strip cannot see would never show its tab.
+  // SpecsPanel may already have started the probe for this context.
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const workspaceKey = useSpecsWorkspaceKey(activeProjectId);
   useEffect(() => {
-    if (activeProjectId === null || !specsEnabled) return;
+    if (activeProjectId === null || isNoProject || !specsEnabled) return;
+    if (!isSpecsContextCurrent(activeProjectId, activeSessionId, workspaceKey)) return;
     const specs = useSpecsStore.getState();
-    // A fetch for THIS project is already in flight or done (the panel mounts
-    // as a child, so its own effect runs first) — never parse twice. This
-    // stamp is the only skip: it is written at fetch START, so it always
-    // names the newest flight — the sdd projection lands only with a
-    // response and would skip a probe on a stale-positive match, letting a
-    // superseded cross-project response land and strand a phantom Specs tab.
-    if (specs.projectId === activeProjectId) return;
+    if (specs.projectId === activeProjectId && specs.sessionId === activeSessionId && specs.workspaceKey === workspaceKey) return;
     void specs.fetchStatus(activeProjectId);
-  }, [activeProjectId, specsEnabled]);
+  }, [activeProjectId, activeSessionId, workspaceKey, isNoProject, specsEnabled]);
 
-  // Detection invalidation at a PERMANENTLY MOUNTED level. The panel's own
-  // tree_changed subscription dies with the tab — and the Specs tab does not
-  // even EXIST while the projection says `present=false` — so a framework
-  // installed into a workspace AFTER a negative answer would never be
-  // discovered: the negative result was stale forever. The mirror case is the
-  // POSITIVE projection: on any other workspace tab (Git, Explorer, Search,
-  // Research) the panel is unmounted with its subscription, so a removed
-  // `specs/` directory or a removed skill would leave a dead Specs tab that
-  // only exists to refuse itself when clicked. This workspace panel is always
-  // mounted, so IT refreshes BOTH projections on a tree or skill-set change
-  // through the same single fetchStatus funnel; the LWW ticket absorbs the
-  // overlap with the panel's own refresh and the debounce keeps it to one
-  // probe per burst. `unknown` (no answer yet) stays first-discovery
-  // territory.
-  const refreshSpecsDetection = useCallback(() => {
-    if (activeProjectId === null || !specsEnabled) return;
-    const sdd = useSddStore.getState();
-    if (sdd.projectId !== activeProjectId || !sdd.known) return;
-    if (useSpecsStore.getState().isLoading) return;
-    void useSpecsStore.getState().fetchStatus(activeProjectId);
-  }, [activeProjectId, specsEnabled]);
-
-  // Both invalidation events share ONE trailing debounce so a write burst
-  // collapses into a single probe (see SPECS_DETECTION_REPROBE_DEBOUNCE_MS);
-  // the guards inside refreshSpecsDetection re-run at FIRE time, so a burst
-  // that ends after a project switch schedules nothing stale, and a probe
-  // already in flight is not doubled. The pending timer dies with the effect
-  // (unmount and every activeProjectId change), never leaking across projects.
-  const reprobeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Own Specs invalidation whether or not its tab is mounted (specs/domains/specs.md).
   useEffect(() => {
+    if (activeProjectId === null || isNoProject || !specsEnabled) return;
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // One elapsed debounce waiting for the status RPC. A new burst re-arms
+    // the timer, so it cannot produce both an old retry and a new probe.
+    let pending = false;
+    const isCurrent = () => {
+      const project = useProjectStore.getState();
+      return !cancelled && project.activeProjectId === activeProjectId &&
+        !selectIsNoProject(project) && useSidebarPacksStore.getState().specs &&
+        isSpecsContextCurrent(activeProjectId, activeSessionId, workspaceKey);
+    };
+    const refresh = () => {
+      if (!isCurrent()) return;
+      const specs = useSpecsStore.getState();
+      if (specs.isLoading) return;
+      pending = false;
+      void specs.fetchStatus(activeProjectId);
+    };
     const scheduleReprobe = () => {
-      if (reprobeTimerRef.current !== null) clearTimeout(reprobeTimerRef.current);
-      reprobeTimerRef.current = setTimeout(() => {
-        reprobeTimerRef.current = null;
-        refreshSpecsDetection();
+      if (!isCurrent()) return;
+      pending = false;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        pending = true;
+        refresh();
       }, SPECS_DETECTION_REPROBE_DEBOUNCE_MS);
     };
     const unsubTree = subscribe("workspace:tree_changed", scheduleReprobe);
     const unsubSkills = subscribe("skills:changed", scheduleReprobe);
-    return () => {
-      if (reprobeTimerRef.current !== null) {
-        clearTimeout(reprobeTimerRef.current);
-        reprobeTimerRef.current = null;
+    const unsubStatus = useSpecsStore.subscribe((state, previous) => {
+      if (pending && previous.isLoading && !state.isLoading) {
+        // fetchStatus publishes the SDD projection after clearing isLoading.
+        queueMicrotask(() => { if (pending) refresh(); });
       }
+    });
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
       unsubTree();
       unsubSkills();
+      unsubStatus();
     };
-  }, [refreshSpecsDetection]);
-  // A session switch can move the parse to a different workspace tree (the
-  // backend scans the ACTIVE session's workspace) with no tree_changed
-  // event of its own — re-check a negative projection on session change too.
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  useEffect(() => {
-    refreshSpecsDetection();
-  }, [activeSessionId, refreshSpecsDetection]);
+  }, [activeProjectId, activeSessionId, workspaceKey, isNoProject, specsEnabled]);
 
   // Eager per-project git-repo detection. Mounted before the CHAT
   // early-return because hooks cannot be conditional; the hook itself skips

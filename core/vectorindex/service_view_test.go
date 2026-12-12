@@ -204,7 +204,7 @@ func TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAli
 	svc, err := NewService(ServiceConfig{
 		EmbeddingFunc:             fakeEmbeddingFunc(),
 		EmbeddingCacheFingerprint: "fp-race",
-		// Production wires sp4rk's embedder, so full passes commit through
+		// Production wires the embedder's embedder, so full passes commit through
 		// the accumulator (commitEmbeddedDocuments) — the incident's exact
 		// path; without a BatchEmbedder the final flush would take the
 		// legacy AddDocuments route and never exercise the window commit.

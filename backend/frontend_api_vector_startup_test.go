@@ -118,12 +118,23 @@ func TestSwitchProjectSetupVector_DefersWhenFactoryUnavailable(t *testing.T) {
 	p := &project.ProjectInfo{ID: "proj-a", WorkspacePath: t.TempDir()}
 
 	seedDeferred(t, f, p)
+	vr := f.vectorRootsRegistry()
+	if got := vr.FocusRoot(); got != canonicalRoot(p.WorkspacePath) {
+		t.Fatalf("deferred setup must select the new focus, got %q", got)
+	}
+	if st := f.GetVectorIndexStatus(); st.State != vectorStateLoading || st.FocusGeneration == 0 {
+		t.Fatalf("deferred focus should report loading with a generation, got %+v", st)
+	}
 }
 
 // TestSwitchProjectSetupVector_NoProjectDropsDeferred pins that a No Project
 // (CHAT mode) switch clears any pending setup: CHAT mode never indexes.
 func TestSwitchProjectSetupVector_NoProjectDropsDeferred(t *testing.T) {
 	f := newStartupVectorAPI(t)
+	vr := f.vectorRootsRegistry()
+	vr.changeStatusFocus(canonicalRoot(t.TempDir()))
+	vr.Disable()
+	_, previous := vr.statusFocus()
 	f.deferredVectorProject = &project.ProjectInfo{ID: "proj-a"}
 
 	np := &project.ProjectInfo{ID: project.NoProjectID, IsNoProject: true}
@@ -132,6 +143,9 @@ func TestSwitchProjectSetupVector_NoProjectDropsDeferred(t *testing.T) {
 	}
 	if f.deferredVectorProject != nil {
 		t.Fatalf("No Project switch must drop the deferred setup, got %+v", f.deferredVectorProject)
+	}
+	if root, generation := vr.statusFocus(); root != "" || generation <= previous {
+		t.Fatalf("No Project must retire the parked focus: root=%q generation=%d previous=%d", root, generation, previous)
 	}
 }
 

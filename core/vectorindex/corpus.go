@@ -348,11 +348,14 @@ func overlayRootKey(workspaceRoot string) string {
 // isolation structural (a diverging root never mutates what other roots
 // read).
 type CorpusHandle struct {
-	key        string
-	manifest   *CorpusManifest
-	collection *chromem.Collection
-	lexical    lexical.Index
-	store      *corpusStore
+	nativePublication os.FileInfo
+	legacyPublication os.FileInfo
+	generation        string
+	key               string
+	manifest          *CorpusManifest
+	collection        *chromem.Collection
+	lexical           lexical.Index
+	store             *corpusStore
 
 	// v2 is the §3-backed view (ADR-104 §3 read path): non-nil when the
 	// snapshot's occurrence table served the open — then collection is nil
@@ -367,6 +370,12 @@ type CorpusHandle struct {
 	// corpora can never come back through the residency back door. Set and
 	// read only under the store's mutex.
 	retired bool
+}
+
+func (h *CorpusHandle) isRetired() bool {
+	h.store.mu.Lock()
+	defer h.store.mu.Unlock()
+	return h.retired
 }
 
 // Key returns the handle's snapshot store key.
@@ -414,8 +423,9 @@ type corpusBuild struct {
 // orders its zero-ref entries, so there is no parallel branch-keyed cache to
 // drift against.
 type corpusStore struct {
-	root   string
-	logger *slog.Logger
+	damaged map[string]string // pending removal, keyed by snapshot; guarded by mu
+	root    string
+	logger  *slog.Logger
 	// reg is the owning registry (residency knobs' source of truth and the
 	// memory-free seam holder); nil only for hand-built stores in tests.
 	reg     *CorpusRegistry
@@ -475,6 +485,13 @@ func (cs *corpusStore) publishedCompatible(key, embeddingFP string, dims int) bo
 	if cs == nil || key == "" {
 		return false
 	}
+	cs.mu.Lock()
+	_, blocked := cs.damaged[key]
+	cs.mu.Unlock()
+	if blocked {
+		return false
+	}
+
 	if gen, m, ok := readCurrentGeneration(cs.root); ok && m.compatible(embeddingFP, dims) && snapshotTablePublished(gen, key) {
 		// The §3 open resolves the snapshot's lexical leg from the snapshot
 		// directory, falling back to the legacy per-key path (the shape a
@@ -608,7 +625,13 @@ func v1FallbackErr(v2Err, v1Err error) error {
 func (cs *corpusStore) open(ctx context.Context, key string, ef chromem.EmbeddingFunc, embeddingFP string, dims int) (*CorpusHandle, error) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	if _, blocked := cs.damaged[key]; blocked {
+		return nil, fmt.Errorf("%w: pending quarantine for %s", errCorpusBuildBusy, key)
+	}
 	if h, ok := cs.handles[key]; ok {
+		if h.retired {
+			return nil, fmt.Errorf("%w: retiring damaged corpus %s", errCorpusBuildBusy, key)
+		}
 		if h.manifest != nil && !h.manifest.compatible(embeddingFP, dims) {
 			// A retained (zero-ref, residency LRU) or still-referenced
 			// handle of a PREVIOUS embedding era must never be re-served:
@@ -647,6 +670,8 @@ func (cs *corpusStore) open(ctx context.Context, key string, ef chromem.Embeddin
 	// over.
 	var v2Err error
 	gen, genManifest, genOK := readCurrentGeneration(cs.root)
+	nativePublication := observeCorpusPublication(cs.root, gen, key, true)
+	legacyPublication := observeCorpusPublication(cs.root, gen, key, false)
 	// The snapshot-directory lexical leg the fallback below may resolve is
 	// servable only under a CURRENT-era generation: a foreign-era CURRENT
 	// (the fail-soft shape — ensureStoreGeneration refused the advance and
@@ -666,11 +691,14 @@ func (cs *corpusStore) open(ctx context.Context, key string, ef chromem.Embeddin
 			}
 			cs.decodes[key]++
 			h := &CorpusHandle{
-				key:      key,
-				manifest: v2.corpusManifest(genManifest),
-				lexical:  v2.lexical,
-				v2:       v2,
-				store:    cs,
+				key:               key,
+				generation:        gen,
+				nativePublication: nativePublication,
+				legacyPublication: legacyPublication,
+				manifest:          v2.corpusManifest(genManifest),
+				lexical:           v2.lexical,
+				v2:                v2,
+				store:             cs,
 			}
 			if cs.handles == nil {
 				cs.handles = make(map[string]*CorpusHandle)
@@ -726,7 +754,10 @@ func (cs *corpusStore) open(ctx context.Context, key string, ef chromem.Embeddin
 		cs.decodes = make(map[string]int)
 	}
 	cs.decodes[key]++
-	h := &CorpusHandle{key: key, manifest: m, collection: col, lexical: lex, store: cs}
+	h := &CorpusHandle{
+		key: key, generation: gen, nativePublication: nativePublication, legacyPublication: legacyPublication,
+		manifest: m, collection: col, lexical: lex, store: cs,
+	}
 	if cs.handles == nil {
 		cs.handles = make(map[string]*CorpusHandle)
 		cs.refs = make(map[string]int)
@@ -1123,6 +1154,9 @@ func hashColumn(entries map[string]string) (map[string]string, bool) {
 // tree itself is gone); returns the first removal error encountered.
 func DeleteRootOverlay(storageRoot, workspaceRoot string) error {
 	key := overlayRootKey(workspaceRoot)
+	publications := lockOverlayPublications(storageRoot)
+	defer publications.unlockAndUnpin()
+	delete(publications.live, key)
 	var firstErr error
 	for _, victim := range []string{
 		branchRootPath(storageRoot, key),
@@ -1142,27 +1176,29 @@ func DeleteRootOverlay(storageRoot, workspaceRoot string) error {
 			firstErr = err
 		}
 	}
+	if firstErr == nil {
+		delete(publications.pending, key)
+	}
 	if err := removeRootRef(storageRoot, key); err != nil && firstErr == nil {
 		firstErr = err
 	}
 	return firstErr
 }
 
-// quarantineVictims lists the artifacts ONE scope owns. chunks/ and
+// quarantineVictimsInGeneration lists the artifacts ONE scope owns. chunks/ and
 // embedding_cache/ are NEVER listed: chunk records are content-addressed and
 // shared by every snapshot and overlay of the store, and the embedding cache
 // is re-derivable content that costs inference to rebuild — destroying either
 // would punish every other store for one store's defect, and neither can make
 // a single store unopenable on its own.
-func quarantineVictims(storageRoot, key string, scope QuarantineScope) []string {
+func quarantineVictimsInGeneration(storageRoot, key, genDir string, scope QuarantineScope) []string {
 	victims := []string{
 		branchRootPath(storageRoot, key),           // the v1 chromem root (corpus.json included)
 		lexicalIndexPath(storageRoot, key),         // the legacy per-key bleve index
 		fileHashesPathFor(storageRoot, key),        // the legacy per-key sidecar
 		contentlessMarkerPathFor(storageRoot, key), // the content-less migration marker
 	}
-	genDir, _, ok := readCurrentGeneration(storageRoot)
-	if !ok {
+	if genDir == "" {
 		return victims
 	}
 	switch scope {
@@ -1177,27 +1213,6 @@ func quarantineVictims(storageRoot, key string, scope QuarantineScope) []string 
 		victims = append(victims, rootStateDir(genDir, key))
 	}
 	return victims
-}
-
-// removeQuarantinedStore revokes one scope's publication and deletes its
-// artifacts. The §3 completion marker is removed FIRST (the unpublish), so a
-// partial removal still leaves an unpublished — and therefore rebuildable —
-// store instead of a published one with missing parts. Returns the first
-// removal error (the caller then reports the attach unavailable rather than
-// retrying over a store it could not clean).
-func removeQuarantinedStore(storageRoot, key string, scope QuarantineScope) error {
-	if scope == QuarantineCorpusStore {
-		if genDir, _, ok := readCurrentGeneration(storageRoot); ok {
-			unpublishSnapshotTable(genDir, key)
-		}
-	}
-	var firstErr error
-	for _, victim := range quarantineVictims(storageRoot, key, scope) {
-		if err := os.RemoveAll(victim); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
 }
 
 // quarantineCorpusStore destroys a snapshot corpus's artifacts UNDER THE
@@ -1253,9 +1268,9 @@ func (cs *corpusStore) quarantineCorpusStore(ctx context.Context, key, embedding
 			return nil
 		}
 	}
-	err := removeQuarantinedStore(cs.root, key, QuarantineCorpusStore)
+	cs.blockDamagedOpen(key, nil)
+	err := cs.finishDamagedRemoval(key)
 	cs.endBuild(key, err)
-	cs.reg.ReclaimKeys(cs.root, map[string]struct{}{key: {}})
 	if err != nil {
 		return fmt.Errorf("removing the corpus store of %s: %w", key, err)
 	}
@@ -1394,7 +1409,13 @@ func (r *CorpusRegistry) QuarantineStoreView(ctx context.Context, storageRoot, s
 		if rootKey == "" {
 			return errors.New("quarantining a root overlay needs the root key")
 		}
-		if err := removeQuarantinedStore(storageRoot, rootKey, QuarantineOverlayStore); err != nil {
+		publications := lockOverlayPublications(storageRoot)
+		defer publications.unlockAndUnpin()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		gen, _, _ := readCurrentGeneration(storageRoot)
+		if err := publications.quarantine(storageRoot, rootKey, gen); err != nil {
 			return fmt.Errorf("removing the overlay store of %s: %w", rootKey, err)
 		}
 		return nil
@@ -1442,6 +1463,10 @@ func (r *CorpusRegistry) EnsureCorpus(ctx context.Context, storageRoot, key, leg
 		}
 	}
 	buildErr := func() error {
+		if err := cs.finishDamagedRemoval(key); err != nil {
+			return err
+		}
+
 		migrated, reason, mErr := cs.promoteLegacyStore(storageRoot, legacyBranch, key, embeddingFP, dims)
 		if mErr != nil {
 			return mErr
@@ -1554,4 +1579,16 @@ func (r *CorpusRegistry) ReclaimKeys(storageRoot string, keys map[string]struct{
 		cs.detachLRULocked(key)
 		cs.closeHandleLocked(h)
 	}
+}
+
+func corpusPublicationInfo(storage, generation, key string, native bool) os.FileInfo {
+	path := filepath.Join(branchRootPath(storage, key), corpusManifestName)
+	if native {
+		if generation == "" {
+			return nil
+		}
+		_, path = snapshotTablePaths(snapshotDir(generation, key))
+	}
+	info, _ := os.Stat(path)
+	return info
 }

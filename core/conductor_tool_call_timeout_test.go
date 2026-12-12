@@ -18,7 +18,7 @@ import (
 // conductorDeps.toolCallTimeout: a tool that blocks forever no longer hangs
 // the executor's ReAct loop — it returns ErrToolTimeout (naming the tool)
 // instead. This is the subagent half of the wiring; the main executor receives
-// the same value via orchestration.ConductorConfig.ToolCallTimeout.
+// the same value via conductor.ConductorConfig.ToolCallTimeout.
 func TestConfigureExecutor_WiresToolCallTimeout(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })

@@ -1,10 +1,7 @@
-import { useEffect, useRef, useCallback } from 'react'
-import { useLatestAsync } from './useLatestAsync'
+import { useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { useVectorIndexStore } from '@/stores/vectorIndexStore'
 import { useProjectStore } from '@/stores/projectStore'
 import { searchVectorStore } from '@/api/vector'
-import { subscribe } from '@/api/runtime'
-import { isVectorIndexPayload } from '@/types/events'
 import { parsePlusTokens } from '@/lib/plusTokens'
 import { vectorSearchUsable } from '@/lib/vectorStatusGate'
 import type { SearchMode } from '@/types/models'
@@ -19,7 +16,7 @@ export interface UseVectorSearchResult {
 
 /**
  * useVectorSearch wires VectorStorePanel's data flow: project-change reset,
- * vector_index:status subscription, and the search/clear/keypress handlers.
+ * accepted status updates, and the search/clear/keypress handlers.
  * The component reads input/result state directly from useVectorIndexStore
  * and forwards them to the filter/results child components. (W-30 split)
  */
@@ -40,7 +37,24 @@ export function useVectorSearch(): UseVectorSearchResult {
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
   const prevProjectRef = useRef(activeProjectId)
 
-  const { wrap } = useLatestAsync()
+  const searchRevision = useRef(0)
+  const invalidateSearch = useCallback(() => {
+    searchRevision.current++
+    if (useVectorIndexStore.getState().isLoading) setLoading(false)
+  }, [setLoading])
+
+  useLayoutEffect(() => {
+    const unsubscribe = useVectorIndexStore.subscribe((s, previous) => {
+      if (s.query === '' && previous.query !== '') {
+        invalidateSearch()
+        setEntries([])
+      }
+    })
+    return () => {
+      unsubscribe()
+      invalidateSearch()
+    }
+  }, [invalidateSearch, setEntries])
 
   // Fetch entries for an active search. Empty query is intentionally not
   // fetched — the panel shows an empty-state placeholder when the user has
@@ -53,31 +67,29 @@ export function useVectorSearch(): UseVectorSearchResult {
     tokens: string[],
     m: SearchMode,
   ) => {
+    const revision = ++searchRevision.current
     if (q === '') {
       setEntries([])
       setLoading(false)
       return
     }
     setLoading(true)
+    const commit = (results: typeof entries) => {
+      if (revision !== searchRevision.current) return
+      useVectorIndexStore.setState({ entries: results, isLoading: false })
+    }
     try {
-      // useLatestAsync guards against out-of-order resolution: if a newer
-      // search supersedes this one, wrap resolves to undefined and we bail
-      // out without overwriting the newer results or clearing the spinner.
-      const results = await wrap(searchVectorStore({
+      commit(await searchVectorStore({
         query: q,
         top_k: k,
         file_pattern: pattern,
         must_match: tokens,
         mode: m,
       }))
-      if (!results) return
-      setEntries(results)
-      setLoading(false)
     } catch {
-      setEntries([])
-      setLoading(false)
+      commit([])
     }
-  }, [setEntries, setLoading, wrap])
+  }, [setEntries, setLoading])
 
   // Auto-search on mount and when inputs change — but only with an active
   // query. Empty query leaves the panel in the placeholder state. The gate
@@ -117,13 +129,15 @@ export function useVectorSearch(): UseVectorSearchResult {
   // initial indexing or an incremental reindex). Without an active query this
   // is a no-op — we never auto-browse, so the empty-query placeholder stays.
   useEffect(() => {
-    const unsub = subscribe('vector_index:status', (data: unknown) => {
-      if (!isVectorIndexPayload(data) || data.state !== 'ready') return
-      const s = useVectorIndexStore.getState()
-      if (s.query === '') return
+    return useVectorIndexStore.subscribe((s, previous) => {
+      // A closed-to-open gate is already handled by the auto-search effect.
+      if (!vectorSearchUsable(s.status) || !vectorSearchUsable(previous.status) ||
+          !useProjectStore.getState().activeProjectId || s.query === '') return
+      const becameReady = s.status.state === 'ready' && previous.status.state !== 'ready'
+      const focusChanged = (s.status.focus_generation ?? 0) !== (previous.status.focus_generation ?? 0)
+      if (!becameReady && !focusChanged && s.searchRefreshVersion === previous.searchRefreshVersion) return
       fetchEntries(s.query, s.topK, s.filePattern, s.mustMatch, s.mode)
     })
-    return unsub
   }, [fetchEntries])
 
   const handleSearch = useCallback(() => {
@@ -143,9 +157,10 @@ export function useVectorSearch(): UseVectorSearchResult {
   }, [fetchEntries, query, topK, filePattern, mustMatch, mode, setQuery, setMustMatch])
 
   const handleClear = useCallback(() => {
+    invalidateSearch()
     clearFilter()
     setEntries([])
-  }, [clearFilter, setEntries])
+  }, [clearFilter, invalidateSearch, setEntries])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     // Readiness gate: the search button is disabled while the index is not

@@ -170,6 +170,69 @@ func decodeModelListing(body []byte, label string) ([]rawModelEntry, error) {
 	return entries, nil
 }
 
+type openCodeGoAPI uint8
+
+const (
+	openCodeGoChat         openCodeGoAPI = 1 << iota // Chat Completions advertised.
+	openCodeGoResponses                              // Responses advertised.
+	openCodeGoIncompatible                           // Explicitly incompatible record.
+)
+
+func openCodeGoListingAPI(entry rawModelEntry) (openCodeGoAPI, bool) {
+	var model struct {
+		Type string                     `json:"type"`
+		API  map[string]json.RawMessage `json:"api"`
+	}
+	if err := json.Unmarshal(entry.JSON, &model); err != nil {
+		return 0, false
+	}
+	if model.Type != "" && model.Type != "chat" {
+		return openCodeGoIncompatible, false
+	}
+	var api openCodeGoAPI
+	if _, ok := model.API["chat-completions"]; ok {
+		api |= openCodeGoChat
+	}
+	if _, ok := model.API["responses"]; ok {
+		api |= openCodeGoResponses
+	}
+	if api == 0 && len(model.API) > 0 {
+		return openCodeGoIncompatible, false
+	}
+	return api, true
+}
+
+// fetchOpenCodeGoCatalog returns the visible records and exact-ID hints.
+// See specs/domains/llm-providers.md.
+func fetchOpenCodeGoCatalog(ctx context.Context, apiKey string, httpClient *http.Client, timeout time.Duration) ([]rawModelEntry, map[string]llm.APIProtocol, error) {
+	const catalogBaseURL = "https://opencode.ai/inference/go/v1"
+	entries, err := strictOpenAIEntries(ctx, catalogBaseURL, apiKey, openCodeGoClient(httpClient, ""), timeout)
+	if err != nil {
+		return nil, nil, err
+	}
+	compatible := entries[:0]
+	apis := make(map[string]openCodeGoAPI)
+	for _, entry := range entries {
+		api, visible := openCodeGoListingAPI(entry)
+		if api != 0 {
+			apis[entry.ID] |= api
+		}
+		if visible {
+			compatible = append(compatible, entry)
+		}
+	}
+	hints := make(map[string]llm.APIProtocol)
+	for id, api := range apis {
+		switch api {
+		case openCodeGoChat:
+			hints[id] = llm.ProtocolChatCompletions
+		case openCodeGoResponses:
+			hints[id] = llm.ProtocolResponses
+		}
+	}
+	return compatible, hints, nil
+}
+
 // fetchListingEntries runs the two-leg listing chain over an OpenAI-compatible
 // endpoint: the LM Studio native listing first, the standard /models listing
 // second (the base_url VERBATIM on the strict settings leg, /v1-normalized on

@@ -13,7 +13,7 @@ Mechanical edit verification: after every successful `write_file` / `edit_file` 
 - `core/builder.go` - `Build` arms the runner when enabled AND a workspace is active
 - `core/verify_on_edit.go` - `buildEditVerifyRunner` (the runner itself), `parseVerifyOnEditTimeout` (invalid/empty → 2m fallback), `parseExitStatus`, `Orchestrator.verifyOnEditForMode` (CHAT suppression)
 - `core/tools/registry_unattended.go` - `ToolRegistry.ExecuteUnattended` — the confirmation-free execution path with every hard security gate intact
-- `core/orchestrator.go` / `core/conductor.go` - plumbing into `OrchestratorDeps` / `conductorDeps` → sp4rk `agent.Executor.SetVerifyOnEdit`
+- `core/orchestrator.go` / `core/conductor.go` - plumbing into `OrchestratorDeps` / `conductorDeps` → `core/executor.Executor.SetVerifyOnEdit` (engine executor)
 - `core/orchestrator_e2s.go` / `core/e2s/loop.go` - the E2S loop arms the same runner (`Config.EditVerify` / `Config.EditVerifyMaxChars`), debounced once per action whose dispatch contained a successful `write_file`/`edit_file`
 - `core/executor/verify_on_edit.go` - SDK-side debounce, `EditVerifyResult`, `FormatVerifyNote` (rune-safe output truncation)
 - `core/conductor/conductor.go` - `ConductorConfig.VerifyOnEdit` wiring into the executor
@@ -41,7 +41,7 @@ The runner marshals `{command, timeout, working_directory}` and calls `registry.
 config.yaml executor.verify_on_edit.enabled=true
   → builder.Build: buildEditVerifyRunner(sessionRegistry, workspace, command, timeout, bashMaxTimeout, logger)
   → OrchestratorDeps.VerifyOnEdit → conductorDeps.verifyOnEdit
-  → RunConductor → orchestration.ConductorConfig.VerifyOnEdit
+  → RunConductor → conductor.ConductorConfig.VerifyOnEdit
   → executor.SetVerifyOnEdit(runner, maxOutputChars)
   → per response group with ≥1 successful write_file/edit_file:
       runner() runs ONCE (debounced per group)

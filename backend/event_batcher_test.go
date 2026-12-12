@@ -391,7 +391,7 @@ func TestEventBatcher_ConcurrentSessionsDoNotCrossCoalesce(t *testing.T) {
 }
 
 func TestIsImmediateFlushEvent(t *testing.T) {
-	for _, typ := range []string{"task_complete", "task_cancelled", "error", "task_failed_resumable", "ask_user", "tool_confirm", "step_limit", "plan_review_ready", "goal_proposal"} {
+	for _, typ := range []string{"task_complete", "task_cancelled", "error", "task_failed_resumable", "ask_user", "tool_confirm", "step_limit", "plan_review_ready", "goal_proposal", "mcp_input"} {
 		if !isImmediateFlushEvent(typ) {
 			t.Errorf("isImmediateFlushEvent(%q) = false, want true", typ)
 		}

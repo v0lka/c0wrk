@@ -356,6 +356,54 @@ func TestRun_ExemptToolNotBoundedByTimeout(t *testing.T) {
 	}
 }
 
+// mcpSourcedBlockingRegistry wraps the blocking registry with an MCP source
+// tag — the registry shape a gateway-registered tool has (any non-core
+// source; the executor's watchdog applies the identical predicate through
+// agent.ToolExecutor.GetToolSource).
+type mcpSourcedBlockingRegistry struct {
+	*blockingRegistry
+}
+
+func (r *mcpSourcedBlockingRegistry) ToolSource(string) string { return "weather" }
+
+// TestRun_MCPSourcedToolNotBoundedByTimeout pins the E2S half of the
+// MCP-source ceiling exemption (mirroring the executor's
+// TestExecutor_ToolCallTimeout_MCPSourcedCallUnbounded): an MCP-sourced call
+// blocking on the server must not be failed by Config.ToolCallTimeout — the
+// engine's own budgets bound it (the human-wait budgets, the elicitation
+// budget and the task budget, sit above the ceiling at their documented
+// defaults; the per-leg call_timeout already sits below it and bounds
+// ordinary legs). The name is in NO exempt set: the source tag alone
+// must keep the ceiling off.
+func TestRun_MCPSourcedToolNotBoundedByTimeout(t *testing.T) {
+	caller := &scriptedCaller{responses: []*llm.ChatResponse{
+		stepResponse(`{}`, "mcp_slow", `{}`),
+		stepResponse(`{}`, "finish", `{"answer":"done"}`),
+	}}
+	reg := &mcpSourcedBlockingRegistry{blockingRegistry: &blockingRegistry{released: make(chan struct{})}}
+	cfg := testConfig()
+	cfg.ToolCallTimeout = 20 * time.Millisecond
+	loop := New(caller, reg, nil, cfg)
+
+	// Release the blocking tool AFTER the ceiling would have fired, the same
+	// sanctioned two-case barrier as the ask_user exemption test.
+	go func() {
+		select {
+		case <-time.After(80 * time.Millisecond):
+			close(reg.released)
+		case <-t.Context().Done():
+		}
+	}()
+
+	res, err := runWithWatchdog(t, loop)
+	if err != nil {
+		t.Fatalf("MCP-sourced E2S tool must not be bounded by the ceiling, got err=%v", err)
+	}
+	if res == nil || res.Status != RunStatusFinished {
+		t.Fatalf("status = %v, want finished", res)
+	}
+}
+
 // TestRun_WaitToolNotBoundedByTimeout pins the wait tool's place in the E2S
 // exempt set (ADR-136): wait blocks on a wall-clock timer by design, so a
 // ToolCallTimeout ceiling shorter than the requested pause must NOT kill it.

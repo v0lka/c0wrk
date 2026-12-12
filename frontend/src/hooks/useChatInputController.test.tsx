@@ -258,7 +258,7 @@ describe('handleOptimize origin-session targeting', () => {
     act(() => {
       inflight = controllerRef.current!.handleOptimize()
     })
-    expect(apiMocks.prompt.optimizePrompt).toHaveBeenCalledWith('orig A')
+    expect(apiMocks.prompt.optimizePrompt).toHaveBeenCalledWith('orig A', 'sess-a')
     expect(controllerRef.current!.isOptimizing).toBe(true)
     expect(slice('sess-a')?.isOptimizing).toBe(true)
 

@@ -1,18 +1,18 @@
 # Contract: Core <-> fl1nt
 
-> **Status**: Boundary rule superseded by [ADR-008](../decisions/008-backend-sp4rk-direct-import.md). The interface tables below remain valid — `core/`, `backend/`, and `desktop/` all consume these types directly (no aliases).
+> **Status**: The direct-import rule from ADR-008 applies to this boundary — `core/`, `backend/`, and `desktop/` all consume the types below directly, without re-export aliases.
 >
 > **fl1nt extraction ([ADR-141](../decisions/141-fl1nt-extraction.md), release window №1)**: the **primitive** packages — the agent-loop types and interfaces, `llm`, `tools` (incl. `builtins`, `websearch`, `mcp`), `memory`, and the leaf libraries (`pathutil`, `safeio`, `strutil`, `sysproc`, `appendcodec`, `ignore`, `security`, `prompt`, `oneshot`, `skills`, `agents`) — live in the standalone module **`github.com/v0lka/fl1nt`** and are imported from there directly by every c0wrk layer. The tables below mark each package **fl1nt (primitive)** or **engine (forked into c0wrk — ADR-142)**. c0wrk imports the primitives from `fl1nt/agent` directly. The **descend wave** (release window №2) adds c0wrk's own transport primitives — `llmbudget`, `llmtls`, `proxy` — to fl1nt; the wave's record is the descend-set amendment of [ADR-141](../decisions/141-fl1nt-extraction.md).
 >
-> **Engine fork ([ADR-142](../decisions/142-engine-fork-c0wrk-sp4rk.md), release window №2)**: the engine cycle code — `core/executor` (executor loop, verify-on-edit, LLM dump/logging/model-override callers, subagents), `core/router`, `core/reflector`, `core/conductor` — is forked into c0wrk as `core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`. c0wrk no longer imports any sp4rk package (sp4rk is dropped from `go.mod`); sp4rk keeps its own engine for external consumers, and both engines stand on the same `fl1nt` primitives. The engine table below now documents the **c0wrk** engine packages; sp4rk paths are historical origin.
+> **Engine ownership (ADR-142)**: c0wrk owns the engine cycle (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). It uses the shared fl1nt primitives.
 
 ## Boundary Rule
 
 `core/`, `backend/`, and `desktop/` all import engine and primitive packages directly. No convenience re-export layers exist. See ADR-008.
 
-Since the engine fork (ADR-142) the engine cycle code is **c0wrk's own**: `core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor` (all `package` names matching their directories; the executor is imported under the historical `sdkagent` alias at host sites because test code holds local `executor` variables). sp4rk (module `github.com/v0lka/sp4rk`, [own repository](https://github.com/v0lka/sp4rk)) is no longer a dependency of this module — the fork was a copy, not a move, so sp4rk keeps its engine and publishes it independently for external consumers.
+Since the engine fork (ADR-142) the engine cycle code is **c0wrk's own**: `core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor` (all `package` names matching their directories; the executor is imported under the historical `sdkagent` alias at host sites because test code holds local `executor` variables).
 
-fl1nt (module `github.com/v0lka/fl1nt`, [own repository](https://github.com/v0lka/fl1nt)) follows the same rules (ADR-141): a pinned external dependency of c0wrk (`require github.com/v0lka/fl1nt`, no `replace` directive), direct imports from every c0wrk layer under the ADR-008 no-alias rule, and it never imports `sp4rk`, `flowsh` or `c0wrk`. The dependency direction is c0wrk → fl1nt (and sp4rk → fl1nt in sp4rk's own repository). Both engines consume the same `fl1nt/agent` types — the fork did not fork the type system.
+fl1nt (module `github.com/v0lka/fl1nt`, [own repository](https://github.com/v0lka/fl1nt)) is (ADR-141) a pinned external dependency of c0wrk (`require github.com/v0lka/fl1nt`, no `replace` directive), direct imports from every c0wrk layer under the ADR-008 no-alias rule, and it never imports `c0wrk`. fl1nt uses pinned Flowsh for shell analysis: **c0wrk → fl1nt → Flowsh** (see [ADR-144](../decisions/144-workspace-and-fl1nt-dependency-boundary.md)). The c0wrk engine consumes `fl1nt/agent` types directly.
 
 ## Interfaces
 
@@ -37,7 +37,7 @@ fl1nt (module `github.com/v0lka/fl1nt`, [own repository](https://github.com/v0lk
 | `agent.DefaultToolCallTimeoutExemptTools` | github.com/v0lka/fl1nt/agent | c0wrk engine (executor construction); documented in `backend/config` (field doc, prose) | Sorted copy of the built-in exempt set — ask_user, declare_plan, execute_plan, propose_goal, delegate, wait, wait_for_one, wait_for_all; the default of `timeouts.toolCallTimeoutExemptTools` (nil knob = this set, resolved inside the engine at executor construction; the knob is deliberately never materialized into config.yaml, so a save cannot freeze the default). The three wait names in it are documentation, not load-bearing: they stay exempt even under a replaced or cleared set (`alwaysExemptWaitTools`) |
 | `ErrToolTimeout`, `DefaultToolCallTimeout` | github.com/v0lka/fl1nt/agent | `ErrToolTimeout`: core/e2s (`tool_watchdog.go` re-exports it as `e2s.ErrToolTimeout`); `DefaultToolCallTimeout`: backend/configadapter | Ceiling sentinel + recommended default surfaced to config |
 
-### Consumed from `github.com/v0lka/c0wrk/core/executor` (engine — c0wrk’s fork, [ADR-142](../decisions/142-engine-fork-c0wrk-sp4rk.md))
+### Consumed from `github.com/v0lka/c0wrk/core/executor` (c0wrk engine)
 
 | Interface / Type       | Package                          | Consumed By                                  | Purpose                               |
 | ---------------------- | -------------------------------- | -------------------------------------------- | ------------------------------------- |
@@ -46,13 +46,13 @@ fl1nt (module `github.com/v0lka/fl1nt`, [own repository](https://github.com/v0lk
 | `Executor.SetToolCallTimeout` | github.com/v0lka/c0wrk/core/executor  | core/conductor (`configureExecutor`)         | Per-tool-call wall-clock ceiling on every subagent executor; the main executor rides `ConductorConfig.ToolCallTimeout`; `0` disables |
 | `Executor.SetToolCallTimeoutExempt` | github.com/v0lka/c0wrk/core/executor | core/conductor | Replaces the ceiling's exempt tool-NAME set wholesale; threaded from `timeouts.toolCallTimeoutExemptTools` (subagent executors). The wait tools are exempt unconditionally (`alwaysExemptWaitTools`) regardless of the set |
 
-### Consumed from `github.com/v0lka/c0wrk/core/conductor` (engine — c0wrk’s fork, [ADR-142](../decisions/142-engine-fork-c0wrk-sp4rk.md))
+### Consumed from `github.com/v0lka/c0wrk/core/conductor` (c0wrk engine)
 
 | Interface / Type   | Package                              | Consumed By                                   | Purpose                    |
 | ------------------ | ------------------------------------ | --------------------------------------------- | -------------------------- |
 | `Reflector`        | github.com/v0lka/c0wrk/core/conductor | core/reflector/core.go (NewCore) | Failure analysis interface |
 | `Blackboard`       | github.com/v0lka/c0wrk/core/conductor | core/types (direct)                           | Shared task state          |
-| `Conductor`       | github.com/v0lka/c0wrk/core/conductor | core/conductor (`RunConductor`)               | DAG execution engine (built via `orchestration.NewConductor(cfg ConductorConfig)`) |
+| `Conductor`       | github.com/v0lka/c0wrk/core/conductor | core/conductor (`RunConductor`)               | DAG execution engine (built via `conductor.NewConductor(cfg ConductorConfig)`) |
 | `StepSeedable`     | github.com/v0lka/c0wrk/core/conductor | core/conductor                                | Optional `ContextManager` capability (`SeedSteps`) used to resume an executor from a checkpoint |
 | `ConductorConfig.ResumeSteps` | github.com/v0lka/c0wrk/core/conductor | core/orchestrator (`runConductor`)    | Prior ReAct steps seeded into the ContextManager + Executor on resume |
 | `ConductorConfig`  | github.com/v0lka/c0wrk/core/conductor | core/conductor (`RunConductor`)           | Engine configuration (incl. `ToolCache`, `PerToolTruncation`, `NonCacheableTools`, `ResumeSteps`) |
@@ -166,7 +166,7 @@ Since the engine fork (ADR-142) there is no module boundary to bridge: the route
 - `adaptContextFactory` (`core/conductor.go`) — adapts core's `ContextManagerFactory` (returns a core `ContextManager`) to `core/conductor.ContextManagerFactory` (returns an `agent.ContextManager` — the fl1nt interface).
 - `core.Emitter` needs **no adapter**: it embeds `agent.Events` directly and is passed to the engine Conductor (which accepts `agent.Events`).
 
-> The plan-execute-reflect pipeline — including `Planner.Plan()`, the `plannerSp4rkAdapter`, and the `emitterEventsAdapter` — was removed in [ADR-012](../decisions/012-conductor-orchestration-pipeline.md). The Conductor now plans via the LLM + `declare_plan`; `Plan`/`PlanStep` survive only as DAG library types, consumed by `core/conductor.go` (`conductorPublisher.Publish`, `planStepsWellFormed`, the plan wave loop) and `core/plan_serializer.go` — c0wrk imports neither `github.com/v0lka/sp4rk/planner` nor `orchestration.FindReadySteps`.
+> The plan-execute-reflect pipeline — including `Planner.Plan()` and the planner and emitter adapters — was removed in [ADR-012](../decisions/012-conductor-orchestration-pipeline.md). The Conductor now plans via the LLM + `declare_plan`; `Plan`/`PlanStep` survive only as DAG library types, consumed by `core/conductor.go` (`conductorPublisher.Publish`, `planStepsWellFormed`, the plan wave loop) and `core/plan_serializer.go`; the package carries no planner implementation, and `conductor.FindReadySteps` has no production caller.
 
 ## Data Flow Across Boundary
 
@@ -208,8 +208,6 @@ Since the engine fork (ADR-142) there is no module boundary to bridge: the route
 
 ## Related Specs
 
-- [sp4rk engine-execution contract](https://github.com/v0lka/sp4rk/blob/main/specs/contracts/agent-execution.md) - historical origin of the contract for what an embedding application provides (events, HITL, ToolExecutor); the c0wrk engine (ADR-142) is the canonical implementation now
-- [fl1nt tools contract](https://github.com/v0lka/fl1nt/blob/main/specs/contracts/tools.md) - the canonical `Tool`/`ToolRegistry`/`ToolPolicy`/`ToolJudger` definitions (transferred to fl1nt in the spec split, release window №3 — c0wrk ADR-141 §8; the sp4rk original is retained there as historical origin)
-- [fl1nt llm-providers contract](https://github.com/v0lka/fl1nt/blob/main/specs/contracts/llm-providers.md) - the canonical `Provider`/`Router`/`ModelRegistry` definitions (transferred to fl1nt in the spec split, release window №3 — c0wrk ADR-141 §8; the sp4rk original is retained there as historical origin)
-- [ADR-008](../decisions/008-backend-sp4rk-direct-import.md) - backend may import sp4rk directly
-- [ADR-015](../decisions/015-sp4rk-external-module-dependency.md) - sp4rk as an external module dependency
+- [Executor](../domains/orchestration/executor.md) - c0wrk engine loop and host integration
+- [fl1nt tools contract](https://github.com/v0lka/fl1nt/blob/main/specs/contracts/tools.md) - the canonical `Tool`/`ToolRegistry`/`ToolPolicy`/`ToolJudger` definitions (transferred to fl1nt in the spec split, release window №3 — c0wrk ADR-141 §8)
+- [fl1nt llm-providers contract](https://github.com/v0lka/fl1nt/blob/main/specs/contracts/llm-providers.md) - the canonical `Provider`/`Router`/`ModelRegistry` definitions (transferred to fl1nt in the spec split, release window №3 — c0wrk ADR-141 §8)

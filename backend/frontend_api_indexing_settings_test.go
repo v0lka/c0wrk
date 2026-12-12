@@ -348,6 +348,17 @@ func TestUpdateIndexingSettings_DisablePath(t *testing.T) {
 	if vr.FactoryReady() {
 		t.Error("FactoryReady must report false while disabled (switch setup defers)")
 	}
+	// Check the disable transition before exercising a separate focus change.
+	emitMu.Lock()
+	gotStatuses := append([]VectorIndexStatus(nil), statuses...)
+	emitMu.Unlock()
+	if len(gotStatuses) != 1 {
+		t.Fatalf("disable vector_index:status emissions = %d, want 1", len(gotStatuses))
+	}
+	if gotStatuses[0].State != vectorStateDisabled {
+		t.Errorf("disable emitted state = %q, want %q", gotStatuses[0].State, vectorStateDisabled)
+	}
+
 	// Focus a root (the call fails — manager creation is refused — but the
 	// focus itself is recorded, mirroring a real Git-panel focus) and then
 	// exercise the routing paths.
@@ -360,17 +371,6 @@ func TestUpdateIndexingSettings_DisablePath(t *testing.T) {
 	}
 	if _, err := vr.FocusManager(context.Background()); !errors.Is(err, errVectorDisabled) {
 		t.Errorf("FocusManager err = %v, want errVectorDisabled", err)
-	}
-
-	// UI: exactly one disabled snapshot on the status stream.
-	emitMu.Lock()
-	gotStatuses := append([]VectorIndexStatus(nil), statuses...)
-	emitMu.Unlock()
-	if len(gotStatuses) != 1 {
-		t.Fatalf("vector_index:status emissions = %d, want 1", len(gotStatuses))
-	}
-	if gotStatuses[0].State != vectorStateDisabled {
-		t.Errorf("emitted state = %q, want %q", gotStatuses[0].State, vectorStateDisabled)
 	}
 
 	// The user-facing status RPC renders the disabled state (not

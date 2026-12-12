@@ -11,6 +11,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/core/mcpinput"
 	coretools "github.com/v0lka/c0wrk/core/tools"
 	sdktools "github.com/v0lka/fl1nt/tools"
 )
@@ -165,7 +166,7 @@ func TestToBuilderConfig_ModelProfilesContext(t *testing.T) {
 // end to end on the c0wrk side: a freshly defaulted config (active profile
 // "generic") with the sampling variant enabled resolves to reasoning effort
 // "medium" in the builder config. applyModelProfilesPresets (core) then seeds it as
-// the builder-level default, and sp4rk's qwen mapping sends the native
+// the builder-level default, and fl1nt/llm's qwen mapping sends the native
 // reasoning_effort parameter per request.
 func TestToBuilderConfig_ModelProfilesSamplingReasoningEffortDefault(t *testing.T) {
 	cfg := &config.Config{}
@@ -302,7 +303,7 @@ func TestToBuilderConfig_ProviderOutputTokenReserve(t *testing.T) {
 
 // TestToBuilderConfig_MCPTimeouts verifies the per-server MCP timeout /
 // call_timeout duration strings are parsed into BuilderMCPServer, with empty
-// and invalid values falling back to 0 (the sp4rk default) rather than
+// and invalid values falling back to 0 (the fl1nt MCP gateway default) rather than
 // erroring. The adapter deliberately does NOT log an invalid value — the
 // production load path (normalizeMCPTimeouts → config.ResolveAndLoad) is its
 // single surfacing point — so the test also pins that no WARN is emitted here,
@@ -431,7 +432,7 @@ func TestToBuilderConfig_SkillAgentCapabilities(t *testing.T) {
 
 // TestToBuilderConfig_WebFetchTimeouts verifies the config→builder mapping for
 // the web fetch timeout/retry knobs: the proxy-path timeout and the retry
-// count flow into BuilderTimeoutsConfig so both reach sp4rk's web_fetch tool
+// count flow into BuilderTimeoutsConfig so both reach the fl1nt web_fetch tool
 // (each retry doubles the effective client timeout).
 func TestToBuilderConfig_WebFetchTimeouts(t *testing.T) {
 	cfg := &config.Config{}
@@ -533,12 +534,12 @@ func TestToBuilderConfig_GlobLimitsAndToolCallTimeout(t *testing.T) {
 
 // TestToBuilderConfig_ToolCallTimeoutExemptTools verifies the exempt tool-name
 // set for the per-tool-call ceiling: an absent knob stays nil through
-// ApplyDefaults AND the adapter (sp4rk then applies its own built-in set at
+// ApplyDefaults AND the adapter (fl1nt/agent then applies its own built-in set at
 // execution time — materializing the default here would persist it into
-// config.yaml on the first save and freeze it against sp4rk updates), an
+// config.yaml on the first save and freeze it against fl1nt/agent updates), an
 // explicit list threads through verbatim, and an explicit empty list survives
 // as "no exemptions" (a non-nil empty slice) instead of collapsing into the
-// default. The threading is value-level: sp4rk's alwaysExemptWaitTools keeps
+// default. The threading is value-level: fl1nt/agent's alwaysExemptWaitTools keeps
 // the wait tools exempt at execution time regardless of the threaded slice.
 func TestToBuilderConfig_ToolCallTimeoutExemptTools(t *testing.T) {
 	cfg := &config.Config{}
@@ -550,7 +551,7 @@ func TestToBuilderConfig_ToolCallTimeoutExemptTools(t *testing.T) {
 
 	bc := ToBuilderConfig(cfg, config.PredefinedModelProfiles())
 	if bc.Timeouts.ToolCallTimeoutExemptTools != nil {
-		t.Errorf("absent knob must thread through as nil (sp4rk resolves its built-in default at execution time), got %v",
+		t.Errorf("absent knob must thread through as nil (fl1nt/agent resolves its built-in default at execution time), got %v",
 			bc.Timeouts.ToolCallTimeoutExemptTools)
 	}
 
@@ -837,7 +838,7 @@ func TestToBuilderConfig_SilentModeEnumPin(t *testing.T) {
 
 // TestToBuilderConfig_ShellExecOverride verifies the config→builder mapping of
 // the shell_exec launch-shape override: an active entry maps to a validated
-// sp4rk ShellInvocation with the declared kind, an inactive entry maps to nil
+// fl1nt/tools ShellInvocation with the declared kind, an inactive entry maps to nil
 // (built-in default), and a programmatic config that bypassed the load
 // pipeline's fail-soft normalization degrades to nil instead of erroring.
 func TestToBuilderConfig_ShellExecOverride(t *testing.T) {
@@ -930,5 +931,77 @@ func TestToBuilderConfig_E2SToolsMapping(t *testing.T) {
 	}
 	if len(bc.E2S.Tools.Deny) != 1 || bc.E2S.Tools.Deny[0] != "web_search" {
 		t.Errorf("E2S.Tools.Deny = %v, want [web_search]", bc.E2S.Tools.Deny)
+	}
+}
+
+// TestToBuilderConfig_MRTR pins the mcp.mrtr mapping: the master switch
+// resolves the nil-as-true default polarity, and the max_round_trips knob
+// resolves through the shared core/mcpinput figures — both layers must
+// agree by construction (the embeddedllm limits doctrine; see
+// specs/decisions/151-mrtr-elicitation-hitl.md). input_timeout is NOT
+// mapped: the desktop host bridge resolves it once at startup (ADR-151
+// decision 3), so a set value in the config is valid but builder-invisible.
+func TestToBuilderConfig_MRTR(t *testing.T) {
+	// Absent section: enabled (the default posture), resolver defaults.
+	cfg := &config.Config{}
+	got := ToBuilderConfig(cfg, nil, nil)
+	if !got.MCP.MRTR.Enabled {
+		t.Error("MCP.MRTR.Enabled = false for an absent section, want true (the default posture)")
+	}
+	if got.MCP.MRTR.MaxRoundTrips != mcpinput.DefaultMaxRoundTrips {
+		t.Errorf("MCP.MRTR.MaxRoundTrips = %d, want %d", got.MCP.MRTR.MaxRoundTrips, mcpinput.DefaultMaxRoundTrips)
+	}
+
+	// Explicit values travel through the resolvers.
+	disabled := false
+	cfg = &config.Config{MCP: config.MCPConfig{MRTR: config.MRTRConfig{
+		Enabled:       &disabled,
+		InputTimeout:  "90s",
+		MaxRoundTrips: 5,
+	}}}
+	got = ToBuilderConfig(cfg, nil, nil)
+	if got.MCP.MRTR.Enabled {
+		t.Error("MCP.MRTR.Enabled = true for an explicit false, want false")
+	}
+	if got.MCP.MRTR.MaxRoundTrips != 5 {
+		t.Errorf("MCP.MRTR.MaxRoundTrips = %d, want 5", got.MCP.MRTR.MaxRoundTrips)
+	}
+}
+
+// TestToBuilderConfig_Tasks pins the mcp.tasks mapping: the master switch
+// resolves the nil-as-true default polarity, and the timeout resolves
+// through the shared core/mcpinput figures — both layers must agree by
+// construction (the embeddedllm limits doctrine; see
+// specs/decisions/152-mcp-tasks.md).
+func TestToBuilderConfig_Tasks(t *testing.T) {
+	// Absent section: enabled (the default posture), resolver default.
+	cfg := &config.Config{}
+	got := ToBuilderConfig(cfg, nil, nil)
+	if !got.MCP.Tasks.Enabled {
+		t.Error("MCP.Tasks.Enabled = false for an absent section, want true (the default posture)")
+	}
+	if got.MCP.Tasks.Timeout != mcpinput.DefaultTaskTimeout {
+		t.Errorf("MCP.Tasks.Timeout = %v, want the %v default", got.MCP.Tasks.Timeout, mcpinput.DefaultTaskTimeout)
+	}
+
+	// Explicit values travel through the resolver; an invalid one resolves
+	// to the default (the safety net for hand-built configs).
+	disabled := false
+	cfg = &config.Config{MCP: config.MCPConfig{Tasks: config.TasksConfig{
+		Enabled: &disabled,
+		Timeout: "2h",
+	}}}
+	got = ToBuilderConfig(cfg, nil, nil)
+	if got.MCP.Tasks.Enabled {
+		t.Error("MCP.Tasks.Enabled = true for an explicit false, want false")
+	}
+	if got.MCP.Tasks.Timeout != 2*time.Hour {
+		t.Errorf("MCP.Tasks.Timeout = %v, want 2h", got.MCP.Tasks.Timeout)
+	}
+
+	cfg = &config.Config{MCP: config.MCPConfig{Tasks: config.TasksConfig{Timeout: "bogus"}}}
+	got = ToBuilderConfig(cfg, nil, nil)
+	if got.MCP.Tasks.Timeout != mcpinput.DefaultTaskTimeout {
+		t.Errorf("MCP.Tasks.Timeout = %v for an unparseable value, want the %v default", got.MCP.Tasks.Timeout, mcpinput.DefaultTaskTimeout)
 	}
 }

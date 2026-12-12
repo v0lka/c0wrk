@@ -1,38 +1,20 @@
 package backend
 
-// Session-root coherence for the Specs panel (the "SDD tree follows the active
-// session" protocol, mirroring the research/papers one — ADR-116):
-// the agent writes specs inside its session tree, and a managed worktree lives
-// OUTSIDE the checkout, so GetSpecsStatus must parse the ACTIVE SESSION's tree
-// and read the decision add dates from that SAME tree's git context (a
-// worktree's HEAD differs from the checkout's), falling back to the project
-// checkout when no session of the project resolves. Reuses the wtHarness (real
-// git repository + real FrontendAPI/manager) from
-// frontend_api_worktrees_test.go.
-
 import (
 	"context"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/v0lka/c0wrk/backend/project"
 )
 
-// TestGetSpecsStatus_FollowsActiveSession pins the session-following
-// contract end to end: before any session exists the checkout fallback holds
-// (no tree), a managed-worktree session flips the root to ITS OWN tree, the
-// decision add dates come from the worktree's git context (the worktree-only
-// commit is invisible to the checkout's HEAD, so a checkout-rooted enrichment
-// would leave every decision undated), and a newer local session flips the
-// root back to the checkout.
 func TestGetSpecsStatus_FollowsActiveSession(t *testing.T) {
 	h := newWTHarness(t, wtFactory())
 	seedGlobalSkill(t, h.agentDir, "vibespec-check")
 	checkoutRoot := filepath.Join(h.project.WorkspacePath, "specs")
 
 	// No sessions yet: the checkout fallback, with no tree.
-	status, err := h.api.GetSpecsStatus(h.project.ID)
+	status, err := h.api.GetSpecsStatus(h.project.ID, "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (no session): %v", err)
 	}
@@ -61,7 +43,7 @@ func TestGetSpecsStatus_FollowsActiveSession(t *testing.T) {
 		t.Fatalf("precondition broken: the checkout's git log sees %v", dates)
 	}
 
-	status, err = h.api.GetSpecsStatus(h.project.ID)
+	status, err = h.api.GetSpecsStatus(h.project.ID, managed.ID)
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (managed session): %v", err)
 	}
@@ -82,70 +64,79 @@ func TestGetSpecsStatus_FollowsActiveSession(t *testing.T) {
 	}
 	assertSDDWireShape(t, status)
 
-	// A newer LOCAL session (the checkout workspace) flips the root back.
-	// The activity timestamp is stamped an hour ahead explicitly: wall-clock
-	// creation times share second-level granularity, and a tie would make
-	// the outcome depend on the store's tie-break order.
+	// With a saved worktree pointer, both an empty context and a local session still use checkout.
 	local, err := h.manager.CreateSession(h.project.ID, h.project.WorkspacePath)
 	if err != nil {
 		t.Fatalf("CreateSession (local): %v", err)
 	}
-	local.LastActiveAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-	local.CreatedAt = local.LastActiveAt
 	if err := h.store.SaveSession(context.Background(), *local); err != nil {
 		t.Fatalf("SaveSession (local): %v", err)
 	}
-	status, err = h.api.GetSpecsStatus(h.project.ID)
-	if err != nil {
-		t.Fatalf("GetSpecsStatus (local session): %v", err)
+	if err := h.api.SaveProjectActiveSession(h.project.ID, managed.ID); err != nil {
+		t.Fatal(err)
 	}
-	if status.TreePresent {
-		t.Error("TreePresent = true, want false after the root flipped back to the checkout")
-	}
-	if status.Root != checkoutRoot {
-		t.Errorf("Root = %q, want the checkout %q after the local session took over", status.Root, checkoutRoot)
+	for _, sessionID := range []string{"", local.ID} {
+		status, err := h.api.GetSpecsStatus(h.project.ID, sessionID)
+		if err != nil {
+			t.Fatalf("GetSpecsStatus (checkout context): %v", err)
+		}
+		if status.TreePresent || status.Root != checkoutRoot {
+			t.Errorf("checkout context returned tree_present=%v root=%q, want false and %q", status.TreePresent, status.Root, checkoutRoot)
+		}
 	}
 }
 
-// TestGetSpecsStatus_ForeignSessionDoesNotSteer: a session of a DIFFERENT
-// project must never steer the specs root — the resolver lists the requesting
-// project's sessions only, so the checkout fallback holds (the checkout's own
-// tree parses tree_present=true; a steered root would resolve into the foreign
-// workspace and come back empty).
-func TestGetSpecsStatus_ForeignSessionDoesNotSteer(t *testing.T) {
+func TestSpecsRPCs_RejectInvalidSessionContext(t *testing.T) {
 	h := newWTHarness(t, wtFactory())
+	ctx := context.Background()
+	id := h.project.ID
 	seedGlobalSkill(t, h.agentDir, "vibespec-check")
-	checkoutRoot := filepath.Join(h.project.WorkspacePath, "specs")
 	writeSpecsTree(t, h.project.WorkspacePath)
-
+	if err := h.api.SetActiveSDD(id, "", "vibespec"); err != nil {
+		t.Fatal(err)
+	}
+	live := h.api.mustManagedSession(t, "", true, "")
+	if err := h.api.SaveProjectActiveSession(id, live.ID); err != nil {
+		t.Fatal(err)
+	}
+	archived, err := h.manager.CreateSession(id, h.project.WorkspacePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.SaveSession(ctx, *archived); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.ArchiveSession(ctx, archived.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	foreignDir := t.TempDir()
 	foreign, err := h.api.projectManager.CreateProject("Foreign", foreignDir)
 	if err != nil {
-		t.Fatalf("CreateProject (foreign): %v", err)
+		t.Fatal(err)
 	}
-	created, err := h.manager.CreateSession(foreign.ID, foreignDir)
+	other, err := h.manager.CreateSession(foreign.ID, foreignDir)
 	if err != nil {
-		t.Fatalf("CreateSession (foreign): %v", err)
+		t.Fatal(err)
 	}
-	if err := h.store.SaveSession(context.Background(), *created); err != nil {
-		t.Fatalf("SaveSession (foreign): %v", err)
+	if err := h.store.SaveSession(ctx, *other); err != nil {
+		t.Fatal(err)
 	}
-
-	// Precondition: the foreign session exists and resolves for ITS project —
-	// so the assertion below is discriminating, not vacuous.
-	if ws, ok := h.manager.WorkspacePathFor(context.Background(), created.ID); !ok || ws == "" {
-		t.Fatalf("precondition broken: foreign session workspace unresolved (ws=%q ok=%v)", ws, ok)
-	}
-
-	status, err := h.api.GetSpecsStatus(h.project.ID)
-	if err != nil {
-		t.Fatalf("GetSpecsStatus: %v", err)
-	}
-	if !status.TreePresent {
-		t.Fatalf("TreePresent = false — a foreign session steered the root away from the checkout")
-	}
-	if status.Root != checkoutRoot {
-		t.Errorf("Root = %q, want the checkout %q", status.Root, checkoutRoot)
+	for _, tc := range []struct{ name, sessionID string }{
+		{"foreign", other.ID}, {"unknown", "missing-session"}, {"archived", archived.ID}, {"blank", " "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if status, err := h.api.GetSpecsStatus(id, tc.sessionID); err == nil || status != nil {
+				t.Fatalf("GetSpecsStatus = (%+v, %v), want no status and an error", status, err)
+			}
+			for _, framework := range []string{"vibespec", ""} {
+				if err := h.api.SetActiveSDD(id, tc.sessionID, framework); err == nil {
+					t.Errorf("SetActiveSDD(%q) accepted invalid session context", framework)
+				}
+			}
+			if saved := h.api.loadActiveSDD(id); saved != "vibespec" {
+				t.Errorf("saved framework = %q, want vibespec", saved)
+			}
+		})
 	}
 }
 
@@ -165,7 +156,7 @@ func TestGetSpecsStatus_NoProjectNeutralWithLiveManager(t *testing.T) {
 		t.Fatalf("SaveProject (No Project row): %v", err)
 	}
 
-	status, err := h.api.GetSpecsStatus(project.NoProjectID)
+	status, err := h.api.GetSpecsStatus(project.NoProjectID, "")
 	if err != nil {
 		t.Fatalf("GetSpecsStatus (No Project): %v", err)
 	}

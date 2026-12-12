@@ -813,7 +813,7 @@ func pathMissingFindings(f SpecFile, workspaceRoot string) []Finding {
 // absolute or placeholder-shaped, no glob metacharacters, and — when the
 // entry has a directory part — rooted at a directory that actually exists
 // under the workspace. The last rule keeps SDK-side entries written as bare
-// module-relative paths ("sp4rk `agent/verify_on_edit.go`") out of the
+// module-relative paths ("fl1nt `agent/watchdog.go`") out of the
 // check: their first segment is not a workspace directory, so the entry is
 // provably not a workspace path.
 func isWorkspacePathCandidate(entry, workspaceRoot string) bool {

@@ -20,7 +20,7 @@ var ErrNothingToCompact = errors.New("orchestrator: conversation history is empt
 var ErrNothingCompacted = errors.New("orchestrator: conversation history already within compaction limits — nothing to compact")
 
 // manualCompactionStrategies is the ordered compact-menu catalog; the order
-// must stay in sync with the frontend COMPACTION_STRATEGIES and sp4rk's
+// must stay in sync with the frontend COMPACTION_STRATEGIES and fl1nt/memory's
 // strategy names.
 var manualCompactionStrategies = []string{"sliding_window", "summarization", "hierarchical"}
 
@@ -36,7 +36,7 @@ type CompactionAvailability struct {
 }
 
 // CompactConversationHistory compacts the session's cross-task conversation
-// history (o.conversationHistory) in place with the named sp4rk strategy —
+// history (o.conversationHistory) in place with the named fl1nt/memory strategy —
 // the manual-compaction entry point the UI triggers between requests.
 // Structural mode, the effective/display percentage bases, the deliberate
 // absence of a ContextCompaction emission, and the error semantics are
@@ -145,7 +145,7 @@ func (o *Orchestrator) ManualCompactionAvailability() []CompactionAvailability {
 	return out
 }
 
-// manualCompactionConfig builds the sp4rk strategy config from the executor
+// manualCompactionConfig builds the fl1nt/memory strategy config from the executor
 // compaction settings — the same builder-applied values (incl. Model Profiles
 // context overrides) buildContextFactory uses per executor.
 func (o *Orchestrator) manualCompactionConfig() sdkmemory.CompactionConfig {
@@ -195,7 +195,7 @@ func (o *Orchestrator) manualCompactionDeps() sdkmemory.CompactionDeps {
 
 // contextBases resolves the two token bases manual-compaction percentages are
 // computed against: the effective base (advertised window − output limit −
-// safety margin, sp4rk ContextWindow.EffectiveMax math) for the emitter calls,
+// safety margin, fl1nt/memory ContextWindow.EffectiveMax math) for the emitter calls,
 // and the display base (the advertised window) for the persisted/returned
 // percentages. Basis rationale: specs/domains/memory/compaction.md
 // ("Manual Context Compaction"). Network-free local resolution; both are 0
@@ -212,7 +212,7 @@ func (o *Orchestrator) contextBases() (effectiveMax, displayMax int) {
 	}
 	safetyPercent := o.config.Compaction.SafetyMarginPercent
 	if safetyPercent <= 0 {
-		// Mirror sp4rk's defaultSafetyMargin: a zero config falls back to 5
+		// Mirror fl1nt/memory's defaultSafetyMargin: a zero config falls back to 5
 		// so the effective base matches the executor's ContextWindow.
 		safetyPercent = 5
 	}
@@ -223,7 +223,7 @@ func (o *Orchestrator) contextBases() (effectiveMax, displayMax int) {
 	return effective, window
 }
 
-// resolveCompactionForecast maps the config seed onto a sp4rk forecast at
+// resolveCompactionForecast maps the config seed onto a fl1nt/memory forecast at
 // construction (zero fields take the conservative defaults); the live value
 // is refined on o.compactionForecast after each manual compaction.
 func resolveCompactionForecast(seed BuilderCompactionForecast) sdkmemory.CompactionForecast {

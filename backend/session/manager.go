@@ -51,7 +51,7 @@ const ensureWorktreeTimeout = 2 * time.Minute
 
 // ContextWithSessionID returns a new context with the session ID attached.
 func ContextWithSessionID(ctx context.Context, sessionID string) context.Context {
-	return context.WithValue(ctx, SessionIDKey, sessionID)
+	return core.WithOpenCodeGoSession(context.WithValue(ctx, SessionIDKey, sessionID), sessionID)
 }
 
 // SessionIDFromContext returns the session ID from the context, or an empty string if not found.

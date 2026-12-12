@@ -156,12 +156,19 @@ func (v *v2Corpus) docByID(id string) (chromem.Document, bool) {
 // open; the caller era-gates the leg, exactly as publishedCompatible
 // era-gates both of its publication legs).
 func openCorpusLexicalReadOnly(genDir, storageRoot, snapKey string) (lexical.Index, error) {
+	var nativeErr error
 	if genDir != "" {
-		if lex, err := lexical.OpenReadOnly(filepath.Join(snapshotDir(genDir, snapKey), "lexical")); err == nil {
+		lex, err := lexical.OpenReadOnly(filepath.Join(snapshotDir(genDir, snapKey), "lexical"))
+		if err == nil {
 			return lex, nil
 		}
+		nativeErr = err
 	}
-	return lexical.OpenReadOnly(lexicalIndexPath(storageRoot, snapKey))
+	lex, err := lexical.OpenReadOnly(lexicalIndexPath(storageRoot, snapKey))
+	if errors.Is(err, fs.ErrNotExist) && errors.Is(nativeErr, lexical.ErrSegmentDamaged) {
+		return nil, nativeErr
+	}
+	return lex, err
 }
 
 // openV2Corpus loads a published §3 snapshot into a shareable corpus view:

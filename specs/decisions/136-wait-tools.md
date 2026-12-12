@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The former short-circuit replay owner and companion implementation in Decision’s Wiring paragraph, and the old engine attribution and source path in the per-call-ceiling amendment, are provenance. The executor now enforces the exemption in `core/executor` using the shared wait-name set from `fl1nt/agent`. The amendment’s unconditional exemption still governs; the earlier replaceable-default behavior remains historical.
+
 ## Context
 
 The agent had no sanctioned way to wait. When a dev server needed a few seconds to come up, the only tool that could pause the loop was the shell: `bash_exec("sleep N")`. That costs a shell call per pause, renders as a command in the UI (indistinguishable from real work), runs under the shell policy/judge and the executor's per-call timeout, and says nothing about *what* was being waited for. For async delegations the situation was worse: `delegate(mode: async)` returns immediately with an id and pointed at `read_step_output`, so a Conductor that needed the result either polled `read_step_output` in a loop (burning iterations and possibly reading a partial result), slept through the shell and hoped, or called `finish` and bounced off the finish guard — which named `read_step_output` as the only way to wait for a result that `read_step_output` cannot wait for.
@@ -38,7 +40,7 @@ Three `system`-group, always-allowed tools, registered in `RegisterBuiltinTools`
 
 - **Keep `bash_exec("sleep N")` and document it.** Rejected: a shell call per pause, indistinguishable from real work in the UI, subject to the shell policy/judge and the per-call timeout, and says nothing about what is awaited.
 - **Poll `read_step_output` with short `wait`s between probes.** Rejected: blind to the actual settle time (N probes, a partial read when a probe lands early, iterations spent), and it makes the "never sleep to pass" rule the model has to follow into a rule it has to break.
-- **Make the finish guard join pending delegations instead of nudging.** Rejected: the sp4rk Conductor's finish guard is deliberately a gate, not a join — an implicit wait hides the wait from the model and the UI, and a runaway delegation would park `finish` for the whole run. Waiting stays an explicit model decision.
+- **Make the finish guard join pending delegations instead of nudging.** Rejected: the Conductor's finish guard is deliberately a gate, not a join — an implicit wait hides the wait from the model and the UI, and a runaway delegation would park `finish` for the whole run. Waiting stays an explicit model decision.
 - **Reuse `Done(id)` as the wake-up channel.** Rejected: it closes on the goroutine's *exit* and deliberately NOT on `Cancel`; it is per-delegation and reaped once closed. A `wait_for_all` would need N channels and still miss cancels; the auto-retry seam depends on `Done`'s exact semantics, so changing them was out of the question.
 - **Per-delegation `sync.Cond` or a per-waiter registration list.** Rejected: `Cond` has no `select` (it cannot race a timer or `ctx.Done()`), and a registration list needs bookkeeping under the lock plus removal on every exit path. A close-and-replace channel is a broadcast with zero per-waiter state and composes with `select` by construction.
 - **Send on a buffered channel instead of closing.** Rejected: a send wakes exactly one waiter per buffer slot; the number of concurrent waiters is not known in advance, and a full buffer would either block the settling path or drop the wake-up.

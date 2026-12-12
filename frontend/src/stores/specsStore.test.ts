@@ -5,6 +5,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const getSpecsStatusMock = vi.hoisted(() => vi.fn())
 const setActiveSDDMock = vi.hoisted(() => vi.fn())
+const saveProjectActiveSessionMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/api/projects', () => ({
+  saveProjectActiveSession: saveProjectActiveSessionMock,
+}))
 
 vi.mock('@/api/specs', () => ({
   getSpecsStatus: getSpecsStatusMock,
@@ -13,7 +18,7 @@ vi.mock('@/api/specs', () => ({
 
 import { useSpecsStore } from './specsStore'
 import { useProjectStore } from '@/stores/projectStore'
-import { useSessionStore } from './sessionStore'
+import { selectionPersisted, useSessionStore } from './sessionStore'
 import { useSddStore } from './sddStore'
 import type { SDDFramework, SpecsStatus } from '@/types/models'
 
@@ -39,6 +44,7 @@ function statusOf(present: boolean, projectId: string): SpecsStatus {
     root: present ? `/ws/${projectId}/specs` : '',
     workspace: `/ws/${projectId}`,
     detected,
+    selectable_ids: detected.map((fw) => fw.id),
     active_id: present ? 'sdd' : '',
     active: detected[0],
     selector_needed: false,
@@ -92,6 +98,20 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject }
 }
 
+function blockedRPC<T>() {
+  const entered = deferred<void>()
+  const result = deferred<T>()
+  return {
+    entered: entered.promise,
+    resolve: result.resolve,
+    reject: result.reject,
+    invoke: () => {
+      entered.resolve(undefined)
+      return result.promise
+    },
+  }
+}
+
 /** Let pending microtasks (fetch continuations) settle. */
 async function flush(): Promise<void> {
   for (let i = 0; i < 10; i++) await Promise.resolve()
@@ -100,6 +120,7 @@ async function flush(): Promise<void> {
 beforeEach(() => {
   getSpecsStatusMock.mockReset()
   setActiveSDDMock.mockReset()
+  saveProjectActiveSessionMock.mockReset()
   useSpecsStore.getState().reset()
   useProjectStore.setState({ projects: null, activeProjectId: null })
   useSessionStore.setState({ sessions: null, activeSessionId: null })
@@ -113,7 +134,7 @@ describe('specsStore — fetchStatus', () => {
     await useSpecsStore.getState().fetchStatus('p1')
 
     const s = useSpecsStore.getState()
-    expect(getSpecsStatusMock).toHaveBeenCalledWith('p1')
+    expect(getSpecsStatusMock).toHaveBeenCalledWith('p1', '')
     expect(s.status).toBe(status)
     expect(s.projectId).toBe('p1')
     expect(s.isLoading).toBe(false)
@@ -160,11 +181,12 @@ describe('specsStore — fetchStatus', () => {
   })
 
   it('discards a superseded response (last-write-wins by initiation order)', async () => {
-    const first = deferred<SpecsStatus>()
+    const first = blockedRPC<SpecsStatus>()
     const second = deferred<SpecsStatus>()
-    getSpecsStatusMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    getSpecsStatusMock.mockImplementationOnce(first.invoke).mockReturnValueOnce(second.promise)
 
     const p1 = useSpecsStore.getState().fetchStatus('p1')
+    await first.entered
     const p2 = useSpecsStore.getState().fetchStatus('p2')
 
     // The OLDER fetch resolves last — it must not overwrite the newer one.
@@ -182,11 +204,12 @@ describe('specsStore — fetchStatus', () => {
   })
 
   it('discards a superseded error response too', async () => {
-    const first = deferred<SpecsStatus>()
+    const first = blockedRPC<SpecsStatus>()
     const second = deferred<SpecsStatus>()
-    getSpecsStatusMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    getSpecsStatusMock.mockImplementationOnce(first.invoke).mockReturnValueOnce(second.promise)
 
     const p1 = useSpecsStore.getState().fetchStatus('p1')
+    await first.entered
     const p2 = useSpecsStore.getState().fetchStatus('p2')
 
     second.resolve(statusOf(true, 'p2'))
@@ -313,12 +336,13 @@ describe('specsStore — session scoping (the parse belongs to a (project, sessi
   })
 
   it('LWW holds across a session switch: the previous session\'s late response is discarded', async () => {
-    const first = deferred<SpecsStatus>()
+    const first = blockedRPC<SpecsStatus>()
     const second = deferred<SpecsStatus>()
-    getSpecsStatusMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    getSpecsStatusMock.mockImplementationOnce(first.invoke).mockReturnValueOnce(second.promise)
 
     useSessionStore.setState({ sessions: null, activeSessionId: 's1' })
     const p1 = useSpecsStore.getState().fetchStatus('p1')
+    await first.entered
     // Session switches to s2 while s1's fetch is still in flight — the
     // refetch starts and stamps s2.
     useSessionStore.setState({ sessions: null, activeSessionId: 's2' })
@@ -455,6 +479,7 @@ describe('specsStore — framework context (sddStore projection)', () => {
 
 describe('specsStore — selectFramework', () => {
   it('persists the choice, then re-parses through the same fetch ticket', async () => {
+    seedProject('p1')
     getSpecsStatusMock.mockResolvedValueOnce(statusOf(true, 'p1'))
     await useSpecsStore.getState().fetchStatus('p1')
     // The re-parse reports the new selection: that is what settles the switch.
@@ -463,7 +488,7 @@ describe('specsStore — selectFramework', () => {
 
     await useSpecsStore.getState().selectFramework('openspec')
 
-    expect(setActiveSDDMock).toHaveBeenCalledWith('p1', 'openspec')
+    expect(setActiveSDDMock).toHaveBeenCalledWith('p1', '', 'openspec')
     // The switch re-uses fetchStatus: one newer flight, so its ticket wins.
     expect(getSpecsStatusMock).toHaveBeenCalledTimes(2)
     expect(useSddStore.getState().switching).toBe(false)
@@ -471,6 +496,7 @@ describe('specsStore — selectFramework', () => {
   })
 
   it('shows the chosen framework at once while the previous tree stays rendered', async () => {
+    seedProject('p1')
     getSpecsStatusMock.mockResolvedValue(statusOf(true, 'p1'))
     await useSpecsStore.getState().fetchStatus('p1')
     const firstStatus = useSpecsStore.getState().status
@@ -505,6 +531,7 @@ describe('specsStore — selectFramework', () => {
   })
 
   it('reverts the optimistic choice when the persist fails', async () => {
+    seedProject('p1')
     getSpecsStatusMock.mockResolvedValue(statusOf(true, 'p1'))
     await useSpecsStore.getState().fetchStatus('p1')
     setActiveSDDMock.mockRejectedValue(new Error('SDD framework "nope" is not detected'))
@@ -557,7 +584,7 @@ describe('specsStore — selectFramework', () => {
     // Exactly the two parses that legitimately ran: the initial p1 parse and
     // the p2 parse — the stale continuation started no third flight.
     expect(getSpecsStatusMock).toHaveBeenCalledTimes(2)
-    expect(getSpecsStatusMock).toHaveBeenLastCalledWith('p2')
+    expect(getSpecsStatusMock).toHaveBeenLastCalledWith('p2', '')
     // p2 owns the store AND the framework projection; p1's abandoned switch
     // left nothing behind (the p2 parse reset the context wholesale).
     expect(useSpecsStore.getState().status).toBe(p2Status)
@@ -565,6 +592,179 @@ describe('specsStore — selectFramework', () => {
     expect(useSddStore.getState().projectId).toBe('p2')
     expect(useSddStore.getState().activeId).toBe('sdd')
     expect(useSddStore.getState().switching).toBe(false)
+  })
+
+  it('ignores a stale setter rejection while the new session fetch is loading', async () => {
+    seedProject('p1')
+    useSessionStore.setState({ activeSessionId: 's1' })
+    getSpecsStatusMock.mockResolvedValueOnce(statusOf(true, 'p1'))
+    await useSpecsStore.getState().fetchStatus('p1')
+
+    const persist = blockedRPC<void>()
+    const refresh = deferred<SpecsStatus>()
+    setActiveSDDMock.mockImplementationOnce(persist.invoke)
+    getSpecsStatusMock.mockReturnValueOnce(refresh.promise)
+    const selection = useSpecsStore.getState().selectFramework('openspec')
+    await persist.entered
+
+    useSessionStore.setState({ activeSessionId: 's2' })
+    const fetch = useSpecsStore.getState().fetchStatus('p1')
+    persist.reject(new Error('stale setter error'))
+    await selection
+
+    const duringFetch = useSpecsStore.getState()
+    const duringSwitch = useSddStore.getState()
+    const newStatus = statusOf(true, 'p1')
+    refresh.resolve(newStatus)
+    await fetch
+
+    expect(getSpecsStatusMock).toHaveBeenCalledTimes(2)
+    expect(duringFetch).toMatchObject({ sessionId: 's2', error: null, isLoading: true })
+    expect(duringSwitch).toMatchObject({ pendingActiveId: null, switching: false, error: null })
+    expect(duringSwitch.activeId).not.toBe('openspec')
+    expect(useSpecsStore.getState()).toMatchObject({ status: newStatus, error: null, isLoading: false })
+    expect(useSddStore.getState().activeId).toBe('sdd')
+  })
+
+  it('refreshes the new session after a late save to the same project', async () => {
+    seedProject('p1')
+    const openspec = frameworkOf('openspec', 'OpenSpec')
+    const before = statusOf(true, 'p1')
+    before.detected.push(openspec)
+    before.selectable_ids.push(openspec.id)
+    const after = { ...before, active_id: openspec.id, active: openspec }
+    getSpecsStatusMock.mockResolvedValue(before)
+    useSessionStore.setState({ activeSessionId: 's1' })
+    await useSpecsStore.getState().fetchStatus('p1')
+
+    const persist = blockedRPC<void>()
+    setActiveSDDMock.mockImplementationOnce(persist.invoke)
+    const selection = useSpecsStore.getState().selectFramework(openspec.id)
+    await persist.entered
+    useSessionStore.setState({ activeSessionId: 's2' })
+    await useSpecsStore.getState().fetchStatus('p1')
+    const oldSelection = useSddStore.getState()
+
+    getSpecsStatusMock.mockResolvedValueOnce(after)
+    persist.resolve(undefined)
+    await selection
+
+    expect(oldSelection).toMatchObject({ activeId: 'sdd', pendingActiveId: null, switching: false })
+    expect(getSpecsStatusMock).toHaveBeenCalledTimes(3)
+    expect(getSpecsStatusMock).toHaveBeenLastCalledWith('p1', 's2')
+    expect(useSpecsStore.getState()).toMatchObject({ status: after, sessionId: 's2', error: null })
+    expect(useSddStore.getState()).toMatchObject({ activeId: openspec.id, pendingActiveId: null, switching: false })
+  })
+
+  it('reads and writes the explicitly picked session while navigation persistence is pending', async () => {
+    seedProject('p1')
+    const save = blockedRPC<void>()
+    saveProjectActiveSessionMock.mockImplementationOnce(save.invoke)
+    getSpecsStatusMock.mockResolvedValue(statusOf(true, 'picked'))
+    setActiveSDDMock.mockResolvedValueOnce(undefined)
+    useSessionStore.getState().selectSession('picked', 'p1')
+    await save.entered
+    try {
+      const specs = useSpecsStore.getState()
+      await specs.fetchStatus('p1')
+      await specs.selectFramework('openspec')
+      expect(getSpecsStatusMock.mock.calls).toEqual([['p1', 'picked'], ['p1', 'picked']])
+      expect(setActiveSDDMock).toHaveBeenCalledExactlyOnceWith('p1', 'picked', 'openspec')
+      expect(useSpecsStore.getState()).toMatchObject({
+        sessionId: 'picked', status: { workspace: '/ws/picked' }, isLoading: false, error: null,
+      })
+    } finally {
+      save.resolve(undefined)
+      await selectionPersisted('p1')
+    }
+  })
+
+  it('does not reparse for an old project before the new project has fetched', async () => {
+    seedProject('p1')
+    getSpecsStatusMock.mockResolvedValue(statusOf(true, 'p1'))
+    await useSpecsStore.getState().fetchStatus('p1')
+
+    const persist = blockedRPC<void>()
+    setActiveSDDMock.mockImplementationOnce(persist.invoke)
+    const selection = useSpecsStore.getState().selectFramework('openspec')
+    await persist.entered
+    seedProject('p2')
+    persist.resolve(undefined)
+    await selection
+
+    expect(getSpecsStatusMock).toHaveBeenCalledTimes(1)
+    expect(useSddStore.getState()).toMatchObject({ pendingActiveId: null, switching: false })
+  })
+
+  it('orders writes across sessions, drops a superseded clear, and refreshes the new context', async () => {
+    seedProject('p1')
+    useSessionStore.getState().setActiveSessionId('s1')
+    const first = blockedRPC<void>()
+    const latestWrite = blockedRPC<void>()
+    setActiveSDDMock.mockImplementationOnce(first.invoke).mockImplementationOnce(latestWrite.invoke)
+    const newSessionStatus = statusOf(true, 's2')
+    newSessionStatus.detected.push(frameworkOf('spec-kit', 'Spec Kit'))
+    newSessionStatus.selectable_ids.push('spec-kit')
+    getSpecsStatusMock.mockResolvedValue(newSessionStatus)
+    await useSpecsStore.getState().fetchStatus('p1')
+    getSpecsStatusMock.mockClear()
+
+    const { selectFramework } = useSpecsStore.getState()
+    const older = selectFramework('openspec')
+    await first.entered
+    const skipped = selectFramework('')
+    useSessionStore.getState().setActiveSessionId('s2')
+    const latest = selectFramework('spec-kit')
+    try {
+      expect(setActiveSDDMock.mock.calls).toEqual([['p1', 's1', 'openspec']])
+      first.resolve(undefined)
+      await latestWrite.entered
+      await older
+      expect(setActiveSDDMock.mock.calls).toEqual([
+        ['p1', 's1', 'openspec'], ['p1', 's2', 'spec-kit'],
+      ])
+      expect(getSpecsStatusMock).toHaveBeenCalledExactlyOnceWith('p1', 's2')
+      expect(useSddStore.getState().pendingActiveId).toBe('spec-kit')
+    } finally {
+      first.resolve(undefined)
+      latestWrite.resolve(undefined)
+      await Promise.all([older, skipped, latest])
+    }
+    expect(getSpecsStatusMock.mock.calls).toEqual([['p1', 's2'], ['p1', 's2']])
+  })
+
+  it('only surfaces the latest setter failure and leaves a concurrent fetch loading', async () => {
+    seedProject('p1')
+    getSpecsStatusMock.mockResolvedValueOnce(statusOf(true, 'p1'))
+    await useSpecsStore.getState().fetchStatus('p1')
+
+    const first = blockedRPC<void>()
+    const second = blockedRPC<void>()
+    const refresh = deferred<SpecsStatus>()
+    setActiveSDDMock.mockImplementationOnce(first.invoke).mockImplementationOnce(second.invoke)
+    getSpecsStatusMock.mockReturnValueOnce(refresh.promise)
+    const older = useSpecsStore.getState().selectFramework('openspec')
+    await first.entered
+    const latest = useSpecsStore.getState().selectFramework('spec-kit')
+    const fetch = useSpecsStore.getState().fetchStatus('p1')
+
+    first.reject(new Error('older setter failed'))
+    await Promise.all([older, second.entered])
+    const afterOlder = useSpecsStore.getState()
+    const pending = useSddStore.getState()
+    second.reject(new Error('latest setter failed'))
+    await latest
+    const afterLatest = useSpecsStore.getState()
+    const reverted = useSddStore.getState()
+    refresh.resolve(statusOf(true, 'p1'))
+    await fetch
+
+    expect(afterOlder).toMatchObject({ error: null, isLoading: true })
+    expect(pending).toMatchObject({ activeId: 'spec-kit', switching: true, error: null })
+    expect(afterLatest).toMatchObject({ error: 'latest setter failed', isLoading: true })
+    expect(reverted).toMatchObject({ activeId: 'sdd', switching: false, error: 'latest setter failed' })
+    expect(useSpecsStore.getState().isLoading).toBe(false)
+    expect(getSpecsStatusMock).toHaveBeenCalledTimes(2)
   })
 
   // Review 15: the switch is the persist + re-parse PAIR. A re-parse that

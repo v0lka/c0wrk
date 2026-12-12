@@ -87,7 +87,7 @@ func modelOverrideProfileCtx(agentName string, profile *agents.Agent) context.Co
 
 // TestBuildSubAgentTask_CompositeModelRoutesCrossProvider verifies a profile
 // with a composite "provider/model" override pins BOTH req.Provider and the
-// bare req.Model on the subagent's LLM calls (sp4rk ADR-011): the request
+// bare req.Model on the subagent's LLM calls: the request
 // routes to the named provider, not the session's active one.
 func TestBuildSubAgentTask_CompositeModelRoutesCrossProvider(t *testing.T) {
 	profile := testAgentProfile("body", agents.AgentMetadata{Name: "reviewer", Model: "local-llm/qwen3:8b"})

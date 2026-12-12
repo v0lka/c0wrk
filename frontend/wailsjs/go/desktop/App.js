@@ -230,6 +230,14 @@ export function EmitSessionEvent(arg1) {
   return window['go']['desktop']['App']['EmitSessionEvent'](arg1);
 }
 
+export function ExportSession(arg1, arg2) {
+  return window['go']['desktop']['App']['ExportSession'](arg1, arg2);
+}
+
+export function ExportSessionToFile(arg1, arg2, arg3) {
+  return window['go']['desktop']['App']['ExportSessionToFile'](arg1, arg2, arg3);
+}
+
 export function Fetch(arg1, arg2) {
   return window['go']['desktop']['App']['Fetch'](arg1, arg2);
 }
@@ -494,8 +502,8 @@ export function GetShellExecSettings() {
   return window['go']['desktop']['App']['GetShellExecSettings']();
 }
 
-export function GetSpecsStatus(arg1) {
-  return window['go']['desktop']['App']['GetSpecsStatus'](arg1);
+export function GetSpecsStatus(arg1, arg2) {
+  return window['go']['desktop']['App']['GetSpecsStatus'](arg1, arg2);
 }
 
 export function GetStepOutput(arg1, arg2) {
@@ -546,8 +554,16 @@ export function HasDefaultModel() {
   return window['go']['desktop']['App']['HasDefaultModel']();
 }
 
+export function ImportSessionArchive(arg1, arg2, arg3) {
+  return window['go']['desktop']['App']['ImportSessionArchive'](arg1, arg2, arg3);
+}
+
 export function InitNotifications() {
   return window['go']['desktop']['App']['InitNotifications']();
+}
+
+export function InspectSessionArchive(arg1) {
+  return window['go']['desktop']['App']['InspectSessionArchive'](arg1);
 }
 
 export function InstallEmbeddedLLM() {
@@ -630,8 +646,8 @@ export function MigrateResearchRoots(arg1) {
   return window['go']['desktop']['App']['MigrateResearchRoots'](arg1);
 }
 
-export function OptimizePrompt(arg1) {
-  return window['go']['desktop']['App']['OptimizePrompt'](arg1);
+export function OptimizePrompt(arg1, arg2) {
+  return window['go']['desktop']['App']['OptimizePrompt'](arg1, arg2);
 }
 
 export function PasteFromClipboard(arg1, arg2) {
@@ -656,6 +672,10 @@ export function PickAttachmentFiles() {
 
 export function PickDirectory() {
   return window['go']['desktop']['App']['PickDirectory']();
+}
+
+export function PickSessionArchive() {
+  return window['go']['desktop']['App']['PickSessionArchive']();
 }
 
 export function PickStudyDocument() {
@@ -850,12 +870,16 @@ export function SendSystemNotification(arg1, arg2, arg3) {
   return window['go']['desktop']['App']['SendSystemNotification'](arg1, arg2, arg3);
 }
 
+export function SessionExportFileName(arg1) {
+  return window['go']['desktop']['App']['SessionExportFileName'](arg1);
+}
+
 export function SetActiveResearch(arg1, arg2) {
   return window['go']['desktop']['App']['SetActiveResearch'](arg1, arg2);
 }
 
-export function SetActiveSDD(arg1, arg2) {
-  return window['go']['desktop']['App']['SetActiveSDD'](arg1, arg2);
+export function SetActiveSDD(arg1, arg2, arg3) {
+  return window['go']['desktop']['App']['SetActiveSDD'](arg1, arg2, arg3);
 }
 
 export function SetEmbeddedLLMAutoUnload(arg1, arg2) {

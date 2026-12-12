@@ -8,8 +8,10 @@ import (
 	"github.com/v0lka/fl1nt/llm"
 )
 
-// TestReflector_ImplementsInterface is kept here to ensure the adapter
-// creates a type that satisfies orchestration.Reflector (verified in sdk test too).
+// TestCoreReflector_CreatesValidReflector pins the NewCore wiring: the
+// constructor returns a *reflector.Reflector usable end-to-end with the c0wrk
+// reflection prompt. The conductor.Reflector conformance assertion itself lives
+// in core/reflector/reflector.go.
 func TestCoreReflector_CreatesValidReflector(t *testing.T) {
 	mock := &mockLLMCaller{
 		callFn: func(ctx context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {

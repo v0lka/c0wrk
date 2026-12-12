@@ -34,7 +34,7 @@ func (s *blackboardAttachmentStore) GetAttachment(id string) (agent.AttachmentEn
 	return mapAttachmentToEntry(a), true
 }
 
-// mapAttachmentToEntry maps an orchestration.Attachment to an
+// mapAttachmentToEntry maps an Attachment to an
 // agent.AttachmentEntry.
 func mapAttachmentToEntry(a Attachment) agent.AttachmentEntry {
 	return agent.AttachmentEntry{

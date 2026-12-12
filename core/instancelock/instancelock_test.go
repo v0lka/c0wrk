@@ -120,7 +120,7 @@ func TestAcquireSingleInstanceLock_FailOpenOnSetupError(t *testing.T) {
 func TestAcquireSingleInstanceLock_RefusesSymlinkedLockFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		// The lock open is no-follow via safeio.OpenFileNoFollow, which still
-		// follows the final symlink on Windows (sp4rk safeio parity
+		// follows the final symlink on Windows (fl1nt/safeio parity
 		// limitation); the fail-closed refusal this pins is unix-specific.
 		t.Skip("no-follow symlink refusal is unix-specific")
 	}

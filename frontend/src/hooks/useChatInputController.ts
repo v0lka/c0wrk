@@ -667,7 +667,7 @@ export function useChatInputController(): ChatInputController {
     store.setOptimizing(originKey, true)
     store.setOptimizeError(originKey, null)
     try {
-      const result = await optimizePrompt(text)
+      const result = await optimizePrompt(text, originSessionId)
       writeTextToSession(originSessionId, result.optimized_prompt)
     } catch (error) {
       logger.error('Failed to optimize prompt:', error)

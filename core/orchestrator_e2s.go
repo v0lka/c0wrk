@@ -568,7 +568,7 @@ func (o *Orchestrator) runE2SWithState(
 		ToolCache:    deps.toolCache,
 		PauseChecker: deps.pauseChecker,
 		// Per-tool-call ceiling: the E2S loop has its own dispatch (it bypasses
-		// the sp4rk executor entirely), so it must thread the SAME bound the
+		// the c0wrk executor entirely), so it must thread the SAME bound the
 		// executor gets — a stuck action tool fails the run with ErrToolTimeout
 		// instead of hanging the loop. 0 disables the bound.
 		ToolCallTimeout: deps.toolCallTimeout,

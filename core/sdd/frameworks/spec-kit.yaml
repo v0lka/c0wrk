@@ -16,6 +16,13 @@ docs_url: https://github.com/github/spec-kit
 priority: 30
 
 detect:
+  signature:
+    all_of:
+      - 'specs/*/spec.md'
+    any_of:
+      - .specify/memory/constitution.md
+      - .specify/feature.json
+      - .specify/templates/spec-template.md
   markers:
     - .specify/memory/constitution.md
     - .specify/feature.json

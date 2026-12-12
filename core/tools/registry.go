@@ -81,7 +81,7 @@ type SilentModeState struct {
 	AskUser     string
 }
 
-// ToolRegistry layers group policy enforcement on the embedded sp4rk registry.
+// ToolRegistry layers group policy enforcement on the embedded fl1nt/tools registry.
 // TODO(S-14): compose instead of embedding; delegate only core's methods.
 type ToolRegistry struct {
 	// Deprecated: embedded for backward compatibility (TODO(S-14), see the type doc).
@@ -183,7 +183,7 @@ func NewToolRegistry() *ToolRegistry {
 	}
 }
 
-// Clone returns a copy sharing the sp4rk registry (tools are stateless and
+// Clone returns a copy sharing the fl1nt/tools registry (tools are stateless and
 // shared) with independent policy state, so mutations never leak across
 // sessions; parent records the posture source for RefreshAutonomyPosture.
 func (r *ToolRegistry) Clone() *ToolRegistry {
@@ -510,6 +510,19 @@ func (r *ToolRegistry) SilentMode() SilentModeState {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.silentMode
+}
+
+// AskUserDisabled reports whether the agent may block on a user question in
+// the current posture: autonomy mode "silent" AND the ask_user sub-policy
+// "disable" (the default). It governs both the ask_user tool (nil-callback
+// re-registration, reconcileAskUser) and the MRTR elicitation seam's
+// fail-fast degradation — the two user-question channels share the one
+// sub-policy so an unattended posture silences both coherently
+// (specs/decisions/151-mrtr-elicitation-hitl.md).
+func (r *ToolRegistry) AskUserDisabled() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.autonomyMode == AutonomyModeSilent && r.silentMode.AskUser == SilentAskUserDisable
 }
 
 // GroupPolicies returns a copy of the current group→policy map.

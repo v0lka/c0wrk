@@ -172,7 +172,7 @@ func (s *resumeTaskStore) ReactivateTask(_ context.Context, _ string) error {
 }
 
 // functionalOrchestratorFactory builds a real *core.Orchestrator wired with a
-// mock LLM and a real (sp4rk) ContextWindow so the full Resume → Conductor path
+// mock LLM and a real fl1nt/memory ContextWindow so the full Resume → Conductor path
 // executes end-to-end. The factory closes over the LLM so each session gets a
 // fresh orchestrator backed by the same mock.
 func functionalOrchestratorFactory(llmCaller agent.LLMCaller) OrchestratorFactory {
@@ -720,7 +720,7 @@ func TestResumeTask_ModelSwitchRebasesContextWindow(t *testing.T) {
 // TestResumeTask_ModelSwitchToCatalogModel_WindowFollowsCatalog reproduces the
 // reported bug scenario EXACTLY: a session started on a model UNKNOWN to the
 // registry (fallback 128000 window) is paused, the user switches to a
-// catalog-known model (glm-5.2, 1M window in the built-in sp4rk catalog), and
+// catalog-known model (glm-5.2, 1M window in the built-in fl1nt/llm catalog), and
 // resumes. The display basis (initial context_fill MaxTokens) and the
 // compaction basis (ModelMetadata handed to the ContextFactory) must follow
 // the catalog — 1000000, not the previous task's 128000 fallback.

@@ -6,6 +6,8 @@ import type { IndexPhase, SearchMode, VectorIndexStatus, VectorStoreEntry } from
 
 interface VectorIndexState {
   status: VectorIndexStatus
+  // Incremented with an accepted snapshot that confirms a queued ready notification.
+  searchRefreshVersion: number
   entries: VectorStoreEntry[]
   isLoading: boolean
   query: string
@@ -17,7 +19,7 @@ interface VectorIndexState {
 }
 
 interface VectorIndexActions {
-  setStatus: (status: VectorIndexStatus) => void
+  setStatus: (status: VectorIndexStatus, refreshSearch?: boolean) => void
   setEntries: (entries: VectorStoreEntry[]) => void
   setLoading: (loading: boolean) => void
   setQuery: (query: string) => void
@@ -84,6 +86,7 @@ export const useVectorIndexStore = create<VectorIndexState & VectorIndexActions>
   persist(
     (set, get) => ({
       status: { ...defaultStatus },
+      searchRefreshVersion: 0,
       entries: [],
       isLoading: false,
       query: '',
@@ -93,7 +96,10 @@ export const useVectorIndexStore = create<VectorIndexState & VectorIndexActions>
       mode: DEFAULT_MODE,
       phase: undefined,
 
-      setStatus: (status) => set({ status }),
+      setStatus: (status, refreshSearch) => set((s) => ({
+        status,
+        searchRefreshVersion: s.searchRefreshVersion + (refreshSearch ? 1 : 0),
+      })),
 
       setEntries: (entries) => set({ entries }),
 

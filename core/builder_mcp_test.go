@@ -17,7 +17,7 @@ import (
 )
 
 // TestConfigToGatewayConfig_MCPTimeouts verifies the per-server timeout /
-// call_timeout durations are copied from BuilderMCPServer into the sp4rk
+// call_timeout durations are copied from BuilderMCPServer into the fl1nt/tools/mcp
 // mcp.ServerEntry the gateway consumes.
 func TestConfigToGatewayConfig_MCPTimeouts(t *testing.T) {
 	cfg := &BuilderConfig{

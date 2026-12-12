@@ -44,6 +44,13 @@ type ApplicationConfig struct {
 	ConfirmFunc      sdktools.ConfirmFunc   // tool confirmation callback
 	HITLHandler      agent.HITLHandler      // step limit and tool confirmation callback
 	GoalProposer     coretools.GoalProposer // propose_goal approval flow (nil disables goal mode)
+	// MCPInputFunc is the MRTR elicitation seam — the desktop mcp_input
+	// bridge that turns an MCP server's form-mode question into a Wails
+	// pending action and waits for the user's answer (nil keeps Layer-1
+	// behavior: no elicitation capability is declared and an
+	// input_required result fails with the clean missing-handler error).
+	// See specs/decisions/151-mrtr-elicitation-hitl.md.
+	MCPInputFunc mcp.ElicitationFunc
 
 	// Vector search callbacks (optional — nil disables semantic_search tool).
 	VectorSearchFunc     builtins.VectorSearchFunc
@@ -114,6 +121,14 @@ type Application struct {
 	// specs/decisions/128-auto-resend-network-errors.md and
 	// specs/decisions/134-network-retry-schedule.md.
 	autoRetryIntervals atomic.Pointer[autoRetrySnapshot]
+
+	// providerCredentials is the published provider-credential snapshot: the
+	// expanded static API key per provider name. The builder's key resolver
+	// reads it per request, so a Settings key change reaches every router the
+	// builder already built — live sessions included — without a rebuild.
+	// Immutable once stored; the pointer swap is the only synchronization.
+	// See specs/domains/llm-providers.md.
+	providerCredentials atomic.Pointer[map[string]string]
 
 	// vectorRootsPtr late-binds the per-root vector-index registry (ADR-081),
 	// which lives on FrontendAPI (constructed after the Application);
@@ -212,11 +227,18 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 		return toolmanager.VenvPythonPath(config.ToolsDir(cfg.AgentDir))
 	}
 	builderCfg.MarkitdownPythonPath = markitdownPython
-	builder, err := core.NewOrchestratorBuilder(builderCfg, cfg.AskUserFunc, cfg.PlanApprovalFunc, cfg.Logger)
+	builder, err := core.NewOrchestratorBuilder(builderCfg, cfg.AskUserFunc, cfg.PlanApprovalFunc, cfg.MCPInputFunc, cfg.Logger)
 	if err != nil {
 		return nil, err
 	}
 	app.builder = builder
+
+	// Static provider keys resolve per request from the published snapshot, so
+	// a Settings key change reaches routers this builder already built (live
+	// sessions included) without a rebuild. Installed before any session can
+	// exist; the startup-built app-level router carries the startup keys
+	// until its next rebuild regardless (specs/domains/llm-providers.md).
+	app.builder.SetProviderKeyResolver(app.providerCredentialResolver)
 
 	// 3a. Vector search (per-root router, ADR-081): late-binds the
 	// FrontendAPI-owned registry (SetVectorRoots) and resolves the workspace
@@ -419,6 +441,7 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 	// resolve from the published snapshot.
 	// See specs/decisions/065-auto-resend-retryable-errors.md.
 	app.publishAutoRetryIntervals(cfg.Config)
+	app.publishProviderCredentials(cfg.Config)
 	manager.SetAutoRetryResolver(func(provider string) int {
 		return app.autoRetryIntervalSnapshot()[provider]
 	})
@@ -772,4 +795,51 @@ func (a *Application) networkAutoRetryIntervalSnapshot() int {
 		return p.networkInterval
 	}
 	return 0
+}
+
+// publishProviderCredentials rebuilds and stores the atomic provider→expanded-key
+// snapshot — at Application construction and after every committed LLM config
+// mutation (a failed persist republishes the restored state on the same route).
+// Keys expand at publish time with the same ${VAR} rule the router build uses.
+// A provider with no key is stored with an EMPTY value — a known-but-keyless
+// provider makes live followers strip their build-time credential (ADR-148) —
+// and a provider that vanished from the config is carried forward from the
+// previous snapshot as an empty tombstone, so deletion also stops the stale
+// key on already-built routers; tombstones live only in process memory,
+// bounded by the names ever configured since start, cleared on restart.
+// A provider never seen by any publish stays absent, and absence keeps the
+// build-time key riding. See specs/domains/llm-providers.md.
+func (a *Application) publishProviderCredentials(cfg *config.Config) {
+	keys := make(map[string]string)
+	if cfg != nil {
+		for _, provider := range cfg.LLM.GetAllProviderConfigs() {
+			keys[provider.Name] = config.ExpandEnvVars(provider.APIKey)
+		}
+		// Tombstones: a provider deleted in Settings disappears from the
+		// config iteration, but routers built while it existed still carry
+		// its follower — carry its name forward as an empty value so the
+		// follower strips the build-time credential instead of riding the
+		// stale key until the next rebuild.
+		if prev := a.providerCredentials.Load(); prev != nil {
+			for name := range *prev {
+				if _, ok := keys[name]; !ok {
+					keys[name] = ""
+				}
+			}
+		}
+	}
+	a.providerCredentials.Store(&keys)
+}
+
+// providerCredentialResolver adapts the published snapshot to the builder's
+// key-resolver contract: an unknown provider yields ("", false), so that
+// entry's build-time key keeps riding; a known provider without a key
+// (cleared in Settings, deleted, or simply keyless) yields ("", true), and
+// the follower actively strips the credential.
+func (a *Application) providerCredentialResolver(provider string) (string, bool) {
+	if p := a.providerCredentials.Load(); p != nil {
+		key, ok := (*p)[provider]
+		return key, ok
+	}
+	return "", false
 }

@@ -77,15 +77,14 @@ let detectionPromise: Promise<TransportMode> | null = null
 async function detectWebTransport(): Promise<TransportMode> {
   if (typeof fetch !== 'function') return 'none'
   try {
-    const res = await fetch('/api/transport', {
+    // Boot-gating probe: a wedged sidecar must release the splash instead of
+    // holding it forever; a stall abort reads as "no sidecar here", the same
+    // answer the catch below gives (malformed JSON lands there too).
+    const { res, text } = await webFetchWithStallAbort('/api/transport', {
       headers: { Accept: 'application/json' },
-      // Boot-gating probe: a wedged sidecar must release the splash instead
-      // of holding it forever; a timeout reads as "no sidecar here", the
-      // same answer the catch below gives.
-      signal: webFetchTimeoutSignal(),
     })
     if (!res.ok) return 'none'
-    const info = (await res.json()) as TransportInfo
+    const info = JSON.parse(text) as TransportInfo
     if (info.transport !== 'web') return 'none'
     // The ws field rides only the AUTHENTICATED answer (the sidecar's
     // pre-auth response is deliberately {transport:"web"} — no /ws
@@ -272,14 +271,16 @@ export function getApp(): any {
 const webAppMethods = new Map<string, (...args: unknown[]) => Promise<unknown>>()
 
 /**
- * Shared bound for the web-sidecar fetches (transport probe, RPC, login): a
- * sidecar that accepts TCP but stalls must not hold a call — or the boot
- * barrier — pending until the browser stack's own long timeout. Presumes a
- * ~23 Mbps sustained path for the largest RPC bodies; the attachment upload
- * RPC carries its own payload-scaled bound (see webUploadTimeoutSignal), and
+ * Stall window for the web-sidecar fetches (transport probe, RPC, login): a
+ * call aborts when this many milliseconds pass with zero progress — no
+ * response headers, or no body bytes — so a wedged sidecar that accepts TCP
+ * but sends nothing cannot hold a call (or the boot barrier) until the
+ * browser stack's own long timeout, while a slow-but-flowing transfer of any
+ * size completes. Also the fixed base of the attachment upload's total bound
+ * (its request-body progress is not observable — see webUploadTimeoutSignal);
  * the desktop Wails transport stays unbounded (behavior parity).
  */
-export const WEB_FETCH_TIMEOUT_MS = 15_000
+export const WEB_RPC_STALL_TIMEOUT_MS = 15_000
 
 /** Per-MiB extension of the upload bound for the attachment RPC: 32 MiB of
  *  file (≈43 MiB base64 on the wire) gets 15 s + 32×8 s ≈ 4.7 min — a floor
@@ -292,25 +293,114 @@ export const WEB_UPLOAD_MS_PER_MIB = 8_000
  *  in-memory attachment upload — no other call carries megabyte bodies). */
 const WEB_ATTACHMENT_RPC = 'AttachFileContent'
 
-/** Abort signal bounding a web-sidecar fetch, or undefined on engines without
- *  `AbortSignal.timeout` (the hardening is best-effort there, like the
- *  desktop transport's absence of any bound). */
-export function webFetchTimeoutSignal(): AbortSignal | undefined {
-  try {
-    return AbortSignal.timeout(WEB_FETCH_TIMEOUT_MS)
-  } catch {
-    return undefined
- }
+/** The watchdog's abort reason: a TimeoutError DOMException, so the login
+ *  gate's existing `name === 'TimeoutError'` mapping keeps working. */
+function stallAbortError(): DOMException {
+  return new DOMException(
+    `web-sidecar fetch made no progress for ${WEB_RPC_STALL_TIMEOUT_MS}ms`,
+    'TimeoutError',
+  )
 }
 
-/** Payload-scaled variant for the attachment upload: the fixed bound would
+/** Read a response body under the stall watchdog, re-arming on every chunk.
+ *  Falls back to `res.text()` when no streamable body exists (legacy
+ *  engines): the watchdog stays armed from header arrival and never re-arms,
+ *  which is exactly the old total-cap behavior. */
+async function readBodyWithStallGuard(
+  res: Response,
+  rearm: () => void,
+  stalled: Promise<never>,
+): Promise<string> {
+  let body: Response['body'] = null
+  try {
+    body = res.body
+  } catch {
+    body = null
+  }
+  if (body !== null && body !== undefined && typeof body.getReader === 'function') {
+    const reader = body.getReader()
+    const decoder = new TextDecoder()
+    let text = ''
+    try {
+      for (;;) {
+        const { done, value } = await Promise.race([reader.read(), stalled])
+        if (done) break
+        // A delivered chunk is progress: restart the idle window.
+        rearm()
+        text += decoder.decode(value, { stream: true })
+      }
+    } finally {
+      // A watchdog exit (stalled wins the race) must release the socket:
+      // engines that ignore the abort signal would otherwise hold the
+      // connection open until the server times it out.
+      void reader.cancel().catch(() => {})
+    }
+    return text + decoder.decode()
+  }
+  return await Promise.race([res.text(), stalled])
+}
+
+/**
+ * Fetch a web-sidecar URL under the stall watchdog (see
+ * WEB_RPC_STALL_TIMEOUT_MS): owns the AbortController, arms it before the
+ * fetch and re-arms it on header arrival and on every body chunk. Returns
+ * the response with its body FULLY READ — the watchdog owns the stream, so
+ * callers parse `text` instead of re-reading `res`. The abort rejects with a
+ * TimeoutError DOMException (login maps it to its actionable message), and
+ * the rejection fires even when the underlying fetch or reader ignores the
+ * signal, racing both against the watchdog.
+ */
+export async function webFetchWithStallAbort(
+  url: string,
+  init?: RequestInit,
+): Promise<{ res: Response; text: string }> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const abortReason = stallAbortError()
+  const arm = (): void => {
+    if (timer !== null) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = null
+      controller.abort(abortReason)
+    }, WEB_RPC_STALL_TIMEOUT_MS)
+  }
+  const disarm = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+  // Fires the instant the watchdog aborts — the progress source (fetch, or
+  // the body reader) may keep the call pending long after on engines that
+  // ignore the signal.
+  const stalled = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(abortReason), { once: true })
+  })
+  try {
+    arm()
+    const res = await Promise.race([
+      fetch(url, { ...init, signal: controller.signal }),
+      stalled,
+    ])
+    // Headers arrived: that is progress. Re-arm for the body phase.
+    arm()
+    const text = await readBodyWithStallGuard(res, arm, stalled)
+    return { res, text }
+  } finally {
+    disarm()
+  }
+}
+
+/** Payload-scaled total bound for the attachment upload: the fixed bound would
  *  abort a full 32 MiB upload on any link under ~23 Mbps. `encodedBytes` is
  *  the serialized JSON body length (the wire cost includes the base64
- *  payload and JSON escaping), so the extension tracks the real transfer. */
+ *  payload and JSON escaping), so the extension tracks the real transfer.
+ *  Request-body upload progress is not observable, so this stays a total cap
+ *  rather than a stall watchdog. */
 export function webUploadTimeoutSignal(encodedBytes: number): AbortSignal | undefined {
   const mib = encodedBytes / (1024 * 1024)
   try {
-    return AbortSignal.timeout(WEB_FETCH_TIMEOUT_MS + Math.ceil(mib) * WEB_UPLOAD_MS_PER_MIB)
+    return AbortSignal.timeout(WEB_RPC_STALL_TIMEOUT_MS + Math.ceil(mib) * WEB_UPLOAD_MS_PER_MIB)
   } catch {
     return undefined
   }
@@ -335,30 +425,42 @@ function getWebApp(): unknown {
 async function webRpc(method: string, args: unknown[]): Promise<unknown> {
   const body = JSON.stringify(args)
   let res: Response
-  try {
-    res = await fetch(`/api/rpc/${encodeURIComponent(method)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body,
-      // The attachment upload is the one megabyte-body call: its bound
-      // scales with the encoded payload (the fixed bound would abort a
-      // full 32 MiB upload on a slow remote link mid-transfer).
-      signal:
-        method === WEB_ATTACHMENT_RPC ? webUploadTimeoutSignal(body.length) : webFetchTimeoutSignal(),
-    })
-  } catch (err) {
-    logger.warn(`[rpc] ${method} transport error`, err)
-    throw new Error(`RPC ${method} failed: transport unreachable`)
-  }
   let text: string
-  try {
-    text = await res.text()
-  } catch (err) {
-    // A connection drop while the response body streams is the same
-    // transport failure as a dropped fetch — the callers' generic handlers
-    // key on the wrapped shape, never on a raw TypeError.
-    logger.warn(`[rpc] ${method} transport error mid-body`, err)
-    throw new Error(`RPC ${method} failed: transport unreachable`)
+  if (method === WEB_ATTACHMENT_RPC) {
+    // The attachment upload keeps its payload-scaled TOTAL bound: request-body
+    // upload progress is not observable, so there is nothing for a stall
+    // watchdog to re-arm on (see webUploadTimeoutSignal).
+    try {
+      res = await fetch(`/api/rpc/${encodeURIComponent(method)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        signal: webUploadTimeoutSignal(body.length),
+      })
+    } catch (err) {
+      logger.warn(`[rpc] ${method} transport error`, err)
+      throw new Error(`RPC ${method} failed: transport unreachable`)
+    }
+    try {
+      text = await res.text()
+    } catch (err) {
+      // A connection drop while the response body streams is the same
+      // transport failure as a dropped fetch — the callers' generic handlers
+      // key on the wrapped shape, never on a raw TypeError.
+      logger.warn(`[rpc] ${method} transport error mid-body`, err)
+      throw new Error(`RPC ${method} failed: transport unreachable`)
+    }
+  } else {
+    try {
+      ;({ res, text } = await webFetchWithStallAbort(`/api/rpc/${encodeURIComponent(method)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      }))
+    } catch (err) {
+      logger.warn(`[rpc] ${method} transport error`, err)
+      throw new Error(`RPC ${method} failed: transport unreachable`)
+    }
   }
   let payload: unknown
   if (text !== '') {

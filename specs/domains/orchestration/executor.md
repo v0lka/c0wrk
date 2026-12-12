@@ -1,18 +1,20 @@
 # Executor
 
-> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+> **Engine ownership (ADR-142)**: c0wrk owns the execution and orchestration packages (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). They consume shared `fl1nt/agent` types.
 
 ## Role
 
-The ReAct loop primitive (Thought → Action → Observation) is a **c0wrk engine** component (forked from sp4rk, ADR-142). c0wrk does not reimplement it — `core/` launches `github.com/v0lka/c0wrk/core/executor.Executor.Run` in two roles: as the **Conductor** (top-level task owner) and as **subagents** (isolated loops launched by the `delegate` tool). The full loop semantics — circuit breakers, mutation/checklist gates, implicit-finish detection, two-stage truncation, `ToolResultCache`, `batch` interception — are documented canonically in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md).
+The ReAct loop primitive (Thought → Action → Observation) is a **c0wrk engine** component. The host in `core/` launches `github.com/v0lka/c0wrk/core/executor.Executor.Run` in two roles: as the **Conductor** (top-level task owner) and as **subagents** (isolated loops launched by the `delegate` tool). See [Engine Behavior](executor.md#engine-behavior).
 
 ## Key Files
 
 - `core/conductor.go` — Conductor entry point: builds system prompt + tool set, injects the Delegation Registry, launches an `Executor.Run` as the Conductor
-- `core/tools/delegate.go` — `delegate` tool: validates the batch and hands it to the `DelegationLauncher` in context; the subagent executors are built and launched by `conductorLauncher` (`core/conductor.go`) through `github.com/v0lka/c0wrk/core/executor.RunSubAgent`
+- `core/tools/delegate.go` — `delegate` tool: validates the batch and hands it to the `DelegationLauncher` in context; the subagent executors are built and launched by `conductorLauncher` (`core/conductor.go`) through `github.com/v0lka/c0wrk/core/subagent.RunSubAgent`
 - `core/conductor.go` — `resolveTaskTools` (group-based subagent toolset resolution: `all` | `read-only` | group-token list; the `system` group is always included — ADR-024)
 
-Engine files (`core/executor/executor.go`, `executor_run.go`, `subagent.go`, `events.go`, `github.com/v0lka/fl1nt/tools/builtins/batch.go`) are documented in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md).
+- `core/executor/executor.go`, `core/executor/executor_run.go`, `core/executor/events_emit.go` — executor configuration, loop, and event emission
+- `core/subagent/subagent.go` — subagent loop setup
+- `github.com/v0lka/fl1nt/tools/builtins/batch.go` — shared `batch` tool
 
 ## c0wrk Integration
 
@@ -20,11 +22,11 @@ Engine files (`core/executor/executor.go`, `executor_run.go`, `subagent.go`, `ev
 
 ```
 RunConductor (core/conductor.go)
-  └─ orchestration.Conductor.Run → Executor.Run(ctx, conductorTools, cm)  // owns the task
+  └─ conductor.Conductor.Run → Executor.Run(ctx, conductorTools, cm)  // owns the task
        └─ tool_call: delegate({ tasks: [...] })        // core/tools/delegate.go
             └─ conductorLauncher.Launch → runWave
                  ├─ launchAsync | runRegularBlocking | runRedelegBlocking
-                 └─ agent.RunSubAgent(ctx, ...)          // per task
+                 └─ subagent.RunSubAgent(ctx, ...)       // per task
                       └─ Executor.Run(ctx, subagentTools, cm)  // isolated ReAct loop
 ```
 
@@ -50,7 +52,7 @@ Mode-disabled tools are filtered out at selection time (`stripDisabled`): in No-
 
 The engine owns the mechanisms; c0wrk owns the wiring and the config surface:
 
-- **Per-tool-call ceiling** — `timeouts.toolCallTimeout` (seconds; default 300, `0` disables) reaches the main executor as `orchestration.ConductorConfig.ToolCallTimeout` and every subagent executor through `conductorLauncher.configureExecutor` → `Executor.SetToolCallTimeout`. An expiry ends the run with an error naming the tool that `errors.Is` matches against `agent.ErrToolTimeout` (the engine Conductor maps it to `ExecutionStatusFailed`). The same value is mirrored onto the session tool registry so a user-confirmation wait is bounded just under the ceiling instead of tripping it.
+- **Per-tool-call ceiling** — `timeouts.toolCallTimeout` (seconds; default 300, `0` disables) reaches the main executor as `conductor.ConductorConfig.ToolCallTimeout` and every subagent executor through `conductorLauncher.configureExecutor` → `Executor.SetToolCallTimeout`. An expiry ends the run with an error naming the tool that `errors.Is` matches against `agent.ErrToolTimeout` (the engine Conductor maps it to `ExecutionStatusFailed`). The same value is mirrored onto the session tool registry so a user-confirmation wait is bounded just under the ceiling instead of tripping it. MCP-sourced calls are exempt from the ceiling by tool source (`Executor.isMCPToolCall` in the executor and `Loop.isMCPToolCall` in E2S — the `meta.IsMCP` source convention): the MCP engine bounds those calls with its own budgets — the human waits (`mcp.mrtr.input_timeout`, default 15m, and `mcp.tasks.timeout`, default 30m) sit above the 300s default, while the per-leg `call_timeout` (default 60s) already sits below it and bounds ordinary legs — so without the exemption the ceiling would fail a healthy human-paced elicitation wait at minute five and make the ADR budgets unreachable at the default configuration; the ceiling keeps governing host-native tools only.
 - **Exempt set** — `timeouts.toolCallTimeoutExemptTools` replaces the ceiling's exempt tool-NAME set wholesale (`Executor.SetToolCallTimeoutExempt`); leaving it unset keeps the engine's `executor.DefaultToolCallTimeoutExemptTools()` (`ask_user`, `declare_plan`, `execute_plan`, `propose_goal`, `delegate`, `wait`, `wait_for_one`, `wait_for_all`). The three wait tools are exempt UNCONDITIONALLY: the engine's `alwaysExemptWaitTools` keeps them out of the ceiling's reach regardless of the instance set, so no explicit list — not even an explicit empty "no exemptions" list — can make `wait(seconds > toolCallTimeout)` or a settle wait outliving the ceiling trip the executor watchdog; parking the loop on a wall-clock wait (up to the tools' own 600 s clamp) is their entire purpose, and a replacement set can only ADD exemptions for a host's own long-running tools. The E2S loop carries its own deliberately non-configurable exempt set (`ask_user`, `delegate`, `wait`).
 - **Result cache and Stage-1 truncation** — one session-lifetime `agent.ToolResultCache` (TTL from `executor.tool_result_budget.cacheTTLSeconds`) is threaded as `ConductorConfig.ToolCache` and installed on subagents via `SetToolCache`; per-tool Stage-1 limits come from `toolLimits.perToolTruncation.<tool>` (`{maxLines, maxBytes}`) via `ConductorConfig.PerToolTruncation` / `SetPerToolTruncation`; the token budget rides `ConductorConfig.ToolResultBudget`.
 
@@ -68,9 +70,9 @@ When the active model profile's `loop_hardening` variant is on (master `model_pr
 - `ExecuteUnattended` keeps the hard security gates intact; the hook is purely observational.
 - CHAT mode and the goal loop are excluded; the hook only applies to the executor's edit path.
 
-## Engine Behavior (canonical in c0wrk; the sp4rk spec is historical origin)
+## Engine Behavior
 
-The following are sp4rk engine primitives, documented in [the engine executor spec](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — do not duplicate here:
+The c0wrk executor implements these loop mechanisms:
 
 - ReAct loop iteration, step limit, `HITLHandler.OnStepLimit` (AllowOnce/AllowMore/AllowAlways/Deny)
 - Circuit breakers (repeat, truncation, parse-error, schema-validation rejection, fruitless, same-tool)
@@ -85,7 +87,7 @@ The following are sp4rk engine primitives, documented in [the engine executor sp
 - Tool-call failure: the step records `IsError: true` with the failure text as its `Observation` (`agent.Step` carries no error value) and the loop continues; only a context error propagates out of the call.
 - Run failure (`Executor.Run` returns an error): the engine Conductor maps it to `ExecutionStatusFailed` (`ExecutionStatusCancelled` on context cancellation, `ExecutionStatusPaused` on `agent.ErrPaused`); `persistTaskOutcome` marks the task failed, which stays resumable.
 - Context cancelled: propagates immediately; pending async delegations are cancelled via context-tree cancellation.
-- Step limit reached without finish: `ExecutorResult.Finished` is false, which the engine Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (engine behavior): a budget-boundary deny/error that finds a guard-passed intercepted finish completes gracefully — `Finished: true` with that answer, mapped to a normal success (sp4rk [ADR-014](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/014-graceful-completion-at-budget-boundary.md); mechanics canonical in the engine executor spec § Checklist gate).
+- Step limit reached without finish: `ExecutorResult.Finished` is false, which the engine Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (engine behavior): a budget-boundary deny/error that finds a guard-passed intercepted finish completes gracefully — `Finished: true` with that answer, mapped to a normal success.
 
 ## Invariants
 
@@ -97,7 +99,6 @@ The following are sp4rk engine primitives, documented in [the engine executor sp
 
 ## Related Specs
 
-- [sp4rk executor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — canonical ReAct loop, circuit breakers, gates, truncation, caching, batch interception
 - [conductor.md](conductor.md) — Conductor (top-level Executor caller)
 - [delegation.md](delegation.md) — subagent launch via the `delegate` tool
 - [../memory/compaction.md](../memory/compaction.md) — compaction strategies

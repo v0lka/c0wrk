@@ -24,7 +24,7 @@ const executorNudge = "[System] You have tools available that can help answer th
 const executorToolCallSyntaxNudge = "[System] You printed a tool call as text in your response instead of invoking it through the tool_use block — either a fenced code block (e.g. ```bash_exec) or a JSON object (e.g. {\"answer\": \"...\"}). This is an error — tools must be called via the tool_use mechanism, not typed as text. Re-issue your tool call correctly using the tool_use block."
 
 // toolCallSyntaxRe matches a fenced code block at the start of a line whose
-// language tag looks like a sp4rk tool name (lowercase words joined by
+// language tag looks like a built-in tool name (lowercase words joined by
 // underscores, e.g. ```bash_exec, ```read_file, ```edit_file). When the model
 // enters a failure-mode where it "prints" a tool invocation as prose instead
 // of emitting a tool_use block, this pattern is a reliable signal.
@@ -36,7 +36,7 @@ var toolCallSyntaxRe = regexp.MustCompile("(?m)^\\s*```\\w+_\\w+")
 var jsonToolCallNameKeys = [...]string{"name", "tool"}
 
 // jsonToolCallArgKeys are the argument-container key names used by the common
-// tool-call JSON envelopes (sp4rk/Anthropic "arguments", sp4rk "args",
+// tool-call JSON envelopes (Anthropic "arguments", a bare "args",
 // generic "parameters"/"input"). A bare JSON object that pairs a tool-name key
 // with one of these is a printed tool call, not an answer.
 var jsonToolCallArgKeys = [...]string{"arguments", "args", "parameters", "input"}
@@ -53,7 +53,7 @@ var jsonToolCallServiceKeys = [...]string{"id", "type", "index"}
 // invocation instead of emitting a proper tool_use block. Two shapes are
 // recognized:
 //
-//   - a fenced code block whose language tag looks like a sp4rk tool name
+//   - a fenced code block whose language tag looks like a built-in tool name
 //     (e.g. ```bash_exec, ```read_file);
 //   - a JSON tool-call envelope printed as the whole response — the finish
 //     tool's arguments ({"answer": "..."}), or a name/arguments envelope
@@ -215,7 +215,7 @@ func isFenceTagByte(b byte) bool {
 		b == '_' || b == '-' || b == '+' || b == '#' || b == '.'
 }
 
-// defaultNonCacheableTools is the set of sp4rk-provided tool names whose results
+// defaultNonCacheableTools is the set of fl1nt-provided tool names whose results
 // are skipped for EAGER caching — internal meta-tools or tiny outputs where
 // caching the result up-front adds overhead with no benefit.
 //
@@ -230,7 +230,7 @@ func isFenceTagByte(b byte) bool {
 // Only small, NON-truncated non-cacheable results stay out of the cache
 // (optimization preserved).
 //
-// This set contains only tools that sp4rk itself provides. Consumers that
+// This set contains only tools that fl1nt itself provides. Consumers that
 // register additional non-cacheable tools (e.g. application-layer meta-tools
 // like delegate, declare_plan, reflect) should add them via
 // Executor.AddNonCacheableTools.
@@ -487,19 +487,8 @@ const (
 		"example of a valid call. Rebuild the call to match that schema exactly — required parameters present, " +
 		"correct names, correct JSON types, no invented parameters — or use a different tool."
 
-	// contractRejectNudgeFmt is appended to a builtin-level invalid_call
-	// observation — an ErrorKind=invalid_call result that is neither a parse
-	// failure nor a schema-validation rejection, i.e. a builtin's own
-	// argument contract rejecting the input (update_checklist's format
-	// validation, edit_file's old_string mismatch). The two shapes above own
-	// their rejection classes; every consecutive rejection of this remaining
-	// class previously produced no escalating hint at all — the model saw
-	// the same rejection text repeatedly with no escalation and no quote of
-	// what actually arrived. Mirrors the parse-error nudge: escalating
-	// count, the tool's own rejection text and the raw arguments as sent,
-	// both rune-bounded. Appended per failing call (no latch), like the
-	// schema nudge.
-	contractRejectNudgeFmt = "[System] Tool '%s' has rejected your call arguments %d times in a row " +
+	// contractRejectNudgeFmt is for builtin contract errors, not parse or schema errors.
+	contractRejectNudgeFmt = "[System] Tool '%s' has rejected your call arguments %d times " +
 		"(invalid_call: the arguments are well-formed JSON but violate the tool's own input contract).\n" +
 		"The tool's rejection: %s\n" +
 		"Raw arguments as sent (truncated to ~%d chars): %s\n" +
@@ -607,8 +596,8 @@ type Executor struct {
 	// model fixing tool A while failing tool B's contract is legitimate
 	// iteration, not one escalating streak. Legacy ErrorResult (ErrorKind "")
 	// is deliberately not counted — its class is unspecified.
-	consecutiveContractRejectTool  string
-	consecutiveContractRejectCount int
+	contractRejectTool  string
+	contractRejectCount int
 
 	// Fruitless result tracker: detect consecutive minimal-result calls
 	consecutiveFruitlessCount int
@@ -657,7 +646,7 @@ type Executor struct {
 
 	// FinishGuard is an optional callback invoked before finish is accepted.
 	// If it returns a non-nil error, finish is rejected with a nudge containing
-	// the error message. Used by the sp4rk Conductor to prevent abandoning pending
+	// the error message. Used by the Conductor to prevent abandoning pending
 	// async delegations.
 	finishGuard func(ctx context.Context) error
 
@@ -700,7 +689,10 @@ type Executor struct {
 	// stuck tool cannot block the ReAct loop indefinitely. Zero (the default)
 	// disables the bound, preserving the pre-watchdog behavior. Set via
 	// WithToolCallTimeout or SetToolCallTimeout. Tools named in
-	// toolCallTimeoutExempt are never bounded (see that field).
+	// toolCallTimeoutExempt are never bounded (see that field), and neither
+	// are MCP-sourced calls (isMCPToolCall): the MCP engine bounds those with
+	// its own budgets, and this generic ceiling's default (300s) sits below
+	// the documented 15m/30m elicitation/task budgets.
 	toolCallTimeout time.Duration
 
 	// toolCallTimeoutExempt names the tools exempt from toolCallTimeout. They
@@ -1016,7 +1008,7 @@ func (e *Executor) SetPreWarningPercent(percent int) { e.preWarningPercent = per
 
 // SetFinishGuard sets an optional callback invoked before finish is accepted.
 // If the callback returns a non-nil error, finish is rejected with a nudge
-// containing the error message. Used by the sp4rk Conductor to prevent
+// containing the error message. Used by the Conductor to prevent
 // abandoning pending async delegations.
 func (e *Executor) SetFinishGuard(fn func(ctx context.Context) error) { e.finishGuard = fn }
 
@@ -1101,6 +1093,25 @@ func (e *Executor) isToolCallTimeoutExempt(name string) bool {
 	return ok
 }
 
+// isMCPToolCall reports whether name resolves to an MCP-sourced tool (any
+// non-core source — the same convention toolResultMeta uses for
+// meta.IsMCP; the MCP gateway is the only RegisterWithSource caller, so a
+// non-core source IS an MCP tool). MCP calls are exempt from the
+// toolCallTimeout ceiling: the fl1nt engine bounds those with its own
+// budgets — the elicitation human-wait budget (mcp.mrtr.input_timeout,
+// default 15m, ADR-151) and the overall task budget (mcp.tasks.timeout,
+// default 30m, ADR-152) sit above the ceiling's default 300s, and the
+// per-leg call_timeout (default 60s) already sits below it and bounds
+// ordinary legs — so applying the ceiling would fail a healthy
+// human-paced elicitation wait at minute five and make the ADR budgets
+// unreachable at the default configuration. Pause and
+// stop stay live for these calls: only the ceiling arm is skipped, the
+// ctx.Done and pause-poll arms are not.
+func (e *Executor) isMCPToolCall(name string) bool {
+	source := e.tools.GetToolSource(name)
+	return source != "" && source != "core"
+}
+
 // copyToolNameSet returns a shallow copy of src (nil when src is empty) so a
 // per-executor set never aliases the package-level default.
 func copyToolNameSet(src map[string]struct{}) map[string]struct{} {
@@ -1168,7 +1179,7 @@ func (e *Executor) SetPerToolTruncation(cfg map[string]ToolTruncationConfig) {
 }
 
 // AddNonCacheableTools adds tool names to the set of tools whose results are
-// not cached. This extends the sp4rk-provided defaults (see defaultNonCacheableTools)
+// not cached. This extends the fl1nt-provided defaults (see defaultNonCacheableTools)
 // with consumer-specific meta-tools. Tools already in the set are no-ops.
 // Must be called before Run.
 func (e *Executor) AddNonCacheableTools(names ...string) {

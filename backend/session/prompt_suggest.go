@@ -199,7 +199,7 @@ func (m *Manager) runPromptSuggestPass(
 			"session", sessionID, "kind", string(kind), "error", err)
 		return
 	}
-	texts, err := gen.Generate(ctx, kind, core.PromptSuggestInput{Sessions: sessions})
+	texts, err := gen.Generate(ContextWithSessionID(ctx, sessionID), kind, core.PromptSuggestInput{Sessions: sessions})
 	if err != nil {
 		logger.Debug("prompt suggestion generation failed",
 			"session", sessionID, "kind", string(kind), "error", err)

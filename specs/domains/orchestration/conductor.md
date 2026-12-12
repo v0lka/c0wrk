@@ -1,6 +1,6 @@
 # Conductor
 
-> **Engine fork ([ADR-142](../../decisions/142-engine-fork-c0wrk-sp4rk.md))**: the engine cycle code — executor, router, reflector, subagent, conductor/orchestration — is forked from sp4rk into c0wrk (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). c0wrk is the canonical owner of the behavior documented here; sp4rk keeps its own engine for external consumers, so links to sp4rk specs/ADRs below are historical origin, not canonical references. The forked engine consumes the same `fl1nt/agent` types as before (ADR-141).
+> **Engine ownership (ADR-142)**: c0wrk owns the execution and orchestration packages (`core/executor`, `core/router`, `core/reflector`, `core/subagent`, `core/conductor`). They consume shared `fl1nt/agent` types.
 
 ## Role
 
@@ -71,7 +71,7 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     engine context key the finish guard reads)
 │     (lives for the duration of this Conductor run)
 │
-├─ 5. orchestration.NewConductor(cfg).Run(ctx, message, bb, availableTools,
+├─ 5. conductor.NewConductor(cfg).Run(ctx, message, bb, availableTools,
 │     events, compactionStrategy) — the engine Conductor creates and owns the
 │     single Executor.Run (cfg carries MaxSteps, the tool executor + registry,
 │     the context factory, ToolCache / PerToolTruncation, the circuit breaker,
@@ -99,7 +99,7 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     cancel_delegation (no implicit join: the model waits explicitly via
 │     wait_for_one / wait_for_all, ADR-136, or polls read_step_output)
 │
-└─ 7. Return orchestration.ExecutionResult { Output, Summary, Steps, Plan,
+└─ 7. Return conductor.ExecutionResult { Output, Summary, Steps, Plan,
       Blackboard, AttemptCount, Reflections, Status, FailedSteps }
 ```
 
@@ -109,7 +109,8 @@ The Conductor chooses how to handle a task based on its system prompt, not on a 
 
 | Signal | Guidance |
 | ------ | -------- |
-| Task is a single read/answer | Handle inline; do not call `delegate`. |
+| Task is a single read/answer | Handle inline; do not call `delegate` — unless the user `/`-mentioned subagents (see the next row). |
+| User `/`-mentioned subagents (`## Requested Subagents`) | MUST delegate the corresponding work to them via `delegate(agent: "name")`, whatever the complexity; see [router.md](router.md). |
 | Task involves multiple files or subsystems and warrants user sign-off | Call `declare_plan` with `mode: "await_approval"`, then `execute_plan` to run the steps. |
 | Declaring a plan step's dependencies | EVERY plan task MUST declare `depends_on` — list the prerequisite task ids whose output, artifacts, or decisions it consumes, or declare an explicit `[]` (empty array) for a task with no dependencies; omitting the field fails validation at declaration (a spurious edge only serializes; a missing edge runs the steps in parallel). See [ADR-069](../../decisions/069-plan-step-dependencies-mandatory.md). |
 | Plan-less task needs context optimization | Call `delegate` with one task per coherent unit of work. |
@@ -234,7 +235,7 @@ The guard is consulted in `UpdateChecklistTool.Execute` after parsing succeeds a
 - **LLM call failure** in the Conductor loop: propagated as an `Executor.Run` error; the engine Conductor maps it to `ExecutionStatusFailed` and `persistTaskOutcome` marks the task failed (still resumable).
 - **Delegation failure** (a subagent error, or `ExecutorResult.Finished` false): reported as TEXT inside the `delegate` tool result — a per-task `Status: failed` + `Error: <reason>` block plus a trailing note naming the failed ids — with `ToolResult.IsError` false and a nil tool error; the Conductor decides whether to retry, reflect, or finish. This replaces the prior outer retry loop.
 - **Context cancelled** (user pressed Stop): propagated immediately; pending async delegations are cancelled via context-tree cancellation.
-- **Conductor step limit reached without finish**: `ExecutorResult.Finished` is false, which the engine Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (engine behavior, sp4rk [ADR-014](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/014-graceful-completion-at-budget-boundary.md)): when the boundary ends on a Deny (or an `OnStepLimit` callback failure) while a checklist-gate-intercepted finish left a guard-passed answer, the executor completes gracefully — `Finished: true` with that answer as the output and the checklist auto-closed — which maps to a normal success instead of a partial (see the engine conductor spec's Error Handling and its executor spec § Checklist gate).
+- **Conductor step limit reached without finish**: `ExecutorResult.Finished` is false, which the engine Conductor maps to `ExecutionStatusPartial`; `persistTaskOutcome` leaves the task `in_progress` (resumable). Exception (see [Executor error handling](executor.md#error-handling)): when the boundary ends on a Deny (or an `OnStepLimit` callback failure) while a checklist-gate-intercepted finish left a guard-passed answer, the executor completes gracefully — `Finished: true` with that answer as the output and the checklist auto-closed — which maps to a normal success instead of a partial (see the engine conductor spec's Error Handling and its executor spec § Checklist gate).
 
 ## Invariants
 
@@ -252,8 +253,6 @@ The guard is consulted in `UpdateChecklistTool.Execute` after parsing succeeds a
 
 ## Related Specs
 
-- [engine Conductor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md) — canonical engine Conductor (single-loop task owner)
-- [sp4rk Executor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — canonical ReAct loop primitive (circuit breakers, gates, truncation)
 - [README.md](README.md) — orchestration overview
 - [delegation.md](delegation.md) — delegate tool and Delegation Registry
 - [executor.md](executor.md) — ReAct loop (the primitive the Conductor is built on)

@@ -12,7 +12,7 @@ import (
 	"github.com/v0lka/fl1nt/llm"
 )
 
-// coreAgentsUnderTest is what buildCoreAgents wires, with the concrete sp4rk
+// coreAgentsUnderTest is what buildCoreAgents wires, with the concrete c0wrk
 // consumer types the tests drive.
 type coreAgentsUnderTest struct {
 	router    *router.Router

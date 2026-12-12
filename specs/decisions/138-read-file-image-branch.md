@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The original reader, tool-result channel and image helper attributions in Context, Decision, Consequences and Alternatives are non-normative locations. The reusable reader, results and normalization primitives are in fl1nt; c0wrk still owns the vision gate and session attachment staging.
+
 ## Context
 
 c0wrk's `read_file` is the `ReadFileDocTool` wrapper (ADR-010's markitdown conversion path). Documents convert to markdown; plain text streams through the inner sp4rk reader; everything else — images included — fell through to the inner reader, which returns file bytes as text. For an image that is useless output: the model cannot see the picture, and a base64-or-binary dump pollutes the context. At the same time the pieces for doing this properly all exist:

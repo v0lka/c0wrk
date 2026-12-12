@@ -6,10 +6,7 @@ import (
 	"path"
 )
 
-// markitdownLock is the fully pinned requirements lock for the
-// markitdown[all]==0.1.9 tree (regeneration command recorded in the file
-// header; OSV-reviewed), pinning every transitive dependency at the audited
-// versions. See specs/domains/tool-manager.md.
+// markitdownLock pins the MarkItDown wheel set. See specs/domains/tool-manager.md.
 //
 //go:embed markitdown_lock.txt
 var markitdownLock string
@@ -58,6 +55,7 @@ type ToolSpec struct {
 
 	// PythonVersion is the Python version required for PythonPackage tools.
 	PythonVersion string
+	pythonPin     *pythonPin
 
 	// URLs maps platform keys to download URLs.
 	URLs map[string]string
@@ -74,28 +72,33 @@ type ToolSpec struct {
 // for vision-assisted conversion. See specs/domains/tool-manager.md.
 func ManagedTools(logger *slog.Logger) ([]ToolSpec, error) {
 	triple := PlatformTriple(logger)
+	platform := Platform()
+	python, err := markitdownPythonPin(platform)
+	if err != nil {
+		return nil, err
+	}
 	tools := []ToolSpec{
 		{
 			Name:             "uv",
-			Version:          "0.13.9",
+			Version:          "0.13.13",
 			Type:             StaticBinary,
 			Description:      "Python package and project manager (bootstrapper for markitdown)",
 			BinName:          "uv",
 			ArchiveName:      "uv-" + triple + ".tar.gz",
 			BinPathInArchive: "uv-" + triple + "/uv",
 			URLs: map[string]string{
-				"darwin-amd64":  "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-x86_64-apple-darwin.tar.gz",
-				"darwin-arm64":  "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-aarch64-apple-darwin.tar.gz",
-				"linux-amd64":   "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-x86_64-unknown-linux-musl.tar.gz",
-				"linux-arm64":   "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-aarch64-unknown-linux-gnu.tar.gz",
-				"windows-amd64": "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-x86_64-pc-windows-msvc.zip",
+				"darwin-amd64":  "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-apple-darwin.tar.gz",
+				"darwin-arm64":  "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-aarch64-apple-darwin.tar.gz",
+				"linux-amd64":   "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-musl.tar.gz",
+				"linux-arm64":   "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-aarch64-unknown-linux-gnu.tar.gz",
+				"windows-amd64": "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-pc-windows-msvc.zip",
 			},
 			Checksums: map[string]string{
-				"darwin-amd64":  "617a3211261b0fc739562f0071aa34e9739797c510208ede8e2977c30903d041",
-				"darwin-arm64":  "5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca",
-				"linux-amd64":   "58ccf5f1792b8a5a88d01bc910ea131a8b3db4a319a17ad5fad75e0845a3e271",
-				"linux-arm64":   "0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d",
-				"windows-amd64": "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb",
+				"darwin-amd64":  "3d03adbdd9f943190a6cc21042396d084f5389a2f2fdeea947616ed8f39d90f5",
+				"darwin-arm64":  "9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5",
+				"linux-amd64":   "926d1122d4033fc7ff0d710d65430d98fdb2fad1fd527ee7fb78ad244910a271",
+				"linux-arm64":   "0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e",
+				"windows-amd64": "b656d0fee47bfac6d2656743c74131b248aaadcfa7359fa0b0c05b07d8ed576a",
 			},
 		},
 		{
@@ -123,13 +126,14 @@ func ManagedTools(logger *slog.Logger) ([]ToolSpec, error) {
 		},
 		{
 			Name:             "markitdown",
-			Version:          "0.1.9",
+			Version:          "0.1.10",
 			Type:             PythonPackage,
 			Description:      "Convert various file formats to Markdown (infrastructure-only: installed via uv for the document-conversion pipeline, invoked through VenvPythonPath; never model-invokable)",
 			BinName:          "markitdown",
-			PipSpec:          "markitdown[all]==0.1.9",
+			PipSpec:          "markitdown[all]==0.1.10",
 			RequirementsLock: markitdownLock,
-			PythonVersion:    "3.12",
+			PythonVersion:    markitdownPythonVersion,
+			pythonPin:        python,
 			// PythonPackage tools use uv for bootstrap; URLs/Checksums are nil.
 			URLs:      nil,
 			Checksums: nil,
@@ -137,7 +141,6 @@ func ManagedTools(logger *slog.Logger) ([]ToolSpec, error) {
 	}
 
 	// Apply per-platform overrides where upstream naming differs from the triple.
-	platform := Platform()
 	for i := range tools {
 		tools[i].ArchiveName = archiveNameForPlatform(tools[i], platform)
 		if tools[i].BinPathInArchiveOverride != "" {

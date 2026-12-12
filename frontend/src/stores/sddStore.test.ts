@@ -27,6 +27,7 @@ function statusWith(activeId: string, ids: string[]): SpecsStatus {
     root: detected.length > 0 ? '/ws/p1/specs' : '',
     workspace: '/ws/p1',
     detected,
+    selectable_ids: ids,
     active_id: activeId,
     active: detected.find((fw) => fw.id === activeId),
     selector_needed: detected.length > 1 && activeId === '',

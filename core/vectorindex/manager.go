@@ -110,7 +110,7 @@ const (
 	incrementalFailureBreakerThreshold = 5
 )
 
-// DefaultEmbeddingBatchSize mirrors sp4rk's embedding.DefaultBatchSize — the
+// DefaultEmbeddingBatchSize mirrors embedding.DefaultBatchSize — the
 // fixed row capacity of the embedder's persistent batch ONNX session
 // (vector_index.embedding_batch_size). Assigned, not duplicated, so the two
 // can never drift.
@@ -137,7 +137,7 @@ type ManagerConfig struct {
 	BatchEmbedder BatchEmbedder         // Optional: batched document embedding; nil = legacy per-doc path via chromem
 	CloseFn       func() error          // Optional: called in Shutdown (e.g., embedder.Close)
 	// EmbedderWedged is the authoritative liveness probe of the process-wide
-	// ONNX inference thread (sp4rk embedding.Embedder.Wedged): true when a
+	// ONNX inference thread (embedding.Embedder.Wedged): true when a
 	// job has been running on that thread long enough that no healthy call
 	// could still be in flight. Shutdown consults it when the drain grace
 	// expires so the stuck-goroutine diagnosis names the actual culprit
@@ -185,7 +185,7 @@ type ManagerConfig struct {
 	IncludeSubmodules bool
 
 	// EmbeddingBatchSize is the fixed row capacity of the embedder's batch
-	// ONNX session (sp4rk embedding.EmbedderConfig.BatchSize); the embedder
+	// ONNX session (embedding.EmbedderConfig.BatchSize); the embedder
 	// is constructed by the caller (desktop startup) with the same value,
 	// and the Manager forwards it to the Service. 0 →
 	// DefaultEmbeddingBatchSize (32).
@@ -260,7 +260,8 @@ type ManagerConfig struct {
 
 // ProjectCallbacks holds callbacks for project-level indexing events.
 type ProjectCallbacks struct {
-	OnProgress ProgressCallback
+	OnProgress           ProgressCallback
+	OnSearchStatusChange func()
 	// OnStallChange is invoked on every pass-stall watchdog transition of
 	// this project's passes: Stalled=true when a pass crossed the 5-minute
 	// no-progress threshold, false when its next progress point resolved the
@@ -542,7 +543,7 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 		return nil, err
 	}
 
-	return &Manager{
+	m := &Manager{
 		service:            svc,
 		logger:             logger,
 		telemetry:          cfg.Telemetry,
@@ -563,7 +564,27 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 		excludePatterns:    cfg.ExcludePatterns,
 		includeSubmodules:  cfg.IncludeSubmodules,
 		shutdownGrace:      cfg.ShutdownGrace,
-	}, nil
+	}
+	svc.onSearchRepair = m.onSearchRepair
+	return m, nil
+}
+
+func (m *Manager) onSearchRepair(storage, workspace string, reattach bool) {
+	m.mu.RLock()
+	current := m.storageRoot == storage && m.workspacePath == workspace
+	callback := m.projectCallbacks.OnSearchStatusChange
+	m.mu.RUnlock()
+	if !current {
+		return
+	}
+	if callback != nil {
+		callback()
+	}
+	if reattach {
+		if err := m.reindex(context.Background(), storage, workspace); err != nil {
+			m.logger.Debug("vector search repair reattach skipped", "error", err)
+		}
+	}
 }
 
 // Service returns the underlying Service for search operations.
@@ -1788,46 +1809,35 @@ var errRepairNoCollection = errors.New("the snapshot view repair finished withou
 // with the indexer, so a pass always targets the project the indexer belongs
 // to. Errors when no indexer is configured yet.
 func (m *Manager) Reindex(ctx context.Context) error {
-	m.mu.RLock()
-	idx := m.indexer
-	workspacePath := m.workspacePath
-	m.mu.RUnlock()
+	return m.reindex(ctx, "", "")
+}
 
-	if idx == nil {
-		return errors.New("no indexer configured; open a project first")
-	}
-	if workspacePath == "" {
-		return errors.New("no active workspace; open a project first")
-	}
-
-	// Cancel any in-flight indexing.
+func (m *Manager) reindex(ctx context.Context, repairStorage, repairWorkspace string) error {
 	m.mu.Lock()
+	idx, workspacePath := m.indexer, m.workspacePath
+	if idx == nil || workspacePath == "" {
+		m.mu.Unlock()
+		return errors.New("no active workspace indexer; open a project first")
+	}
+	if repairStorage != "" && (m.storageRoot != repairStorage || workspacePath != repairWorkspace) {
+		m.mu.Unlock()
+		return errors.New("vector search repair was superseded")
+	}
 	if m.indexCancel != nil {
 		m.indexCancel()
-		m.indexCancel = nil
-		m.indexCtx = nil
 	}
-	m.mu.Unlock()
-
-	m.stopDebounce()
-
-	// The explicit repair is also the breaker's escape hatch: reset the
-	// incremental-failure backoff/circuit breaker so file-change arming
-	// resumes with this pass, and the pass outcome (not the stale streak)
-	// shapes the next arm.
-	m.resetIncrementalFailureState()
-
-	// Start a fresh indexing pass: a full build when the collection is empty,
-	// otherwise a validation-based reconcile of the whole workspace.
 	indexCtx, indexCancel := context.WithCancel(ctx)
-	m.mu.Lock()
 	m.indexCancel = indexCancel
 	m.indexCtx = indexCtx
 	m.mu.Unlock()
 
+	m.stopDebounce()
+	m.resetIncrementalFailureState()
+
 	// Refusal-guarded against a concurrent Shutdown's Wait (fatal WaitGroup
 	// misuse); refusal means the manager is closing and no pass may start.
 	if !m.addIndexingWork() {
+		indexCancel()
 		return errors.New("vector index manager is shutting down; reindex refused")
 	}
 	go func() {
@@ -1866,8 +1876,11 @@ func (m *Manager) Reindex(ctx context.Context) error {
 			}
 			m.notifyInitFailure(cbs, err)
 		}
+		if indexCtx.Err() != nil {
+			return
+		}
 		col := m.service.GetCollection()
-		if col == nil {
+		if col == nil || (m.service.CorpusEnabled() && !m.service.CorpusAttached()) {
 			// Nothing to reconcile into: a failed open/attach left the
 			// service without a collection. Treating that as a successful
 			// no-op is the dead end the UI cannot escape (the index reads
@@ -1892,7 +1905,7 @@ func (m *Manager) Reindex(ctx context.Context) error {
 				notifyRepairFailure(fmt.Errorf("detecting the branch for the repair: %w", brErr))
 				return
 			}
-			m.logger.Info("vector index repair: no live collection, re-attaching the snapshot view",
+			m.logger.Info("vector index repair: incomplete view, re-attaching the snapshot view",
 				"root", workspacePath, "branch", branch)
 			if attachErr := idx.AttachSnapshot(indexCtx, workspacePath, branch); attachErr != nil {
 				if context.Cause(indexCtx) != nil {

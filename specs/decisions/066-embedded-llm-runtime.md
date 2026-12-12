@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The catalog and provider-entry ownership, original fix assignment and upstream resolution in Decision are historical locations. The catalog and provider primitives live in `fl1nt/llm`; neither the provider wire selection nor the runtime metadata behavior is retired by this note. See [Embedded LLM](../domains/embedded-llm.md).
+
 ## Context
 
 c0wrk can talk to any OpenAI-compatible endpoint, but a user who wants a **local, private** model still has to install, configure and keep running a third-party server (LM Studio, Ollama, vLLM, a hand-built `llama-server`). That is the single biggest barrier to running the agent fully offline: the app itself is one download, the model host is a separate product with its own setup, its own GPU flags and its own context-window guesses.

@@ -397,7 +397,7 @@ func TestLoggingEmitter_SetCurrentStepID_NoopWhenInnerNotScopable(t *testing.T) 
 	}
 }
 
-// kindSpyEmitter is a spyEmitter whose host side implements sp4rk's optional
+// kindSpyEmitter is a spyEmitter whose host side implements fl1nt/agent's optional
 // ToolResultKindEvents seam, like backend/session.EventEmitter does.
 type kindSpyEmitter struct {
 	spyEmitter
@@ -470,7 +470,7 @@ func TestLoggingEmitter_ToolResultWithKind_DegradesToBaseCall(t *testing.T) {
 	}
 }
 
-// imagesSpyEmitter is a spyEmitter whose host side implements sp4rk's richest
+// imagesSpyEmitter is a spyEmitter whose host side implements fl1nt/agent's richest
 // result seam (ToolResultImagesEvents), like backend/session.EventEmitter.
 type imagesSpyEmitter struct {
 	spyEmitter

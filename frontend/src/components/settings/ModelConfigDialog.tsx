@@ -28,7 +28,7 @@ interface ModelConfigDialogProps {
 }
 
 // Curated dropdown option lists. The backend validates against the same sets —
-// these mirror the sp4rk llm.Family*/Protocol* constants and the NewTokenCounter
+// these mirror the fl1nt llm.Family*/Protocol* constants and the NewTokenCounter
 // switch. No free text is permitted.
 const TOKENIZER_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'approximate', label: 'Approximate (~4 chars/token)' },
@@ -65,20 +65,7 @@ const CAPABILITY_FIELDS: Array<{ key: keyof ModelCapabilities; label: string; hi
   { key: 'tool_call', label: 'Tool Calls', hint: 'Function calling support' },
 ]
 
-/**
- * Per-model Configure dialog. Lets the user override a model's context window,
- * output limit, tokenizer type, family, protocol, and capabilities. Inputs are
- * pre-filled with the currently-effective value (override value when set,
- * otherwise the built-in default), then fields with no explicit override take
- * the parsed listing metadata (listingMetadata) where it declared a value, so
- * a fetched model shows what its endpoint actually serves. The built-in
- * factory default is shown as a hint. On save, only values that differ from
- * the built-in default are persisted to config.yaml (the backend handles the
- * field-level omission); values equal to the default clear the override. The
- * leading "The same as…" block copies another registry model's built-in
- * defaults into every field (local state only — Save rules are unchanged) and
- * offers a dialog-wide reset to the current model's factory defaults.
- */
+/** Per-model override editor (see specs/domains/llm-providers.md). */
 export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, onSaved }: ModelConfigDialogProps) {
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -91,6 +78,7 @@ export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, 
   const [outputLimit, setOutputLimit] = useState<number | ''>(0)
   const [tokenizerType, setTokenizerType] = useState('')
   const [family, setFamily] = useState('')
+  // Empty inherits; any non-empty draft (including a catalog prefill) pins on Save.
   const [protocol, setProtocol] = useState('')
   const [capabilities, setCapabilities] = useState<ModelCapabilities>({
     attachment: false,
@@ -114,7 +102,7 @@ export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, 
     protocol: '',
     capabilities: { attachment: false, reasoning: false, temperature: false, tool_call: false },
   })
-  // Sorted names of the sp4rk built-in model registry, for the "The same as…"
+  // Sorted names from fl1nt's built-in model registry, for the "The same as…"
   // prefills: picking one copies that model's built-in defaults into the
   // fields. Loading is soft — a failure leaves the combobox empty without
   // blocking the rest of the dialog.
@@ -148,7 +136,7 @@ export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, 
       setOutputLimit(cfg.output_limit)
       setTokenizerType(cfg.tokenizer_type)
       setFamily(cfg.family)
-      setProtocol(cfg.protocol)
+      setProtocol(cfg.has_protocol_override || cfg.protocol !== cfg.default_protocol ? cfg.protocol : '')
       setCapabilities(cfg.capabilities)
       setDefaults({
         contextWindow: cfg.default_context_window,
@@ -159,15 +147,18 @@ export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, 
         capabilities: cfg.default_capabilities,
       })
       // Parsed listing metadata (Fetch Models) fills fields the built-in
-      // catalog doesn't know. Only where no explicit override exists —
-      // an effective value equal to the factory default is exactly that,
-      // since getModelConfig applies an override whenever one is set.
+      // catalog doesn't know. Protocol has an explicit override flag because
+      // its effective value alone cannot distinguish a pin from inheritance.
       if (listingMetadata) {
         if (cfg.context_window === cfg.default_context_window && listingMetadata.context_window > 0) {
           setContextWindow(listingMetadata.context_window)
         }
         if (cfg.output_limit === cfg.default_output_limit && listingMetadata.output_limit > 0) {
           setOutputLimit(listingMetadata.output_limit)
+        }
+        const advertisedProtocol = listingMetadata.protocol
+        if (!cfg.has_protocol_override && cfg.protocol === cfg.default_protocol && advertisedProtocol) {
+          setProtocol(advertisedProtocol)
         }
         if (listingMetadata.capabilities && capsEqual(cfg.capabilities, cfg.default_capabilities)) {
           setCapabilities(listingMetadata.capabilities)
@@ -225,7 +216,7 @@ export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, 
       setOutputLimit(cfg.default_output_limit)
       setTokenizerType(cfg.default_tokenizer_type)
       setFamily(cfg.default_family)
-      setProtocol(cfg.default_protocol)
+      setProtocol(cfg.default_protocol === defaults.protocol ? '' : cfg.default_protocol)
       setCapabilities(cfg.default_capabilities)
     } catch (err) {
       // A superseded failure is not the user's current action — stay silent.
@@ -245,7 +236,7 @@ export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, 
     setOutputLimit(defaults.outputLimit)
     setTokenizerType(defaults.tokenizerType)
     setFamily(defaults.family)
-    setProtocol(defaults.protocol)
+    setProtocol('')
     setCapabilities(defaults.capabilities)
   }
 
@@ -289,8 +280,8 @@ export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, 
         <DialogHeader>
           <DialogTitle>Configure {model}</DialogTitle>
           <DialogDescription>
-            Override the model's parameters. Values equal to the built-in default
-            are not persisted.
+            Override the model's parameters. A selected protocol is kept even
+            if it matches the built-in default. Reset it to inherit.
           </DialogDescription>
         </DialogHeader>
 
@@ -303,9 +294,8 @@ export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, 
             {/* "The same as…" — the first block: copy another registry
                 model's built-in defaults into all field groups below, or
                 reset everything to the current model's factory defaults.
-                Both are local-state operations; Save still persists only
-                values that differ from the current model's defaults. A copy
-                resolves asynchronously, so the field groups and Save stay
+                Both are local-state operations. A copy resolves
+                asynchronously, so the field groups and Save stay
                 locked while it is in flight: an edit would be silently
                 overwritten, and a Save would persist the pre-copy values and
                 close the dialog, discarding the pick. The header Reset stays
@@ -370,10 +360,19 @@ export function ModelConfigDialog({ model, open, onOpenChange, listingMetadata, 
             <SelectField
               label="Protocol"
               value={protocol}
-              options={PROTOCOL_OPTIONS}
+              options={[
+                {
+                  value: '',
+                  label: defaults.protocol
+                    ? `Inherit — ${PROTOCOL_OPTIONS.find((option) => option.value === defaults.protocol)?.label ?? defaults.protocol}`
+                    : 'Inherit',
+                },
+                ...PROTOCOL_OPTIONS,
+              ]}
               onChange={setProtocol}
               defaultValue={defaults.protocol}
-              onReset={() => setProtocol(defaults.protocol)}
+              isDefault={protocol === ''}
+              onReset={() => setProtocol('')}
               disabled={saving || applyingDefaults}
             />
             <CapabilitiesField
@@ -458,11 +457,11 @@ interface SelectFieldProps {
   defaultValue: string
   onReset: () => void
   disabled?: boolean
+  isDefault?: boolean
 }
 
 /** A dropdown select field with default hint and reset-to-default action. */
-function SelectField({ label, value, options, onChange, defaultValue, onReset, disabled }: SelectFieldProps) {
-  const isDefault = value === defaultValue
+function SelectField({ label, value, options, onChange, defaultValue, onReset, disabled, isDefault = value === defaultValue }: SelectFieldProps) {
   const defaultLabel = options.find((o) => o.value === defaultValue)?.label ?? defaultValue
   return (
     <div className="space-y-1.5">

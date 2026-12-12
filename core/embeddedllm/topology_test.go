@@ -1176,7 +1176,7 @@ func TestTopologySourceDoesNoPathContainment(t *testing.T) {
 
 	for _, banned := range []string{"strings.HasPrefix", "filepath.Rel", "filepath.Join", `"../"`} {
 		if strings.Contains(content, banned) {
-			t.Errorf("topology.go contains %s; path construction and containment belong to the centralized path API (backend/config/paths.go, sp4rk/pathutil)",
+			t.Errorf("topology.go contains %s; path construction and containment belong to the centralized path API (backend/config/paths.go, fl1nt/pathutil)",
 				banned)
 		}
 	}

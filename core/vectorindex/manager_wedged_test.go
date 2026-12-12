@@ -117,7 +117,7 @@ func newWedgedHarness(t *testing.T, probe func() bool) *wedgedHarness {
 
 // TestShutdownDiagnosesWedgedEmbedder pins the authoritative-diagnosis half
 // of the drain contract: when the drain grace expires AND the ONNX-thread
-// probe (sp4rk Embedder.Wedged, backed by the runner worker's per-job
+// probe (embedding.Embedder.Wedged, backed by the runner worker's per-job
 // heartbeat) says the thread is wedged, Shutdown logs the explicit wedge
 // diagnosis beside the generic grace warning. The probe owns its wedge
 // bound — the healthy-inference envelope, never the drain grace — so this

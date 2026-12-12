@@ -16,7 +16,7 @@ import (
 )
 
 // ShellCommandPlaceholder marks the argv element replaced by the agent's
-// command text. Must match sp4rk's tools.ShellCommandPlaceholder — c0wrk
+// command text. Must match fl1nt/tools.ShellCommandPlaceholder — c0wrk
 // spells it locally because backend/config never imports the engine.
 const ShellCommandPlaceholder = "{command}"
 

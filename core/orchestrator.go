@@ -161,8 +161,8 @@ type OrchestratorConfig struct {
 	ToolCallTimeout time.Duration
 
 	// ToolCallTimeoutExemptTools replaces the ceiling's exempt set wholesale
-	// (nil keeps sp4rk's default; threaded via SetToolCallTimeoutExempt).
-	// The three wait tools are exempt unconditionally regardless (sp4rk's
+	// (nil keeps fl1nt/agent's default; threaded via SetToolCallTimeoutExempt).
+	// The three wait tools are exempt unconditionally regardless (fl1nt/agent's
 	// alwaysExemptWaitTools): a replacement can only add exemptions, never
 	// remove the waits'.
 	ToolCallTimeoutExemptTools []string
@@ -309,7 +309,7 @@ type ContextManagerFactory func(systemPrompt string, modelMeta llm.ModelMetadata
 type BlackboardFactory func(taskID string) conductor.Blackboard
 
 // Orchestrator coordinates the agent's reasoning cycle: c0wrk-specific concerns
-// (routing, PersistentBlackboard, history) around the sp4rk Plan&Execute engine.
+// (routing, PersistentBlackboard, history) around the c0wrk Plan&Execute engine.
 type Orchestrator struct {
 	router        *router.Router
 	llm           agent.LLMCaller
@@ -2690,7 +2690,7 @@ const delegateToolName = "delegate"
 
 // delegationLifecycleToolNames is the turn-scoped guarantee set for an explicit
 // subagent request: the launch tool plus every tool its own result and the
-// sp4rk finish guard name — cancel_delegation, the two delegation-settle waits
+// finish guard names — cancel_delegation, the two delegation-settle waits
 // and the step-store reader (the fallback the guard names when the waits are
 // stripped by `wait_tools: false`, which the strip still overrides). A
 // `## Requested Subagents` directive must never reference a tool the narrowed

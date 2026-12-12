@@ -6,6 +6,8 @@ Accepted — amended by [ADR-100](./100-blocking-first-run-tool-install.md), whi
 
 Amends [ADR-010](./010-tool-manager.md): every ADR-010 decision remains in force except decision point 8 (fatal modal on tool-install failure), which this ADR replaces.
 
+> **Historical scope (2026-12-06):** The old downloader boundary named in Consequences is provenance only. The scheduling and failure-handling amendment above still applies.
+
 ## Context
 
 Startup of a desktop app must not require network access. Users work offline or behind restricted networks where GitHub Releases and PyPI may be unreachable or black-holed. ADR-010's failure handling (point 8) showed a fatal Exit modal and quit the app whenever `EnsureCriticalTools` could not install a managed tool — making the whole application unusable offline, including on machines where the tools were already installed or downloadable from the local cache. The hard requirement is the opposite: the app must start correctly and fully in autonomous mode; there are no conscious tradeoffs here.

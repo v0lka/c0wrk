@@ -100,7 +100,7 @@ specs/
 └── decisions/                      Architecture Decision Records (NNN-slug.md; full list in INDEX.md)
     ├── _template.md
     ├── 001-single-module.md
-    ├── 002-sp4rk-isolation.md
+    ├── 003-cgo-free-sqlite.md
     ├── ...
     └── 133-ask-user-option-descriptions.md
 ```

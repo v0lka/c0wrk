@@ -213,8 +213,9 @@ type Root struct {
 // existence-only tree signal that orders the recognised frameworks for default
 // selection; they never make a framework visible on their own.
 type Detect struct {
-	Markers []string `yaml:"markers,omitempty"` // workspace-relative probe files; any present matches
-	Skills  Skills   `yaml:"skills,omitempty"`  // skill-directory probe
+	Markers   []string   `yaml:"markers,omitempty"`   // workspace-relative probe files; any present matches
+	Skills    Skills     `yaml:"skills,omitempty"`    // skill-directory probe
+	Signature *Signature `yaml:"signature,omitempty"` // independent format evidence
 }
 
 // Skills detects a framework through the agent skills its `init` installs.
@@ -450,6 +451,7 @@ func rootPathsOverlap(a, b string) bool {
 
 func (f *Framework) validateDetect(fail func(string, string, ...any)) {
 	d := &f.Detect
+	d.Signature.validate(fail)
 	// A definition with no skill list can never be recognised (D8), so it could
 	// never become visible or active: markers and roots only order frameworks
 	// that already passed the skill test. Accepting it would be a load-time trap.

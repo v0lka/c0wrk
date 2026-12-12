@@ -14,7 +14,7 @@ import (
 // mechanics and verdict contract — the 30 s whole-probe budget, sustained
 // inference during sampling, the bounded readings with a 25% threshold, and
 // the rule that every failure shape is unverified, never "cpu" — are owned by
-// sp4rk's embedding.VerifyOpenVINOExecution. See
+// embedding.VerifyOpenVINOExecution. See
 // specs/decisions/089-openvino-embedding-flavor.md and
 // specs/domains/workspace.md (OpenVINO flavor).
 //

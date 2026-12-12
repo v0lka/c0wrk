@@ -356,6 +356,8 @@ type ProviderModelsResponse struct {
 type ModelMetadataInfo struct {
 	ContextWindow int `json:"context_window"`
 	OutputLimit   int `json:"output_limit"`
+	// Protocol is the OpenCode Go catalog hint (specs/domains/llm-providers.md).
+	Protocol string `json:"protocol,omitempty"`
 	// Capabilities mirrors the listing's declared modalities; nil when the
 	// declaration is partial (the UI must not assert unsupported features).
 	Capabilities *llm.ModelCapabilities `json:"capabilities,omitempty"`
@@ -395,12 +397,12 @@ type ModelConfigResponse struct {
 	DefaultProtocol      string                `json:"default_protocol"`
 	DefaultCapabilities  llm.ModelCapabilities `json:"default_capabilities"`
 	HasOverride          bool                  `json:"has_override"`
+	HasProtocolOverride  bool                  `json:"has_protocol_override,omitempty"`
 }
 
-// ModelConfigRequest holds per-model overrides; only fields differing from
-// the built-in default are stored (entry removed when everything matches).
-// ""/nil string and capability fields mean "inherit" — a matching value
-// records no override entry.
+// ModelConfigRequest holds per-model settings from the Configure dialog.
+// Protocol is explicit whenever non-empty; "" means inherit.
+// See specs/domains/llm-providers.md.
 type ModelConfigRequest struct {
 	ContextWindow int                    `json:"context_window"`
 	OutputLimit   int                    `json:"output_limit"`
@@ -687,7 +689,7 @@ type ToolInfo struct {
 // VectorEmbedderInfo carries the embedder's execution-provider facts from
 // the one-shot background init (ADR-045/089/090), written once — then
 // mutated only by ApplyVectorProviderDegrade, when the "auto" embedder
-// degrades to the CPU provider at runtime (sp4rk ADR-011).
+// degrades to the CPU provider at runtime.
 type VectorEmbedderInfo struct {
 	// EffectiveProvider is what inference runs on ("cpu" | "cuda" |
 	// "openvino") — "auto" is resolved at creation, never leaks here.
@@ -697,14 +699,13 @@ type VectorEmbedderInfo struct {
 	// RequestedProvider is the config value; it diverges from
 	// EffectiveProvider for every "auto" request (always resolved), for an
 	// explicit provider's init-time CPU fallback, and after a runtime
-	// hardware→CPU slide (sp4rk ADR-011) — those last two are what set
+	// hardware→CPU slide — those last two are what set
 	// FallbackReason.
 	RequestedProvider string
 
 	// FallbackReason is the cause of the requested→effective divergence:
 	// the init-failure text of an explicit cuda/openvino→cpu degradation,
-	// or the last inference-failure text after a runtime slide (the
-	// "auto" degradation itself stays WARN-logged at the sp4rk layer).
+	// or the last inference-failure text after a runtime slide.
 	FallbackReason string
 
 	// CUDAVerified is the nvidia-smi verdict; nil when the probe did not
@@ -733,14 +734,15 @@ func (i VectorEmbedderInfo) IsZero() bool {
 
 // VectorIndexStatus describes the current state of the vector index for the frontend.
 type VectorIndexStatus struct {
-	State        string   `json:"state"`
-	Progress     float64  `json:"progress"`
-	FilesIndexed int      `json:"files_indexed"`
-	TotalFiles   int      `json:"total_files"`
-	CurrentFile  string   `json:"current_file"`
-	Branch       string   `json:"branch"`
-	Phase        string   `json:"phase"`   // "both" | "embedding" | "lexical" | "open" (the ADR-064 pre-open `loading` state)
-	Indices      []string `json:"indices"` // e.g. ["vector", "lexical"
+	FocusGeneration uint64   `json:"focus_generation,omitempty"`
+	State           string   `json:"state"`
+	Progress        float64  `json:"progress"`
+	FilesIndexed    int      `json:"files_indexed"`
+	TotalFiles      int      `json:"total_files"`
+	CurrentFile     string   `json:"current_file"`
+	Branch          string   `json:"branch"`
+	Phase           string   `json:"phase"`   // "both" | "embedding" | "lexical" | "open" (the ADR-064 pre-open `loading` state)
+	Indices         []string `json:"indices"` // e.g. ["vector", "lexical"
 
 	// Legs is the search-path DEGRADE fuse state (ADR-140): the disabled
 	// lexical search legs of the focus root with the human-readable damage
@@ -930,7 +932,7 @@ type SkillDescriptorDTO struct {
 // AgentDescriptorDTO is a lightweight Subagent Profile descriptor for the
 // /-autocomplete (ADR-076: `#` is no longer a trigger). Mirrors
 // SkillDescriptorDTO. Model carries the profile's `model:` frontmatter
-// override (sp4rk AgentDescriptor.Model) so the roster and SubAgentBlock can
+// override (fl1nt/agents AgentDescriptor.Model) so the roster and SubAgentBlock can
 // badge the forced model; empty when the profile pins none.
 type AgentDescriptorDTO struct {
 	Name        string `json:"name"`

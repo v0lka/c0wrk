@@ -10,7 +10,7 @@ c0wrk registers fl1nt's built-in tools plus the c0wrk-specific `ask_user` tool a
 - `core/tools/shelltool_unix.go` / `core/tools/shelltool_windows.go` — build-tag split for the shell-exec tool constructor (`builtins.NewBashExecToolWithInvocation` on Unix, `builtins.NewPoshExecToolWithInvocation` on Windows); fl1nt's `bash.go`/`posh.go` are mutually exclusive per OS
 - `core/tools/read_file_doc.go` — c0wrk `ReadFileDocTool` wrapper over fl1nt `ReadFileTool` that converts document formats (pdf, docx, pptx, xlsx, odt, html, htm) to markdown via `core/markitdown`; implements fl1nt's `ContentBackedReader` so converted results are content-backed cached
 - `core/tools/read_file_image.go` — the image branch of the same wrapper (png, jpg, jpeg, gif, webp): normalization via fl1nt's shared imageutil, the session images store (`WithImagesDir`/`ImagesDirFrom` context carrier), and the per-call vision gate over the markitdown vision resolver (ADR-138)
-- `core/tools/askuser.go` / `core/tools/askuser_types.go` — c0wrk-specific `ask_user` tool + AskUser request/response types (moved out of sp4rk per ADR-011)
+- `core/tools/askuser.go` / `core/tools/askuser_types.go` — c0wrk-specific `ask_user` tool + AskUser request/response types
 - `core/toolmanager/` — manages external binaries (`rg`, `uv`, `markitdown`), auto-downloaded on first run to `~/.c0wrk/tools/bin/`, PATH-prepended at startup (ADR-010)
 
 Engine files (`github.com/v0lka/fl1nt/tools/builtins/*.go`, including `file_reader.go`, `ripgrep.go`, `tool_result_read.go`, `websearch/`, `batch.go`, `checklist.go`, `coherence_format.go`) are documented in [the fl1nt builtins spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/builtins.md).
@@ -118,7 +118,7 @@ Note: `read_skill_resource` is registered separately in `NewOrchestratorBuilder`
 
 ## `ask_user` (c0wrk-specific)
 
-The `ask_user` tool and its UI types (`AskUserFunc`, `AskUserRequest`, `AskUserResponse`, `AskUserQuestion`, `AskUserAnswer`, `AskUserOption`) live in `core/tools/` — they were moved out of sp4rk per ADR-011 because they are host-application UI concerns. The tool is registered only when an `ask_user` func is provided.
+The `ask_user` tool and its UI types (`AskUserFunc`, `AskUserRequest`, `AskUserResponse`, `AskUserQuestion`, `AskUserAnswer`, `AskUserOption`) live in `core/tools/` — c0wrk owns these host-application UI concerns. The tool is registered only when an `ask_user` func is provided.
 
 Each option has a `label`, a `value`, and an optional display-only `description`. The question-level `recommended` array contains the values of recommended options. The closed option schema rejects misplaced `recommended` keys during pre-dispatch validation. See [ADR-133](../../decisions/133-ask-user-option-descriptions.md) and [ADR-135](../../decisions/135-ask-user-responses-schema.md).
 
@@ -204,6 +204,12 @@ Image files — png, jpg, jpeg, gif, webp (case-insensitive extension match) —
 - **Result shape.** `ToolResult{Content, Images}` — the caption names the source file, source dimensions, normalized media type and the stored path; the image block rides the `Images` channel (it is NOT written to the executor's textual `ToolResultCache` — replay of the content-backed entry reproduces the caption text only). `IsContentBacked` returns true for image extensions: the caption caches in memory like converted markdown.
 - **Line-range parameters** are ignored for images (the image is returned whole) with an explicit note in the caption; malformed ranges (negative, inverted) keep the inner tool's `invalid_call` class (ADR-137). Every failure past path resolution is execution-class (zero `ErrorKind`): missing file, oversize payload, undecodable/mismatched payload, store failures.
 
+## Web Fetch Proxy and SSRF (`web_fetch`)
+
+`web_fetch` allows a loopback TCP connection only when the enabled `proxy` configuration selects that exact endpoint for the request. A direct route (including `proxy.bypass_list`) retains the private/reserved IP dial-time block. Environment proxy settings do not grant the exception.
+
+Before forwarding any request to a proxy, `web_fetch` checks that the destination IP or every address returned by local DNS is outside private/reserved ranges. Unverifiable destinations are refused. Redirect targets remain subject to the redirect guard and, if forwarded, the same proxy destination check. The trusted proxy must also block private/reserved destinations at its own egress: the client cannot validate the IP the proxy actually dials.
+
 ## Web Search Base-URL Validation (`web_search`)
 
 `search.base_url` is validated in two gates against two forms of the value:
@@ -236,7 +242,7 @@ Non-truncation tool limits:
 | `ShellBlocklist`             | shell-exec (`bash_exec`/`posh_exec`) | [] (user-authored regex patterns, empty by default — ADR-052) |
 | `WebSearchLimits.MaxResults` | web_search                | 5                   |
 | `GlobLimits` (`toolLimits.globMaxEntries` / `globMaxResults`, `timeouts.globTimeout`) | `glob` walk bounds (entries / results / wall-clock) | 500000 / 10000 / 30s (each `0` = disabled) |
-| `ToolCallTimeout` (`timeouts.toolCallTimeout`) | per-tool-call ceiling, applied to the main, every subagent, and the E2S executor | 300s (`0` = disabled) |
+| `ToolCallTimeout` (`timeouts.toolCallTimeout`) | per-tool-call ceiling, applied to the main, every subagent, and the E2S executor (MCP-sourced calls are exempt by tool source — the MCP engine's own per-leg/elicitation/task budgets bound them; see [mcp-gateway.md](mcp-gateway.md)) | 300s (`0` = disabled) |
 
 The per-tool-call ceiling bounds a single tool call's **execution**. A
 user-confirmation wait (the `user_confirm` group policy gate, which blocks

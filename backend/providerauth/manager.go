@@ -108,7 +108,7 @@ type TokenManager struct {
 	refreshSeq     uint64
 }
 
-// Compile-time assertion that TokenManager satisfies sp4rk's TokenSource.
+// Compile-time assertion that TokenManager satisfies fl1nt/llm's TokenSource.
 var _ llm.TokenSource = (*TokenManager)(nil)
 
 // NewTokenManager builds a manager and loads any persisted credentials.
@@ -658,7 +658,7 @@ func (m *TokenManager) refreshEpoch(ctx context.Context, gen uint64, refreshToke
 	return nil
 }
 
-// llmTokenLocked maps the internal token set to the sp4rk wire type. Caller
+// llmTokenLocked maps the internal token set to the fl1nt/llm wire type. Caller
 // holds m.mu.
 func (m *TokenManager) bearerTokenLocked() llm.BearerToken {
 	bt := llm.BearerToken{

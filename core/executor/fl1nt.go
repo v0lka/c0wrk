@@ -16,10 +16,8 @@ import (
 // bindings, the finish tool, the checklist parser, grouped tool-list
 // formatting, defaults, the pause/timeout sentinels, and the tool-call
 // watchdog's declarative exempt sets. The aliases and re-exports below
-// preserve the historical agent.* spellings for the engine and hosts — in
-// the sp4rk copy this was a temporary strangler bridge; in the c0wrk fork
-// (ADR-142) it is the package's permanent fl1nt type layer: the engine
-// code keeps consuming the fl1nt types through these spellings.
+// give the engine and its hosts the same type identities as fl1nt/agent.
+// See ADR-142 for the engine and shared-type boundary.
 
 // --- types.go (Step model surface, executor-facing interfaces) ---
 

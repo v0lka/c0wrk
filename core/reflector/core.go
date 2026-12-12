@@ -6,7 +6,7 @@ import (
 )
 
 // NewCore wires the Reflector with the c0wrk reflection system prompt
-// (specs/contracts/core-sp4rk.md). Merged from the former
+// (specs/contracts/core-fl1nt.md). Merged from the former
 // core/reflector_adapter.go (ADR-142).
 func NewCore(caller agent.LLMCaller) *Reflector {
 	return New(caller, Config{

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
@@ -7,6 +7,9 @@ import { GoalVerdictBlock } from './GoalVerdictBlock'
 import type { ChatMessageUI, DisplayItem } from '@/types/messages'
 import type { ChatMessage } from '@/types/models'
 import { chatMessageToUI, groupMessages } from '@/lib/chatUtils'
+
+const openFile = vi.hoisted(() => vi.fn())
+vi.mock('@/stores/fileViewerStore', () => ({ useFileViewerStore: { getState: () => ({ openFile }) } }))
 
 type GoalVerdictItem = Extract<DisplayItem, { kind: 'goal_verdict' }>
 
@@ -27,6 +30,20 @@ function makeItem(over: Partial<Omit<GoalVerdictItem, 'kind' | 'message'>> = {})
     reason: 'the build is red',
     ...over,
   }
+}
+
+function restoreVerdict(payload: object, content: string): GoalVerdictItem {
+  const row: ChatMessage = {
+    id: 7,
+    session_id: 'sess-1',
+    role: 'goal_verdict',
+    content,
+    metadata: Array.from(new TextEncoder().encode(JSON.stringify(payload))),
+    created_at: '2026-01-01T00:00:00Z',
+  }
+  const item = groupMessages([chatMessageToUI(row)]).items.find((it) => it.kind === 'goal_verdict')
+  if (!item) throw new Error('Expected a restored verdict')
+  return item
 }
 
 describe('GoalVerdictBlock', () => {
@@ -65,7 +82,7 @@ describe('GoalVerdictBlock', () => {
     expect(cls).not.toContain('text-warning')
     const text = container.textContent ?? ''
     expect(text).toContain('Verifier verdict')
-    expect(text).toContain('not_met')
+    expect(text).toContain('Not met')
     expect(text).toContain('attempt 2')
     expect(text).toContain('the build is red')
   })
@@ -77,43 +94,81 @@ describe('GoalVerdictBlock', () => {
     expect(cls).toContain('text-warning')
     expect(cls).not.toContain('text-destructive')
     const text = container.textContent ?? ''
-    expect(text).toContain('blocked')
+    expect(text).toContain('Blocked')
     expect(text).toContain('attempt 2')
     expect(text).toContain('contradictory criteria')
   })
 
-  it('renders file evidence as a clickable link and other evidence as an inline ref', () => {
+  it('keeps the full reason visible as plain text above collapsed evidence', () => {
+    const reason = `The build failed.\n<em>${'long'.repeat(200)}</em>`
+    render(makeItem({ reason, evidence: [{ type: 'command', ref: 'go build ./...', summary: 'fails' }] }))
+    const toggle = container.querySelector('button[aria-expanded]')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.textContent).toBe('Evidence (1)')
+    expect(toggle.parentElement?.previousElementSibling?.textContent).toBe(reason)
+    expect(container.querySelector('ul')?.hidden).toBe(true)
+    expect(container.querySelector('em')).toBeNull()
+  })
+
+  it('opens and closes evidence on click, with summaries above full references and an active FileLink', () => {
+    const path = `core/${'long'.repeat(200)}.go`
+    const command = `go build ${'long'.repeat(200)}`
+    openFile.mockClear()
     render(makeItem({
       evidence: [
-        { type: 'file', ref: 'core/x.go', summary: 'the failing file' },
-        { type: 'command', ref: 'go build ./...', summary: 'fails' },
+        { type: 'file', ref: path, summary: 'the failing file' },
+        { type: 'command', ref: command, summary: 'fails' },
       ],
     }))
-    // File-typed evidence renders the FileLink affordance (title carries the
-    // full path) with the summary appended.
-    const fileLink = container.querySelector('span[title="core/x.go"]')
-    expect(fileLink).not.toBeNull()
-    expect(fileLink!.textContent).toContain('x.go')
-    // Non-file evidence renders the ref in a code element.
-    const code = container.querySelector('code')
-    expect(code?.textContent).toContain('go build ./...')
-    const text = container.textContent ?? ''
-    expect(text).toContain('the failing file')
-    expect(text).toContain('fails')
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+    const list = container.querySelector('ul')!
+    expect(toggle.textContent).toBe('Evidence (2)')
+    expect(toggle.getAttribute('aria-controls')).toBe(list.id)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(list.hidden).toBe(true)
+    act(() => { toggle.click() })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(list.hidden).toBe(false)
+
+    const [file, build] = list.querySelectorAll('li')
+    if (!file || !build) throw new Error('Expected both evidence entries')
+    const fileLink = file.querySelector<HTMLElement>('[role="button"]')!
+    expect(file.firstElementChild?.textContent).toBe('the failing file')
+    expect(file.firstElementChild?.nextElementSibling).toBe(fileLink)
+    expect(fileLink.textContent).toBe(path)
+    expect(build.firstElementChild?.textContent).toBe('fails')
+    expect(build.firstElementChild?.nextElementSibling).toBe(build.querySelector('code'))
+    expect(build.querySelector('code')?.textContent).toBe(command)
+    fileLink.click()
+    fileLink.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(openFile.mock.calls).toEqual([[path], [path]])
+
+    act(() => { toggle.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })) })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(list.hidden).toBe(true)
+    act(() => { toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(list.hidden).toBe(false)
   })
 
-  it('omits the evidence list when the verdict carried no evidence', () => {
-    render(makeItem({ evidence: undefined }))
-    expect(container.querySelector('span[title]')).toBeNull()
-    expect(container.querySelector('code')).toBeNull()
+  it.each([{ evidence: undefined }, { evidence: [] }])('omits the evidence section for $evidence', ({ evidence }) => {
+    render(makeItem({ evidence }))
+    expect(container.querySelector('button[aria-expanded]')).toBeNull()
+    expect(container.querySelector('ul')).toBeNull()
   })
 
-  it('falls back to the message content when the structured reason is empty', () => {
-    // A legacy row whose metadata lacks `reason` still shows the finding —
-    // reconstructContent prefers the metadata `text` (the full verdict
-    // message) for the row content.
-    render(makeItem({ reason: '' }))
-    expect(container.textContent).toContain('The independent verifier rejected attempt 2: the build is red.')
+  it.each(['missing', 'empty'])('restores the full legacy message when the structured reason is %s', (reasonState) => {
+    const text = 'The independent verifier rejected attempt 2: the build is red.\nAddress the findings before the next finish.'
+    const payload = {
+      kind: 'goal_verdict', verdict: 'not_met', attempt: 2, text,
+      ...(reasonState === 'empty' ? { reason: '' } : {}),
+    }
+    render(restoreVerdict(payload, JSON.stringify(payload)))
+
+    expect(container.textContent).toContain('Not met')
+    expect(container.textContent).toContain('attempt 2')
+    expect(container.querySelector('p')?.textContent).toBe(text)
+    expect(container.querySelector('button[aria-expanded]')).toBeNull()
   })
 
   it('uses the standard card chrome per verdict tone', () => {
@@ -151,28 +206,22 @@ describe('GoalVerdictBlock', () => {
       evidence: [{ type: 'file', ref: 'core/x.go', summary: 'the failing file' }],
       text: 'The independent verifier rejected attempt 2: the build is red.',
     }
-    const json = JSON.stringify(payload)
-    const persisted: ChatMessage = {
-      id: 7,
-      session_id: 'sess-1',
-      role: 'goal_verdict',
-      content: payload.text,
-      metadata: Array.from(new TextEncoder().encode(json)),
-      created_at: '2026-01-01T00:00:00Z',
-    }
-    const ui = chatMessageToUI(persisted)
-    const grouped = groupMessages([ui])
-    const item = grouped.items.find((it) => it.kind === 'goal_verdict') as GoalVerdictItem | undefined
-    expect(item).toBeDefined()
-    render(item!)
+    render(restoreVerdict(payload, payload.text))
 
     const cls = svgClasses()[0] ?? ''
     expect(cls).toContain('lucide-shield-x')
     expect(cls).toContain('text-destructive')
     const text = container.textContent ?? ''
-    expect(text).toContain('not_met')
+    expect(text).toContain('Not met')
     expect(text).toContain('attempt 2')
-    expect(text).toContain('the build is red')
-    expect(container.querySelector('span[title="core/x.go"]')).not.toBeNull()
+    expect(container.querySelector('p')?.textContent).toBe(payload.reason)
+    const list = container.querySelector('ul')!
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
+    expect(list.hidden).toBe(true)
+    expect(toggle.textContent).toBe('Evidence (1)')
+    act(() => { toggle.click() })
+    expect(list.hidden).toBe(false)
+    expect(Array.from(list.querySelector('li')!.children, (el) => el.textContent))
+      .toEqual(['the failing file', 'core/x.go'])
   })
 })

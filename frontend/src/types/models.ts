@@ -383,6 +383,7 @@ export interface VectorIndexStatus {
   progress: number
   files_indexed: number
   total_files: number
+  focus_generation?: number
   current_file?: string
   branch?: string
   /**
@@ -393,6 +394,12 @@ export interface VectorIndexStatus {
    */
   phase?: IndexPhase | ''
   indices?: string[]
+  legs?: {
+    OverlayDisabled: boolean
+    OverlayReason: string
+    CorpusDisabled: boolean
+    CorpusReason: string
+  }
   /**
    * §5 disk ledger (ADR-104): the store-tree byte accounting snapshot for
    * the manager's physical store — populated by the hygiene pass, omitted
@@ -404,7 +411,7 @@ export interface VectorIndexStatus {
    * "cpu", "cuda" or "openvino" — never "auto" ("auto" is resolved once,
    * at embedder creation; the winner is reported here). Absent when no
    * embedder exists (model files missing or creation failed). Also updated
-   * by a runtime degradation (sp4rk ADR-011): an "auto" embedder that came
+   * by a runtime degradation in c0wrk's embedder: an "auto" embedder that came
    * up on "cuda"/"openvino" and started failing mid-flight slides to "cpu"
    * for the rest of the embedder's life, and this field follows. Comparing
    * it with requested_execution_provider classifies the outcome: an
@@ -419,8 +426,8 @@ export interface VectorIndexStatus {
    * with. Diverges from execution_provider for every "auto" request (auto
    * is resolved to the winner), for an explicit "cuda" or "openvino"
    * degrading to CPU after init failure (WARN + toast), and after a
-   * runtime degradation of an "auto" embedder's hardware winner (sp4rk
-   * ADR-011) — only the explicit-provider cases are fallbacks.
+   * runtime degradation of an "auto" embedder's hardware winner. Only
+   * the explicit-provider cases are fallbacks.
    */
   requested_execution_provider?: string
   /**
@@ -448,12 +455,10 @@ export interface VectorIndexStatus {
   /**
    * Why the effective provider deviates from the requested one: the
    * init-failure text of an explicit-provider fallback, or the runtime
-   * inference-failure cause after a mid-flight hardware→CPU degradation
-   * (sp4rk ADR-011). On the auto→cpu pair a non-empty reason is the
-   * runtime-slide marker (the init-time ladder loss carries none — the
-   * two are rendered differently). Absent/empty when the requested
-   * provider was honored (an "auto" init-time degradation is WARN-logged
-   * at the sp4rk layer and carries no reason here).
+   * inference-failure cause after a mid-flight hardware→CPU degradation.
+   * On the auto→cpu pair a non-empty reason marks a runtime slide. An
+   * "auto" init-time degradation is WARN-logged by the c0wrk embedder and
+   * carries no reason here. Also absent/empty when the provider was honored.
    */
   provider_fallback_reason?: string
   /**
@@ -525,7 +530,7 @@ export interface VectorIndexDiagnosticsDump {
 /**
  * One GPU visible to a driver stack, for the vector-index settings UI
  * (populating the execution-provider device picker). Mirrors the backend's
- * GPUDeviceResponse (which mirrors sp4rk's embedding.GPUDevice): `index`
+ * GPUDeviceResponse (from c0wrk's embedding.GPUDevice): `index`
  * is the driver-assigned ordinal ("0" is the primary GPU — the ONNX device
  * index used by vector_index.device_id); `name` is the informational
  * product name ("NVIDIA GeForce RTX 5060 Ti", "Intel(R) Graphics (ARL)").
@@ -647,7 +652,7 @@ export interface SkillDescriptor {
 export interface AgentDescriptor {
   name: string
   description: string
-  /** The profile's `model:` frontmatter override (sp4rk AgentDescriptor.Model).
+  /** The profile's `model:` frontmatter override (fl1nt AgentDescriptor.Model).
    *  Absent/empty when the profile pins none — the roster and the SubAgentBlock
    *  badge render it only when present. */
   model?: string
@@ -950,6 +955,7 @@ export interface ListProviderModelsRequest {
 export interface ModelMetadataInfo {
   context_window: number
   output_limit: number
+  protocol?: 'chat_completions' | 'responses'
   /** Present only when the listing declared a complete modality set; the
    *  detector emits nil on partial declarations (inherit instead). */
   capabilities?: ModelCapabilities
@@ -1021,6 +1027,7 @@ export interface ModelConfigResponse {
   default_protocol: string
   default_capabilities: ModelCapabilities
   has_override: boolean
+  has_protocol_override?: boolean
 }
 
 /** Per-model parameter overrides submitted from the Configure dialog.
@@ -1342,6 +1349,16 @@ export interface MCPServerStatus {
   tool_count: number
   tools: string[]
   error?: string
+  /** The MCP protocol revision negotiated for the live connection
+   *  ("2026-07-28" and later = stateless era; earlier dates = initialize
+   *  era). Mirrors the backend's embedded mcp.ServerStatus.ProtocolVersion:
+   *  filled while connected, reset on every close, omitted for a server
+   *  that never completed its handshake (never-connected entries and the
+   *  config-only entries the status merge synthesizes). Informational only —
+   *  rendered as a small secondary badge beside the transport badge on the
+   *  MCP settings server card (ADR-150 Layer 2 render of the Layer 1 wire
+   *  field); an omitted field renders no badge. */
+  protocol_version?: string
   /** Configured per-context activation modes ("auto" | "manual" | "disabled";
    *  capabilities.mcp.<name>). Always set by GetMCPStatus, including on the
    *  synthetic `_gateway` startup placeholder (auto/auto). A server disabled
@@ -1862,12 +1879,14 @@ export interface SpecsStatus {
   workspace: string
   /** Every recognised framework, in detection default order. */
   detected: SDDFramework[]
+  /** The detected framework IDs accepted by SetActiveSDD in this workspace. */
+  selectable_ids: string[]
   /** The active framework's id; "" when none is active. */
   active_id?: string
   /** The active framework's detection record (the matching `detected`
    *  element); absent when none is active. */
   active?: SDDFramework
-  /** More than one framework detected and no persisted choice yet. */
+  /** More than one selectable framework and no valid persisted choice. */
   selector_needed: boolean
   roots: SDDRoot[]
   documents: SDDDocument[]

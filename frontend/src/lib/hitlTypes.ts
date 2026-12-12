@@ -3,9 +3,12 @@ import type { ChatMessageUI, MessageType } from '@/types/messages'
 /**
  * The HITL (human-in-the-loop) prompt message types — interactive prompts
  * that block a session's agent goroutine while awaiting a user response:
- * tool_confirm, ask_user, step_limit, plan_review, goal_proposal, and
- * goal_suggestion (the post-routing offer card blocks the task BEFORE any
- * execution starts — the gate waits for the answer the same way).
+ * tool_confirm, ask_user, mcp_input (an MCP server's form-mode elicitation
+ * question, ADR-151 — the tool call blocks until the user answers, declines,
+ * cancels, or the input_timeout budget expires), step_limit, plan_review,
+ * goal_proposal, and goal_suggestion (the post-routing offer card blocks the
+ * task BEFORE any execution starts — the gate waits for the answer the same
+ * way).
  *
  * Single source of truth shared by every consumer of "is this message a HITL
  * prompt?":
@@ -30,6 +33,7 @@ import type { ChatMessageUI, MessageType } from '@/types/messages'
 export const HITL_PROMPT_TYPES: ReadonlySet<MessageType> = new Set([
   'tool_confirm',
   'ask_user',
+  'mcp_input',
   'step_limit',
   'plan_review',
   'goal_proposal',

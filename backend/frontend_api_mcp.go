@@ -14,7 +14,7 @@ import (
 
 // MCPServerStatusInfo is the GetMCPStatus wire shape: the live gateway status
 // of one server plus its configured per-context activation modes (a c0wrk-level
-// concept sp4rk's ServerStatus does not carry). See
+// concept fl1nt/tools/mcp's ServerStatus does not carry). See
 // specs/decisions/084-per-capability-chat-code-activation-modes.md.
 type MCPServerStatusInfo struct {
 	mcp.ServerStatus

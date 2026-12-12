@@ -837,7 +837,7 @@ func TestInitChatGPTAuth_RestoreMirrorsSeamRebuildsOnlyInOAuth(t *testing.T) {
 
 // TestGetChatGPTModelPreset_PinsNamesAndOrder pins the preset itself: the
 // seven Codex models in subscription-catalog priority order (the order the
-// live catalog renders), exactly the intersection of sp4rk's registry and
+// live catalog renders), exactly the intersection of fl1nt/llm's registry and
 // the subscription allowed-list.
 func TestGetChatGPTModelPreset_PinsNamesAndOrder(t *testing.T) {
 	want := []string{
@@ -865,7 +865,7 @@ func TestGetChatGPTModelPreset_PinsNamesAndOrder(t *testing.T) {
 	for _, name := range want {
 		meta, ok := reg.ResolveLocal(name)
 		if !ok {
-			t.Errorf("preset model %q does not resolve from the sp4rk registry", name)
+			t.Errorf("preset model %q does not resolve from the fl1nt/llm registry", name)
 		}
 		if meta.ContextWindow <= 0 {
 			t.Errorf("preset model %q resolves with context window %d", name, meta.ContextWindow)
@@ -1075,7 +1075,7 @@ func TestFetchChatGPTModels_LiveCatalog(t *testing.T) {
 	for _, name := range []string{"gpt-5.5", "gpt-5.4"} {
 		meta, ok := reg.ResolveLocal(name)
 		if !ok {
-			t.Fatalf("fixture slug %q unknown to the sp4rk registry — pick a known one", name)
+			t.Fatalf("fixture slug %q unknown to the fl1nt/llm registry — pick a known one", name)
 		}
 		entry := resp.Models[indexOfString(t, resp.Models, name)]
 		if entry.ContextWindow != meta.ContextWindow {
@@ -1093,7 +1093,7 @@ func TestFetchChatGPTModels_LiveCatalog(t *testing.T) {
 	// flip this branch into the registry-first one.
 	unknownSlug := "c0wrk-registry-unknown-fixture"
 	if _, known := mock.registry.ResolveLocal(unknownSlug); known {
-		t.Fatalf("fixture slug %q is already known to the sp4rk registry — pick a fresh synthetic one", unknownSlug)
+		t.Fatalf("fixture slug %q is already known to the fl1nt/llm registry — pick a fresh synthetic one", unknownSlug)
 	}
 	luna := resp.Models[indexOfString(t, resp.Models, unknownSlug)]
 	if luna.ContextWindow != 272000 {

@@ -341,7 +341,7 @@ func TestWriteMarker_ReplacesDanglingSymlinkWithoutFollowing(t *testing.T) {
 func TestInstall_RefusesSymlinkedStderrLog(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		// safeio.OpenFileNoFollow still follows the final symlink on Windows
-		// (sp4rk safeio parity limitation); the fail-closed refusal this pins
+		// (fl1nt/safeio parity limitation); the fail-closed refusal this pins
 		// is unix-specific.
 		t.Skip("no-follow symlink refusal is unix-specific")
 	}

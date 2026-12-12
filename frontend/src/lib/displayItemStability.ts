@@ -144,6 +144,7 @@ export function areDisplayItemsEqual(a: DisplayItem, b: DisplayItem): boolean {
     case 'error':
     case 'tool_confirm':
     case 'ask_user':
+    case 'mcp_input':
     case 'step_limit':
     case 'resume_action':
     case 'plan_review':

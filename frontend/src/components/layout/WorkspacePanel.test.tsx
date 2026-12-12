@@ -24,6 +24,8 @@ vi.mock('@/hooks/useProjectGitRepo', () => ({ useProjectGitRepo: vi.fn() }))
 // SAME single call, so one controllable payload builder serves this suite
 // (boundary validation itself is covered by api/specs.test.ts).
 const specsDetection = vi.hoisted(() => ({ detected: ['sdd'] as string[] }))
+const send = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('@/hooks/useMessageSender', () => ({ useMessageSender: () => ({ send }) }))
 
 /** A framework-aware payload with `detected` frameworks; "" disables the
  *  detected list (zero frameworks → no Specs surface). */
@@ -44,6 +46,7 @@ function specsPayload(detected: string[]): Record<string, unknown> {
     root: frameworks.length > 0 ? '/ws/p1/specs' : '',
     workspace: '/ws/p1',
     detected: frameworks,
+    selectable_ids: detected,
     active_id: frameworks[0]?.id ?? '',
     active: frameworks[0],
     selector_needed: false,
@@ -117,6 +120,7 @@ import { useGitPanelStore, selectGitPanelTab } from '@/stores/gitPanelStore'
 import { useUIStore, selectWorkspaceTab } from '@/stores/uiStore'
 import { useSpecsStore } from '@/stores/specsStore'
 import { useSddStore } from '@/stores/sddStore'
+import { useSessionStore } from '@/stores/sessionStore'
 import type { ProjectInfo, SpecsStatus } from '@/types/models'
 
 function makeProject(overrides: Partial<ProjectInfo> & { id: string }): ProjectInfo {
@@ -865,11 +869,181 @@ describe('WorkspacePanel — Specs tab', () => {
     expect(vi.mocked(getSpecsStatus).mock.calls.length).toBe(probesAfterMount + 1)
   })
 
-  // A POSITIVE projection is refreshed from this level too. The Specs panel's
-  // own `workspace:tree_changed` subscription only exists while the Specs tab
-  // is MOUNTED, so on any other tab (Git, Explorer, Search, Research) nothing
-  // else would notice a removed `specs/` directory or a removed skill: the tab
-  // would outlive its framework and only exist to refuse itself when clicked.
+  it('probes the next session while the previous session status is pending', async () => {
+    useSessionStore.setState({ activeSessionId: 'old-session' })
+    let release!: () => void
+    const deferred = new Promise<SpecsStatus>((resolve) => {
+      release = () => resolve(specsPayload(['old-format']) as unknown as SpecsStatus)
+    })
+    vi.mocked(getSpecsStatus).mockReturnValueOnce(deferred)
+    try {
+      await act(async () => { renderPanel() })
+      expect(vi.mocked(getSpecsStatus)).toHaveBeenLastCalledWith('p1', 'old-session')
+      expect(useSpecsStore.getState().isLoading).toBe(true)
+      specsDetection.detected = ['new-format']
+      await act(async () => {
+        useSessionStore.setState({ activeSessionId: 'new-session' })
+      })
+      expect(vi.mocked(getSpecsStatus)).toHaveBeenLastCalledWith('p1', 'new-session')
+      expect(useSpecsStore.getState().sessionId).toBe('new-session')
+      expect(useSddStore.getState().activeId).toBe('new-format')
+    } finally {
+      await act(async () => { release() })
+      await act(async () => { useSessionStore.setState({ activeSessionId: null }) })
+    }
+    expect(useSddStore.getState().activeId).toBe('new-format')
+  })
+
+  it.each([false, true])('reprobes an in-flight Specs context after a binding-only change (mounted: %s)', async (mounted) => {
+    const sessionId = 'binding-session'
+    useSessionStore.setState({ activeSessionId: sessionId, sessions: [{
+      id: sessionId, project_id: 'p1', name: 'Binding session',
+      created_at: '', last_active_at: '', archived: false, pinned: false, active: true,
+      total_input_tokens: 0, total_output_tokens: 0, model: '', family: '',
+      has_unfinished_task: false, unfinished_task_status: '',
+      workspace_binding: { kind: 'local', workspace_path: '/ws/p1' },
+    }] })
+    if (mounted) useUIStore.getState().setWorkspaceTab('p1', 'specs')
+    else specsDetection.detected = []
+    send.mockClear()
+    renderPanel()
+    await flush()
+
+    const oldStatus = useSpecsStore.getState().status!
+    const quickAction = container!.querySelector<HTMLButtonElement>('[data-testid="specs-quick-action"]')
+    expect(quickAction !== null).toBe(mounted)
+    if (!mounted) expect(container!.querySelector('[data-segment-value="specs"]')).toBeNull()
+    const workspace = '/ws/managed/binding-session'
+    const newStatus = { ...specsPayload(['new-format']), workspace, warnings: ['Worktree specs'] } as unknown as SpecsStatus
+    let releaseOld!: () => void
+    const oldRPC = new Promise<SpecsStatus>((resolve) => { releaseOld = () => resolve(oldStatus) })
+    let releaseNew!: () => void
+    const newRPC = new Promise<SpecsStatus>((resolve) => { releaseNew = () => resolve(newStatus) })
+    const rpc = vi.mocked(getSpecsStatus)
+    let oldFetch!: Promise<void>
+    try {
+      rpc.mockReturnValueOnce(oldRPC)
+      await act(async () => { oldFetch = useSpecsStore.getState().fetchStatus('p1') })
+      const callsBeforeBinding = rpc.mock.calls.length
+      rpc.mockReturnValueOnce(newRPC)
+      await act(async () => {
+        useSessionStore.getState().updateSession(sessionId, {
+          workspace_binding: { kind: 'managed_worktree', workspace_path: workspace, worktree_name: sessionId, branch: 'feat/specs' },
+        })
+        quickAction?.click() // Exercise the previously committed handler before React repaints.
+        expect(useSpecsStore.getState().status).toBeNull()
+        expect(useSddStore.getState().known).toBe(false)
+      })
+      expect(send).not.toHaveBeenCalled()
+      expect(has('specs-quick-action')).toBe(false)
+      expect(rpc).toHaveBeenCalledTimes(callsBeforeBinding + 1)
+      expect(rpc).toHaveBeenLastCalledWith('p1', sessionId)
+      await act(async () => { releaseOld(); await oldFetch })
+      expect(useSpecsStore.getState().status).toBeNull()
+      expect(useSpecsStore.getState().isLoading).toBe(true)
+      expect(useSddStore.getState().known).toBe(false)
+      await act(async () => { releaseNew(); await newRPC })
+      expect(useSpecsStore.getState().status).toBe(newStatus)
+      expect(useSddStore.getState().activeId).toBe('new-format')
+      expect(container!.querySelector('[data-segment-value="specs"]')).not.toBeNull()
+      if (mounted) {
+        expect(has('specs-quick-action')).toBe(true)
+        expect(container!.querySelector('[data-testid="specs-warnings"]')?.textContent).toBe('Worktree specs')
+      }
+    } finally {
+      await act(async () => {
+        releaseOld()
+        releaseNew()
+        await oldFetch
+        await newRPC
+      })
+      // Do not carry an unconsumed one-shot response or session into another test.
+      rpc.mockReset().mockImplementation(async () => specsPayload(specsDetection.detected) as unknown as SpecsStatus)
+      await act(async () => { useSessionStore.setState({ activeSessionId: null, sessions: null }) })
+    }
+  })
+
+  it('runs one trailing probe for a named .specify change during a status RPC', async () => {
+    specsDetection.detected = []
+    renderPanel()
+    await flush()
+    expect(container!.querySelector('[data-segment-value="specs"]')).toBeNull()
+
+    const staleStatus = useSpecsStore.getState().status!
+    let release!: () => void
+    const deferred = new Promise<SpecsStatus>((resolve) => {
+      release = () => resolve(staleStatus)
+    })
+    vi.mocked(getSpecsStatus).mockReturnValueOnce(deferred)
+    vi.useFakeTimers()
+    let inFlight!: Promise<void>
+    await act(async () => {
+      inFlight = useSpecsStore.getState().fetchStatus('p1')
+    })
+    const probesInFlight = vi.mocked(getSpecsStatus).mock.calls.length
+
+    try {
+      expect(useSpecsStore.getState().isLoading).toBe(true)
+      specsDetection.detected = ['spec-kit']
+      for (let i = 0; i < 2; i++) {
+        act(() => {
+          emitLocalEvent('workspace:tree_changed', { paths: ['/ws/p1/.specify/memory/constitution.md'] })
+          vi.advanceTimersByTime(SPECS_DETECTION_REPROBE_DEBOUNCE_MS)
+        })
+      }
+      expect(vi.mocked(getSpecsStatus)).toHaveBeenCalledTimes(probesInFlight)
+    } finally {
+      await act(async () => {
+        release()
+        await inFlight
+      })
+    }
+
+    expect(vi.mocked(getSpecsStatus)).toHaveBeenCalledTimes(probesInFlight + 1)
+    expect(vi.mocked(getSpecsStatus)).toHaveBeenLastCalledWith('p1', '')
+    expect(useSddStore.getState().present).toBe(true)
+    expect(container!.querySelector('[data-segment-value="specs"]')).not.toBeNull()
+  })
+
+  it.each([false, true])('refreshes mounted Specs once for one tree event (RPC pending: %s)', async (rpcPending) => {
+    useUIStore.setState({ workspaceTabByProject: { p1: 'specs' } })
+    renderPanel()
+    await flush()
+    expect(has('specs-panel')).toBe(true)
+
+    const status = useSpecsStore.getState().status!
+    let release!: () => void
+    const slowRPC = new Promise<SpecsStatus>((resolve) => {
+      release = () => resolve(status)
+    })
+    const rpc = vi.mocked(getSpecsStatus)
+    vi.useFakeTimers()
+    try {
+      if (rpcPending) {
+        rpc.mockReturnValueOnce(slowRPC)
+        await act(async () => { container!.querySelector<HTMLButtonElement>('[data-testid="specs-refresh"]')!.click() })
+        expect(useSpecsStore.getState().isLoading).toBe(true)
+      }
+      const callsBeforeEvent = rpc.mock.calls.length
+      rpc.mockResolvedValueOnce({ ...status, warnings: ['Refreshed by tree event'] })
+      act(() => {
+        emitLocalEvent('workspace:tree_changed', { paths: ['/ws/p1/specs/INDEX.md'] })
+      })
+      expect(rpc).toHaveBeenCalledTimes(callsBeforeEvent)
+      act(() => { vi.advanceTimersByTime(SPECS_DETECTION_REPROBE_DEBOUNCE_MS) })
+      await flush()
+      expect(rpc).toHaveBeenCalledTimes(callsBeforeEvent + (rpcPending ? 0 : 1))
+
+      await act(async () => { release(); await slowRPC })
+      expect(rpc).toHaveBeenCalledTimes(callsBeforeEvent + 1)
+      expect(rpc).toHaveBeenLastCalledWith('p1', '')
+      expect(container!.querySelector('[data-testid="specs-warnings"]')?.textContent).toBe('Refreshed by tree event')
+    } finally {
+      await act(async () => { release(); await slowRPC })
+    }
+  })
+
+  // Positive detection must stay fresh even when the Specs tab is inactive.
   it('re-probes a positive detection when the workspace tree changes', async () => {
     renderPanel()
     await flush()

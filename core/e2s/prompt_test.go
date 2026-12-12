@@ -101,7 +101,7 @@ func TestUntrustedWrapEscapesSourceAttribute(t *testing.T) {
 // e2sRealToolSchema returns the real input schema of the three
 // dispatch-critical tools — read_file, the platform shell-execution tool
 // (bash_exec on Unix, posh_exec on Windows; tools.ShellExecToolName), and
-// batch — from the actual sp4rk builtin implementations, the snapshot
+// batch — from the actual fl1nt built-ins, the snapshot
 // subjects.
 func e2sRealToolSchema(t *testing.T, name string) json.RawMessage {
 	t.Helper()

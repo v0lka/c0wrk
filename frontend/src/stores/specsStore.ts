@@ -1,10 +1,39 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { getSpecsStatus, setActiveSDD } from '@/api/specs'
+import { createKeyedWriteQueue } from '@/lib/keyedWriteQueue'
 import { useProjectStore } from '@/stores/projectStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useSddStore } from '@/stores/sddStore'
 import type { SpecsStatus } from '@/types/models'
+
+type ProjectSnapshot = ReturnType<typeof useProjectStore.getState>
+type SessionSnapshot = ReturnType<typeof useSessionStore.getState>
+
+function checkoutPath(project: ProjectSnapshot, projectId: string | null) {
+  return project.projects?.find((p) => p.id === projectId)?.workspace_path ?? ''
+}
+
+// Frontend invalidation identity only; the RPC resolves the actual path (specs/domains/specs.md).
+function workspaceKey(projectId: string | null, checkout: string, session: SessionSnapshot): string {
+  const row = session.sessions?.find((s) => s.id === session.activeSessionId && s.project_id === projectId)
+  const binding = row?.workspace_binding
+  return binding?.kind === 'managed_worktree'
+    ? JSON.stringify([checkout, binding.workspace_path || null, binding.workspace_path ? null : binding.worktree_name])
+    : JSON.stringify([checkout])
+}
+
+export function useSpecsWorkspaceKey(projectId: string | null): string {
+  const checkout = useProjectStore((s) => checkoutPath(s, projectId))
+  return useSessionStore((s) => workspaceKey(projectId, checkout, s))
+}
+
+export function isSpecsContextCurrent(projectId: string | null, sessionId: string | null, key: string): boolean {
+  const project = useProjectStore.getState()
+  const session = useSessionStore.getState()
+  return project.activeProjectId === projectId && session.activeSessionId === sessionId &&
+    workspaceKey(projectId, checkoutPath(project, projectId), session) === key
+}
 
 // --- State types ---
 
@@ -15,24 +44,15 @@ interface SpecsState {
    *  framework detected, or the sidebar gate is off), not an absence of
    *  data. */
   status: SpecsStatus | null
-  /** True while a GetSpecsStatus call is in flight. */
+  /** True while a status fetch is in flight. */
   isLoading: boolean
   /** Last error from a status fetch or a framework switch; null when clean.
    *  The previous status (if any) stays rendered alongside an error banner. */
   error: string | null
-  /** The projectId the current `status` belongs to, stamped at fetch START:
-   *  together with the panel's active-project guard it keeps a stale
-   *  cross-project status from ever rendering when the user switches
-   *  projects while a fetch is in flight. */
+  /** Context captured at fetch start (specs/domains/specs.md). */
   projectId: string | null
-  /** The ACTIVE session id at fetch START (read from sessionStore, the same
-   *  call-time read as toggleTreeNode's projectStore read), stamped
-   *  alongside projectId: the backend scans the ACTIVE session's workspace,
-   *  so a parse belongs to a (project, session) pair, not a project alone.
-   *  A fetch for a NEW session of the same project clears the previous
-   *  session's status like a different project does. Non-persisted —
-   *  session bookkeeping, like the rest of the fetch state. */
   sessionId: string | null
+  workspaceKey: string | null
   /** Monotonic sequence stamped on every fetchStatus START. A response
    *  applies only while the store's counter still equals the ticket
    *  captured at its start — last-write-wins by initiation order, so an
@@ -53,23 +73,14 @@ interface SpecsState {
 }
 
 interface SpecsActions {
-  /** Fetch the SDD status of a project (one light read-only parse) and store
-   *  it, stamped with the projectId and the active session id. A fetch for a
-   *  DIFFERENT project — or for a NEW session of the same project (the
-   *  backend scans the active session's workspace) — clears the previous
-   *  status up front: it must neither render during the flight nor survive
-   *  this flight's error path; a same-project same-session refetch keeps the
-   *  old status rendered (no flicker on tree_changed, and the framework
-   *  selector keeps the previous tree on screen while its switch re-parses).
-   *  Superseded responses (a newer fetch started while this one was in
-   *  flight) are discarded; a failure stores its message in `error` and
-   *  keeps the previous status. */
+  /** Fetch and stamp a Specs parse; retain previous data only for a same-context
+   *  refresh (specs/domains/specs.md). */
   fetchStatus: (projectId: string) => Promise<void>
   /** Switch the active SDD framework: persist the selection (SetActiveSDD,
    *  per project, survives restart) and re-parse through fetchStatus. The
    *  SELECTOR's optimistic state lives in sddStore (the chosen framework is
    *  shown at once) while the PREVIOUS tree stays rendered until the new
-   *  parse lands — fetchStatus keeps a same-(project, session) status, and
+   *  parse lands — fetchStatus keeps a same-context status, and
    *  its LWW ticket drops any status that was already in flight. A failed
    *  persist reverts the optimistic selection and surfaces the message. */
   selectFramework: (id: string) => Promise<void>
@@ -98,9 +109,13 @@ const initialState: SpecsState = {
   error: null,
   projectId: null,
   sessionId: null,
+  workspaceKey: null,
   fetchSeq: 0,
   treeExpandedNodes: {},
 }
+
+// Serialize setters, not the follow-up parses (specs/domains/specs.md).
+const frameworkWrites = createKeyedWriteQueue()
 
 // --- Store ---
 //
@@ -116,35 +131,30 @@ export const useSpecsStore = create<SpecsStore>()(
   ...initialState,
 
   fetchStatus: async (projectId) => {
-    // The session stamp is read AT START, from the session store directly —
-    // the API wrapper stays session-blind (the server resolves the active
-    // session), so the store mirrors the client-side identity itself.
-    const sessionId = useSessionStore.getState().activeSessionId
+    const session = useSessionStore.getState()
+    const sessionId = session.activeSessionId
+    const key = workspaceKey(projectId, checkoutPath(useProjectStore.getState(), projectId), session)
+    const seq = get().fetchSeq + 1
+    const isCurrent = () => get().fetchSeq === seq
     set((s) => ({
-      fetchSeq: s.fetchSeq + 1,
+      fetchSeq: seq,
       isLoading: true,
       error: null,
-      // A fetch for a DIFFERENT project — or a NEW session of the same
-      // project (the backend scans the active session's workspace) — starts
-      // from a clean slate: the previous parse must neither render during
-      // the flight nor survive this flight's error path. A same-project
-      // same-session refetch keeps the previous status rendered (no flicker
-      // on tree_changed, and a framework switch keeps the old tree until the
-      // new parse lands).
-      status: s.projectId === projectId && s.sessionId === sessionId ? s.status : null,
+      status: s.projectId === projectId && s.sessionId === sessionId && s.workspaceKey === key ? s.status : null,
       projectId,
       sessionId,
+      workspaceKey: key,
     }))
-    const seq = get().fetchSeq
     try {
-      const status = await getSpecsStatus(projectId)
-      if (get().fetchSeq !== seq) return
+      if (!isCurrent()) return
+      const status = await getSpecsStatus(projectId, sessionId ?? '')
+      if (!isCurrent()) return
       set({ status, projectId, sessionId, isLoading: false, error: null })
       // One RPC, two consumers: the framework context (tab-strip visibility,
       // the selector's confirmed selection) follows every successful parse.
-      useSddStore.getState().applyStatus(projectId, status)
+      if (isCurrent()) useSddStore.getState().applyStatus(projectId, status)
     } catch (err) {
-      if (get().fetchSeq !== seq) return
+      if (!isCurrent()) return
       set({
         isLoading: false,
         error: err instanceof Error ? err.message : String(err),
@@ -153,35 +163,36 @@ export const useSpecsStore = create<SpecsStore>()(
   },
 
   selectFramework: async (id) => {
-    const projectId = get().projectId ?? useProjectStore.getState().activeProjectId
+    const projectId = useProjectStore.getState().activeProjectId
     if (projectId === null) return
-    // Optimistic: the selector shows the choice at once; the previous tree
-    // stays on screen (fetchStatus keeps it for the same (project, session)).
+    const session = useSessionStore.getState()
+    const sessionId = session.activeSessionId
+    const key = workspaceKey(projectId, checkoutPath(useProjectStore.getState(), projectId), session)
     const seq = useSddStore.getState().beginSwitch(id)
+    const isCurrent = () =>
+      isSpecsContextCurrent(projectId, sessionId, key) && useSddStore.getState().switchSeq === seq
+
     try {
-      await setActiveSDD(projectId, id)
+      const saved = await frameworkWrites.enqueue(projectId, async () => {
+        if (!isCurrent()) return false
+        await setActiveSDD(projectId, sessionId ?? '', id)
+        return true
+      })
+      if (!saved) return
     } catch (err) {
+      if (!isCurrent()) return
       const message = err instanceof Error ? err.message : String(err)
       useSddStore.getState().failSwitch(seq, message)
-      set({ error: message, isLoading: false })
+      if (isCurrent()) set({ error: message })
       return
     }
-    // The persist landed, but the world may have moved on while it was in
-    // flight: a NEWER switch owns the continuation (this attempt's completion
-    // must not fire a fetch for it), and a project switch re-anchors the
-    // whole surface anyway. An abandoned attempt leaves the selector to the
-    // newer switch.
-    const sdd = useSddStore.getState()
-    if (sdd.switchSeq !== seq || get().projectId !== projectId) return
-    // The re-parse is the switch's second half: it ENDS the switch whether it
-    // succeeds or fails — a failed re-parse (a transport error, a framework
-    // that vanished between persist and parse) must surface its error and
-    // UNLOCK the selector, never leave it disabled forever.
+    // A successful save updates the project preference even after a session switch.
+    if (useProjectStore.getState().activeProjectId !== projectId) return
     await get().fetchStatus(projectId)
-    useSddStore.getState().endSwitch(seq)
+    if (isCurrent()) useSddStore.getState().endSwitch(seq)
   },
 
-  setError: (error) => set({ error, isLoading: false }),
+  setError: (error) => set({ error }),
 
   toggleTreeNode: (nodeId) => {
     // Keyed on the ACTIVE project at toggle time — the expansion belongs to
@@ -202,7 +213,7 @@ export const useSpecsStore = create<SpecsStore>()(
   },
 
   reset: () => {
-    set(initialState)
+    set((s) => ({ ...initialState, fetchSeq: s.fetchSeq + 1 }))
     useSddStore.getState().reset()
   },
     }),
@@ -216,3 +227,29 @@ export const useSpecsStore = create<SpecsStore>()(
     },
   ),
 )
+
+// Invalidate outstanding requests before the new context fetches (including A → B → A).
+function clearActiveContext() {
+  useSddStore.getState().invalidateSwitch()
+  useSpecsStore.setState((s) => ({
+    ...initialState,
+    treeExpandedNodes: s.treeExpandedNodes,
+    fetchSeq: s.fetchSeq + 1,
+  }))
+}
+
+useProjectStore.subscribe((current, previous) => {
+  if (current.activeProjectId !== previous.activeProjectId ||
+    checkoutPath(current, current.activeProjectId) !== checkoutPath(previous, previous.activeProjectId)) {
+    clearActiveContext()
+  }
+})
+useSessionStore.subscribe((current, previous) => {
+  const project = useProjectStore.getState()
+  const id = project.activeProjectId
+  const checkout = checkoutPath(project, id)
+  if (current.activeSessionId !== previous.activeSessionId ||
+    workspaceKey(id, checkout, current) !== workspaceKey(id, checkout, previous)) {
+    clearActiveContext()
+  }
+})

@@ -8,7 +8,7 @@ import (
 )
 
 // newShellExecTool builds the platform shell tool (bash_exec here; posh_exec
-// in shelltool_windows.go — sp4rk's bash.go/posh.go are mutually exclusive per
+// in shelltool_windows.go — bash.go/posh.go in fl1nt/tools/builtins are mutually exclusive per
 // OS). See specs/domains/tool-system/builtins.md (Shell-Execution Tool).
 func newShellExecTool(blocklist []string, timeouts builtins.BashTimeouts, bashInvocation, poshInvocation *tools.ShellInvocation) (tools.Tool, error) {
 	invocation := tools.DefaultBashInvocation()

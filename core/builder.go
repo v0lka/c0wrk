@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -44,8 +45,7 @@ import (
 
 // OrchestratorBuilder owns the shared tool registry, MCP gateway, and cached LLM
 // router: Build() creates per-session Orchestrators and the Rebuild*/Reconfigure*
-// methods apply runtime reconfiguration; sp4rk imports stay confined to core
-// (specs/architecture/layers.md).
+// methods apply runtime reconfiguration (specs/architecture/layers.md).
 type OrchestratorBuilder struct {
 	mu       sync.RWMutex
 	mcpModes map[string]CapabilityModes // immutable snapshots published under mu
@@ -128,9 +128,25 @@ type OrchestratorBuilder struct {
 	// (SetSubscriptionTokenSource); without it cached routers run signed-out. Guarded by b.mu.
 	subscriptionAuth BuilderSubscriptionAuthConfig
 
+	// providerKeyResolver: builder-level provider-credential seam (SetProviderKeyResolver)
+	// — the per-request source static-key router entries follow, so a Settings key change
+	// reaches routers this builder already built, live sessions included. nil = build-time
+	// keys ride unchanged. Guarded by b.mu.
+	providerKeyResolver ProviderKeyResolver
+
 	// askUserFunc is the ask_user callback supplied at construction, retained so a runtime
 	// silent-mode toggle can re-register live/nil (reconcileAskUser) without a restart.
 	askUserFunc tools.AskUserFunc
+
+	// elicitationFunc is the MRTR elicitation seam supplied at construction
+	// (the desktop mcp_input bridge, already wrapped with the silent-mode
+	// fail-fast gate). Builder-owned rather than BuilderConfig-carried
+	// because a function cannot travel through the data-only config→builder
+	// conversions — the gateway snapshot reads it under b.mu in runMCPInit
+	// and ReconfigureMCP, gated by cfg.MCP.MRTR.Enabled (the fl1nt gateway
+	// treats a nil⇄non-nil seam flip as reconnect-worthy). Guarded by b.mu;
+	// never mutated after construction.
+	elicitationFunc mcp.ElicitationFunc
 
 	// reasoningEffort is the cached profile seed (applyModelProfilesPresets); per-request
 	// overrides flow through HandleOptions.ReasoningEffort → Orchestrator.SetReasoningEffort.
@@ -184,7 +200,7 @@ func (b *OrchestratorBuilder) asyncRunner() func(func()) {
 // NewOrchestratorBuilder creates the shared infrastructure (tool registry, built-in
 // tools, MCP gateway, LLM router, tool judge) from cfg; runtime changes go through the
 // Rebuild*/Reconfigure* methods (gateway/router init async, specs/domains/llm-providers.md).
-func NewOrchestratorBuilder(cfg *BuilderConfig, askUserFunc tools.AskUserFunc, planApprovalFunc tools.ApprovalFunc, logger *slog.Logger) (*OrchestratorBuilder, error) {
+func NewOrchestratorBuilder(cfg *BuilderConfig, askUserFunc tools.AskUserFunc, planApprovalFunc tools.ApprovalFunc, elicitationFunc mcp.ElicitationFunc, logger *slog.Logger) (*OrchestratorBuilder, error) {
 	// Defensive default: no-op expander so downstream callers (proxy/MCP/LLM
 	// config) never see a nil function pointer; the backend supplies the real one.
 	if cfg.ExpandEnvVars == nil {
@@ -228,9 +244,15 @@ func NewOrchestratorBuilder(cfg *BuilderConfig, askUserFunc tools.AskUserFunc, p
 	toolsCfg.HTTPClient = b.proxyClient
 	toolsCfg.Logger = logger
 	b.askUserFunc = askUserFunc
+	// The elicitation seam is wrapped BEFORE the gateway snapshot: the
+	// silent-mode gate must sit between the raw desktop bridge and fl1nt,
+	// and the registry it consults exists only after the tool-registration
+	// block below — so the wrap happens right after it (see
+	// wrapElicitationSilentGate).
 	if err := tools.RegisterBuiltinTools(b.registry, toolsCfg); err != nil {
 		return nil, fmt.Errorf("registering built-in tools: %w", err)
 	}
+	b.elicitationFunc = b.wrapElicitationSilentGate(elicitationFunc)
 
 	// 1a. read_skill_resource resolves over the skills activated on the current request
 	// (ActiveSkills); per-session SkillManagers are lazy in Build, so local dirs don't race.
@@ -279,6 +301,13 @@ func (b *OrchestratorBuilder) runMCPInit(cfg *BuilderConfig) {
 	// RebuildProxy past waitReady may write b.proxyClient concurrently.
 	b.mu.RLock()
 	mcpCfg.HTTPClient = b.proxyClient
+	// The elicitation seam is builder-owned (set at construction, before this
+	// goroutine starts) and snapshotted in the same critical section as the
+	// proxy client so a concurrent reader never observes a torn pair; the
+	// MRTR enabled flag rides the config — the settings-save path flips it
+	// through ReconfigureMCP, where fl1nt treats the nil⇄non-nil seam flip
+	// as reconnect-worthy (applyElicitationSeam).
+	b.applyElicitationSeam(&mcpCfg, cfg)
 	b.mu.RUnlock()
 	gw, err := mcp.StartGateway(ctx, mcpCfg, b.registry.ToolRegistry, cfg.ExpandEnvVars, b.logger)
 	if err != nil {
@@ -494,6 +523,11 @@ func (b *OrchestratorBuilder) Build(
 		b.log().Warn("build waited for async init", "elapsed_ms", waitElapsed.Milliseconds())
 	}
 
+	routerCtx := context.Background()
+	if source, ok := emitter.(interface{ SessionID() string }); ok {
+		routerCtx = WithOpenCodeGoSession(routerCtx, source.SessionID())
+	}
+
 	// Wrap emitter with logging
 	emitter = NewLoggingEmitter(emitter, logger)
 
@@ -505,7 +539,7 @@ func (b *OrchestratorBuilder) Build(
 	if cfg.Timeouts.AdaptiveBudgetEnabled {
 		budgetTable = llmbudget.NewBudgetTable()
 	}
-	llmRouter, modelReg, err := b.buildRouter(context.Background(), cfg, budgetTable)
+	llmRouter, modelReg, err := b.buildRouter(routerCtx, cfg, budgetTable)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build LLM router: %w", err)
 	}
@@ -610,8 +644,8 @@ func (b *OrchestratorBuilder) Build(
 		// ToolCallTimeout bounds a SINGLE tool call in the ReAct loop (0 = disabled),
 		// threaded to the Conductor and every subagent executor.
 		ToolCallTimeout: time.Duration(cfg.Timeouts.ToolCallTimeout) * time.Second,
-		// The ceiling's exempt tool-name set (nil = sp4rk's built-in default; an explicit
-		// list replaces it wholesale — but sp4rk's alwaysExemptWaitTools keeps the
+		// The ceiling's exempt tool-name set (nil = fl1nt/agent's built-in default; an explicit
+		// list replaces it wholesale — but fl1nt/agent's alwaysExemptWaitTools keeps the
 		// wait tools exempt regardless). Rides the same path as ToolCallTimeout.
 		ToolCallTimeoutExemptTools: cfg.Timeouts.ToolCallTimeoutExemptTools,
 		// Model is for METADATA resolution (ModelRegistry.Resolve keys on the bare name),
@@ -675,18 +709,19 @@ func (b *OrchestratorBuilder) Build(
 		HardCapTokens:   cfg.Executor.ToolResultBudget.HardCapTokens,
 		MaxFillFraction: cfg.Executor.ToolResultBudget.MaxFillFraction,
 	}
-	circuitBreaker := agent.CircuitBreakerConfig{
-		RepeatNudgeThreshold:         cfg.Executor.CircuitBreaker.RepeatNudgeThreshold,
-		RepeatAbortThreshold:         cfg.Executor.CircuitBreaker.RepeatAbortThreshold,
-		TruncationAbortThreshold:     cfg.Executor.CircuitBreaker.TruncationAbortThreshold,
-		ParseErrorAbortThreshold:     cfg.Executor.CircuitBreaker.ParseErrorAbortThreshold,
-		FruitlessNudgeThreshold:      cfg.Executor.CircuitBreaker.FruitlessNudgeThreshold,
-		FruitlessAbortThreshold:      cfg.Executor.CircuitBreaker.FruitlessAbortThreshold,
-		FruitlessMaxResultLen:        cfg.Executor.CircuitBreaker.FruitlessMaxResultLen,
-		SameToolRepeatNudgeThreshold: cfg.Executor.CircuitBreaker.SameToolRepeatNudgeThreshold,
-		SameToolRepeatAbortThreshold: cfg.Executor.CircuitBreaker.SameToolRepeatAbortThreshold,
-		SameToolResultSizeDelta:      cfg.Executor.CircuitBreaker.SameToolResultSizeDelta,
-	}
+	circuitBreaker := agent.DefaultCircuitBreakerConfig()
+	cb := cfg.Executor.CircuitBreaker
+	circuitBreaker.RepeatNudgeThreshold = cb.RepeatNudgeThreshold
+	circuitBreaker.RepeatAbortThreshold = cb.RepeatAbortThreshold
+	circuitBreaker.TruncationAbortThreshold = cb.TruncationAbortThreshold
+	circuitBreaker.ParseErrorAbortThreshold = cb.ParseErrorAbortThreshold
+	circuitBreaker.FruitlessNudgeThreshold = cb.FruitlessNudgeThreshold
+	circuitBreaker.FruitlessAbortThreshold = cb.FruitlessAbortThreshold
+	circuitBreaker.FruitlessMaxResultLen = cb.FruitlessMaxResultLen
+	circuitBreaker.SameToolRepeatNudgeThreshold = cb.SameToolRepeatNudgeThreshold
+	circuitBreaker.SameToolRepeatAbortThreshold = cb.SameToolRepeatAbortThreshold
+	circuitBreaker.SameToolResultSizeDelta = cb.SameToolResultSizeDelta
+
 	// ModelProfiles loop hardening: tighter breaker thresholds when enabled
 	// (specs/domains/model-profiles.md).
 	circuitBreaker = applyLoopHardening(circuitBreaker, cfg.ModelProfiles)
@@ -705,7 +740,7 @@ func (b *OrchestratorBuilder) Build(
 	sessionAgentMgr := b.buildSessionAgentManager(workspacePath, logger)
 
 	// Per-session ToolRegistry clone: runtime policy mutations must not leak across
-	// sessions; the clone shares the sp4rk registry but has its own groupPolicies view,
+	// sessions; the clone shares the fl1nt/tools registry but has its own groupPolicies view,
 	// and registerSessionRegistry records it as live for the security push
 	// (specs/architecture/security-model.md).
 	sessionRegistry := b.registerSessionRegistry()
@@ -787,7 +822,7 @@ func (b *OrchestratorBuilder) Build(
 		VisionResolver:        newMarkitdownVisionResolver(llmRouter, modelReg, cfg),
 		ValidateModelOverride: modelOverrideValidator(llmRouter),
 		ToolExec:              sessionRegistry,         // ToolExecutor (per-session policy view)
-		ToolRegistry:          b.registry.ToolRegistry, // sp4rk ToolRegistry (shared)
+		ToolRegistry:          b.registry.ToolRegistry, // fl1nt/tools ToolRegistry (shared)
 		TokenCounter:          tokenCounter,
 		ContextFactory:        contextFactory,
 		Reflector:             coreReflector,
@@ -987,7 +1022,7 @@ func (b *OrchestratorBuilder) UpdateWebTools(cfg *BuilderConfig) error {
 }
 
 // GenerateTitle generates a concise conversation title via the cached LLM router under
-// the sp4rk oneshot service policy (specs/domains/llm-providers.md): the parse never
+// the one-shot service policy (specs/domains/llm-providers.md): the parse never
 // fails — an empty title is valid (the backend replaces it with fallback text), so no
 // nudge loop engages; transport errors pass through as-is.
 func (b *OrchestratorBuilder) GenerateTitle(ctx context.Context, userMessage string, activeSkills []string) (string, error) {
@@ -1264,15 +1299,12 @@ func (b *OrchestratorBuilder) commitMessageParse(providerName, diff string) ones
 	}
 }
 
-// ProviderModelsListing is one provider's fetched model listing: deduplicated
-// model names plus whatever rich metadata the detector chain parsed from the
-// same raw entries. Metadata is keyed by lowercased model id; models absent
-// from the map had no detector match and fall back to catalog/factory defaults
-// downstream (specs/domains/llm-providers.md, "Detector chain"). The listing
-// is display/prefill data for the settings UI — it is never auto-persisted.
+// ProviderModelsListing is display/prefill data for the settings UI.
+// See specs/domains/llm-providers.md.
 type ProviderModelsListing struct {
-	Models   []string
-	Metadata map[string]llm.ModelMetadata
+	Models        []string
+	Metadata      map[string]llm.ModelMetadata // Detector metadata keyed by lowercased ID.
+	ProtocolHints map[string]llm.APIProtocol   // OpenCode Go hints keyed by exact ID.
 }
 
 // ListProviderModels returns a provider's model listing for the settings UI:
@@ -1344,23 +1376,32 @@ func (b *OrchestratorBuilder) fetchProviderModels(ctx context.Context, provider 
 			// actionable, unlike the best-effort lazy probe. The user-attended surface
 			// also carries the wider settingsListingTimeout per leg — the session-path
 			// 3s probe budget must not decide a settings click's fate.
-			entries, metadata, err := fetchListingEntries(ctx, baseURL, apiKey, "", llmtls.DirectDialClient(proxyClient, dialPolicy(proxyClient, bypass, baseURL), pc.TLSFingerprint, log), log, true, settingsListingTimeout)
-			if err != nil && len(entries) == 0 {
-				return ProviderModelsListing{}, err
+			client := llmtls.DirectDialClient(proxyClient, dialPolicy(proxyClient, bypass, baseURL), pc.TLSFingerprint, log)
+			var entries []rawModelEntry
+			var listing ProviderModelsListing
+			var err error
+			if isOpenCodeGoBaseURL(baseURL) {
+				entries, listing.ProtocolHints, err = fetchOpenCodeGoCatalog(ctx, apiKey, client, settingsListingTimeout)
+				if err != nil {
+					return ProviderModelsListing{}, err
+				}
+				listing.Metadata = detectListingMetadata(entries)
+			} else {
+				entries, listing.Metadata, err = fetchListingEntries(ctx, baseURL, apiKey, "", client, log, true, settingsListingTimeout)
+				if err != nil && len(entries) == 0 {
+					return ProviderModelsListing{}, err
+				}
+				if err != nil {
+					log.Warn("provider model listing fallback leg failed; serving native listing entries",
+						"base_url", baseURL, "error", err)
+				}
 			}
-			if err != nil {
-				// The native leg served entries while the strict fallback leg
-				// failed; the listing is usable, so serve it and keep the
-				// failed leg visible.
-				log.Warn("provider model listing fallback leg failed; serving native listing entries",
-					"base_url", baseURL, "error", err)
-			}
-			names := make([]string, 0, len(entries))
+			listing.Models = make([]string, 0, len(entries))
 			for _, e := range entries {
-				names = append(names, e.ID)
+				listing.Models = append(listing.Models, e.ID)
 			}
-			sort.Strings(names)
-			return ProviderModelsListing{Models: names, Metadata: metadata}, nil
+			sort.Strings(listing.Models)
+			return listing, nil
 		case "anthropic":
 			baseURL := cfg.ExpandEnvVars(pc.BaseURL)
 			// Fixed "anthropic" provider (no BaseURL): built-in Claude list. An
@@ -1537,7 +1578,7 @@ func (b *OrchestratorBuilder) RegisterVectorSearch(searchFunc builtins.VectorSea
 // (UpdateIndexingSettings / a config that boots with indexing off).
 //
 // enabled=false unregisters the semantic_search tool from the shared
-// registry — the sp4rk registry underneath is shared by every per-session
+// registry — the fl1nt/tools registry underneath is shared by every per-session
 // clone, so live sessions lose the tool too, not just future ones — and
 // clears vectorSearchFunc/vectorSearchWaitFunc, which Build() forwards as
 // nil OrchestratorDeps fields, disabling the RAG-hint injection for every
@@ -1566,7 +1607,7 @@ func (b *OrchestratorBuilder) SetVectorSearchEnabled(enabled bool) {
 	}
 	// Unregister even when nothing was stashed (a startup-disabled builder
 	// has no closures to stash, but the tool — if any third party
-	// registered one — still comes off): sp4rk's Unregister is a no-op for
+	// registered one — still comes off): the shared registry’s Unregister is a no-op for
 	// an absent name.
 	b.registry.Unregister("semantic_search")
 	if b.vectorSearchFunc == nil {
@@ -1909,13 +1950,19 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	// Non-nil exactly when the proxy is effective (proxy.BuildClient rule); the bypass
 	// matcher re-arms the pin for bypassed hosts (ADR-054). One per build, read-only after.
 	bypass := proxy.NewBypassMatcher(cfg.Proxy.BypassList)
+	goSessionID := openCodeGoSessionFromContext(ctx)
+	makeEntry := func(name string, pc BuilderProviderConfig) llm.ProviderEntry {
+		entry := providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, embedded, budget, subscription, cfg.ExpandEnvVars, b.log(), b)
+		configureOpenCodeGoEntry(&entry, llmClient, pc.SubscriptionAuth, goSessionID)
+		return entry
+	}
 	providerOrder := []string{"anthropic", "chatgpt", "kimi"}
 	for _, name := range providerOrder {
 		pc, ok := cfg.LLM.ProviderConfigs[name]
 		if !ok || len(pc.Models) == 0 {
 			continue
 		}
-		providers = append(providers, providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, embedded, budget, subscription, cfg.ExpandEnvVars, b.log(), b))
+		providers = append(providers, makeEntry(name, pc))
 	}
 	// Also include any providers not in the standard order (e.g. future additions).
 	// Collect unknown names and iterate in sorted order for determinism.
@@ -1929,8 +1976,13 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	sort.Strings(unknown)
 	for _, name := range unknown {
 		pc := cfg.LLM.ProviderConfigs[name]
-		providers = append(providers, providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, embedded, budget, subscription, cfg.ExpandEnvVars, b.log(), b))
+		providers = append(providers, makeEntry(name, pc))
 	}
+
+	if err := ValidateOpenCodeGoModelIDs(providers, slices.Sorted(maps.Keys(overrides))); err != nil {
+		return nil, nil, err
+	}
+	providers = b.attachProviderKeyFollowers(providers, overrides)
 
 	// Model Profiles context-management override: keeps the router's token
 	// budget in sync with the executor tightening applied in Build.
@@ -1960,6 +2012,17 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	}
 
 	return llmRouter, modelRegistry, nil
+}
+
+func configureOpenCodeGoEntry(entry *llm.ProviderEntry, sharedClient *http.Client, subscriptionAuth bool, sessionID string) {
+	if entry.ProviderType != "openai" || subscriptionAuth || !isOpenCodeGoBaseURL(entry.BaseURL) {
+		return
+	}
+	client := entry.HTTPClient
+	if client == nil {
+		client = sharedClient
+	}
+	entry.HTTPClient = openCodeGoClient(client, sessionID)
 }
 
 // applyProviderOutputReserves seeds ModelMetadata.OutputLimit for every model served by
@@ -2063,7 +2126,7 @@ func (b *OrchestratorBuilder) buildLocalModelProbe(cfg *BuilderConfig, registry 
 			return
 		}
 		baseURL, apiKey, tlsFingerprint, ok := lookupOpenAIProviderBaseURL(cfg, model, expand)
-		if !ok {
+		if !ok || isOpenCodeGoBaseURL(baseURL) {
 			return
 		}
 		// Per-provider TLS override under the proxy-wins rule
@@ -2672,7 +2735,7 @@ func (c *judgeDumpCaller) Call(ctx context.Context, req llm.ChatRequest) (*llm.C
 			caller = sdkagent.NewDumpCaller(caller, dw, c.logger)
 		}
 	}
-	return caller.Call(ctx, req)
+	return caller.Call(withOpenCodeGoOperation(ctx), req)
 }
 
 // ActiveModel forwards the router's active model (composite id).
@@ -2786,7 +2849,7 @@ func (b *OrchestratorBuilder) applySecurityPolicies(cfg *BuilderConfig) {
 		r.ApplyGroupPolicies(groupPolicies, autoApprove)
 		r.ApplyAutonomyPostureIfTightening(autonomyMode, silentMode)
 	}
-	// ask_user lives in the shared sp4rk registry the clones embed, so re-registering
+	// ask_user lives in the shared fl1nt/tools registry the clones embed, so re-registering
 	// reaches live sessions immediately — a runtime silent-mode toggle must not require
 	// an app restart.
 	b.reconcileAskUser(cfg)
@@ -2807,6 +2870,31 @@ func (b *OrchestratorBuilder) reconcileAskUser(cfg *BuilderConfig) {
 		askUser = nil
 	}
 	b.registry.Register(tools.NewAskUserTool(askUser))
+}
+
+// wrapElicitationSilentGate wraps the MRTR elicitation seam with the
+// silent-mode fail-fast: when the shared registry's posture is silent AND
+// the ask_user sub-policy is "disable" (the default), an elicitation
+// question resolves to the explicit "not available" error instead of
+// blocking an unattended task on a human answer — the same degradation
+// ask_user itself takes (a nil callback resolving
+// "ask_user is not available in this mode"). The check consults the SHARED
+// registry, mirroring reconcileAskUser's live re-registration semantics
+// (a posture flip reaches in-flight elicitations without a restart), while
+// the confirmation gates stay pinned per task via RefreshAutonomyPosture —
+// the two user-question channels move together, the gates keep their
+// per-task contract. See specs/decisions/151-mrtr-elicitation-hitl.md.
+// A nil fn wraps to nil (the seam was never installed).
+func (b *OrchestratorBuilder) wrapElicitationSilentGate(fn mcp.ElicitationFunc) mcp.ElicitationFunc {
+	if fn == nil {
+		return nil
+	}
+	return func(ctx context.Context, question mcp.ElicitationQuestion) (mcp.ElicitationAnswer, error) {
+		if b.registry != nil && b.registry.AskUserDisabled() {
+			return mcp.ElicitationAnswer{}, errors.New("mcp_input is not available in this mode")
+		}
+		return fn(ctx, question)
+	}
 }
 
 // parseGroupPolicy maps the security.groups.<group>.policy short enum onto sdktools

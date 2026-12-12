@@ -15,11 +15,15 @@ import {
   stepLimitResolved,
   getToolConfirmResolution,
   getStepLimitResolution,
+  mcpInputResolved,
+  getMCPInputResolution,
   type StepLimitDecision,
+  type MCPInputDecision,
 } from '@/types/messages'
 import type {
   ToolConfirmData,
   AskUserData,
+  MCPInputData,
   StepLimitData,
   PlanReviewReadyData,
   ToolJudgePhaseData,
@@ -117,6 +121,30 @@ export function handleAskUserEvent(sessionId: string, data: AskUserData): void {
   })
   assertTaskActiveFromPrompt(sessionId)
   useChatStore.getState().setActivityStatus(sessionId, 'Waiting for your answer...')
+}
+
+/** Handle an mcp_input event for a session (active or background): an MCP
+ *  server's form-mode elicitation question (ADR-151) that blocks the tool
+ *  call until answered on mcp_input_response. The card is transient (never
+ *  persisted) — the reload resurfacing path is the GetPendingActions sweep.
+ *  The payload is UNTRUSTED server-authored content: it rides verbatim in the
+ *  message metadata and MCPInputPanel renders it as inert plain text. */
+export function handleMCPInputEvent(sessionId: string, data: MCPInputData): void {
+  useChatStore.getState().addMessage(sessionId, {
+    id: `mcp-input-${data.request_id}`,
+    sessionId,
+    type: 'mcp_input',
+    content: data.message,
+    metadata: {
+      request_id: data.request_id,
+      server: data.server,
+      message: data.message,
+      schema: data.schema,
+    } as Record<string, unknown>,
+    timestamp: Date.now(),
+  })
+  assertTaskActiveFromPrompt(sessionId)
+  useChatStore.getState().setActivityStatus(sessionId, `MCP server ${data.server} awaits input...`)
 }
 
 /** Handle a step_limit event for a session (active or background). */
@@ -235,6 +263,12 @@ export function handleToolJudgeFinishedEvent(sessionId: string, _data: ToolJudge
  */
 const TOOL_CONFIRM_WIRE_DECISIONS: ReadonlySet<string> = new Set(['allow_once', 'deny', 'deny_and_stop'])
 const STEP_LIMIT_WIRE_DECISIONS: ReadonlySet<string> = new Set(['allow_once', 'allow_more', 'allow_always', 'deny'])
+/** Wire vocabulary for an mcp_input hitl_resolved decision — the elicitation
+ *  actions themselves (the desktop handler broadcasts `string(resp.Action)`,
+ *  desktop/event_handlers.go handleMCPInputResponse), so the wire and UI
+ *  vocabularies are the SAME set here; the wrapper keeps the validated-read
+ *  discipline uniform with the other kinds. */
+const MCP_INPUT_WIRE_DECISIONS: ReadonlySet<string> = new Set(['accept', 'decline', 'cancel'])
 
 /** Map a tool_confirm wire decision to the UI vocabulary; null = no recorded decision. */
 function toolConfirmWireDecision(decision: string | undefined): 'confirmed' | 'denied' | null {
@@ -248,6 +282,12 @@ function toolConfirmWireDecision(decision: string | undefined): 'confirmed' | 'd
 function stepLimitWireDecision(decision: string | undefined): StepLimitDecision | null {
   if (decision === undefined || decision === '') return null
   return STEP_LIMIT_WIRE_DECISIONS.has(decision) ? (decision as StepLimitDecision) : null
+}
+
+/** Validate an mcp_input wire decision (the elicitation action); null = no recorded decision. */
+function mcpInputWireDecision(decision: string | undefined): MCPInputDecision | null {
+  if (decision === undefined || decision === '') return null
+  return MCP_INPUT_WIRE_DECISIONS.has(decision) ? (decision as MCPInputDecision) : null
 }
 
 export function handleHitlResolvedEvent(sessionId: string, data: HitlResolvedData): void {
@@ -290,6 +330,7 @@ export function handleHitlResolvedEvent(sessionId: string, data: HitlResolvedDat
   const idPrefix: Record<HitlResolvedKind, string> = {
     tool_confirm: 'tool-confirm-',
     ask_user: 'ask-user-',
+    mcp_input: 'mcp-input-',
     step_limit: 'step-limit-',
     plan_review: 'plan-review-',
     goal_proposal: 'goal-proposal-',
@@ -354,6 +395,28 @@ export function handleHitlResolvedEvent(sessionId: string, data: HitlResolvedDat
     }
     const resolution: Record<string, unknown> =
       decision !== null ? stepLimitResolved(decision) : { resolved: true }
+    store.updateMessage(sessionId, msg.id, { metadata: { ...msg.metadata, ...resolution } })
+    store.setActivityStatus(sessionId, null)
+    return
+  }
+
+  if (msg.type === 'mcp_input') {
+    // Converge on the effective elicitation action (accept/decline/cancel —
+    // validated against the wire enum; an unrecognized non-empty value
+    // settles neutrally, the same discipline as the other kinds). The local
+    // card may record an `answer` on accept; a raced surface's overwrite
+    // REPLACES it with the effective first-responder decision (its own
+    // optimistic answer lost first-responder-wins).
+    const decision = mcpInputWireDecision(data.decision)
+    if (alreadyResolved) {
+      if (decision === null) return
+      if (getMCPInputResolution(msg.metadata) === decision) return
+      store.updateMessage(sessionId, msg.id, { metadata: { ...msg.metadata, ...mcpInputResolved(decision) } })
+      store.setActivityStatus(sessionId, null)
+      return
+    }
+    const resolution: Record<string, unknown> =
+      decision !== null ? mcpInputResolved(decision) : { resolved: true }
     store.updateMessage(sessionId, msg.id, { metadata: { ...msg.metadata, ...resolution } })
     store.setActivityStatus(sessionId, null)
     return

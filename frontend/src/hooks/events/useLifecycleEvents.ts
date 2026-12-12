@@ -46,9 +46,9 @@ export function useLifecycleEvents(sessionId: string | null): void {
     // ever rendering.
     //
     // A step_start is also LIVE PROOF that the session's task is running, and
-    // the invariant covers every real emitter: the main ReAct loop (sp4rk
-    // agent/executor.go, one per executor step), the E2S loop (core/e2s/
-    // loop.go, one per E2S turn), and the plan-scoped emitter copies carrying
+    // the invariant covers every real emitter: the main ReAct loop
+    // (core/executor, one per step), the E2S loop (core/e2s/loop.go, one per
+    // turn), and the plan-scoped emitter copies carrying
     // plan-step/subagent work (WithPlanStepID) — each of them runs only while
     // the session's task is active, and after a terminal or pause transition
     // none of them is running to emit one. Re-assert the task-active flag when

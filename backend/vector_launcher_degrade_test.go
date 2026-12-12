@@ -18,7 +18,7 @@ import (
 // errSimulatedGPUFailure is the CUDA-shaped inference error the test double
 // returns. Injecting a real GPU inference failure is impossible without the
 // hardware, and this file pins the LAUNCHER's reaction to the degradation
-// contract (sp4rk ADR-011: once per embedder, after consecutive failures,
+// contract (once per embedder, after consecutive failures,
 // WARN + callback) — not the driver's failure modes — so a double is the
 // sanctioned simulation here.
 var errSimulatedGPUFailure = errors.New("CUDA failure: ONNXRuntimeError: an error occurred in the CUDA provider (simulated GPU death)")
@@ -258,7 +258,7 @@ func TestVectorLauncher_OnProviderDegrade_PreRecordWindowLeavesInitInCharge(t *t
 //
 //	GPU inference errors (init pass + debounced file-change pass both fail
 //	  at the embedder)
-//	→ (simulated sp4rk ADR-011 slide) → effective=cpu in the recorded
+//	→ (simulated hardware-to-CPU fallback) → effective=cpu in the recorded
 //	  facts + exactly one toast, so every status payload carries the honest
 //	  requested/effective pair
 //	→ the next file-change arm is backed off to the 5 s failure window
@@ -335,7 +335,7 @@ func TestVectorLauncher_GPUErrorChain_HonestStatusThroughDegradeAndBackoff(t *te
 		t.Error("one failed pass must not trip the circuit breaker")
 	}
 
-	// Leg 3 — the degradation (what sp4rk reports after its consecutive-
+	// Leg 3 — the degradation (what the embedder reports after its consecutive-
 	// failure threshold): the recorded facts slide and exactly one toast
 	// fires, so the next status payload carries the slid requested/effective
 	// pair (ADR-045 stays honest after the runtime slide).
@@ -406,7 +406,7 @@ func TestVectorLauncher_GPUErrorChain_HonestStatusThroughDegradeAndBackoff(t *te
 
 // TestVectorLauncher_ReconcileProbeSlide pins the init-path reconcile for a
 // runtime slide that landed during the verification probes: the OpenVINO
-// device probe drives sustained inference, so sp4rk's runtime-degradation
+// device probe drives sustained inference, so the embedder's runtime-degradation
 // threshold (two consecutive failures) can fire BEFORE SetVectorEmbedderInfo
 // — the slide callback lands in the pre-record window, and the recorded pair
 // must be corrected from the live provider instead. Without it the OpenVINO

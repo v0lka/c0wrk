@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The former gateway name and paths in Context, Decision, Alternatives and References (including the attribution of the default) describe decision-time implementation. The gateway is now `fl1nt/tools/mcp`; gateway-level timeout enforcement and the host’s configuration rules still apply. See [MCP gateway](../domains/tool-system/mcp-gateway.md).
+
 ## Context
 
 MCP servers are external processes (stdio) or remote endpoints (http) that c0wrk does not control. Before this decision, an MCP operation had **no timeout at all**:
@@ -71,4 +73,4 @@ Bound every MCP operation at the **sp4rk gateway layer** with two per-server dur
 - `backend/configadapter.go` — `parseMCPDuration` (fail-soft to the default)
 - `backend/config/mcp_timeout.go` — `ParseMCPDuration` (shared duration rule) and `normalizeMCPTimeouts` (load warning, so a bad value is reported on the production load path)
 - [specs/domains/tool-system/mcp-gateway.md](../domains/tool-system/mcp-gateway.md) — c0wrk MCP wiring (timeouts + invariants)
-- [sp4rk mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md) — canonical engine behavior
+- [fl1nt mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md) — canonical engine behavior

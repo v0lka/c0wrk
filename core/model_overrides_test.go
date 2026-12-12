@@ -370,7 +370,7 @@ func TestPinnedModelCaller_PinImmuneToSetModel(t *testing.T) {
 }
 
 // TestPinnedModelCaller_EmptyPinsDegradeToPassThrough verifies the defensive
-// no-pin path: with both pins empty sp4rk returns inner unchanged, so requests
+// no-pin path: with both pins empty the executor wrapper returns inner unchanged, so requests
 // pass through unmodified and ActiveModel degrades to "".
 func TestPinnedModelCaller_EmptyPinsDegradeToPassThrough(t *testing.T) {
 	inner := &capturingLLMCaller{resp: &llm.ChatResponse{}}

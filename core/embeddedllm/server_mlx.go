@@ -94,7 +94,7 @@ func (s *Server) launchSpecMLX(manifest Manifest, port int, tuning Tuning) (reso
 	if manifest.Engine != EngineMTPLX {
 		return resolvedLaunch{}, fmt.Errorf("%w: launchSpecMLX called for engine %q", ErrLaunchSpecInvalid, manifest.Engine)
 	}
-	runtimeDir, err := s.Layout.MLXRuntimeDir()
+	runtimeDir, err := s.Layout.recordedMLXRuntimeDir(manifest.RuntimePinSet)
 	if err != nil {
 		return resolvedLaunch{}, err
 	}

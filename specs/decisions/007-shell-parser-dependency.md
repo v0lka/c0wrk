@@ -4,9 +4,11 @@
 
 Accepted
 
-> **Related:** the canonical, sp4rk-native version of this decision now lives in [sp4rk: specs/decisions/003-shell-parser-symlink-detection.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/003-shell-parser-symlink-detection.md). This c0wrk ADR is retained as historical decision history.
+> **Related:** the sp4rk-native version of this decision now lives in [sp4rk: specs/decisions/003-shell-parser-symlink-detection.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/003-shell-parser-symlink-detection.md). This c0wrk ADR is retained as historical decision history.
 
 > **Drift note (2026-08-25, vibespec-check):** mvdan.cc/sh/v3/syntax is confined to sp4rk/tools/symlink.go again — sp4rk/tools/shellEnvBindings.go (and with it `collectCommandEnvBindings`) was deleted by [ADR-055](./055-symlink-gate-literal-paths-only.md), removing the last other importer. The import remains inside the sp4rk `tools` package only.
+
+> **Historical scope (2026-12-06):** The status links and drift note, Decision’s parser placement and exclusivity, and the dependency consequence describe the former tool implementation only. The current shell-analysis boundary is [ADR-144](144-workspace-and-fl1nt-dependency-boundary.md); the literal-path symlink gate is [ADR-055](055-symlink-gate-literal-paths-only.md).
 
 ## Context
 

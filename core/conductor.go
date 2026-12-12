@@ -328,9 +328,9 @@ type conductorDeps struct {
 	toolCallTimeout time.Duration
 
 	// toolCallTimeoutExempt mirrors OrchestratorConfig.ToolCallTimeoutExemptTools:
-	// nil keeps sp4rk's default exempt set, non-nil replaces it wholesale (main
+	// nil keeps fl1nt's default exempt set, non-nil replaces it wholesale (main
 	// executor + every subagent via configureExecutor). The three wait tools
-	// stay exempt unconditionally regardless (sp4rk's alwaysExemptWaitTools).
+	// stay exempt unconditionally regardless (fl1nt's alwaysExemptWaitTools).
 	toolCallTimeoutExempt []string
 
 	// lifecycle is the inline plan-step lifecycle tracker, created in
@@ -1299,7 +1299,7 @@ func (l *conductorLauncher) redelegTaskCtx(ctx context.Context, childReg *tools.
 	// tool-call contexts, or Gate 2c would enforce the parent's grant over
 	// this child's own.
 	taskCtx = tools.ClearDelegationCatalog(taskCtx)
-	// Also inject into the sp4rk-level context key so the sp4rk Conductor's
+	// Also inject into the engine-level context key so the Conductor's
 	// finish guard (executor.SetFinishGuard) can find the child registry and
 	// reject finish while sub-delegations are still pending.
 	taskCtx = conductor.WithDelegationRegistry(taskCtx, childReg)
@@ -1372,7 +1372,7 @@ func (l *conductorLauncher) runRedelegBlocking(ctx context.Context, t tools.Dele
 			}
 		}
 
-		// Build the subagent task. The finish guard in the sp4rk Conductor
+		// Build the subagent task. The finish guard in the Conductor
 		// (SetFinishGuard) rejects finish with a nudge while pending async
 		// sub-delegations exist, since the child registry is in the context.
 		st, err := l.buildSubAgentTask(taskCtx, t, registry, l.scopeEvents(t.ID), redelegExtra...)
@@ -1701,8 +1701,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	// UI badge shows the model the subagent actually runs on; no honored
 	// override stays "". The honored composite was validated (or warn-skipped
 	// as dishonorable) in the resolution above, so here it only pins: the
-	// per-request provider override (sp4rk ADR-011) routes every call to the
-	// named provider with the bare model.
+	// executor's per-request provider override routes every call to the named provider with the bare model.
 	launchModel := ""
 	if honoredModel != "" {
 		caller = sdkagent.NewModelProviderOverrideCaller(caller, honoredProvider, honoredBare)
@@ -1799,12 +1798,12 @@ var conductorOnlyToolNames = map[string]struct{}{
 	"reflect":               {},
 }
 
-// coreNonCacheableToolNames extend the sp4rk default non-cacheable set via
+// coreNonCacheableToolNames extend the executor's default non-cacheable set via
 // Executor.AddNonCacheableTools (specs/domains/orchestration/executor.md).
 // The waiting tools are here by necessity: this set gates the eager
 // tool-result store behind `tool_result_read`, and a stored "Waited 5s." or a
 // wait_for_* listing would describe a registry state that has since moved on.
-// (The sp4rk short-circuit replay is a separate whitelist the waits are not
+// (The executor's short-circuit replay is a separate whitelist the waits are not
 // on, so a replayed call can never skip the wait itself.)
 var coreNonCacheableToolNames = []string{
 	"delegate",
@@ -2092,7 +2091,7 @@ func (l *conductorLauncher) scopeEvents(stepID string) agent.Events {
 	return &agent.NoopEvents{}
 }
 
-// planStepEventTranslator translates sp4rk subagent lifecycle events into
+// planStepEventTranslator translates engine subagent lifecycle events into
 // plan-step events, so plan steps reuse the subagent machinery while appearing
 // as plan steps in the UI. Plan-step events go to the ROOT emitter (the
 // WithPlanStepID copy does not share the plan progress sets); child events
@@ -2121,7 +2120,7 @@ func (t *planStepEventTranslator) SubAgentPaused(stepID string, duration time.Du
 }
 
 // ToolResultWithKind forwards the result's typed error class when the scoped
-// emitter implements sp4rk's optional kind seam, and degrades to the base
+// emitter implements fl1nt's optional kind seam, and degrades to the base
 // ToolResult call otherwise. The translator itself must implement the seam:
 // the executor checks the OUTERMOST emitter, so a class-less translator would
 // make every plan-step result fall back to the base call and the class would
@@ -2136,7 +2135,7 @@ func (t *planStepEventTranslator) ToolResultWithKind(stepNum, callIdx, resultLen
 }
 
 // ToolResultWithImages forwards the result's typed class AND per-image UI
-// payloads when the scoped emitter implements sp4rk's richest result seam,
+// payloads when the scoped emitter implements fl1nt's richest result seam,
 // degrading to the kind seam and then the base call. The translator itself
 // must implement the richest seam — the executor checks the OUTERMOST
 // emitter, so a translator carrying only the kind seam silently starves the
@@ -2206,10 +2205,10 @@ func (l *conductorLauncher) configureExecutor(executor *sdkagent.Executor) {
 	if l.deps.toolCallTimeout > 0 {
 		executor.SetToolCallTimeout(l.deps.toolCallTimeout)
 	}
-	// Exempt tool-name set: nil keeps sp4rk's defaults, configured replaces
+	// Exempt tool-name set: nil keeps fl1nt's defaults, configured replaces
 	// wholesale (host-exempted long-running tools survive here too). The
 	// three wait tools are exempt unconditionally regardless of this set —
-	// sp4rk's alwaysExemptWaitTools keeps them out of the ceiling's reach
+	// fl1nt's alwaysExemptWaitTools keeps them out of the ceiling's reach
 	// even under an explicit list or a cleared map.
 	if l.deps.toolCallTimeoutExempt != nil {
 		executor.SetToolCallTimeoutExempt(l.deps.toolCallTimeoutExempt...)
@@ -2516,7 +2515,8 @@ func compactionStrategyForDomain(domain string, complexity int) string {
 
 // conductorGuidanceForComplexity renders the Conductor Guidance section;
 // band semantics + orthogonality are specified in router.md / delegation.md.
-func conductorGuidanceForComplexity(complexity int) string {
+// Requested subagents (agentsRequested) always select the full band.
+func conductorGuidanceForComplexity(complexity int, agentsRequested bool) string {
 	// Emitted once above the bands so a band edit cannot silently drop it (the
 	// regression that broke the `explore` skill's Plan Mode entry). See
 	// specs/domains/orchestration/router.md.
@@ -2529,19 +2529,20 @@ func conductorGuidanceForComplexity(complexity int) string {
 		"They are ORTHOGONAL — never mix them. Once a plan is declared, delegate is disabled; use execute_plan to execute plan steps.\n"
 
 	switch {
-	case complexity <= 1:
+	case complexity <= 1 && !agentsRequested:
 		return skillClause +
 			"## Conductor Guidance\nYou are the Conductor: you own this task end-to-end. This is a simple task — handle it inline (read files, search, answer, call finish). No checklist, delegate, or plan needed.\n"
 	default:
-		// complexity >= 2: planning is recommended, never mandatory (the
-		// skill clause above is the only mandatory trigger).
+		// complexity >= 2, or a simple task with requested subagents:
+		// planning is recommended, never mandatory (the skill clause above
+		// is the only mandatory trigger).
 		return skillClause +
 			"## Conductor Guidance\n" +
 			"You are the Conductor: you own this task end-to-end. You decide whether this task needs a plan.\n\n" +
 			"Planning is RECOMMENDED (not required) when complexity is high (>3) OR when the task decomposes into ordered steps — call declare_plan with mode=await_approval so the user signs off before any implementation, then execute_plan runs the steps in dependency-ordered parallel waves after approval. Use mode=present (display-only) only for low-stakes progress-shaping. Otherwise handle it plan-less: proceed inline, or delegate coherent units to subagents. The decision is yours — weigh whether user sign-off or parallelism genuinely helps before planning.\n\n" +
 			"Every plan task MUST declare depends_on — list the prerequisite task ids whose output, artifacts, or decisions it consumes, or declare an explicit [] (empty array) for a task with no dependencies; omitting the field fails validation. A spurious edge only serializes; a missing edge runs the steps in parallel.\n\n" +
 			"If you go plan-less, you MUST build a checklist (update_checklist with an empty step_id) at the start and report progress on each item as you complete it.\n\n" +
-			"You MAY call delegate to break coherent units of work into isolated subagents — to keep your context lean or to parallelize work. Each delegate also builds its own checklist and reports progress. delegate does NOT require a plan. When a named subagent fits the work (see the \"Available Subagents\" section), target it via delegate(agent: \"name\") so the work runs with that agent's specialty and tool budget. If the user named specific subagents via #mentions (see \"Requested Subagents\"), you MUST delegate the corresponding work to those agents rather than handling it inline.\n\n" +
+			"You MAY call delegate to break coherent units of work into isolated subagents — to keep your context lean or to parallelize work. Each delegate also builds its own checklist and reports progress. delegate does NOT require a plan. When a named subagent fits the work (see the \"Available Subagents\" section), target it via delegate(agent: \"name\") so the work runs with that agent's specialty and tool budget. If the user named specific subagents via /-mentions (see \"Requested Subagents\"), you MUST delegate the corresponding work to those agents rather than handling it inline.\n\n" +
 			"When the trajectory looks wrong, call reflect.\n\n" +
 			"Call finish when the task is complete." + orthogonality
 	}
@@ -2549,7 +2550,7 @@ func conductorGuidanceForComplexity(complexity int) string {
 
 // RunConductor builds and launches the Conductor: one Executor.Run owning the
 // task end-to-end, Conductor tools/context injected here, loop internals owned
-// by the sp4rk Conductor (conductor.md).
+// by the Conductor (conductor.md).
 func RunConductor(
 	ctx context.Context,
 	message string,
@@ -2606,7 +2607,7 @@ func RunConductor(
 	if deps.forceCompactionStrategy != "" {
 		compactionStrategy = deps.forceCompactionStrategy
 	}
-	guidance := conductorGuidanceForComplexity(complexity)
+	guidance := conductorGuidanceForComplexity(complexity, len(UserAgentsFromContext(ctx)) > 0)
 
 	// Inject Conductor-specific context values so the tools (delegate,
 	// declare_plan, reflect, cancel_delegation) can find their dependencies.
@@ -2632,7 +2633,7 @@ func RunConductor(
 	// Inline-step lifecycle for update_checklist / declare_step_complete on
 	// the CONDUCTOR's own pass. Subagents get neither: subagentCtx strips
 	// StepCompleteFunc (a child must not terminate steps of the parent
-	// task's plan), and the subagent checklist observation rides sp4rk's
+	// task's plan), and the subagent checklist observation rides the executor's
 	// subagent todo callback, not this wiring.
 	ctx = agent.WithStepTodoUpdateFunc(ctx, inlineLifecycle.onChecklistUpdate)
 	ctx = tools.WithStepCompleteFunc(ctx, inlineLifecycle.completeStep)
@@ -2734,7 +2735,7 @@ func callerForConductor(deps conductorDeps) agent.LLMCaller {
 	return deps.llm
 }
 
-// adaptContextFactory converts the core ContextManagerFactory to the sp4rk
+// adaptContextFactory converts the core ContextManagerFactory to the engine
 // signature (core.ContextManager embeds agent.ContextManager).
 func adaptContextFactory(cf ContextManagerFactory) conductor.ContextManagerFactory {
 	if cf == nil {
@@ -3121,7 +3122,7 @@ func planStepExists(bb conductor.Blackboard, stepID string) bool {
 
 // subagentTodoCallback returns a StepTodoUpdateFunc for subagent execution.
 // It only emits StepTodoUpdate — delegation progress is tracked via
-// SubAgentLaunch/SubAgentComplete events from sp4rk, not plan-step events.
+// SubAgentLaunch/SubAgentComplete events from the subagent loop, not plan-step events.
 func subagentTodoCallback(emitter Emitter) agent.StepTodoUpdateFunc {
 	if emitter == nil {
 		return nil

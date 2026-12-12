@@ -31,7 +31,7 @@ func (c *serviceMeteringCaller) Call(ctx context.Context, req llm.ChatRequest) (
 
 // serviceCall is the single instrumented entry for c0wrk's auxiliary one-shot
 // LLM calls (Issue #64): the request, nudge loop and failure policy belong to
-// the sp4rk oneshot client; the wrapper adds per-kind metrics (ServiceMetrics)
+// fl1nt/oneshot; the wrapper adds per-kind metrics (ServiceMetrics)
 // and the ONE unified log record — sole emitter (opts.Logger cleared here).
 // See specs/domains/llm-providers.md (service calls).
 func serviceCall[T any](
@@ -68,7 +68,7 @@ func serviceCall[T any](
 
 	start := time.Now()
 	req.MaxTokens = serviceOutputTokenBudget(req.MaxTokens, req.ReasoningEffort)
-	result, err := oneshot.Do(ctx, metered, req, wrapParse, opts)
+	result, err := oneshot.Do(withOpenCodeGoOperation(ctx), metered, req, wrapParse, opts)
 	duration := time.Since(start)
 
 	outcome := classifyServiceOutcome(err, lastParseErr, metered.transportErrors)

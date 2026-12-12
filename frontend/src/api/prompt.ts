@@ -9,10 +9,10 @@ export interface OptimizePromptResponse {
   used_context: boolean
 }
 
-export async function optimizePrompt(text: string): Promise<OptimizePromptResponse> {
+export async function optimizePrompt(text: string, sessionId: string | null): Promise<OptimizePromptResponse> {
   try {
     const app = getApp()
-    const result = await app.OptimizePrompt(text)
+    const result = await app.OptimizePrompt(text, sessionId ?? '')
     if (typeof result !== 'object' || result === null || typeof (result as Record<string, unknown>).optimized_prompt !== 'string') {
       throw new Error('optimizePrompt: backend returned invalid data')
     }

@@ -21,7 +21,7 @@ import (
 // executed because confirmation fires first.
 //
 // BashExecTool is //go:build !windows; on Windows the posh_exec tool covers
-// the same containment contract (see the judge-severity coverage in sp4rk
+// the same containment contract (see the judge-severity coverage in fl1nt/tools/builtins
 // tools/builtins/posh_judge_severity_windows_test.go).
 func TestBashExec_AllowGroup_OutOfRootPath_EscalatesToConfirm(t *testing.T) {
 	registry := NewToolRegistry()

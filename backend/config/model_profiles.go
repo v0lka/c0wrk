@@ -313,7 +313,7 @@ func buildPredefinedModelProfiles() ([]ModelProfile, error) {
 	}{
 		{
 			// Minimal: only loop hardening and the reasoning-effort trim pay.
-			// Sampling inherits the sp4rk qwen preset (= the official
+			// Sampling inherits the fl1nt/llm qwen preset (= the official
 			// thinking recipe); context management stays off (262K window),
 			// knobs seeded near-baseline for a later flip.
 			id:   "qwen3.8-27b",
@@ -354,7 +354,7 @@ func buildPredefinedModelProfiles() ([]ModelProfile, error) {
 			// Maximal: the study's weakest agentic performer — every support
 			// variant on. top_p/top_k seeded explicitly (the google preset
 			// ships only temperature; Gemma's top_k standard is 64);
-			// reasoning_effort unset (sp4rk has no google reasoning branch).
+			// reasoning_effort unset (fl1nt/llm has no google reasoning branch).
 			id:   "gemma-4-26b-a4b-it",
 			name: "Gemma-4-26B-A4B-it (maximal)",
 			cfg: ModelProfileConfig{

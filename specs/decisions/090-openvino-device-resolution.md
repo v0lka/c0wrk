@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The old embedding owner in Context and the session fallback in Decision is provenance. Device filtering and fallback now live in `core/vectorindex/embedding`; the resolver behavior is unchanged by the relocation.
+
 ## Context
 
 [ADR-089](089-openvino-embedding-flavor.md) decision 1 pinned

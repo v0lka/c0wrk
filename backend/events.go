@@ -229,6 +229,12 @@ const EventToolJudgeRequest = "tool_judge_request"
 // responds to a multi-question prompt.
 const EventAskUserResponse = "ask_user_response"
 
+// EventMCPInputResponse is received from the frontend when the user answers
+// a pending mcp_input elicitation card (an MCP server's form-mode question
+// surfaced through the MRTR round-trip loop). The payload is
+// {request_id, action, content} — see specs/contracts/event-catalog.md.
+const EventMCPInputResponse = "mcp_input_response"
+
 // EventStepLimitResponse is received from the frontend when the user
 // decides to continue, cancel, or adjust after hitting the step limit.
 const EventStepLimitResponse = "step_limit_response"

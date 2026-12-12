@@ -10,7 +10,7 @@ import (
 )
 
 // platformShellTool constructs the Windows shell tool (posh_exec) for the
-// real-descriptor set: sp4rk's posh.go is //go:build windows, mirroring the
+// real-descriptor set: posh.go in fl1nt/tools/builtins is //go:build windows, mirroring the
 // bash.go split. The compact set carries one-liners for both bash_exec and
 // posh_exec, so the descriptor guard stays meaningful on Windows while the
 // platform-neutral test file never references a platform-only constructor.

@@ -7,7 +7,7 @@ import (
 	"sync"
 )
 
-// LLMTitleCaller makes LLM title calls without importing sp4rk/llm into the
+// LLMTitleCaller makes LLM title calls without importing fl1nt/llm into the
 // backend layer.
 type LLMTitleCaller interface {
 	GenerateTitle(ctx context.Context, userMessage string, activeSkills []string) (string, error)

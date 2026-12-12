@@ -122,7 +122,7 @@ export function networkFlowLabel(flow: string): string {
   switch (flow) {
     case 'cradle': return 'Download cradle'
     case 'ingest': return 'External-content ingest'
-    case 'fetch': return 'Network fetch'
+    case 'fetch': return 'Network egress signal'
     default: return 'Network flow'
   }
 }

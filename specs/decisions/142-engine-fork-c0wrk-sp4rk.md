@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Historical scope (2026-12-06):** The prior dependency and publishing topology in Context, the fork source and former package/qualifier names in Decision §§1–2, and the upstream dispositions, dropped pin and optional workspace example in §3 record the fork, not a current c0wrk requirement. The former spec ownership in Consequences, rejected alternatives and old-decision links are provenance. c0wrk still owns the engine cycle and its tests; shared loop types remain in `fl1nt/agent`. [ADR-144](144-workspace-and-fl1nt-dependency-boundary.md) governs current workspace and release practice.
+
 ## Context
 
 After the fl1nt extraction (ADR-141, release window №1), c0wrk's dependency on sp4rk collapsed to exactly the engine packages: `sp4rk/agent` (the executor loop with step limits, circuit breakers and the tool-call watchdog, verify-on-edit, the LLM dump/logging/model-override callers, sub-agent launching), `sp4rk/agent/router`, `sp4rk/agent/reflector` and `sp4rk/orchestration` (conductor, blackboard, checkpointer, DAG, persistent blackboard, step dump tracker). 114 c0wrk files import them.

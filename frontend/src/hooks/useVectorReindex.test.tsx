@@ -172,26 +172,20 @@ describe('useVectorReindex — the terminal unavailable state', () => {
     await settleRpc()
   })
 
-  it('releases a pending optimistic latch when the index turns unavailable', async () => {
+  it('does not release the pending latch on an unavailable snapshot before RPC settlement', async () => {
     act(() => {
       useVectorIndexStore.setState({ status: statusWith('ready') })
-    })
-    act(() => {
       root.render(<Harness />)
     })
     act(() => {
       hook().handleReindex()
-    })
-    // The optimistic latch owns the busy state until a status event lands.
-    expect(hook().reindexBusy).toBe(true)
-    // The backend reports the failed repair instead of a busy state: the latch
-    // must release, leaving the action available for another attempt.
-    act(() => {
       useVectorIndexStore.setState({ status: statusWith('unavailable') })
     })
+    expect(hook().reindexBusy).toBe(true)
+    expect(hook().reindexDisabled).toBe(true)
+    await settleRpc()
     expect(hook().reindexBusy).toBe(false)
     expect(hook().reindexDisabled).toBe(false)
-    await settleRpc()
   })
 })
 
@@ -221,7 +215,7 @@ describe('useVectorReindex — the ADR-104 stage-2 pre-work states', () => {
     },
   )
 
-  it('releases a pending optimistic latch when the index enters pre-work', async () => {
+  it('shows the pre-work tooltip even while the optimistic latch is held', async () => {
     act(() => {
       useVectorIndexStore.setState({ status: statusWith('ready') })
     })
@@ -232,10 +226,6 @@ describe('useVectorReindex — the ADR-104 stage-2 pre-work states', () => {
       hook().handleReindex()
     })
     expect(hook().reindexBusy).toBe(true)
-    // The store flips to the attach window instead of a pass: the state owns
-    // the disabled state from here (isBusy), so the latch must release —
-    // otherwise it would re-arm on every subsequent status event and mask
-    // the transition out of pre-work.
     act(() => {
       useVectorIndexStore.setState({ status: statusWith('preparing') })
     })
@@ -345,7 +335,7 @@ describe('useVectorReindex — the repair gate (error_kind)', () => {
 })
 
 describe('useVectorReindex — the RPC settlement', () => {
-  it('releases the optimistic latch when the RPC resolves (the pass is scheduled)', async () => {
+  it('settles when no app-level status owner is mounted', async () => {
     act(() => {
       useVectorIndexStore.setState({ status: statusWith('ready') })
     })
@@ -356,9 +346,6 @@ describe('useVectorReindex — the RPC settlement', () => {
       hook().handleReindex()
     })
     expect(hook().reindexBusy).toBe(true)
-    // The RPC resolves once the pass is scheduled: the latch releases (the
-    // first busy status event owns the disabled state from then on; until it
-    // lands a duplicate click merely restarts the cancel-and-restart pass).
     await act(async () => {
       await Promise.resolve()
     })

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -554,6 +555,234 @@ func TestUpdateLLMConfig_RepublishesAutoRetryIntervals(t *testing.T) {
 	}
 	if app.autoRetryIntervals.Load() != before {
 		t.Error("rejected update changed the snapshot pointer")
+	}
+}
+
+// TestUpdateLLMConfig_RepublishesProviderCredentials verifies the
+// provider-credential snapshot contract: UpdateLLMConfig republishes the
+// provider→expanded-key snapshot after committing the candidate, so live
+// routers' per-request key resolution observes a Settings key change without
+// a rebuild. A rejected update (unresolvable default model) and a failed
+// persist (rollback) must leave — or restore — the previously published keys.
+func TestUpdateLLMConfig_RepublishesProviderCredentials(t *testing.T) {
+	f, _, cfgPath, app := newTestAPIWithApp(t)
+	f.configMu.Lock()
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "old-key"},
+	}
+	f.configMu.Unlock()
+	app.publishProviderCredentials(f.config)
+
+	if got, ok := app.providerCredentialResolver("lmstudio"); !ok || got != "old-key" {
+		t.Fatalf("pre-update lmstudio key = %q (present %t), want old-key", got, ok)
+	}
+	if got, ok := app.providerCredentialResolver("absent"); ok || got != "" {
+		t.Fatalf("unknown provider resolved to %q (present %t), want empty/absent", got, ok)
+	}
+
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "fresh-key"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig: %v", err)
+	}
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "fresh-key" {
+		t.Errorf("post-update lmstudio key = %q, want fresh-key", got)
+	}
+
+	// An emptied API key in a candidate KEEPS the committed key: the
+	// debounced full-form save sends masked/empty keys for every configured
+	// provider, so treating "" as a clear would wipe keys on every save
+	// (ProviderConfigRequest masked-keep contract; the Settings wire cannot
+	// clear a configured key — removal happens by deleting the provider,
+	// tombstoned below). The snapshot must mirror the committed config.
+	err = f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig (empty key keeps): %v", err)
+	}
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "fresh-key" {
+		t.Errorf("lmstudio after empty-key candidate = %q, want the kept fresh-key", got)
+	}
+
+	// Deleting a provider tombstones it: the name is carried forward from
+	// the previous snapshot as an empty value, so already-built routers'
+	// followers strip the stale credential until the entry is rebuilt away.
+	err = f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}},
+			"temp":     {Models: []string{"m1"}, APIKey: "temp-key"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig (add temp): %v", err)
+	}
+	if got, _ := app.providerCredentialResolver("temp"); got != "temp-key" {
+		t.Errorf("temp key = %q, want temp-key", got)
+	}
+	err = f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig (delete temp): %v", err)
+	}
+	if got, ok := app.providerCredentialResolver("temp"); !ok || got != "" {
+		t.Errorf("deleted temp = %q (present %t), want the empty tombstone", got, ok)
+	}
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "fresh-key" {
+		t.Errorf("lmstudio after temp legs = %q, want the kept fresh-key", got)
+	}
+
+	// A rejected update (the candidate never commits) must not touch the
+	// snapshot: live routers keep the committed keys.
+	before := app.providerCredentials.Load()
+	err = f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "nope/missing-model",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "sneaky-key"},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected an error for an unresolvable default model")
+	}
+	if app.providerCredentials.Load() != before {
+		t.Error("rejected update changed the credential snapshot pointer")
+	}
+
+	// A failed persist rolls the in-memory config back and republishes the
+	// restored state on the same route — live routers must not see the
+	// uncommitted key.
+	f.configPath = filepath.Join(filepath.Dir(cfgPath), "missing", "config.yaml")
+	err = f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "rolled-back-key"},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected persist failure")
+	}
+	if !f.configMu.TryLock() {
+		t.Fatal("configMu still held after failed persist")
+	}
+	f.configMu.Unlock()
+	// The rollback republishes the restored (last committed) state: the kept
+	// lmstudio key comes back and the temp tombstone survives the failed
+	// candidate — the uncommitted key never reaches the snapshot.
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "fresh-key" {
+		t.Errorf("lmstudio key after failed persist = %q, want the restored committed fresh-key", got)
+	}
+	if got, ok := app.providerCredentialResolver("temp"); !ok || got != "" {
+		t.Errorf("temp tombstone after failed persist = %q (present %t), want the empty tombstone", got, ok)
+	}
+}
+
+// TestUpdateLLMConfig_RollbackTombstonesCandidateProvider pins the rollback
+// diff property of the tombstone carry-forward: when a candidate that ADDS a
+// provider fails to persist, the rollback republishes the restored config and
+// the candidate-only name drops out of that publish's config iteration — so
+// it is tombstoned as an empty value. Harmless (no built router references a
+// provider that never committed) and bounded to process memory; the
+// committed providers' values are restored verbatim (ADR-148).
+func TestUpdateLLMConfig_RollbackTombstonesCandidateProvider(t *testing.T) {
+	f, _, cfgPath, app := newTestAPIWithApp(t)
+	f.configMu.Lock()
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "kept-key"},
+	}
+	f.configMu.Unlock()
+	app.publishProviderCredentials(f.config)
+
+	f.configPath = filepath.Join(filepath.Dir(cfgPath), "missing", "config.yaml")
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "kept-key"},
+			"newp":     {Models: []string{"m1"}, APIKey: "uncommitted-key"},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected persist failure")
+	}
+	if !f.configMu.TryLock() {
+		t.Fatal("configMu still held after failed persist")
+	}
+	f.configMu.Unlock()
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "kept-key" {
+		t.Errorf("lmstudio after failed persist = %q, want the committed kept-key", got)
+	}
+	if got, ok := app.providerCredentialResolver("newp"); !ok || got != "" {
+		t.Errorf("candidate-only newp = %q (present %t), want the empty rollback tombstone", got, ok)
+	}
+}
+
+// TestPublishProviderCredentialsExpandsEnvVars pins the ${VAR} rule: keys are
+// expanded at publish time with the same helper the router build uses, so the
+// resolver hands out ready-to-send credentials.
+func TestPublishProviderCredentialsExpandsEnvVars(t *testing.T) {
+	t.Setenv("C0WRK_TEST_PROVIDER_KEY", "expanded-key")
+	f, _, _, app := newTestAPIWithApp(t)
+	f.configMu.Lock()
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "${C0WRK_TEST_PROVIDER_KEY}"},
+		"keyless":  {Models: []string{"m"}},
+	}
+	f.configMu.Unlock()
+
+	app.publishProviderCredentials(f.config)
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "expanded-key" {
+		t.Errorf("lmstudio key = %q, want the expanded env value", got)
+	}
+	// A keyless provider stays a KNOWN provider: the snapshot stores its
+	// empty value so a live follower strips the build-time credential
+	// instead of riding the no-op (ADR-148).
+	if got, ok := app.providerCredentialResolver("keyless"); !ok || got != "" {
+		t.Errorf("keyless provider = %q (present %t), want empty/present (known-but-keyless)", got, ok)
+	}
+}
+
+// TestProviderCredentialSnapshotMatchesEntryConfig pins the name-collision
+// contract behind the follower: the credential snapshot and the builder
+// entries derive from the SAME GetAllProviderConfigs iteration, so a custom
+// provider shadowing a fixed one (a user openai_compatible record named
+// "anthropic") must resolve to the same winning record on both sides —
+// otherwise the follower's per-request key and the entry's build-time key
+// would silently drift apart (ADR-148).
+func TestProviderCredentialSnapshotMatchesEntryConfig(t *testing.T) {
+	f, _, _, app := newTestAPIWithApp(t)
+	f.configMu.Lock()
+	f.config.LLM.Anthropic.APIKey = "fixed-anthropic-key"
+	f.config.LLM.Anthropic.Models = []string{"claude-x"}
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"anthropic": {Models: []string{"qwen3-6"}, APIKey: "custom-shadow-key"},
+		"lmstudio":  {Models: []string{"qwen3-6"}, APIKey: "lm-key"},
+	}
+	f.configMu.Unlock()
+
+	app.publishProviderCredentials(f.config)
+	bc := ToBuilderConfig(f.config, nil)
+
+	snapKey, ok := app.providerCredentialResolver("anthropic")
+	entryKey := bc.LLM.ProviderConfigs["anthropic"].APIKey
+	if !ok || snapKey != "custom-shadow-key" || entryKey != "custom-shadow-key" {
+		t.Errorf("shadowed \"anthropic\": snapshot = %q (present %t), entry = %q; both sides must resolve to the same winning record (custom-shadow-key)", snapKey, ok, entryKey)
+	}
+	if got, _ := app.providerCredentialResolver("lmstudio"); got != "lm-key" {
+		t.Errorf("unshadowed lmstudio snapshot key = %q, want lm-key", got)
+	}
+	if got := bc.LLM.ProviderConfigs["lmstudio"].APIKey; got != "lm-key" {
+		t.Errorf("unshadowed lmstudio entry key = %q, want lm-key", got)
 	}
 }
 
@@ -1628,6 +1857,21 @@ func TestGetModelConfig_UnknownModelSurfacesDetectedMetadata(t *testing.T) {
 	}
 }
 
+func TestGetModelConfig_ProtocolOverrideMatchingDefault(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	f.config.LLM.Models = map[string]config.ModelOverride{
+		"gpt-4o": {Protocol: "chat_completions"},
+	}
+
+	resp, err := f.GetModelConfig("gpt-4o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.HasProtocolOverride || resp.Protocol != resp.DefaultProtocol {
+		t.Errorf("GetModelConfig(gpt-4o) = %q (default %q), explicit %t; want explicit factory protocol", resp.Protocol, resp.DefaultProtocol, resp.HasProtocolOverride)
+	}
+}
+
 func TestGetModelConfig_WithMetadataOverride(t *testing.T) {
 	f, _, _ := newTestAPI(t)
 	// Override tokenizer, family, protocol, and capabilities.
@@ -1731,7 +1975,6 @@ func TestSetModelConfig_MetaDataFieldsDefaultOmitted(t *testing.T) {
 		OutputLimit:   16384,                                                                                         // == default → omitted
 		TokenizerType: "tiktoken/o200k_base",                                                                         // == default → omitted
 		Family:        "openai_flagship",                                                                             // == default → omitted
-		Protocol:      "chat_completions",                                                                            // == default → omitted
 		Capabilities:  &llm.ModelCapabilities{Attachment: true, Reasoning: false, Temperature: true, ToolCall: true}, // == default → omitted
 	})
 	if err != nil {
@@ -1793,18 +2036,17 @@ func TestSetModelConfig_RejectsInvalidEnumValues(t *testing.T) {
 
 func TestSetModelConfig_AllMetadataDefaultsRemovesEntry(t *testing.T) {
 	f, _, _ := newTestAPI(t)
-	// Seed an entry with metadata overrides.
+	// Seed an entry with metadata overrides, including a factory-valued pin.
 	f.config.LLM.Models = map[string]config.ModelOverride{
-		"gpt-4o": {TokenizerType: "approximate", Family: "mistral"},
+		"gpt-4o": {TokenizerType: "approximate", Family: "mistral", Protocol: "chat_completions"},
 	}
 
-	// Setting every field to the built-in default removes the entry entirely.
+	// Reset sends an empty protocol to inherit.
 	err := f.SetModelConfig("gpt-4o", ModelConfigRequest{
 		ContextWindow: 128000,
 		OutputLimit:   16384,
 		TokenizerType: "tiktoken/o200k_base",
 		Family:        "openai_flagship",
-		Protocol:      "chat_completions",
 		Capabilities:  &llm.ModelCapabilities{Attachment: true, Reasoning: false, Temperature: true, ToolCall: true},
 	})
 	if err != nil {
@@ -1812,6 +2054,51 @@ func TestSetModelConfig_AllMetadataDefaultsRemovesEntry(t *testing.T) {
 	}
 	if _, ok := f.config.LLM.Models["gpt-4o"]; ok {
 		t.Error("expected gpt-4o override removed when all fields match defaults")
+	}
+}
+
+func TestSetModelConfig_FactoryProtocolPinRoundTrip(t *testing.T) {
+	f, _, path := newTestAPI(t)
+	const model = "gpt-4o"
+	cfg, err := f.GetModelConfig(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultProtocol == "" {
+		t.Fatalf("GetModelConfig(%q) returned an empty factory protocol", model)
+	}
+	req := ModelConfigRequest{
+		ContextWindow: cfg.DefaultContextWindow,
+		OutputLimit:   cfg.DefaultOutputLimit,
+	}
+	for _, step := range []struct {
+		name     string
+		protocol string
+	}{
+		{name: "accept factory-valued suggestion", protocol: cfg.DefaultProtocol},
+		{name: "save existing pin", protocol: cfg.DefaultProtocol},
+		{name: "reset to inheritance"},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			req.Protocol = step.protocol
+			if err := f.SetModelConfig(model, req); err != nil {
+				t.Fatalf("SetModelConfig(%q, protocol=%q): %v", model, req.Protocol, err)
+			}
+			reloaded, err := config.Load(path)
+			if err != nil {
+				t.Fatalf("reload config: %v", err)
+			}
+			f.config = reloaded
+			got, err := f.GetModelConfig(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantPin := req.Protocol != ""
+			if got.Protocol != cfg.DefaultProtocol || got.HasProtocolOverride != wantPin || got.HasOverride != wantPin {
+				t.Errorf("GetModelConfig(%q) after reload: protocol=%q, protocol override=%v, entry=%v; want %q, %v, %v",
+					model, got.Protocol, got.HasProtocolOverride, got.HasOverride, cfg.DefaultProtocol, wantPin, wantPin)
+			}
+		})
 	}
 }
 
@@ -4050,6 +4337,60 @@ func TestSetLogLevel_InvalidLevel(t *testing.T) {
 
 // --- ListProviderModels ---
 
+func TestListProviderModels_OpenCodeGoCatalogDTO(t *testing.T) {
+	entries := []string{
+		`{"id":"Model","api":{"responses":{}}}`,
+		`{"id":"model","api":{"chat-completions":{}}}`,
+		`{"id":"MODEL"}`,
+		`{"id":"Model"}`,
+		`{"id":"Model","api":{"responses":{}}}`,
+		`{"id":"conflict","api":{"responses":{}},"max_model_len":512000}`,
+		`{"id":"conflict","api":{"chat-completions":{}}}`,
+		`{"id":"mixed","api":{"responses":{},"chat-completions":{}}}`,
+		`{"id":"mixed","api":{"responses":{}}}`,
+		`{"id":"unsupported","api":{"chat-completions":{}}}`,
+		`{"id":"unsupported","api":{"messages":{}}}`,
+	}
+	want := ProviderModelsResponse{
+		Models: []string{"MODEL", "Model", "conflict", "mixed", "model", "unsupported"},
+		Metadata: map[string]ModelMetadataInfo{
+			"Model":    {Protocol: "responses"},
+			"model":    {Protocol: "chat_completions"},
+			"conflict": {ContextWindow: 512000},
+		},
+	}
+	f, _, _ := newTestAPI(t)
+	f.builderOverride = &core.OrchestratorBuilder{}
+	req := ListProviderModelsRequest{
+		Provider: "fixture-go", Type: "openai", APIKey: "fixture-key",
+		BaseURL: "https://opencode.ai/inference/go/openai/v1",
+	}
+
+	// Keep serial while replacing the default transport used by the direct client.
+	originalTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+	for _, order := range []string{"forward", "reversed"} {
+		t.Run(order, func(t *testing.T) {
+			body := `{"data":[` + strings.Join(entries, ",") + `]}`
+			http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || r.URL.String() != "https://opencode.ai/inference/go/v1/models" {
+					t.Errorf("ListProviderModels request = %s %s, want GET on the official catalog", r.Method, r.URL)
+					return nil, errors.New("unexpected catalog request")
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			got, err := f.ListProviderModels(req)
+			if err != nil {
+				t.Fatalf("ListProviderModels(%q): %v", req.Provider, err)
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("ListProviderModels(%q) DTO mismatch (-want +got):\n%s", req.Provider, diff)
+			}
+		})
+		slices.Reverse(entries)
+	}
+}
+
 func TestListProviderModels_Delegates(t *testing.T) {
 	f, mock, _ := newTestAPI(t)
 	mock.listProviderModelsRes = core.ProviderModelsListing{
@@ -6131,7 +6472,7 @@ func TestGetConfig_NoEmbeddedProviderWhenNotInstalled(t *testing.T) {
 // TestGetConfig_EmbeddedReasoningCombobox pins the end-to-end data the
 // reasoning-effort combobox renders for the embedded model. The override shape
 // is the real one: SyncEmbeddedProvider writes ONLY the resolved RAM-tier
-// context_window, so before the sp4rk catalog carried the checkpoint the
+// context_window, so before the fl1nt/llm catalog carried the checkpoint the
 // resolved family fell back to DetectFamily's "default" and collectAllModels
 // emitted Reasoning=nil — the picker showed no effort control at all for a
 // model whose chat template natively accepts reasoning_effort.
@@ -6185,7 +6526,7 @@ func TestGetConfig_EmbeddedReasoningCombobox(t *testing.T) {
 	// through a registry that carries NO c0wrk override at all.
 	bare, _ := llm.NewModelRegistry(nil).ResolveLocal(config.EmbeddedLLMModelName)
 	if bare.Family == "" {
-		t.Fatal("the sp4rk catalog resolves no family for the embedded model — the assertion below would be vacuous")
+		t.Fatal("the fl1nt/llm catalog resolves no family for the embedded model — the assertion below would be vacuous")
 	}
 	if got.Family != bare.Family {
 		t.Errorf("Family = %q, want %q (the catalog's, inherited through a context-window-only override)", got.Family, bare.Family)

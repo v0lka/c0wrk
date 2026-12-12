@@ -367,14 +367,14 @@ func TestApplyDefaults_HistoryMutationCohortSize(t *testing.T) {
 // TestApplyDefaults_ToolCallTimeoutExemptToolsNotMaterialized pins the
 // anti-freeze contract on Timeouts.ToolCallTimeoutExemptTools: an absent knob
 // must stay nil after ApplyDefaults. The whole config struct is what gets
-// serialized on save, so materializing sp4rk's built-in exempt set here would
+// serialized on save, so materializing fl1nt/agent's built-in exempt set here would
 // write today's default into config.yaml on the operator's first save and
-// silently freeze it — future sp4rk releases that add a tool to the exempt
+// silently freeze it — future fl1nt releases that add a tool to the exempt
 // set would never reach a user who ever saved settings, while the threaded
-// nil lets sp4rk resolve its CURRENT built-in set at execution time. An
+// nil lets fl1nt/agent resolve its CURRENT built-in set at execution time. An
 // explicit list (including the explicit "no exemptions" empty list) must
 // survive verbatim — this contract is about the persisted VALUE only:
-// the wait tools' unconditional exemption (sp4rk's alwaysExemptWaitTools)
+// the wait tools' unconditional exemption (fl1nt/agent's alwaysExemptWaitTools)
 // applies downstream at execution time regardless of what is stored here.
 func TestApplyDefaults_ToolCallTimeoutExemptToolsNotMaterialized(t *testing.T) {
 	cfg := &Config{}
@@ -1638,7 +1638,7 @@ func TestVectorIndexConfig_TuningKnobs_Defaults(t *testing.T) {
 	ApplyDefaults(cfg)
 
 	if cfg.VectorIndex.EmbeddingBatchSize != 32 {
-		t.Errorf("default embedding_batch_size = %d, want 32 (sp4rk embedding.DefaultBatchSize)", cfg.VectorIndex.EmbeddingBatchSize)
+		t.Errorf("default embedding_batch_size = %d, want 32 (embedding.DefaultBatchSize)", cfg.VectorIndex.EmbeddingBatchSize)
 	}
 	if cfg.VectorIndex.EmbeddingCacheMaxBytes != 512<<20 {
 		t.Errorf("default embedding_cache_max_bytes = %d, want %d", cfg.VectorIndex.EmbeddingCacheMaxBytes, int64(512<<20))
@@ -2071,10 +2071,10 @@ vector_index:
 	}
 
 	vi := cfg.VectorIndex
-	// Inference defaults identical to the legacy pipeline: the sp4rk
+	// Inference defaults identical to the legacy pipeline: the ONNX embedder
 	// historical batch capacity and the "all cores" thread policy.
 	if vi.EmbeddingBatchSize != 32 {
-		t.Errorf("legacy config embedding_batch_size = %d, want 32 (sp4rk embedding.DefaultBatchSize)", vi.EmbeddingBatchSize)
+		t.Errorf("legacy config embedding_batch_size = %d, want 32 (embedding.DefaultBatchSize)", vi.EmbeddingBatchSize)
 	}
 	if vi.EmbeddingThreads != 0 {
 		t.Errorf("legacy config embedding_threads = %d, want 0 (all cores)", vi.EmbeddingThreads)

@@ -193,6 +193,34 @@ describe('ModelConfigDialog', () => {
     expect(sels[3]?.textContent).toContain('Chat Completions')
   })
 
+  it('pins the factory protocol when selected explicitly and clears it when Inherit is selected', async () => {
+    spies.getModelConfig.mockResolvedValue(cannedResponse)
+    spies.setModelConfig.mockResolvedValue(undefined)
+    renderDialog('gpt-4o', true)
+    await act(async () => {})
+
+    const factoryLabel = 'Chat Completions (/chat/completions)'
+    const trigger = triggerByLabel('Protocol')
+    await openMenu(trigger)
+    const factoryItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      .find((item) => item.textContent === factoryLabel)
+    if (!factoryItem) throw new Error('Factory protocol option not found')
+    await act(async () => { factoryItem.click() })
+    await act(async () => { saveButton().click() })
+    expect(spies.setModelConfig).toHaveBeenNthCalledWith(1, 'gpt-4o', expect.objectContaining({
+      protocol: 'chat_completions',
+    }))
+    expect(trigger.textContent).toBe(factoryLabel)
+
+    await openMenu(trigger)
+    await act(async () => { menuItem('Inherit').click() })
+    expect(trigger.textContent).toBe(`Inherit — ${factoryLabel}`)
+    await act(async () => { saveButton().click() })
+    expect(spies.setModelConfig).toHaveBeenNthCalledWith(2, 'gpt-4o', expect.objectContaining({
+      protocol: '',
+    }))
+  })
+
   it('renders 4 capability checkboxes with correct initial state', async () => {
     spies.getModelConfig.mockResolvedValue(cannedResponse)
     renderDialog('gpt-4o', true)
@@ -258,7 +286,7 @@ describe('ModelConfigDialog', () => {
       output_limit: 16384,
       tokenizer_type: 'tiktoken/o200k_base',
       family: 'openai_flagship',
-      protocol: 'chat_completions',
+      protocol: '',
       capabilities: { attachment: true, reasoning: false, temperature: true, tool_call: true },
     })
     expect(onSaved).toHaveBeenCalledTimes(1)
@@ -387,6 +415,57 @@ describe('ModelConfigDialog listing-metadata prefill', () => {
     const inputs = numberInputs()
     expect(inputs[0]?.value).toBe('200000')
     expect(inputs[1]?.value).toBe('32000')
+  })
+
+  it.each([
+    { protocol: 'responses', factory: 'chat_completions', explicit: false, label: 'Responses (/responses)' },
+    { protocol: 'chat_completions', factory: 'responses', explicit: false, label: 'Chat Completions (/chat/completions)' },
+    { protocol: 'responses', factory: 'chat_completions', explicit: true, label: 'Chat Completions (/chat/completions)' },
+  ] as const)('uses $label for hint $protocol when explicit override is $explicit', async ({ protocol, factory, explicit, label }) => {
+    spies.getModelConfig.mockResolvedValue({
+      ...noOverrideResponse,
+      protocol: factory,
+      default_protocol: factory,
+      has_override: true,
+      has_protocol_override: explicit,
+    })
+    renderDialog('custom-model', true, undefined, { ...listingMeta, protocol })
+
+    await act(async () => {})
+
+    expect(buttonByText(label)).toBeTruthy()
+    expect(spies.setModelConfig).not.toHaveBeenCalled()
+  })
+
+  it('saves a factory-valued listing suggestion and keeps the pin on reopen until reset', async () => {
+    spies.getModelConfig.mockResolvedValue(noOverrideResponse)
+    spies.setModelConfig.mockResolvedValue(undefined)
+    const matchingHint = { ...listingMeta, protocol: 'chat_completions' } as const
+    renderDialog('custom-model', true, undefined, matchingHint)
+    await act(async () => {})
+    await act(async () => { saveButton().click() })
+    expect(spies.setModelConfig).toHaveBeenLastCalledWith('custom-model', expect.objectContaining({
+      protocol: 'chat_completions',
+    }))
+
+    renderDialog('custom-model', false)
+    spies.getModelConfig.mockResolvedValue({ ...noOverrideResponse, has_override: true, has_protocol_override: true })
+    const conflictingHint = { ...listingMeta, protocol: 'responses' } as const
+    renderDialog('custom-model', true, undefined, conflictingHint)
+    await act(async () => {})
+    const trigger = triggerByLabel('Protocol')
+    expect(trigger.textContent).toContain('Chat Completions')
+    await act(async () => { saveButton().click() })
+    expect(spies.setModelConfig).toHaveBeenLastCalledWith('custom-model', expect.objectContaining({
+      protocol: 'chat_completions',
+    }))
+
+    const reset = trigger.parentElement?.querySelector<HTMLButtonElement>('button:not([aria-haspopup])')
+    if (!reset) throw new Error('Protocol reset not found')
+    act(() => { reset.click() })
+    expect(triggerByLabel('Protocol').textContent).toContain('Chat Completions')
+    await act(async () => { saveButton().click() })
+    expect(spies.setModelConfig).toHaveBeenLastCalledWith('custom-model', expect.objectContaining({ protocol: '' }))
   })
 
   it('listing metadata without declared values leaves the defaults', async () => {
@@ -540,7 +619,7 @@ describe('ModelConfigDialog "The same as…" registry defaults', () => {
     expect(sels[2]?.textContent).toContain('OpenAI Flagship')
     expect(sels[3]?.textContent).toContain('Chat Completions')
 
-    // Saving the reset state sends exactly the built-in defaults (no overrides).
+    // Saving the reset state sends defaults and clears the protocol pin.
     await act(async () => {
       saveButton().click()
     })
@@ -548,6 +627,7 @@ describe('ModelConfigDialog "The same as…" registry defaults', () => {
     expect(spies.setModelConfig).toHaveBeenCalledWith('gpt-4o', expect.objectContaining({
       context_window: 128000,
       output_limit: 16384,
+      protocol: '',
     }))
   })
 

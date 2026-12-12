@@ -6,6 +6,8 @@ Accepted — amended in place (pre-release): the original decision was folded in
 
 Amended by [ADR-072](./072-silent-mode-user-confirm-policy.md): D3's sub-policy set grows from three to four with `security.silent_mode.user_confirm` (`confirm` | `deny` | `escalate`, default `deny`, live only under `autonomy_mode: silent`), and the "every other outcome auto-denies fail-closed" terminal there becomes precisely that sub-policy's `deny` default. D4's silent-`judge` delegation optionally extends beyond the judge's ALLOW to its fail-closed CONFIRM outcome — a spoken CONFIRM, a missing judge, a judge error/timeout, an unparseable verdict — when the operator opts into the unsafe `confirm` value, which makes a judge outage a fail-open for exactly the calls the operator delegated. The autonomy axis (D1), the per-task pinning/tightening rule, the interactive canonical backstop, the assisted posture (D5) and the `autonomy_decision` audit chain (D6) stand unchanged.
 
+> **Historical scope (2026-12-06):** The old registry and strict-judge contract ownership in Decision, the upstream loop-judge companion change and citation in its in-place amendment, and the matching reference are historical provenance. The amended autonomy and graceful-completion rules are not retired; see the [security model](../architecture/security-model.md) for the current host policy and mechanism split.
+
 ## Context
 
 c0wrk gates risky work behind **blocking, human-answered prompts**: `tool_confirm`

@@ -38,7 +38,7 @@ var docExts = map[string]struct{}{
 	"htm":  {},
 }
 
-// docFileDescription augments the sp4rk read_file description with explicit
+// docFileDescription augments the fl1nt/tools/builtins read_file description with explicit
 // mention of supported document and image formats (kept within the
 // description guard limit — see descriptions_guard_test.go).
 const docFileDescription = `Purpose: read a file's contents by path, optionally a line range; document formats (pdf, docx, pptx, xlsx, odt, html, htm) are transparently converted to markdown; image files (png, jpg, jpeg, gif, webp) return a vision image block (normalized JPEG, stored in the session image store) for vision-capable models.
@@ -56,7 +56,7 @@ func isDocExt(path string) bool {
 	return ok
 }
 
-// ReadFileDocTool wraps the sp4rk ReadFileTool, converting document formats to
+// ReadFileDocTool wraps the fl1nt/tools/builtins ReadFileTool, converting document formats to
 // markdown via markitdown (plain text delegates unchanged); content-backed so
 // converted results cache in memory. See specs/domains/tool-system/builtins.md
 // (Document Conversion).
@@ -339,7 +339,7 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 }
 
 // formatMarkdownWindow applies a line range to converted markdown with a
-// header matching the sp4rk read_file output. It mirrors ReadFileRange
+// header matching the fl1nt/tools/builtins read_file output. It mirrors ReadFileRange
 // semantics: unset range → first ReadDefaultLines lines, start past EOF
 // signals explicitly instead of clamping, and the window is clamped to
 // [1,totalLines] with endLine never below startLine.

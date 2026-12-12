@@ -4,6 +4,8 @@
 
 Accepted — the deterministic floor it refers to was later extended to **C1–C10** by [ADR-061](./061-package-runner-resolution-exec-scope.md); the C1–C9 references in the Consequences read as C1–C10, and the digest is `sp4rk-shell-analysis/v4`.
 
+> **Historical scope (2026-12-06):** The digest literal in the status amendment and the former SDK locations, reason-code ownership and removal history in Context, Decision and Consequences are non-normative. The current digest is `fl1nt-shell-analysis/v1`; the C1–C10 floor, literal-path gate and non-emission of the retained reason code remain in force.
+
 ## Context
 
 The symlink gate (sp4rk's `DetectSymlinksInToolInput` consumed by the host registry's `symlinkHardReason`) carried a second responsibility besides symlink detection: flagging shell commands containing variable expansions (`$var`, `$(cmd)`, backticks, `$env:...`, process substitution) as **suspicious** — a hard `symlink_suspicious` escalation routed to the strict LLM judge and the confirmation card.

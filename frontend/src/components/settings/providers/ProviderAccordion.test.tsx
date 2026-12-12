@@ -181,6 +181,21 @@ describe('ProviderAccordion displayModels union (api-key)', () => {
 })
 
 describe('ProviderAccordion endpoint-metadata badges', () => {
+  it('distinguishes fetched protocol hints without labeling models that have none', () => {
+    fetchResult.models = ['response-model', 'chat-model', 'bare-model']
+    baseProps.config.models = ['response-model']
+    fetchResult.modelsMetadata = {
+      'response-model': { context_window: 0, output_limit: 0, protocol: 'responses' },
+      'chat-model': { context_window: 0, output_limit: 0, protocol: 'chat_completions' },
+    }
+    renderAccordion()
+
+    expect(rowBadges()).toEqual([
+      { name: 'bare-model', badges: [] },
+      { name: 'chat-model', badges: ['Chat Completions'] },
+      { name: 'response-model', badges: ['Responses'] },
+    ])
+  })
   it('renders the context badge from the fetched detector-chain metadata', () => {
     fetchResult.modelsMetadata = {
       'deepseek-v4': {
@@ -258,12 +273,16 @@ describe('ProviderAccordion configure-dialog metadata prefill', () => {
       'deepseek-v4': {
         context_window: 512000,
         output_limit: 32000,
+        protocol: 'responses',
         capabilities: { attachment: true, reasoning: true, temperature: true, tool_call: true },
       },
     }
     const inputs = await openConfigureAndReadInputs()
     expect(inputs[0]?.value).toBe('512000')
     expect(inputs[1]?.value).toBe('32000')
+    expect(Array.from(document.body.querySelectorAll('button')).some(
+      (button) => button.textContent?.trim() === 'Responses (/responses)',
+    )).toBe(true)
   })
 
   it('falls back to the factory defaults when the fetch declared no metadata', async () => {

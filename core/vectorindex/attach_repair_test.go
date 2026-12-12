@@ -843,3 +843,90 @@ func TestAttachSnapshot_RepairsCorpusStageWithCorpusScope(t *testing.T) {
 		t.Errorf("the torn chunk record was not re-derived: %v (size %d)", statErr, info.Size())
 	}
 }
+
+func TestAttachSnapshot_RebuildsAfterCorruptZapOpen(t *testing.T) {
+	ctx := t.Context()
+	f := newRepairFixture(t)
+	first := f.newService(nil, nil)
+	if err := f.attachView(first, f.newIndexer(first, nil, nil)); err != nil {
+		t.Fatalf("initial attach: %v", err)
+	}
+	key := f.attachedKey(first)
+	if err := first.Close(); err != nil {
+		t.Fatalf("closing the first service: %v", err)
+	}
+	genDir, snapLex, _ := assertNativeCorpusShape(t, f, key)
+
+	segments, err := filepath.Glob(filepath.Join(snapLex, "store", "*.zap"))
+	if err != nil || len(segments) == 0 {
+		t.Fatalf("expected persisted Bleve segments in %s, got %v: %v", snapLex, segments, err)
+	}
+	for _, segment := range segments {
+		data, err := os.ReadFile(segment)
+		if err != nil {
+			t.Fatalf("reading segment %s: %v", segment, err)
+		}
+		if len(data) < 20 {
+			t.Fatalf("segment %s is too small for a zap footer: %d bytes", segment, len(data))
+		}
+		// Damage zapx v17's section-index offset, not its magic or version,
+		// so the published index fails during segment decoding at open.
+		for i := len(data) - 20; i < len(data)-12; i++ {
+			data[i] = 0xff
+		}
+		if err := os.WriteFile(segment, data, 0o600); err != nil {
+			t.Fatalf("corrupting segment %s: %v", segment, err)
+		}
+	}
+	marker := filepath.Join(snapLex, "damaged-store-marker")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatalf("marking the damaged store: %v", err)
+	}
+	store := f.registry.storeFor(f.storage)
+	if !snapshotTablePublished(genDir, key) || !store.publishedCompatible(key, "fp-repair", 8) {
+		t.Fatal("the damaged fixture must still look published before it is opened")
+	}
+
+	logs := &logCapture{}
+	passes := &int32Counter{}
+	second := f.newService(nil, logs)
+	if err := second.SetProject("repair", f.storage); err != nil {
+		t.Fatalf("binding the second service: %v", err)
+	}
+	second.SetWorkspaceRoot(f.root)
+	idx := f.newIndexer(second, passes, logs)
+	// Open-time diagnostics use the default logger before an index exists.
+	previous := slog.Default()
+	slog.SetDefault(slog.New(logs))
+	defer slog.SetDefault(previous)
+
+	// No separate opener or cleanup between the failed open and quarantine:
+	// Windows must be able to delete the damaged store in this same call.
+	if err := idx.AttachSnapshot(ctx, f.root, ""); err != nil {
+		t.Fatalf("same-process attach over corrupt zap segments: %v", err)
+	}
+	if got := passes.value(); got != 2 {
+		t.Errorf("attach ran %d passes; want initial open and exactly one retry", got)
+	}
+	if n := logs.count("quarantining the affected store and retrying", "scope=corpus", "invalid zap v17 footer"); n != 1 {
+		t.Errorf("corpus quarantine-and-retry did not report the native footer damage exactly once (got %d)", n)
+	}
+	if n := logs.count("lexical index panic recovered", "op=open"); n != 0 {
+		t.Errorf("attach reached the leaking open panic %d times", n)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("quarantine did not remove the damaged lexical store: stat marker: %v", err)
+	}
+	if got := f.attachedKey(second); got != key || !snapshotTablePublished(genDir, key) {
+		t.Fatalf("attach did not republish and bind snapshot %q (bound %q)", key, got)
+	}
+	// AttachSnapshot only binds the stores; the manager publishes readiness separately.
+	second.SetReady(true)
+	hits, err := second.HybridSearch(ctx, SearchOptions{Query: "corpus", Mode: ModeLexical, TopK: 5})
+	if err != nil {
+		t.Fatalf("searching the rebuilt index: %v", err)
+	}
+	if len(hits) == 0 || hits[0].FileName != "b.md" || hits[0].LexicalRank == 0 {
+		t.Fatalf("expected a lexical hit for b.md after rebuild, got %+v", hits)
+	}
+}
