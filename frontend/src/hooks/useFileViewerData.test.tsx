@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
 // useFileViewerData — image files are fetched as data URLs, never read as text
-// and never diffed; text loads assemble the overlay diff from the hunks RPC
-// alone; tree_changed bursts coalesce into one path-scoped refresh cycle with
-// an in-flight dedup and a git-epoch-guarded content short-circuit.
+// and never diffed; document files (PDF/Office/OpenDocument/iWork) take the
+// same data-URL branch through their own RPC; text loads assemble the overlay
+// diff from the hunks RPC alone; tree_changed bursts coalesce into one
+// path-scoped refresh cycle with an in-flight dedup and a git-epoch-guarded
+// content short-circuit.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
-const { readFileMock, readImageAsDataURLMock, getFileDiffMock, getFileDiffHunksMock } = vi.hoisted(() => ({
+const { readFileMock, readImageAsDataURLMock, readDocumentAsDataURLMock, getFileDiffMock, getFileDiffHunksMock } = vi.hoisted(() => ({
   readFileMock: vi.fn(),
   readImageAsDataURLMock: vi.fn(),
+  readDocumentAsDataURLMock: vi.fn(),
   getFileDiffMock: vi.fn(),
   getFileDiffHunksMock: vi.fn().mockResolvedValue([]),
 }))
@@ -21,6 +24,7 @@ const eventHandlers = new Map<string, Set<(data: unknown) => void>>()
 vi.mock('@/api/workspace', () => ({
   readFile: readFileMock,
   readImageAsDataURL: readImageAsDataURLMock,
+  readDocumentAsDataURL: readDocumentAsDataURLMock,
   getFileDiff: getFileDiffMock,
 }))
 vi.mock('@/api/git', () => ({ getFileDiffHunks: getFileDiffHunksMock }))
@@ -85,6 +89,7 @@ beforeEach(() => {
   eventHandlers.clear()
   readFileMock.mockReset()
   readImageAsDataURLMock.mockReset()
+  readDocumentAsDataURLMock.mockReset()
   getFileDiffMock.mockReset()
   // Call-count assertions on the hunks RPC require a per-test slate; restore
   // the default resolved value mockReset clears.
@@ -141,6 +146,66 @@ describe('useFileViewerData — image files', () => {
     const file = useFileViewerStore.getState().files[path]
     expect(file?.content).toBe('const x = 1\n')
     expect(file?.imageDataUrl).toBeUndefined()
+  })
+})
+
+describe('useFileViewerData — document files', () => {
+  it('fetches a document as a data URL and skips the text read + diff', async () => {
+    const path = '/ws/docs/report.pdf'
+    readDocumentAsDataURLMock.mockResolvedValue('data:application/pdf;base64,JVBERi0=')
+
+    await mount(path)
+
+    expect(readDocumentAsDataURLMock).toHaveBeenCalledWith(path)
+    expect(readFileMock).not.toHaveBeenCalled()
+    expect(getFileDiffHunksMock).not.toHaveBeenCalled()
+
+    const file = useFileViewerStore.getState().files[path]
+    expect(file?.documentDataUrl).toBe('data:application/pdf;base64,JVBERi0=')
+    expect(file?.loading).toBe(false)
+  })
+
+  it('routes every document extension through the document branch, not readFile', async () => {
+    // The branch keys on extension alone; one spot per family (Office,
+    // OpenDocument, iWork) proves the routing is not PDF-only.
+    for (const path of [
+      '/ws/docs/budget.xlsx',
+      '/ws/slides/deck.odp',
+      '/ws/docs/pitch.key',
+    ]) {
+      readDocumentAsDataURLMock.mockResolvedValue('data:application/octet-stream;base64,QUJD')
+      await mount(path)
+      expect(readDocumentAsDataURLMock).toHaveBeenCalledWith(path)
+      expect(readFileMock).not.toHaveBeenCalledWith(path)
+    }
+    expect(getFileDiffHunksMock).not.toHaveBeenCalled()
+  })
+
+  it('records an error when the document read fails', async () => {
+    const path = '/ws/docs/oversized.pdf'
+    readDocumentAsDataURLMock.mockRejectedValue(
+      new Error('file too large — open it in an external editor instead'),
+    )
+
+    await mount(path)
+
+    const file = useFileViewerStore.getState().files[path]
+    expect(file?.error).toBe('file too large — open it in an external editor instead')
+    expect(file?.documentDataUrl).toBeUndefined()
+  })
+
+  it('skips the reload for an already-loaded document (cache-skip on documentDataUrl)', async () => {
+    const path = '/ws/docs/report.pdf'
+    // A tab whose document data URL is already in the store: activation must
+    // not re-fetch it (the cache-skip condition accounts for documentDataUrl,
+    // exactly as it does for imageDataUrl).
+    await mountWith(path, [path], {
+      [path]: { content: '', loading: false, documentDataUrl: 'data:application/pdf;base64,JVBERi0=' },
+    })
+
+    expect(readDocumentAsDataURLMock).not.toHaveBeenCalled()
+    expect(readFileMock).not.toHaveBeenCalled()
+    expect(getFileDiffHunksMock).not.toHaveBeenCalled()
   })
 })
 

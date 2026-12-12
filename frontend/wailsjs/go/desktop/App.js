@@ -710,6 +710,10 @@ export function PushTag(arg1, arg2) {
   return window['go']['desktop']['App']['PushTag'](arg1, arg2);
 }
 
+export function ReadDocumentAsDataURL(arg1) {
+  return window['go']['desktop']['App']['ReadDocumentAsDataURL'](arg1);
+}
+
 export function ReadFile(arg1) {
   return window['go']['desktop']['App']['ReadFile'](arg1);
 }

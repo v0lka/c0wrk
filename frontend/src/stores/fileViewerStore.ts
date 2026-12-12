@@ -24,6 +24,14 @@ export interface FileData {
    */
   imageDataUrl?: string
   /**
+   * Base64 data URL of the file's bytes when it is a viewable document —
+   * PDF, Office OpenXML, OpenDocument or iWork (see `isDocumentFilePath`).
+   * The loader populates this instead of `content` for document files, so
+   * the viewer renders them natively. Like `content` and `imageDataUrl` it
+   * is in-memory only — never persisted (see the store's `partialize`).
+   */
+  documentDataUrl?: string
+  /**
    * Virtual files are not backed by a path on disk (e.g. a blackboard
    * attachment opened as markdown). The file-viewer data loader skips them so
    * it never tries to read or diff a non-existent path; content is supplied
@@ -85,6 +93,7 @@ interface FileViewerActions {
   setFileError: (path: string, error: string) => void
   setFileBinary: (path: string) => void
   setFileImage: (path: string, dataUrl: string) => void
+  setFileDocument: (path: string, dataUrl: string) => void
   setFileLoading: (path: string, loading: boolean) => void
   setWidth: (width: number) => void
   setCollapsed: (collapsed: boolean) => void
@@ -333,6 +342,26 @@ export const useFileViewerStore = create<FileViewerState & FileViewerActions>()(
               // A successful image read supersedes any prior binary/error
               // verdict for this path (e.g. a stale flag from a different
               // content type at the same path).
+              error: undefined,
+              isBinary: undefined,
+            } as FileData,
+          },
+        }
+      }),
+
+      setFileDocument: (path, dataUrl) => set((s) => {
+        const existing = s.files[path]
+        return {
+          files: {
+            ...s.files,
+            [path]: {
+              ...existing,
+              documentDataUrl: dataUrl,
+              loading: false,
+              // A successful document read supersedes any prior binary/error
+              // verdict for this path (e.g. a stale flag from a different
+              // content type at the same path) — the same contract
+              // setFileImage keeps for images.
               error: undefined,
               isBinary: undefined,
             } as FileData,
