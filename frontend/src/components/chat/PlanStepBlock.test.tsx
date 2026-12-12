@@ -6,10 +6,14 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { PlanStepBlock } from './PlanStepBlock'
+import { turnWorkOwners } from './turnWorkOwners'
 import { TooltipProvider, TOOLTIP_DELAY_MS } from '@/components/ui/tooltip'
 import { BookmarkableContext } from './BookmarkableContext'
+import { SearchHighlightContext, type SearchRenderState } from './SearchHighlightContext'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 import type { DisplayItem } from '@/types/messages'
 
 type PlanStepItem = Extract<DisplayItem, { kind: 'plan_step' }>
@@ -53,6 +57,8 @@ describe('PlanStepBlock', () => {
     root = createRoot(container)
     useSessionStore.setState({ activeSessionId: 'sess-1' })
     useChatStore.setState({ sessionTokens: {}, stepContextFill: {}, stepContextTokens: {} })
+    useSearchStore.getState().clear()
+    useInputModeStore.setState({ mode: 'chat' })
   })
 
   afterEach(() => {
@@ -377,5 +383,138 @@ describe('PlanStepBlock', () => {
     } finally {
       restore()
     }
+  })
+
+  // Collapse-owner registration: the card publishes its CHILDREN's anchor
+  // keys under its own revealId so the scroll manager's reveal loop can open
+  // it for a nested match (silent-mode autonomy audit rows etc. — the
+  // "first N matches never display" regression). Unmounting restores/removes.
+  it('registers its children as collapse-owned and unregisters on unmount', () => {
+    const item = makeStep({ status: 'completed', children: [CHILD] })
+    render(item)
+    expect(turnWorkOwners.get('mem-1')).toBe('step-1')
+    act(() => { root.unmount() })
+    expect(turnWorkOwners.get('mem-1')).toBeUndefined()
+  })
+
+  it('registers a plan/subagent child under BOTH its bookmark key and stepId', () => {
+    const nested = {
+      kind: 'plan_step',
+      id: 'nested-step-9',
+      stepId: 'nested_step_9',
+      stepNum: 9,
+      title: 'Nested',
+      status: 'completed',
+      children: [],
+    } as DisplayItem
+    render(makeStep({ status: 'completed', children: [nested] }))
+    expect(turnWorkOwners.get('nested-step-9')).toBe('step-1')
+    expect(turnWorkOwners.get('nested_step_9')).toBe('step-1')
+    act(() => { root.unmount() })
+    expect(turnWorkOwners.get('nested-step-9')).toBeUndefined()
+    expect(turnWorkOwners.get('nested_step_9')).toBeUndefined()
+  })
+
+  // --- chat-search navigation latch + the body-only corpus copies ---
+  // The header keeps its truncated "— <error>" suffix row in EVERY mode. The
+  // body's full-error / description copies render ONLY while a search is
+  // active (plain text, search-marked): they exist so a match counted in the
+  // clipped suffix / hover-tooltip-only description always has a visible,
+  // marked copy once the latch opened the card — without a search they are
+  // duplicated chrome.
+
+  const ERROR_TEXT = 'boom: the full failure line that the header suffix truncates away'
+
+  /** Seed an active match, like a completed search run (search mode on —
+   *  the mode the panel navigates matches in). */
+  const seedActiveMatch = (fieldId: string): void => {
+    useInputModeStore.setState({ mode: 'search' })
+    useSearchStore.setState({
+      query: 'boom',
+      results: [{ itemKey: 'step-1', fieldId, start: 0, end: 4 }],
+      countsByItem: new Map([['step-1', 1]]),
+      activeIndex: 0,
+    })
+  }
+  const searchState = (fieldId: string): SearchRenderState => ({
+    query: 'boom',
+    caseSensitive: false,
+    regex: false,
+    results: [{ itemKey: 'step-1', fieldId, start: 0, end: 4 }],
+    activeIndex: 0,
+  })
+  const renderWithSearch = (item: PlanStepItem, state: SearchRenderState) =>
+    act(() => {
+      root.render(
+        <TooltipProvider>
+          <BookmarkableContext.Provider value={false}>
+            <SearchHighlightContext.Provider value={state}>
+              <PlanStepBlock item={item} />
+            </SearchHighlightContext.Provider>
+          </BookmarkableContext.Provider>
+        </TooltipProvider>,
+      )
+    })
+  const content = (): HTMLElement =>
+    container.querySelector('[data-slot="collapsible-content"]') as HTMLElement
+
+  it('latches open when the active match targets this step and mounts the mark in the body', () => {
+    seedActiveMatch('error')
+    renderWithSearch(makeStep({ status: 'failed', error: ERROR_TEXT }), searchState('error'))
+    // The latch opened the card before the scroll looked for the mark.
+    expect(state()).toBe('open')
+    // The FULL error text is in the body and carries the search mark (the
+    // 'error' corpus field is raw text → plain-text SearchMarkText marks).
+    expect(content().textContent).toContain(ERROR_TEXT)
+    expect(content().querySelector('mark[data-search-mark]')).not.toBeNull()
+    // The truncated suffix row is still in the header, as before.
+    expect(trigger().textContent).toContain('—')
+    expect(trigger().querySelector('[title="' + ERROR_TEXT + '"]')).not.toBeNull()
+    // While the body copy is mounted the header suffix stays UNMARKED: both
+    // copies share the 'error' field's token, so an unmuted suffix would
+    // light two active marks per match (the body copy is the landing
+    // surface).
+    expect(trigger().querySelector('mark[data-search-mark]')).toBeNull()
+  })
+
+  it('keeps the failed error out of the body without a search (the header suffix is the surface)', () => {
+    render(makeStep({ status: 'failed', error: ERROR_TEXT }))
+    act(() => {
+      trigger().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(state()).toBe('open')
+    // No search → no body copy: the inline copy exists only so a counted
+    // match has a markable surface while a search is active; the expanded
+    // body stays the pre-search render (children only).
+    expect(content().textContent).not.toContain(ERROR_TEXT)
+    // The header suffix row still renders the error.
+    expect(trigger().textContent).toContain(ERROR_TEXT)
+  })
+
+  it('does not render the error body for a non-failed status', () => {
+    render(makeStep({ status: 'completed', error: ERROR_TEXT, children: [CHILD] }))
+    act(() => {
+      trigger().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(content().textContent).not.toContain(ERROR_TEXT)
+  })
+
+  it('does not auto-open a content-less step whose only match is the header title (hasDetails-aware latch)', () => {
+    seedActiveMatch('title')
+    renderWithSearch(
+      makeStep({ status: 'completed', description: '', children: [] }),
+      searchState('title'),
+    )
+    // Nothing to reveal — the body has no description, no error, no children.
+    expect(state()).toBe('closed')
+  })
+
+  it('still auto-opens a step with body content when the active match targets it', () => {
+    seedActiveMatch('title')
+    renderWithSearch(
+      makeStep({ status: 'completed', description: 'Has a description', children: [] }),
+      searchState('title'),
+    )
+    expect(state()).toBe('open')
   })
 })

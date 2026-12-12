@@ -9,6 +9,9 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useGoalStore } from '@/stores/goalStore'
 import { settleStaleGoalCard } from './goalStale'
 import { logger } from '@/lib/logger'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { SearchMarkText, FieldMarkedText } from './SearchMarkText'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 
 interface GoalSuggestionPanelProps {
   item: Extract<DisplayItem, { kind: 'goal_suggestion' }>
@@ -30,6 +33,8 @@ export function GoalSuggestionPanel({ item }: GoalSuggestionPanelProps) {
   const decision = item.message.metadata?.decision as 'accept' | 'decline' | undefined
   const error = item.message.metadata?.error as string | undefined
   const [submitting, setSubmitting] = useState(false)
+  // Chat search: the reason line is the corpus field of this card.
+  const reasonHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'reason')
 
   // --- Resolved (settled) states ---
 
@@ -133,11 +138,17 @@ export function GoalSuggestionPanel({ item }: GoalSuggestionPanelProps) {
       <div className="mt-1.5 space-y-1.5">
         {error && (
           <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2">
-            <p className="text-xs text-destructive">{error}</p>
+            {/* The corpus counts this 'error' field (the pending panel's
+                runtime error line, same shape as goal_proposal) — it must
+                render through the mark surface, or a counted match would
+                have nothing to light up. */}
+            <p className="text-xs text-destructive"><FieldMarkedText itemKey={itemKeyOf(item)} fieldId="error" text={error} /></p>
           </div>
         )}
 
-        <p className="text-xs text-muted-foreground whitespace-pre-wrap">{item.reason}</p>
+        <p className="text-xs text-muted-foreground whitespace-pre-wrap">
+          <SearchMarkText text={item.reason} token={reasonHighlight} />
+        </p>
 
         <div className="flex gap-2 pt-0.5">
           <Button variant="default" size="sm" onClick={onAccept} disabled={submitting} title="Enter the goal loop for this task before any work starts">

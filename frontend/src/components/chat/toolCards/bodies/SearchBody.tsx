@@ -1,12 +1,32 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { FileLink } from '../shared/FileLink'
+import { SearchMarkText } from '@/components/chat/SearchMarkText'
+import { useLineMarkOffsets } from '@/components/chat/useLineMarkOffsets'
 import { extractToolPathArg, makeWorkspacePathResolver } from '../shared/workspacePathResolver'
+import { lineResultDisplayLines } from '@/lib/lineResultTools'
 
 const MAX_ENTRIES = 15
 
-export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs, args, result, status }: ToolBodyProps) {
+export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs, args, result, status, resultHighlight, searchActive, searchNavStamp }: ToolBodyProps) {
   const [showAll, setShowAll] = useState(false)
+  // Search-reveal latch: entries beyond the MAX_ENTRIES fold are invisible —
+  // when this card owns the active match the fold opens and stays open. The
+  // latch defers to an EXPLICIT user collapse — the "Show less" click clears
+  // it together with showAll (same contract as TruncatedContent/GenericBody),
+  // so the button keeps working after a search navigation landed here.
+  // Each entry line renders its inline marks through SearchMarkText with the
+  // cumulative pre-line offset (useLineMarkOffsets); the painted row accent
+  // (index.css [data-search-hit]/[data-search-active]) stays the row-level
+  // cue on top of the token-level marks.
+  const [revealed, setRevealed] = useState(false)
+  // The navStamp dep (the store's activeIndex) re-arms the latch after an
+  // explicit "Show less": the next landing WITHIN this card — next/prev,
+  // where searchActive itself stays true — must reveal again (the
+  // useSearchReveal landing contract).
+  useEffect(() => {
+    if (searchActive) setRevealed(true)
+  }, [searchActive, searchNavStamp])
 
   // glob entries are relative to the SEARCH ROOT (the call's own `path`
   // argument); ripgrep emits absolute paths. The resolver joins the search
@@ -16,6 +36,20 @@ export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs,
     () => makeWorkspacePathResolver(searchDir),
     [searchDir],
   )
+
+  // Entry display lines, computed unconditionally (hooks above the early
+  // returns) — the SAME shared splitter the corpus counts
+  // (lib/lineResultTools): non-blank lines, in order. parseEntries decorates
+  // those lines with link paths; the display text stays the raw line.
+  const displayLines = useMemo(() => lineResultDisplayLines(result ?? ''), [result])
+  const entries = useMemo(() => (
+    status === 'error'
+      ? displayLines.map((line): Entry => ({ display: line }))
+      : parseEntries(displayLines, toolName ?? '')
+  ), [displayLines, status, toolName])
+  // Stable array identity: useLineMarkOffsets memoizes per token+lines, so an
+  // inline .map() here would re-scan every entry line on each render.
+  const offsets = useLineMarkOffsets(resultHighlight ?? null, displayLines)
 
   if (status === 'running') {
     return (
@@ -27,33 +61,35 @@ export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs,
 
   if (!result) return null
 
-  // An errored call's result text is a diagnostic ("glob error: malformed
-  // pattern …", "path error: …"), never path data — render it plain so no
-  // error line becomes a file link.
-  const entries: Entry[] = status === 'error'
-    ? result.split('\n').filter(l => l.trim()).map(line => ({ display: line }))
-    : parseEntries(result, toolName ?? '')
-  const visible = showAll ? entries : entries.slice(0, MAX_ENTRIES)
+  const visible = (showAll || revealed) ? entries : entries.slice(0, MAX_ENTRIES)
   const hasMore = entries.length > MAX_ENTRIES
+  const entriesExpanded = showAll || revealed
 
   return (
     <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0 space-y-0.5">
-      {visible.map((entry) => (
+      {visible.map((entry, i) => (
         <div key={entry.display} className="text-xs truncate">
           {entry.path ? (
-            <FileLink path={entry.path} line={entry.line} label={entry.display} resolve={resolvePath} />
+            <FileLink
+              path={entry.path}
+              line={entry.line}
+              label={<SearchMarkText text={entry.display} token={resultHighlight ?? null} activeOccurrenceOffset={offsets[i] ?? 0} />}
+              resolve={resolvePath}
+            />
           ) : (
-            <span className="text-muted-foreground font-mono">{entry.display}</span>
+            <span className="text-muted-foreground font-mono">
+              <SearchMarkText text={entry.display} token={resultHighlight ?? null} activeOccurrenceOffset={offsets[i] ?? 0} />
+            </span>
           )}
         </div>
       ))}
-      {hasMore && !showAll && (
+      {hasMore && (
         <button
-          onClick={(e) => { e.stopPropagation(); setShowAll(true) }}
+          onClick={(e) => { e.stopPropagation(); setRevealed(false); setShowAll(!entriesExpanded) }}
           className="text-xs text-muted-foreground hover:text-foreground hover:bg-accent/50 rounded px-1 py-0.5 mt-1 transition-colors"
-          title={`Show all ${entries.length} results`}
+          title={entriesExpanded ? 'Collapse the result list' : `Show all ${entries.length} results`}
         >
-          Show all ({entries.length} results)
+          {entriesExpanded ? 'Show less' : `Show all (${entries.length} results)`}
         </button>
       )}
     </div>
@@ -62,8 +98,7 @@ export const SearchBody = React.memo(function SearchBody({ toolName, parsedArgs,
 
 interface Entry { path?: string; line?: number; display: string }
 
-function parseEntries(result: string, toolName: string): Entry[] {
-  const lines = result.split('\n').filter(l => l.trim())
+function parseEntries(lines: readonly string[], toolName: string): Entry[] {
   // ripgrep format: path:line:content or path-line-content (context lines).
   // The tool resolves its search root to an absolute path before invoking
   // rg, so the paths arrive absolute; anything that does not match the
@@ -97,4 +132,3 @@ function parseEntries(result: string, toolName: string): Entry[] {
       : { display: line },
   )
 }
-

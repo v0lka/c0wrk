@@ -1,7 +1,10 @@
 import React from 'react'
 import type { DisplayItem, DisplayItemKind } from '@/types/messages'
 import { bookmarkKey } from '@/lib/bookmarks'
+import { itemKeyOf } from '@/lib/chatSearch'
 import { splitTurnWork } from '@/lib/turnWork'
+import { SearchMarkText } from './SearchMarkText'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 import { BookmarkableContext } from './BookmarkableContext'
 import { UserMessage } from './UserMessage'
 import { AssistantMessage } from './AssistantMessage'
@@ -51,10 +54,13 @@ function ContextCompactionBlock({ item }: { item: Extract<DisplayItem, { kind: '
 }
 
 function MemoryReadBlock({ item }: { item: Extract<DisplayItem, { kind: 'memory_read' }> }) {
+  const contentHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'content')
   return (
     <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
       <BookOpen className="h-3.5 w-3.5 text-info" />
-      <span>{item.content}</span>
+      <span>
+        <SearchMarkText text={item.content} token={contentHighlight} />
+      </span>
     </div>
   )
 }
@@ -106,7 +112,16 @@ function renderItem(item: DisplayItem, stickyUserMessage: boolean, bookmarkable:
     const star = bookmarkable ? <BookmarkStar item={item} /> : null
     const content = (
       <ErrorBoundary key={key} fallback={compactErrorFallback}>
-        <UserMessage item={item} sticky={stickyUserMessage} bookmarkStar={stickyUserMessage ? star : null} />
+        {/* `bare` = rendered without the BookmarkableRow wrapper: sticky rows
+            (a layout shell would break position:sticky) and non-bookmarkable
+            previews carry their own bookmark/search anchors; the wrapped
+            default stream leaves them to the wrapper. */}
+        <UserMessage
+          item={item}
+          sticky={stickyUserMessage}
+          bookmarkStar={stickyUserMessage ? star : null}
+          bare={!stickyUserMessage && !bookmarkable}
+        />
       </ErrorBoundary>
     )
     if (!bookmarkable) return content

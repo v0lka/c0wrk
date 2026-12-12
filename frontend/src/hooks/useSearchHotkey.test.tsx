@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+
+import { useSearchHotkey } from './useSearchHotkey'
+import { useInputModeStore } from '@/stores/inputModeStore'
+
+let container: HTMLDivElement
+let root: Root
+
+function mount(): void {
+  function Probe(): null {
+    useSearchHotkey()
+    return null
+  }
+  act(() => {
+    root = createRoot(container)
+    root.render(<Probe />)
+  })
+}
+
+/** Dispatch a keydown at `target` and return whether the handler consumed it. */
+function press(key: string, mods: KeyboardEventInit = {}, target: EventTarget = window): boolean {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods })
+  act(() => {
+    target.dispatchEvent(event)
+  })
+  return event.defaultPrevented
+}
+
+beforeEach(() => {
+  useInputModeStore.setState({ mode: 'chat' })
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  mount()
+})
+
+afterEach(() => {
+  act(() => {
+    root.unmount()
+  })
+  container.remove()
+  document.body.innerHTML = ''
+})
+
+describe('useSearchHotkey', () => {
+  it('Ctrl/Cmd+F from chat mode enters search mode and consumes the chord', () => {
+    expect(press('f', { ctrlKey: true })).toBe(true)
+    expect(useInputModeStore.getState().mode).toBe('search')
+
+    useInputModeStore.setState({ mode: 'chat' })
+    expect(press('f', { metaKey: true })).toBe(true)
+    expect(useInputModeStore.getState().mode).toBe('search')
+  })
+
+  it('is a no-op outside chat mode (search mode keeps its own state)', () => {
+    useInputModeStore.setState({ mode: 'search' })
+    expect(press('f', { ctrlKey: true })).toBe(false)
+    expect(useInputModeStore.getState().mode).toBe('search')
+  })
+
+  it('yields to a focused terminal (a TUI may bind the chord)', () => {
+    const term = document.createElement('div')
+    term.setAttribute('data-terminal-root', '')
+    const textarea = document.createElement('textarea')
+    term.appendChild(textarea)
+    document.body.appendChild(term)
+    expect(press('f', { ctrlKey: true }, textarea)).toBe(false)
+    expect(useInputModeStore.getState().mode).toBe('chat')
+  })
+
+  it('yields to the viewer code editor (find-in-file owns the chord there)', () => {
+    const editor = document.createElement('div')
+    editor.setAttribute('data-code-editor-root', '')
+    const content = document.createElement('div')
+    editor.appendChild(content)
+    document.body.appendChild(editor)
+    expect(press('f', { ctrlKey: true }, content)).toBe(false)
+    expect(useInputModeStore.getState().mode).toBe('chat')
+  })
+
+  it('yields anywhere inside the file viewer surface (markdown preview, Git History)', () => {
+    const viewer = document.createElement('div')
+    viewer.setAttribute('data-file-viewer-root', '')
+    // NOT a code editor: a plain preview/markdown surface inside the viewer.
+    const preview = document.createElement('div')
+    viewer.appendChild(preview)
+    document.body.appendChild(viewer)
+    expect(press('f', { ctrlKey: true }, preview)).toBe(false)
+    expect(useInputModeStore.getState().mode).toBe('chat')
+
+    // The tab bar inside the same root yields too (closest matches the root).
+    const tabBarButton = document.createElement('button')
+    viewer.appendChild(tabBarButton)
+    expect(press('f', { metaKey: true }, tabBarButton)).toBe(false)
+    expect(useInputModeStore.getState().mode).toBe('chat')
+
+    // Outside the viewer the chord still works.
+    expect(press('f', { ctrlKey: true })).toBe(true)
+    expect(useInputModeStore.getState().mode).toBe('search')
+  })
+
+  it('plain f without modifiers is untouched', () => {
+    expect(press('f')).toBe(false)
+    expect(useInputModeStore.getState().mode).toBe('chat')
+  })
+})

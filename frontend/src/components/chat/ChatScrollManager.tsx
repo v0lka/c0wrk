@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
 import { useScrollContext } from './ScrollContext'
-import { scrollBlockStartIntoView } from '@/lib/chatScroll'
+import { scrollBlockStartIntoView, scrollMarkCenterIntoView } from '@/lib/chatScroll'
 import { cssEscape } from '@/lib/cssEscape'
 import { useChatStore } from '@/stores/chatStore'
 import type { ChatMessageUI } from '@/types/messages'
@@ -9,6 +9,9 @@ import { ChatBlockOverflowToolbar } from './ChatBlockOverflowToolbar'
 import { NAVIGATION_SUPPRESS_MS, useOversizedBlockNav } from './useOversizedBlockNav'
 import { collapsibleRegistry } from './collapsibleRegistry'
 import { turnWorkOwners } from './turnWorkOwners'
+import { useInputModeStore } from '@/stores/inputModeStore'
+import { useSearchStore } from '@/stores/searchStore'
+import { SEARCH_MARK_ACTIVE } from '@/lib/rehypeSearchMark'
 
 interface ChatScrollManagerProps {
   /** Session whose transcript this viewport shows. The component remounts per
@@ -36,6 +39,25 @@ interface ChatScrollManagerProps {
 // the new-activity pill and the restored-position re-check.
 const AT_BOTTOM_THRESHOLD_PX = 50
 
+// DOM selector of the currently navigated hit's inline mark — built from the
+// marking pipeline's own constant (lib/rehypeSearchMark) so the poll and the
+// renderer cannot drift apart.
+const ACTIVE_MARK_SELECTOR = `mark[data-search-mark="${SEARCH_MARK_ACTIVE}"]`
+
+// DOM scan for a `[data-bookmark-id]` anchor by exact key. Bookmark keys and
+// chat-search match itemKeys can contain arbitrary characters (message ids,
+// plan step ids), so the match goes through getAttribute rather than a CSS
+// attribute selector (which would need escaping and could break on unusual
+// ids). Shared by the bookmark and search-match navigation contracts — a
+// match's itemKey lives in the same key space as the bookmarkKey the rows
+// render (lib/bookmarks.ts ↔ lib/chatSearch.ts itemKeyOf).
+function findBookmarkAnchor(viewport: HTMLElement, key: string): Element | null {
+  for (const el of Array.from(viewport.querySelectorAll('[data-bookmark-id]'))) {
+    if (el.getAttribute('data-bookmark-id') === key) return el
+  }
+  return null
+}
+
 export function ChatScrollManager({
   sessionId,
   messages,
@@ -43,7 +65,7 @@ export function ChatScrollManager({
   scrollRef,
   children,
 }: ChatScrollManagerProps) {
-  const { setScrollToStep, setScrollToBookmark, setScrollViewport, setIsAtBottom } = useScrollContext()
+  const { setScrollToStep, setScrollToBookmark, setScrollToMatch, setScrollViewport, setIsAtBottom } = useScrollContext()
   const isAtBottomRef = useRef(true)
   const viewportRef = useRef<HTMLElement | null>(null)
   // The component remounts per session (key={activeSessionId} in ChatArea), so a
@@ -79,19 +101,72 @@ export function ChatScrollManager({
   // handleScroll keeps the writer's intent for such events instead. Armed by
   // every at-bottom-intent write; cleared when an event diverges from it.
   const lastWriteTopRef = useRef<number | null>(null)
+  // Monotonic generation of the chat-search match navigation. Every
+  // scrollToMatch call increments it; the mark-wait poll it starts captures
+  // its own generation and abandons silently once the counter has moved on —
+  // an expired poll must not yank the viewport to its (now outdated) anchor
+  // after a newer navigation landed.
+  const navGenerationRef = useRef(0)
   const [hasNewActivity, setHasNewActivity] = useState(false)
+  // One-shot recheck at the END of a navigation-suppression window. A user
+  // who scrolled to the bottom DURING the window and stopped there produces
+  // no further scroll events, so the passive handler (which recomputes
+  // isAtBottomRef only on scroll) never re-engages stick-to-bottom: stream
+  // growth would float above a silently disengaged bottom until the user
+  // scrolled again. Every navigation that opens the window arms this timer;
+  // at expiry it takes ONE live reading — at-bottom re-engages the flag
+  // (and dismisses the activity pill), any other position keeps whatever
+  // the handler last recorded.
+  const suppressExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const armSuppressExpiry = useCallback(() => {
+    // Every navigation source funnels through here (navigateTo,
+    // navigateToMark, and the oversized-block hook's navigations via
+    // onSuppressExtend — its ref writes bypass navigateTo/navigateToMark),
+    // so this is also the supersede point for any in-flight mark-wait poll
+    // (issue #5): a bookmark/step/block navigation landing while a poll
+    // waits must kill it — the poll's eventual mark would otherwise yank
+    // the viewport away from the newer navigation's target. (scrollToMatch
+    // itself bumps at entry, BEFORE its poll exists; and no poll's own
+    // landing is aborted by the bump here — every poll-exit path returns
+    // immediately after its navigateTo/navigateToMark call.)
+    navGenerationRef.current++
+    if (suppressExpiryTimerRef.current !== null) clearTimeout(suppressExpiryTimerRef.current)
+    suppressExpiryTimerRef.current = setTimeout(() => {
+      suppressExpiryTimerRef.current = null
+      const vp = viewportRef.current
+      if (!vp) return
+      if (vp.scrollTop + vp.clientHeight >= vp.scrollHeight - AT_BOTTOM_THRESHOLD_PX) {
+        isAtBottomRef.current = true
+        setHasNewActivity(false)
+      }
+    }, NAVIGATION_SUPPRESS_MS)
+  }, [])
+  // The manager remounts per session — never leave the recheck timer behind.
+  useEffect(() => () => {
+    if (suppressExpiryTimerRef.current !== null) clearTimeout(suppressExpiryTimerRef.current)
+  }, [])
   // Oversized-block navigation (first/prev/collapse/next/last) for the
   // transcript's expandable blocks. The hook composes with this manager: it
   // scrolls via the sticky-bar-aware scrollBlockStartIntoView and reports its
   // navigations through OUR isAtBottomRef/suppressAutoScrollUntilRef, exactly
   // like the step/bookmark navigation above, so a navigation leaves the
   // bottom and holds off stick-to-bottom while the smooth scroll settles.
+  // onSuppressExtend pairs the expiry recheck with THIS hook's navigations
+  // (it writes the suppression ref directly, bypassing navigateTo/navigateToMark).
   const blockNav = useOversizedBlockNav(viewportRef, {
     isAtBottomRef,
     suppressAutoScrollUntilRef,
+    onSuppressExtend: armSuppressExpiry,
   })
 
   const scrollToBottom = useCallback(() => {
+    // A go-to-bottom intent supersedes any in-flight mark-wait poll exactly
+    // like every other navigation source (navigateTo/navigateToMark bump via
+    // armSuppressExpiry): without the bump, a poll waiting for a late mark
+    // (SEARCH_MARK_WAIT_MS) would land AFTER this write, yank the viewport
+    // off the bottom the user just asked for, and re-disengage
+    // stick-to-bottom mid-stream via navigateToMark's flag writes.
+    armSuppressExpiry()
     const viewport = viewportRef.current
     if (!viewport) return
     viewport.scrollTop = viewport.scrollHeight
@@ -108,7 +183,7 @@ export function ChatScrollManager({
       clientHeight: viewport.clientHeight,
     }
     setHasNewActivity(false)
-  }, [])
+  }, [armSuppressExpiry])
 
   // Cache viewport element. Runs as a layout effect (and is declared before the
   // auto-scroll effect) so viewportRef is populated on the very first commit of
@@ -163,7 +238,20 @@ export function ChatScrollManager({
         return
       }
       const atBottom = viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - AT_BOTTOM_THRESHOLD_PX
-      isAtBottomRef.current = atBottom
+      // An explicit navigation's smooth scroll spends its first frames within
+      // AT_BOTTOM_THRESHOLD_PX of the pre-navigation bottom; engaging
+      // stick-to-bottom from those frames would let the content-height
+      // observer (below) pin the viewport straight back to the bottom and
+      // cancel the animation mid-flight — the search/bookmark target then
+      // stays thousands of pixels above a bottom-glued viewport. While the
+      // navigation-suppression window is open, the handler never re-engages
+      // at-bottom; the window closes with the settled navigation and normal
+      // engagement resumes (a user scroll to the bottom, or post-window
+      // growth, recomputes as usual).
+      isAtBottomRef.current = Date.now() < suppressAutoScrollUntilRef.current ? false : atBottom
+      // A user who reaches the bottom and stops INSIDE the window is picked
+      // up not here (no further scroll events fire) but by the expiry
+      // recheck timer armed alongside the window.
       prevScrollState.current = {
         scrollTop: viewport.scrollTop,
         scrollHeight: viewport.scrollHeight,
@@ -349,7 +437,18 @@ export function ChatScrollManager({
     let lastHeight = viewport.scrollHeight
     const observer = new ResizeObserver(() => {
       const height = viewport.scrollHeight
-      if (isAtBottomRef.current && height !== lastHeight) {
+      // The suppression window (a settling navigation — see the scroll
+      // handler above) also mutes this writer: a growth event landing inside
+      // the window while the pre-navigation "at bottom" flag is still armed
+      // (the smooth scroll has not carried the viewport away yet) would pin
+      // the viewport to the bottom instantly and cancel the navigation's
+      // own smooth animation — every search/bookmark step would end glued
+      // to the transcript's bottom with the target row left above.
+      if (
+        isAtBottomRef.current &&
+        Date.now() >= suppressAutoScrollUntilRef.current &&
+        height !== lastHeight
+      ) {
         viewport.scrollTop = viewport.scrollHeight
         lastWriteTopRef.current = viewport.scrollTop
       }
@@ -368,38 +467,92 @@ export function ChatScrollManager({
     scrollBlockStartIntoView(viewport, target)
     isAtBottomRef.current = false
     suppressAutoScrollUntilRef.current = Date.now() + NAVIGATION_SUPPRESS_MS
-  }, [])
+    armSuppressExpiry()
+  }, [armSuppressExpiry])
 
-  // Expand-then-retry fallback for anchors that the DOM scan misses: the
-  // sticky-turn renderer nests a turn's work items inside the turn's
-  // TurnWorkBlock, and Radix unmounts COLLAPSED CollapsibleContent — so a
-  // bookmark/plan-step anchored on a work item has no DOM anchor while the
-  // block is collapsed. The turnWorkOwners registry maps the anchor key to
-  // the owning block's revealId; expanding it via collapsibleRegistry mounts
-  // the content, and the scan is retried once React has committed the
-  // expansion (double rAF — the same mount timing the collapsible tests
-  // rely on). A session switch remounts the manager and swaps viewportRef,
-  // so a stale pending retry abandons instead of scrolling a detached node.
-  const navigateWithCollapsedReveal = useCallback((key: string, find: (viewport: HTMLElement) => Element | null) => {
+  // Search-mark landing: center the ACTIVE inline mark (browser-find
+  // semantics) and report the navigation like every other nav source. The
+  // row-start landing (navigateTo) stays the fallback for surfaces that carry
+  // no rendered mark (see the scrollToMatch registration below).
+  const navigateToMark = useCallback((mark: Element) => {
     const viewport = viewportRef.current
     if (!viewport) return
+    scrollMarkCenterIntoView(viewport, mark)
+    isAtBottomRef.current = false
+    suppressAutoScrollUntilRef.current = Date.now() + NAVIGATION_SUPPRESS_MS
+    armSuppressExpiry()
+  }, [armSuppressExpiry])
+
+  // Collapsed-reveal loop: Radix unmounts collapsed CollapsibleContent, so an
+  // anchor inside ANY collapsed block — a TurnWorkBlock fold, a plan/subagent
+  // card body, or a chain of both — has no DOM node yet. The turnWorkOwners
+  // registry maps the key to the revealId of the block that will mount it;
+  // each hop opens that block and re-scans. A mounting card OVERWRITES the
+  // mapping with its own revealId (the turnWorkOwners restore chain), so a
+  // fold → card → child chain peels one layer per hop. Bounded: a few hops,
+  // a silent stop when no live block owns the key, the session-switch
+  // detach check (a stale loop abandons instead of scrolling a detached
+  // node), and the navigation-supersede check (a newer navigation kills the
+  // loop mid-chain).
+  const MAX_REVEAL_HOPS = 5
+  const revealThenFind = useCallback((key: string, find: (viewport: HTMLElement) => Element | null, land: (anchor: Element) => void, modeGate: (() => boolean) | null = null) => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    // Supersede guard for the hop loop itself: the generation captured here
+    // covers the whole chain of rAF-deferred steps, so a newer navigation
+    // (another search match, a bookmark/step landing, an oversized-block nav
+    // — every source bumps navGenerationRef via its entry bump or
+    // armSuppressExpiry) silently kills this loop. Without the check the
+    // stale loop would keep peeling the OLD key's collapsible chain after
+    // the user's latest navigation moved elsewhere (the landing's own
+    // generation guard below comes too late to stop the intermediate opens).
+    const generation = navGenerationRef.current
     const target = find(viewport)
     if (target) {
-      navigateTo(target)
+      land(target)
       return
     }
-    const revealId = turnWorkOwners.get(key)
-    if (!revealId) return
-    collapsibleRegistry.get(revealId)?.(true)
-    requestAnimationFrame(() => {
+    let hops = 0
+    const step = (): void => {
+      if (navGenerationRef.current !== generation) return
+      // Optional per-hop activity gate: the search path passes one keyed on
+      // the input mode — a reveal chain must not keep unfolding collapsibles
+      // after the user left search mode (Escape / segment switch), when no
+      // navigation is left to serve. Bookmark/step navigation passes no
+      // gate: it legitimately runs in chat mode.
+      if (modeGate && !modeGate()) return
+      const vp = viewportRef.current
+      if (!vp || vp !== viewport) return
+      const a = find(vp)
+      if (a) {
+        land(a)
+        return
+      }
+      if (hops >= MAX_REVEAL_HOPS) return
+      const revealId = turnWorkOwners.get(key)
+      if (!revealId) return
+      hops++
+      collapsibleRegistry.get(revealId)?.(true)
       requestAnimationFrame(() => {
-        const vp = viewportRef.current
-        if (!vp || vp !== viewport) return
-        const t = find(vp)
-        if (t) navigateTo(t)
+        requestAnimationFrame(step)
       })
-    })
-  }, [navigateTo])
+    }
+    step()
+  }, [])
+
+  // Expand-then-retry fallback for anchors that the DOM scan misses; see
+  // {@link revealThenFind} for the collapse-chain mechanics.
+  const navigateWithCollapsedReveal = useCallback((key: string, find: (viewport: HTMLElement) => Element | null) => {
+    // Entry bump (mirrors scrollToMatchFn): THIS navigation supersedes any
+    // in-flight navigation wait of the other paths. A mark-wait poll started
+    // by an older scrollToMatch captured the pre-bump generation — without
+    // this increment it survives until a LANDING bump, and when its awaited
+    // mark mounts first it lands instead, its own navigateToMark bump killing
+    // this reveal loop mid-chain (the bookmark/step click strands between
+    // collapsibles). The reveal loop below captures the already-bumped value.
+    ++navGenerationRef.current
+    revealThenFind(key, find, navigateTo)
+  }, [revealThenFind, navigateTo])
 
   // Register scroll-to-step callback
   useEffect(() => {
@@ -418,23 +571,140 @@ export function ChatScrollManager({
     return () => setScrollToStep(null)
   }, [setScrollToStep, navigateWithCollapsedReveal])
 
-  // Register scroll-to-bookmark callback. Unlike steps, a bookmark key can
-  // contain arbitrary characters (plan step ids, tool ids), so match via
-  // getAttribute rather than a CSS attribute selector (which would need
-  // escaping and could break on unusual ids). The block-start scroll accounts
-  // for the floating sticky user-message bar covering the scrollport top.
+  // Register scroll-to-bookmark callback. A bookmark key can contain
+  // arbitrary characters (plan step ids, tool ids), so the match goes through
+  // the getAttribute scan in findBookmarkAnchor (see there). The block-start
+  // scroll accounts for the floating sticky user-message bar covering the
+  // scrollport top.
   useEffect(() => {
     const scrollToBookmarkFn = (key: string) => {
-      navigateWithCollapsedReveal(key, (viewport) => {
-        for (const el of Array.from(viewport.querySelectorAll('[data-bookmark-id]'))) {
-          if (el.getAttribute('data-bookmark-id') === key) return el
-        }
-        return null
-      })
+      navigateWithCollapsedReveal(key, (viewport) => findBookmarkAnchor(viewport, key))
     }
     setScrollToBookmark(scrollToBookmarkFn)
     return () => setScrollToBookmark(null)
   }, [setScrollToBookmark, navigateWithCollapsedReveal])
+
+  // Register scroll-to-search-match callback. The chat search navigates by
+  // itemKey — the same key space as the bookmark ids the rows render — but
+  // unlike the bookmark navigation it lands on the ACTIVE INLINE MARK inside
+  // the row (browser-find semantics): a tall tool/plan row scrolled to its
+  // start leaves the highlighted token below the fold, and "1 of N" without
+  // a visible hit is exactly the failure mode this fixes. The mark appears
+  // only after React mounts the highlighted render — a markdown re-parse
+  // (streaming re-run lag), a collapsible body mount (the item's card is
+  // collapsed by default; ToolCard latches it open via collapsibleRegistry
+  // under the same key), or a truncation fold. So after the anchor is on
+  // screen the wait is a bounded rAF poll (SEARCH_MARK_WAIT_MS) that falls
+  // back to the row-start scroll — the pre-mark behavior — when the mark
+  // never shows up (a match on a surface without inline marks, or a
+  // horizontally clipped container the CSS cannot light up). Collapsed
+  // TurnWorkBlock owners reveal exactly like the bookmark path first.
+  const SEARCH_MARK_WAIT_MS = 2000
+  useEffect(() => {
+    const scrollToMatchFn = (key: string) => {
+      // Supersedes any in-flight navigation of this path: the mark-wait poll
+      // started below captures this generation and abandons silently once
+      // the counter has moved on.
+      const generation = ++navGenerationRef.current
+      const viewport = viewportRef.current
+      if (!viewport) return
+
+      const landOnAnchor = (anchor: Element): void => {
+        // A newer scrollToMatch superseded this navigation: exit silently —
+        // no landing on the outdated anchor. The early-out below (and the
+        // registry nudge) run BEFORE the poll, whose own generation guard
+        // comes too late for them.
+        if (navGenerationRef.current !== generation) return
+        // Corpus early-out: the poll below exists to wait out an async
+        // HIGHLIGHTED render (markdown re-parse, fold expansion) of a
+        // document the search corpus says HOLDS matches for this item. When
+        // the last run recorded no matches for the key (an empty store, a
+        // mark-less-surface match racing a re-run), no mark can ever mount
+        // here — fall back to the row start immediately instead of burning
+        // the poll budget.
+        if ((useSearchStore.getState().countsByItem.get(key) ?? 0) === 0) {
+          navigateTo(anchor)
+          return
+        }
+        // No synchronous mark landing either: handleNavigate mutates the
+        // search store and calls this callback BEFORE React commits the
+        // re-render, so the DOM still holds the PREVIOUS occurrence's active
+        // mark — landing on it centers the old hit whenever prev/next stays
+        // inside one long row. The poll below runs after that commit and
+        // finds the NEW mark. The registry nudge opens an item-hosted
+        // collapsible (tool card body) the awaited mark may sit behind.
+        collapsibleRegistry.get(key)?.(true)
+        const deadline = Date.now() + SEARCH_MARK_WAIT_MS
+        // Located row anchor, cached across frames: while it stays connected
+        // the getAttribute scan (findBookmarkAnchor) is skipped; only a
+        // mid-poll unmount of the row (the transcript re-rendering around
+        // the awaited highlighted render) triggers a rescan.
+        let rowAnchor: Element | null = null
+        const poll = (): void => {
+          // A newer scrollToMatch superseded this poll: exit silently — no
+          // landing on the outdated anchor, no deadline fallback either.
+          if (navGenerationRef.current !== generation) return
+          // Search mode left (Escape / segment switch): the marks are gone,
+          // so no active mark can ever mount — waiting out the poll would
+          // burn its whole budget and then fire the deadline fallback,
+          // scrolling to a match the user already walked away from.
+          if (useInputModeStore.getState().mode !== 'search') return
+          const vp = viewportRef.current
+          // Session switch remounts the manager and swaps viewportRef — a
+          // stale poll abandons instead of scrolling a detached node.
+          if (!vp || vp !== viewport) return
+          if (!rowAnchor || !rowAnchor.isConnected) rowAnchor = findBookmarkAnchor(vp, key)
+          const a = rowAnchor ?? anchor
+          // Prefer the LAST active mark in the row: surfaces that render one
+          // corpus field twice (a failed step's error — truncated header
+          // suffix + full body copy) mount two active marks, and the body
+          // copy is the intended landing (the header suffix clips under its
+          // truncate). Single-mark rows are unaffected.
+          const activeMarks = a.querySelectorAll(ACTIVE_MARK_SELECTOR)
+          const m = activeMarks.length > 0 ? activeMarks[activeMarks.length - 1] : null
+          // The `?? anchor` fallback above can hand back the CAPTURED anchor
+          // after its row unmounted mid-poll (the transcript re-rendered
+          // around the awaited highlighted render) — navigating a detached
+          // node (its zeroed rects, or the orphaned subtree's stale mark)
+          // scrolls against nothing and can jump the viewport to the top.
+          // Both nodes must be LIVE for a mark landing (issue #6); a detached
+          // pair falls through to the deadline, whose own isConnected guard
+          // abandons the landing.
+          if (m && m.isConnected && a.isConnected) {
+            navigateToMark(m)
+            return
+          }
+          if (Date.now() >= deadline) {
+            // The `?? anchor` fallback above can hand back the CAPTURED
+            // anchor after its row unmounted mid-poll (the transcript re-
+            // rendered around the awaited highlighted render) — navigateTo
+            // on a detached node scrolls against zeroed rects. A connected
+            // anchor (fresh or still mounted) lands as before; a detached
+            // one abandons: there is nothing on screen to scroll to, and a
+            // re-run re-navigates on its own.
+            if (!a.isConnected) return
+            navigateTo(a)
+            return
+          }
+          requestAnimationFrame(poll)
+        }
+        requestAnimationFrame(poll)
+      }
+
+      const anchor = findBookmarkAnchor(viewport, key)
+      if (anchor) {
+        landOnAnchor(anchor)
+        return
+      }
+      // Collapsed owner chain (fold → card → child): peel one collapsible
+      // layer per hop, then land (see {@link revealThenFind}). The mode gate
+      // stops the chain the moment search mode is left — the latches it
+      // opens are search-scoped.
+      revealThenFind(key, (vp) => findBookmarkAnchor(vp, key), landOnAnchor, () => useInputModeStore.getState().mode === 'search')
+    }
+    setScrollToMatch(scrollToMatchFn)
+    return () => setScrollToMatch(null)
+  }, [setScrollToMatch, navigateTo, navigateToMark, revealThenFind])
 
   return (
     <div className="flex-1 min-w-0 overflow-auto custom-scrollbar" ref={scrollRef}>

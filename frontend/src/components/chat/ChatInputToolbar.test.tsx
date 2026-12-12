@@ -411,3 +411,50 @@ describe('ChatInputToolbar optimize-prompt pending title', () => {
     expect(optimizeButton().title).toBe('Optimize prompt')
   })
 })
+
+describe('ChatInputToolbar mode segments', () => {
+  const segment = (value: string): HTMLButtonElement => {
+    const btn = container.querySelector<HTMLButtonElement>(`[data-testid="input-mode-${value}"]`)
+    expect(btn).not.toBeNull()
+    return btn as HTMLButtonElement
+  }
+
+  it('renders the three mode segments: chat, terminal, search', () => {
+    renderToolbar()
+    for (const value of ['chat', 'terminal', 'search']) {
+      expect(segment(value)).not.toBeNull()
+    }
+    // The search segment is an icon-only switcher: the tooltip names it.
+    expect(segment('search').title).toBe('Search mode')
+  })
+
+  it('routes a search-segment click to setMode("search")', () => {
+    const setMode = vi.fn()
+    renderToolbar({ setMode })
+    act(() => {
+      segment('search').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(setMode).toHaveBeenCalledTimes(1)
+    expect(setMode).toHaveBeenCalledWith('search')
+  })
+
+  it('marks only the active segment selected', () => {
+    renderToolbar({ mode: 'search' })
+    expect(segment('search').getAttribute('data-active')).toBe('true')
+    expect(segment('chat').getAttribute('data-active')).toBe('false')
+    expect(segment('terminal').getAttribute('data-active')).toBe('false')
+  })
+
+  it('keeps the send/optimize cluster hidden in search mode (a read-only overlay never sends)', () => {
+    renderToolbar({ mode: 'search', hasContent: true })
+    expect(container.querySelector('button[aria-label="Send message"]')).toBeNull()
+    expect(container.querySelector('button[aria-label="Optimize prompt"]')).toBeNull()
+  })
+
+  it('disables all three segments while compacting', () => {
+    renderToolbar({ compacting: true })
+    for (const value of ['chat', 'terminal', 'search']) {
+      expect(segment(value).disabled).toBe(true)
+    }
+  })
+})

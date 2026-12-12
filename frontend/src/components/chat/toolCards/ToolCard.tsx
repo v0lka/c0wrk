@@ -2,14 +2,20 @@ import React, { useMemo } from 'react'
 import { Check, X, Loader2, AlertTriangle, AlertCircle } from 'lucide-react'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { bookmarkKey } from '@/lib/bookmarks'
+import { useSearchRevealLatch } from '@/hooks/useSearchReveal'
+import { useSearchStore } from '@/stores/searchStore'
+import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
+import { collapsibleRegistry } from '@/components/chat/collapsibleRegistry'
 import type { DisplayItem } from '@/types/messages'
 import { useAttachmentName } from '@/stores/attachmentsStore'
 import { resolveSkillResourcePath } from '@/api/skills'
 import { resolveCardConfig } from './toolCardRegistry'
+import { baseToolName } from '@/lib/toolCardTitles'
 import { shellCommandMarkdown } from './shared/shellCommand'
-import { extractAttachmentId, extractFileLine, extractSkillName } from './extractors'
+import { extractAttachmentId, extractFileLine, extractSkillName } from '@/lib/toolCardExtractors'
 import { FileLink } from './shared/FileLink'
 import { ImageThumbnail } from './shared/ImageThumbnail'
+import { SearchMarkText } from '@/components/chat/SearchMarkText'
 import { makeWorkspacePathResolver } from './shared/workspacePathResolver'
 import { EllipsisHint } from './shared/EllipsisHint'
 
@@ -44,6 +50,39 @@ function parseCacheRange(result?: string): { start: number; end: number; total: 
 
 export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem }) {
   const config = resolveCardConfig(item.toolName, item.source)
+
+  // Chat-search wiring. The card's body renders the 'args'/'result' corpus
+  // fields as plain text, so the tokens flow down as props (SearchMarkText
+  // marks the displayed text). The body is COLLAPSED by default — the match
+  // the navigation points at is invisible until it mounts — so when this card
+  // becomes the active match's owner, its collapsible is latched open through
+  // the same registry the search navigation uses for turn-block reveals.
+  // Latched (not force-bound): the card STAYS open after next/prev moves on,
+  // like a user-expanded card, instead of snapping shut on every step.
+  const itemKey = bookmarkKey(item)
+  const resultHighlight = useMarkdownSearchHighlight(itemKey, 'result')
+  const argsHighlight = useMarkdownSearchHighlight(itemKey, 'args')
+  // The header title is a corpus field too ('headerTitle' — resolved by
+  // lib/toolCardTitles, the same map that produces the `title` below), so a
+  // match on e.g. `Read: SearchPanel.tsx` highlights the exact title text —
+  // the verb prefix and badges stay chrome. The header is ALWAYS rendered
+  // (body collapsed or not), so a header match needs no latch to mount.
+  const titleHighlight = useMarkdownSearchHighlight(itemKey, 'headerTitle')
+  // Navigation latch (the shared useSearchRevealLatch, gated like every
+  // reveal latch): the store retention-keeps the last run after search mode
+  // is left, so an ungated registry-open would self-expand a freshly
+  // remounted card without any navigation. The gated `active` doubles as the
+  // BODY-facing `searchActive` — the same visibility gate the bodies' local
+  // reveal latches key on.
+  const { active: searchActive } = useSearchRevealLatch(itemKey, () => {
+    collapsibleRegistry.get(itemKey)?.(true)
+  }, { gated: true })
+  // Navigation stamp the body latches re-arm on: the store's activeIndex
+  // changes on every next/prev step — including steps WITHIN this card,
+  // where `searchActive` alone stays true and cannot see the navigation
+  // (see ToolBodyProps.searchNavStamp).
+  const searchNavStamp = useSearchStore((s) => s.activeIndex)
+
 
   // Detect cached tool (tool_result_read emitted as "original_tool (cached)")
   const isCached = item.toolName.endsWith(' (cached)')
@@ -113,9 +152,12 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   // own args, and cached calls carry the original tool's merged args. Older
   // persisted cached calls (hash-only args) resolve no path and render without
   // a link.
-  const baseToolName = isBatched ? item.toolName.replace(' (batched)', '') : isCached ? item.toolName.replace(' (cached)', '') : item.toolName
+  // The emission-suffix strip is the shared lib/toolCardTitles baseToolName —
+  // the same function the corpus's set gates key (lib/chatSearch), so the
+  // card's body parser and the corpus can never disagree on the base tool.
+  const baseTool = baseToolName(item.toolName)
   const isFileTool = ['write_file', 'edit_file', 'read_file', 'read_skill_resource',
-    'create_directory', 'delete_file', 'delete_directory', 'list_directory'].includes(baseToolName)
+    'create_directory', 'delete_file', 'delete_directory', 'list_directory'].includes(baseTool)
   const filePath = hint && isFileTool ? hint : undefined
   const fileLine = useMemo(
     () => (filePath ? extractFileLine(item.parsedArgs, item.args) : undefined),
@@ -135,16 +177,16 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   //     matching the historical behavior. Bodies share the same resolver
   //     (makeWorkspacePathResolver) so result-entry links behave identically.
   const skillName = useMemo(
-    () => (baseToolName === 'read_skill_resource' ? extractSkillName(item.parsedArgs, item.args) : undefined),
-    [baseToolName, item.parsedArgs, item.args],
+    () => (baseTool === 'read_skill_resource' ? extractSkillName(item.parsedArgs, item.args) : undefined),
+    [baseTool, item.parsedArgs, item.args],
   )
   const linkResolve = useMemo(() => {
     if (!isFileTool) return undefined
-    if (baseToolName === 'read_skill_resource') {
+    if (baseTool === 'read_skill_resource') {
       return (p: string) => (skillName ? resolveSkillResourcePath(skillName, p) : Promise.resolve(null))
     }
     return makeWorkspacePathResolver()
-  }, [isFileTool, baseToolName, skillName])
+  }, [isFileTool, baseTool, skillName])
 
   // fullText mirrors the visible title so the tooltip reveals exactly what the
   // header shows (verb + value) rather than a bare hint. This matters when
@@ -184,18 +226,18 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
       {filePath ? (
         <>
           <span className="text-muted-foreground">{config.verb}: </span>
-          <FileLink path={filePath} line={fileLine} label={title} className="text-sm" nativeTitle={false} resolve={linkResolve} />
+          <FileLink path={filePath} line={fileLine} label={<SearchMarkText text={title} token={titleHighlight} />} className="text-sm" nativeTitle={false} resolve={linkResolve} />
         </>
       ) : title ? (
         <>
           <span className="text-muted-foreground">{config.verb}: </span>
-          {title}
+          <SearchMarkText text={title} token={titleHighlight} />
         </>
       ) : (
         <span className="text-muted-foreground">{config.verb}</span>
       )}
     </EllipsisHint>
-  ), [config.verb, filePath, fileLine, title, fullText, linkResolve, shellTooltip])
+  ), [config.verb, filePath, fileLine, title, titleHighlight, fullText, linkResolve, shellTooltip])
 
   const cacheRangeNode = useMemo(() => cacheRange ? (
     <span className="text-xs text-hljs-comment shrink-0 whitespace-nowrap">
@@ -254,7 +296,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
       statusIcon={<StatusIcon status={item.status} errorKind={item.errorKind} />}
       badge={<>{cachedBadge}{batchedBadge}{mcpBadge}</>}
       headerExtra={<>{cacheRangeNode}{thumbNode}</>}
-      revealId={bookmarkKey(item)}
+      revealId={itemKey}
     >
       <Body
         parsedArgs={item.parsedArgs}
@@ -262,7 +304,11 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
         result={item.result}
         resultLen={item.resultLen}
         status={item.status}
-        toolName={baseToolName}
+        toolName={baseTool}
+        resultHighlight={resultHighlight}
+        argsHighlight={argsHighlight}
+        searchActive={searchActive}
+        searchNavStamp={searchNavStamp}
       />
     </CollapsibleBlock>
   )

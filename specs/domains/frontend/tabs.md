@@ -84,7 +84,7 @@ Every tab creation goes through `TabEngine.createAndActivate(seed?)`: the [creat
 | ----- | ------ | ------- |
 | `workspaceTabByProject` | `uiStore` | `'explorer'` \| `'git'` \| `'semantics'` \| `'research'` \| `'specs'` per project id |
 | `researchSegmentByProject` | `uiStore` | `'dashboard'` \| `'papers'` per project id |
-| `inputMode` | `inputModeStore` | `{mode, height, collapsedHeight, isExpanded}` — exactly the panel's persisted fields; the transient `pending*` fields are excluded |
+| `inputMode` | `inputModeStore` | `{mode, height, collapsedHeight, isExpanded}` — the panel's persisted fields, with one divergence: the snapshot's `mode` captures the LIVE value (`mode` ∈ `'chat' | 'terminal' | 'search'`; the third segment is the read-only transcript-search plate, [chat-search.md](chat-search.md)) while the store's own persistence downgrades `'search'` to `'chat'` — the snapshot keeps the true mode in memory; the transient `pending*` fields are excluded |
 | `sidebar` | `uiStore` | `{collapsed, width}` — the left sidebar's geometry (v2, [ADR-085](../../decisions/085-workspace-tabs-single-engine.md)) |
 | `viewer` | `fileViewerStore` | `{pinned, collapsed, width}` — the right panel's geometry (v2); its OPEN FILE TABS are deliberately excluded, and so are the per-file reading positions (`scrollPositions`) — those are session-scoped in-memory state that never enters a tab snapshot or localStorage |
 | `gitPanelTabByProject` | `gitPanelStore` | `'files'` \| `'changes'` \| `'history'` per project id (v2; `'history'` = legacy, renders `'files'`) |

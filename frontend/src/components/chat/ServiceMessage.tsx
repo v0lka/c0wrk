@@ -2,6 +2,9 @@ import { GitBranch, RotateCcw, Activity } from 'lucide-react'
 import { memo, type ReactNode } from 'react'
 import type { DisplayItem } from '@/types/messages'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { SearchMarkText } from './SearchMarkText'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 import { domainLabels, complexityStars } from '@/constants/routingLabels'
 
 type ServiceItem = Extract<DisplayItem, { kind: 'service' }>
@@ -37,12 +40,16 @@ function formatRoutingContent(metadata?: Record<string, unknown>): ReactNode {
 export const ServiceMessage = memo(function ServiceMessage({ item }: ServiceMessageProps) {
   const Icon = variantConfig[item.variant].icon
   const isRouting = item.variant === 'routing' && item.metadata?.domain && item.metadata?.complexity
+  // The content text is the corpus field of the non-routing variants (routing
+  // rows render metadata chrome instead and hold no corpus field — see
+  // extractFields in lib/chatSearch.ts).
+  const contentHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'content')
 
   return (
     <div className="flex items-center gap-1.5 text-muted-foreground">
       <Icon className="h-3.5 w-3.5 shrink-0" />
       <span className="text-xs">
-        {isRouting ? formatRoutingContent(item.metadata) : item.content}
+        {isRouting ? formatRoutingContent(item.metadata) : <SearchMarkText text={item.content} token={contentHighlight} />}
       </span>
     </div>
   )

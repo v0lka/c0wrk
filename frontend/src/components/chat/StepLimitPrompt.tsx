@@ -6,6 +6,8 @@ import { useChatStore } from '@/stores/chatStore'
 import type { DisplayItem } from '@/types/messages'
 import { getStepLimitResolution, stepLimitResolved } from '@/types/messages'
 import type { StepLimitDecision } from '@/types/messages'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { FieldMarkedText } from './SearchMarkText'
 
 type StepLimitItem = Extract<DisplayItem, { kind: 'step_limit' }>
 
@@ -13,6 +15,9 @@ export function StepLimitPrompt({ item }: { item: StepLimitItem }) {
   const { sessionId, metadata } = item.message
   const updateMessage = useChatStore(s => s.updateMessage)
   const setActivityStatus = useChatStore(s => s.setActivityStatus)
+  // Corpus itemKey — the pending prompt's reason line renders through
+  // FieldMarkedText on the same (itemKey, 'reason') pair lib/chatSearch counts.
+  const itemKey = itemKeyOf(item)
 
   const requestId = typeof metadata?.request_id === 'string' ? metadata.request_id : undefined
   const currentStep = typeof metadata?.current_step === 'number' ? metadata.current_step : 0
@@ -101,7 +106,13 @@ export function StepLimitPrompt({ item }: { item: StepLimitItem }) {
       </div>
       <div className="mt-1.5">
         <p className="text-xs text-foreground">{title}</p>
-        <p className="text-xs text-muted-foreground mt-0.5">{description}</p>
+        {reason
+          ? (
+              <p className="text-xs text-muted-foreground mt-0.5"><FieldMarkedText itemKey={itemKey} fieldId="reason" text={reason} /></p>
+            )
+          : (
+              <p className="text-xs text-muted-foreground mt-0.5">{description}</p>
+            )}
         {reason && <p className="text-xs text-muted-foreground mt-0.5">Allow the agent to continue?</p>}
       </div>
       <div className="mt-2 flex flex-wrap gap-2">

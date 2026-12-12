@@ -8,15 +8,12 @@ import {
   BookOpen, Ban, Clock, Hourglass,
   Users, RotateCcw, ClipboardList, PlayCircle, Target,
 } from 'lucide-react'
-import {
-  extractBashTitle, extractFileTitle, extractDirTitle,
-  extractSearchTitle, extractUrlTitle, extractMemoTitle,
-  extractStepOutputTitle, extractFactsTitle, extractAttachmentTitle,
-  extractDelegationId, extractWaitTitle, extractDelegateIdTitle, extractDelegateListTitle,
-  extractFileHint, extractBashHint, extractSearchHint, extractMcpHint,
-  extractDelegateTitle, extractReflectTitle, extractDeclarePlanTitle,
-  extractExecutePlanTitle, extractProposeGoalTitle,
-} from './extractors'
+import { extractFileHint, extractBashHint, extractSearchHint, extractMcpHint } from '@/lib/toolCardExtractors'
+// Header titles come from the SHARED map (lib/toolCardTitles.ts): the corpus
+// counts exactly this text as a tool card's 'headerTitle' field, so the
+// config must reference the same extractor the corpus resolves — an identity
+// test in toolCardRegistry.test.ts pins every config to its map member.
+import { TOOL_TITLE_EXTRACTORS, baseToolName } from '@/lib/toolCardTitles'
 import { BashBody } from './bodies/BashBody'
 import type { ShellDialect } from './shared/shellCommand'
 import { FileChangeBody } from './bodies/FileChangeBody'
@@ -44,6 +41,29 @@ export interface ToolBodyProps {
    * args, but never the tool identity.
    */
   toolName?: string
+  /**
+   * Chat-search mark token for this card's 'result' corpus field — null when
+   * the field holds no matches (or no search is active). Plain-text bodies
+   * forward it to SearchMarkText (see components/chat/SearchMarkText.tsx).
+   */
+  resultHighlight?: string | null
+  /** Same contract as `resultHighlight`, for the 'args' corpus field. */
+  argsHighlight?: string | null
+  /**
+   * True while the currently navigated match belongs to this card. Bodies
+   * latch their truncation expanded when it flips (the active match must be
+   * on screen, not hidden behind a "Show more"/"Show all" fold).
+   */
+  searchActive?: boolean
+  /**
+   * Navigation stamp for the reveal latch (the search store's activeIndex):
+   * it changes on every next/prev step, INCLUDING steps within this card,
+   * where `searchActive` itself stays true. Bodies include it in the latch
+   * effect's deps so an explicit "Show less" still re-opens on the NEXT
+   * landing in the same card — the useSearchReveal contract (an explicit
+   * landing re-arms the latch: the highlighted text must be on screen).
+   */
+  searchNavStamp?: number
 }
 
 export interface CardConfig {
@@ -63,7 +83,7 @@ export interface CardConfig {
 
 const EXEC_CONFIG: CardConfig = {
   icon: Terminal, verb: 'Executed',
-  extractTitle: extractBashTitle, extractHint: extractBashHint,
+  extractTitle: TOOL_TITLE_EXTRACTORS.bash_exec, extractHint: extractBashHint,
   Body: BashBody,
   shellDialect: 'bash',
 }
@@ -73,62 +93,62 @@ const EXEC_CONFIG: CardConfig = {
 // the same result body apply; only the tooltip's highlight dialect differs.
 const POSH_EXEC_CONFIG: CardConfig = {
   icon: Terminal, verb: 'Executed',
-  extractTitle: extractBashTitle, extractHint: extractBashHint,
+  extractTitle: TOOL_TITLE_EXTRACTORS.posh_exec, extractHint: extractBashHint,
   Body: BashBody,
   shellDialect: 'powershell',
 }
 
 const FILE_CHANGE_CONFIG: CardConfig = {
   icon: FilePen, verb: 'Changed',
-  extractTitle: extractFileTitle, extractHint: extractFileHint,
+  extractTitle: TOOL_TITLE_EXTRACTORS.write_file, extractHint: extractFileHint,
   Body: FileChangeBody,
 }
 
 const FILE_READ_CONFIG: CardConfig = {
   icon: FileText, verb: 'Read',
-  extractTitle: extractFileTitle, extractHint: extractFileHint,
+  extractTitle: TOOL_TITLE_EXTRACTORS.read_file, extractHint: extractFileHint,
   Body: FileReadBody,
 }
 
 const DIR_CREATE_CONFIG: CardConfig = {
   icon: FolderPlus, verb: 'Created',
-  extractTitle: extractDirTitle, extractHint: extractFileHint,
+  extractTitle: TOOL_TITLE_EXTRACTORS.create_directory, extractHint: extractFileHint,
   Body: null,
 }
 
 const DELETE_CONFIG: CardConfig = {
   icon: Trash2, verb: 'Deleted',
-  extractTitle: extractDirTitle, extractHint: extractFileHint,
+  extractTitle: TOOL_TITLE_EXTRACTORS.delete_file, extractHint: extractFileHint,
   Body: null,
 }
 
 const SEARCH_CONFIG: CardConfig = {
   icon: Search, verb: 'Searched',
-  extractTitle: extractSearchTitle, extractHint: extractSearchHint,
+  extractTitle: TOOL_TITLE_EXTRACTORS.glob, extractHint: extractSearchHint,
   Body: SearchBody,
 }
 
 const LIST_DIR_CONFIG: CardConfig = {
   icon: FolderOpen, verb: 'Listed',
-  extractTitle: extractDirTitle, extractHint: extractFileHint,
+  extractTitle: TOOL_TITLE_EXTRACTORS.list_directory, extractHint: extractFileHint,
   Body: ListDirBody,
 }
 
 const CHECKLIST_CONFIG: CardConfig = {
   icon: ClipboardCheck, verb: 'Updated',
-  extractTitle: () => 'checklist',
+  extractTitle: TOOL_TITLE_EXTRACTORS.update_checklist,
   Body: MemoBody,
 }
 
 const DECLARE_STEP_COMPLETE_CONFIG: CardConfig = {
   icon: ClipboardCheck, verb: 'Marked',
-  extractTitle: () => 'step complete',
+  extractTitle: TOOL_TITLE_EXTRACTORS.declare_step_complete,
   Body: MemoBody,
 }
 
 const STORE_FACT_CONFIG: CardConfig = {
   icon: StickyNote, verb: 'Stored',
-  extractTitle: (args, raw) => extractMemoTitle('store_fact', args, raw),
+  extractTitle: TOOL_TITLE_EXTRACTORS.store_fact,
   Body: MemoryBody,
 }
 
@@ -138,32 +158,32 @@ const STORE_FACT_CONFIG: CardConfig = {
 
 const MEMORY_STEP_CONFIG: CardConfig = {
   icon: Layers, verb: 'Recovered',
-  extractTitle: extractStepOutputTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.read_step_output,
   Body: MemoryBody,
 }
 
 const MEMORY_FINAL_CONFIG: CardConfig = {
   icon: History, verb: 'Recovered',
-  extractTitle: () => 'previous result',
+  extractTitle: TOOL_TITLE_EXTRACTORS.read_final_result,
   Body: MemoryBody,
 }
 
 const MEMORY_LIST_CONFIG: CardConfig = {
   icon: ListTree, verb: 'Listed',
-  extractTitle: () => 'available steps',
+  extractTitle: TOOL_TITLE_EXTRACTORS.list_step_outputs,
   Body: MemoryBody,
 }
 
 const MEMORY_SEARCH_CONFIG: CardConfig = {
   icon: Brain, verb: 'Recalled',
-  extractTitle: extractFactsTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.search_facts,
   Body: MemoryBody,
 }
 
 // read_attachment: compact single-line card (like memory operations).
 const READ_ATTACHMENT_CONFIG: CardConfig = {
   icon: BookOpen, verb: 'Read',
-  extractTitle: extractAttachmentTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.read_attachment,
   Body: null,
 }
 
@@ -171,7 +191,7 @@ const READ_ATTACHMENT_CONFIG: CardConfig = {
 // "Cancelled" + the delegation id (e.g. "Cancelled: del_1").
 const CANCEL_DELEGATION_CONFIG: CardConfig = {
   icon: Ban, verb: 'Cancelled',
-  extractTitle: extractDelegationId,
+  extractTitle: TOOL_TITLE_EXTRACTORS.cancel_delegation,
   Body: null,
 }
 
@@ -188,19 +208,19 @@ const CANCEL_DELEGATION_CONFIG: CardConfig = {
 
 const WAIT_CONFIG: CardConfig = {
   icon: Clock, verb: 'Waiting',
-  extractTitle: extractWaitTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.wait,
   Body: GenericBody,
 }
 
 const WAIT_FOR_ONE_CONFIG: CardConfig = {
   icon: Hourglass, verb: 'Waiting for',
-  extractTitle: extractDelegateIdTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.wait_for_one,
   Body: GenericBody,
 }
 
 const WAIT_FOR_ALL_CONFIG: CardConfig = {
   icon: Hourglass, verb: 'Waiting for',
-  extractTitle: extractDelegateListTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.wait_for_all,
   Body: GenericBody,
 }
 
@@ -214,37 +234,37 @@ const WAIT_FOR_ALL_CONFIG: CardConfig = {
 
 const DELEGATE_CONFIG: CardConfig = {
   icon: Users, verb: 'Delegated',
-  extractTitle: extractDelegateTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.delegate,
   Body: null,
 }
 
 const REFLECT_CONFIG: CardConfig = {
   icon: RotateCcw, verb: 'Reflected',
-  extractTitle: extractReflectTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.reflect,
   Body: null,
 }
 
 const DECLARE_PLAN_CONFIG: CardConfig = {
   icon: ClipboardList, verb: 'Planned',
-  extractTitle: extractDeclarePlanTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.declare_plan,
   Body: null,
 }
 
 const EXECUTE_PLAN_CONFIG: CardConfig = {
   icon: PlayCircle, verb: 'Executing',
-  extractTitle: extractExecutePlanTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.execute_plan,
   Body: null,
 }
 
 const PROPOSE_GOAL_CONFIG: CardConfig = {
   icon: Target, verb: 'Proposed',
-  extractTitle: extractProposeGoalTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.propose_goal,
   Body: null,
 }
 
 const WEB_FETCH_CONFIG: CardConfig = {
   icon: Globe, verb: 'Fetched',
-  extractTitle: extractUrlTitle,
+  extractTitle: TOOL_TITLE_EXTRACTORS.web_fetch,
   Body: WebFetchBody,
 }
 
@@ -261,7 +281,10 @@ const FALLBACK_CONFIG: CardConfig = {
   Body: GenericBody,
 }
 
-const TOOL_CONFIGS: Record<string, CardConfig> = {
+// Exported for the registry/corpus sync test only (see
+// lib/compactToolCards.ts — the corpus drops args/result for exactly these
+// tools because their cards render no body).
+export const TOOL_CONFIGS: Record<string, CardConfig> = {
   bash_exec: EXEC_CONFIG,
   posh_exec: POSH_EXEC_CONFIG,
   write_file: FILE_CHANGE_CONFIG,
@@ -300,21 +323,17 @@ const TOOL_CONFIGS: Record<string, CardConfig> = {
   propose_goal: PROPOSE_GOAL_CONFIG,
 }
 
-const CACHED_SUFFIX = ' (cached)'
-const BATCHED_SUFFIX = ' (batched)'
-
 export function resolveCardConfig(toolName: string, source?: string): CardConfig {
   if (source && source !== '' && source !== 'core') {
     return { ...MCP_CONFIG, extractTitle: () => toolName }
   }
-  // Handle batched tool results: strip " (batched)" suffix and look up original config.
-  if (toolName.endsWith(BATCHED_SUFFIX)) {
-    const originalName = toolName.slice(0, -BATCHED_SUFFIX.length)
-    return TOOL_CONFIGS[originalName] ?? { ...FALLBACK_CONFIG, extractTitle: () => originalName }
-  }
-  // Handle cached tool results: strip " (cached)" suffix and look up original config.
-  if (toolName.endsWith(CACHED_SUFFIX)) {
-    const originalName = toolName.slice(0, -CACHED_SUFFIX.length)
+  // Cached/batched variants resolve through their original tool — the strip
+  // is the SHARED lib/toolCardTitles baseToolName (ONE suffix order for every
+  // keyed lookup: card config, ToolCard's body parser, the title extractor
+  // and the corpus's per-tool gates), falling back to the original name for
+  // unknown tools.
+  const originalName = baseToolName(toolName)
+  if (originalName !== toolName) {
     return TOOL_CONFIGS[originalName] ?? { ...FALLBACK_CONFIG, extractTitle: () => originalName }
   }
   return TOOL_CONFIGS[toolName] ?? { ...FALLBACK_CONFIG, extractTitle: () => toolName }

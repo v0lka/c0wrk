@@ -11,10 +11,20 @@ import { resolveChatWorkspaceRoot } from '@/lib/chatWorkspaceRoot'
 import { resolveFileRefPath } from '@/lib/localFileLink'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { cachedRefCatalogs, loadRefCatalogs, type RefCatalogs } from '@/lib/refCatalogs'
-import { parseSegments, type Segment } from './userMessageSegments'
+import { SearchMarkText } from './SearchMarkText'
+import { compileMatcher, countMatches, parseSearchHighlightToken } from '@/lib/rehypeSearchMark'
+import { parseSegments, segmentMarkableText, type Segment } from '@/lib/userMessageSegments'
 
 interface UserMessageContentProps {
     content: string
+    /** Chat-search mark token for the message's 'content' corpus field —
+     *  null renders plain markdown exactly as before. Marks both the plain
+     *  markdown path and the mixed /-ref segments path: plain text segments,
+     *  ref-chip labels and @file labels carry the exact corpus text, so a
+     *  match counted on them can light up inline. The collapsed sticky
+     *  preview stays unmarked (it truncates + whitespace-collapses the text —
+     *  marks would not match the corpus text). */
+    searchHighlight?: string | null
 }
 
 /** Shared chip box for every /-ref (explicit or catalog-resolved). */
@@ -32,7 +42,7 @@ const REF_KIND_COLOR = {
     mcp: 'var(--color-info)',
 } as const
 
-export function UserMessageContent({ content }: UserMessageContentProps) {
+export function UserMessageContent({ content, searchHighlight }: UserMessageContentProps) {
     const segments = useMemo(() => parseSegments(content), [content])
     const hasRefs = useMemo(() => segments.some((s) => s.type !== 'text'), [segments])
     // Only plain /name segments need the catalogs for display-time kind
@@ -83,12 +93,38 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
         }
     }, [])
 
+    // Partitioned-node search offsets: the message's 'content' field is ONE
+    // corpus document, but a mixed /-ref message renders it as SEVERAL
+    // SearchMarkText nodes (text segments + chip labels), and the splitter
+    // numbers query occurrences per call. Without per-node offsets every
+    // partitioned node would see the field's global activeOccurrence rank in
+    // its own local numbering — the first match of EVERY node lighting as
+    // "active", or no active mark at all. The cumulative pre-node match
+    // counts below translate the global rank into each node's local rank.
+    // Chip labels may render a transformed slice of the corpus text
+    // (quote/backslash-normalized @file labels) — the same documented
+    // cosmetic bound SearchMarkText carries for transformed displays.
+    const segmentOffsets = useMemo(() => {
+        if (!searchHighlight) return null
+        const options = parseSearchHighlightToken(searchHighlight)
+        if (!options) return null
+        const matcher = compileMatcher(options)
+        if (!matcher) return null
+        const offsets: number[] = []
+        let acc = 0
+        for (const seg of segments) {
+            offsets.push(acc)
+            acc += countMatches(segmentMarkableText(seg), matcher)
+        }
+        return offsets
+    }, [segments, searchHighlight])
+
     // If no references, fall back to standard Markdown rendering.
     if (!hasRefs) {
-        return <Markdown content={content} className="user-message-prose" />
+        return <Markdown content={content} className="user-message-prose" searchHighlight={searchHighlight} />
     }
 
-    const renderSlashRef = (seg: Segment, i: number) => {
+    const renderSlashRef = (seg: Segment, i: number, offset?: number) => {
         const label = seg.raw ?? `/${seg.content}`
         // Explicit-kind refs (qualified) and catalog-resolved plain refs share
         // the same chip box, tinted by kind — the SAME mapping the autocomplete
@@ -101,7 +137,7 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
                     className={CHIP_CLASS}
                     style={{ color: REF_KIND_COLOR[seg.type] }}
                 >
-                    {label}
+                    <SearchMarkText text={label} token={searchHighlight} activeOccurrenceOffset={offset} />
                 </span>
             )
         }
@@ -114,7 +150,7 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
                     className={CHIP_CLASS}
                     style={{ color: REF_KIND_COLOR[kind] }}
                 >
-                    {label}
+                    <SearchMarkText text={label} token={searchHighlight} activeOccurrenceOffset={offset} />
                 </span>
             )
         }
@@ -122,7 +158,7 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
         // message was sent): a neutral chip.
         return (
             <span key={`ref-${seg.content}-${i}`} className={`${CHIP_CLASS} bg-background text-muted-foreground`}>
-                {label}
+                <SearchMarkText text={label} token={searchHighlight} activeOccurrenceOffset={offset} />
             </span>
         )
     }
@@ -131,8 +167,9 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
         <span className="whitespace-pre-wrap break-words text-sm">
             {segments.map((seg, i) => {
                 const segKey = seg.type === 'text' ? `text-${i}-${seg.content}` : `${seg.type}-${seg.content}-${i}`
+                const segOffset = segmentOffsets ? segmentOffsets[i] : undefined
                 if (seg.type === 'skill' || seg.type === 'agent' || seg.type === 'mcp' || seg.type === 'ref') {
-                    return renderSlashRef(seg, i)
+                    return renderSlashRef(seg, i, segOffset)
                 }
                 if (seg.type === 'file') {
                     const filePath = seg.path ?? ''
@@ -146,12 +183,13 @@ export function UserMessageContent({ content }: UserMessageContentProps) {
                             tabIndex={0}
                             onKeyDown={(e) => { if (e.key === 'Enter') handleFileClick(filePath, seg.startLine) }}
                         >
-                            @{display}
+                            @<SearchMarkText text={display} token={searchHighlight} activeOccurrenceOffset={segOffset} />
                         </span>
                     )
                 }
-                // Plain text — render inline (no markdown for mixed content).
-                return <span key={segKey}>{seg.content}</span>
+                // Plain text — render inline (no markdown for mixed content),
+                // with search marks: the segment text IS the corpus text.
+                return <SearchMarkText key={segKey} text={seg.content} token={searchHighlight} activeOccurrenceOffset={segOffset} />
             })}
         </span>
     )

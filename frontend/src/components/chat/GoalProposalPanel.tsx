@@ -6,6 +6,8 @@ import { GoalVerdictView } from './GoalVerdictView'
 import { goal } from '@/api'
 import type { DisplayItem } from '@/types/messages'
 import { isResolved } from '@/types/messages'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { FieldMarkedText } from './SearchMarkText'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useGoalStore, useActiveGoal } from '@/stores/goalStore'
@@ -210,7 +212,7 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
       <div className="mt-1.5 space-y-1.5">
         {error && (
           <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2">
-            <p className="text-xs text-destructive">{error}</p>
+            <p className="text-xs text-destructive"><FieldMarkedText itemKey={itemKeyOf(item)} fieldId="error" text={error} /></p>
           </div>
         )}
 

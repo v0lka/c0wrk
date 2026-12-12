@@ -1,4 +1,5 @@
 import { bookmarkKey } from '@/lib/bookmarks'
+import { useSearchRowAnnotations } from '@/hooks/useSearchReveal'
 import { BookmarkStar } from './BookmarkStar'
 import type { DisplayItem } from '@/types/messages'
 
@@ -11,12 +12,35 @@ import type { DisplayItem } from '@/types/messages'
  * `closest('[data-bookmark-id]')` to reveal exactly the row under the pointer
  * and hide every other star. The `group` class is retained for other hover
  * revealers (e.g. the Copy/Save actions in MessageFooter), not for the star.
+ *
+ * Chat-search annotations (painted by index.css as a left accent line —
+ * the token-level cue stays the inline mark[data-search-mark] highlights,
+ * but the accent is what makes a hit visible on the mark-less surfaces like
+ * diff rows and search/listing results):
+ *  - `data-search-hit` — the item's key has ≥1 match in the last run
+ *    (`countsByItem`; a match's itemKey IS the bookmarkKey — the same
+ *    itemKeyOf formula, see lib/chatSearch.ts);
+ *  - `data-search-active` — the currently navigated match (searchStore's
+ *    `results[activeIndex]`, moved by the wrap-around `step`) belongs to
+ *    this item; the scroll side reveals its block via scrollToMatch.
+ *
+ * Both annotations flow through {@link useSearchRowAnnotations} — per-row
+ * BOOLEAN store selectors (a primitive snapshot keeps each row out of React's
+ * re-render path unless its own hit/active state flips — the React 19
+ * useSyncExternalStore reference-stability contract) with the gated composite
+ * derived in a memo inside the hook.
  */
 export function BookmarkableRow({ item, content }: { item: DisplayItem; content: React.ReactNode }) {
   const key = bookmarkKey(item)
+  // Annotations only render while the input area is in search mode — leaving
+  // the mode clears the marks AND the row attributes (the same visibility
+  // gate the transcript's SearchHighlightContext provider applies in ChatArea).
+  const { isSearchHit, isSearchActive } = useSearchRowAnnotations(key)
   return (
     <div
       data-bookmark-id={key}
+      data-search-hit={isSearchHit ? '' : undefined}
+      data-search-active={isSearchActive ? '' : undefined}
       className="group relative flex items-start gap-2"
     >
       <div className="w-5 shrink-0 flex items-start">

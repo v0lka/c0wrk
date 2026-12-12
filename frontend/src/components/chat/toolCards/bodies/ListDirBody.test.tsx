@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { ListDirBody } from './ListDirBody'
 import { parseListEntry } from '../shared/listDirEntry'
 import type { ToolBodyProps } from '../toolCardRegistry'
+import { buildSearchHighlightToken } from '@/lib/rehypeSearchMark'
 
 // The click path resolves entry names against the listed directory + chat
 // workspace root, then opens the viewer — both seams are mocked so click
@@ -164,5 +165,96 @@ describe('ListDirBody', () => {
     await render(makeProps({ args: '{"path":"/ws"}', result: lines }))
     expect(links()).toHaveLength(20)
     expect(container.querySelector('button')?.textContent).toBe('Show all (25 entries)')
+  })
+
+  // The search-reveal latch must not weld the fold shut: an explicit "Show
+  // less" click clears the latch and collapses (same contract as
+  // GenericBody/TruncatedContent — the button used to disappear once a
+  // search navigation had landed on the card).
+  describe('search-reveal latch', () => {
+    const LONG_RESULT = Array.from({ length: 25 }, (_, i) => `f${i}.md\tfile\t${i}`).join('\n')
+
+    const toggle = () => [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Show less' || b.textContent!.startsWith('Show all'),
+    )!
+
+    it('the search latch opens the fold; an explicit Show less collapses it again', async () => {
+      await render(makeProps({ args: '{"path":"/ws"}', result: LONG_RESULT, searchActive: true }))
+      // Latched open: all 25 entries, "Show less".
+      expect(links()).toHaveLength(25)
+      expect(toggle().textContent).toBe('Show less')
+      // The user collapses — the latch must clear, not win.
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(20)
+      expect(toggle().textContent).toBe('Show all (25 entries)')
+      // And the button keeps working (expand again).
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(25)
+    })
+
+    it('a manual expand/collapse without search behaves as before', async () => {
+      await render(makeProps({ args: '{"path":"/ws"}', result: LONG_RESULT }))
+      expect(links()).toHaveLength(20)
+      expect(toggle().textContent).toBe('Show all (25 entries)')
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(25)
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(20)
+    })
+
+    it('a nav-stamp step re-opens the fold after an explicit Show less (next landing within the card)', async () => {
+      await render(makeProps({ args: '{"path":"/ws"}', result: LONG_RESULT, searchActive: true, searchNavStamp: 0 }))
+      expect(links()).toHaveLength(25)
+      // The user collapses while the match stays active...
+      await act(async () => { toggle().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(links()).toHaveLength(20)
+      // ...and next lands on the SECOND match of the SAME card: searchActive
+      // never flipped, only the stamp moved — the landing must reveal again
+      // (the latch keyed on the boolean alone stayed dismissed here).
+      await render(makeProps({ args: '{"path":"/ws"}', result: LONG_RESULT, searchActive: true, searchNavStamp: 1 }))
+      expect(links()).toHaveLength(25)
+    })
+  })
+})
+
+describe('ListDirBody per-line search marks', () => {
+  let container: HTMLElement
+  let root: Root
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.replaceChildren(container)
+    root = createRoot(container)
+  })
+
+  afterEach(() => {
+    act(() => {
+      root.unmount()
+    })
+    container.remove()
+    document.body.replaceChildren()
+  })
+
+  const render = (props: ToolBodyProps) =>
+    act(() => {
+      root.render(<ListDirBody {...props} />)
+    })
+
+  it('marks every displayed line — file links included — and aligns the active rank', () => {
+    // 'ab.md\tfile\t1' (file link) and 'plain ab' carry one 'ab' each;
+    // offsets 0 / 1, so global rank 1 = the plain line's match.
+    const token = buildSearchHighlightToken({ query: 'ab', activeOccurrence: 1 })
+    render(makeProps({ result: 'ab.md\tfile\t1\nplain ab\nother', resultHighlight: token }))
+    const rows = container.querySelectorAll('.space-y-0\\.5 > div')
+    expect(rows).toHaveLength(3)
+    expect(container.querySelectorAll('mark[data-search-mark]')).toHaveLength(2)
+    const linkMark = rows[0]!.querySelector('span[role="button"] mark[data-search-mark]')
+    expect(linkMark).not.toBeNull()
+    expect(rows[0]!.querySelector('mark[data-search-mark="active"]')).toBeNull()
+    const active = container.querySelector('mark[data-search-mark="active"]')
+    expect(active).not.toBeNull()
+    expect(rows[1]!.contains(active!)).toBe(true)
+    // 'other' has no match and renders plain text.
+    expect(rows[2]!.querySelectorAll('mark')).toHaveLength(0)
   })
 })

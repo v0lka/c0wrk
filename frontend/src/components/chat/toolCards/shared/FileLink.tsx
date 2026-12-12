@@ -1,10 +1,14 @@
 import { useCallback, useState } from 'react'
+import type { ReactNode } from 'react'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
 
 interface FileLinkProps {
   path: string
   line?: number
-  label?: string
+  /** The displayed link text. A plain string by default; the tool card
+   *  header passes a SearchMarkText node so chat-search highlights render
+   *  inside the link. Falls back to the path's basename when omitted. */
+  label?: ReactNode
   className?: string
   /**
    * Render the native `title` (full path) hint. Defaults to `true`. Set to

@@ -1,15 +1,18 @@
-import { memo, useEffect, useMemo, useState, useContext } from 'react'
+import { memo, useContext, useEffect, useMemo, useState } from 'react'
 import { Loader2, CheckCircle2, XCircle, RefreshCw, Circle, CirclePause, CircleSlash } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { bookmarkKey } from '@/lib/bookmarks'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
 import { formatDuration } from '@/lib/formatters'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
+import { MarkdownViewer } from '@/components/MarkdownViewer'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { ContextFillStatus } from '@/components/layout/ContextFillStatus'
 import { DelegateModelBadge } from './DelegateModelBadge'
 import { EllipsisHint } from './toolCards/shared/EllipsisHint'
+import { SearchMarkText } from './SearchMarkText'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
+import { useCardSearchReveal } from './useCardSearchReveal'
 import { ChatMessageRenderer } from './ChatMessageRenderer'
 import { BookmarkableContext } from './BookmarkableContext'
 import { StepChecklistProgress } from './StepChecklistProgress'
@@ -51,6 +54,19 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
   // Reset user override when status changes
   useEffect(() => { setUserOverride(null) }, [status])
 
+  // --- Chat search wiring (shared hook with SubAgentBlock) ----------------
+  // The step's inline-renderable corpus fields (title header line, failed
+  // error suffix, expanded-body description + full error) carry the highlight
+  // tokens; the navigation latch (inside the hook) expands the body when the
+  // active match lives here, so a counted match can always mount its mark
+  // (the collapsed state renders no body at all — Radix unmounts the
+  // content). The body-only copies (description + full error) render ONLY
+  // while a search is active: without one they are duplicated chrome — the
+  // description stays hover-tooltip-only and the truncated header suffix
+  // stays the one error surface, exactly the pre-search behavior.
+  const { itemKey, descriptionHighlight, errorHighlight, searchVisible } = useCardSearchReveal(item)
+  const titleHighlight = useMarkdownSearchHighlight(itemKey, 'title')
+
   const statusConfig = {
     running:   { border: 'border-info',         Icon: Loader2,      iconClass: 'text-info animate-spin', accent: 'info' },
     completed: { border: 'border-success',      Icon: CheckCircle2, iconClass: 'text-success', accent: 'success' },
@@ -85,8 +101,14 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
   const headerExtra = useMemo(() => (
     <>
       {isRetry && <RefreshCw className="h-3 w-3 text-warning" />}
+      {/* The suffix is the error's only surface while no search runs; while
+          one does, the body carries the marked full copy — the suffix's own
+          token mutes, so one counted match cannot light TWO active marks
+          (the poll lands on the body copy, the intended surface). */}
       {status === 'failed' && error && (
-        <span className="text-xs text-destructive truncate min-w-0" title={error}>— {error}</span>
+        <span className="text-xs text-destructive truncate min-w-0" title={error}>
+          — <SearchMarkText text={error} token={searchVisible ? null : errorHighlight} />
+        </span>
       )}
       {status === 'interrupted' && (
         <span className="text-xs text-muted-foreground truncate min-w-0">— interrupted</span>
@@ -113,7 +135,7 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
         </span>
       )}
     </>
-  ), [isRetry, status, error, model, stepContextFill, stepContextTokens, checklistTotal, checklistDone, accent, duration])
+  ), [isRetry, status, error, errorHighlight, searchVisible, model, stepContextFill, stepContextTokens, checklistTotal, checklistDone, accent, duration])
 
   const icon = useMemo(() => (
     <StatusIcon className={cn('h-3.5 w-3.5 shrink-0', iconClass)} />
@@ -130,15 +152,20 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
   // truncating span, unchanged from the always-gated-off StepTooltip).
   const label = useMemo(() => {
     const text = `Step ${stepNum}: ${title}`
+    const titleNode = <SearchMarkText text={title} token={titleHighlight} />
     if (!description) {
-      return <span className="text-sm min-w-0 truncate">{text}</span>
+      return (
+        <span className="text-sm min-w-0 truncate">
+          Step {stepNum}: {titleNode}
+        </span>
+      )
     }
     return (
       <EllipsisHint fullText={text} tooltip={fullDesc} className="text-sm truncate">
-        {text}
+        Step {stepNum}: {titleNode}
       </EllipsisHint>
     )
-  }, [fullDesc, description, stepNum, title])
+  }, [fullDesc, description, stepNum, title, titleHighlight])
 
   return (
     <div data-step-id={stepId}>
@@ -147,10 +174,33 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
         label={label}
         open={isOpen}
         onOpenChange={(open) => setUserOverride(open)}
-        revealId={bookmarkKey(item)}
+        revealId={itemKey}
         headerExtra={headerExtra}
       >
         <div className={cn('mt-2 border-l-2 rounded pl-3 py-2 space-y-3 min-w-0', borderColor)}>
+          {/* The step's description — hover-tooltip content when collapsed;
+           * inline here ONLY while a search is active (the body mounted by
+           * the user or by the search navigation latch). Markdown-rendered
+           * with the search highlight token, so a description match always
+           * has a mark to mount once the body exists. Without a search the
+           * copy stays out — the tooltip remains the one description surface. */}
+          {searchVisible && description && (
+            <div className="text-sm text-muted-foreground min-w-0">
+              <MarkdownViewer content={description} searchHighlight={descriptionHighlight} />
+            </div>
+          )}
+          {/* The failed step's FULL error — rendered ONLY while a search is
+           * active, so a search match counted in the clipped header suffix
+           * always has a visible, marked copy once the body mounts (the
+           * header suffix keeps its truncated one-line row in every mode).
+           * Plain text through SearchMarkText — the 'error' corpus field is
+           * the raw string (no markdown projection), so no markdown pipeline
+           * here. */}
+          {searchVisible && status === 'failed' && error && (
+            <div className="text-sm text-destructive min-w-0">
+              <SearchMarkText text={error} token={errorHighlight} />
+            </div>
+          )}
           <ChatMessageRenderer items={children} bookmarkable={bookmarkable} />
         </div>
       </CollapsibleBlock>
