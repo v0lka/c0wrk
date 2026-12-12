@@ -376,6 +376,9 @@ export interface ToolJudgeResponseData { confirm_id: string; reasoning?: string;
 export interface ToolJudgePhaseData { tool: string }
 export interface TerminalOutputData { data: string }
 export interface SkillsActivatedData { skills: string[] }
+/** Explicitly-mentioned MCP servers for the task — the "Explicit used MCP"
+ *  chat row. Mirrors the Go `MCPServersActivatedData` struct. */
+export interface MCPServersActivatedData { servers: string[] }
 
 /** Per-run agent quality counters, as emitted in the `agent_metrics` event
  *  payload on task finish/abort. Mirrors the Go `AgentMetricsData` struct. */
@@ -872,6 +875,10 @@ export interface SessionEventMap {
    *  shutdown, StartTerminalInDir restarts). */
   readonly terminal_exited: void
   readonly skills_activated: SkillsActivatedData
+  /** Explicitly-mentioned MCP servers allowed for the task — the durable
+   *  mention union minus disabled-in-context; rendered as the "Explicit used
+   *  MCP: …" status row next to "Skills activated" (specs/contracts/event-catalog.md). */
+  readonly mcp_servers_activated: MCPServersActivatedData
   readonly agent_metrics: AgentMetricsData
   readonly blackboard_updated: BlackboardUpdatedData
   readonly step_todo_update: StepTodoUpdateData
@@ -1656,6 +1663,7 @@ export function isTaskFailedResumableData(d: unknown): d is TaskFailedResumableD
 }
 export function isTerminalOutputData(d: unknown): d is TerminalOutputData { return isObj(d) && typeof d.data === 'string' }
 export function isSkillsActivatedData(d: unknown): d is SkillsActivatedData { return isObj(d) && Array.isArray(d.skills) }
+export function isMCPServersActivatedData(d: unknown): d is MCPServersActivatedData { return isObj(d) && Array.isArray(d.servers) }
 
 function isAgentMetricsCounters(v: unknown): v is AgentMetricsCounters {
   if (!isObj(v)) return false
