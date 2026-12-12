@@ -16,6 +16,7 @@ import { SidebarHeader } from './SidebarHeader'
 import { useUIStore } from '@/stores/uiStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useProjectStore } from '@/stores/projectStore'
+import { useKeyboardHelpStore } from '@/stores/keyboardHelpStore'
 
 let container: HTMLDivElement
 let root: Root
@@ -33,10 +34,15 @@ function gear(): HTMLButtonElement | null {
   return container.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')
 }
 
+function help(): HTMLButtonElement | null {
+  return container.querySelector<HTMLButtonElement>('button[aria-label="Keyboard shortcuts (F1)"]')
+}
+
 beforeEach(() => {
   useUIStore.setState({ tabsEnabled: false })
   useSettingsStore.setState({ open: false, activeTab: 'general' })
   useProjectStore.setState({ projects: null })
+  useKeyboardHelpStore.setState({ open: false })
 })
 
 afterEach(() => {
@@ -71,5 +77,33 @@ describe('SidebarHeader settings gear', () => {
     const settings = useSettingsStore.getState()
     expect(settings.open).toBe(true)
     expect(settings.activeTab).toBe('general')
+  })
+})
+
+describe('SidebarHeader keyboard-help button', () => {
+  it('renders the circled-question help button to the LEFT of the Settings gear', () => {
+    renderHeader()
+    const helpButton = help()
+    const gearButton = gear()
+    expect(helpButton).not.toBeNull()
+    expect(gearButton).not.toBeNull()
+    // DOM order = visual order in the header row: help first, gear after.
+    expect(
+      helpButton!.compareDocumentPosition(gearButton!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0)
+  })
+
+  it('carries the same F1 tooltip as the status-bar entry', () => {
+    renderHeader()
+    expect(help()?.title).toBe('Keyboard shortcuts (F1)')
+  })
+
+  it('opens the keyboard-shortcuts modal', () => {
+    renderHeader()
+    expect(useKeyboardHelpStore.getState().open).toBe(false)
+    act(() => {
+      help()?.click()
+    })
+    expect(useKeyboardHelpStore.getState().open).toBe(true)
   })
 })
