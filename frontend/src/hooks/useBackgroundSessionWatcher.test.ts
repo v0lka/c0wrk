@@ -97,6 +97,10 @@ const chatStoreState = {
   paused: {} as Record<string, boolean>,
   pausing: {} as Record<string, boolean>,
   compacting: {} as Record<string, boolean>,
+  // The abandonment sweep reads the ordered transcript on every terminal
+  // event — the real store always carries both maps.
+  messageOrder: {} as Record<string, string[]>,
+  messages: {} as Record<string, Record<string, { id: string; sessionId: string; type: string; content: string; metadata?: Record<string, unknown>; timestamp: number }>>,
   setCompacting: (sid: string, compacting: boolean) => {
     if (compacting) {
       chatStoreState.compacting = { ...chatStoreState.compacting, [sid]: true }

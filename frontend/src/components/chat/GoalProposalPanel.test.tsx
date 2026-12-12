@@ -8,8 +8,8 @@ import type { ActiveGoal } from '@/stores/goalStore'
 const { updateMessage, clearPendingProposal, confirmGoal, cancelGoal, useActiveGoal } = vi.hoisted(() => ({
   updateMessage: vi.fn(),
   clearPendingProposal: vi.fn(),
-  confirmGoal: vi.fn(async () => {}),
-  cancelGoal: vi.fn(async () => {}),
+  confirmGoal: vi.fn(async () => ({ ok: true })),
+  cancelGoal: vi.fn(async () => ({ ok: true })),
   // Typed so mockReturnValue accepts an ActiveGoal | undefined (the real hook's
   // return type); an untyped vi.fn() would infer a () => undefined signature and
   // reject a goal snapshot argument.
@@ -167,6 +167,44 @@ describe('GoalProposalPanel', () => {
       )! as HTMLButtonElement
       await act(async () => { cancelBtn.click() })
       expect(cancelGoal).toHaveBeenCalledWith('sess-1', 'req-1')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('a no-pending result settles the card stale neutrally instead of an error badge', async () => {
+    // The task was stopped after the card rendered; the RPC reports the
+    // structured not-ok result (backend GoalDecisionResult). The card must
+    // settle as a dismissed stale prompt with NO decision — the click never
+    // reached a live prompt, so no approve/cancel is claimed on the user's
+    // behalf — and not paint an error for a prompt nobody owns.
+    try {
+      confirmGoal.mockResolvedValueOnce({ ok: false })
+      const approveBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => (b.textContent ?? '').includes('Approve'),
+      )! as HTMLButtonElement
+      await act(async () => { approveBtn.click() })
+      expect(updateMessage).toHaveBeenCalledTimes(1)
+      const patch = updateMessage.mock.calls[0]?.[2] as { metadata: Record<string, unknown> }
+      expect(patch.metadata).toMatchObject({ resolved: true, stale: true })
+      expect(patch.metadata.decision).toBeUndefined()
+      expect(patch.metadata.error).toBeUndefined()
+      expect(clearPendingProposal).toHaveBeenCalledWith('sess-1')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('a real confirm failure surfaces the error badge', async () => {
+    try {
+      confirmGoal.mockRejectedValueOnce(new Error('backend gone'))
+      const approveBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => (b.textContent ?? '').includes('Approve'),
+      )! as HTMLButtonElement
+      await act(async () => { approveBtn.click() })
+      const patch = updateMessage.mock.calls[0]?.[2] as { metadata: Record<string, unknown> }
+      expect(patch.metadata.error).toBe('Failed to approve goal')
+      expect(patch.metadata.resolved).toBeUndefined()
     } finally {
       cleanup()
     }

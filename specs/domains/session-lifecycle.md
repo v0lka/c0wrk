@@ -1029,6 +1029,24 @@ per-tool watchdog, every in-flight tool). If the deadline expires the manager
 calls `forceTerminateStuckTask`, which durably terminalizes the task and emits
 the single `task_cancelled` + agent metrics:
 
+- **Pending-HITL drain.** The cancelled run's pending prompts die with it:
+  each desktop adapter's task-ctx.Done arm owns its pending entry
+  (`LoadAndDelete` — a user answer that claimed the prompt first suppresses the
+  settlement) and calls the shared `abandonPendingPrompt` funnel
+  (`desktop/event_handlers.go`), which patches the persisted row
+  (`ResolvePendingMessage`, `{resolved, stale}`; skipped for the transient
+  `tool_confirm`/`mcp_input` kinds) and broadcasts an empty-decision
+  `hitl_resolved` — every surface retires the card, a reload never resurfaces
+  it as pending, and the answering goal RPC's structured not-ok result
+  (`GoalDecisionResult {ok:false}`, no error) settles a still-clickable stale
+  card instead of erroring (both goal panels share the `settleStaleGoalCard`
+  neutral stale settlement). The broadcast lands BEFORE `task_cancelled` (the
+  adapters unwind inside the task goroutine); the frontend's terminal handlers
+  (`task_cancelled` / `error` / `task_failed_resumable`, active and background)
+  run an idempotent sweep as the backstop for a missed broadcast, persisting
+  each stale resolution fire-and-forget. `session_paused` never sweeps — a
+  live task owns its prompts.
+
 - **One terminal emission per run.** A `terminalEmitted` flag on the `Session`
   (reset when a NEW task launches, not on settle) is claimed by whichever path
   emits first — the forced path or the settling goroutine's own
@@ -1474,7 +1492,7 @@ The `backend/session/persistence.go` defines the `SessionStore` interface:
 | `LoadMessages(ctx, sessionID)`                               | Load all messages for session (ordered by created_at) — used by history restore      |
 | `LoadSessionHistory(ctx, sessionID)`                        | The session's full content history in ascending `(created_at, id)` order — every persisted row except the non-content activity roles (`thinking`, `step_done`) that the chat never renders. There is **no pagination** and **no numeric ceiling**: the caller loads the whole session in one call. DELIBERATE TRADE-OFF — the former default/max row limits (200/2000) were intentionally removed because the FULL set is required for plan-timeline restore, so the initial-load cost is deliberately unbounded |
 | `DeleteMessages(ctx, sessionID)`                             | Delete all messages for session                                  |
-| `ResolvePendingMessage(ctx, sessionID, role, matchField, matchValue, extra)` | Patch metadata of the most recent matching HITL message (tool_confirm/ask_user/step_limit/plan_review) as resolved so it doesn't reappear as pending on reload |
+| `ResolvePendingMessage(ctx, sessionID, role, matchField, matchValue, extra)` | Patch metadata of the most recent matching HITL message (tool_confirm/ask_user/step_limit/plan_review/goal_proposal/goal_suggestion) as resolved so it doesn't reappear as pending on reload. A missing match is a no-op, not an error — the two goal kinds are patched by the desktop resolvers, and the task-cancellation abandonment funnel patches the same five persisted kinds with `{resolved, stale}` (`tool_confirm`/`mcp_input` are transient: no durable row exists, so their abandonment is broadcast-only) |
 | `ReplaceStepTodoUpdate(ctx, sessionID, stepID, msg)` | Replace the persisted `step_todo_update` message for `stepID`: every existing row for the same `(session, step_id)` is deleted and `msg` is inserted as a fresh row (new id / `created_at`, so the checklist takes the latest update's stream position instead of being pinned to the first). Rows are matched on `metadata.step_id` in Go (an empty `stepID` is a standalone checklist — all such updates collapse onto one row). The replace is **atomic** — the SELECT, the DELETEs and the INSERT run in one transaction, so a failed INSERT never leaves the step with no row. The Conductor emits one after every tool call, so this bounds `session_messages` growth at one row per step |
 | `SaveTerminalCommand(ctx, sessionID, command)`               | Save terminal command to history                                 |
 | `LoadTerminalCommands(ctx, sessionID, limit)`                | Load most recent terminal commands                               |

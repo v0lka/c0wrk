@@ -1000,7 +1000,12 @@ func TestBuildMCPInputCallback_DeadlineVsAnswerRace(t *testing.T) {
 
 func TestBuildMCPInputCallback_ContextCancel(t *testing.T) {
 	a := &App{ctx: context.Background()}
-	uiEmit := func(session.Event) {}
+	rec := &emitRecorder{}
+	a.wailsEmit = rec.emit
+	// Channel collector — the prompt event is the barrier proving the wait
+	// armed (and carries the request id the settlement must echo).
+	events := make(chan session.Event, 1)
+	uiEmit := func(e session.Event) { events <- e }
 	cb := a.buildMCPInputCallback(uiEmit, time.Hour)
 
 	ctx, cancel := context.WithCancel(session.ContextWithSessionID(context.Background(), "sess-c"))
@@ -1008,6 +1013,19 @@ func TestBuildMCPInputCallback_ContextCancel(t *testing.T) {
 	_, err := cb(ctx, mcp.ElicitationQuestion{Server: "srv"})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+
+	// The cancelled task abandons its pending card: the prompt's request id
+	// settles with an empty decision (consumed without a user answer), the
+	// pending entry is released, and nothing else is broadcast.
+	prompt := <-events
+	payload, ok := prompt.Data.(session.MCPInputPayload)
+	if !ok {
+		t.Fatalf("prompt data type = %T, want session.MCPInputPayload", prompt.Data)
+	}
+	assertAbandonment(t, a, rec, session.HitlResolvedMCPInput, payload.RequestID)
+	if _, still := a.pendingMCPInput.Load(payload.RequestID); still {
+		t.Error("cancellation left the pending entry in the map")
 	}
 }
 
@@ -1022,6 +1040,10 @@ func TestBuildMCPInputCallback_NonPositiveTimeoutFallsBack(t *testing.T) {
 	// event was emitted and trip the watchdog instead.
 	events := make(chan session.Event, 1)
 	uiEmit := func(e session.Event) { events <- e }
+	// The cancellation abandonment broadcasts through the app funnel — the
+	// recorder keeps it off the Wails transport and lets the test pin it.
+	rec := &emitRecorder{}
+	a.wailsEmit = rec.emit
 	cb := a.buildMCPInputCallback(uiEmit, 0)
 
 	ctx, cancel := context.WithCancel(session.ContextWithSessionID(context.Background(), "sess-z"))
@@ -1033,8 +1055,14 @@ func TestBuildMCPInputCallback_NonPositiveTimeoutFallsBack(t *testing.T) {
 		close(done)
 	}()
 
+	var payload session.MCPInputPayload
 	select {
-	case <-events:
+	case e := <-events:
+		p, ok := e.Data.(session.MCPInputPayload)
+		if !ok {
+			t.Fatalf("prompt data type = %T, want session.MCPInputPayload", e.Data)
+		}
+		payload = p
 	case <-time.After(2 * time.Second):
 		t.Fatal("callback returned before emitting the prompt — the default budget did not arm")
 	}
@@ -1047,4 +1075,6 @@ func TestBuildMCPInputCallback_NonPositiveTimeoutFallsBack(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled (the parent, not an instant timeout)", err)
 	}
+	// The abandoned card settles exactly once through the abandonment funnel.
+	assertAbandonment(t, a, rec, session.HitlResolvedMCPInput, payload.RequestID)
 }
