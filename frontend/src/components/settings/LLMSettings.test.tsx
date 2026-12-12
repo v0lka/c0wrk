@@ -34,6 +34,9 @@ import { LLMSettings } from './LLMSettings'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useProxyDraftStore } from '@/stores/proxyDraftStore'
 import { useExperimentalStore } from '@/stores/experimentalStore'
+import { SettingsSearchProvider } from './search/SettingsSearchContext'
+import { SETTINGS_SEARCH_UNITS } from './search/settingsSearchUnits'
+import type { SettingsSearchFlags } from '@/lib/settingsSearch'
 
 let container: HTMLDivElement
 let root: Root
@@ -46,14 +49,14 @@ async function flush(): Promise<void> {
   })
 }
 
-function makeConfig() {
+function makeConfig(overrides?: { openai_compatible?: Record<string, { api_key: string; base_url: string; models: string[] }> }) {
   return {
     loaded: true,
     llm: {
       auto_retry_max_seconds: 3600,
       default_model: 'anthropic/claude-sonnet',
       anthropic: { api_key: 'sk', models: ['claude-sonnet'] },
-      openai_compatible: {
+      openai_compatible: overrides?.openai_compatible ?? {
         lmstudio: { api_key: '', base_url: 'http://localhost:1234', models: ['glm-5.3'] },
       },
     },
@@ -108,6 +111,10 @@ describe('LLMSettings default-model picker (shared ModelPickerMenu)', () => {
     expect(trigger.textContent).toContain('claude-sonnet')
     // The old "— Select a default model —" Combobox placeholder is gone.
     expect(container.textContent).not.toContain('Select a default model')
+    // The description is one laconic sentence trailed by the "?" affordance;
+    // the enabled-in-a-provider requirement lives in its tooltip.
+    expect(container.textContent).toContain('Used for every request without a per-message model override')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
   })
 
   it('lists provider-grouped models and picks one by composite id', async () => {
@@ -391,7 +398,10 @@ describe('LLMSettings TLS pin proxy gate', () => {
 
     expect(fingerprintInput()?.disabled).toBe(true)
     expect(getButton()?.disabled).toBe(true)
-    expect(container.textContent).toContain('HTTP Proxy')
+    // The gated state's one-line explanation renders, with the full
+    // remediation behind the trailing "?" affordance's tooltip.
+    expect(container.textContent).toContain('Unavailable while the proxy dials for this host')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
     expect(mocks.getConfig.mock.calls.length).toBe(readsBefore)
   })
 
@@ -1141,5 +1151,131 @@ describe('LLMSettings — the experimental gate hides the service-models block',
     // Collapsed by default: the toggle is present, the rows are not.
     expect(container.querySelector('[data-testid="service-models-toggle"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="service-model-row-judge"]')).toBeNull()
+    // The experimental-surface marker: the header carries the flask glyph
+    // next to the title (the block rides the SAME master switch as the
+    // embedded one above). It is a superscript annotation — small, raised,
+    // theme green — not a block icon.
+    const flask = container
+      .querySelector('[data-testid="service-models-toggle"]')
+      ?.querySelector('svg.lucide-flask-conical')
+    expect(flask).not.toBeNull()
+    expect(flask!.getAttribute('class')).toContain('text-success')
+    expect(flask!.getAttribute('class')).toContain('h-3 w-3')
+    expect(flask!.getAttribute('class')).toContain('self-start')
+  })
+})
+
+describe('LLMSettings settings search', () => {
+  // The corpus gates the embedded/service-model units on the experimental
+  // flag, and the section's render gate reads the STORE — the modal derives
+  // both from the same switch, so the tests keep the two in lockstep.
+  const OFF: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+  const ON: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+
+  async function renderInSearch(query: string, flags: SettingsSearchFlags, config = makeConfig()) {
+    mocks.getConfig.mockResolvedValue(config)
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <SettingsSearchProvider query={query} units={SETTINGS_SEARCH_UNITS} flags={flags}>
+            <LLMSettings />
+          </SettingsSearchProvider>
+        </TooltipProvider>,
+      )
+    })
+    await flush()
+  }
+
+  it('"anthropic" leaves the fixed Anthropic accordion and hides the unmatched sections', async () => {
+    act(() => {
+      useExperimentalStore.setState({ enabled: false, loaded: true })
+    })
+    await renderInSearch('anthropic', OFF)
+
+    // The matched fixed provider accordion survives…
+    expect(container.textContent).toContain('Anthropic')
+    // …while the default-model section and the compatible-provider group
+    // heading are filtered out (the empty anthropic-compatible group
+    // renders nothing by design).
+    expect(container.textContent).not.toContain('Default Model')
+    expect(container.textContent).not.toContain('OpenAI-compatible providers')
+  })
+
+  it('"embedded" reveals the embedded section only while the experimental switch is on', async () => {
+    // Switch off: the corpus unit is unreachable, so the query matches
+    // nothing inside the section — and the render gate agrees.
+    act(() => {
+      useExperimentalStore.setState({ enabled: false, loaded: true })
+    })
+    await renderInSearch('embedded', OFF)
+    expect(container.querySelector('[data-testid="embedded-llm-settings"]')).toBeNull()
+
+    // Switch on: the double gate opens and the section renders.
+    act(() => {
+      useExperimentalStore.setState({ enabled: true, loaded: true })
+    })
+    await renderInSearch('embedded', ON)
+    expect(container.querySelector('[data-testid="embedded-llm-settings"]')).not.toBeNull()
+    // The unmatched Default Model section stays hidden.
+    expect(container.textContent).not.toContain('Default Model')
+  })
+
+  it('an empty query renders the original full section', async () => {
+    act(() => {
+      useExperimentalStore.setState({ enabled: true, loaded: true })
+    })
+    await renderInSearch('', ON)
+
+    expect(container.textContent).toContain('Default Model')
+    expect(container.querySelector('[data-testid="embedded-llm-settings"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="service-models-settings"]')).not.toBeNull()
+    expect(container.textContent).toContain('Anthropic')
+    expect(container.textContent).toContain('OpenAI-compatible providers')
+  })
+
+  it('a transport query on an empty group leaves the Add button as the reachable residual', async () => {
+    act(() => {
+      useExperimentalStore.setState({ enabled: false, loaded: true })
+    })
+    // A fresh install: no compatible providers of either transport.
+    await renderInSearch('openai-compatible', OFF, makeConfig({ openai_compatible: {} }))
+
+    // The llm:openai-compatible-providers unit matches, but the group
+    // renders nothing by design (a heading over an empty list is noise).
+    // The Add-compatible-provider button — no corpus unit, never filtered —
+    // is the section's creation affordance, so the matched tab never
+    // renders blank; the heading appears once the first provider exists.
+    expect(container.textContent).toContain('Add compatible provider')
+    expect(container.textContent).not.toContain('OpenAI-compatible providers')
+    expect(container.textContent).not.toContain('Default Model')
+  })
+
+  it('a "kimi" query with a legacy compatible Kimi leaves the Add button (the fixed accordion is filtered)', async () => {
+    act(() => {
+      useExperimentalStore.setState({ enabled: false, loaded: true })
+    })
+    // A pre-rename config: kimi lives in the openai_compatible map, so the
+    // fixed Kimi accordion is suppressed and the record's accordion renders
+    // under the compatible group instead.
+    await renderInSearch(
+      'kimi',
+      OFF,
+      makeConfig({ openai_compatible: { kimi: { api_key: '', base_url: 'http://localhost:1234', models: [] } } }),
+    )
+
+    // The llm:provider-kimi unit matches, but the fixed accordion is
+    // filtered by the legacy rule and the record's accordion sits under
+    // the compatible group, whose unit this query does not reach. The Add
+    // button is the residual — one heading (or a cleared query) away.
+    expect(container.textContent).toContain('Add compatible provider')
+    expect(container.textContent).not.toContain('Kimi')
+    expect(container.textContent).not.toContain('OpenAI-compatible providers')
+    expect(container.textContent).not.toContain('Default Model')
+  })
+
+  afterEach(() => {
+    act(() => {
+      useExperimentalStore.setState({ enabled: false, loaded: false })
+    })
   })
 })

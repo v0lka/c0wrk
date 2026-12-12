@@ -11,6 +11,7 @@ import { logger } from '@/lib/logger'
 import { useProxyDraftStore, pinGatedByProxy } from '@/stores/proxyDraftStore'
 import { EditableCombobox } from '@/components/ui/EditableCombobox'
 import type { SubscriptionPresentation } from './providers/ProviderAccordion'
+import { SettingHint } from './SettingHint'
 
 interface ProviderConfig {
   api_key: string
@@ -231,8 +232,10 @@ export function ProviderConfigForm({
           </div>
           {isOAuth && (
             <span className="text-xs text-muted-foreground">
-              Subscription sign-in is active — the API key stays stored but unused.
-              Press Fetch models to reload the {oauthProviderLabel} model list.
+              The stored API key is unused while subscription sign-in is active
+              <SettingHint
+                text={`Your ${oauthProviderLabel} subscription signs requests instead; the key stays stored and returns when you switch Authentication back to API key. Press Fetch models to reload the ${oauthProviderLabel} model list.`}
+              />
             </span>
           )}
         </div>
@@ -305,18 +308,13 @@ export function ProviderConfigForm({
                 </div>
                 {proxyDials ? (
                   <span className="text-xs text-muted-foreground">
-                    Not available while an HTTP proxy is enabled and this host is not
-                    on its bypass list — the fingerprint pin does not apply to
-                    proxied connections. Disable the proxy (Settings → General → HTTP
-                    Proxy) or add this host to the proxy bypass list, to use
-                    certificate pinning. A saved pin is kept and takes effect again
-                    once the proxy stops dialing for this host.
+                    Unavailable while the proxy dials for this host
+                    <SettingHint text="The fingerprint pin does not apply to proxied connections, so the field and Get button are disabled while the HTTP proxy is enabled and this host is not on its bypass list. Disable the proxy (Settings → General → HTTP Proxy) or add this host to the proxy bypass list, to use certificate pinning. A saved pin is kept and takes effect again once the proxy stops dialing for this host." />
                   </span>
                 ) : (
                   <span className="text-xs text-muted-foreground">
-                    Empty = standard certificate verification. A pinned fingerprint
-                    accepts only this key and survives certificate renewal. Get reads
-                    whatever the server presents right now.
+                    Controls which TLS certificate this provider accepts
+                    <SettingHint text="Empty means standard certificate verification. A pinned fingerprint (base64(SHA-256(SPKI DER))) accepts only the certificate with that public key and survives certificate renewal that reuses the key pair. Get reads whatever the server presents right now." />
                   </span>
                 )}
                 {fpError && <span className="text-xs text-destructive">{fpError}</span>}

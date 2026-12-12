@@ -5,6 +5,7 @@ import { KimiAuthSection } from './KimiAuthSection'
 import { useChatGPTModelPreset } from '../useChatGPTModelPreset'
 import { useKimiModelPreset } from '../useKimiModelPreset'
 import { FIXED_PROVIDERS, PROVIDER_LABELS } from '@/lib/llm-providers'
+import { useSettingsSearch } from '../search/SettingsSearchContext'
 
 interface FixedProviderFormProps {
   providerConfigs: Record<string, ProviderConfig>
@@ -27,6 +28,10 @@ export function FixedProviderForms({
   autoRetryMaxSeconds,
   beforeSignIn,
 }: FixedProviderFormProps) {
+  // Settings search: each fixed provider's accordion gates on its corpus
+  // unit (llm:provider-<name>); outside the modal's search provider the
+  // predicate is a constant true, so a bare render keeps every accordion.
+  const { matchesUnit } = useSettingsSearch()
   const chatgptIsOAuth = providerConfigs.chatgpt?.auth_mode === 'oauth'
   const chatgptModels = useChatGPTModelPreset(chatgptIsOAuth)
   const kimiIsOAuth = providerConfigs.kimi?.auth_mode === 'oauth'
@@ -37,6 +42,9 @@ export function FixedProviderForms({
       {FIXED_PROVIDERS.filter((provider) => provider !== 'kimi' || providerConfigs.kimi?.type === undefined).map((provider) => {
         const config = providerConfigs[provider]
         if (!config) return null
+        // A query that names another provider hides this accordion: each
+        // fixed provider is its own corpus unit (llm:provider-<name>).
+        if (!matchesUnit(`llm:provider-${provider}`)) return null
         const isExpanded = expandedProviders.has(provider)
         const isChatGPT = provider === 'chatgpt'
         const isKimi = provider === 'kimi'

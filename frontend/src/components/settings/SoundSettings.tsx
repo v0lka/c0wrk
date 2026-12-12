@@ -1,6 +1,8 @@
 import { Volume2, VolumeX } from 'lucide-react'
 import { useSoundStore } from '@/stores/soundStore'
 import { Toggle } from './ModelProfilesControls'
+import { HighlightedText } from './search/HighlightedText'
+import { GENERAL_SOUND_NOTIFICATIONS_UNIT } from './search/settingsSearchUnits'
 import { playSound, type SoundKind } from '@/lib/sound'
 
 /**
@@ -28,13 +30,16 @@ export function SoundSettings() {
         ) : (
           <VolumeX className="h-4 w-4 text-muted-foreground" />
         )}
-        <span className="text-sm font-medium">Sound Notifications</span>
+        <span className="text-sm font-medium">
+          <HighlightedText text={GENERAL_SOUND_NOTIFICATIONS_UNIT.title} />
+        </span>
       </div>
       <Toggle
         checked={enabled}
         onChange={handleChange}
         label={enabled ? 'Enabled' : 'Disabled'}
-        description="Play a tone when a task finishes, when your input is needed, or on errors. Sounds are generated locally and are identical on every OS."
+        description={GENERAL_SOUND_NOTIFICATIONS_UNIT.description}
+        hint="Play a notification tone when a task finishes, when your input is needed, or when a task fails. Sounds are synthesized locally and are identical on every OS."
       />
     </div>
   )

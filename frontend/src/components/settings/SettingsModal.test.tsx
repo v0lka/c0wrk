@@ -17,6 +17,10 @@ const mocks = vi.hoisted(() => ({
   setWebviewGpuPolicy: vi.fn(),
   getWebAccessInfo: vi.fn(),
   setWebAccessEnabled: vi.fn(),
+  getUpdateSettings: vi.fn(),
+  getSecuritySettings: vi.fn(),
+  updateSecuritySettings: vi.fn(async () => undefined),
+  getModelProfiles: vi.fn(),
 }))
 
 vi.mock('@/api/config', () => ({
@@ -24,6 +28,14 @@ vi.mock('@/api/config', () => ({
   getConfig: mocks.getConfig,
   getLogLevel: mocks.getLogLevel,
   hasDefaultModel: mocks.hasDefaultModel,
+  // SecuritySettings (Security tab) reads the posture on mount; the
+  // settings-search tests auto-switch onto that tab, so the read must
+  // resolve instead of hitting the real Wails boundary.
+  getSecuritySettings: mocks.getSecuritySettings,
+  updateSecuritySettings: mocks.updateSecuritySettings,
+  // ModelProfilesSettings (Model Profiles tab) loads the catalog on mount;
+  // the settings-search tests auto-switch onto that tab too.
+  getModelProfiles: mocks.getModelProfiles,
 }))
 
 // The Search tab's IndexingSettings embeds VectorIndexSettings, which
@@ -54,6 +66,18 @@ vi.mock('@/api/webAccess', () => ({
   setWebAccessEnabled: mocks.setWebAccessEnabled,
 }))
 
+// UpdateSettings (About tab) reads the persisted update preferences on
+// mount; without the mock it would hit the real Wails runtime boundary and
+// log an error. The rest of the module surface stays real (the modal only
+// mounts the read path).
+vi.mock('@/api/updater', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/updater')>()
+  return {
+    ...actual,
+    getUpdateSettings: mocks.getUpdateSettings,
+  }
+})
+
 // isWebTransport branches (the Web Access and Tabs blocks hide in the web
 // transport) read this mutable flag; every other runtime export stays real.
 const runtimeState = vi.hoisted(() => ({ web: false }))
@@ -63,6 +87,21 @@ vi.mock('@/api/runtime', async (importOriginal) => {
   return {
     ...actual,
     isWebTransport: () => runtimeState.web,
+  }
+})
+
+// isLinuxHost branches (the Webview GPU block renders only on Linux; the
+// search corpus gates its unit on the same probe) read this mutable flag;
+// isMacHost and every other platform export stay real. Pinned false so the
+// suite is host-independent (jsdom seeds navigator.platform from the host,
+// which would flip these branches on a Linux CI leg).
+const platformState = vi.hoisted(() => ({ linux: false }))
+
+vi.mock('@/lib/platform', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/platform')>()
+  return {
+    ...actual,
+    isLinuxHost: () => platformState.linux,
   }
 })
 
@@ -101,6 +140,9 @@ import { SettingsModal } from './SettingsModal'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useExperimentalStore } from '@/stores/experimentalStore'
+import { useAutonomyStore } from '@/stores/autonomyStore'
+import { useIndexingSettingsStore } from '@/stores/indexingSettingsStore'
+import { useModelProfilesGateStore } from '@/stores/modelProfilesGateStore'
 
 let container: HTMLDivElement
 let root: Root
@@ -145,7 +187,64 @@ beforeEach(() => {
   // unavailable, which the section renders as its quiet off state.
   mocks.getWebAccessInfo.mockResolvedValue(null)
   mocks.setWebAccessEnabled.mockResolvedValue(undefined)
+  // UpdateSettings (About tab) reads the preferences on mount; a valid,
+  // operator-enabled shape keeps the block quiet.
+  mocks.getUpdateSettings.mockResolvedValue({
+    auto_check: true,
+    skipped_version: '',
+    current_version: 'v0.0.0-test',
+    operator_enabled: true,
+  })
+  // SecuritySettings (Security tab) reads the posture and the tool list on
+  // mount; the settings-search tests auto-switch onto that tab, so both
+  // resolve a quiet standard posture by default.
+  mocks.getSecuritySettings.mockResolvedValue({
+    groups: {
+      local_read: { policy: 'allow' },
+      remote_read: { policy: 'allow' },
+      local_write: { policy: 'user_confirm' },
+      execute: { policy: 'user_confirm' },
+      local_mcp: { policy: 'user_confirm' },
+      remote_mcp: { policy: 'user_confirm' },
+      remote_write: { policy: 'user_confirm' },
+    },
+    auto_approve_workspace_writes: false,
+    autonomy_mode: 'standard',
+    judge_available: false,
+  })
+  capMocks.getToolList.mockResolvedValue([])
+  // ModelProfilesSettings (Model Profiles tab) loads the catalog on mount;
+  // the search tests auto-switch onto that tab, so a valid gate-on catalog
+  // with one predefined profile keeps it quiet and renderable.
+  mocks.getModelProfiles.mockImplementation(() =>
+    Promise.resolve(
+      structuredClone({
+        enabled: true,
+        profiles: [
+          {
+            id: 'generic',
+            name: 'Generic (model-agnostic)',
+            kind: 'predefined',
+            values: {
+              essential_tools: { enabled: false, always_present: ['finish', 'read_file'], compact_descriptions: false, wait_tools: true },
+              system_prompt: { lite: false, few_shot: false, reasoning_scaffold: false },
+              sampling: { enabled: false, temperature: 0, top_p: 0, top_k: 0, repetition_penalty: 0, presence_penalty: 0, reasoning_effort: '' },
+              loop_hardening: { enabled: false, repeat_nudge_threshold: 3, parse_error_abort_threshold: 3, fruitless_nudge_threshold: 3, fruitless_abort_threshold: 4, same_tool_repeat_nudge_threshold: 5 },
+              context: { enabled: false, compaction: { keep_last: 6, block_size: 5, trigger_percent: 80 }, tool_output_keep_last_n: 2, output_token_reserve: 8192 },
+            },
+          },
+        ],
+        active_id: 'generic',
+        suggested_profile_id: null,
+        builtin_tools: [],
+        tool_groups: [],
+        protected_tools: [],
+        warnings: [],
+      }),
+    ),
+  )
   runtimeState.web = false
+  platformState.linux = false
   useSettingsStore.setState({ open: false, activeTab: 'general' })
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -288,8 +387,9 @@ describe('SettingsModal General tab: session statistics display toggle', () => {
     expect(bannerText()).not.toContain('Show the per-run summary row')
     // The block's own header (a span whose exact text is "Session
     // Statistics") must be gone; matching the exact span rather than the
-    // whole text body, because the always-visible Experimental Features
-    // toggle description names the block too.
+    // whole text body keeps the assertion independent of any description
+    // prose (the Experimental Features hint names the block too, but hint
+    // text lives in the un-opened tooltip, not the text body).
     const headers = Array.from(document.body.querySelectorAll('span'))
     expect(headers.find((s) => s.textContent === 'Session Statistics')).toBeUndefined()
   })
@@ -313,6 +413,25 @@ describe('SettingsModal General tab: session statistics display toggle', () => {
     const headers = Array.from(document.body.querySelectorAll('span'))
     const statsHeader = headers.find((s) => s.textContent === 'Session Statistics')
     expect(statsHeader).toBeDefined()
+    // The experimental-surface marker: the header row carries the flask glyph
+    // next to the title (the block is gated on the master switch above). It
+    // is a superscript annotation — small, raised, theme green — not a
+    // block icon.
+    const statsFlask = statsHeader!.parentElement!.querySelector('svg.lucide-flask-conical')
+    expect(statsFlask).not.toBeNull()
+    expect(statsFlask!.getAttribute('class')).toContain('text-success')
+    expect(statsFlask!.getAttribute('class')).toContain('h-3 w-3')
+    expect(statsFlask!.getAttribute('class')).toContain('self-start')
+    // The master switch's own flask keeps the leading-icon slot and the
+    // muted block-icon styling — only the trailing markers are superscript.
+    const masterHeader = headers.find((s) => s.textContent === 'Experimental Features')
+    expect(masterHeader).toBeDefined()
+    const masterFlask = masterHeader!.parentElement!.querySelector('svg.lucide-flask-conical')
+    expect(masterFlask).not.toBeNull()
+    expect(masterHeader!.previousElementSibling).toBe(masterFlask)
+    expect(masterFlask!.getAttribute('class')).toContain('h-4 w-4')
+    expect(masterFlask!.getAttribute('class')).toContain('text-muted-foreground')
+    expect(masterFlask!.getAttribute('class')).not.toContain('text-success')
     const scope = statsHeader!.closest('div.flex.flex-col')
     const statsToggle = scope!.querySelector<HTMLInputElement>('input[type="checkbox"]')
     expect(statsToggle).toBeDefined()
@@ -326,11 +445,10 @@ describe('SettingsModal General tab: session statistics display toggle', () => {
 })
 
 describe('SettingsModal General tab: web access experimental gate', () => {
-  it('hides the Web Access block, border wrapper included, while the experimental switch is off', async () => {
+  it('hides the Web Access block entirely while the experimental switch is off', async () => {
     // The block is an experimental surface (as well as a desktop-only one):
     // with the master switch off (the store default) it must not render
-    // anywhere on the General tab — and its border-t wrapper must vanish with
-    // it, leaving no orphaned divider between its neighbors.
+    // anywhere on the General tab.
     useExperimentalStore.setState({ enabled: false, loaded: true })
     useSettingsStore.setState({ open: true, activeTab: 'general' })
     act(() => {
@@ -338,17 +456,15 @@ describe('SettingsModal General tab: web access experimental gate', () => {
     })
     await flush()
 
-    // Match the exact header span rather than the whole text body, because
-    // the always-visible Experimental Features toggle description names the
-    // block too.
+    // Match the exact header span rather than the whole text body: hint text
+    // lives in the un-opened tooltip, but exact-span matching keeps the
+    // assertion robust against any future description prose naming the block.
     const spans = Array.from(document.body.querySelectorAll('span'))
     expect(spans.some((s) => s.textContent === 'Web Access')).toBe(false)
     expect(document.body.querySelector('[data-testid="web-access-settings"]')).toBeNull()
 
-    // The sections the block sits between must now be adjacent: no empty
-    // border wrapper left behind where the section used to be. With Web
-    // Access hidden, HTTP Proxy is the FINAL General section — and the
-    // Vector Index section no longer lives here at all (it moved to the
+    // With Web Access hidden, HTTP Proxy is the FINAL General section — and
+    // the Vector Index section no longer lives here at all (it moved to the
     // Search tab with the rest of the indexing controls).
     const h3s = Array.from(document.body.querySelectorAll('h3'))
     const proxy = h3s.find((h) => h.textContent === 'HTTP Proxy')
@@ -356,12 +472,11 @@ describe('SettingsModal General tab: web access experimental gate', () => {
     expect(h3s.find((h) => h.textContent === 'Vector Index')).toBeUndefined()
     const stack = proxy!.closest('div.space-y-6')
     expect(stack).not.toBeNull()
-    expect(stack!.lastElementChild).toBe(proxy!.closest('div.border-t'))
+    expect(stack!.lastElementChild).toBe(proxy!.parentElement)
   })
 
   it('shows the Web Access block when the gate is on, and hides/shows it reactively without a remount', async () => {
-    // Gate on: the block renders as before, inside the conventional border-t
-    // section wrapper.
+    // Gate on: the block renders as before.
     useExperimentalStore.setState({ enabled: true, loaded: true })
     useSettingsStore.setState({ open: true, activeTab: 'general' })
     act(() => {
@@ -372,10 +487,19 @@ describe('SettingsModal General tab: web access experimental gate', () => {
     const spans = Array.from(document.body.querySelectorAll('span'))
     const webAccessHeader = spans.find((s) => s.textContent === 'Web Access')
     expect(webAccessHeader).toBeDefined()
-    expect(document.body.querySelector('[data-testid="web-access-settings"]')).not.toBeNull()
-    const section = webAccessHeader!.closest('div.border-t')
+    // The experimental-surface marker: the header row carries the flask glyph
+    // next to the title (the block is gated on the master switch). It is a
+    // superscript annotation — small, raised, theme green — not a block icon.
+    const webAccessFlask = webAccessHeader!.parentElement!.querySelector('svg.lucide-flask-conical')
+    expect(webAccessFlask).not.toBeNull()
+    expect(webAccessFlask!.getAttribute('class')).toContain('text-success')
+    expect(webAccessFlask!.getAttribute('class')).toContain('h-3 w-3')
+    expect(webAccessFlask!.getAttribute('class')).toContain('self-start')
+    const section = document.body.querySelector('[data-testid="web-access-settings"]')
     expect(section).not.toBeNull()
-    expect(section!.className).toContain('pt-4')
+    // The block sits directly in the tab's space-y-6 stack — no divider
+    // wrapper between them.
+    expect(section!.parentElement!.className).toContain('space-y-6')
 
     // Flipping the master switch reactively hides the block: the gate is read
     // from the store inside SettingsModal, so no remount or reload is
@@ -417,11 +541,12 @@ describe('SettingsModal General tab: prompt suggestions gate', () => {
       notificationsHeader!.compareDocumentPosition(suggestionsHeader!) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
-    // General-tab sections are divided by a border-t wrapper — the section
-    // must follow that convention, not float undivided between neighbors.
-    const section = suggestionsHeader!.closest('div.border-t')
+    // General-tab sections sit as direct blocks in the tab's space-y-6
+    // stack — the vertical rhythm alone separates them, with no divider
+    // wrappers in between.
+    const section = suggestionsHeader!.closest('div.flex.flex-col')
     expect(section).not.toBeNull()
-    expect(section!.className).toContain('pt-4')
+    expect(section!.parentElement!.className).toContain('space-y-6')
   })
 
   it('places the Sidebar Research & Specs section directly after Prompt Suggestions', async () => {
@@ -443,11 +568,12 @@ describe('SettingsModal General tab: prompt suggestions gate', () => {
       suggestionsHeader!.compareDocumentPosition(sidebarHeader!) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
-    // General-tab sections are divided by a border-t wrapper — the section
-    // must follow that convention, not float undivided between neighbors.
-    const section = sidebarHeader!.closest('div.border-t')
+    // General-tab sections sit as direct blocks in the tab's space-y-6
+    // stack — the vertical rhythm alone separates them, with no divider
+    // wrappers in between.
+    const section = sidebarHeader!.closest('div.flex.flex-col')
     expect(section).not.toBeNull()
-    expect(section!.className).toContain('pt-4')
+    expect(section!.parentElement!.className).toContain('space-y-6')
   })
 })
 
@@ -512,11 +638,14 @@ describe('SettingsModal Appearance tab', () => {
       themeHeader!.compareDocumentPosition(scaleHeader!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
 
-    // The UI Scale section is separated from Theme by a divider (mirroring
-    // how General separates its sections), not laid out as a column.
+    // The UI Scale section groups with Fonts in a plain flex column that is
+    // a direct child of the stack — separated from Theme by the vertical
+    // rhythm alone, with no divider line above it.
     const scaleSection = scaleBlock!.parentElement as HTMLElement
-    expect(scaleSection.className).toContain('border-t')
+    expect(scaleSection.className).toContain('flex flex-col')
+    expect(scaleSection.className).not.toContain('border-t')
     expect(scaleSection.parentElement).toBe(stack)
+    expect(scaleSection.textContent).toContain('Fonts')
   })
 
   it('keeps Log Level in General and no longer shows Theme or UI Scale there', async () => {
@@ -681,19 +810,17 @@ describe('SettingsModal appearance — Tabs block', () => {
 
     expect(bannerText()).toContain('Tabs')
     // Order lock-in: the Tabs section is the LAST block on the Appearance
-    // tab — after the Theme section and the UI Scale + Fonts section — in
-    // the shared space-y-6 stack.
+    // tab — after the Theme section and the UI Scale + Fonts section — as a
+    // direct child of the shared space-y-6 stack (no divider wrapper).
     const spans = Array.from(document.body.querySelectorAll('span'))
     const tabsHeader = spans.find((s) => s.textContent === 'Tabs')
     expect(tabsHeader).toBeDefined()
     const tabsBlock = tabsHeader!.closest('div.flex.flex-col')
     expect(tabsBlock).not.toBeNull()
-    const tabsSection = tabsBlock!.parentElement as HTMLElement
-    expect(tabsSection.className).toContain('border-t')
-    const appearanceStack = tabsSection.parentElement as HTMLElement
+    const appearanceStack = tabsBlock!.parentElement as HTMLElement
     expect(appearanceStack.className).toContain('space-y-6')
-    expect(appearanceStack.lastElementChild).toBe(tabsSection)
-    const prevSection = tabsSection.previousElementSibling
+    expect(appearanceStack.lastElementChild).toBe(tabsBlock)
+    const prevSection = tabsBlock!.previousElementSibling
     expect(prevSection?.textContent).toContain('UI Scale')
     expect(prevSection?.textContent).toContain('Fonts')
 
@@ -817,5 +944,639 @@ describe('SettingsModal web transport', () => {
 
     const spans = Array.from(document.body.querySelectorAll('span'))
     expect(spans.some((s) => s.textContent === 'Tabs')).toBe(false)
+  })
+})
+
+describe('SettingsModal settings search', () => {
+  beforeEach(() => {
+    // Deterministic gate state: with the master switch off the corpus's
+    // experimental units are unreachable, so "no match" assertions hold
+    // regardless of what an earlier describe left in the shared store.
+    useExperimentalStore.setState({ enabled: false, loaded: true })
+    // The same determinism for the three store-backed gates the modal reads
+    // into the search flags: standard autonomy, indexing on and Model
+    // Profiles off (the config default).
+    useAutonomyStore.setState({ autonomy_mode: 'standard' })
+    useIndexingSettingsStore.setState({ enabled: true })
+    useModelProfilesGateStore.setState({ enabled: false })
+  })
+
+  afterEach(() => {
+    // The modal is still mounted here (the file-level unmount runs after
+    // the describe-level hooks), so the store flip must go through act or
+    // the re-render it triggers logs an act() warning.
+    act(() => {
+      useExperimentalStore.setState({ enabled: false, loaded: true })
+      useAutonomyStore.setState({ autonomy_mode: 'standard' })
+      useIndexingSettingsStore.setState({ enabled: true })
+      useModelProfilesGateStore.setState({ enabled: false })
+    })
+  })
+
+  /** Tab labels in the settings tab strip, in DOM order. */
+  function tabLabels(): string[] {
+    return Array.from(
+      document.body.querySelectorAll<HTMLElement>('[data-slot="tabs-trigger"]'),
+    ).map((t) => (t.textContent ?? '').trim())
+  }
+
+  function searchInput(): HTMLInputElement {
+    const input = document.body.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')
+    if (!input) throw new Error('Search input not found')
+    return input
+  }
+
+  /**
+   * Type into the settings search box. React tracks the previous value on
+   * the DOM node, so the native setter has to be used or the synthetic
+   * change event is suppressed as a no-op (the repo idiom, see
+   * ProxySettings.test).
+   */
+  function typeSearch(value: string): Promise<void> {
+    const nativeInputSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value',
+    )?.set
+    if (!nativeInputSetter) throw new Error('native input setter not found')
+    return act(async () => {
+      nativeInputSetter.call(searchInput(), value)
+      searchInput().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  it('renders the search box above the section nav, with no clear button while the query is empty', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    const input = searchInput()
+    expect(input.placeholder).toBe('Search settings')
+    expect(input.value).toBe('')
+    // The box sits above the nav column: the TabsList follows the input in
+    // DOM order.
+    const list = document.body.querySelector('[data-slot="tabs-list"]')
+    expect(list).not.toBeNull()
+    expect(
+      input.compareDocumentPosition(list!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    // The clear button exists only for a non-empty query.
+    expect(document.body.querySelector('button[aria-label="Clear search"]')).toBeNull()
+  })
+
+  it('typing "proxy" leaves only General in the nav and only the HTTP Proxy block in the content', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('proxy')
+
+    expect(tabLabels()).toEqual(['General'])
+    const h3s = Array.from(document.body.querySelectorAll('h3'))
+    expect(h3s.find((h) => h.textContent === 'HTTP Proxy')).toBeDefined()
+    // The block the query reached renders its controls…
+    expect(bannerText()).toContain('Use proxy')
+    // …while every other General block is filtered out of the content.
+    expect(bannerText()).not.toContain('Experimental Features')
+    expect(bannerText()).not.toContain('Log Level')
+    expect(bannerText()).not.toContain('Sound Notifications')
+    expect(bannerText()).not.toContain('System Notifications')
+    expect(bannerText()).not.toContain('Prompt Suggestions')
+    expect(bannerText()).not.toContain('Sidebar Research & Specs')
+  })
+
+  it('highlights the query occurrences in the matched heading', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('proxy')
+
+    const proxyHeading = Array.from(document.body.querySelectorAll('h3'))
+      .find((h) => h.textContent === 'HTTP Proxy')
+    expect(proxyHeading).toBeDefined()
+    const mark = proxyHeading!.querySelector('mark')
+    expect(mark).not.toBeNull()
+    expect(mark!.textContent).toBe('Proxy')
+  })
+
+  it('renders no highlight marks anywhere while the query is empty', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // Every block label renders exactly its corpus string as plain text, so
+    // the dialog's visual text is identical to the pre-search UI.
+    expect(document.body.querySelectorAll('mark')).toHaveLength(0)
+    expect(bannerText()).toContain('Experimental Features')
+    expect(bannerText()).toContain('Play a tone when a task finishes, needs your input, or fails')
+  })
+
+  it('highlights matched titles and descriptions inside the content blocks', async () => {
+    // The proxy block renders its inner rows only for an enabled proxy, so
+    // the Bypass List row needs a config that actually turns it on.
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: { auto_retry_max_seconds: 3600 },
+      proxy: { enabled: true, url: '', bypass_list: ['localhost'], tls_cert_dir: '' },
+    })
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // 'bypass' reaches the proxy-bypass-list unit: the block's row label
+    // (the unit title) and its description both carry the query.
+    await typeSearch('bypass')
+    await flush()
+
+    expect(tabLabels()).toEqual(['General'])
+    // The proxy row captions are <label> elements (ProxySettings' field
+    // rows), not spans.
+    const bypassLabel = Array.from(document.body.querySelectorAll('label'))
+      .find((l) => l.textContent === 'Bypass List')
+    expect(bypassLabel).toBeDefined()
+    expect(bypassLabel!.querySelector('mark')?.textContent).toBe('Bypass')
+
+    const bypassDescription = Array.from(document.body.querySelectorAll('p'))
+      .find((p) => p.textContent?.startsWith('Comma-separated hosts'))
+    expect(bypassDescription).toBeDefined()
+    expect(bypassDescription!.querySelector('mark')?.textContent).toBe('bypass')
+
+    // 'tone' reaches the sound-notifications unit through its Toggle
+    // description alone — the prose paragraph carries the mark.
+    await typeSearch('tone')
+    await flush()
+
+    expect(tabLabels()).toEqual(['General'])
+    const soundDescription = Array.from(document.body.querySelectorAll('p'))
+      .find((p) => p.textContent?.includes('Play a'))
+    expect(soundDescription).toBeDefined()
+    expect(soundDescription!.querySelector('mark')?.textContent).toBe('tone')
+  })
+
+  it('highlights the query in every matched tab, not only the first', async () => {
+    capMocks.listAgents.mockResolvedValue([])
+    capMocks.listSkills.mockResolvedValue([])
+    capMocks.getCapabilityModes.mockResolvedValue({ skills: {}, agents: {}, mcp: {} })
+    capMocks.getMCPStatus.mockResolvedValue([])
+    capMocks.getMCPServers.mockResolvedValue({})
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // 'skills' reaches TWO tabs: the General tab through the Sidebar
+    // Research & Specs block's prose and the Capabilities tab through the
+    // Skills catalog heading.
+    await typeSearch('skills')
+    await flush()
+
+    expect(tabLabels()).toEqual(['General', 'Capabilities'])
+    // The first matched tab's content carries its mark…
+    const researchDescription = Array.from(document.body.querySelectorAll('p')).find((p) =>
+      p.textContent?.includes('seeded'),
+    )
+    expect(researchDescription).toBeDefined()
+    expect(researchDescription!.querySelector('mark')?.textContent).toBe('skills')
+
+    // …and so must the second: activating its nav entry shows the Skills
+    // heading with the same highlighted match. (The trigger activates on
+    // mousedown, which jsdom's .click() does not synthesize, so the switch
+    // goes through the store the trigger writes to.)
+    await act(async () => {
+      useSettingsStore.setState({ activeTab: 'capabilities' })
+    })
+    await flush()
+    const skillsHeading = Array.from(
+      document.body.querySelectorAll<HTMLElement>('span.text-sm.font-medium'),
+    ).find((s) => s.textContent === 'Skills')
+    expect(skillsHeading).toBeDefined()
+    expect(skillsHeading!.querySelector('mark')?.textContent).toBe('Skills')
+  })
+
+  it("'model' highlights the LLM section label and the Model Profiles master card", async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // 'model' reaches the LLM tab (Default Model) and the Model Profiles tab
+    // (the master card's label, a Toggle label).
+    await typeSearch('model')
+    await flush()
+
+    expect(tabLabels()).toEqual(['LLM', 'Model Profiles'])
+    const defaultModelLabel = Array.from(document.body.querySelectorAll<HTMLElement>('label')).find(
+      (l) => l.textContent === 'Default Model',
+    )
+    expect(defaultModelLabel).toBeDefined()
+    expect(defaultModelLabel!.querySelector('mark')?.textContent).toBe('Model')
+
+    // The second matched tab's master card label highlights too (the switch
+    // goes through the store; see the sibling test above).
+    await act(async () => {
+      useSettingsStore.setState({ activeTab: 'model-profiles' })
+    })
+    await flush()
+    const masterLabel = Array.from(document.body.querySelectorAll<HTMLElement>('span')).find(
+      (s) => s.textContent === 'Enable the Model Profiles profile',
+    )
+    expect(masterLabel).toBeDefined()
+    expect(masterLabel!.querySelector('mark')?.textContent).toBe('Model')
+  })
+
+  it("'read' highlights the security group card's title and description", async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('read')
+    await flush()
+
+    expect(tabLabels()).toEqual(['Security'])
+    const localReadTitle = Array.from(document.body.querySelectorAll<HTMLElement>('span')).find(
+      (s) => s.textContent?.startsWith('Local Read'),
+    )
+    expect(localReadTitle).toBeDefined()
+    expect(localReadTitle!.querySelector('mark')?.textContent).toBe('Read')
+    const localReadDescription = Array.from(document.body.querySelectorAll<HTMLElement>('span')).find(
+      (s) => s.textContent?.startsWith('Read-only access to local workspace files'),
+    )
+    expect(localReadDescription).toBeDefined()
+    expect(localReadDescription!.querySelector('mark')?.textContent).toBe('Read')
+  })
+
+  it("'index' highlights the Search tab's Indexing heading and row labels", async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('index')
+    await flush()
+
+    expect(tabLabels()).toEqual(['Search'])
+    const indexingHeading = Array.from(
+      document.body.querySelectorAll<HTMLElement>('span.text-sm.font-medium'),
+    ).find((s) => s.textContent === 'Indexing')
+    expect(indexingHeading).toBeDefined()
+    expect(indexingHeading!.querySelector('mark')?.textContent).toBe('Index')
+    // The row's Toggle LABEL (its corpus title) highlights, not only the
+    // description.
+    const submodulesLabel = Array.from(document.body.querySelectorAll<HTMLElement>('span')).find(
+      (s) => s.textContent === 'Index Git submodules',
+    )
+    expect(submodulesLabel).toBeDefined()
+    expect(submodulesLabel!.querySelector('mark')?.textContent).toBe('Index')
+  })
+
+  it('highlights the Check automatically row on the About tab', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'about' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // 'check' reaches only the about:check-automatically unit: the brand
+    // blocks carry no corpus units and stay unfiltered, while the row's
+    // label highlights in place.
+    await typeSearch('check')
+    await flush()
+
+    expect(tabLabels()).toEqual(['About'])
+    expect(bannerText()).toContain('Updates')
+    const checkRow = Array.from(document.body.querySelectorAll('span'))
+      .find((s) => s.textContent === 'Check automatically')
+    expect(checkRow).toBeDefined()
+    expect(checkRow!.querySelector('mark')?.textContent).toBe('Check')
+  })
+
+  it('auto-switches to the first matched tab when the active tab is filtered out', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // "theme" reaches only the Appearance tab, so the selection moves off
+    // the filtered-out General tab onto it.
+    await typeSearch('theme')
+    await flush()
+
+    expect(useSettingsStore.getState().activeTab).toBe('appearance')
+    expect(tabLabels()).toEqual(['Appearance'])
+    expect(bannerText()).toContain('Theme')
+  })
+
+  it('shows the empty state and an empty nav when nothing matches, and the clear button resets the search', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('zzzzz')
+
+    expect(tabLabels()).toEqual([])
+    expect(bannerText()).toContain('No settings match')
+    expect(bannerText()).toContain('zzzzz')
+    // The content column is replaced wholesale: no block renders behind the
+    // message.
+    expect(bannerText()).not.toContain('Log Level')
+
+    const clear = document.body.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')
+    expect(clear).not.toBeNull()
+    await act(async () => {
+      clear!.click()
+    })
+    await flush()
+
+    expect(searchInput().value).toBe('')
+    expect(tabLabels().length).toBe(8)
+  })
+
+  it('clears the query when the modal closes and reopens', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('proxy')
+
+    // hasDefaultModel resolves true (the beforeEach default), so the slow
+    // close path closes the dialog.
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(false)
+
+    await act(async () => {
+      useSettingsStore.setState({ open: true })
+    })
+    await flush()
+
+    expect(searchInput().value).toBe('')
+    expect(tabLabels().length).toBe(8)
+  })
+
+  it('does not match the experimental Session Statistics unit while the master switch is off', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('statistics')
+
+    // With the switch off the unit is unreachable, so the query finds
+    // nothing at all.
+    expect(tabLabels()).toEqual([])
+    expect(bannerText()).toContain('No settings match')
+
+    // Flipping the switch on makes the same query reach the General tab
+    // and its Session Statistics block.
+    await act(async () => {
+      useExperimentalStore.setState({ enabled: true })
+    })
+    await flush()
+
+    expect(tabLabels()).toEqual(['General'])
+    expect(bannerText()).toContain('Session Statistics')
+  })
+
+  it('does not match the indexing rows while the indexing master switch is off', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      useIndexingSettingsStore.setState({ enabled: false, loaded: true })
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('gitignore')
+
+    // With indexing off the rows cannot render (IndexingSettings keeps them
+    // under the master switch), so the query finds nothing at all — the
+    // empty state, not a blank Search tab.
+    expect(tabLabels()).toEqual([])
+    expect(bannerText()).toContain('No settings match')
+
+    // Flipping the master switch on makes the same query reach the Search
+    // tab and render the row: the mocked config carries no vector_index
+    // block, so the resolved policy defaults to enabled.
+    await act(async () => {
+      useIndexingSettingsStore.setState({ enabled: true })
+    })
+    await flush()
+
+    expect(tabLabels()).toEqual(['Search'])
+    expect(bannerText()).toContain('Respect .gitignore')
+  })
+
+  it('does not match the Silent-mode policies unit outside silent mode', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('silent')
+
+    // Standard autonomy mode: the card's render guard keeps it hidden, so
+    // the query finds nothing at all.
+    expect(tabLabels()).toEqual([])
+    expect(bannerText()).toContain('No settings match')
+
+    // Switching the posture to silent opens the gate and re-gates the live
+    // search: the same query reaches the Security tab, whose loaded
+    // (silent) settings render the card — a live block, not a dead end.
+    mocks.getSecuritySettings.mockResolvedValueOnce({
+      groups: {},
+      auto_approve_workspace_writes: false,
+      autonomy_mode: 'silent',
+      judge_available: false,
+    })
+    await act(async () => {
+      useAutonomyStore.setState({ autonomy_mode: 'silent' })
+    })
+    await flush()
+
+    expect(tabLabels()).toEqual(['Security'])
+    expect(bannerText()).toContain('Silent-mode policies')
+  })
+
+  it("does not match the Linux-only Webview GPU unit off a Linux host", async () => {
+    platformState.linux = false
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('gpu')
+
+    // WebviewGpuPolicySettings renders null off Linux, so the query must
+    // find nothing at all — the empty state, not a General tab whose every
+    // other block the query already filtered out.
+    expect(tabLabels()).toEqual([])
+    expect(bannerText()).toContain('No settings match')
+  })
+
+  it("'gpu' on a Linux host reaches the General tab and renders the GPU block", async () => {
+    platformState.linux = true
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('gpu')
+
+    expect(tabLabels()).toEqual(['General'])
+    expect(document.body.querySelector('[data-testid="webview-gpu-policy-settings"]')).not.toBeNull()
+  })
+
+  it('does not match the Active profile unit while the Model Profiles master switch is off', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('predefined')
+
+    // With the master switch off (the default) ModelProfilesSettings renders
+    // only the master card and a note — the picker the query describes is
+    // absent, so the search must not offer it: the empty state, not a
+    // Model Profiles tab with nothing but the gate-off note.
+    expect(tabLabels()).toEqual([])
+    expect(bannerText()).toContain('No settings match')
+
+    // Flipping the gate store on re-gates the live search: the same query
+    // reaches the Model Profiles tab, whose loaded (enabled) catalog
+    // renders the picker — a live block, not a dead end.
+    await act(async () => {
+      useModelProfilesGateStore.setState({ enabled: true })
+    })
+    await flush()
+
+    expect(tabLabels()).toEqual(['Model Profiles'])
+    expect(bannerText()).toContain('Active profile')
+  })
+
+  it('close-block forces the visible llm tab and clears the query', async () => {
+    mocks.hasDefaultModel.mockResolvedValue(false)
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // The query moves the selection onto Appearance first, so the forced
+    // switch has real work to do.
+    await typeSearch('theme')
+    expect(useSettingsStore.getState().activeTab).toBe('appearance')
+
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(useSettingsStore.getState().activeTab).toBe('llm')
+    expect(bannerText()).toContain('Default model is not configured.')
+    // The query was cleared, so every tab — the forced llm entry included —
+    // is visible in the nav again.
+    expect(searchInput().value).toBe('')
+    const labels = tabLabels()
+    expect(labels).toContain('LLM')
+    expect(labels.length).toBe(8)
+  })
+})
+
+describe('SettingsModal settings search — inner rows of matched blocks', () => {
+  beforeEach(() => {
+    // Deterministic gate state, matching the sibling search describe: with
+    // the master switch off the corpus's experimental units are unreachable.
+    useExperimentalStore.setState({ enabled: false, loaded: true })
+  })
+
+  /** Tab labels in the settings tab strip, in DOM order. */
+  function tabLabels(): string[] {
+    return Array.from(
+      document.body.querySelectorAll<HTMLElement>('[data-slot="tabs-trigger"]'),
+    ).map((t) => (t.textContent ?? '').trim())
+  }
+
+  function searchInput(): HTMLInputElement {
+    const input = document.body.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')
+    if (!input) throw new Error('Search input not found')
+    return input
+  }
+
+  /**
+   * Type into the settings search box. React tracks the previous value on
+   * the DOM node, so the native setter has to be used or the synthetic
+   * change event is suppressed as a no-op (the repo idiom, see
+   * ProxySettings.test).
+   */
+  function typeSearch(value: string): Promise<void> {
+    const nativeInputSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value',
+    )?.set
+    if (!nativeInputSetter) throw new Error('native input setter not found')
+    return act(async () => {
+      nativeInputSetter.call(searchInput(), value)
+      searchInput().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  it('"bypass" leaves the HTTP Proxy header plus the Bypass List row only', async () => {
+    // An enabled proxy, so the bypass row's functional visibility is on —
+    // the search gate must intersect with it, not replace it.
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: { auto_retry_max_seconds: 3600 },
+      proxy: {
+        enabled: true,
+        url: 'http://proxy.lan:3128',
+        bypass_list: ['localhost'],
+        tls_cert_dir: '',
+      },
+    })
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('bypass')
+    await flush()
+
+    expect(tabLabels()).toEqual(['General'])
+    const h3s = Array.from(document.body.querySelectorAll('h3'))
+    expect(h3s.find((h) => h.textContent === 'HTTP Proxy')).toBeDefined()
+    const text = bannerText()
+    expect(text).toContain('Bypass List')
+    // The sibling rows are filtered out of the block the query reached.
+    expect(text).not.toContain('Use proxy')
+    expect(text).not.toContain('Proxy URL')
+    expect(text).not.toContain('TLS Certificate Directory')
   })
 })

@@ -31,9 +31,11 @@
 // standard debounced full-form save and survive the dialog lifecycle.
 
 import { useState } from 'react'
-import { ArrowRightLeft, ChevronDown, ChevronRight } from 'lucide-react'
+import { ArrowRightLeft, ChevronDown, ChevronRight, FlaskConical } from 'lucide-react'
 import { ModelPickerMenu } from '@/components/ui/ModelPickerMenu'
 import type { ModelRef } from '@/lib/modelId'
+import { SettingHint } from './SettingHint'
+import { HighlightedText } from './search/HighlightedText'
 
 /**
  * The fixed service keys and their presentation, in the backend's canonical
@@ -41,6 +43,9 @@ import type { ModelRef } from '@/lib/modelId'
  * The set is closed on the Go side — an unknown key cannot reach this list
  * because it is dropped at load/save with a warning — so a new backend key
  * must be added here in the same change that extends the backend.
+ *
+ * `description` is each row's one-line visible digest; the full explanation
+ * (when one is needed) rides the trailing "?" affordance as `hint`.
  *
  * The judge/router/reflector hints also state the pinned-reasoning semantics
  * (ADR-131): a router/reflector pin re-stamps the pin's own tier-Off spelling
@@ -53,7 +58,11 @@ import type { ModelRef } from '@/lib/modelId'
 const SERVICE_MODEL_ROWS: ReadonlyArray<{
   key: string
   label: string
-  hint: string
+  /** One-line digest of what the call is, always visible under the picker. */
+  description: string
+  /** Full explanation shown by the trailing "?" affordance (SettingHint);
+   *  omitted when the one-liner already says it all. */
+  hint?: string
   /** What an unset pin falls back to: the in-loop consumers ride the session's
    *  current model; the app-level one-shot services run outside any session on
    *  the application-level builder (backend/application.go app.builder) and
@@ -63,61 +72,64 @@ const SERVICE_MODEL_ROWS: ReadonlyArray<{
   {
     key: 'judge',
     label: 'Tool-call judge',
-    hint: 'Strict verdicts for assisted/silent tool confirmations. Verdicts always run with reasoning off for whichever model serves them — a pin changes that model, not the reasoning policy.',
+    description: 'Strict verdicts for assisted/silent tool confirmations',
+    hint: 'Verdicts always run with reasoning off for whichever model serves them — a pin changes that model, not the reasoning policy.',
     fallback: 'session',
   },
   {
     key: 'router',
     label: 'Routing classifier',
-    hint: 'Message classification on every send. A pinned model always runs with reasoning off for its own family — the session\'s reasoning-effort setting does not apply.',
+    description: 'Message classification on every send',
+    hint: 'A pinned model always runs with reasoning off for its own family — the session\'s reasoning-effort setting does not apply.',
     fallback: 'session',
   },
   {
     key: 'reflector',
     label: 'Reflector',
-    hint: 'Between-steps reflection of the ReAct loop. A pinned model always runs with reasoning off for its own family — the session\'s reasoning-effort setting does not apply.',
+    description: 'Between-steps reflection of the ReAct loop',
+    hint: 'A pinned model always runs with reasoning off for its own family — the session\'s reasoning-effort setting does not apply.',
     fallback: 'session',
   },
   {
     key: 'title',
     label: 'Session titles',
-    hint: 'One-shot title generation.',
+    description: 'One-shot title generation',
     fallback: 'default',
   },
   {
     key: 'commit_message',
     label: 'Commit messages',
-    hint: 'Git commit message generation.',
+    description: 'Git commit message generation',
     fallback: 'default',
   },
   {
     key: 'optimize_extract',
     label: 'Prompt optimization — extract',
-    hint: 'Extract pass of prompt optimization.',
+    description: 'Extract pass of prompt optimization',
     fallback: 'default',
   },
   {
     key: 'optimize_rewrite',
     label: 'Prompt optimization — rewrite',
-    hint: 'Rewrite pass of prompt optimization.',
+    description: 'Rewrite pass of prompt optimization',
     fallback: 'default',
   },
   {
     key: 'compaction_summarize',
     label: 'Compaction summarizer',
-    hint: 'Context-compaction summarization.',
+    description: 'Context-compaction summarization',
     fallback: 'session',
   },
   {
     key: 'goal_suggest',
     label: 'Goal suggestions',
-    hint: 'Goal-loop suggestion call.',
+    description: 'Goal-loop suggestion call',
     fallback: 'session',
   },
   {
     key: 'prompt_suggest',
     label: 'Follow-up suggestions',
-    hint: 'Proactive follow-up prompt suggestions.',
+    description: 'Proactive follow-up prompt suggestions',
     fallback: 'default',
   },
 ]
@@ -163,30 +175,25 @@ export function ServiceModelsSettings({
             <ChevronRight className="h-4 w-4" />
           )}
           <ArrowRightLeft className="h-4 w-4 text-muted-foreground" />
-          Service models
+          <HighlightedText text="Service models" />
+          {/* Experimental-surface marker: the block rides the SAME master
+              experimental switch as the embedded one above.
+              Superscript-styled — small, raised, theme green — so it reads
+              as an annotation on the title, not a block icon. */}
+          <FlaskConical className="h-3 w-3 -ml-1.5 self-start text-success" />
         </span>
       </button>
 
       {expanded && (
         <div className="flex flex-col gap-3 border-t px-4 py-4">
           <p className="text-xs text-muted-foreground">
-            Route individual one-shot calls to a dedicated model — e.g. a small
-            fast local model for titles and commit messages, a strict one for
-            the tool-call judge. Each picker lists the models enabled on the
-            providers above; "Not set" clears the override, and what the call
-            then uses depends on where it runs: calls made inside a running
-            session (the judge, routing, reflection, compaction, goal
-            suggestions) use that session's current model, while the calls made
-            outside any session — titles, commit messages, prompt optimization,
-            follow-up suggestions — use the global default model. Applied when
-            this dialog saves and in every new session. A pin is validated
-            against the provider NAME only: a pin naming a provider that is
-            no longer configured falls back the same way (a warning is
-            logged), while the model part is passed to that provider as-is —
-            it is not checked against the provider's enabled models.
+            <HighlightedText text="Route individual one-shot service calls to a dedicated model" />
+            <SettingHint
+              text="Pick e.g. a small fast local model for titles and commit messages, a strict one for the tool-call judge. Each picker lists the models enabled on the providers above; 'Not set' clears the override — a call made inside a running session (the judge, routing, reflection, compaction, goal suggestions) then uses that session's current model, while a call made outside any session (titles, commit messages, prompt optimization, follow-up suggestions) uses the global default model. Pins are applied when this dialog saves and in every new session. A pin is validated against the provider name only: one naming a provider that is no longer configured falls back the same way (a warning is logged), while the model part is passed to that provider as-is — it is not checked against the provider's enabled models."
+            />
           </p>
 
-          {SERVICE_MODEL_ROWS.map(({ key, label, hint, fallback }) => (
+          {SERVICE_MODEL_ROWS.map(({ key, label, description, hint, fallback }) => (
             <div key={key} className="flex flex-col gap-1" data-testid={`service-model-row-${key}`}>
               <label className="text-xs font-medium">{label}</label>
               <ModelPickerMenu
@@ -203,7 +210,10 @@ export function ServiceModelsSettings({
                 }
                 className="w-full h-9 text-sm px-3 max-w-none"
               />
-              <p className="text-xs text-muted-foreground">{hint}</p>
+              <p className="text-xs text-muted-foreground">
+                {description}
+                {hint && <SettingHint text={hint} />}
+              </p>
             </div>
           ))}
         </div>

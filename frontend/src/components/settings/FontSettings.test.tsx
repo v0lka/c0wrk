@@ -224,7 +224,7 @@ describe('FontSettings structure', () => {
     expect(monoInput().value).toBe('Default')
     expect(actionButton().disabled).toBe(true)
     expect(container.textContent).toContain('System fonts not detected on this desktop.')
-    expect(container.textContent).toContain('Font changes on the desktop apply after restarting c0wrk.')
+    expect(container.textContent).toContain('Font changes on the desktop apply after restarting c0wrk')
   })
 })
 

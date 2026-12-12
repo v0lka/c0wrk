@@ -37,6 +37,9 @@ vi.mock('@/lib/logger', () => ({
 }))
 
 import { SearchSettings } from './SearchSettings'
+import { SettingsSearchProvider } from './search/SettingsSearchContext'
+import { SETTINGS_SEARCH_UNITS } from './search/settingsSearchUnits'
+import type { SettingsSearchFlags } from '@/lib/settingsSearch'
 
 let container: HTMLDivElement
 let root: Root
@@ -304,6 +307,19 @@ describe('SearchSettings — SearXNG instance URL', () => {
     })
     expect(spies.updateSearchSettings).not.toHaveBeenCalled()
   })
+
+  it('de-verboses the instance-URL note into one sentence plus the hint affordance', async () => {
+    await renderSearchSettings({ provider: 'searxng', api_key: '', base_url: 'http://10.0.0.5:8888' })
+
+    const note = [...container.querySelectorAll('p')].find((p) =>
+      p.textContent?.includes('URL of your self-hosted SearXNG instance'),
+    )
+    expect(note).toBeDefined()
+    expect(note!.textContent).toBe('URL of your self-hosted SearXNG instance')
+    expect(note!.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    // The JSON-output requirement moved into the hover tooltip, not the page.
+    expect(container.textContent).not.toContain('JSON output')
+  })
 })
 
 describe('SearchSettings — provider guidance copy', () => {
@@ -346,7 +362,7 @@ describe('SearchSettings — section heading', () => {
 })
 
 describe('SearchSettings — tab composition (indexing block first)', () => {
-  it('renders the Indexing section above the Web Search Provider section, separated by a divider', async () => {
+  it('renders the Indexing section above the Web Search Provider section in the shared stack', async () => {
     await renderSearchSettings({ provider: 'tavily', api_key: '' })
 
     // The Indexing section header (master toggle, exclude-glob editor,
@@ -367,11 +383,103 @@ describe('SearchSettings — tab composition (indexing block first)', () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
 
-    // The provider section sits below a divider inside the same tab stack,
-    // mirroring how the General tab separates its sections.
-    const providerSection = providerHeading!.closest('div.border-t')
+    // The provider section sits as a direct block in the same tab stack —
+    // the vertical rhythm alone separates it from the Indexing section,
+    // with no divider wrapper in between.
+    const providerSection = container.querySelector<HTMLElement>(
+      '[data-testid="web-search-provider-settings"]',
+    )
     expect(providerSection).not.toBeNull()
-    expect(providerSection!.className).toContain('pt-4')
     expect(providerSection!.parentElement).toBe(indexingHeader!.closest('div.space-y-6'))
+  })
+})
+
+describe('SearchSettings settings search', () => {
+  // The modal's provider flags: the indexing rows' units gate on
+  // indexingEnabled, so the flag mirrors the mocked config's enabled policy
+  // (the mock carries no vector_index block — the resolved default is on).
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+  const INDEXING_OFF: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: false, linuxHost: false, modelProfilesEnabled: false }
+
+  /** Render the tab inside the settings search provider, as the modal does. */
+  async function renderInSearch(
+    query: string,
+    search: SearchPayload,
+    flags: SettingsSearchFlags = FLAGS,
+  ) {
+    spies.getConfig.mockResolvedValue({ search: { base_url: '', ...search } })
+    await act(async () => {
+      root.render(
+        <SettingsSearchProvider query={query} units={SETTINGS_SEARCH_UNITS} flags={flags}>
+          <SearchSettings />
+        </SettingsSearchProvider>,
+      )
+    })
+  }
+
+  it('"indexing" leaves the Indexing block and hides the provider block and the unmatched rows', async () => {
+    await renderInSearch('indexing', { provider: 'tavily', api_key: '' })
+
+    const text = container.textContent ?? ''
+    // The block's header and master toggle survive (search:indexing)…
+    expect(text).toContain('Indexing enabled')
+    // …while its unmatched inner rows and the whole web-search block go.
+    expect(text).not.toContain('Index Git submodules')
+    expect(text).not.toContain('Vector Index')
+    expect(text).not.toContain('Web Search Provider')
+    expect(text).not.toContain('API Key')
+  })
+
+  it('"gitignore" leaves only the Respect .gitignore row while indexing is on', async () => {
+    await renderInSearch('gitignore', { provider: 'tavily', api_key: '' })
+
+    const text = container.textContent ?? ''
+    // The row's unit matches and the policy renders it…
+    expect(text).toContain('Respect .gitignore')
+    // …while the master toggle (an unmatched sibling unit) and the other
+    // rows stay hidden, as does the whole web-search block.
+    expect(text).not.toContain('Indexing enabled')
+    expect(text).not.toContain('Index Git submodules')
+    expect(text).not.toContain('Vector Index')
+    expect(text).not.toContain('Web Search Provider')
+  })
+
+  it('"gitignore" with indexing off reaches no unit, so nothing renders', async () => {
+    // The rows live under the master switch's policy.enabled guard and the
+    // corpus gates mirror it: with the gate closed the query matches no
+    // unit at all, so every block is filtered out — the modal's "No
+    // settings match" empty state replaces the tab instead of a blank
+    // Search tab.
+    await renderInSearch('gitignore', { provider: 'tavily', api_key: '' }, INDEXING_OFF)
+
+    const text = container.textContent ?? ''
+    expect(text).not.toContain('Indexing enabled')
+    expect(text).not.toContain('Respect .gitignore')
+    expect(text).not.toContain('Index Git submodules')
+    expect(text).not.toContain('Vector Index')
+    expect(text).not.toContain('Web Search Provider')
+  })
+
+  it('a provider-name query leaves only the Web Search Provider block', async () => {
+    await renderInSearch('tavily', { provider: 'tavily', api_key: '' })
+
+    const text = container.textContent ?? ''
+    // The block's heading and its matched picker row survive…
+    expect(text).toContain('Web Search Provider')
+    // …while the API-key row (an unmatched sibling unit) and the whole
+    // Indexing block are filtered out.
+    expect(text).not.toContain('API Key')
+    expect(text).not.toContain('Indexing enabled')
+  })
+
+  it('an empty query renders the original full tab', async () => {
+    await renderInSearch('', { provider: 'tavily', api_key: '' })
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('Indexing enabled')
+    expect(text).toContain('Index Git submodules')
+    expect(text).toContain('Vector Index')
+    expect(text).toContain('Web Search Provider')
+    expect(text).toContain('API Key')
   })
 })

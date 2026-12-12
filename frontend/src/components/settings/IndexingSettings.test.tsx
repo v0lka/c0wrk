@@ -511,3 +511,54 @@ describe('IndexingSettings — commit sequencing and identity guard', () => {
     expect(container.textContent).toContain('pattern rejected by backend')
   })
 })
+
+describe('IndexingSettings — laconic descriptions with hover hints', () => {
+  /** The Toggle root (label row + description paragraph) for a label. */
+  function toggleScope(label: string): HTMLElement {
+    const scope = toggleByLabel(label).closest<HTMLElement>('div.flex.flex-col')
+    if (!scope) throw new Error(`toggle scope not found: ${label}`)
+    return scope
+  }
+
+  it('de-verboses the master switch into one sentence plus the hint affordance', async () => {
+    await renderIndexing({ execution_provider: 'cpu', device_id: 0, enabled: true })
+
+    const scope = toggleScope('Indexing enabled')
+    // One laconic sentence in the description paragraph; the full
+    // explanation lives behind the "?" affordance's tooltip.
+    expect(scope.querySelector('p')?.textContent).toBe('Master switch for the workspace vector index')
+    expect(scope.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('absent index')
+  })
+
+  it('de-verboses the submodules toggle into one sentence plus the hint affordance', async () => {
+    await renderIndexing({ execution_provider: 'cpu', device_id: 0, enabled: true })
+
+    const scope = toggleScope('Index Git submodules')
+    expect(scope.querySelector('p')?.textContent).toBe('Index files inside git submodules under the workspace root')
+    expect(scope.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+  })
+
+  it('leaves the already-laconic ignore-file toggles without the affordance', async () => {
+    await renderIndexing({ execution_provider: 'cpu', device_id: 0, enabled: true })
+
+    // Single-sentence descriptions stay as-is — no hint icon, no hidden text.
+    for (const label of ['Respect .gitignore', 'Respect .aiignore']) {
+      const scope = toggleScope(label)
+      expect(scope.querySelector('button[data-testid="setting-hint"]')).toBeNull()
+    }
+  })
+
+  it('de-verboses the exclude-glob editor intro into one sentence plus the hint affordance', async () => {
+    await renderIndexing({ execution_provider: 'cpu', device_id: 0, enabled: true })
+
+    const intro = [...container.querySelectorAll('[data-testid="exclude-globs-editor"] > p')].find(
+      (p) => p.textContent?.includes('never enter the index'),
+    )
+    expect(intro).toBeDefined()
+    expect(intro!.textContent).toBe('Excluded paths — matching files never enter the index')
+    expect(intro!.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    // The glob-syntax enumeration moved into the tooltip, not the page.
+    expect(container.textContent).not.toContain('doublestar')
+  })
+})

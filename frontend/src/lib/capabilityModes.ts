@@ -29,11 +29,11 @@ export function capabilityModeExplanation(context: CapabilityContext, mode: MCPS
   const label = CONTEXT_LABEL[context]
   switch (mode) {
     case 'auto':
-      return `${label} sessions: always available.`
+      return `${label} sessions: always available`
     case 'manual':
-      return `${label} sessions: held back until a /name mention enables it for the task.`
+      return `${label} sessions: held back until a /name mention enables it for the task`
     case 'disabled':
-      return `${label} sessions: never advertised — the other context is unaffected.`
+      return `${label} sessions: never advertised — the other context is unaffected`
   }
 }
 

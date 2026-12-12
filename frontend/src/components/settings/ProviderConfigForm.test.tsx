@@ -244,6 +244,11 @@ describe('ProviderConfigForm Advanced settings block', () => {
     // Exactly one collapsible trigger — the Advanced settings header; the
     // pin block introduces no nested collapse.
     expect(container.querySelectorAll('[data-slot="collapsible-trigger"]')).toHaveLength(1)
+    // The description is one laconic sentence trailed by the "?"
+    // affordance; the empty/pin/Get semantics live in its tooltip, not
+    // inline.
+    expect(container.textContent).toContain('Controls which TLS certificate this provider accepts')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
   })
 })
 
@@ -350,8 +355,11 @@ describe('ProviderConfigForm proxy gate', () => {
 
     expect(fingerprintInput()?.disabled).toBe(true)
     expect(getButton()?.disabled).toBe(true)
-    expect(container.textContent).toContain('HTTP Proxy')
-    expect(container.textContent).toContain('bypass list')
+    // The one-line visible explanation, plus the "?" affordance carrying the
+    // full remediation (disable the proxy / bypass this host) in its hover
+    // tooltip — those details no longer render inline.
+    expect(container.textContent).toContain('Unavailable while the proxy dials for this host')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
   })
 
   // Bypass re-arms the pin (ADR-054): a host on the draft bypass list dials
@@ -388,6 +396,24 @@ describe('ProviderConfigForm proxy gate', () => {
     act(() => useProxyDraftStore.getState().setBypassList(['llm.lan']))
     expect(fingerprintInput()?.disabled).toBe(false)
     expect(getButton()?.disabled).toBe(false)
+  })
+})
+
+// --- Subscription notice (oauth mode) ---
+
+// The API-key field's oauth-mode notice is de-verbosed: one laconic sentence
+// always visible, the details (subscription signs requests, key returns when
+// switching back, Fetch models reloads the list) in the "?" tooltip.
+describe('ProviderConfigForm subscription notice', () => {
+  it('shows one laconic line trailed by the "?" affordance in oauth mode', () => {
+    render({
+      subscription: { models: [], source: 'preset', providerLabel: 'ChatGPT', liveCatalog: true },
+    })
+
+    expect(container.textContent).toContain('The stored API key is unused while subscription sign-in is active')
+    // The reload pointer moved into the hover tooltip — no longer inline.
+    expect(container.textContent).not.toContain('Press Fetch models to reload')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
   })
 })
 

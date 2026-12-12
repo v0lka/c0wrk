@@ -1,4 +1,5 @@
 import { ProviderAccordion } from './ProviderAccordion'
+import { HighlightedText } from '../search/HighlightedText'
 import type { ProviderConfig } from './ProviderAccordion'
 
 /**
@@ -42,7 +43,7 @@ export function CompatibleProviderGroup({
 
   return (
     <section className="flex flex-col gap-3">
-      <h3 className="text-sm font-medium">{heading}</h3>
+      <h3 className="text-sm font-medium"><HighlightedText text={heading} /></h3>
       {[...providerNames].sort().map((name) => {
         const config = providerConfigs[name]
         if (!config) return null

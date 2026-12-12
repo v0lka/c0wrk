@@ -17,9 +17,13 @@ import { create } from 'zustand'
  * verbatim id: a legacy dashed id that already resolves to the bonsai preset
  * must not re-trigger the advisory.
  *
- * GetModelProfiles is deliberately NOT a source for this store: it is a
- * consuming read that drains the one-shot profile notices Settings displays,
- * so a background refresh must never issue it.
+ * GetModelProfiles is deliberately not issued by this store's refresh path:
+ * it is a consuming read that drains the one-shot profile notices Settings
+ * displays, so a background refresh must never issue it. The Settings tab's
+ * own authoritative reads are a different matter — ModelProfilesSettings'
+ * applyResp piggybacks on the GetModelProfiles calls that tab already makes
+ * to sync `enabled` (and only `enabled`) here, keeping the goal gate and the
+ * settings-search corpus gate converged on the master switch the user sees.
  *
  * This store carries the following facts:
  *   - `enabled` — the resolved Model Profiles master toggle (config

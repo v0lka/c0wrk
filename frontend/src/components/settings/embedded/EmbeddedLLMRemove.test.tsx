@@ -175,6 +175,11 @@ describe('EmbeddedLLMCleanupAction — the residue row', () => {
     expect(row?.textContent).toContain('weights')
     expect(row?.textContent).toContain('vision projector')
     expect(row?.textContent).not.toContain('runtime')
+    // The residue sentence is the one-line digest; the re-verify / removal
+    // semantics live behind the "?" affordance.
+    expect(row?.textContent).toContain('Data still on disk')
+    expect(row?.textContent).not.toContain('re-verifies')
+    expect(row?.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
     click(q('embedded-llm-leftover-remove'))
     expect(scopes).toEqual(['all'])
   })

@@ -10,6 +10,8 @@ import {
 } from '@/api/webview'
 import { isLinuxHost } from '@/lib/platform'
 import { logger } from '@/lib/logger'
+import { HighlightedText } from './search/HighlightedText'
+import { GENERAL_WEBVIEW_GPU_UNIT } from './search/settingsSearchUnits'
 
 const POLICY_OPTIONS: { value: WebviewGpuPolicySetting; label: string }[] = [
   { value: 'auto', label: 'Auto (recommended)' },
@@ -55,7 +57,9 @@ export function WebviewGpuPolicySettings() {
     <div className="flex flex-col gap-3" data-testid="webview-gpu-policy-settings">
       <div className="flex items-center gap-2">
         <Monitor className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium">Webview GPU Acceleration</span>
+        <span className="text-sm font-medium">
+          <HighlightedText text={GENERAL_WEBVIEW_GPU_UNIT.title} />
+        </span>
       </div>
       {/* Radio semantics and the primitive's own compact, content-width track —
           no `fullWidth`/`flex-1`, which stretched the segments and was the

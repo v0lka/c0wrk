@@ -2,6 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { SettingsSearchProvider } from './search/SettingsSearchContext'
+import { SETTINGS_SEARCH_UNITS } from './search/settingsSearchUnits'
+import type { SettingsSearchFlags } from '@/lib/settingsSearch'
 import { CapabilitiesSettings } from './CapabilitiesSettings'
 import { listAgents, refreshAgents } from '@/api/agents'
 import { listSkills, refreshSkills } from '@/api/skills'
@@ -232,5 +235,34 @@ describe('CapabilitiesSettings', () => {
     expect(codeLabel.textContent).toBe('Code')
     expect(chatLabel.classList.contains('uppercase')).toBe(true)
     expect(codeLabel.classList.contains('uppercase')).toBe(true)
+  })
+})
+
+describe('CapabilitiesSettings settings search', () => {
+  // The modal's provider flags: no capabilities unit is gated, so the plain
+  // values keep the corpus fully available.
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+
+  /** Render the tab inside the settings search provider, as the modal does. */
+  async function renderInSearch(query: string) {
+    await act(async () => {
+      root.render(
+        <SettingsSearchProvider query={query} units={SETTINGS_SEARCH_UNITS} flags={FLAGS}>
+          <CapabilitiesSettings />
+        </SettingsSearchProvider>,
+      )
+    })
+  }
+
+  it('"mcp" leaves only the MCP Servers section', async () => {
+    await renderInSearch('mcp')
+
+    expect(sectionTitles()).toEqual(['MCP Servers'])
+  })
+
+  it('an empty query renders the original three sections', async () => {
+    await renderInSearch('')
+
+    expect(sectionTitles()).toEqual(['Subagents', 'MCP Servers', 'Skills'])
   })
 })

@@ -3,6 +3,7 @@ import { Combobox, type ComboboxOption } from '@/components/ui/combobox'
 import { Loader2, LogOut } from 'lucide-react'
 import type { KimiAuthRegion, SubscriptionAuthMode } from '@/types/models'
 import type { ProviderAuthFlowState } from '@/hooks/useProviderAuthFlow'
+import { SettingHint } from '../SettingHint'
 
 interface ProviderAuthSectionProps {
   displayName: string
@@ -38,9 +39,16 @@ export function ProviderAuthSection({ displayName, authMode, onAuthModeChange, a
           />
         </div>
         <p className="text-xs text-muted-foreground">
-          {authMode === 'oauth'
-            ? `Requests authenticate with your ${displayName} subscription — sign in below; the API key is not used.`
-            : 'Requests authenticate with the static API key below.'}
+          {authMode === 'oauth' ? (
+            <>
+              Requests authenticate with your {displayName} subscription
+              <SettingHint
+                text={`Sign in below to authorize the app — a browser OAuth flow whose credentials are kept in the OS keychain, never in config. The stored API key is not used in this mode (it is never a silent fallback), and while signed out, requests to this provider fail with a sign-in error.`}
+              />
+            </>
+          ) : (
+            'Requests authenticate with the static API key below.'
+          )}
         </p>
       </div>
 

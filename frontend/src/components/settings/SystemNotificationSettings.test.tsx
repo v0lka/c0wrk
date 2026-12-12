@@ -3,6 +3,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { logger } from '@/lib/logger'
 import { createRoot, type Root } from 'react-dom/client'
+import { SettingsSearchProvider } from './search/SettingsSearchContext'
+import { SETTINGS_SEARCH_UNITS } from './search/settingsSearchUnits'
+import type { SettingsSearchFlags } from '@/lib/settingsSearch'
 
 // Spies created via vi.hoisted so they exist before vi.mock factories run.
 // Only the functions the component actually calls are mocked; the rest of
@@ -121,6 +124,12 @@ describe('SystemNotificationSettings', () => {
     expect(toggleInput().checked).toBe(false)
     expect(container.textContent).toContain('System Notifications')
     expect(container.textContent).toContain('Disabled')
+    // One-line digest with the "?" affordance carrying the full hint (the
+    // banner-lifetime control stays hidden while the toggle is off).
+    expect(container.textContent).toContain(
+      'Show a system notification when a task finishes, needs your input, or fails',
+    )
+    expect(container.querySelectorAll('button[data-testid="setting-hint"]')).toHaveLength(1)
   })
 
   it('probes authorization once on mount and renders no hint when granted', async () => {
@@ -292,10 +301,14 @@ describe('SystemNotificationSettings', () => {
 
 // --- Banner lifetime -------------------------------------------------------
 
-/** The segmented banner-lifetime buttons, in render order. */
+/** The segmented banner-lifetime buttons, in render order. The SettingHint
+ *  affordance is also a <button> inside the control (icon-only, empty text),
+ *  so the option buttons are every button EXCEPT it. */
 function bannerTimeoutButtons(): HTMLButtonElement[] {
   const control = container.querySelector('[data-testid="banner-timeout-control"]')
-  return control ? Array.from(control.querySelectorAll('button')) : []
+  return control
+    ? Array.from(control.querySelectorAll('button:not([data-testid="setting-hint"])'))
+    : []
 }
 
 describe('banner lifetime control', () => {
@@ -326,6 +339,10 @@ describe('banner lifetime control', () => {
 
     const labels = bannerTimeoutButtons().map((b) => b.textContent)
     expect(labels).toEqual(['Default', '10s', '30s', '1m', 'Never'])
+    // The “Never” caveat sentence trails its own "?" affordance with the
+    // full rationale (silent drops of expired banners).
+    const control = container.querySelector('[data-testid="banner-timeout-control"]')
+    expect(control?.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
   })
 
   it('persists the chosen lifetime, including "Never" (0)', async () => {
@@ -532,5 +549,57 @@ describe('SystemNotificationSettings web transport', () => {
     expect(hintText()).toContain('blocked for this site')
     expect(testButton()).toBeNull()
     expect(logSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('SystemNotificationSettings settings search', () => {
+  // The modal's provider flags: no unit on this block is gated, so the plain
+  // values keep the corpus fully available.
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+
+  // The banner-lifetime control is Linux-only (isLinuxHost reads
+  // navigator.platform), so pin the platform for this suite exactly like
+  // the "banner lifetime control" describe above.
+  const originalPlatform = navigator.platform
+  beforeEach(() => {
+    Object.defineProperty(navigator, 'platform', {
+      configurable: true,
+      value: 'Linux x86_64',
+    })
+  })
+  afterEach(() => {
+    Object.defineProperty(navigator, 'platform', {
+      configurable: true,
+      value: originalPlatform,
+    })
+  })
+
+  /** Render the section inside the settings search provider, as the modal does. */
+  async function renderInSearch(query: string) {
+    await act(async () => {
+      root.render(
+        <SettingsSearchProvider query={query} units={SETTINGS_SEARCH_UNITS} flags={FLAGS}>
+          <SystemNotificationSettings />
+        </SettingsSearchProvider>,
+      )
+    })
+    await flush()
+  }
+
+  it('the banner-lifetime sub-row follows the block unit: hidden for a non-matching query', async () => {
+    await renderInSearch('zzzzz')
+
+    expect(container.querySelector('[data-testid="banner-timeout-control"]')).toBeNull()
+    // The section's own header/toggle carry no finer corpus unit, so they
+    // stay — the modal-level gate is what hides the whole block when the
+    // query reaches nothing on the General tab.
+    expect(container.textContent).toContain('System Notifications')
+  })
+
+  it('an empty query renders the original full section', async () => {
+    await renderInSearch('')
+
+    expect(container.querySelector('[data-testid="banner-timeout-control"]')).not.toBeNull()
+    expect(container.textContent).toContain('System Notifications')
   })
 })

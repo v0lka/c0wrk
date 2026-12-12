@@ -3,6 +3,8 @@ import { ScrollText } from 'lucide-react'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { getLogLevel, setLogLevel as apiSetLogLevel } from '@/api/config'
 import { logger } from '@/lib/logger'
+import { HighlightedText } from './search/HighlightedText'
+import { GENERAL_LOG_LEVEL_UNIT } from './search/settingsSearchUnits'
 
 type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR'
 
@@ -44,7 +46,9 @@ export function LogLevelSelector() {
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <ScrollText className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium">Log Level</span>
+        <span className="text-sm font-medium">
+          <HighlightedText text={GENERAL_LOG_LEVEL_UNIT.title} />
+        </span>
       </div>
       {/* Radio semantics and the primitive's own compact, content-width track —
           no `fullWidth`/`flex-1`, which stretched the segments and was the

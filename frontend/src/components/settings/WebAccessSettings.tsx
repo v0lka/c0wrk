@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, MonitorSmartphone } from 'lucide-react'
+import { AlertTriangle, FlaskConical, MonitorSmartphone } from 'lucide-react'
 import { getWebAccessInfo, setWebAccessEnabled, type WebAccessInfo } from '@/api/webAccess'
 import { logger } from '@/lib/logger'
 import { Toggle } from './ModelProfilesControls'
+import { HighlightedText } from './search/HighlightedText'
+import { GENERAL_WEB_ACCESS_UNIT } from './search/settingsSearchUnits'
+import { useSettingsSearch } from './search/SettingsSearchContext'
 import { WebAccessAddressSettings } from './WebAccessAddressSettings'
 import { WebAccessTokenSettings } from './WebAccessTokenSettings'
 import { WebAccessTLSSettings } from './WebAccessTLSSettings'
@@ -29,6 +32,13 @@ import { WebAccessTLSSettings } from './WebAccessTLSSettings'
  */
 
 export function WebAccessSettings({ onConfigChanged }: { onConfigChanged?: () => void }) {
+  // Settings search: the corpus indexes this whole section as a single unit
+  // (general:web-access), so the address/TLS/token sub-blocks follow the
+  // block's match, intersecting with their own functional visibility (the
+  // info RPC answered; the token block additionally needs a live token).
+  // Outside the modal's search provider the predicate is a constant true,
+  // so a bare render is unchanged.
+  const { matchesUnit } = useSettingsSearch()
   // null until the RPC answers — the toggle stays disabled rather than
   // showing a guessed state.
   const [info, setInfo] = useState<WebAccessInfo | null>(null)
@@ -93,24 +103,39 @@ export function WebAccessSettings({ onConfigChanged }: { onConfigChanged?: () =>
     <div className="flex flex-col gap-2" data-testid="web-access-settings">
       <div className="flex items-center gap-2">
         <MonitorSmartphone className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium">Web Access</span>
+        <span className="text-sm font-medium">
+          <HighlightedText text={GENERAL_WEB_ACCESS_UNIT.title} />
+        </span>
+        {/* Experimental-surface marker: the block is gated on the General
+            tab's master experimental switch (a compound gate with the
+            section's own web_access.enabled). Superscript-styled — small,
+            raised, theme green — so it reads as an annotation on the title,
+            not a block icon. */}
+        <FlaskConical className="h-3 w-3 -ml-1.5 self-start text-success" />
       </div>
       <Toggle
         checked={info?.enabled ?? false}
         onChange={(next) => void handleToggle(next)}
         disabled={info === null || saving}
         label={info?.enabled ? 'Enabled' : 'Disabled'}
-        description="Serve this app's UI to a browser from a local HTTP or HTTPS sidecar (loopback by default). The browser session sees the same chats, projects and tools as the desktop window."
+        description={GENERAL_WEB_ACCESS_UNIT.description}
+        hint="The browser session mirrors the desktop window — same chats, projects and tools, so a signed-in tab has full control of the app. The listener binds to loopback by default; the Address & port field can pin another bind. The block is additionally gated by the Experimental Features master switch, and this toggle applies immediately — it starts or stops the sidecar without an app restart."
       />
       <p className="text-xs text-muted-foreground" data-testid="web-access-status">
         {statusLine}
       </p>
 
-      {info !== null && <WebAccessAddressSettings info={info} onInfo={setInfo} onConfigChanged={onConfigChanged} />}
+      {info !== null && matchesUnit(GENERAL_WEB_ACCESS_UNIT.id) && (
+        <WebAccessAddressSettings info={info} onInfo={setInfo} onConfigChanged={onConfigChanged} />
+      )}
 
-      {info !== null && <WebAccessTLSSettings info={info} onInfo={setInfo} onConfigChanged={onConfigChanged} />}
+      {info !== null && matchesUnit(GENERAL_WEB_ACCESS_UNIT.id) && (
+        <WebAccessTLSSettings info={info} onInfo={setInfo} onConfigChanged={onConfigChanged} />
+      )}
 
-      {info !== null && info.token !== '' && <WebAccessTokenSettings info={info} onInfo={setInfo} />}
+      {info !== null && info.token !== '' && matchesUnit(GENERAL_WEB_ACCESS_UNIT.id) && (
+        <WebAccessTokenSettings info={info} onInfo={setInfo} />
+      )}
 
       {info?.enabled && info.bindIsLoopback && (
         <div

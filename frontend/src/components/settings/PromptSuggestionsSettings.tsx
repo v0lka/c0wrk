@@ -4,6 +4,8 @@ import { getConfig } from '@/api/config'
 import { setPromptSuggestionsEnabled } from '@/api/suggestions'
 import { logger } from '@/lib/logger'
 import { Toggle } from './ModelProfilesControls'
+import { HighlightedText } from './search/HighlightedText'
+import { GENERAL_PROMPT_SUGGESTIONS_UNIT } from './search/settingsSearchUnits'
 
 /**
  * General-tab control for the prompt-suggestions master gate (ADR-088),
@@ -61,14 +63,17 @@ export function PromptSuggestionsSettings() {
     <div className="flex flex-col gap-2" data-testid="prompt-suggestions-settings">
       <div className="flex items-center gap-2">
         <Sparkles className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium">Prompt Suggestions</span>
+        <span className="text-sm font-medium">
+          <HighlightedText text={GENERAL_PROMPT_SUGGESTIONS_UNIT.title} />
+        </span>
       </div>
       <Toggle
         checked={enabled ?? false}
         onChange={(next) => void handleChange(next)}
         disabled={enabled === null || saving}
         label={enabled === false ? 'Disabled' : 'Enabled'}
-        description="Suggest follow-up prompts in the chat input after a task finishes (navigate with ↑/↓, insert with →). When disabled, no suggestions are generated; the change applies immediately."
+        description={GENERAL_PROMPT_SUGGESTIONS_UNIT.description}
+        hint="After a task finishes (fully or partially), the backend generates suggested next prompts offered in the chat input — navigate with ↑/↓, insert with →. Disabling stops generation entirely (zero LLM calls) and never affects the chat itself; the change persists and applies immediately. On by default."
       />
     </div>
   )

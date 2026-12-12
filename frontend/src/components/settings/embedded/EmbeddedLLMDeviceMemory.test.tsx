@@ -107,6 +107,20 @@ describe('EmbeddedLLMDeviceMemory', () => {
     expect(container.textContent).toContain('measured')
   })
 
+  it('trails the live-view digest with the "?" affordance', async () => {
+    mocks.probeEmbeddedLLMDevices.mockResolvedValue(snapshot(8000))
+
+    await render(<EmbeddedLLMDeviceMemory installed />)
+    await flush()
+
+    const panel = q('embedded-llm-device-memory-panel')
+    // The visible line is the one-sentence digest; the total-capacity
+    // explanation and the install-record pointer moved behind the "?".
+    expect(panel?.textContent).toContain("A live view, not the plan's input")
+    expect(panel?.textContent).not.toContain('price total capacity')
+    expect(panel?.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+  })
+
   it('re-renders when the store snapshot is replaced (the event-driven update)', async () => {
     mocks.probeEmbeddedLLMDevices.mockResolvedValue(snapshot(8000))
     await render(<EmbeddedLLMDeviceMemory installed />)

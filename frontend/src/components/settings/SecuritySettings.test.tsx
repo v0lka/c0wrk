@@ -55,6 +55,9 @@ vi.mock('@/api/gitConfigRisk', () => ({
 import { SecuritySettings } from './SecuritySettings'
 import { getSecuritySettings } from '@/api/config'
 import type { SecuritySettingsResponse, SilentModeSettings } from '@/types/models'
+import { SettingsSearchProvider } from './search/SettingsSearchContext'
+import { SETTINGS_SEARCH_UNITS } from './search/settingsSearchUnits'
+import type { SettingsSearchFlags } from '@/lib/settingsSearch'
 
 // Radix dropdown-menu popper positioning (autoUpdate) observes elements with
 // ResizeObserver, which jsdom does not provide.
@@ -198,6 +201,40 @@ describe('SecuritySettings — group schema', () => {
     expect(payload.autonomy_mode).toBe('standard')
   })
 
+  it('de-verboses each setting description to one sentence trailing the "?" affordance', async () => {
+    await render()
+    const text = container.textContent ?? ''
+
+    // The paragraph carrying `snippet` (its textContent is the one-line
+    // digest — the affordance button renders no text) and its trailing "?"
+    // affordance (the Radix tooltip is not opened here; SettingHint.test.tsx
+    // owns the hover plumbing).
+    const hintAfter = (snippet: string): Element | null => {
+      const p = Array.from(container.querySelectorAll('p')).find((el) =>
+        (el.textContent ?? '').includes(snippet),
+      )
+      return p?.querySelector('button[data-testid="setting-hint"]') ?? null
+    }
+
+    // Trusted repositories: the one-line digest is visible, the
+    // removal/drift semantics ride the affordance.
+    expect(text).toContain('Repositories whose git-config warning you dismissed with “Trust this repo”')
+    expect(text).not.toContain('Removing an entry re-enables the warning.')
+    expect(hintAfter('Repositories whose git-config warning')).not.toBeNull()
+    // Hardened repositories.
+    expect(text).toContain('Repositories you marked “Harden” on the git-config warning')
+    expect(text).not.toContain('never become raw-git eligible')
+    expect(hintAfter('Repositories you marked “Harden”')).not.toBeNull()
+    // Auto-approve workspace writes.
+    expect(text).toContain('File write tools skip confirmation inside the session roots')
+    expect(text).not.toContain('write_file, edit_file, delete_file, delete_directory, create_directory')
+    expect(hintAfter('File write tools skip confirmation')).not.toBeNull()
+    // The policy footer keeps only its first sentence inline.
+    expect(text).toContain('Policies apply to entire groups, not individual tools')
+    expect(text).not.toContain('requires manual approval per call')
+    expect(hintAfter('Policies apply to entire groups')).not.toBeNull()
+  })
+
   it('a failed save surfaces the backend error and reverts the UI to the enforced settings', async () => {
     updateSecuritySettingsMock.mockRejectedValueOnce(
       new Error('security group "execute" blocklist pattern "(" does not compile'),
@@ -303,10 +340,13 @@ describe('SecuritySettings — autonomy mode', () => {
     expect(autonomyButton('standard')?.getAttribute('aria-checked')).toBe('true')
     expect(autonomyButton('assisted')?.getAttribute('aria-checked')).toBe('false')
 
-    // The selected mode's description is shown and states the terminal
-    // difference honestly.
+    // The selected mode's one-line digest is shown and states the terminal
+    // difference honestly; the full explanation rides the trailing "?"
+    // affordance (the Radix tooltip itself is covered by SettingHint.test.tsx
+    // and is NOT opened here).
     const description = container.querySelector('[data-testid="autonomy-mode-description"]')
-    expect(description?.textContent).toContain('Every gated decision stops at your terminal')
+    expect(description?.textContent).toContain('Every gated decision waits for you')
+    expect(description?.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
   })
 
   it('has no Smart Approve control anywhere (the flag is gone, not just unchecked)', async () => {
@@ -377,6 +417,18 @@ describe('SecuritySettings — autonomy mode', () => {
     // The autonomy warning states the risk inside the policy card.
     const warning = container.querySelector('[data-testid="silent-mode-warning"]')
     expect(warning?.textContent).toContain('Autonomy warning')
+
+    // Each sub-policy's visible text is the one-line digest (the verbose
+    // lib copy no longer renders inline) and trails the "?" affordance; the
+    // full mode semantics live in its tooltip (not opened here — hover
+    // plumbing is SettingHint.test.tsx's domain).
+    const subpolicies = container.querySelector('[data-testid="silent-mode-subpolicies"]')
+    expect(subpolicies?.textContent).toContain('How a tool-confirmation card resolves')
+    expect(subpolicies?.textContent).toContain('How a fail-closed judge CONFIRM resolves')
+    expect(subpolicies?.textContent).toContain('How step-limit exhaustion resolves')
+    expect(subpolicies?.textContent).toContain('Whether the ask_user tool stays available')
+    expect(subpolicies?.textContent).not.toContain('Refines only the judge terminal')
+    expect(subpolicies?.querySelectorAll('button[data-testid="setting-hint"]')).toHaveLength(4)
 
     expect(lastPayload().autonomy_mode).toBe('silent')
     expect(lastPayload().silent_mode).toEqual({
@@ -633,6 +685,92 @@ describe('SecuritySettings — user confirmations gating', () => {
       step_limit: { mode: 'auto' },
       ask_user: { mode: 'disable' },
     })
+  })
+})
+
+describe('SecuritySettings settings search', () => {
+  // The modal's provider flags: the silent-mode-policies unit is gated on
+  // autonomyModeSilent, mirroring the card's own render guard, so each
+  // test's flags follow its mocked autonomy mode.
+  const STANDARD_FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+  const SILENT_FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+
+  /** Render the tab inside the settings search provider, as the modal does. */
+  const renderInSearch = (query: string, flags: SettingsSearchFlags = STANDARD_FLAGS) =>
+    act(async () => {
+      await root.render(
+        <SettingsSearchProvider query={query} units={SETTINGS_SEARCH_UNITS} flags={flags}>
+          <SecuritySettings />
+        </SettingsSearchProvider>,
+      )
+    })
+
+  it('"silent" leaves only the Silent mode card (the autonomy mode is Silent)', async () => {
+    vi.mocked(getSecuritySettings).mockResolvedValueOnce(
+      securityResponse({ autonomy_mode: 'silent' }),
+    )
+    await renderInSearch('silent', SILENT_FLAGS)
+
+    // The silent-mode sub-policy card survives…
+    expect(container.querySelector('[data-testid="silent-mode-subpolicies"]')).not.toBeNull()
+    // …while every other card is filtered out: the two repository cards, the
+    // auto-approve toggle, the autonomy-mode control, the seven group cards,
+    // and the shell-execution override.
+    const text = container.textContent ?? ''
+    expect(text).not.toContain('Trusted repositories')
+    expect(text).not.toContain('Hardened repositories')
+    expect(text).not.toContain('Auto-approve writes in workspace')
+    expect(container.querySelector('[data-testid="autonomy-mode-card"]')).toBeNull()
+    expect(text).not.toContain('Local Read')
+    expect(text).not.toContain('Remote Write')
+    expect(container.querySelector('[data-testid="shell-exec-card"]')).toBeNull()
+  })
+
+  it('"silent" in standard mode reaches no unit, so nothing renders', async () => {
+    // The default mock reports the standard autonomy mode; the corpus gate
+    // and the card's render guard agree, so the query matches no unit at
+    // all and every block is filtered out — the modal's "No settings match"
+    // empty state replaces the tab instead of a blank Security tab.
+    await renderInSearch('silent')
+
+    const text = container.textContent ?? ''
+    expect(container.querySelector('[data-testid="silent-mode-subpolicies"]')).toBeNull()
+    expect(text).not.toContain('Trusted repositories')
+    expect(text).not.toContain('Auto-approve writes in workspace')
+    expect(container.querySelector('[data-testid="autonomy-mode-card"]')).toBeNull()
+    expect(text).not.toContain('Local Read')
+    expect(text).not.toContain('Remote Write')
+    expect(container.querySelector('[data-testid="shell-exec-card"]')).toBeNull()
+  })
+
+  it('"shell" keeps the Execute group card together with the Shell execution override that follows it', async () => {
+    await renderInSearch('shell')
+
+    // The query reaches the execute unit ("Shell command execution") and the
+    // shell-execution unit, and nothing else.
+    const text = container.textContent ?? ''
+    expect(text).toContain('Execute')
+    expect(container.querySelector('[data-testid="shell-exec-card"]')).not.toBeNull()
+    expect(text).not.toContain('Local Read')
+    expect(text).not.toContain('Remote Write')
+    expect(text).not.toContain('Trusted repositories')
+    expect(container.querySelector('[data-testid="autonomy-mode-card"]')).toBeNull()
+  })
+
+  it('an empty query renders the original full tab', async () => {
+    await renderInSearch('')
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('Trusted repositories')
+    expect(text).toContain('Hardened repositories')
+    expect(text).toContain('Auto-approve writes in workspace')
+    expect(container.querySelector('[data-testid="autonomy-mode-card"]')).not.toBeNull()
+    expect(text).toContain('Local Read')
+    expect(text).toContain('Remote Write')
+    expect(container.querySelector('[data-testid="shell-exec-card"]')).not.toBeNull()
+    // The silent-mode card stays functionally hidden: the autonomy mode is
+    // standard in the default mock, and search does not replace that.
+    expect(container.querySelector('[data-testid="silent-mode-subpolicies"]')).toBeNull()
   })
 })
 

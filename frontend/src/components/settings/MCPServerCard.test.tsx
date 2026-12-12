@@ -162,12 +162,12 @@ describe('MCPServerCard', () => {
   })
 
   it.each([
-    ['chat', 'auto', 'Chat sessions: always available.'] as const,
-    ['chat', 'manual', 'Chat sessions: held back until a /name mention enables it for the task.'] as const,
-    ['chat', 'disabled', 'Chat sessions: never advertised — the other context is unaffected.'] as const,
-    ['code', 'auto', 'Code sessions: always available.'] as const,
-    ['code', 'manual', 'Code sessions: held back until a /name mention enables it for the task.'] as const,
-    ['code', 'disabled', 'Code sessions: never advertised — the other context is unaffected.'] as const,
+    ['chat', 'auto', 'Chat sessions: always available'] as const,
+    ['chat', 'manual', 'Chat sessions: held back until a /name mention enables it for the task'] as const,
+    ['chat', 'disabled', 'Chat sessions: never advertised — the other context is unaffected'] as const,
+    ['code', 'auto', 'Code sessions: always available'] as const,
+    ['code', 'manual', 'Code sessions: held back until a /name mention enables it for the task'] as const,
+    ['code', 'disabled', 'Code sessions: never advertised — the other context is unaffected'] as const,
   ])('shows the %s selector in %s mode with its per-session-type explanation beside Edit/Delete', (context, mode, explanation) => {
     setup({ name: 'srv', transport: 'http', connected: false, starting: false, tool_count: 0, tools: [] }, true, context === 'chat' ? { chatMode: mode } : { codeMode: mode })
     const triggerEl = trigger(context)
@@ -184,6 +184,11 @@ describe('MCPServerCard', () => {
     expect(cardBody.textContent).toContain('Edit')
     expect(cardBody.textContent).toContain('Delete')
     expect(cardBody.textContent).toContain(explanation)
+    // Each per-context explanation line trails the "?" affordance carrying
+    // the mode's full activation semantics (auto posture, mention grammar,
+    // both-disabled rule). The Radix tooltip stays closed here — its hover
+    // plumbing is SettingHint.test.tsx's domain.
+    expect(cardBody.querySelectorAll('button[data-testid="setting-hint"]')).toHaveLength(2)
     // The selector is context-labeled, so the two never read identically.
     expect(trigger(context === 'chat' ? 'code' : 'chat')).toBeDefined()
     teardown()
@@ -201,7 +206,13 @@ describe('MCPServerCard', () => {
     }
     expect(onChatModeChange).not.toHaveBeenCalled()
     expect(onCodeModeChange).not.toHaveBeenCalled()
-    expect(Array.from(container.querySelectorAll('button')).every((button) => button.disabled)).toBe(true)
+    // Every MUTATING control is disabled; the "?" affordances are pure
+    // tooltip triggers — they mutate nothing, so they stay enabled.
+    expect(
+      Array.from(container.querySelectorAll('button'))
+        .filter((button) => button.dataset.testid !== 'setting-hint')
+        .every((button) => button.disabled),
+    ).toBe(true)
     teardown()
   })
 

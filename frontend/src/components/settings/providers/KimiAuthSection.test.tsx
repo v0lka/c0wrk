@@ -77,6 +77,21 @@ describe('KimiAuthSection', () => {
     expect(container.querySelector('button[aria-label="Kimi region"]')).toBeNull()
   })
 
+  // The mode description is de-verbosed: the oauth branch is one laconic
+  // sentence trailed by the "?" affordance (keychain / region-endpoint
+  // semantics in the tooltip); the api_key branch stays a plain line.
+  it('trails the oauth mode description with the "?" affordance, none in api_key mode', async () => {
+    renderSection('oauth')
+    await settleStatus()
+    expect(container.textContent).toContain('Requests authenticate with your Kimi subscription')
+    expect(container.querySelectorAll('button[data-testid="setting-hint"]')).toHaveLength(1)
+
+    renderSection('api_key')
+    await settleStatus()
+    expect(container.textContent).toContain('Requests authenticate with the static API key below.')
+    expect(container.querySelectorAll('button[data-testid="setting-hint"]')).toHaveLength(0)
+  })
+
   it('flushes the region save before starting sign-in', async () => {
     const calls: string[] = []
     const beforeSignIn = vi.fn().mockImplementation(async () => { calls.push('flush') })

@@ -15,6 +15,9 @@ vi.mock('@/api/config', () => ({
 
 import { ProxySettings } from './ProxySettings'
 import { useProxyDraftStore } from '@/stores/proxyDraftStore'
+import { SettingsSearchProvider } from './search/SettingsSearchContext'
+import { SETTINGS_SEARCH_UNITS } from './search/settingsSearchUnits'
+import type { SettingsSearchFlags } from '@/lib/settingsSearch'
 
 let container: HTMLDivElement
 let root: Root
@@ -133,5 +136,83 @@ describe('ProxySettings → proxyDraftStore', () => {
 
     typeInto(urlInput(), 'http://proxy.lan:3128')
     expect(useProxyDraftStore.getState().active).toBe(true)
+  })
+
+  // The bypass-list description is de-verbosed: the always-visible text is
+  // the one-line digest; the wildcard/defaults explanation lives behind the
+  // "?" affordance (the tooltip itself is not opened here — hover plumbing
+  // is SettingHint.test.tsx's domain).
+  it('renders the bypass digest with the hint affordance, not the inline details', async () => {
+    await renderProxySettings({ enabled: true, url: 'http://proxy.lan:3128', bypass_list: ['localhost'], tls_cert_dir: '' })
+    expect(container.textContent).toContain('Comma-separated hosts that bypass the proxy')
+    expect(container.textContent).not.toContain('Supports wildcards')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+  })
+})
+
+describe('ProxySettings settings search', () => {
+  // The modal's provider flags: neither gate applies to the proxy units, so
+  // the plain values keep the corpus fully available.
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+
+  /** Render the form inside the settings search provider, as the modal does. */
+  async function renderInSearch(query: string, proxy: ProxyPayload) {
+    spies.getConfig.mockResolvedValue({ proxy })
+    await act(async () => {
+      root.render(
+        <SettingsSearchProvider query={query} units={SETTINGS_SEARCH_UNITS} flags={FLAGS}>
+          <ProxySettings />
+        </SettingsSearchProvider>,
+      )
+    })
+  }
+
+  const ENABLED_PROXY: ProxyPayload = {
+    enabled: true,
+    url: 'http://proxy.lan:3128',
+    bypass_list: ['localhost'],
+    tls_cert_dir: '',
+  }
+
+  it('"bypass" leaves only the Bypass List row of an enabled proxy', async () => {
+    await renderInSearch('bypass', ENABLED_PROXY)
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('Bypass List')
+    // Every other row is filtered out: the master toggle and the two
+    // sibling detail rows.
+    expect(text).not.toContain('Use proxy')
+    expect(text).not.toContain('Proxy URL')
+    expect(text).not.toContain('TLS Certificate Directory')
+  })
+
+  it('a query cannot lift a row past its functional visibility: "bypass" on a disabled proxy renders no rows', async () => {
+    await renderInSearch('bypass', { ...ENABLED_PROXY, enabled: false })
+
+    // The bypass row stays under config.enabled — the search gate
+    // intersects, it does not replace.
+    const text = container.textContent ?? ''
+    expect(text).not.toContain('Bypass List')
+    expect(text).not.toContain('Use proxy')
+  })
+
+  it('a query reaching nothing hides every row', async () => {
+    await renderInSearch('zzzzz', ENABLED_PROXY)
+
+    const text = container.textContent ?? ''
+    expect(text).not.toContain('Use proxy')
+    expect(text).not.toContain('Bypass List')
+    expect(text).not.toContain('Proxy URL')
+    expect(text).not.toContain('TLS Certificate Directory')
+  })
+
+  it('an empty query renders the original full form', async () => {
+    await renderInSearch('', ENABLED_PROXY)
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('Use proxy')
+    expect(text).toContain('Proxy URL')
+    expect(text).toContain('Bypass List')
+    expect(text).toContain('TLS Certificate Directory')
   })
 })

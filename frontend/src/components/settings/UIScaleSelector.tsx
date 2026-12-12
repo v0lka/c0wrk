@@ -2,6 +2,8 @@ import { useCallback } from 'react'
 import { ZoomIn } from 'lucide-react'
 import { EditableCombobox } from '@/components/ui/EditableCombobox'
 import { useUiScaleStore, UI_SCALE_MIN, UI_SCALE_MAX } from '@/stores/uiScaleStore'
+import { HighlightedText } from './search/HighlightedText'
+import { APPEARANCE_UI_SCALE_UNIT } from './search/settingsSearchUnits'
 
 /** Preset scale choices offered in the dropdown, in percent. */
 const UI_SCALE_PRESETS = [70, 80, 90, 100, 110, 125, 150, 175, 200] as const
@@ -28,7 +30,9 @@ export function UIScaleSelector() {
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <ZoomIn className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium">UI Scale</span>
+        <span className="text-sm font-medium">
+          <HighlightedText text={APPEARANCE_UI_SCALE_UNIT.title} />
+        </span>
       </div>
       {/*
         The field wrapper carries no sizing of its own, so the block stacks

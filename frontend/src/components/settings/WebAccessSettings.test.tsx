@@ -2,6 +2,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { SettingsSearchProvider } from './search/SettingsSearchContext'
+import { SETTINGS_SEARCH_UNITS } from './search/settingsSearchUnits'
+import type { SettingsSearchFlags } from '@/lib/settingsSearch'
 
 // Spies created via vi.hoisted so they exist before vi.mock factories run.
 const mocks = vi.hoisted(() => ({
@@ -180,6 +183,27 @@ describe('WebAccessSettings', () => {
     expect(toggleInput().checked).toBe(false)
     expect(container.textContent).toContain('Web Access')
     expect(container.textContent).toContain('Disabled')
+    // De-verbosed toggle: the always-visible description is one laconic
+    // sentence; the full explanation sits behind the "?" affordance. The
+    // Radix tooltip is NOT opened here — SettingHint.test.tsx owns the hover
+    // plumbing.
+    expect(container.textContent).toContain(
+      "Serve this app's UI to a browser from a local sidecar",
+    )
+    expect(container.textContent).not.toContain('same chats, projects and tools')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    // The experimental-surface marker: the header row carries the flask glyph
+    // next to the title (the block is gated on the General tab's master
+    // experimental switch). It is a superscript annotation — small, raised,
+    // theme green — not a block icon.
+    const title = Array.from(container.querySelectorAll('span')).find(
+      (s) => s.textContent === 'Web Access',
+    )
+    const flask = title!.parentElement!.querySelector('svg.lucide-flask-conical')
+    expect(flask).not.toBeNull()
+    expect(flask!.getAttribute('class')).toContain('text-success')
+    expect(flask!.getAttribute('class')).toContain('h-3 w-3')
+    expect(flask!.getAttribute('class')).toContain('self-start')
     // The single field displays the persisted pin (auto port = no port in
     // the shape); nothing to copy while the sidecar is off.
     expect(addressInput().value).toBe('http://127.0.0.1')
@@ -799,5 +823,44 @@ describe('WebAccessSettings config warning banner refresh (ADR-102)', () => {
     await flush()
     expect(mocks.setWebAccessTLS).toHaveBeenCalledWith(true, '', '')
     expect(onConfigChanged).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('WebAccessSettings settings search', () => {
+  // The modal's provider flags: the web-access unit's own gates are handled
+  // by the corpus (experimental on, desktop transport), so plain values here
+  // keep the unit reachable inside the provider.
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+
+  /** Render the section inside the settings search provider, as the modal does. */
+  async function renderInSearch(query: string) {
+    mocks.getWebAccessInfo.mockResolvedValue(runningInfo)
+    await act(async () => {
+      root.render(
+        <SettingsSearchProvider query={query} units={SETTINGS_SEARCH_UNITS} flags={FLAGS}>
+          <WebAccessSettings />
+        </SettingsSearchProvider>,
+      )
+    })
+    await act(async () => {})
+  }
+
+  it('the address/TLS sub-blocks follow the block unit: hidden for a non-matching query', async () => {
+    await renderInSearch('zzzzz')
+
+    expect(container.querySelector('[data-testid="web-access-address-block"]')).toBeNull()
+    expect(container.querySelector('[data-testid="web-access-tls-block"]')).toBeNull()
+    // The section's own toggle/status carry no finer corpus unit, so they
+    // stay — the modal-level gate is what hides the whole block when the
+    // query reaches nothing on the General tab.
+    expect(container.querySelector('[data-testid="web-access-settings"]')).not.toBeNull()
+    expect(container.textContent).toContain('Web Access')
+  })
+
+  it('an empty query renders the original full section', async () => {
+    await renderInSearch('')
+
+    expect(container.querySelector('[data-testid="web-access-address-block"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="web-access-tls-block"]')).not.toBeNull()
   })
 })

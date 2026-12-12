@@ -11,6 +11,8 @@ import { ChevronDown, Palette, Plus } from 'lucide-react'
 import { deleteTheme, pickAndImportThemes } from '@/api/themes'
 import { emit, isWebTransport } from '@/api/runtime'
 import { ThemeMenuItem, ThemeTypeIcon, type ThemeRow } from './ThemeMenuItem'
+import { HighlightedText } from './search/HighlightedText'
+import { APPEARANCE_THEME_UNIT } from './search/settingsSearchUnits'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -111,7 +113,9 @@ export function ThemeSelector() {
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <Palette className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium">Theme</span>
+        <span className="text-sm font-medium">
+          <HighlightedText text={APPEARANCE_THEME_UNIT.title} />
+        </span>
       </div>
       <div className="flex items-center gap-1">
         <DropdownMenu open={open} onOpenChange={setOpen}>

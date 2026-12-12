@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Combobox } from '@/components/ui/combobox'
 import type { GroupPolicy, ToolInfo } from '@/types/models'
 import { EXECUTE_GROUP, GROUP_META, POLICY_OPTIONS } from '@/lib/securityGroups'
+import { HighlightedText } from './search/HighlightedText'
 
 interface SecurityGroupCardProps {
   group: string
@@ -36,9 +37,9 @@ export function SecurityGroupCard({
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex flex-col gap-0.5 min-w-0">
           <span className="text-sm font-medium">
-            {meta.title} <span className="font-mono text-xs text-muted-foreground">({group})</span>
+            <HighlightedText text={meta.title} /> <span className="font-mono text-xs text-muted-foreground">({group})</span>
           </span>
-          <span className="text-xs text-muted-foreground">{meta.description}</span>
+          <span className="text-xs text-muted-foreground"><HighlightedText text={meta.description} /></span>
         </div>
         <Combobox
           ariaLabel={`${meta.title} policy`}

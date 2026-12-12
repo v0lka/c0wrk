@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { SettingsSearchProvider } from './search/SettingsSearchContext'
+import { SETTINGS_SEARCH_UNITS } from './search/settingsSearchUnits'
+import type { SettingsSearchFlags } from '@/lib/settingsSearch'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
@@ -35,6 +38,7 @@ vi.stubGlobal(
 import { TooltipProvider, TOOLTIP_DELAY_MS } from '@/components/ui/tooltip'
 import type { ModelProfilesResponse, ModelProfileValues } from '@/types/models'
 import { ModelProfilesSettings } from './ModelProfilesSettings'
+import { useModelProfilesGateStore } from '@/stores/modelProfilesGateStore'
 
 const builtinTools = [
   { name: 'ask_user', description: 'ask the user a question' },
@@ -157,6 +161,19 @@ const render = () =>
 
 const field = (label: string) => container.querySelector(`input[data-field="${label}"]`) as HTMLInputElement | null
 
+/**
+ * The "?" affordance of the description paragraph containing `snippet` — the
+ * de-verbose pattern keeps one laconic sentence visible and moves the full
+ * explanation behind this icon (SettingHint; the Radix tooltip itself is
+ * covered by SettingHint.test.tsx and is NOT opened here).
+ */
+const hintInParagraphContaining = (snippet: string) => {
+  const p = Array.from(container.querySelectorAll('p')).find((el) =>
+    el.textContent?.includes(snippet),
+  )
+  return p?.querySelector('button[data-testid="setting-hint"]') ?? null
+}
+
 const setField = (input: HTMLInputElement, value: string) =>
   act(async () => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
@@ -190,6 +207,8 @@ describe('ModelProfilesSettings — sampling inherit semantics', () => {
     expect(temp?.value).toBe('')
     expect(temp?.placeholder).toBe('vendor default')
     expect(container.textContent).toContain('Empty fields inherit the vendor preset')
+    // The one-line digest carries the "?" affordance with the full semantics.
+    expect(hintInParagraphContaining('Empty fields inherit the vendor preset')).not.toBeNull()
   })
 
   it('shows explicit values and sends them through on commit', async () => {
@@ -284,6 +303,8 @@ describe('ModelProfilesSettings — context section', () => {
     expect(field('Trigger percent')?.value).toBe('80')
     expect(field('Tool output keep N')?.value).toBe('2')
     expect(field('Output token reserve')?.value).toBe('8192')
+    // The visible digest is one sentence; the details live behind the "?" icon.
+    expect(hintInParagraphContaining('compact sooner')).not.toBeNull()
 
     await setField(field('Keep last')!, '4')
     await blur(field('Keep last')!)
@@ -337,10 +358,12 @@ describe('ModelProfilesSettings — essential tools static selection & locked to
   it('documents the static selection and renders protected tools as locked', async () => {
     await render()
     const text = container.textContent ?? ''
-    // The assigned set is the selection + system + all MCP; no budget copy.
-    expect(text).toContain("every connected MCP server's tools")
+    // The one-line digest names the assigned set; the MCP/protected/guarantee
+    // details live behind the "?" affordance (not in the visible text).
+    expect(text).toContain("plus every MCP server's tools")
     expect(text).not.toContain('router-matched')
     expect(text).not.toContain('never trimmed')
+    expect(hintInParagraphContaining("plus every MCP server's tools")).not.toBeNull()
 
     // Protected tools render as locked chips: no remove button, lock glyph.
     const lockedChip = chipFor('finish')
@@ -385,7 +408,9 @@ describe('ModelProfilesSettings — wait tools knob', () => {
     expect(toggle?.disabled).toBe(false)
     const text = container.textContent ?? ''
     for (const name of ['wait', 'wait_for_one', 'wait_for_all']) expect(text).toContain(name)
-    expect(text).toContain('even when the tool subset above is off')
+    // The master-gating details ("applies with the narrowing off", pin
+    // override) moved behind the "?" affordance with the de-verbose pass.
+    expect(hintInParagraphContaining('Keep the waiting tools')).not.toBeNull()
 
     await act(async () => {
       toggle?.click()
@@ -546,5 +571,90 @@ describe('ModelProfilesSettings — inline validation errors', () => {
     // Config was reloaded from the backend (reverted).
     expect(getModelProfilesMock).toHaveBeenCalledTimes(2)
     expect(field('Keep last')?.value).toBe('6')
+  })
+})
+
+describe('ModelProfilesSettings settings search', () => {
+  // The modal's provider flags: the active-profile unit is gated on the
+  // Model Profiles master switch, and these tests render the gate-on branch
+  // (baseResponse.enabled is true), so the flag stays open to keep the
+  // picker searchable; the other flags gate no model-profiles unit.
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: true }
+
+  /** Render the tab inside the settings search provider, as the modal does. */
+  const renderInSearch = (query: string) =>
+    act(async () => {
+      await root.render(
+        <SettingsSearchProvider query={query} units={SETTINGS_SEARCH_UNITS} flags={FLAGS}>
+          <ModelProfilesSettings />
+        </SettingsSearchProvider>,
+      )
+    })
+
+  it('"predefined" leaves the Active profile block and hides the master switch', async () => {
+    await renderInSearch('predefined')
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('Active profile')
+    expect(text).not.toContain('Enable the Model Profiles profile')
+  })
+
+  it('an empty query renders the original full tab', async () => {
+    await renderInSearch('')
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('Enable the Model Profiles profile')
+    expect(text).toContain('Active profile')
+  })
+})
+
+describe('ModelProfilesSettings gate-store sync', () => {
+  // applyResp keeps the app-wide model-profiles gate store (the goal-mode
+  // gate and the settings-search corpus gate both read it) in sync with the
+  // master-switch value this tab displays — the same authoritative-read
+  // sync SecuritySettings applies to the autonomy store. Module state, so
+  // pin it before every test.
+  beforeEach(() => {
+    useModelProfilesGateStore.setState({ enabled: false })
+  })
+
+  it('syncs the store on the authoritative load', async () => {
+    await render()
+    expect(useModelProfilesGateStore.getState().enabled).toBe(true)
+  })
+
+  it('syncs the store after a confirmed master-toggle save', async () => {
+    await render()
+    expect(useModelProfilesGateStore.getState().enabled).toBe(true)
+    // The reload after the confirmed save re-reads the catalog with the
+    // switch now off — the store must follow the persisted value.
+    getModelProfilesMock.mockResolvedValue(structuredClone({ ...baseResponse, enabled: false }))
+    const toggle = toggleFor('Enable the Model Profiles profile')
+    expect(toggle).not.toBeNull()
+    await act(async () => {
+      toggle?.click()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(setModelProfilesEnabledMock).toHaveBeenLastCalledWith(false)
+    expect(useModelProfilesGateStore.getState().enabled).toBe(false)
+  })
+
+  it('keeps the store on the persisted value when the toggle save fails', async () => {
+    await render()
+    expect(useModelProfilesGateStore.getState().enabled).toBe(true)
+    setModelProfilesEnabledMock.mockRejectedValue(new Error('persist failed'))
+    const toggle = toggleFor('Enable the Model Profiles profile')
+    await act(async () => {
+      toggle?.click()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    // The failed save never reaches reload(), so no store write happens —
+    // the gate stays on the persisted (on) value.
+    expect(getModelProfilesMock).toHaveBeenCalledTimes(1)
+    expect(useModelProfilesGateStore.getState().enabled).toBe(true)
   })
 })

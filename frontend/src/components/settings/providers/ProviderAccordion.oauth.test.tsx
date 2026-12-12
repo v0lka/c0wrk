@@ -173,7 +173,10 @@ describe('ProviderAccordion oauth checklist', () => {
     expect(btn.disabled).toBe(false)
     expect(btn.title).toContain('your ChatGPT subscription')
     expect(container.textContent).toContain('Live from your ChatGPT subscription')
-    expect(container.textContent).toContain('the API key stays stored but unused')
+    // The oauth notice under the API-key field is one laconic sentence; the
+    // details ride the trailing "?" affordance's tooltip.
+    expect(container.textContent).toContain('The stored API key is unused while subscription sign-in is active')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
 
     act(() => {
       btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
@@ -205,6 +208,10 @@ describe('ProviderAccordion oauth checklist', () => {
     const btn = fetchModelsButton()
     expect(btn.disabled).toBe(true)
     expect(container.textContent).toContain('ChatGPT fallback preset (offline)')
+    // The fallback-preset source line is de-verbosed: the sign-in remediation
+    // moved into the trailing "?" affordance's tooltip.
+    expect(container.textContent).not.toContain('sign in and press Fetch models')
+    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
   })
 
   it('toggles preset models through the ordinary onToggleModel path', () => {

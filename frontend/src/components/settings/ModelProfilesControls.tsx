@@ -3,21 +3,34 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Markdown } from '@/lib/markdownConfig'
 import type { PickerOption } from '@/lib/modelProfilesTools'
+import { SettingHint } from './SettingHint'
+import { HighlightedText } from './search/HighlightedText'
 
 /**
  * Toggle switch — master / sub-toggles for the Model Profiles profile.
  * Uses the same peer-based switch styling as the security auto-approve toggle,
  * driven entirely by design tokens (no raw hex).
+ *
+ * `description` is the ONE-LINE digest of what the toggle does; `hint` (when
+ * given) is the full explanation, revealed by the "?" affordance the
+ * description then trails (see SettingHint). Splitting the two keeps the
+ * settings window laconic without losing the details. The label and the
+ * description render through HighlightedText, so while a settings search is
+ * active their matched occurrences highlight; outside the search provider —
+ * dialog portals, bare test renders — the default context renders them as
+ * plain text.
  */
 interface ToggleProps {
   checked: boolean
   onChange: (checked: boolean) => void
   label: string
   description?: string
+  /** Full hint shown by the "?" icon trailing the one-line description. */
+  hint?: string
   disabled?: boolean
 }
 
-export function Toggle({ checked, onChange, label, description, disabled }: ToggleProps) {
+export function Toggle({ checked, onChange, label, description, hint, disabled }: ToggleProps) {
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-3">
@@ -31,9 +44,16 @@ export function Toggle({ checked, onChange, label, description, disabled }: Togg
           />
           <div className="w-9 h-5 bg-muted rounded-full peer peer-checked:bg-primary transition-colors after:content-[''] after:absolute after:top-0.5 after:inset-s-0.5 after:bg-background after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full" />
         </label>
-        <span className={`text-sm font-medium ${disabled ? 'text-muted-foreground' : ''}`}>{label}</span>
+        <span className={`text-sm font-medium ${disabled ? 'text-muted-foreground' : ''}`}>
+          <HighlightedText text={label} />
+        </span>
       </div>
-      {description && <p className="text-xs text-muted-foreground pl-12">{description}</p>}
+      {description && (
+        <p className="text-xs text-muted-foreground pl-12">
+          <HighlightedText text={description} />
+          {hint && <SettingHint text={hint} />}
+        </p>
+      )}
     </div>
   )
 }

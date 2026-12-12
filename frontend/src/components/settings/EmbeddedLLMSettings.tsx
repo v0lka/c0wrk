@@ -40,7 +40,7 @@
 // modal, both of which are scale-agnostic.
 
 import { useEffect, useState } from 'react'
-import { AlertCircle, ChevronDown, ChevronRight, Cpu } from 'lucide-react'
+import { AlertCircle, ChevronDown, ChevronRight, Cpu, FlaskConical } from 'lucide-react'
 import { formatIdleCountdown } from '@/lib/formatters'
 import {
   useEmbeddedLLMBusy,
@@ -50,6 +50,8 @@ import {
   useEmbeddedLLMStatus,
   useEmbeddedLLMStatusLoading,
 } from '@/stores/embeddedLLMStore'
+import { SettingHint } from './SettingHint'
+import { HighlightedText } from './search/HighlightedText'
 import { EmbeddedLLMProgress } from './embedded/EmbeddedLLMProgress'
 import { EmbeddedLLMInstallRecord } from './embedded/EmbeddedLLMInstallRecord'
 import { EmbeddedLLMDeviceMemory } from './embedded/EmbeddedLLMDeviceMemory'
@@ -152,18 +154,22 @@ export function EmbeddedLLMSettings() {
             <ChevronRight className="h-4 w-4" />
           )}
           <Cpu className="h-4 w-4 text-muted-foreground" />
-          Embedded LLM
+          <HighlightedText text="Embedded LLM" />
+          {/* Experimental-surface marker: the block is gated on the General
+              tab's master experimental switch. Superscript-styled — small,
+              raised, theme green — so it reads as an annotation on the title,
+              not a block icon. */}
+          <FlaskConical className="h-3 w-3 -ml-1.5 self-start text-success" />
         </span>
       </button>
 
       {expanded && (
         <div className="flex flex-col gap-3 border-t px-4 py-4">
           <p className="text-xs text-muted-foreground">
-            Run the pinned Bonsai 2 27B model entirely on this machine: c0wrk downloads a pinned
-            inference runtime and the weights, supervises llama-server on 127.0.0.1 and registers it as
-            the provider "embedded". Needs about 8 GiB of disk, plus enough memory — accelerator or
-            system RAM — for the launch shape the planner resolves; the download is resumable and
-            nothing is loaded until you ask for it.
+            <HighlightedText text="Run the pinned Bonsai 2 27B model locally as the &quot;embedded&quot; provider" />
+            <SettingHint
+              text={'c0wrk downloads a pinned inference runtime and the weights (about 8 GiB of disk), supervises the local inference server on 127.0.0.1, and registers it as the provider "embedded". Enough memory — accelerator or system RAM — must hold the launch shape the planner resolves; the download is resumable and nothing is loaded until you ask for it.'}
+            />
           </p>
 
           {error && (
@@ -211,7 +217,7 @@ export function EmbeddedLLMSettings() {
 
               {loaded && autoUnload.enabled && idleSeconds > 0 && (
                 <p className="text-xs text-muted-foreground" data-testid="embedded-llm-idle">
-                  Unloads after {formatIdleCountdown(idleSeconds)} of idle time.
+                  Unloads after {formatIdleCountdown(idleSeconds)} of idle time
                 </p>
               )}
             </>

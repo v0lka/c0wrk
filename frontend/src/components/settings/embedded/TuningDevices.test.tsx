@@ -91,6 +91,27 @@ describe('TuningDevices', () => {
     ).not.toBeNull()
   })
 
+  it('trails the Auto digest with the "?" affordance', () => {
+    mount(
+      <TuningDevices
+        devices={DEVICES}
+        selected={null}
+        planned={null}
+        probedAt="2026-01-01T00:00:00Z"
+        disabled={false}
+        onSet={vi.fn()}
+      />,
+    )
+    const root = q('embedded-llm-tuning-devices')
+    // The visible line is the one-sentence digest; the pin semantics (offload
+    // pin, fit off, pool pricing, stale-name refusal) moved behind the "?".
+    expect(root?.textContent).toContain('Auto uses every device the runtime finds')
+    expect(root?.textContent).not.toContain('Picking devices pins the offload')
+    expect(root?.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    // The probe stamp stays visible beside the digest.
+    expect(root?.textContent).toContain('Probed 2026-01-01T00:00:00Z.')
+  })
+
   it('commits one patch adding the toggled device to the existing pin', () => {
     const onSet = vi.fn()
     mount(

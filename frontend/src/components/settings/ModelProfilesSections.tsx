@@ -11,6 +11,7 @@ import { essentialToolPickerOptions } from '@/lib/modelProfilesTools'
 import { Toggle, TagList } from './ModelProfilesControls'
 import { NumberField } from './NumberField'
 import { OptionalNumberField } from './ModelProfilesOptionalNumberField'
+import { SettingHint } from './SettingHint'
 
 // `""` is a first-class stored value meaning "inherit the model default": the
 // backend accepts it and the shipped gemma-* profiles leave it empty, so it is
@@ -88,7 +89,7 @@ export function EssentialToolsSection({ slice, patch, open, onOpenChange, disabl
         onChange={(enabled) => patch({ enabled })}
         disabled={disabled}
         label="Curate the tool subset"
-        description="Restrict the model to a small, high-signal tool set instead of the full registry."
+        description="Restrict the model to a small, high-signal tool set instead of the full registry"
       />
       {slice.enabled && (
         <>
@@ -109,16 +110,24 @@ export function EssentialToolsSection({ slice, patch, open, onOpenChange, disabl
             disabled={disabled}
           />
           <p className="text-xs text-muted-foreground">
-            Locked tools are protected and always included. Pick a built-in tool or a workflow
-            group from the list to add it — a group entry adds the whole cluster at once — and the
-            assigned set is exactly this selection plus every connected MCP server's tools.
+            The assigned set is this selection plus every MCP server&apos;s tools
+            <SettingHint
+              text={
+                'Locked chips are the protected tools the ReAct loop always keeps (finish, ask_user, ' +
+                'fact memory, checklist, and the read/recovery tools); a workflow group entry pins its ' +
+                "whole cluster at once. The assigned set is exactly the pins, the protected set, every " +
+                "MCP server's tools and the turn-scoped guarantees (the delegation lifecycle while a " +
+                'task requests subagents), in registry order — never trimmed, with no slot budget. ' +
+                'The picker never offers the three wait tools: the Wait tools knob governs them alone.'
+              }
+            />
           </p>
           <Toggle
             checked={slice.compact_descriptions}
             onChange={(compact_descriptions) => patch({ compact_descriptions })}
             disabled={disabled}
             label="Compact tool descriptions"
-            description="Replace builtin tool descriptions with one-line variants (≤220 chars) to save context."
+            description="Replace builtin tool descriptions with one-line variants (≤220 chars) to save context"
           />
         </>
       )}
@@ -130,7 +139,14 @@ export function EssentialToolsSection({ slice, patch, open, onOpenChange, disabl
         onChange={(wait_tools) => patch({ wait_tools })}
         disabled={disabled}
         label="Wait tools"
-        description="Keep the waiting tools (wait, wait_for_one, wait_for_all) in the model's tool set. Off removes them to save schema budget — even when the tool subset above is off, and even if they are pinned as always-present."
+        description="Keep the waiting tools (wait, wait_for_one, wait_for_all) in the tool set"
+        hint={
+          'Turning this off removes the three waiting tools from the advertised set to save ' +
+          'schema budget. The knob is gated by the Model Profiles master switch alone, so it ' +
+          'applies with the tool-subset narrowing off, and it overrides an always-present pin; ' +
+          'MCP tools are never stripped. Default on; the picker never offers the three tools, ' +
+          'so this switch is their only control.'
+        }
       />
     </VariantSection>
   )
@@ -145,11 +161,11 @@ export function SystemPromptSection({ slice, patch, open, onOpenChange, disabled
   // UI reflects what the backend actually honors.
   return (
     <VariantSection title="System Prompt" open={open} onOpenChange={onOpenChange}>
-      <Toggle checked={slice.lite} onChange={(lite) => patch({ lite })} disabled={disabled} label="Lite prompt" description="Swap the verbose orchestrator directive for a compact one." />
+      <Toggle checked={slice.lite} onChange={(lite) => patch({ lite })} disabled={disabled} label="Lite prompt" description="Swap the verbose orchestrator directive for a compact one" />
       {slice.lite && (
         <>
-          <Toggle checked={slice.few_shot} onChange={(few_shot) => patch({ few_shot })} disabled={disabled} label="Few-shot examples" description="Append worked ReAct examples (requires Lite)." />
-          <Toggle checked={slice.reasoning_scaffold} onChange={(reasoning_scaffold) => patch({ reasoning_scaffold })} disabled={disabled} label="Reasoning scaffold" description="Append a structured thought template (requires Lite)." />
+          <Toggle checked={slice.few_shot} onChange={(few_shot) => patch({ few_shot })} disabled={disabled} label="Few-shot examples" description="Append worked ReAct examples (requires Lite)" />
+          <Toggle checked={slice.reasoning_scaffold} onChange={(reasoning_scaffold) => patch({ reasoning_scaffold })} disabled={disabled} label="Reasoning scaffold" description="Append a structured thought template (requires Lite)" />
         </>
       )}
     </VariantSection>
@@ -167,14 +183,20 @@ export function SamplingSection({ slice, patch, open, onOpenChange, disabled }: 
         onChange={(enabled) => patch({ enabled })}
         disabled={disabled}
         label="Override sampling"
-        description="Apply small-model-friendly sampling parameters."
+        description="Apply small-model-friendly sampling parameters"
       />
       {slice.enabled && (
         <>
           <p className="text-xs text-muted-foreground">
-            Empty fields inherit the vendor preset for the selected model —
-            including "Inherit (model default)" for reasoning effort, which
-            keeps the vendor's own level (e.g. qwen xhigh).
+            Empty fields inherit the vendor preset for the selected model
+            <SettingHint
+              text={
+                'An empty numeric field stores 0, which the backend reads as "inherit the vendor ' +
+                'default preset" — only explicitly set fields override it, so a fully unset variant ' +
+                'reproduces the preset exactly. "Inherit (model default)" for reasoning effort ' +
+                'likewise keeps the vendor\u2019s own level (e.g. qwen xhigh).'
+              }
+            />
           </p>
           <div className="grid grid-cols-2 gap-3">
             <OptionalNumberField
@@ -253,7 +275,7 @@ export function LoopHardeningSection({ slice, patch, open, onOpenChange, disable
         onChange={(enabled) => patch({ enabled })}
         disabled={disabled}
         label="Tighten circuit breakers"
-        description="Lower the nudge/abort thresholds so flaky loops fail fast."
+        description="Lower the nudge/abort thresholds so flaky loops fail fast"
       />
       {slice.enabled && (
         <div className="grid grid-cols-2 gap-3">
