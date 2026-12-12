@@ -83,6 +83,7 @@ func (s *spyEmitter) GoalProgress(m map[string]any)              { s.record("Goa
 func (s *spyEmitter) E2SState(m map[string]any)                  { s.record("E2SState", m) }
 func (s *spyEmitter) ReplanFailed(e error)                       { s.record("ReplanFailed", e) }
 func (s *spyEmitter) SkillsActivated(skills []string)            { s.record("SkillsActivated", skills) }
+func (s *spyEmitter) MCPServersActivated(servers []string)       { s.record("MCPServersActivated", servers) }
 func (s *spyEmitter) EmitSessionTokens(totalIn, totalOut int, model, family string) {
 	s.record("EmitSessionTokens", totalIn, totalOut, model, family)
 }
@@ -173,6 +174,7 @@ func TestLoggingEmitter_DelegatesToInner(t *testing.T) {
 		{"ServiceWithMeta", func(e Emitter) { e.ServiceWithMeta("msg", meta) }, "ServiceWithMeta"},
 		{"ReplanFailed", func(e Emitter) { e.ReplanFailed(nil) }, "ReplanFailed"},
 		{"SkillsActivated", func(e Emitter) { e.SkillsActivated([]string{"pdf"}) }, "SkillsActivated"},
+		{"MCPServersActivated", func(e Emitter) { e.MCPServersActivated([]string{"github"}) }, "MCPServersActivated"},
 	}
 
 	for _, tt := range tests {

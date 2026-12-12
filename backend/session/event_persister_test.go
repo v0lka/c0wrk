@@ -724,6 +724,35 @@ func TestEventPersister_ServicePhaseGatesPersistence(t *testing.T) {
 	})
 }
 
+// TestEventPersister_MCPServersActivatedPersistedAsStatus verifies the
+// "Explicit used MCP" event persists as a status chat row (raw payload JSON
+// as content) so the row survives reloads like skills_activated.
+func TestEventPersister_MCPServersActivatedPersistedAsStatus(t *testing.T) {
+	store := &captureStore{}
+	p := NewEventPersister(store)
+
+	p.Persist(Event{
+		SessionID: "s1",
+		Type:      "mcp_servers_activated",
+		Data:      MCPServersActivatedData{Servers: []string{"github", "filesystem"}},
+	})
+
+	rows := store.snapshot()
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 persisted row, got %d: %+v", len(rows), rows)
+	}
+	if rows[0].Role != "status" {
+		t.Errorf("role = %q, want %q", rows[0].Role, "status")
+	}
+	var payload MCPServersActivatedData
+	if err := json.Unmarshal([]byte(rows[0].Content), &payload); err != nil {
+		t.Fatalf("content is not the raw payload JSON: %v", err)
+	}
+	if len(payload.Servers) != 2 || payload.Servers[0] != "github" || payload.Servers[1] != "filesystem" {
+		t.Errorf("payload servers = %v, want [github filesystem]", payload.Servers)
+	}
+}
+
 // blockingStore blocks SaveMessage on gate until it is closed, so a test can
 // prove that Persist does not run the store write on the caller's goroutine.
 type blockingStore struct {

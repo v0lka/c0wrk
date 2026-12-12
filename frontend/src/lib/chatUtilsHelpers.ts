@@ -240,6 +240,12 @@ export function reconstructContent(role: string, rawContent: string, meta: Recor
       if (isArrayOf(meta.skills, (s): s is string => typeof s === 'string')) {
         return `Skills activated: ${meta.skills.join(', ')}`
       }
+      // mcp_servers_activated events follow the same persistence path as
+      // skills_activated (role "status", raw JSON payload as content);
+      // reconstruct the live handler's "Explicit used MCP: …" text on reload.
+      if (isArrayOf(meta.servers, (s): s is string => typeof s === 'string')) {
+        return `Explicit used MCP: ${meta.servers.join(', ')}`
+      }
       // tools_assigned events follow the same persistence path: the persister
       // writes the raw JSON payload ({"tools":[...]}) as content. Reconstruct
       // the "Tools assigned: …" text on reload for messages saved by older

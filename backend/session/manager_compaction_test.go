@@ -684,6 +684,7 @@ func (s *resumeCompactionSpyEmitter) GoalProgress(_ map[string]any)             
 func (s *resumeCompactionSpyEmitter) E2SState(_ map[string]any)                                    {}
 func (s *resumeCompactionSpyEmitter) ReplanFailed(_ error)                                         {}
 func (s *resumeCompactionSpyEmitter) SkillsActivated(_ []string)                                   {}
+func (s *resumeCompactionSpyEmitter) MCPServersActivated(_ []string)                               {}
 func (s *resumeCompactionSpyEmitter) StepTodoUpdate(_ string, _ []agent.TodoItem)                  {}
 func (s *resumeCompactionSpyEmitter) MemoryRead(_ int, _ string)                                   {}
 
