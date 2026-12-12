@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isAgentMetricsData, normalizeAgentMetricsData, isTaskCompleteData, isCompactionFinishedData, isPlanStepCompleteData, isPlanStepPausedData, isSubAgentPausedData, isSubAgentCompleteData, isGitConfigRiskData, isE2SStateData, isE2SSigma, isTaskFailedResumableData, isEmbeddedLLMInstallProgressData, isEmbeddedLLMStateData, isSessionTokensData, isMessageReceivedData } from './events'
+import { isAgentMetricsData, isMCPServersActivatedData, normalizeAgentMetricsData, isTaskCompleteData, isCompactionFinishedData, isPlanStepCompleteData, isPlanStepPausedData, isSubAgentPausedData, isSubAgentCompleteData, isGitConfigRiskData, isE2SStateData, isE2SSigma, isTaskFailedResumableData, isEmbeddedLLMInstallProgressData, isEmbeddedLLMStateData, isSessionTokensData, isMessageReceivedData } from './events'
 
 describe('isTaskFailedResumableData', () => {
     it('accepts a payload without auto_retry_at (timer not armed)', () => {
@@ -51,6 +51,20 @@ describe('isMessageReceivedData', () => {
     it('rejects a malformed optional field (additive fields stay strictly typed)', () => {
         expect(isMessageReceivedData({ ...valid, client_send_id: 1 })).toBe(false)
         expect(isMessageReceivedData({ ...valid, is_nudge: 'yes' })).toBe(false)
+    })
+})
+
+describe('isMCPServersActivatedData', () => {
+    it('accepts a payload with a servers array (empty included)', () => {
+        expect(isMCPServersActivatedData({ servers: ['github'] })).toBe(true)
+        expect(isMCPServersActivatedData({ servers: [] })).toBe(true)
+    })
+
+    it('rejects wrong-typed servers and non-objects', () => {
+        expect(isMCPServersActivatedData({ servers: 'github' })).toBe(false)
+        expect(isMCPServersActivatedData({})).toBe(false)
+        expect(isMCPServersActivatedData(null)).toBe(false)
+        expect(isMCPServersActivatedData(undefined)).toBe(false)
     })
 })
 

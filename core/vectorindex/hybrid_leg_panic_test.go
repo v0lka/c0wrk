@@ -13,6 +13,7 @@ import (
 	chromem "github.com/philippgille/chromem-go"
 
 	"github.com/v0lka/c0wrk/core/vectorindex/lexical"
+	"github.com/v0lka/c0wrk/internal/teststack"
 )
 
 // errBoomLeg is the panic value the fakes below raise — a stand-in for the
@@ -372,6 +373,10 @@ func assertAggregateLegDegrade(t *testing.T, err error, rec *legRecHandler) {
 // the process. Without it, the containment perimeter for the identical
 // work differed by search mode.
 func TestHybridSearchRRF_PanickingAggregateTailDegradesToError(t *testing.T) {
+	// The nil-resolver hydration below is a real hardware fault: recovering
+	// one on Windows runs the OS exception dispatch below SP, so pre-grow
+	// the stack first (golang/go#81238; specs/domains/testing.md).
+	teststack.GrowForRecoveredFault()
 	s, col, rec := aggPanicFixture(t)
 
 	hits, err := s.hybridSearchRRF(
@@ -390,6 +395,10 @@ func TestHybridSearchRRF_PanickingAggregateTailDegradesToError(t *testing.T) {
 // run under the same aggregate guard, so the mode's containment matches
 // the RRF path's.
 func TestVectorOnlySearch_PanickingHydrationTailDegradesToError(t *testing.T) {
+	// Real hardware fault below (nil resolver): pre-grow the stack so the
+	// Windows exception dispatch of its recovery stays in-bounds
+	// (golang/go#81238; specs/domains/testing.md).
+	teststack.GrowForRecoveredFault()
 	s, col, rec := aggPanicFixture(t)
 
 	hits, err := s.vectorOnlySearch(

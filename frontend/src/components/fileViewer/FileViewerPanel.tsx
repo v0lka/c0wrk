@@ -61,7 +61,7 @@ export function FileViewerPanel() {
   }
 
   return (
-    <div className="flex flex-col bg-background border-l border-border overflow-hidden h-full">
+    <div className="flex flex-col bg-background border-l border-border overflow-hidden h-full" data-file-viewer-root="">
       <FileViewerTabBar onToggleCollapse={() => setCollapsed(true)} collapsed={collapsed} />
       <FileViewerContent />
     </div>

@@ -7,8 +7,8 @@ import { createRoot, type Root } from 'react-dom/client'
 const { updateMessage, clearPendingSuggestion, acceptGoalSuggestion, declineGoalSuggestion } = vi.hoisted(() => ({
   updateMessage: vi.fn(),
   clearPendingSuggestion: vi.fn(),
-  acceptGoalSuggestion: vi.fn(async () => {}),
-  declineGoalSuggestion: vi.fn(async () => {}),
+  acceptGoalSuggestion: vi.fn(async () => ({ ok: true })),
+  declineGoalSuggestion: vi.fn(async () => ({ ok: true })),
 }))
 vi.mock('@/stores/chatStore', () => ({
   useChatStore: {
@@ -95,6 +95,28 @@ describe('GoalSuggestionPanel', () => {
     expect(updateMessage).toHaveBeenCalledWith('sess-1', 'msg-1', {
       metadata: expect.objectContaining({ resolved: true, decision: 'decline' }),
     })
+  })
+
+  it('a no-pending result settles the card stale instead of an error badge', async () => {
+    // The task was stopped after the card rendered; the RPC reports the
+    // structured not-ok result (backend GoalDecisionResult). The card must
+    // settle as a dismissed stale prompt with NO decision — the click never
+    // reached a live prompt — not paint an error for a prompt nobody owns.
+    acceptGoalSuggestion.mockResolvedValueOnce({ ok: false })
+    render(makeItem({ requestId: 'req-9' }))
+    const accept = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Enable goal mode')!
+    await act(async () => {
+      accept.click()
+    })
+    expect(acceptGoalSuggestion).toHaveBeenCalledWith('sess-1', 'req-9')
+    // The last updateMessage call is this test's settlement (earlier tests
+    // also wrote through the same uncleared mock).
+    const lastCall = updateMessage.mock.calls[updateMessage.mock.calls.length - 1]
+    const patch = lastCall?.[2] as { metadata: Record<string, unknown> }
+    expect(patch.metadata).toMatchObject({ resolved: true, stale: true })
+    expect(patch.metadata.decision).toBeUndefined()
+    expect(patch.metadata.error).toBeUndefined()
+    expect(clearPendingSuggestion).toHaveBeenCalledWith('sess-1')
   })
 
   it('renders the settled accept card without buttons once decided', () => {

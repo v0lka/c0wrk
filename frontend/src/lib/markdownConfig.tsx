@@ -1,14 +1,5 @@
 import { isValidElement, memo, useEffect, useMemo, useState, type AnchorHTMLAttributes, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import remarkEmoji from 'remark-emoji'
-import remarkBreaks from 'remark-breaks'
-import rehypeSlug from 'rehype-slug'
-import rehypeHighlight from 'rehype-highlight'
-import { common as lowlightCommon } from 'lowlight'
-import powershell from 'highlight.js/lib/languages/powershell'
-import rehypeExternalLinks from 'rehype-external-links'
-import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import { ImageOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { isLocalFileHref, isExternalUrl, parseLocalFileHref, candidateLinkPaths } from '@/lib/localFileLink'
@@ -18,54 +9,21 @@ import { EXTERNAL_SRC_RE, candidateImagePaths } from '@/lib/markdownImageResolve
 import { resolveChatWorkspaceRoot } from '@/lib/chatWorkspaceRoot'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { MermaidBlock } from '@/components/chat/MermaidBlock'
-import { getMarkdownNode } from './markdownCache'
-import type { PluggableList } from 'unified'
+import { getMarkdownNode, markdownCacheKey } from './markdownCache'
+import { buildRehypePlugins, remarkPlugins } from './markdownPlugins'
+import { parseSearchHighlightToken } from './rehypeSearchMark'
 
-// Custom sanitize schema — extends default to allow highlight.js classes,
-// heading IDs, task list inputs, and mermaid container styles.
-const customSanitizeSchema = {
-  ...defaultSchema,
-  attributes: {
-    ...defaultSchema.attributes,
-    code: ['className'],
-    pre: ['className'],
-    span: ['className'],
-    div: ['className', 'style'],
-    h1: ['id'],
-    h2: ['id'],
-    h3: ['id'],
-    h4: ['id'],
-    h5: ['id'],
-    h6: ['id'],
-    a: ['href', 'target', 'rel', 'className'],
-    input: ['type', 'checked', 'disabled'],
-  },
-  // `id` is NOT clobber-prefixed: rehype-slug generates heading ids that
-  // explicit `[text](#anchor)` links must resolve against, and the default
-  // `user-content-` prefix would break that pairing. Mirrors the paper-HTML
-  // schema (paperHtmlSanitize.ts): DOM-clobbering exposure stays limited to
-  // `name`/ARIA references, which keep the default prefix.
-  clobber: ['ariaDescribedBy', 'ariaLabelledBy', 'name'],
-}
+// The remark plugin list (gfm / emoji / breaks) lives in ./markdownPlugins
+// as the single source shared with the chat-search plain-text projection —
+// this file exports a component, so it must not also export non-components
+// without breaking React Fast Refresh.
 
-const remarkPlugins: PluggableList = [remarkGfm, remarkEmoji, remarkBreaks]
-
-const rehypePlugins: PluggableList = [
-  // rehype-slug keeps heading ids so explicit `[text](#heading)` links
-  // inside a document still scroll to their target. No autolink plugin:
-  // wrapping every heading in an <a href="#self"> showed a pointer cursor
-  // and a hover underline, but clicking did nothing (the anchor target is
-  // the heading itself) — a dead affordance with no URL bar to copy from.
-  rehypeSlug,
-  // The lowlight `common` register plus `powershell`: the chat's shell-card
-  // tooltips (bash_exec / posh_exec) fence the command in its own dialect,
-  // and rehype-highlight REPLACES the whole register map when the `languages`
-  // option is given — so common must be spread in or every other language
-  // silently stops highlighting.
-  [rehypeHighlight, { languages: { ...lowlightCommon, powershell } }],
-  [rehypeExternalLinks, { target: '_blank', rel: ['noopener', 'noreferrer'] }],
-  [rehypeSanitize, customSanitizeSchema],
-]
+// The rehype pipeline (slug / highlight / external-links / optional search
+// marks / sanitize) and its sanitize schema live in ./markdownPlugins — this
+// file exports a component, so it must not also export non-components
+// without breaking React Fast Refresh. The no-highlight list is built once
+// per module load and shared by every non-search parse.
+const rehypePlugins = buildRehypePlugins()
 
 // --- Custom link component for local file navigation ---
 
@@ -357,6 +315,14 @@ interface MarkdownProps {
   /** Workspace/project root used to resolve relative image paths and link
    *  hrefs as a fallback when they aren't found relative to the document. */
   workspaceRoot?: string | null
+  /** Search-highlight token (opaque string from
+   *  lib/rehypeSearchMark.buildSearchHighlightToken, threaded from the chat
+   *  search context). When present, every query occurrence in the rendered
+   *  markdown is wrapped in `<mark data-search-mark="hit|active">`; the
+   *  token is part of the parse-cache key, so messages WITHOUT a token keep
+   *  the exact pre-feature cache path (no re-parse) and only documents whose
+   *  highlight state changed get a fresh parse. */
+  searchHighlight?: string | null
 }
 
 // --- Parsed-markdown node cache ---------------------------------------------
@@ -376,24 +342,47 @@ interface MarkdownProps {
  * the remark/rehype pipeline never runs twice for the same input.
  */
 export const Markdown = memo(
-  function Markdown({ content, className, compact, baseFilePath, workspaceRoot }: MarkdownProps) {
+  function Markdown({
+    content,
+    className,
+    compact,
+    baseFilePath,
+    workspaceRoot,
+    searchHighlight,
+  }: MarkdownProps) {
     const components = useMemo(
       () => createMarkdownComponents(baseFilePath, workspaceRoot),
       [baseFilePath, workspaceRoot],
     )
     // Two different documents must not share a parse node — relative image and
     // local-file resolution depend on the base path — so the variant (base file
-    // + workspace root) is part of the key, not just the content.
-    const key = `${baseFilePath ?? ''}\u0000${workspaceRoot ?? ''}\u0001${content}`
-    const body = getMarkdownNode(key, () => (
+    // + workspace root) is part of the key, not just the content. A highlight
+    // token, when active, extends the key so each highlight state parses once
+    // (and token-less renders keep the base key — see markdownCacheKey).
+    const key = markdownCacheKey({ content, baseFilePath, workspaceRoot, searchHighlight })
+    // The ACTIVE-match holder renders UNCACHED: its token carries this
+    // document's active-occurrence rank, which changes on every next/prev —
+    // caching it would allocate a fresh LRU entry per (document × rank) pair
+    // and churn the bounded cache until the stable entries fall out (every
+    // hit document would then re-parse when the search closes). Uncached, a
+    // navigation step costs exactly one fresh parse — the newly active
+    // document — and the LRU keeps only stable-state entries (token-less and
+    // hit-only tokens). The prop-level memo below bails while the token is
+    // unchanged, so a parked active document never re-parses either.
+    const markOptions = searchHighlight
+      ? parseSearchHighlightToken(searchHighlight) ?? undefined
+      : undefined
+    const holdsActiveMatch = (markOptions?.activeOccurrence ?? -1) >= 0
+    const renderNode = () => (
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypePlugins}
+        rehypePlugins={markOptions ? buildRehypePlugins(markOptions) : rehypePlugins}
         components={components}
       >
         {content}
       </ReactMarkdown>
-    ))
+    )
+    const body = holdsActiveMatch ? renderNode() : getMarkdownNode(key, renderNode)
     return (
       <div className={cn('prose prose-sm max-w-none', compact && 'prose-xs', className)}>
         {body}
@@ -405,5 +394,6 @@ export const Markdown = memo(
     prev.className === next.className &&
     prev.compact === next.compact &&
     prev.baseFilePath === next.baseFilePath &&
-    prev.workspaceRoot === next.workspaceRoot,
+    prev.workspaceRoot === next.workspaceRoot &&
+    prev.searchHighlight === next.searchHighlight,
 )

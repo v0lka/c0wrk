@@ -91,6 +91,43 @@ describe('fileViewerStore.setFileImage', () => {
   })
 })
 
+describe('fileViewerStore.setFileDocument', () => {
+  const path = '/ws/docs/report.pdf'
+
+  beforeEach(() => {
+    useFileViewerStore.setState({ files: {}, openTabs: [], activeFile: null })
+  })
+
+  it('stores the data URL and clears the loading/binary/error flags', () => {
+    useFileViewerStore.setState({
+      openTabs: [path],
+      activeFile: path,
+      files: { [path]: { content: '', loading: true, isBinary: true, error: 'boom' } },
+    })
+
+    useFileViewerStore.getState().setFileDocument(path, 'data:application/pdf;base64,JVBEOiBN')
+
+    const file = useFileViewerStore.getState().files[path]
+    expect(file?.documentDataUrl).toBe('data:application/pdf;base64,JVBEOiBN')
+    expect(file?.loading).toBe(false)
+    expect(file?.isBinary).toBeUndefined()
+    expect(file?.error).toBeUndefined()
+  })
+
+  it('does not persist document bytes (only UI state is persisted)', () => {
+    useFileViewerStore.getState().openFile(path)
+    useFileViewerStore.getState().setFileDocument(path, 'data:application/pdf;base64,JVBEOiBN')
+
+    const partialize = useFileViewerStore.persist.getOptions().partialize
+    const persisted = partialize!(useFileViewerStore.getState()) as {
+      openTabs: string[]
+      files?: unknown
+    }
+    expect(persisted.files).toBeUndefined()
+    expect(persisted.openTabs).toContain(path)
+  })
+})
+
 // Reading positions (session scope): the file-viewer twin of chatStore's
 // scrollPositions — written on viewer unmount / tab re-target, restored on the
 // next mount / activation. In-memory only; entries die with their tab.

@@ -7,6 +7,8 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useInputModeStore } from '@/stores/inputModeStore'
 import { usePlanStore } from '@/stores/planStore'
 import { useTaskFlagRestore } from '@/hooks/useTaskFlagRestore'
+import { useSessionSearch, SessionSearchContext } from '@/hooks/useSessionSearch'
+import { SearchHighlightContext, EMPTY_SEARCH_RENDER_STATE } from './SearchHighlightContext'
 import type { DisplayItem } from '@/types/messages'
 import { AssistantMessage } from './AssistantMessage'
 import { ActivityIndicator } from './ActivityIndicator'
@@ -143,6 +145,25 @@ export function ChatArea() {
     prevItemsRef.current = displayItems
   }, [displayItems])
 
+  // Chat-search coordination for the ACTIVE session's transcript (see
+  // hooks/useSessionSearch.ts): debounced re-runs over the same stabilized
+  // tree rendered below, session-switch result invalidation, the
+  // SearchHighlightContext value for the markdown renderers, and the api the
+  // SearchPanel (input shell) invokes. Mounted before the early returns so
+  // hooks stay unconditional; the providers only wrap the real transcript —
+  // the placeholder branches have nothing to highlight and the SearchPanel's
+  // standalone fallback covers them.
+  const { api: searchApi, highlight: searchHighlight } = useSessionSearch(activeSessionId, displayItems)
+
+  // Inline search marks live ONLY while the input area is in search mode:
+  // leaving the mode swaps the provider value for the shared empty state, so
+  // every document re-derives its token-less render (marks gone, original
+  // cached parse reused) and re-entering restores the live state — marks,
+  // counter and navigation included — without re-running the scan. Row
+  // hit/active rings gate on the same flag (BookmarkableRow/UserMessage).
+  const searchVisible = inputMode === 'search'
+  const searchRenderState = searchVisible ? searchHighlight : EMPTY_SEARCH_RENDER_STATE
+
   if (!activeSessionId) {
     return <ChatAreaPlaceholder sessionId={null} historyInFlight={false} inputMode={inputMode} isArchived={false} />
   }
@@ -167,30 +188,34 @@ export function ChatArea() {
 
   return (
     <ScrollProvider>
-      <div className="relative flex flex-1 flex-col min-h-0 bg-background">
-        <ChatScrollManager key={activeSessionId} sessionId={activeSessionId} messages={messages} streamingText={streamingText} scrollRef={scrollRef}>
-          <ChatHoverRegion className="p-4 space-y-4 min-w-0">
-            <ChatMessageRenderer
-              items={displayItems}
-              stickyUserMessages
-              lastTurnActive={isTaskActive}
-              trailingContent={trailingContent}
-              trailingFooter={<ActivityIndicator />}
-            />
-          </ChatHoverRegion>
-        </ChatScrollManager>
-        <ErrorBoundary fallback={<div className="text-xs text-destructive p-2">Panel error</div>}>
-          <ExecutionPanels />
-          <BlackboardPanel />
-          <BookmarksPanel displayItems={displayItems} />
-        </ErrorBoundary>
-        <ErrorBoundary
-          resetKeys={[activeSessionId, inputMode, isArchived]}
-          fallback={<div className="text-xs text-destructive p-2">Input error</div>}
-        >
-          {inputShell}
-        </ErrorBoundary>
-      </div>
+      <SessionSearchContext.Provider value={searchApi}>
+        <SearchHighlightContext.Provider value={searchRenderState}>
+          <div className="relative flex flex-1 flex-col min-h-0 bg-background">
+            <ChatScrollManager key={activeSessionId} sessionId={activeSessionId} messages={messages} streamingText={streamingText} scrollRef={scrollRef}>
+              <ChatHoverRegion className="p-4 space-y-4 min-w-0">
+                <ChatMessageRenderer
+                  items={displayItems}
+                  stickyUserMessages
+                  lastTurnActive={isTaskActive}
+                  trailingContent={trailingContent}
+                  trailingFooter={<ActivityIndicator />}
+                />
+              </ChatHoverRegion>
+            </ChatScrollManager>
+            <ErrorBoundary fallback={<div className="text-xs text-destructive p-2">Panel error</div>}>
+              <ExecutionPanels />
+              <BlackboardPanel />
+              <BookmarksPanel displayItems={displayItems} />
+            </ErrorBoundary>
+            <ErrorBoundary
+              resetKeys={[activeSessionId, inputMode, isArchived]}
+              fallback={<div className="text-xs text-destructive p-2">Input error</div>}
+            >
+              {inputShell}
+            </ErrorBoundary>
+          </div>
+        </SearchHighlightContext.Provider>
+      </SessionSearchContext.Provider>
     </ScrollProvider>
   )
 }

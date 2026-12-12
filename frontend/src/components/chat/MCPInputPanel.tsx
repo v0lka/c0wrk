@@ -7,6 +7,7 @@ import { useChatStore, selectSessionMessages } from '@/stores/chatStore'
 import type { DisplayItem } from '@/types/messages'
 import { getMCPInputResolution, mcpInputResolved, type MCPInputDecision } from '@/types/messages'
 import { capUntrustedText, MAX_ANSWER_CONTENT_BYTES, mcpAnswerContentOverCap, parseMCPFormFields, type MCPFormField } from '@/lib/mcpInputSchema'
+import { FieldMarkedText } from './SearchMarkText'
 
 type MCPInputItem = Extract<DisplayItem, { kind: 'mcp_input' }>
 
@@ -158,7 +159,16 @@ export function MCPInputPanel({ item }: { item: MCPInputItem }) {
           <span>MCP Server Input</span>
           {server && <span className="text-muted-foreground/60">· {server}</span>}
         </div>
-        <p className="mt-1.5 text-xs text-muted-foreground break-all">{answer ? `Answered: ${capUntrustedText(answer, 400)}` : 'Answered'}</p>
+        <p className="mt-1.5 text-xs text-muted-foreground break-all">
+          {answer
+            ? (
+                // The capped answer is a corpus field ('answer' — lib/chatSearch
+                // counts the SAME capUntrustedText slice), so it renders through
+                // FieldMarkedText; the "Answered:" prefix stays chrome.
+                <>Answered: <FieldMarkedText itemKey={item.message.id} fieldId="answer" text={capUntrustedText(answer, 400)} /></>
+              )
+            : 'Answered'}
+        </p>
       </div>
     )
   }
@@ -218,7 +228,10 @@ export function MCPInputPanel({ item }: { item: MCPInputItem }) {
       </p>
       {message && (
         <p className="mt-1.5 whitespace-pre-wrap break-words text-xs text-foreground/90" data-testid="mcp-input-message">
-          {cappedMessage}
+          {/* The capped question is a corpus field ('message' — lib/chatSearch
+              counts the SAME capUntrustedText slice), rendered through
+              FieldMarkedText; the truncation note stays chrome. */}
+          <FieldMarkedText itemKey={item.message.id} fieldId="message" text={cappedMessage} />
           {cappedMessage !== message && <span className="text-muted-foreground/60"> (truncated)</span>}
         </p>
       )}

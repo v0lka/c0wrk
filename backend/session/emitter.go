@@ -1330,6 +1330,20 @@ func (e *EventEmitter) SkillsActivated(skillNames []string) {
 	})
 }
 
+// MCPServersActivated emits an mcp_servers_activated event listing the MCP
+// servers explicitly mentioned for the task — the "Explicit used MCP" chat row.
+func (e *EventEmitter) MCPServersActivated(servers []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.emitEvent(Event{
+		SessionID: e.sessionID,
+		Type:      "mcp_servers_activated",
+		Data: MCPServersActivatedData{
+			Servers: servers,
+		},
+	})
+}
+
 // SetModelProfile snapshots the Model Profiles state annotating the
 // "agent_metrics" payload; collected regardless (unset reports enabled=false).
 func (e *EventEmitter) SetModelProfile(info ModelProfilesMetaInfo) {

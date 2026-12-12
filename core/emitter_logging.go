@@ -395,6 +395,11 @@ func (l *loggingEmitter) SkillsActivated(skillNames []string) {
 	l.inner.SkillsActivated(skillNames)
 }
 
+func (l *loggingEmitter) MCPServersActivated(servers []string) {
+	l.logger.Info("explicit MCP servers activated", "servers", servers)
+	l.inner.MCPServersActivated(servers)
+}
+
 func (l *loggingEmitter) StepTodoUpdate(stepID string, items []agent.TodoItem) {
 	l.logger.Debug("step todo update", "stepID", stepID, "itemCount", len(items))
 	l.inner.StepTodoUpdate(stepID, items)

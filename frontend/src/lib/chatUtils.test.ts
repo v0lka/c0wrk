@@ -268,6 +268,28 @@ describe('reconstructContent (via chatMessageToUI)', () => {
     expect(result.content).toBe('Skills activated: ')
   })
 
+  it('status mcp_servers_activated reconstructs human-readable text from raw JSON content', () => {
+    // Mirrors what backend/session/event_persister.go persists for an
+    // "mcp_servers_activated" event: role "status", raw JSON payload
+    // ({"servers":[...]}) as content.
+    const result = chatMessageToUI(makeMsg({
+      role: 'status',
+      content: '{"servers":["github"]}',
+      metadata: JSON.stringify({ servers: ['github'] }),
+    }))
+    // Must match the live useLifecycleEvents handler output exactly.
+    expect(result.content).toBe('Explicit used MCP: github')
+  })
+
+  it('status mcp_servers_activated joins multiple servers with commas', () => {
+    const result = chatMessageToUI(makeMsg({
+      role: 'status',
+      content: '{"servers":["filesystem","github"]}',
+      metadata: JSON.stringify({ servers: ['filesystem', 'github'] }),
+    }))
+    expect(result.content).toBe('Explicit used MCP: filesystem, github')
+  })
+
   it('status tools_assigned reconstructs human-readable text from raw JSON content', () => {
     // Mirrors what backend/session/event_persister.go persists for a
     // "tools_assigned" event: role "status", raw JSON payload as content.

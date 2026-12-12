@@ -29,6 +29,13 @@
 //    under test null-guards the result and stays green. The stub returns null
 //    — exactly what jsdom's not-implemented path effectively yields — minus
 //    the stderr noise. Installed only when a DOM is present.
+//
+// 5. Chat-search RE2 engine preload: re2js loads as a LAZY chunk
+//    (lib/searchMatcher — kept out of the eager bundle). compileQuery is
+//    synchronous and reports the not-yet-loaded engine as a typed
+//    `engine_loading` outcome; awaiting the preload here (once per test
+//    file, before any test body) keeps every synchronous compileQuery /
+//    runSearch / compileMatcher call deterministic.
 
 const g = globalThis as Record<string, unknown>
 
@@ -102,3 +109,7 @@ if (typeof document !== 'undefined' && typeof document.createRange === 'function
 if (typeof document !== 'undefined' && typeof HTMLCanvasElement !== 'undefined') {
   HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext
 }
+
+// --- 5. Chat-search RE2 engine preload ---------------------------------------
+const { preloadSearchEngine } = await import('../lib/searchMatcher')
+await preloadSearchEngine()

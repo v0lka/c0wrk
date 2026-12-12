@@ -1,7 +1,13 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-export type InputMode = 'chat' | 'terminal'
+/**
+ * The input panel's bottom-plate modes: the chat editor (CodeMirror), the
+ * embedded terminal, and the transcript search panel. Search is a READ-ONLY
+ * overlay — it never sends, so the toolbar's send/optimize cluster (gated on
+ * `mode === 'chat'`) stays hidden while it is active.
+ */
+export type InputMode = 'chat' | 'terminal' | 'search'
 
 interface InputModeState {
   mode: InputMode
@@ -138,6 +144,21 @@ export const useInputModeStore = create<InputModeState & InputModeActions>()(
     {
       name: 'c0wrk-input-mode',
       version: 4,
+      merge: (persistedState, currentState) => {
+        // The default shallow merge, plus a mode sanitizer. A snapshot saved
+        // by an OLDER build while search mode was active (it persisted the
+        // mode verbatim) must hydrate as plain chat — a restored 'search'
+        // would reopen the panel with its stale query and a misleading
+        // "0 results" count until an explicit re-run (review 7b). Any other
+        // unrecognized value (a corrupted or hand-edited localStorage entry)
+        // fails closed to chat the same way — a bogus mode would leave
+        // ChatEditorPane with every plate inert and no active segment —
+        // mirroring the strict validation the tab snapshot path applies to
+        // the same field (lib/tabSnapshot sanitizeTabUI).
+        const state = persistedState as Partial<InputModeState & InputModeActions>
+        const mode = state.mode === 'chat' || state.mode === 'terminal' ? state.mode : 'chat'
+        return { ...currentState, ...state, mode }
+      },
       migrate: (persistedState, version) => {
         // v1→v2: added selectedReasoning, default to null.
         // v2→v3: added goalEnabled (false) and goalBudget ('').
@@ -155,7 +176,13 @@ export const useInputModeStore = create<InputModeState & InputModeActions>()(
         return state as typeof persistedState
       },
       partialize: (state) => ({
-        mode: state.mode,
+        // Search mode stays MEMORY-ONLY (like the goal flags): it is a
+        // session-local read overlay whose panel activation is a mode
+        // TRANSITION (useSessionSearch runs the scan on the chat→search
+        // flip), so a persisted 'search' would only restore the panel chrome
+        // — stale query, no scan, a misleading "0 results" — while the tab
+        // system's in-memory snapshots keep the true mode for tab switches.
+        mode: state.mode === 'search' ? 'chat' : state.mode,
         height: state.height,
         collapsedHeight: state.collapsedHeight,
         isExpanded: state.isExpanded,

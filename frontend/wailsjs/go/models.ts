@@ -1243,6 +1243,18 @@ export namespace backend {
 	        this.is_focus = source["is_focus"];
 	    }
 	}
+	export class GoalDecisionResult {
+	    ok: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new GoalDecisionResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	    }
+	}
 	export class GroupPolicyResponse {
 	    policy: string;
 	    blocklist: string[];

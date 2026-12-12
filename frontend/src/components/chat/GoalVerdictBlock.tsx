@@ -2,6 +2,8 @@ import { memo } from 'react'
 import { ShieldAlert, ShieldX } from 'lucide-react'
 import type { DisplayItem } from '@/types/messages'
 import { cn } from '@/lib/utils'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 import { GoalVerdictView } from './GoalVerdictView'
 
 type GoalVerdictItem = Extract<DisplayItem, { kind: 'goal_verdict' }>
@@ -19,6 +21,12 @@ export const GoalVerdictBlock = memo(function GoalVerdictBlock({ item }: GoalVer
   const { verdict, attempt, reason, evidence } = item
   const tone = toneClasses[verdict]
   const Icon = verdict === 'blocked' ? ShieldAlert : ShieldX
+  // A legacy row without a structured reason falls back to the row content —
+  // reconstructContent prefers the metadata `text` (the full verdict
+  // message), so the card still shows the finding. The corpus mirrors this
+  // exact fallback (extractFields counts reason-or-content, never both), so
+  // the token field id follows whichever branch the body took.
+  const bodyHighlight = useMarkdownSearchHighlight(itemKeyOf(item), reason ? 'reason' : 'content')
 
   return (
     <div className={cn('min-w-0 rounded-md border px-3 py-2', tone.card)}>
@@ -26,7 +34,13 @@ export const GoalVerdictBlock = memo(function GoalVerdictBlock({ item }: GoalVer
         <Icon className={cn('h-3.5 w-3.5 shrink-0', tone.icon)} aria-hidden="true" />
         <span>Verifier verdict</span>
       </div>
-      <GoalVerdictView verdict={verdict} attempt={attempt} reason={reason || item.message.content} evidence={evidence} />
+      <GoalVerdictView
+        verdict={verdict}
+        attempt={attempt}
+        reason={reason || item.message.content}
+        evidence={evidence}
+        reasonHighlight={bodyHighlight}
+      />
     </div>
   )
 })

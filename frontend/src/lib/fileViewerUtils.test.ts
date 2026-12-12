@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { fileNameFromPath, isBinaryContent, isImageFilePath, restoreScrollTop } from './fileViewerUtils'
+import {
+  documentKind,
+  fileNameFromPath,
+  isBinaryContent,
+  isDocumentFilePath,
+  isImageFilePath,
+  restoreScrollTop,
+} from './fileViewerUtils'
 
 describe('fileNameFromPath', () => {
   it('extracts the basename from a regular path', () => {
@@ -87,6 +94,81 @@ describe('isImageFilePath', () => {
   it('judges by the final extension only (dotted directory names)', () => {
     expect(isImageFilePath('/ws/a.b/c')).toBe(false)
     expect(isImageFilePath('/ws/a.b/photo.png')).toBe(true)
+  })
+})
+
+describe('isDocumentFilePath', () => {
+  it('returns true for every supported document extension (synced with backend documentMimeByExt)', () => {
+    for (const ext of ['pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'pages', 'numbers', 'key']) {
+      expect(isDocumentFilePath(`/ws/docs/report.${ext}`)).toBe(true)
+    }
+  })
+
+  it('is case-insensitive', () => {
+    expect(isDocumentFilePath('/ws/docs/Report.PDF')).toBe(true)
+    expect(isDocumentFilePath('/ws/docs/Pitch.KEY')).toBe(true)
+    expect(isDocumentFilePath('/ws/docs/Budget.Xlsx')).toBe(true)
+  })
+
+  it('returns false for non-document extensions', () => {
+    expect(isDocumentFilePath('/ws/src/main.ts')).toBe(false)
+    expect(isDocumentFilePath('/ws/README.md')).toBe(false)
+    expect(isDocumentFilePath('/ws/assets/plot.png')).toBe(false)
+    expect(isDocumentFilePath('/ws/archive.zip')).toBe(false)
+    expect(isDocumentFilePath('/ws/notes.txt')).toBe(false)
+  })
+
+  it('returns false for files without an extension', () => {
+    expect(isDocumentFilePath('/ws/README')).toBe(false)
+    expect(isDocumentFilePath('/ws/Makefile')).toBe(false)
+  })
+
+  it('returns false for synthetic pseudo-paths', () => {
+    expect(isDocumentFilePath('c0wrk:review')).toBe(false)
+    expect(isDocumentFilePath('c0wrk:commit:abcdef1234567890')).toBe(false)
+    expect(isDocumentFilePath('c0wrk:paper:vaswani-2017-attention')).toBe(false)
+  })
+
+  it('judges by the final extension only (dotted directory names)', () => {
+    expect(isDocumentFilePath('/ws/a.b/c')).toBe(false)
+    expect(isDocumentFilePath('/ws/a.b/report.pdf')).toBe(true)
+  })
+})
+
+describe('documentKind', () => {
+  it('maps each non-iWork extension to its own kind', () => {
+    const cases: Record<string, ReturnType<typeof documentKind>> = {
+      pdf: 'pdf',
+      docx: 'docx',
+      xlsx: 'xlsx',
+      pptx: 'pptx',
+      odt: 'odt',
+      ods: 'ods',
+      odp: 'odp',
+    }
+    for (const [ext, want] of Object.entries(cases)) {
+      expect(documentKind(`/ws/docs/report.${ext}`)).toBe(want)
+    }
+  })
+
+  it('collapses the iWork family (pages/numbers/key) into the shared "iwork" kind', () => {
+    expect(documentKind('/ws/docs/essay.pages')).toBe('iwork')
+    expect(documentKind('/ws/docs/budget.numbers')).toBe('iwork')
+    expect(documentKind('/ws/docs/pitch.key')).toBe('iwork')
+  })
+
+  it('is case-insensitive (the kind is the lowercased extension)', () => {
+    expect(documentKind('/ws/docs/Report.PDF')).toBe('pdf')
+    expect(documentKind('/ws/docs/Pitch.KEY')).toBe('iwork')
+  })
+
+  it('returns null for non-document paths, not a throw', () => {
+    // The routing predicate is isDocumentFilePath; documentKind is the
+    // renderer-selection lookup, so a non-document path is a null answer.
+    expect(documentKind('/ws/src/main.ts')).toBeNull()
+    expect(documentKind('/ws/assets/plot.png')).toBeNull()
+    expect(documentKind('/ws/README')).toBeNull()
+    expect(documentKind('c0wrk:review')).toBeNull()
   })
 })
 

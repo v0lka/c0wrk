@@ -1,7 +1,8 @@
 import React from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
+import { SearchMarkText } from '@/components/chat/SearchMarkText'
 
-export const MemoBody = React.memo(function MemoBody({ result, status, parsedArgs, args }: ToolBodyProps) {
+export const MemoBody = React.memo(function MemoBody({ result, status, parsedArgs, args, resultHighlight, argsHighlight }: ToolBodyProps) {
   if (status === 'running') {
     return (
       <div className="mt-2 border-l-2 border-accent/30 bg-muted/30 rounded p-3 min-w-0">
@@ -18,10 +19,12 @@ export const MemoBody = React.memo(function MemoBody({ result, status, parsedArg
 
   if (!display) return null
 
+  // store_fact/todo_list display the payload from the ARGS corpus field; a
+  // result display uses the 'result' field's token.
   return (
     <div className="mt-2 border-l-2 border-accent/30 bg-muted/30 rounded p-3 min-w-0">
       <pre className="font-mono text-xs text-muted-foreground whitespace-pre-wrap break-all">
-        {display}
+        <SearchMarkText text={display} token={(result ? resultHighlight : argsHighlight) ?? null} />
       </pre>
     </div>
   )

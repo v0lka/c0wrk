@@ -25,6 +25,7 @@ import {
   createDirectory,
   deleteEntry,
   probePathStat,
+  readDocumentAsDataURL,
   renameEntry,
   revealInFileManager,
 } from './workspace'
@@ -89,6 +90,42 @@ describe('probePathStat', () => {
       'probePathStat: unexpected response shape',
       { unexpected: 'shape' },
     )
+  })
+})
+
+describe('readDocumentAsDataURL', () => {
+  it('forwards the path and returns the backend data URL string', async () => {
+    const rpc = vi.fn<(path: string) => Promise<unknown>>()
+    installAppBinding({ ReadDocumentAsDataURL: rpc })
+    rpc.mockResolvedValue('data:application/pdf;base64,JVBERi0=')
+
+    await expect(readDocumentAsDataURL('/ws/docs/report.pdf')).resolves.toBe(
+      'data:application/pdf;base64,JVBERi0=',
+    )
+    expect(rpc).toHaveBeenCalledWith('/ws/docs/report.pdf')
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('rejects a non-string response at the boundary', async () => {
+    const rpc = vi.fn<(path: string) => Promise<unknown>>()
+    installAppBinding({ ReadDocumentAsDataURL: rpc })
+    rpc.mockResolvedValue({ unexpected: 'shape' })
+
+    await expect(readDocumentAsDataURL('/ws/docs/report.pdf')).rejects.toThrow(
+      'readDocumentAsDataURL: backend returned non-string data',
+    )
+    expect(consoleError).toHaveBeenCalledTimes(1)
+  })
+
+  it('log and rethrow backend rejections (gate/cap errors stay actionable)', async () => {
+    const rpc = vi.fn<(path: string) => Promise<unknown>>()
+    installAppBinding({ ReadDocumentAsDataURL: rpc })
+    rpc.mockRejectedValue(new Error('file too large — open it in an external editor instead'))
+
+    await expect(readDocumentAsDataURL('/ws/docs/oversized.pdf')).rejects.toThrow(
+      'file too large — open it in an external editor instead',
+    )
+    expect(consoleError).toHaveBeenCalledTimes(1)
   })
 })
 

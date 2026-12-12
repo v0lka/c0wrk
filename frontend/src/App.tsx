@@ -7,6 +7,7 @@ import { listProjects } from '@/api/projects'
 import { getToolInstallStatus } from '@/api/toolmanager'
 import { AlertCircle, X } from 'lucide-react'
 import { SettingsModal } from '@/components/settings/SettingsModal'
+import { KeyboardHelpModal } from '@/components/keyboardHelp/KeyboardHelpModal'
 import { WorkDirsModal } from '@/components/chat/WorkDirsModal'
 import { CreateProjectDialog } from '@/components/project/CreateProjectDialog'
 import { ToolInstallSplash } from '@/components/ToolInstallSplash'
@@ -395,6 +396,7 @@ function App() {
         </div>
         <AppLayout />
         <SettingsModal />
+        <KeyboardHelpModal />
         <WorkDirsModal />
         <CreateProjectDialogAlwaysMounted />
         <UpdateToast />

@@ -36,6 +36,62 @@ export function isImageFilePath(path: string): boolean {
 }
 
 /**
+ * Document file extensions the file viewer routes to its document renderer
+ * instead of the code/markdown editor: the Office Open XML trio
+ * (docx/xlsx/pptx), the OpenDocument trio (odt/ods/odp), PDF, and the iWork
+ * trio (pages/numbers/key). Kept in sync with the backend's
+ * `documentMimeByExt` map (backend/frontend_api_workspace.go) — that map
+ * doubles as `ReadDocumentAsDataURL`'s fail-closed extension gate, so an
+ * extension admitted there but not here is never fetched, and one listed here
+ * but not there fails at the RPC with the supported-set error (the same
+ * sync contract `IMAGE_FILE_EXTENSIONS` keeps with `imageMimeByExt`).
+ */
+export const DOCUMENT_FILE_EXTENSIONS = new Set([
+  'pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'pages', 'numbers', 'key',
+])
+
+/**
+ * The document family a path belongs to, picking the renderer (and later the
+ * per-kind fallback UI). The iWork trio collapses to one `'iwork'` kind: the
+ * three apps carry different pinned MIMEs on the wire, but the viewer treats
+ * the family alike. `'docx'`/`'xlsx'`/`'pptx'`/`'odt'`/`'ods'`/`'odp'` are
+ * their extension verbatim; `'pdf'` likewise.
+ */
+export type DocumentKind = 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'iwork'
+
+/** The extensions that collapse into the shared 'iwork' kind (see DocumentKind). */
+const IWORK_EXTENSIONS = new Set(['pages', 'numbers', 'key'])
+
+/**
+ * Report whether a path points at a document file, judged by its extension
+ * alone (no I/O) — the routing predicate for the viewer's document branch,
+ * which fetches bytes as a data URL via `readDocumentAsDataURL` instead of
+ * reading them as text.
+ *
+ * Synthetic pseudo-paths (e.g. `c0wrk:review`, `c0wrk:paper:<slug>`) carry no
+ * extension and always return false.
+ */
+export function isDocumentFilePath(path: string): boolean {
+  const dot = path.lastIndexOf('.')
+  if (dot < 0) return false
+  return DOCUMENT_FILE_EXTENSIONS.has(path.slice(dot + 1).toLowerCase())
+}
+
+/**
+ * The document kind for a supported path, or `null` when the path is not a
+ * document (`null`, not a throw: the caller routes on `isDocumentFilePath`
+ * first in the hot path, and this is the lookup for renderer selection).
+ */
+export function documentKind(path: string): DocumentKind | null {
+  const dot = path.lastIndexOf('.')
+  if (dot < 0) return null
+  const ext = path.slice(dot + 1).toLowerCase()
+  if (!DOCUMENT_FILE_EXTENSIONS.has(ext)) return null
+  if (IWORK_EXTENSIONS.has(ext)) return 'iwork'
+  return ext as DocumentKind
+}
+
+/**
  * Extract file name from a full path.
  * Handles synthetic pseudo-paths (e.g. 'c0wrk:review') by returning the
  * portion after the colon, title-cased.

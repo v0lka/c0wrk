@@ -7,7 +7,7 @@ React 19 application providing the user interface for c0wrk: chat interaction, p
 ## Key Files
 
 - `frontend/src/App.tsx` — root component
-- `frontend/src/stores/` — Zustand state management (44 stores; catalog in [stores.md](stores.md))
+- `frontend/src/stores/` — Zustand state management (45 stores; catalog in [stores.md](stores.md))
 - `frontend/src/hooks/` — custom React hooks (event handlers, data loading)
 - `frontend/src/api/` — backend RPC wrapper layer
 - `frontend/src/lib/` — utilities (fuzzyMatch, parseReferences, markdown config + local image resolution, local file link detection, CodeMirror extensions, the UI-scale geometry helper `cursorMenuPosition`, and the `@floating-ui/dom` zoom compensation `floatingUiZoom`)
@@ -88,6 +88,9 @@ Note: Wails auto-generates TypeScript types from Go structs using snake_case JSO
 - shadcn/ui + Radix UI (component primitives)
 - lucide-react (icons)
 - CodeMirror 6 (file viewer + chat input editor, with Markdown mode and custom extensions)
+- react-pdf 11 (`pdfjs-dist` engine) — PDF rendering in the viewer's document tab ([file-viewer.md](file-viewer.md))
+- @silurus/ooxml + @silurus/ooxml-opendocument (Rust/WASM canvas engine) — Office Open XML and OpenDocument document tabs ([file-viewer.md](file-viewer.md))
+- iwork-preview — embedded QuickLook preview-PDF extraction for the iWork document tab ([file-viewer.md](file-viewer.md))
 - react-markdown 10 + remark/rehype plugins (markdown rendering)
 - highlight.js 11 (syntax highlighting in rendered messages)
 - Mermaid 11 (lazy-loaded diagrams), sanitized with DOMPurify 3 in `MermaidBlock`
@@ -127,7 +130,7 @@ The native desktop window separately persists validated width, height, and maxim
 
 ### Sidebar header
 
-The header row (`components/layout/SidebarHeader.tsx`) is an `@container` holding, in order: the collapse button, a spacer, the live-sessions indicator, the CHAT/CODE segmented toggle, a spacer, and the Settings gear.
+The header row (`components/layout/SidebarHeader.tsx`) is an `@container` holding, in order: the collapse button, a spacer, the live-sessions indicator, the CHAT/CODE segmented toggle, a spacer, the keyboard-shortcuts help button (circled question, opens the F1 modal — see [keyboard-help.md](keyboard-help.md)), and the Settings gear.
 
 The CHAT/CODE segmented toggle:
 - **CHAT**: switches to No Project (pseudo-project with semantic_search disabled, per-session workspaces)
@@ -159,6 +162,8 @@ Chat input uses a CodeMirror 6 editor in Markdown mode (`@codemirror/lang-markdo
 The `/`-ref grammar is one contract implemented twice: the frontend extraction (`REF_BOUNDARY_SPACE_SOURCE`/`SLASH_REF_SOURCE` in `frontend/src/lib/parseReferences.ts`, shared with display parsing) and the Go preprocessor scanner (`isRefBoundarySpace` and the mention scanner in `core/message_preprocess.go`) implement the same grammar — the Go ASCII boundary set `[ \t\n\r\f]` rather than JavaScript's wider `\s`; names of ASCII word characters/hyphens; a collision-qualified `agent:`/`skill:`/`mcp:` marker tolerating zero or one space/tab after its colon; and a complete name that ends at a boundary or EOF with no backtracking into a shorter name or a plain marker (the TS side asserts EOF with `(?![\s\S])` because `$` also matches before a final Unicode line separator, which Go does not treat as a boundary). Grammar tests pin both sides — `parseReferences.test.ts` asserts the Go-compatible boundary set, whole qualified names, and no-backtracking finds; `message_preprocess_test.go` asserts the same boundary and qualified cases on the strip path — and a grammar change to one side lands together with the other.
 
 Undo/redo in the chat input is layout-independent: `Ctrl+Z` (undo), `Ctrl+Shift+Z` / `Ctrl+Y` (redo) — `Cmd` replacing `Ctrl` on macOS, where the fallback additionally provides `Cmd+Y` = redo (the named history redo chord there is `Cmd+Shift+Z`) — always drive the editor's history regardless of the active keyboard layout. CodeMirror resolves a keydown in three layers: key-name bindings for `historyKeymap`'s `Mod-z` / `Mod-y` derived from `event.key`, which follows the ACTIVE layout (with a non-Latin layout active, Cyrillic `Ctrl+Z` arrives as `key='я'` and no key-name binding fires); an else-if physical fallback mapping `event.keyCode` onto a QWERTY key name and re-resolving the chord (how mac `Cmd+Shift+Z` still redoes on a Cyrillic layout); and, for every keydown no binding consumed, each keymap's `any` fallback. `createChatKeymap` (`frontend/src/lib/cmChatKeymap.ts`, the only `any`-carrying keymap of the chat extension set built in `frontend/src/lib/cmChatExtensions.ts`) recognizes the history chords in that last layer: it matches the lowercased `event.key` character FIRST — the same layout-following signal the key-name layer resolves bindings from, so a chord recomputes into the same action (on QWERTZ the printed-`y`-on-physical-`KeyZ` chord `Ctrl+Y` is redo and never undo) — and falls back to the layout-independent physical key (`event.code`) for layouts that print neither Z nor Y at all (Cyrillic `я`/`н`). A recognized chord is consumed exactly once — `any` returns true even when the history command no-ops on an empty stack, mirroring `historyKeymap`'s own bindings whose `preventDefault` defaults to true — so the physical-keyCode layer never re-interprets the same keydown as the opposite chord. Only the history chords are intercepted: AltGr (`Ctrl+Alt`) and IME composition never match, and an unrecognized keydown returns false so the remaining bindings and native behavior proceed unchanged.
+
+The input panel's plate itself is tri-modal — `InputMode = 'chat' | 'terminal' | 'search'` in `inputModeStore`: the CodeMirror editor above, the embedded terminal, and — third — the transcript search plate (`SearchPanel`, the toolbar's Search segment). Search is a READ-ONLY overlay: it never sends, so the toolbar's send/optimize cluster (gated on `mode === 'chat'`) stays hidden while it is active. The pipeline it drives — corpus and areas over the rendered transcript, matching, wraparound match navigation, row + inline-mark annotations — lives in [chat-search.md](chat-search.md).
 
 ### Sidebar session selector
 
@@ -336,9 +341,11 @@ Frontend configuration is derived from backend (no separate frontend config file
 - [../specs.md](../specs.md) — the Specs subsystem, framework-aware: the sidebar's fourth workspace tab (`specs`, after `research`) rendering `SpecsPanel` over the ACTIVE SDD framework's declared tree in the active session's workspace — declared view sections, declared actions (a framework with no declared action has no gesture), findings and a git-derived date column, dispatch of the DECLARED skill, and the per-project framework selector ([../sdd-dsl.md](../sdd-dsl.md), [ADR-126](../../decisions/126-sdd-framework-dsl.md), [ADR-109](../../decisions/109-specs-panel-simplification.md))
 - [loading-states.md](loading-states.md) — the three loading states (pre-React boot loader in `index.html`, chat-history spinner over `chatStore.historyLoaded`, session-list skeleton/loading row over the `sessions === null` sentinel), their markers and single-writer rules, and the cross-cutting invariants: CSP legality (no inline scripts, inline `<style>` allowed), zoom-safe overlay sizing, honest `null`-vs-`[]`/cancelled semantics, identical behavior in both transports (wails webview + web-access sidecar)
 - [tabs.md](tabs.md) — the workspace tab layer: always-live model, `tabsEnabled` flag scope, single activation engine, snapshot slices ([ADR-085](../../decisions/085-workspace-tabs-single-engine.md))
+- [keyboard-help.md](keyboard-help.md) — the F1 keyboard-shortcuts help modal: curated chord catalog (the non-guessable app-level shortcuts), plain-F1 toggle with terminal yield, platform columns, tabs-section gate, status-bar entry
 - [git-operation-console.md](git-operation-console.md) — the footer log of the last git mutation result (button tint, anchored popover, per-project scope, acknowledge semantics)
 - [git-changes-list.md](git-changes-list.md) — the Changes tab file list: porcelain-axis sections, flat name-first rows, tree basename rows, full-path tooltips
 - [git-history.md](git-history.md) — Git History: the Git panel's right-edge icon-button (the History glyph) opening the viewer's `c0wrk:graph` Git-graph page (expandable commit cards: full message, changed files, per-file diffs in the shared unified/split mode; refs on the author line collapsing into a «+N» badge on measured overflow) over one shared paginated source — deterministic heights, `title` on icon-only buttons, lazy per-SHA RPCs
+- [file-viewer.md](file-viewer.md) — the viewer pane's content dispatch: pseudo-path pages, image pan/zoom, the document engines (PDF / Office Open XML / OpenDocument / iWork — canvas-only untrusted-document rendering, bytes fetched only on an explicit open, extension-list backend↔frontend sync, bytes never persisted), the plan editor and the CodeMirror text/diff fallthrough
 - [sound-notifications.md](sound-notifications.md) — the audible notification channel: Web Audio-synthesized cues (no assets), webview autoplay-suspension recovery, and the persisted master toggle
 - [system-notifications.md](system-notifications.md) — the visual notification channel: native OS banners raised from the same cued session events, plus banner-click routing back to the session
 - [events.md](events.md) — event handling architecture

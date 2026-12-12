@@ -1052,3 +1052,56 @@ body {
     margin-right: 0.375rem;
     font-size: 0.8125rem;
 }
+
+/* ==========================================================================
+   Chat search — row annotations (BookmarkableRow)
+   Every row with ≥1 search match carries [data-search-hit]; the row owning
+   the currently navigated match additionally carries [data-search-active]
+   (the store's wrap-around prev/next moves it, and scrollToMatch scrolls it
+   into view — revealing a collapsed owner first when needed).
+   PAINTED as a left accent line (box-shadow: no layout shift): the inline
+   mark[data-search-mark] highlights are the token-level cue and the accent
+   adds the row-level pointer — on a tall row the marked token can sit
+   off-screen, and the line keeps the hit row findable while scrolling. The
+   attributes render ONLY while the search panel is open (the mode visibility
+   gate in BookmarkableRow/useSearchRowAnnotations), so the accent never
+   shows in plain chat. Kept to an accent line rather than a row band: on a
+   tall row a band would shout far from the tokens it points at.
+   ========================================================================== */
+
+[data-search-hit] {
+    box-shadow: inset 2px 0 0 color-mix(in srgb, var(--color-highlight) 45%, transparent);
+}
+
+[data-search-active] {
+    box-shadow: inset 2px 0 0 var(--color-highlight);
+}
+
+/* ==========================================================================
+   Chat search — inline markdown hits (rehypeSearchMark)
+   Every query occurrence inside rendered markdown is wrapped in
+   <mark data-search-mark="hit|active"> (plugin order before rehype-sanitize
+   is what lets these survive; the schema allows mark + the data attribute).
+   The hit tint is a translucent --color-highlight so the surrounding text
+   stays readable; the active one (the match navigation points at) is a
+   denser tint of the same translucent highlight plus the ring — visibly
+   stronger while the mark keeps the surrounding text's own color, so the
+   contrast holds in every theme. These marks are
+   the token-level paint; the row annotations above add the accent line that
+   carries the mark-less surfaces (diff rows, search/listing results).
+   ========================================================================== */
+
+mark[data-search-mark='hit'] {
+    background-color: color-mix(in srgb, var(--color-highlight) 35%, transparent);
+    color: inherit;
+    border-radius: 0.1875rem;
+    padding-inline: 0.0625rem;
+}
+
+mark[data-search-mark='active'] {
+    background-color: color-mix(in srgb, var(--color-highlight) 55%, transparent);
+    color: inherit;
+    border-radius: 0.1875rem;
+    padding-inline: 0.0625rem;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-highlight) 55%, transparent);
+}

@@ -6,6 +6,9 @@ import { useChatStore, selectSessionMessages } from '@/stores/chatStore'
 import { useToolJudgeEvents } from '@/hooks/events/useToolJudgeEvents'
 import type { DisplayItem } from '@/types/messages'
 import { getToolConfirmResolution, toolConfirmResolved } from '@/types/messages'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { formatToolConfirmArgs } from '@/lib/toolConfirmText'
+import { FieldMarkedText } from './SearchMarkText'
 
 type ToolConfirmItem = Extract<DisplayItem, { kind: 'tool_confirm' }>
 
@@ -26,8 +29,13 @@ const MAX_HANG_COLUMN = 32
  * scrollbar: continuation lines are indented (`padding-left` + negative
  * `text-indent` in `ch`, exact for the monospace font) to the column where the
  * value begins, so the JSON structure stays readable.
+ *
+ * Chat-search: the line IS the corpus field `args.<index>` (lib/chatSearch
+ * emits one field per formatted line through the shared lib/toolConfirmText
+ * formatter), so the line renders through FieldMarkedText — one markable node
+ * per field keeps the active-match ranks aligned.
  */
-function ArgLine({ line }: { line: string }) {
+function ArgLine({ itemKey, index, line }: { itemKey: string; index: number; line: string }) {
   const indent = /^[ ]*/.exec(line)?.[0].length ?? 0
   const sep = line.indexOf('": ')
   const hang =
@@ -41,7 +49,9 @@ function ArgLine({ line }: { line: string }) {
         overflowWrap: 'anywhere',
       }}
     >
-      {line.length > 0 ? line : '\u00A0'}
+      {line.length > 0
+        ? <FieldMarkedText itemKey={itemKey} fieldId={`args.${index}`} text={line} />
+        : '\u00A0'}
     </span>
   )
 }
@@ -50,6 +60,10 @@ function ArgLine({ line }: { line: string }) {
 export function ToolConfirmation({ item }: ToolConfirmationProps) {
   const { sessionId, metadata } = item.message
   const resolved = getToolConfirmResolution(metadata)
+  // Corpus itemKey — every FieldMarkedText in this card derives its highlight
+  // token from (itemKey, fieldId) and lib/chatSearch counts matches on the
+  // same pair.
+  const itemKey = itemKeyOf(item)
   const [judgeReasoning, setJudgeReasoning] = useState<string | null>(null)
   const [judgeLoading, setJudgeLoading] = useState(false)
   const [judgeError, setJudgeError] = useState<string | null>(null)
@@ -134,7 +148,7 @@ export function ToolConfirmation({ item }: ToolConfirmationProps) {
           <Check className="h-3.5 w-3.5 shrink-0 text-success" />
           <span>Tool Confirmation</span>
         </div>
-        <p className="mt-1.5 text-xs text-muted-foreground">Confirmed: {tool}</p>
+        <p className="mt-1.5 text-xs text-muted-foreground">Confirmed: <FieldMarkedText itemKey={itemKey} fieldId="tool" text={tool ?? ''} /></p>
       </div>
     )
   }
@@ -145,7 +159,7 @@ export function ToolConfirmation({ item }: ToolConfirmationProps) {
           <X className="h-3.5 w-3.5 shrink-0 text-destructive" />
           <span>Tool Confirmation</span>
         </div>
-        <p className="mt-1.5 text-xs text-muted-foreground">Denied: {tool}</p>
+        <p className="mt-1.5 text-xs text-muted-foreground">Denied: <FieldMarkedText itemKey={itemKey} fieldId="tool" text={tool ?? ''} /></p>
       </div>
     )
   }
@@ -159,14 +173,9 @@ export function ToolConfirmation({ item }: ToolConfirmationProps) {
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span>Tool Confirmation</span>
         </div>
-        <p className="mt-1.5 text-xs text-muted-foreground">Dismissed: {tool}</p>
+        <p className="mt-1.5 text-xs text-muted-foreground">Dismissed: <FieldMarkedText itemKey={itemKey} fieldId="tool" text={tool ?? ''} /></p>
       </div>
     )
-  }
-
-  const formatJson = (data: string | undefined) => {
-    if (!data) return null
-    try { return JSON.stringify(JSON.parse(data), null, 2) } catch { return data }
   }
 
   return (
@@ -181,7 +190,7 @@ export function ToolConfirmation({ item }: ToolConfirmationProps) {
             <Info className="h-3.5 w-3.5 text-info shrink-0 mt-0.5" />
             <div className="min-w-0">
               <p className="text-xs font-medium text-info mb-0.5">Why approval is needed</p>
-              <p className="text-xs text-foreground whitespace-pre-wrap break-words">{reason}</p>
+              <p className="text-xs text-foreground whitespace-pre-wrap break-words"><FieldMarkedText itemKey={itemKey} fieldId="reason" text={reason} /></p>
             </div>
           </div>
         </div>
@@ -203,14 +212,14 @@ export function ToolConfirmation({ item }: ToolConfirmationProps) {
         </div>
       )}
       <div className="mt-1.5 space-y-1.5">
-        <p className="text-xs text-muted-foreground"><span className="text-muted-foreground/60">Tool:</span> <span className="font-medium text-foreground">{tool || 'Unknown'}</span></p>
+        <p className="text-xs text-muted-foreground"><span className="text-muted-foreground/60">Tool:</span> <span className="font-medium text-foreground"><FieldMarkedText itemKey={itemKey} fieldId="tool" text={tool || 'Unknown'} /></span></p>
         {args && (
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground/60 mb-1">Input:</p>
             <pre className="w-full min-w-0 max-w-full max-h-64 overflow-y-auto custom-scrollbar rounded border border-border bg-background/50 p-2 font-mono text-xs">
               <code>
-                {(formatJson(args) ?? '').split('\n').map((line, index) => (
-                  <ArgLine key={index} line={line} />
+                {formatToolConfirmArgs(args).split('\n').map((line, index) => (
+                  <ArgLine key={index} itemKey={itemKey} index={index} line={line} />
                 ))}
               </code>
             </pre>

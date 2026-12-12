@@ -2,6 +2,7 @@ import { createContext, useContext, useRef, useCallback, useMemo } from 'react'
 
 type ScrollToStepFn = (stepId: string) => void
 type ScrollToBookmarkFn = (key: string) => void
+type ScrollToMatchFn = (key: string) => void
 type ScrollViewportFn = () => HTMLElement | null
 type IsAtBottomFn = () => boolean
 
@@ -10,6 +11,13 @@ interface ScrollContextValue {
   setScrollToStep: (fn: ScrollToStepFn | null) => void
   scrollToBookmark: ScrollToBookmarkFn | null
   setScrollToBookmark: (fn: ScrollToBookmarkFn | null) => void
+  /**
+   * Scrolls the transcript to the chat-search match whose item's key is
+   * `key` (the same `data-bookmark-id` space — a match's `itemKey` is the
+   * item's bookmarkKey). Unregistered (manager not mounted) it is a no-op.
+   */
+  scrollToMatch: ScrollToMatchFn | null
+  setScrollToMatch: (fn: ScrollToMatchFn | null) => void
   /**
    * Resolves the chat transcript's scroll viewport element (ChatScrollManager's
    * scroll container), or null when the manager is not mounted — the accessor
@@ -37,6 +45,7 @@ const ScrollContext = createContext<ScrollContextValue | null>(null)
 export function ScrollProvider({ children }: { children: React.ReactNode }) {
   const stepFnRef = useRef<ScrollToStepFn | null>(null)
   const bookmarkFnRef = useRef<ScrollToBookmarkFn | null>(null)
+  const matchFnRef = useRef<ScrollToMatchFn | null>(null)
   const viewportFnRef = useRef<ScrollViewportFn | null>(null)
   const atBottomFnRef = useRef<IsAtBottomFn | null>(null)
 
@@ -46,6 +55,10 @@ export function ScrollProvider({ children }: { children: React.ReactNode }) {
 
   const setScrollToBookmark = useCallback((fn: ScrollToBookmarkFn | null) => {
     bookmarkFnRef.current = fn
+  }, [])
+
+  const setScrollToMatch = useCallback((fn: ScrollToMatchFn | null) => {
+    matchFnRef.current = fn
   }, [])
 
   const setScrollViewport = useCallback((fn: ScrollViewportFn | null) => {
@@ -74,9 +87,13 @@ export function ScrollProvider({ children }: { children: React.ReactNode }) {
     bookmarkFnRef.current?.(key)
   }, [])
 
+  const scrollToMatch = useCallback((key: string) => {
+    matchFnRef.current?.(key)
+  }, [])
+
   const value = useMemo<ScrollContextValue>(
-    () => ({ scrollToStep, setScrollToStep, scrollToBookmark, setScrollToBookmark, getScrollViewport, setScrollViewport, getIsAtBottom, setIsAtBottom }),
-    [scrollToStep, setScrollToStep, scrollToBookmark, setScrollToBookmark, getScrollViewport, setScrollViewport, getIsAtBottom, setIsAtBottom],
+    () => ({ scrollToStep, setScrollToStep, scrollToBookmark, setScrollToBookmark, scrollToMatch, setScrollToMatch, getScrollViewport, setScrollViewport, getIsAtBottom, setIsAtBottom }),
+    [scrollToStep, setScrollToStep, scrollToBookmark, setScrollToBookmark, scrollToMatch, setScrollToMatch, getScrollViewport, setScrollViewport, getIsAtBottom, setIsAtBottom],
   )
 
   return <ScrollContext value={value}>{children}</ScrollContext>
@@ -105,4 +122,10 @@ export function useChatScrollViewport(): ScrollViewportFn {
 export function useChatScrollAtBottom(): IsAtBottomFn {
   const ctx = useContext(ScrollContext)
   return ctx?.getIsAtBottom ?? NOT_AT_BOTTOM
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function useChatScrollToMatch(): ScrollToMatchFn | null {
+  const ctx = useContext(ScrollContext)
+  return ctx?.scrollToMatch ?? null
 }

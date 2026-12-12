@@ -1,8 +1,9 @@
 import React from 'react'
 import type { ToolBodyProps } from '../toolCardRegistry'
 import { TruncatedContent } from '../shared/TruncatedContent'
+import { prettyJsonOrRaw } from '@/lib/toolCardExtractors'
 
-export const McpBody = React.memo(function McpBody({ result, status }: ToolBodyProps) {
+export const McpBody = React.memo(function McpBody({ result, status, resultHighlight, searchActive, searchNavStamp }: ToolBodyProps) {
   if (status === 'running') {
     return (
       <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
@@ -13,16 +14,15 @@ export const McpBody = React.memo(function McpBody({ result, status }: ToolBodyP
 
   if (!result) return null
 
-  // Try to format as JSON
-  let display = result
-  try {
-    const parsed = JSON.parse(result)
-    display = JSON.stringify(parsed, null, 2)
-  } catch { /* use raw */ }
+  // Pretty-print JSON results for display through the SHARED formatter the
+  // chat-search corpus counts with (lib/toolCardExtractors.prettyJsonOrRaw) —
+  // a counted match must always exist in the rendered text across
+  // pretty-format boundaries.
+  const display = prettyJsonOrRaw(result)
 
   return (
     <div className="mt-2 border-l-2 border-border bg-muted/30 rounded p-3 min-w-0">
-      <TruncatedContent content={display} maxLines={20} />
+      <TruncatedContent content={display} maxLines={20} highlight={resultHighlight ?? null} forceExpand={searchActive} navStamp={searchNavStamp} />
     </div>
   )
 })

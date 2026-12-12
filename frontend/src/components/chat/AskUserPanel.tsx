@@ -6,12 +6,18 @@ import { emit } from '@/api/runtime'
 import { useChatStore } from '@/stores/chatStore'
 import type { AskUserOption, DisplayItem } from '@/types/messages'
 import { getAskUserResolution, parseAskUserQuestions, askUserResolved } from '@/types/messages'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { FieldMarkedText } from './SearchMarkText'
 
 type AskUserItem = Extract<DisplayItem, { kind: 'ask_user' }>
 
 export function AskUserPanel({ item }: { item: AskUserItem }) {
   const { sessionId, metadata } = item.message
   const resolved = getAskUserResolution(metadata)
+  // Corpus itemKey — FieldMarkedText field ids mirror lib/chatSearch's
+  // extractFields exactly (questions.N[.options.M[.label|.description]] /
+  // answer), so a counted match always has its markable node here.
+  const itemKey = itemKeyOf(item)
   const [selections, setSelections] = useState<Map<string, Set<string>>>(new Map())
   const [customTexts, setCustomTexts] = useState<Map<string, string>>(new Map())
 
@@ -67,7 +73,10 @@ export function AskUserPanel({ item }: { item: AskUserItem }) {
           <Check className="h-3.5 w-3.5 shrink-0 text-success" />
           <span>Question</span>
         </div>
-        <p className="mt-1.5 text-xs text-muted-foreground">{resolved ? `Answered: ${resolved}` : 'Answered'}</p>
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          Answered{resolved ? ': ' : ''}
+          {resolved && <FieldMarkedText itemKey={itemKey} fieldId="answer" text={resolved} />}
+        </p>
       </div>
     )
   }
@@ -83,10 +92,10 @@ export function AskUserPanel({ item }: { item: AskUserItem }) {
         const customText = customTexts.get(q.id) ?? ''
         return (
           <div key={q.id} className="mt-1.5">
-            <p className="text-xs font-medium text-foreground mb-1.5">{q.question}</p>
+            <p className="text-xs font-medium text-foreground mb-1.5"><FieldMarkedText itemKey={itemKey} fieldId={`questions.${qi}.question`} text={q.question} /></p>
             {q.options.length > 0 && (
               <div className="space-y-1.5 mb-2">
-                {q.options.map((opt: AskUserOption) => (
+                {q.options.map((opt: AskUserOption, oi: number) => (
                   <button key={opt.value} type="button" onClick={() => toggleOption(q.id, opt.value)}
                     title={sel.has(opt.value) ? `Deselect ${opt.label}` : `Select ${opt.label}`}
                     className={`w-full flex items-center gap-2 p-2 rounded-md border text-left transition-colors ${sel.has(opt.value) ? 'bg-info/10 border-info/50' : 'border-border hover:bg-accent/50'}`}
@@ -95,9 +104,9 @@ export function AskUserPanel({ item }: { item: AskUserItem }) {
                       {sel.has(opt.value) && <Check className="h-2.5 w-2.5 text-primary-foreground" />}
                     </div>
                     <span className="text-xs flex-1">
-                      {opt.label}
+                      <FieldMarkedText itemKey={itemKey} fieldId={`questions.${qi}.options.${oi}.label`} text={opt.label} />
                       {opt.description && (
-                        <span className="block text-xs text-muted-foreground/80 mt-0.5">{opt.description}</span>
+                        <span className="block text-xs text-muted-foreground/80 mt-0.5"><FieldMarkedText itemKey={itemKey} fieldId={`questions.${qi}.options.${oi}.description`} text={opt.description} /></span>
                       )}
                     </span>
                     {q.recommended?.includes(opt.value) && <Star className="h-3 w-3 text-warning shrink-0" />}

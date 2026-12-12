@@ -5,6 +5,7 @@ import { onSessionEvent, reportDroppedEvent } from '@/api/runtime'
 import { isAskUserData, isStepLimitData, isTaskFailedResumableData, isPlanReviewReadyData, isHitlResolvedData, isMCPInputData } from '@/types/events'
 import { useChatStore, selectSessionMessages } from '@/stores/chatStore'
 import { generateMessageId } from '@/lib/ids'
+import { sweepAbandonedHitlPrompts } from '@/lib/sessionRuntime'
 import { handleAskUserEvent, handleStepLimitEvent, handlePlanReviewEvent, handleHitlResolvedEvent, handleMCPInputEvent } from './hitlHandlers'
 
 export function useActionEvents(sessionId: string | null): void {
@@ -89,6 +90,9 @@ export function useActionEvents(sessionId: string | null): void {
         // overlay as 'failed' so every status dot repaints red live (sidebar
         // list, radar badge, radar dropdown) and the busy check protects it.
         useChatStore.getState().setUnfinishedTaskStatus(sessionId, 'failed')
+        // The failed run's pending HITL prompts are dead — settle whatever a
+        // missed abandonment broadcast left (mirrors task_cancelled/error).
+        sweepAbandonedHitlPrompts(sessionId)
       }),
     )
 

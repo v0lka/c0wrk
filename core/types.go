@@ -86,6 +86,10 @@ type Emitter interface {
 	ReplanFailed(err error)
 	// SkillsActivated reports the skills matched and activated for the current task.
 	SkillsActivated(skillNames []string)
+	// MCPServersActivated reports the MCP servers explicitly mentioned for the
+	// task and allowed in its session context — the "Explicit used MCP" chat
+	// row (specs/contracts/event-catalog.md, "mcp_servers_activated").
+	MCPServersActivated(servers []string)
 	// StepTodoUpdate emits a checklist update. stepID may be empty for a
 	// standalone checklist (Conductor without a declared plan).
 	StepTodoUpdate(stepID string, items []agent.TodoItem)
@@ -210,6 +214,7 @@ func (n *noopEmitter) GoalProgress(_ map[string]any)                            
 func (n *noopEmitter) E2SState(_ map[string]any)                                    {}
 func (n *noopEmitter) ReplanFailed(_ error)                                         {}
 func (n *noopEmitter) SkillsActivated(_ []string)                                   {}
+func (n *noopEmitter) MCPServersActivated(_ []string)                               {}
 func (n *noopEmitter) StepTodoUpdate(_ string, _ []agent.TodoItem)                  {}
 func (n *noopEmitter) MemoryRead(_ int, _ string)                                   {}
 

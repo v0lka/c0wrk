@@ -1,12 +1,16 @@
 import { useId, useState } from 'react'
 import { CheckCircle2, ChevronRight } from 'lucide-react'
 import { FileLink } from './toolCards/shared/FileLink'
+import { SearchMarkText } from './SearchMarkText'
 import type { GoalEvidence } from '@/types/events'
 import { cn } from '@/lib/utils'
 
 interface GoalVerdictViewProps {
   verdict: string
   reason?: string
+  /** Inline chat-search highlight token for the reason paragraph; null or
+   *  omitted renders plain text (panel surfaces pass no token). */
+  reasonHighlight?: string | null
   evidence?: readonly GoalEvidence[]
   attempt?: number
   verified?: boolean
@@ -25,7 +29,7 @@ function verdictStyle(verdict: string): { label: string; tone: string } {
   }
 }
 
-export function GoalVerdictView({ verdict, reason, evidence, attempt, verified }: GoalVerdictViewProps) {
+export function GoalVerdictView({ verdict, reason, reasonHighlight, evidence, attempt, verified }: GoalVerdictViewProps) {
   const { label, tone } = verdictStyle(verdict)
   const [expanded, setExpanded] = useState(false)
   const evidenceId = useId()
@@ -39,7 +43,11 @@ export function GoalVerdictView({ verdict, reason, evidence, attempt, verified }
         </span>
         {attempt !== undefined ? <span className="text-xs text-muted-foreground">attempt {attempt}</span> : null}
       </div>
-      {reason ? <p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-foreground">{reason}</p> : null}
+      {reason ? (
+        <p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-foreground">
+          <SearchMarkText text={reason} token={reasonHighlight} />
+        </p>
+      ) : null}
       {evidence && evidence.length > 0 ? (
         <div>
           <button

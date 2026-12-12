@@ -78,9 +78,10 @@ func (f *FrontendAPI) resolveWorkspacePath(filePath string) (absPath, absRoot st
 }
 
 // resolveReadablePath resolves a path for the read-path RPCs (ReadFile,
-// GetFileIcon, ReadImageAsDataURL, GetFileDiff): NOT workspace-contained, no
-// active project required; dialect classification and un-rooting semantics
-// live in specs/decisions/095-chat-file-reference-path-semantics.md.
+// GetFileIcon, ReadImageAsDataURL, ReadDocumentAsDataURL, GetFileDiff): NOT
+// workspace-contained, no active project required; dialect classification
+// and un-rooting semantics live in
+// specs/decisions/095-chat-file-reference-path-semantics.md.
 func (f *FrontendAPI) resolveReadablePath(filePath string) (string, error) {
 	cleaned := stripLineAnchor(filePath)
 	if len(cleaned) > 1 && cleaned[0] == '/' && cleaned[1] != '/' &&
@@ -350,6 +351,13 @@ const maxDataURLSize = 8 << 20
 // one-JSON-string IPC constraint as the data-URL path.
 const maxViewerFileSize = maxDataURLSize
 
+// maxDocumentDataURLSize caps document data-URL payloads at 64 MiB of RAW
+// bytes: documents are the heavy payload class the webview renders natively,
+// and base64 inflates the payload 4:3 over the one-JSON-string IPC channel
+// (~85 MiB of JSON) — the price a document tab is allowed to pay once, on an
+// explicit user open, never during auto-render.
+const maxDocumentDataURLSize = 64 << 20
+
 // imageMimeByExt pins image MIMEs the OS registry may not know — the
 // octet-stream fallback would make the webview refuse to paint them.
 var imageMimeByExt = map[string]string{
@@ -362,6 +370,25 @@ var imageMimeByExt = map[string]string{
 	".ico":  "image/x-icon",
 	".svg":  "image/svg+xml",
 	".avif": "image/avif",
+}
+
+// documentMimeByExt pins the document MIMEs — no stdlib registry lookup and
+// no octet-stream fallback: a sparse host mime.types answers
+// application/octet-stream for the Office/OpenDocument/iWork extensions,
+// which the webview document viewer cannot render. The map doubles as
+// ReadDocumentAsDataURL's extension gate: only these extensions are
+// admitted, so the MIME is always pinned and known.
+var documentMimeByExt = map[string]string{
+	".pdf":     "application/pdf",
+	".docx":    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".xlsx":    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".pptx":    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	".odt":     "application/vnd.oasis.opendocument.text",
+	".ods":     "application/vnd.oasis.opendocument.spreadsheet",
+	".odp":     "application/vnd.oasis.opendocument.presentation",
+	".pages":   "application/x-iwork-pages-sffpages",
+	".numbers": "application/x-iwork-numbers-sffnumbers",
+	".key":     "application/x-iwork-keynote-sffkey",
 }
 
 // mimeByExtension resolves image extensions from imageMimeByExt first, then
@@ -377,15 +404,17 @@ func mimeByExtension(path string) string {
 	return "application/octet-stream"
 }
 
-// readFileAsDataURL returns absPath as a data URL (RFC 2397), rejecting
-// files larger than maxSize before reading.
-func readFileAsDataURL(absPath string, maxSize int64) (string, error) {
+// readFileAsDataURL returns absPath as a data URL (RFC 2397) with the given
+// mimeType, rejecting files larger than maxSize before reading. The caller
+// owns the MIME resolution: image paths use mimeByExtension, the document
+// path passes its pinned map value.
+func readFileAsDataURL(absPath, mimeType string, maxSize int64) (string, error) {
 	info, err := os.Stat(absPath)
 	if err != nil {
 		return "", fmt.Errorf("failed to stat file: %w", err)
 	}
 	if info.Size() > maxSize {
-		return "", fmt.Errorf("file too large (%d bytes, max %d)", info.Size(), maxSize)
+		return "", fmt.Errorf("file too large (%d bytes, max %d bytes) — open it in an external editor instead", info.Size(), maxSize)
 	}
 
 	data, err := safeio.ReadFile(absPath)
@@ -393,7 +422,7 @@ func readFileAsDataURL(absPath string, maxSize int64) (string, error) {
 		return "", fmt.Errorf("failed to read file: %w", err)
 	}
 
-	return "data:" + mimeByExtension(absPath) + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
 
 // ReadFileAsDataURL embeds a local file as a data URL for the markdown
@@ -406,7 +435,7 @@ func (f *FrontendAPI) ReadFileAsDataURL(filePath string) (string, error) {
 		return "", err
 	}
 
-	return readFileAsDataURL(absPath, maxDataURLSize)
+	return readFileAsDataURL(absPath, mimeByExtension(absPath), maxDataURLSize)
 }
 
 // ReadImageAsDataURL is the image tab's display counterpart with the OPPOSITE
@@ -418,7 +447,32 @@ func (f *FrontendAPI) ReadImageAsDataURL(filePath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return readFileAsDataURL(absPath, maxDataURLSize)
+	return readFileAsDataURL(absPath, mimeByExtension(absPath), maxDataURLSize)
+}
+
+// ReadDocumentAsDataURL is the document viewer's byte-delivery counterpart to
+// ReadImageAsDataURL, with the same boundary rationalization: it resolves via
+// resolveReadablePath — uncontained, never workspace-gated — because it fires
+// only on an explicit user open (the viewer's document tab), never during
+// markdown auto-render, so it does not widen the auto-render attack surface.
+// Two differences from the image path: the extension gate is fail-closed —
+// only documentMimeByExt extensions are admitted, and a non-document
+// extension is an error naming the supported set, never a generic binary
+// path; and the cap is maxDocumentDataURLSize (64 MiB), because documents are
+// the heavy payload class the webview renders natively.
+func (f *FrontendAPI) ReadDocumentAsDataURL(filePath string) (string, error) {
+	absPath, err := f.resolveReadablePath(filePath)
+	if err != nil {
+		return "", err
+	}
+	// Gate after resolution: resolveReadablePath strips the trailing line
+	// anchor, so an anchored spelling (report.pdf#L3) classifies by its real
+	// extension.
+	mimeType, ok := documentMimeByExt[strings.ToLower(filepath.Ext(absPath))]
+	if !ok {
+		return "", fmt.Errorf("unsupported document type %q — supported extensions: .pdf, .docx, .xlsx, .pptx, .odt, .ods, .odp, .pages, .numbers, .key", filepath.Ext(absPath))
+	}
+	return readFileAsDataURL(absPath, mimeType, maxDocumentDataURLSize)
 }
 
 // GetFileDiff returns the unified diff of uncommitted changes for one file

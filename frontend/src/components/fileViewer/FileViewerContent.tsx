@@ -1,20 +1,49 @@
+import { lazy, Suspense } from 'react'
 import { Loader2 } from 'lucide-react'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { useFileViewerData } from '@/hooks/useFileViewerData'
 import { CodeMirrorFileViewer } from '@/components/fileViewer/CodeMirrorFileViewer'
 import { DiffHunkNavBar } from '@/components/fileViewer/DiffHunkNavBar'
 import { ImageFileViewer } from '@/components/fileViewer/ImageFileViewer'
+import { OfficeFileViewer, isOfficeDocumentKind } from '@/components/fileViewer/OfficeFileViewer'
 import { PlanEditor } from '@/components/fileViewer/PlanEditor'
 import { ReviewPage } from '@/components/review/ReviewPage'
 import { GitGraphPage } from '@/components/gitGraph/GitGraphPage'
 import { GIT_GRAPH_TAB_PATH } from '@/stores/gitPanelStore'
 import { ResearchWorkspace } from '@/components/research/ResearchWorkspace'
 import { PaperWorkspace } from '@/components/papers/PaperWorkspace'
-import { isImageFilePath } from '@/lib/fileViewerUtils'
+import { documentKind, isImageFilePath, isDocumentFilePath } from '@/lib/fileViewerUtils'
 import { RESEARCH_TAB_PATH } from '@/stores/researchStore'
 import { PAPER_TAB_PREFIX } from '@/stores/paperStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import type { HunkDiffInfo } from '@/types/models'
+
+/**
+ * The PDF viewer — and with it the whole pdf.js/react-pdf stack — is split
+ * into its own lazy chunk: it is only fetched when a PDF is actually opened,
+ * keeping the renderer entry bundle free of the pdf machinery. The lazy
+ * boundary also covers the main-thread worker fallback import.
+ */
+const PdfFileViewer = lazy(() =>
+  import('@/components/fileViewer/PdfFileViewer').then((m) => ({ default: m.PdfFileViewer })),
+)
+
+/**
+ * The iWork viewer (pages/numbers/key) rides its own lazy chunk as well: the
+ * extraction itself (iwork-preview + fflate) is small, but the preview it
+ * yields renders through PdfFileViewer, and that whole chain must stay out
+ * of the renderer entry bundle.
+ */
+const IWorkFileViewer = lazy(() =>
+  import('@/components/fileViewer/IWorkFileViewer').then((m) => ({ default: m.IWorkFileViewer })),
+)
+
+/** Suspense fallback shared by the lazy document viewers (PDF, iWork). */
+const lazyViewerFallback = (
+  <div className="flex-1 flex items-center justify-center">
+    <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+  </div>
+)
 
 /** Stable empty array reused when hunks are absent to avoid per-render allocation. */
 const EMPTY_HUNKS: HunkDiffInfo[] = []
@@ -114,6 +143,65 @@ export function FileViewerContent() {
       )
     }
     return <ImageFileViewer dataUrl={fileData.imageDataUrl} path={activeFile} />
+  }
+
+  // Document files (PDF, the iWork trio, and the Office/OpenDocument
+  // families) render through the document stack rather than the code editor.
+  // Also checked BEFORE the binary branch: document bytes contain null bytes,
+  // and a successful `setFileDocument` read clears `isBinary` anyway —
+  // without this branch a document would fall through to an empty CodeMirror
+  // view.
+  if (isDocumentFilePath(activeFile)) {
+    const kind = documentKind(activeFile)
+    if (!fileData.documentDataUrl) {
+      return (
+        <div className="flex-1 flex items-center justify-center">
+          <p className="text-sm text-muted-foreground">Unsupported file format</p>
+        </div>
+      )
+    }
+    if (kind === 'pdf') {
+      return (
+        <Suspense fallback={lazyViewerFallback}>
+          <PdfFileViewer dataUrl={fileData.documentDataUrl} path={activeFile} />
+        </Suspense>
+      )
+    }
+    // iWork documents (pages/numbers/key) extract their embedded QuickLook
+    // preview PDF and render it through the PDF viewer — see IWorkFileViewer
+    // for the no-preview and extraction-failure surfaces.
+    if (kind === 'iwork') {
+      return (
+        <Suspense fallback={lazyViewerFallback}>
+          <IWorkFileViewer dataUrl={fileData.documentDataUrl} path={activeFile} />
+        </Suspense>
+      )
+    }
+    // Office documents (the docx/xlsx/pptx trio plus the OpenDocument trio
+    // via the experimental add-on) render through the silurus Canvas
+    // viewer. key={activeFile}: a document→document tab switch must REMOUNT
+    // the viewer, not reconcile it — the old viewer's destroy() must run
+    // before the new one claims the canvas/container.
+    if (kind !== null && isOfficeDocumentKind(kind)) {
+      return (
+        <OfficeFileViewer
+          key={activeFile}
+          kind={kind}
+          dataUrl={fileData.documentDataUrl}
+          path={activeFile}
+        />
+      )
+    }
+    // Bytes were fetched, but no renderer exists for this document family
+    // yet — an honest notice instead of the binary dead-end or an empty
+    // editor. The per-kind renderers plug into this same branch.
+    return (
+      <div className="flex-1 flex items-center justify-center">
+        <p className="text-sm text-muted-foreground">
+          No preview available for this document format yet.
+        </p>
+      </div>
+    )
   }
 
   if (fileData.isBinary) {

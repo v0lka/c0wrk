@@ -96,6 +96,22 @@ func gatedMCPServerSet(modes map[string]string, mentioned []string) map[string]b
 	return gated
 }
 
+// explicitMCPServersForDisplay resolves the "Explicit used MCP" chat set: the
+// explicitly-mentioned names minus servers disabled in the task's session
+// context — a mention never overrides the mode
+// (specs/domains/tool-system/mcp-gateway.md, Mention gating). Sorted output.
+func explicitMCPServersForDisplay(modes map[string]string, mentioned []string) []string {
+	out := make([]string, 0, len(mentioned))
+	for _, name := range mentioned {
+		if modes[name] == mcpModeDisabled {
+			continue
+		}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // filterGatedMCPTools strips the MCP-sourced descriptors of gated-off servers
 // from a descriptor list (gate layer 1). See specs/domains/tool-system/mcp-gateway.md (mention gating).
 func filterGatedMCPTools(descs []sdktools.ToolDescriptor, gated map[string]bool) []sdktools.ToolDescriptor {

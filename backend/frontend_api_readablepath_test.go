@@ -10,7 +10,8 @@ import (
 
 // TestResolveReadablePath_PathDialects pins the lexical path-dialect handling
 // shared by every read-path RPC (ReadFile, GetFileIcon, ReadImageAsDataURL,
-// GetFileDiff) through resolveReadablePath. Windows drive and UNC paths must
+// ReadDocumentAsDataURL, GetFileDiff) through resolveReadablePath. Windows
+// drive and UNC paths must
 // pass through verbatim — never joined onto the process CWD as rooted junk
 // ("/C:\x\f.md") — the legacy rooted spelling "/C:/x/f.md" must un-root to
 // its native form, and POSIX absolute/relative paths must keep resolving
@@ -80,7 +81,10 @@ func TestResolveReadablePath_PathDialects(t *testing.T) {
 // it is in the table because every spelling here lands inside the workspace,
 // so the contained resolver must succeed on them exactly like the readable
 // one — its out-of-workspace refusals are guarded by
-// TestReadFileAsDataURL_RetainsContainment.
+// TestReadFileAsDataURL_RetainsContainment. ReadDocumentAsDataURL shares
+// resolveReadablePath but is extension-gated, so it runs the same spelling
+// SHAPES against a document file (notes/report.pdf) instead of the markdown
+// fixture.
 func TestReadPathRPCs_SharedResolutionTable(t *testing.T) {
 	tmpDir := t.TempDir()
 	f := &FrontendAPI{activeProjectPath: tmpDir}
@@ -158,6 +162,41 @@ func TestReadPathRPCs_SharedResolutionTable(t *testing.T) {
 			}
 			if !strings.Contains(diff, "readme.md") {
 				t.Errorf("GetFileDiff(%q) = %q, want it to mention readme.md", tc.in, diff)
+			}
+		})
+	}
+
+	// ReadDocumentAsDataURL: the same spelling shapes against a document
+	// file, asserting the resolved bytes AND the pinned MIME (the exact URL
+	// is deterministic).
+	docContent := "%PDF-1.7 report bytes\n"
+	docPath := filepath.Join(tmpDir, "notes", "report.pdf")
+	if err := os.WriteFile(docPath, []byte(docContent), 0o644); err != nil {
+		t.Fatalf("write document: %v", err)
+	}
+	docRel := filepath.Join("notes", "report.pdf")
+	docSpellings := []struct {
+		name  string
+		in    string
+		chdir bool
+	}{
+		{"document absolute", docPath, false},
+		{"document absolute with line anchor", docPath + "#L1-L2", false},
+		{"document relative", docRel, true},
+		{"document dot relative", "." + string(filepath.Separator) + docRel, true},
+	}
+	for _, tc := range docSpellings {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.chdir {
+				t.Chdir(tmpDir)
+			}
+			got, err := f.ReadDocumentAsDataURL(tc.in)
+			if err != nil {
+				t.Fatalf("ReadDocumentAsDataURL(%q): %v", tc.in, err)
+			}
+			want := "data:application/pdf;base64," + base64.StdEncoding.EncodeToString([]byte(docContent))
+			if got != want {
+				t.Errorf("ReadDocumentAsDataURL(%q) = %q, want %q", tc.in, got, want)
 			}
 		})
 	}

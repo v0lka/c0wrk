@@ -317,6 +317,7 @@ function CodeMirrorEditor({ content, language, diff, highlightLine }: CodeMirror
       <div
         ref={containerRef}
         className="flex-1 overflow-hidden cm-viewer-container"
+        data-code-editor-root=""
         onContextMenu={handleContextMenu}
       />
       <FileViewerContextMenu

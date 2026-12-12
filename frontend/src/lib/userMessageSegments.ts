@@ -1,6 +1,11 @@
 // Pure parsing logic for user message content: splits text into segments
-// (text / slash refs / file refs). Extracted from UserMessageContent.tsx so the
-// component file only exports a React component (react-refresh requirement).
+// (text / slash refs / file refs) and projects each segment to the markable
+// text its render branch shows. Extracted from UserMessageContent.tsx so the
+// component file only exports a React component (react-refresh requirement),
+// and kept in lib/ because BOTH consumers are parity partners that must
+// never drift: the component renders/mark-parses per segment, and the
+// chat-search corpus (lib/chatSearch.ts) counts the SAME join as the mixed
+// render path's displayed text.
 
 import { REF_BOUNDARY_SPACE_SOURCE, SLASH_REF_SOURCE } from '@/lib/parseReferences'
 
@@ -113,4 +118,23 @@ export function parseSegments(content: string): Segment[] {
     }
 
     return segments
+}
+
+/**
+ * The markable text one mixed-message segment renders — the SearchMarkText
+ * payload of each render branch in UserMessageContent.tsx: plain text
+ * verbatim, ref chips the verbatim `raw` spelling, file chips the
+ * quote/backslash-normalized `path#L<N>` label the clickable chip shows (the
+ * `@` prefix stays chrome OUTSIDE the markable node, exactly like the render
+ * draws it). MUST stay in sync with those branches: the per-segment search
+ * offsets are cumulative match counts over exactly these texts (counted with
+ * the same compiled matcher the marks are drawn with — lib/rehypeSearchMark
+ * `countMatches`), and the corpus's mixed-path field is the same join.
+ */
+export function segmentMarkableText(seg: Segment): string {
+    if (seg.type === 'text') return seg.content
+    if (seg.type === 'file') {
+        return (seg.path ?? '') + (seg.startLine !== undefined ? `#L${seg.startLine}` : '')
+    }
+    return seg.raw ?? `/${seg.content}`
 }

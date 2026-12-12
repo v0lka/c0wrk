@@ -4,6 +4,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DisplayItem } from '@/types/messages'
 import { UserMessage } from './UserMessage'
+import { SearchHighlightContext, type SearchRenderState } from './SearchHighlightContext'
+import { useSearchStore } from '@/stores/searchStore'
+import { useInputModeStore } from '@/stores/inputModeStore'
 
 // The expanded bubble renders a CopyButton which calls `clipboardSetText` →
 // the Wails runtime. Mock it so no real window.runtime binding is touched
@@ -269,5 +272,139 @@ describe('UserMessage sticky mode', () => {
     // No goal icon, no count badges.
     expect(trigger.querySelector('[aria-label="Goal"]')).toBeNull()
     expect(trigger.textContent).toBe('A long user message')
+  })
+})
+// --- Chat-search annotations + navigation latch -----------------------------
+
+const HIT_STATE: SearchRenderState = {
+  query: 'user',
+  caseSensitive: false,
+  regex: false,
+  results: [{ itemKey: 'user-1', fieldId: 'content', start: 7, end: 11 }],
+  activeIndex: 0,
+}
+
+function primeSearch(active: boolean): void {
+  useInputModeStore.setState({ mode: 'search' })
+  useSearchStore.setState({
+    query: 'user',
+    results: active ? [...HIT_STATE.results] : [],
+    countsByItem: active ? new Map([['user-1', 1]]) : new Map(),
+    activeIndex: 0,
+  })
+}
+
+function renderUserInSearch(state: SearchRenderState | null = HIT_STATE): HTMLElement {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+  act(() => {
+    root!.render(
+      <SearchHighlightContext.Provider value={state}>
+        <UserMessage item={item} sticky />
+      </SearchHighlightContext.Provider>,
+    )
+  })
+  return container
+}
+
+describe('UserMessage chat-search annotations', () => {
+  beforeEach(() => {
+    document.body.replaceChildren()
+    primeSearch(true)
+  })
+
+  afterEach(() => {
+    act(() => root?.unmount())
+    root = null
+    useInputModeStore.setState({ mode: 'chat' })
+    useSearchStore.getState().clear()
+  })
+
+  it('annotates the sticky row and latches it OPEN when its match is the active one', () => {
+    const container = renderUserInSearch()
+    const message = findStickyRow(container)
+
+    // Row annotations mirror BookmarkableRow's.
+    expect(message?.hasAttribute('data-search-hit')).toBe(true)
+    expect(message?.hasAttribute('data-search-active')).toBe(true)
+
+    // The counted text is the FULL content; the collapsed preview truncates
+    // it, so the navigation latch expands the message on arrival — the
+    // inline marks can only mount in the expanded state.
+    const trigger = message?.querySelector('[role="button"]')
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true')
+    expect(message?.querySelector('mark[data-search-mark]')).not.toBeNull()
+  })
+
+  it('clears the row annotations when the input area leaves search mode', () => {
+    const container = renderUserInSearch()
+    act(() => {
+      useInputModeStore.setState({ mode: 'chat' })
+    })
+    const message = findStickyRow(container)
+    expect(message?.hasAttribute('data-search-hit')).toBe(false)
+    expect(message?.hasAttribute('data-search-active')).toBe(false)
+  })
+
+  it('renders no annotations for an unhit row while the search is live', () => {
+    primeSearch(false)
+    const container = renderUserInSearch(null)
+    const message = findStickyRow(container)
+    expect(message?.hasAttribute('data-search-hit')).toBe(false)
+    expect(message?.hasAttribute('data-search-active')).toBe(false)
+    // Collapsed by default — nothing latched it open.
+    expect(message?.querySelector('[role="button"]')?.getAttribute('aria-expanded')).toBe('false')
+  })
+})
+
+// Anchor ownership (review 6a): a NON-STICKY user message renders inside a
+// BookmarkableRow in the default chat stream — the wrapper owns the
+// data-bookmark-id / data-search-* anchors, so the message div duplicates
+// none of them. The bare non-wrapper cases split: the sticky row carries
+// bookmark AND search anchors (it is a navigation target), the tooltip
+// preview carries the bookmark anchor only — it is never a navigation
+// target, so it renders no search attributes.
+describe('UserMessage non-sticky anchor ownership (bare prop)', () => {
+  beforeEach(() => {
+    document.body.replaceChildren()
+    primeSearch(true)
+  })
+
+  afterEach(() => {
+    act(() => root?.unmount())
+    root = null
+    useInputModeStore.setState({ mode: 'chat' })
+    useSearchStore.getState().clear()
+  })
+
+  function renderNonSticky(bare: boolean): HTMLElement {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    act(() => {
+      root!.render(
+        <SearchHighlightContext.Provider value={HIT_STATE}>
+          <UserMessage item={item} bare={bare} />
+        </SearchHighlightContext.Provider>,
+      )
+    })
+    return container
+  }
+
+  it('a wrapped (non-bare) message renders no anchors — BookmarkableRow owns them', () => {
+    const container = renderNonSticky(false)
+    const message = findStickyRow(container)
+    expect(message?.hasAttribute('data-bookmark-id')).toBe(false)
+    expect(message?.hasAttribute('data-search-hit')).toBe(false)
+    expect(message?.hasAttribute('data-search-active')).toBe(false)
+  })
+
+  it('a bare message (no wrapper — tooltip preview) carries the bookmark anchor and no search attributes', () => {
+    const container = renderNonSticky(true)
+    const message = findStickyRow(container)
+    expect(message?.getAttribute('data-bookmark-id')).toBe('user-1')
+    expect(message?.hasAttribute('data-search-hit')).toBe(false)
+    expect(message?.hasAttribute('data-search-active')).toBe(false)
   })
 })

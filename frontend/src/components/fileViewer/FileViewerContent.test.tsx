@@ -25,6 +25,30 @@ vi.mock('@/components/fileViewer/ImageFileViewer', () => ({
     <div data-testid="image-viewer" data-src={dataUrl} data-path={path} />
   ),
 }))
+// The lazy PDF viewer chunk is intercepted at the module boundary; the lazy
+// boundary itself still resolves through <Suspense> in the async renders.
+vi.mock('@/components/fileViewer/PdfFileViewer', () => ({
+  PdfFileViewer: ({ dataUrl, path }: { dataUrl: string; path: string }) => (
+    <div data-testid="pdf-viewer" data-src={dataUrl} data-path={path} />
+  ),
+}))
+// The office viewer (docx/xlsx/pptx + the OpenDocument trio via the add-on)
+// is intercepted the same way; its own test file covers the real load /
+// destroy / failure lifecycle against the mocked silurus API.
+vi.mock('@/components/fileViewer/OfficeFileViewer', () => ({
+  OfficeFileViewer: ({ kind, dataUrl, path }: { kind: string; dataUrl: string; path: string }) => (
+    <div data-testid="office-viewer" data-kind={kind} data-src={dataUrl} data-path={path} />
+  ),
+  isOfficeDocumentKind: (kind: string) =>
+    ['docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp'].includes(kind),
+}))
+// The lazy iWork viewer chunk is intercepted the same way; its own test file
+// covers the real extractPreviewPdf lifecycle against the mocked iwork-preview.
+vi.mock('@/components/fileViewer/IWorkFileViewer', () => ({
+  IWorkFileViewer: ({ dataUrl, path }: { dataUrl: string; path: string }) => (
+    <div data-testid="iwork-viewer" data-src={dataUrl} data-path={path} />
+  ),
+}))
 vi.mock('@/components/gitGraph/GitGraphPage', () => ({
   GitGraphPage: () => <div data-testid="git-graph-page" />,
 }))
@@ -52,6 +76,20 @@ function renderContent(): void {
   document.body.appendChild(container)
   root = createRoot(container)
   act(() => {
+    root!.render(<FileViewerContent />)
+  })
+}
+
+/**
+ * Async render for the document branch: the PDF viewer is a React.lazy
+ * component, so its chunk import resolves across the <Suspense> boundary —
+ * the awaited act flushes the suspended thenable.
+ */
+async function renderContentAsync(): Promise<void> {
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+  await act(async () => {
     root!.render(<FileViewerContent />)
   })
 }
@@ -175,5 +213,144 @@ describe('FileViewerContent — git graph tab routing', () => {
     })
     renderContent()
     expect(document.querySelector('[data-testid="git-graph-page"]')).toBeNull()
+  })
+})
+
+describe('FileViewerContent — document routing', () => {
+  afterEach(() => {
+    act(() => {
+      root?.unmount()
+    })
+    container?.remove()
+    root = null
+    container = null
+  })
+
+  it('routes a PDF path with its data URL to the lazy PDF viewer', async () => {
+    const path = '/ws/docs/report.pdf'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: {
+          [path]: {
+            content: '',
+            loading: false,
+            documentDataUrl: 'data:application/pdf;base64,JVBERg==',
+          },
+        },
+      })
+    })
+    await renderContentAsync()
+    const el = document.querySelector('[data-testid="pdf-viewer"]')
+    expect(el).not.toBeNull()
+    expect(el?.getAttribute('data-src')).toBe('data:application/pdf;base64,JVBERg==')
+    expect(el?.getAttribute('data-path')).toBe(path)
+  })
+
+  it('shows the unsupported-format notice for a PDF path lacking a data URL', async () => {
+    const path = '/ws/docs/report.pdf'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: { [path]: { content: '', loading: false } },
+      })
+    })
+    await renderContentAsync()
+    expect(document.querySelector('[data-testid="pdf-viewer"]')).toBeNull()
+    expect(document.body.textContent).toContain('Unsupported file format')
+  })
+
+  it('keeps a PDF out of the binary dead-end even with a stale isBinary flag', async () => {
+    const path = '/ws/docs/report.pdf'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: {
+          [path]: {
+            content: '',
+            loading: false,
+            isBinary: true,
+            documentDataUrl: 'data:application/pdf;base64,JVBERg==',
+          },
+        },
+      })
+    })
+    await renderContentAsync()
+    // The document branch sits before the binary branch: the PDF renders.
+    expect(document.querySelector('[data-testid="pdf-viewer"]')).not.toBeNull()
+  })
+
+  it.each([
+    ['/ws/docs/scan.pages', 'data:application/x-iwork-pages-sffpages;base64,UEs='],
+    ['/ws/docs/budget.numbers', 'data:application/x-iwork-numbers-sffnumbers;base64,UEs='],
+    ['/ws/docs/deck.key', 'data:application/x-iwork-keynote-sffkey;base64,UEs='],
+  ])('routes the iWork path %s to the lazy iWork viewer with its data URL', async (path, dataUrl) => {
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: { [path]: { content: '', loading: false, documentDataUrl: dataUrl } },
+      })
+    })
+    await renderContentAsync()
+    const el = document.querySelector('[data-testid="iwork-viewer"]')
+    expect(el).not.toBeNull()
+    expect(el?.getAttribute('data-src')).toBe(dataUrl)
+    expect(el?.getAttribute('data-path')).toBe(path)
+  })
+
+  it('shows the unsupported-format notice for an iWork path lacking a data URL', async () => {
+    const path = '/ws/docs/scan.pages'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: { [path]: { content: '', loading: false } },
+      })
+    })
+    await renderContentAsync()
+    expect(document.querySelector('[data-testid="iwork-viewer"]')).toBeNull()
+    expect(document.body.textContent).toContain('Unsupported file format')
+  })
+
+  it.each([
+    ['/ws/docs/report.docx', 'docx'],
+    ['/ws/docs/book.xlsx', 'xlsx'],
+    ['/ws/docs/deck.pptx', 'pptx'],
+    ['/ws/docs/letter.odt', 'odt'],
+    ['/ws/docs/sheet.ods', 'ods'],
+    ['/ws/docs/slides.odp', 'odp'],
+  ])('routes %s to the office viewer with its kind', async (path, kind) => {
+    const dataUrl = 'data:application/vnd.openxmlformats-officedocument;base64,UEs='
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: { [path]: { content: '', loading: false, documentDataUrl: dataUrl } },
+      })
+    })
+    await renderContentAsync()
+    const el = document.querySelector('[data-testid="office-viewer"]')
+    expect(el).not.toBeNull()
+    expect(el?.getAttribute('data-kind')).toBe(kind)
+    expect(el?.getAttribute('data-src')).toBe(dataUrl)
+    expect(el?.getAttribute('data-path')).toBe(path)
+  })
+
+  it('shows the unsupported-format notice for an office path lacking a data URL', async () => {
+    const path = '/ws/docs/report.xlsx'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: { [path]: { content: '', loading: false } },
+      })
+    })
+    await renderContentAsync()
+    expect(document.querySelector('[data-testid="office-viewer"]')).toBeNull()
+    expect(document.body.textContent).toContain('Unsupported file format')
   })
 })

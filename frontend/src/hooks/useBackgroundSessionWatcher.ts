@@ -38,6 +38,7 @@ import type { SessionEventKey } from '@/types/events'
 import { handleToolConfirmEvent, handleAskUserEvent, handleMCPInputEvent, handleStepLimitEvent, handlePlanReviewEvent, handleHitlResolvedEvent } from './events/hitlHandlers'
 import { handleGoalProposalEvent, handleGoalStatusEvent, handleGoalProgressEvent, handleGoalVerdictEvent, handleGoalSuggestionEvent } from './events/goalHandlers'
 import { handleSessionPausedEvent, handleSessionResumedEvent } from './events/sessionLifecycleHandlers'
+import { sweepAbandonedHitlPrompts } from '@/lib/sessionRuntime'
 import { classifySessionEvent, notifySessionCue } from './events/useSoundEvents'
 import { playSound } from '@/lib/sound'
 
@@ -167,6 +168,9 @@ export function useBackgroundSessionWatcher(): void {
         // failure that stays resumable is followed by the task_failed_resumable
         // subscription below, which re-arms the overlay as 'failed'.
         useChatStore.getState().setUnfinishedTaskStatus(sessionId, '')
+        // The terminal run's pending HITL prompts are dead — settle whatever a
+        // missed abandonment broadcast left (mirrors useChatEvents).
+        sweepAbandonedHitlPrompts(sessionId)
       }
 
       cleanups.push(
@@ -180,6 +184,9 @@ export function useBackgroundSessionWatcher(): void {
           // a malformed one, still means the task stopped resumable).
           announceBackgroundCue(sessionId, 'task_failed_resumable', data)
           useChatStore.getState().setUnfinishedTaskStatus(sessionId, 'failed')
+          // The failed run's pending HITL prompts are dead — settle whatever a
+          // missed abandonment broadcast left (mirrors useChatEvents).
+          sweepAbandonedHitlPrompts(sessionId)
         }),
       )
 

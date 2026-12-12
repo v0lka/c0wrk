@@ -5,7 +5,7 @@ import { useEffect } from 'react'
 import { onSessionEvent, reportDroppedEvent } from '@/api/runtime'
 import {
   isRoutingData, isStepData, isRetryData, isStepRetryData,
-  isServiceData, isSkillsActivatedData,
+  isServiceData, isSkillsActivatedData, isMCPServersActivatedData,
   isAgentMetricsData,
 } from '@/types/events'
 import { useChatStore } from '@/stores/chatStore'
@@ -178,6 +178,22 @@ export function useLifecycleEvents(sessionId: string | null): void {
           type: 'status',
           content: `Skills activated: ${skillList}`,
           metadata: { skills: data.skills },
+          timestamp: Date.now(),
+        })
+      }),
+    )
+
+    // --- mcp_servers_activated ---
+    cleanups.push(
+      onSessionEvent(sessionId, 'mcp_servers_activated', (data) => {
+        if (!isMCPServersActivatedData(data)) { reportDroppedEvent('mcp_servers_activated', data); return }
+        const serverList = data.servers.join(', ')
+        useChatStore.getState().addMessage(sessionId, {
+          id: generateMessageId(),
+          sessionId,
+          type: 'status',
+          content: `Explicit used MCP: ${serverList}`,
+          metadata: { servers: data.servers },
           timestamp: Date.now(),
         })
       }),

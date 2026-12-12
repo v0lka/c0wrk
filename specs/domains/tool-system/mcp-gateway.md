@@ -335,6 +335,11 @@ an allowlist, is deliberate: a server absent from the mode map (a gateway-only
 registration, or one added by a config change while the task runs) stays
 **allowed** instead of being silently dropped by a snapshot.
 
+The resolved mention set is surfaced once per routing as the
+`mcp_servers_activated` session event — the "Explicit used MCP: …" chat row
+next to "Skills activated" (mentioned set minus disabled-in-context; an empty
+resolved set emits no row). See specs/contracts/event-catalog.md.
+
 The builder owns the current immutable mode map (per-context pairs, both-empty
 entries dropped), initialized from accepted configuration and replaced by
 `ReconfigureMCP` before gateway readiness/network work — and by

@@ -1,6 +1,17 @@
 import { describe, it, expect } from 'vitest'
-import { resolveCardConfig } from './toolCardRegistry'
+import { resolveCardConfig, TOOL_CONFIGS } from './toolCardRegistry'
+import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
+import { DIFF_PREVIEW_TOOLS } from '@/lib/diffPreview'
+import { resolveTitleExtractor, TOOL_TITLE_EXTRACTORS, type TitleExtractor } from '@/lib/toolCardTitles'
+import { NO_ARGS_TEXT_TOOLS } from '@/lib/noArgsTextTools'
 import { GenericBody } from './bodies/GenericBody'
+import { FileChangeBody } from './bodies/FileChangeBody'
+import { BashBody } from './bodies/BashBody'
+import { FileReadBody } from './bodies/FileReadBody'
+import { SearchBody } from './bodies/SearchBody'
+import { ListDirBody } from './bodies/ListDirBody'
+import { WebFetchBody } from './bodies/WebFetchBody'
+import { MemoryBody } from './bodies/MemoryBody'
 import { Terminal, FilePen, Search, Puzzle, Wrench, Globe, Layers, History, ListTree, Brain, StickyNote, BookOpen, Ban, Users, RotateCcw, ClipboardList, PlayCircle, Target, Clock, Hourglass } from 'lucide-react'
 
 describe('resolveCardConfig', () => {
@@ -202,6 +213,142 @@ describe('resolveCardConfig', () => {
       expect(config.extractTitle({ condition: 'all tests pass' }, '')).toBe('all tests pass')
       expect(config.extractTitle(undefined, '{}')).toBe('goal')
       expect(config.Body).toBeNull()
+    })
+  })
+
+  // The chat-search corpus drops the args/result fields for every compact
+  // no-body tool (lib/compactToolCards.ts) — a match must light up where it
+  // was counted, and these cards never render their payload. This test pins
+  // the two lists together: adding a Body:null card without extending the
+  // corpus set (or vice versa) fails here.
+  describe('no-body set sync with the chat-search corpus', () => {
+    it('every Body:null config is in COMPACT_NO_BODY_TOOLS', () => {
+      const noBody = new Set(
+        Object.entries(TOOL_CONFIGS)
+          .filter(([, config]) => config.Body === null)
+          .map(([name]) => name),
+      )
+      for (const name of noBody) {
+        expect(COMPACT_NO_BODY_TOOLS.has(name), `Body:null tool "${name}" missing from COMPACT_NO_BODY_TOOLS`).toBe(true)
+      }
+    })
+
+    it('every COMPACT_NO_BODY_TOOLS entry renders a Body:null card', () => {
+      for (const name of COMPACT_NO_BODY_TOOLS) {
+        expect(TOOL_CONFIGS[name], `COMPACT_NO_BODY_TOOLS entry "${name}" has no card config`).toBeDefined()
+        expect(TOOL_CONFIGS[name]!.Body, `tool "${name}" must stay Body:null`).toBeNull()
+      }
+    })
+  })
+
+  // Same contract for the write/edit diff-preview cards (lib/diffPreview.ts):
+  // the corpus counts ONLY the filtered preview slice of these cards'
+  // results (context lines and the uncapped tail never render), so a tool
+  // whose Body is FileChangeBody must be in DIFF_PREVIEW_TOOLS — and every
+  // set entry must actually render that body.
+  describe('diff-preview set sync with the chat-search corpus', () => {
+    it('every FileChangeBody config is in DIFF_PREVIEW_TOOLS', () => {
+      const diffBody = new Set(
+        Object.entries(TOOL_CONFIGS)
+          .filter(([, config]) => config.Body === FileChangeBody)
+          .map(([name]) => name),
+      )
+      expect(diffBody.size).toBeGreaterThan(0)
+      for (const name of diffBody) {
+        expect(DIFF_PREVIEW_TOOLS.has(name), `FileChangeBody tool "${name}" missing from DIFF_PREVIEW_TOOLS`).toBe(true)
+      }
+    })
+
+    it('every DIFF_PREVIEW_TOOLS entry renders the FileChangeBody card', () => {
+      for (const name of DIFF_PREVIEW_TOOLS) {
+        expect(TOOL_CONFIGS[name], `DIFF_PREVIEW_TOOLS entry "${name}" has no card config`).toBeDefined()
+        expect(TOOL_CONFIGS[name]!.Body, `tool "${name}" must render FileChangeBody`).toBe(FileChangeBody)
+      }
+    })
+  })
+
+  // Same contract for the args-less body cards (lib/noArgsTextTools.ts):
+  // these bodies render ONLY the result (the args reach the DOM exclusively
+  // through the arg-extracted header title), so the chat-search corpus drops
+  // the 'args' field for exactly these tools. MemoryBody is mixed — the READ
+  // operations render only the result, but store_fact renders its
+  // args.content payload — so its membership is per-name. The expected set
+  // is derived from the CONFIGURED bodies and compared to the shared set, so
+  // neither side can drift (re-point a config's Body, or add a body that
+  // hides args, and this pins the corpus set to follow).
+  describe('no-args-text set sync with the chat-search corpus', () => {
+    const ARGSLESS_BODIES: ReadonlySet<unknown> = new Set([
+      BashBody, FileReadBody, SearchBody, ListDirBody, WebFetchBody,
+    ])
+    const expectedNoArgsTools = new Set<string>(
+      Object.entries(TOOL_CONFIGS)
+        .filter(([name, config]) =>
+          ARGSLESS_BODIES.has(config.Body) ||
+          (config.Body === MemoryBody && name !== 'store_fact'))
+        .map(([name]) => name),
+    )
+
+    it('covers exactly the tools whose configured bodies render no args text', () => {
+      expect([...expectedNoArgsTools].sort()).toEqual([...NO_ARGS_TEXT_TOOLS].sort())
+    })
+
+    it('every NO_ARGS_TEXT_TOOLS entry has a body card (never a Body:null compact card)', () => {
+      for (const name of NO_ARGS_TEXT_TOOLS) {
+        const config = TOOL_CONFIGS[name]
+        expect(config, `NO_ARGS_TEXT_TOOLS entry "${name}" has no card config`).toBeDefined()
+        expect(config!.Body, `NO_ARGS_TEXT_TOOLS entry "${name}" must not be Body:null (COMPACT_NO_BODY_TOOLS owns those)`).not.toBeNull()
+      }
+    })
+  })
+
+  // The chat-search corpus counts the header title text ('headerTitle',
+  // resolved through lib/toolCardTitles) and the card renders marks through
+  // the SAME config — so every config must REUSE its shared map member (same
+  // function reference: drift is impossible at the definition site), the
+  // title map must have no orphans, and the branch resolution (MCP source /
+  // cached / batched / unknown) must resolve titles identically on both
+  // sides.
+  describe('header-title sync with lib/toolCardTitles', () => {
+    it('every config reuses its shared TOOL_TITLE_EXTRACTORS member', () => {
+      // Dynamic lookup by runtime name — the map is literally keyed, so the
+      // Record view (T | undefined) is the honest access form here; the
+      // typeof check turns a missing member into a named failure.
+      const indexed = TOOL_TITLE_EXTRACTORS as Record<string, TitleExtractor | undefined>
+      for (const [name, config] of Object.entries(TOOL_CONFIGS)) {
+        const shared = indexed[name]
+        expect(shared, `tool "${name}" missing from TOOL_TITLE_EXTRACTORS`).toBeTypeOf('function')
+        expect(shared, `tool "${name}" must reference the shared title map`).toBe(config.extractTitle)
+      }
+    })
+
+    it('every TOOL_TITLE_EXTRACTORS entry belongs to a known card config', () => {
+      for (const name of Object.keys(TOOL_TITLE_EXTRACTORS)) {
+        expect(TOOL_CONFIGS[name], `orphan TOOL_TITLE_EXTRACTORS entry "${name}"`).toBeDefined()
+      }
+    })
+
+    it('resolveTitleExtractor mirrors resolveCardConfig branch resolution', () => {
+      const cases: Array<[string, string | undefined]> = [
+        ['mcp_probe', 'mcp:context7'],
+        ['mcp_probe', 'core'],
+        ['read_file (cached)', undefined],
+        ['list_directory (batched)', undefined],
+        ['mystery_tool (cached)', undefined],
+        ['mystery_tool (batched)', undefined],
+        ['brand_new_tool', undefined],
+      ]
+      const argsList: Array<[Record<string, unknown> | undefined, string]> = [
+        [{ path: 'a/b/needle.tsx' }, '{"path":"a/b/needle.tsx"}'],
+        [undefined, '{}'],
+      ]
+      for (const [name, source] of cases) {
+        for (const [parsed, raw] of argsList) {
+          expect(
+            resolveTitleExtractor(name, source)(parsed, raw),
+            `branch parity for ${name} (source=${source ?? 'none'})`,
+          ).toBe(resolveCardConfig(name, source).extractTitle(parsed, raw))
+        }
+      }
     })
   })
 })

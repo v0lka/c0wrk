@@ -53,7 +53,11 @@ vi.mock('@/api/workspace', () => ({
 }))
 
 import { Markdown } from './markdownConfig'
-import { markdownCacheStats, resetMarkdownCache } from './markdownCache'
+import { markdownCacheKey, markdownCacheStats, resetMarkdownCache } from './markdownCache'
+import { buildRehypePlugins } from './markdownPlugins'
+import { buildSearchHighlightToken, rehypeSearchMark } from './rehypeSearchMark'
+import rehypeSanitize from 'rehype-sanitize'
+import type { PluggableList } from 'unified'
 
 describe('Markdown mermaid block wiring', () => {
   let container: HTMLElement
@@ -444,6 +448,165 @@ describe('Markdown remote image gating', () => {
     // the webview normalizes it to https://host — it must be gated too.
     expect(container.querySelector('img')).toBeNull()
     expect(container.querySelector('[data-testid="markdown-image-blocked"]')).toBeTruthy()
+  })
+})
+
+// --- Search highlighting (lib/rehypeSearchMark + markdownPlugins) ----------
+
+describe('Markdown search highlighting', () => {
+  let container: HTMLElement
+  let root: Root
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.replaceChildren(container)
+    root = createRoot(container)
+    resetMarkdownCache()
+  })
+
+  afterEach(() => {
+    act(() => {
+      root.unmount()
+    })
+    document.body.replaceChildren()
+  })
+
+  function render(content: string, searchHighlight?: string | null) {
+    return act(async () => {
+      root.render(<Markdown content={content} searchHighlight={searchHighlight} />)
+    })
+  }
+
+  const hit = () => container.querySelectorAll('mark[data-search-mark="hit"]')
+  const active = () => container.querySelectorAll('mark[data-search-mark="active"]')
+
+  it('wraps every occurrence in a mark that SURVIVES sanitize (production pipeline)', async () => {
+    // Rendering through the real Markdown component runs the production
+    // plugin list INCLUDING rehype-sanitize: a surviving
+    // `<mark data-search-mark>` is the end-to-end proof that the schema
+    // allows the element+attribute and that the marking plugin runs BEFORE
+    // sanitize (sanitize strips unknown elements and cannot create marks,
+    // so the order is pinned by this outcome, and asserted directly below).
+    await render('alpha beta alpha', buildSearchHighlightToken({ query: 'alpha' }))
+    expect(hit()).toHaveLength(2)
+    expect(hit()[0]!.textContent).toBe('alpha')
+    expect(hit()[1]!.textContent).toBe('alpha')
+    expect(active()).toHaveLength(0)
+  })
+
+  it('marks the addressed occurrence as active, distinct from the hits', async () => {
+    await render(
+      'alpha beta alpha',
+      buildSearchHighlightToken({ query: 'alpha', activeOccurrence: 1 }),
+    )
+    expect(hit()).toHaveLength(1)
+    expect(hit()[0]!.textContent).toBe('alpha') // first occurrence
+    expect(active()).toHaveLength(1)
+    expect(active()[0]!.textContent).toBe('alpha') // second occurrence
+  })
+
+  it('keeps marks inside inline formatting through sanitize', async () => {
+    await render(
+      '**alpha** and *alpha*',
+      buildSearchHighlightToken({ query: 'alpha', activeOccurrence: 1 }),
+    )
+    expect(container.querySelector('strong mark[data-search-mark="hit"]')).toBeTruthy()
+    expect(container.querySelector('em mark[data-search-mark="active"]')).toBeTruthy()
+  })
+
+  it('renders identically without a token (no marks, no search state)', async () => {
+    await render('alpha beta alpha')
+    expect(hit()).toHaveLength(0)
+    expect(active()).toHaveLength(0)
+    expect(container.textContent).toBe('alpha beta alpha')
+  })
+
+  it('registers the search plugin BEFORE rehype-sanitize (and omits it without search)', () => {
+    const indexOf = (list: PluggableList, plugin: unknown): number =>
+      list.findIndex((entry) => (Array.isArray(entry) ? entry[0] : entry) === plugin)
+    const withSearch = buildRehypePlugins({ query: 'x' })
+    const searchIdx = indexOf(withSearch, rehypeSearchMark)
+    const sanitizeIdx = indexOf(withSearch, rehypeSanitize)
+    expect(searchIdx).toBeGreaterThan(-1)
+    expect(sanitizeIdx).toBeGreaterThan(-1)
+    expect(searchIdx).toBeLessThan(sanitizeIdx)
+
+    const plain = buildRehypePlugins()
+    expect(indexOf(plain, rehypeSearchMark)).toBe(-1)
+    // Sanitize stays last in the plain pipeline too.
+    expect(indexOf(plain, rehypeSanitize)).toBe(plain.length - 1)
+  })
+
+  it('keyes the parse cache by the highlight token — token-less renders never re-parse', () => {
+    const renderOnce = (content: string, searchHighlight?: string | null) => {
+      const div = document.createElement('div')
+      document.body.appendChild(div)
+      const r = createRoot(div)
+      act(() => {
+        r.render(<Markdown content={content} searchHighlight={searchHighlight} />)
+      })
+      return { unmount: () => act(() => r.unmount()) }
+    }
+
+    const tokenA = buildSearchHighlightToken({ query: 'alpha' })
+    const tokenB = buildSearchHighlightToken({ query: 'alpha', activeOccurrence: 1 })
+    expect(tokenA).not.toBe(tokenB)
+
+    // Base path (no token): parse once, then served from cache — the exact
+    // pre-feature behavior, byte-identical key.
+    renderOnce('alpha beta alpha').unmount()
+    expect(markdownCacheStats()).toMatchObject({ misses: 1, hits: 0 })
+    renderOnce('alpha beta alpha').unmount()
+    expect(markdownCacheStats()).toMatchObject({ misses: 1, hits: 1 })
+
+    // Activating the highlight for the SAME content is a new key → one parse;
+    // repeats hit their own entry.
+    renderOnce('alpha beta alpha', tokenA).unmount()
+    expect(markdownCacheStats().misses).toBe(2)
+    renderOnce('alpha beta alpha', tokenA).unmount()
+    expect(markdownCacheStats().hits).toBe(2)
+
+    // The ACTIVE-match holder (a rank ≥ 0 in the token) renders UNCACHED: its
+    // rank changes on every next/prev, and caching it would allocate an LRU
+    // entry per (document × rank) — churning the bounded cache until the
+    // stable entries fall out. Every landing is exactly one fresh parse, and
+    // the cache stats (and entries) stay frozen across the whole navigation.
+    const statsBeforeNav = markdownCacheStats()
+    renderOnce('alpha beta alpha', tokenB).unmount()
+    renderOnce('alpha beta alpha', tokenB).unmount()
+    expect(markdownCacheStats()).toEqual(statsBeforeNav)
+    // The active mark still rendered through the uncached path.
+    // (DOM parity for the uncached branch is pinned by the plugin tests
+    // above — this suite asserts only the cache contract.)
+
+    // Back to the hit-only token: the stable entry SURVIVED the navigation —
+    // a message with matches re-parses only when its highlight state moves
+    // between cached states.
+    renderOnce('alpha beta alpha', tokenA).unmount()
+    expect(markdownCacheStats().hits).toBe(statsBeforeNav.hits + 1)
+
+    // Back to no-highlight: the BASE entry is untouched (messages without
+    // matches never re-parse, no matter how the search state churns).
+    renderOnce('alpha beta alpha').unmount()
+    expect(markdownCacheStats()).toMatchObject({ misses: 2, hits: statsBeforeNav.hits + 2 })
+  })
+
+  it('composes the cache key from variant + content + token', () => {
+    const base = markdownCacheKey({ content: 'x' })
+    expect(markdownCacheKey({ content: 'x' })).toBe(base)
+    expect(markdownCacheKey({ content: 'x', searchHighlight: 't' })).toBe(`${base}\u00021:t`)
+    expect(markdownCacheKey({ content: 'x', workspaceRoot: '/r' })).not.toBe(base)
+    expect(markdownCacheKey({ content: 'y' })).not.toBe(base)
+    // The length-prefixed framing is injective: content bytes cannot
+    // impersonate a segment boundary (the historical collision — a document
+    // ending in the token separator + token text — must not share its key
+    // with the token-less render of its own prefix).
+    expect(markdownCacheKey({ content: `x\u0002t` })).not.toBe(markdownCacheKey({ content: 'x', searchHighlight: 't' }))
+    // Segments cannot bleed across boundaries either: (base '12', content
+    // '3') and (base '1', content '23') are different parts tuples.
+    expect(markdownCacheKey({ content: '3', baseFilePath: '12' })).not.toBe(
+      markdownCacheKey({ content: '23', baseFilePath: '1' }),
+    )
   })
 })
 

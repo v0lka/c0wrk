@@ -220,6 +220,30 @@ describe('TurnWorkBlock', () => {
     expect(state()).toBe('open')
   })
 
+  // --- search-anchor ownership (turnWorkOwners) ---
+
+  it('a mounted plan card keeps its child keys; the fold re-claims them once it closes', () => {
+    const child = tool('bash')
+    const step = {
+      kind: 'plan_step', id: 'plan-own-1', stepId: 'plan-own-1', stepNum: 1,
+      title: 'Do it', status: 'running', children: [child],
+    } as DisplayItem
+    const cardId = bookmarkKey(step)
+    render([step], [], undefined, { live: true })
+    // The card mounts inside the OPEN fold; child effects fire first, so the
+    // card owns its child — and the fold's registration must NOT have stolen
+    // it (the old steal broke reveal in exactly this state: fold open + card
+    // collapsed → the loop "opened" the already-open fold and dead-hopped on
+    // the card's unmounted body instead of opening the card).
+    expect(turnWorkOwners.get(bookmarkKey(child))).toBe(cardId)
+    // Closing the fold unmounts the card (its guarded unregister drops the
+    // claim); the fold's registration effect re-runs on the open flip and
+    // re-claims the now-ownerless child for the closed state — the reveal
+    // loop peels fold → card from there.
+    render([step], [], undefined, { live: false })
+    expect(turnWorkOwners.get(bookmarkKey(child))).toBe(`turn-work:${cardId}`)
+  })
+
   // --- header: label, duration, preview, title ---
 
   it('renders "Work steps (N) · duration" from the first/last message timestamps', () => {
@@ -580,6 +604,33 @@ describe('TurnWorkBlock', () => {
     expect(turnWorkOwners.get('plan-step-evt-1')).toBeUndefined()
     expect(turnWorkOwners.get('step_7')).toBeUndefined()
     expect(turnWorkOwners.get('step_8')).toBeUndefined()
+    root = createRoot(container) // afterEach unmounts again — tolerate that
+  })
+
+  // Descendant registration: a plan/subagent card INSIDE the fold mounts its
+  // own collapsible only after the fold opens — until then its children
+  // (silent-mode autonomy audit rows, delegated tools) must resolve to the
+  // FOLD's revealId so the reveal loop can start peeling the chain (search-nav
+  // regression: nested audit rows were unowned and search navigation silently
+  // no-op'd on them — the "first N matches never display" class of bug).
+  it('registers descendant keys of folded plan/subagent cards under the fold revealId', () => {
+    const planStep = {
+      kind: 'plan_step', id: 'plan-step-evt-2', stepId: 'step_9',
+      title: 'Step', status: 'completed',
+      children: [
+        { kind: 'memory_read', id: 'audit-1', content: 'x' },
+        { kind: 'tool', id: 'tool-nested-1', toolName: 'bash', args: 'ls', status: 'success' },
+      ],
+    } as DisplayItem
+    render([planStep], [])
+    const revealId = turnWorkOwners.get('plan-step-evt-2')
+    expect(revealId).toBeDefined()
+    expect(turnWorkOwners.get('audit-1')).toBe(revealId)
+    expect(turnWorkOwners.get('tool-nested-1')).toBe(revealId)
+
+    act(() => { root.unmount() })
+    expect(turnWorkOwners.get('audit-1')).toBeUndefined()
+    expect(turnWorkOwners.get('tool-nested-1')).toBeUndefined()
     root = createRoot(container) // afterEach unmounts again — tolerate that
   })
 })

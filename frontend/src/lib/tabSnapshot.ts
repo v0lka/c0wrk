@@ -176,7 +176,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Valid input-panel modes (mirrors inputModeStore's InputMode union). */
-const INPUT_MODE_VALUES = new Set<InputMode>(['chat', 'terminal'])
+const INPUT_MODE_VALUES = new Set<InputMode>(['chat', 'terminal', 'search'])
 
 /**
  * A fresh, fully-default TabUIState (used for new tabs whose context starts

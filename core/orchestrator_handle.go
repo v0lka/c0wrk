@@ -259,6 +259,10 @@ func (o *Orchestrator) enrichAgentContext(ctx context.Context, userAgents, userM
 // not silently reactivate; user mentions were filtered at task entry
 // (specs/domains/capabilities.md).
 func (o *Orchestrator) reactivateSkills(ctx context.Context, routing *router.RoutingDecision, userSkills []string) context.Context {
+	// The explicit MCP mention set is routing-independent (it rode the context
+	// before routing, specs/domains/capabilities.md) — emit before the skills
+	// early-return so both fast-paths get the row without skills matching.
+	o.emitExplicitUsedMCP(ctx)
 	implicitMatched := implicitSkillNames(routing.MatchedSkills, SkillCapabilityModesFromContext(ctx))
 	mergedSkillNames := mergeSkillNames(implicitMatched, userSkills)
 	if len(mergedSkillNames) == 0 || o.skillManager == nil {
@@ -280,6 +284,25 @@ func (o *Orchestrator) reactivateSkills(ctx context.Context, routing *router.Rou
 		o.logInfo("skills_activated", "skills", activatedNames)
 	}
 	return ctx
+}
+
+// emitExplicitUsedMCP emits the "Explicit used MCP" chat row: the task's
+// durable mention union riding the ctx, minus servers disabled in the session
+// context. Fired on every routing path right after the routing decision; an
+// empty resolved set emits nothing
+// (specs/contracts/event-catalog.md, "mcp_servers_activated").
+func (o *Orchestrator) emitExplicitUsedMCP(ctx context.Context) {
+	mentioned := UserMCPServersFromContext(ctx)
+	if len(mentioned) == 0 {
+		return
+	}
+	modes := capabilityModesForSession(o.currentMCPCapabilityModes(), o.sessionCapabilityContext())
+	servers := explicitMCPServersForDisplay(modes, mentioned)
+	if len(servers) == 0 {
+		return
+	}
+	o.emitter.MCPServersActivated(servers)
+	o.logInfo("mcp_servers_activated", "servers", servers)
 }
 
 // collectActiveSkillDescriptors builds the SkillDescriptor slice for a
@@ -383,6 +406,7 @@ func (o *Orchestrator) routeAndActivateSkills(
 	o.logDebug("orchestrator: routing completed", "domain", routing.Domain, "complexity", routing.Complexity, "needsClarification", routing.NeedsClarification)
 	o.emitter.Routing("conductor", routing.Domain, strconv.Itoa(routing.Complexity))
 	o.logInfo("routing_decision", "domain", routing.Domain, "complexity", routing.Complexity)
+	o.emitExplicitUsedMCP(ctx)
 
 	// Activate matched skills (merge router-matched + user-specified).
 	var activeSkillDescriptors []skills.SkillDescriptor

@@ -6,10 +6,13 @@ import { GoalVerdictView } from './GoalVerdictView'
 import { goal } from '@/api'
 import type { DisplayItem } from '@/types/messages'
 import { isResolved } from '@/types/messages'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { FieldMarkedText } from './SearchMarkText'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useGoalStore, useActiveGoal } from '@/stores/goalStore'
 import type { ActiveGoal } from '@/stores/goalStore'
+import { settleStaleGoalCard } from './goalStale'
 import { logger } from '@/lib/logger'
 
 interface GoalProposalPanelProps {
@@ -146,7 +149,15 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
   const onApprove = async (): Promise<void> => {
     setSubmitting(true)
     try {
-      await goal.confirmGoal(sessionId, requestId, condition, verify, verificationMode)
+      const res = await goal.confirmGoal(sessionId, requestId, condition, verify, verificationMode)
+      if (!res.ok) {
+        // The proposal is already dead — the task was stopped after the card
+        // rendered (its abandonment broadcast was missed). A no-pending
+        // result settles the card stale instead of surfacing an error for a
+        // prompt nobody owns; anything else is a real failure.
+        settleStaleGoalCard(sessionId, item.message.id, 'proposal')
+        return
+      }
       markResolved('approve', { condition, verify, verification_mode: verificationMode })
       // Seed the approved goal into the goal store so the user's (possibly
       // edited) condition/verify/mode are retained before the first goal_status
@@ -174,7 +185,12 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
   const onCancel = async (): Promise<void> => {
     setSubmitting(true)
     try {
-      await goal.cancelGoal(sessionId, requestId)
+      const res = await goal.cancelGoal(sessionId, requestId)
+      if (!res.ok) {
+        // Same dead-proposal settlement as onApprove: stale, no decision.
+        settleStaleGoalCard(sessionId, item.message.id, 'proposal')
+        return
+      }
       markResolved('cancel')
     } catch (err) {
       logger.error('Failed to cancel goal proposal:', err)
@@ -196,7 +212,7 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
       <div className="mt-1.5 space-y-1.5">
         {error && (
           <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2">
-            <p className="text-xs text-destructive">{error}</p>
+            <p className="text-xs text-destructive"><FieldMarkedText itemKey={itemKeyOf(item)} fieldId="error" text={error} /></p>
           </div>
         )}
 

@@ -50,6 +50,13 @@ export interface OversizedBlockNavOptions {
    * logic holds off while the smooth scroll settles.
    */
   suppressAutoScrollUntilRef?: RefObject<number>
+  /**
+   * Called whenever the hook extends the suppression window — pairs the
+   * manager's expiry recheck with THIS hook's navigations too (its ref
+   * writes bypass the manager's own navigateTo/navigateToMark, which arm
+   * that recheck for their own windows).
+   */
+  onSuppressExtend?: () => void
 }
 
 export interface OversizedBlockNavApi {
@@ -256,6 +263,7 @@ export function useOversizedBlockNav(
     if (opts?.suppressAutoScrollUntilRef) {
       opts.suppressAutoScrollUntilRef.current = Date.now() + NAVIGATION_SUPPRESS_MS
     }
+    opts?.onSuppressExtend?.()
     // Rescan immediately so hasPrev/hasNext reflect the new anchor (the
     // anchor is frozen, so mid-flight geometry cannot distort it).
     scan()
@@ -333,6 +341,7 @@ export function useOversizedBlockNav(
     if (opts?.suppressAutoScrollUntilRef) {
       opts.suppressAutoScrollUntilRef.current = Date.now() + NAVIGATION_SUPPRESS_MS
     }
+    opts?.onSuppressExtend?.()
     // Collapse-only by contract: the hook NEVER expands a target.
     collapsibleRegistry.get(id)?.(false)
   }, [])

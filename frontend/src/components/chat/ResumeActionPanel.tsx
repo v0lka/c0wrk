@@ -7,6 +7,8 @@ import { resumeTask, cancelUnfinishedTask } from '@/api/chat'
 import { generateMessageId } from '@/lib/ids'
 import type { DisplayItem } from '@/types/messages'
 import { getResumeResolution, resumeResolved } from '@/types/messages'
+import { itemKeyOf } from '@/lib/chatSearch'
+import { FieldMarkedText } from './SearchMarkText'
 import { readAutoRetryAt, stripLiveKeys, useAutoRetryCountdown } from './useAutoRetryCountdown'
 
 type ResumeItem = Extract<DisplayItem, { kind: 'resume_action' }>
@@ -127,7 +129,7 @@ function ResumeBanner({ item, content }: { item: ResumeItem; content: string }) 
         <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-destructive" />
         <span>Task Failed</span>
       </div>
-      <p className="mt-1.5 text-xs text-muted-foreground">{content}</p>
+      <p className="mt-1.5 text-xs text-muted-foreground"><FieldMarkedText itemKey={itemKeyOf(item)} fieldId="content" text={content} /></p>
       {counting && (
         <p className="mt-1 text-xs text-muted-foreground">Auto-retry in {secondsLeft}s</p>
       )}

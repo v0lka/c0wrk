@@ -408,6 +408,14 @@ type SkillsActivatedData struct {
 	Skills []string `json:"skills"`
 }
 
+// MCPServersActivatedData is the typed Data payload for
+// "mcp_servers_activated" events — the task's explicitly-mentioned MCP
+// servers allowed in its session context
+// (specs/contracts/event-catalog.md, "mcp_servers_activated").
+type MCPServersActivatedData struct {
+	Servers []string `json:"servers"`
+}
+
 // AgentMetricsData is the typed Data payload for "agent_metrics", emitted once
 // per task finish/abort — executor quality counters so profile effects can be
 // measured against data. See specs/domains/model-profiles.md (and the

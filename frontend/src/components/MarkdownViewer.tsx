@@ -6,15 +6,21 @@ import { Markdown } from '@/lib/markdownConfig'
 interface MarkdownViewerProps {
   content: string
   className?: string
+  /** Search-highlight token (see lib/rehypeSearchMark.ts). Value-stable
+   *  string derived from the chat search context; null → render exactly as
+   *  without search. Part of the memo comparison so a token change re-renders
+   *  only the documents it belongs to. */
+  searchHighlight?: string | null
 }
 
 /**
  * Memoized so an unchanged message does not re-render (and re-parse) its
  * Markdown when a sibling changes. The comparator is on the plain `content`
- * string so it is independent of the parent rebuilding anything.
+ * string (plus the search-highlight token) so it is independent of the parent
+ * rebuilding anything.
  */
 export const MarkdownViewer = memo(
-  function MarkdownViewer({ content, className }: MarkdownViewerProps) {
+  function MarkdownViewer({ content, className, searchHighlight }: MarkdownViewerProps) {
     const [showSource, setShowSource] = useState(false)
 
     return (
@@ -45,11 +51,14 @@ export const MarkdownViewer = memo(
             >
               <Code className="size-4" />
             </Button>
-            <Markdown content={content} />
+            <Markdown content={content} searchHighlight={searchHighlight} />
           </>
         )}
       </div>
     )
   },
-  (prev, next) => prev.content === next.content && prev.className === next.className,
+  (prev, next) =>
+    prev.content === next.content &&
+    prev.className === next.className &&
+    prev.searchHighlight === next.searchHighlight,
 )

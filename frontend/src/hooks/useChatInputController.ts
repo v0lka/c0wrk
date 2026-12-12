@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useProjectStore } from '@/stores/projectStore'
 import { useChatStore } from '@/stores/chatStore'
-import { useInputModeStore } from '@/stores/inputModeStore'
+import { useInputModeStore, type InputMode } from '@/stores/inputModeStore'
 import { useChatInputStore, getInputState, NULL_SESSION_KEY } from '@/stores/chatInputStore'
 import { useAttachmentsStore, useHasActiveUploads } from '@/stores/attachmentsStore'
 import { useMessageSender } from '@/hooks/useMessageSender'
@@ -60,8 +60,8 @@ export interface ChatInputController {
   attachmentsUploading: boolean
 
   // Mode
-  mode: 'chat' | 'terminal'
-  setMode: (m: 'chat' | 'terminal') => void
+  mode: InputMode
+  setMode: (m: InputMode) => void
 
   // Resize and expand
   height: number
@@ -147,7 +147,7 @@ export function useChatInputController(): ChatInputController {
   // no-session fallback is a plain LOCAL session (ADR-091): the terminal
   // needs a PTY in a workspace, and a fresh local row is the cheapest one —
   // never a worktree provisioning.
-  const setMode = useCallback(async (newMode: 'chat' | 'terminal') => {
+  const setMode = useCallback(async (newMode: InputMode) => {
     if (newMode === 'terminal') {
       const sid = useSessionStore.getState().activeSessionId
       if (!sid) {
