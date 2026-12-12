@@ -722,8 +722,8 @@ type stepLimitHITLAdapter struct {
 	ctx              context.Context
 	pendingStepLimit *sync.Map
 	uiEmit           func(session.Event)
-	// app carries the abandonment funnel for the task-cancel arm; nil only in
-	// hand-built test adapters that never exercise cancellation.
+	// app carries the abandonment funnel for the task-cancel arm; set by
+	// buildStepLimitCallback and by hand-built test adapters alike.
 	app *App
 	// resolver, when non-nil, offers an autonomous silent-mode decision before
 	// the interactive prompt. See stepLimitResolver.
@@ -775,14 +775,10 @@ func (s *stepLimitHITLAdapter) OnStepLimit(ctx context.Context, currentStep, max
 	case <-ctx.Done():
 		// LoadAndDelete gates the abandonment on this arm owning the entry:
 		// a user answer that claimed it first already settled the prompt
-		// with its real decision. A nil app (hand-built test adapter) skips
-		// the settlement — the Delete below still releases the entry.
-		if s.app != nil {
-			if _, loaded := s.pendingStepLimit.LoadAndDelete(requestID); loaded {
-				s.app.abandonPendingPrompt(sessionID, "step_limit", "request_id", requestID, session.HitlResolvedStepLimit)
-			}
-		} else {
-			s.pendingStepLimit.Delete(requestID)
+		// with its real decision. The app check is a defensive nil-guard
+		// only — every construction site sets app.
+		if _, loaded := s.pendingStepLimit.LoadAndDelete(requestID); loaded && s.app != nil {
+			s.app.abandonPendingPrompt(sessionID, "step_limit", "request_id", requestID, session.HitlResolvedStepLimit)
 		}
 		return agent.StepLimitDeny, ctx.Err()
 	case <-s.ctx.Done():

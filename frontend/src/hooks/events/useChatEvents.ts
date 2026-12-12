@@ -242,6 +242,12 @@ export function useChatEvents(sessionId: string | null): void {
         // resumable, and that handler re-arms the overlay as 'failed' (see
         // useActionEvents).
         useChatStore.getState().setUnfinishedTaskStatus(sessionId, '')
+        // Same abandonment backstop as task_cancelled / the background
+        // watcher's completion path: a prompt left unresolved at completion
+        // (e.g. its response handler dropped the entry without broadcasting)
+        // is dead — settle whatever a missed broadcast left, persisting each
+        // so the reload never resurfaces it.
+        sweepAbandonedHitlPrompts(sessionId)
         // The completed exchange was appended to the conversation history
         // (the orchestrator records the outcome before this event fires), so
         // a previously-no-op session may be compactable again — refresh the

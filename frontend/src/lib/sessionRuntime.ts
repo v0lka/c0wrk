@@ -93,8 +93,10 @@ export function sweepAbandonedHitlPrompts(sessionId: string): ChatMessageUI[] {
     } else if (msg.type === 'goal_suggestion' && rid && goal.pendingSuggestion[sessionId]?.request_id === rid) {
       goal.clearPendingSuggestion(sessionId)
     }
-    // mcp_input / tool_confirm carry no persisted row (null field) — the
-    // in-memory settle is their whole lifecycle; the rest persists.
+    // mcp_input carries no persisted row (null field) — the in-memory settle
+    // is its whole lifecycle. tool_confirm's field (confirm_id) IS non-null,
+    // so its persist call fires too; the backend has no row for it and no-ops
+    // (harmless). The rest persists for real.
     const field = stalePromptMatchField(msg.type)
     const value = field !== null ? msg.metadata?.[field] : undefined
     if (field !== null && typeof value === 'string') {

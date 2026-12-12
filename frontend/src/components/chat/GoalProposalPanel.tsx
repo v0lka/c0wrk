@@ -12,6 +12,12 @@ import { useGoalStore, useActiveGoal } from '@/stores/goalStore'
 import type { ActiveGoal } from '@/stores/goalStore'
 import { logger } from '@/lib/logger'
 
+// Stable message prefix of the backend's errNoPendingGoal sentinel
+// (backend/frontend_api_goal.go): the goal RPC hit a request_id whose prompt
+// is already dead (its abandonment was broadcast while the card sat
+// unclicked) — settle the card stale instead of surfacing an error.
+const ERR_NO_PENDING_GOAL = 'no pending goal'
+
 interface GoalProposalPanelProps {
   item: Extract<DisplayItem, { kind: 'goal_proposal' }>
 }
@@ -166,7 +172,7 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
       // rendered (its abandonment broadcast was missed). A no-pending
       // rejection settles the card stale instead of surfacing an error for a
       // prompt nobody owns; anything else is a real failure.
-      if (err instanceof Error && err.message.includes('no pending goal proposal')) {
+      if (err instanceof Error && err.message.includes(ERR_NO_PENDING_GOAL)) {
         markResolved('cancel', { stale: true })
       } else {
         logger.error('Failed to confirm goal proposal:', err)
@@ -185,7 +191,7 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
       await goal.cancelGoal(sessionId, requestId)
       markResolved('cancel')
     } catch (err) {
-      if (err instanceof Error && err.message.includes('no pending goal proposal')) {
+      if (err instanceof Error && err.message.includes(ERR_NO_PENDING_GOAL)) {
         markResolved('cancel', { stale: true })
       } else {
         logger.error('Failed to cancel goal proposal:', err)

@@ -288,33 +288,3 @@ func TestBuildMCPInputCallback_TimeoutStillBroadcastsViaUIEmit(t *testing.T) {
 		t.Fatalf("abandonment funnel fired %d events on the timeout path, want 0", got)
 	}
 }
-
-// TestStepLimitAdapter_NilAppStillDeletes pins the nil-app escape: a
-// hand-built test adapter without the app funnel still releases the pending
-// entry on cancellation (no settlement, no panic).
-func TestStepLimitAdapter_NilAppStillDeletes(t *testing.T) {
-	a := &App{ctx: context.Background()}
-	events := make(chan session.Event, 1)
-	adapter := &stepLimitHITLAdapter{
-		ctx:              context.Background(),
-		pendingStepLimit: &a.pendingStepLimit,
-		uiEmit:           func(e session.Event) { events <- e },
-	}
-
-	ctx, cancel := context.WithCancel(session.ContextWithSessionID(context.Background(), "sess-nila"))
-	cancel()
-	resp, err := adapter.OnStepLimit(ctx, 3, 3, "budget")
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
-	}
-	if resp != agent.StepLimitDeny {
-		t.Fatalf("resp = %v, want StepLimitDeny", resp)
-	}
-	payload, ok := promptEvent(t, events).Data.(session.StepLimitPayload)
-	if !ok {
-		t.Fatalf("prompt data type = %T, want session.StepLimitPayload", payload)
-	}
-	if _, still := a.pendingStepLimit.Load(payload.RequestID); still {
-		t.Error("nil-app cancellation left the pending entry in the map")
-	}
-}

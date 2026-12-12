@@ -64,6 +64,7 @@ func TestStepLimitAdapter_SilentAutoReturnsJudgeDecisionWithoutPrompt(t *testing
 		ctx:              context.Background(),
 		pendingStepLimit: &sync.Map{},
 		uiEmit:           emit,
+		app:              &App{ctx: context.Background()},
 		resolver:         resolver,
 	}
 
@@ -92,6 +93,7 @@ func TestStepLimitAdapter_SilentDenyStopsRun(t *testing.T) {
 		ctx:              context.Background(),
 		pendingStepLimit: &sync.Map{},
 		uiEmit:           emit,
+		app:              &App{ctx: context.Background()},
 		resolver:         &fakeStepLimitResolver{resp: agent.StepLimitDeny, handled: true},
 	}
 	ctx := session.ContextWithSessionID(context.Background(), "sess-silent")
@@ -114,6 +116,7 @@ func TestStepLimitAdapter_FallsBackToPromptWhenNotHandled(t *testing.T) {
 		ctx:              context.Background(),
 		pendingStepLimit: pending,
 		uiEmit:           emit,
+		app:              &App{ctx: context.Background()},
 		resolver:         &fakeStepLimitResolver{handled: false},
 	}
 
@@ -170,6 +173,7 @@ func TestStepLimitAdapter_NilResolverFallsBack(t *testing.T) {
 		ctx:              context.Background(),
 		pendingStepLimit: &sync.Map{},
 		uiEmit:           func(session.Event) {},
+		app:              &App{ctx: context.Background()},
 	}
 	resp, err := adapter.OnStepLimit(context.Background(), 3, 3, "")
 	if err != nil {
