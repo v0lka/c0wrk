@@ -365,6 +365,8 @@ export function PushBranch(arg1:string):Promise<string>;
 
 export function PushTag(arg1:string,arg2:string):Promise<string>;
 
+export function ReadDocumentAsDataURL(arg1:string):Promise<string>;
+
 export function ReadFile(arg1:string):Promise<string>;
 
 export function ReadFileAsDataURL(arg1:string):Promise<string>;

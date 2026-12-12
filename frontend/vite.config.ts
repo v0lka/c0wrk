@@ -16,6 +16,17 @@ const appAssetsRoot = path.resolve(__dirname, '../build')
 export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
+  // The Rust/WASM office-document viewer ships its parser .wasm next to its
+  // JS and references both with `new URL(…, import.meta.url)`. The dev-server
+  // dependency optimizer rewrites that URL into its own cache path and the
+  // WASM load fails (the bug the library documents for Vite 7; Vite 6's
+  // optimizer has the same class of problem — fixed only in Vite 8). Excluded
+  // packages are served from node_modules as-is, keeping the reference
+  // intact. The OpenDocument add-on uses the identical asset-reference form,
+  // so it needs the same exclusion. Production builds are unaffected.
+  optimizeDeps: {
+    exclude: ['@silurus/ooxml', '@silurus/ooxml-opendocument'],
+  },
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
   },

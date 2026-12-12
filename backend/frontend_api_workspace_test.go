@@ -478,7 +478,7 @@ func TestReadFileAsDataURL_TooLarge(t *testing.T) {
 		t.Fatalf("failed to write file: %v", err)
 	}
 
-	if _, err := readFileAsDataURL(p, 8); err == nil {
+	if _, err := readFileAsDataURL(p, "application/octet-stream", 8); err == nil {
 		t.Fatal("expected size-guard error for oversized file")
 	}
 }
@@ -505,6 +505,169 @@ func TestMimeByExtension_ImageFormats(t *testing.T) {
 	}
 	if got := mimeByExtension("a.unknownext"); got != "application/octet-stream" {
 		t.Errorf("unknown extension: got %q, want application/octet-stream", got)
+	}
+}
+
+// --- ReadDocumentAsDataURL tests ---
+
+// TestReadDocumentAsDataURL_MimePinning drives every extension in
+// documentMimeByExt through the RPC and asserts the EXACT data URL: the
+// MIME is pinned, never a host-registry lookup and never
+// application/octet-stream — a sparse mime.types host must not make the
+// document viewer refuse to render. The uppercase case pins the gate's
+// case-insensitivity.
+func TestReadDocumentAsDataURL_MimePinning(t *testing.T) {
+	tmpDir := t.TempDir()
+	f := &FrontendAPI{activeProjectPath: tmpDir}
+	f.seedPublished.Store(true)
+
+	payload := []byte("%PDF-1.7 fake document bytes") // opaque to the RPC
+	for ext, wantMime := range documentMimeByExt {
+		p := filepath.Join(tmpDir, "doc"+ext)
+		if err := os.WriteFile(p, payload, 0o644); err != nil {
+			t.Fatalf("write %s: %v", ext, err)
+		}
+		got, err := f.ReadDocumentAsDataURL(p)
+		if err != nil {
+			t.Fatalf("ReadDocumentAsDataURL(%q): %v", p, err)
+		}
+		want := "data:" + wantMime + ";base64," + base64.StdEncoding.EncodeToString(payload)
+		if got != want {
+			t.Errorf("ReadDocumentAsDataURL(%q) = %q, want %q", p, got, want)
+		}
+	}
+
+	upper := filepath.Join(tmpDir, "Report.PDF")
+	if err := os.WriteFile(upper, payload, 0o644); err != nil {
+		t.Fatalf("write uppercase doc: %v", err)
+	}
+	got, err := f.ReadDocumentAsDataURL(upper)
+	if err != nil {
+		t.Fatalf("ReadDocumentAsDataURL(%q): %v", upper, err)
+	}
+	want := "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(payload)
+	if got != want {
+		t.Errorf("uppercase extension: got %q, want %q", got, want)
+	}
+}
+
+// TestReadDocumentAsDataURL_ExtensionGate pins the fail-closed gate: a
+// non-document extension — including an image the image-RPC would happily
+// encode — yields an actionable error naming the supported set, never a
+// generic binary data-URL path.
+func TestReadDocumentAsDataURL_ExtensionGate(t *testing.T) {
+	tmpDir := t.TempDir()
+	f := &FrontendAPI{activeProjectPath: tmpDir}
+	f.seedPublished.Store(true)
+
+	for _, name := range []string{"notes.txt", "plot.png", "archive.zip", "noext"} {
+		p := filepath.Join(tmpDir, name)
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		_, err := f.ReadDocumentAsDataURL(p)
+		if err == nil {
+			t.Fatalf("ReadDocumentAsDataURL(%q): expected an unsupported-extension error, got none", p)
+		}
+		if !strings.Contains(err.Error(), "unsupported document type") || !strings.Contains(err.Error(), ".pdf") {
+			t.Errorf("ReadDocumentAsDataURL(%q): error must name the gate and the supported extensions, got %q", p, err)
+		}
+	}
+}
+
+// TestReadDocumentAsDataURL_OutsideWorkspaceReadable mirrors the image RPC's
+// relaxed contract: a document the agent surfaced anywhere on disk must
+// render, so an out-of-workspace document encodes instead of erroring.
+func TestReadDocumentAsDataURL_OutsideWorkspaceReadable(t *testing.T) {
+	tmpDir := t.TempDir()
+	f := &FrontendAPI{activeProjectPath: tmpDir}
+	f.seedPublished.Store(true)
+
+	payload := []byte("%PDF-1.7 outside")
+	outsideDir := t.TempDir()
+	outsidePath := filepath.Join(outsideDir, "paper.pdf")
+	if err := os.WriteFile(outsidePath, payload, 0o644); err != nil {
+		t.Fatalf("failed to write document: %v", err)
+	}
+
+	got, err := f.ReadDocumentAsDataURL(outsidePath)
+	if err != nil {
+		t.Fatalf("expected out-of-workspace document to be readable, got error: %v", err)
+	}
+	want := "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(payload)
+	if got != want {
+		t.Errorf("expected %q, got %q", want, got)
+	}
+}
+
+// TestReadDocumentAsDataURL_LineAnchorStripped mirrors ReadFile: a trailing
+// "#L<n>" anchor from the viewer is stripped before the extension gate, so
+// an anchored spelling of a document resolves and classifies by its real
+// extension.
+func TestReadDocumentAsDataURL_LineAnchorStripped(t *testing.T) {
+	tmpDir := t.TempDir()
+	f := &FrontendAPI{activeProjectPath: tmpDir}
+	f.seedPublished.Store(true)
+
+	payload := []byte("%PDF-1.7")
+	p := filepath.Join(tmpDir, "paper.pdf")
+	if err := os.WriteFile(p, payload, 0o644); err != nil {
+		t.Fatalf("failed to write document: %v", err)
+	}
+
+	got, err := f.ReadDocumentAsDataURL(p + "#L3")
+	if err != nil {
+		t.Fatalf("expected anchored path to read %q, got error: %v", p, err)
+	}
+	want := "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(payload)
+	if got != want {
+		t.Errorf("expected %q, got %q", want, got)
+	}
+}
+
+// TestReadDocumentAsDataURL_RejectsAboveCap pins the 64 MiB cap: the stat
+// rejects the oversized document before any read (the sparse truncate keeps
+// the test allocation-free), and the error carries the actionable
+// open-in-external-editor hint. The boundary itself (a file of exactly the
+// cap reads) is pinned at small scale through the shared helper.
+func TestReadDocumentAsDataURL_RejectsAboveCap(t *testing.T) {
+	tmpDir := t.TempDir()
+	f := &FrontendAPI{activeProjectPath: tmpDir}
+	f.seedPublished.Store(true)
+
+	if maxDocumentDataURLSize != 64<<20 {
+		t.Errorf("maxDocumentDataURLSize = %d, want the documented 64 MiB cap (%d)", maxDocumentDataURLSize, 64<<20)
+	}
+
+	big := filepath.Join(tmpDir, "big.pdf")
+	if err := os.WriteFile(big, nil, 0o644); err != nil {
+		t.Fatalf("failed to create file: %v", err)
+	}
+	if err := os.Truncate(big, maxDocumentDataURLSize+1); err != nil {
+		t.Fatalf("failed to create oversized file: %v", err)
+	}
+
+	_, err := f.ReadDocumentAsDataURL(big)
+	if err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("expected a file-too-large error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "external editor") {
+		t.Errorf("expected the actionable open-externally hint, got %q", err)
+	}
+
+	// Boundary semantics at helper scale: a payload of exactly maxSize reads.
+	exact := filepath.Join(tmpDir, "exact.pdf")
+	payload := []byte("0123456789abcdef")
+	if err := os.WriteFile(exact, payload, 0o644); err != nil {
+		t.Fatalf("failed to write file: %v", err)
+	}
+	got, err := readFileAsDataURL(exact, "application/pdf", int64(len(payload)))
+	if err != nil {
+		t.Fatalf("file of exactly the cap must read: %v", err)
+	}
+	want := "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(payload)
+	if got != want {
+		t.Errorf("expected %q, got %q", want, got)
 	}
 }
 

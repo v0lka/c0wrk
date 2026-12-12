@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef } from 'react'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { useProjectStore } from '@/stores/projectStore'
 import { onGlobalEvent } from '@/api/runtime'
-import { readFile, readImageAsDataURL } from '@/api/workspace'
+import { readFile, readImageAsDataURL, readDocumentAsDataURL } from '@/api/workspace'
 import { getFileDiffHunks } from '@/api/git'
-import { isBinaryContent, isImageFilePath } from '@/lib/fileViewerUtils'
+import { isBinaryContent, isImageFilePath, isDocumentFilePath } from '@/lib/fileViewerUtils'
 import { assembleUnifiedDiff } from '@/lib/diffParser'
 import { detectLanguageFromPath } from '@/lib/cmLanguages'
 import { markViewerDiffsStale, viewerDiffEpoch } from '@/lib/viewerDiffEpoch'
@@ -84,6 +84,7 @@ export function useFileViewerData(activeFile: string | null, openTabs: string[])
   const setFileError = useFileViewerStore((s) => s.setFileError)
   const setFileBinary = useFileViewerStore((s) => s.setFileBinary)
   const setFileImage = useFileViewerStore((s) => s.setFileImage)
+  const setFileDocument = useFileViewerStore((s) => s.setFileDocument)
   const setFileLoading = useFileViewerStore((s) => s.setFileLoading)
 
   // In-flight load chains per path. Entries exist only while a chain runs;
@@ -136,6 +137,16 @@ export function useFileViewerData(activeFile: string | null, openTabs: string[])
         if (isImageFilePath(path)) {
           const dataUrl = await readImageAsDataURL(path)
           setFileImage(path, dataUrl)
+          return
+        }
+        // Document files (PDF, Office, OpenDocument, iWork) are binary too —
+        // fetch them as a base64 data URL the same way, before readFile, so
+        // document bytes never round-trip as a (lossy) string, and skip the
+        // diff/hunk pipeline entirely (a document has no meaningful line
+        // diff). The image-branch shape, routed by extension.
+        if (isDocumentFilePath(path)) {
+          const dataUrl = await readDocumentAsDataURL(path)
+          setFileDocument(path, dataUrl)
           return
         }
         const content = await readFile(path)
@@ -198,7 +209,7 @@ export function useFileViewerData(activeFile: string | null, openTabs: string[])
     })()
     inFlightRef.current.set(path, chain)
     return chain
-  }, [setFileLoading, setFileBinary, setFileImage, setFileContent, setFileDiff, setFileHunks, setFileError])
+  }, [setFileLoading, setFileBinary, setFileImage, setFileDocument, setFileContent, setFileDiff, setFileHunks, setFileError])
 
   // Keep the indirection pointed at the latest loadFile (deps are stable
   // store actions, so this rarely changes — the re-assignment is cheap).
@@ -210,9 +221,9 @@ export function useFileViewerData(activeFile: string | null, openTabs: string[])
     const data = useFileViewerStore.getState().files[activeFile]
     // Virtual files are not backed by a path on disk — never load from disk.
     if (data?.virtual) return
-    // Already loaded (text content, an image data URL, a binary verdict, or an
-    // error) — nothing to (re)fetch.
-    if (data && !data.loading && (data.content || data.imageDataUrl || data.error || data.isBinary)) return
+    // Already loaded (text content, an image data URL, a document data URL, a
+    // binary verdict, or an error) — nothing to (re)fetch.
+    if (data && !data.loading && (data.content || data.imageDataUrl || data.documentDataUrl || data.error || data.isBinary)) return
     loadFileRef.current(activeFile, false)
   }, [activeFile])
 

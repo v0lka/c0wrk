@@ -201,6 +201,29 @@ export async function readImageAsDataURL(filePath: string): Promise<string> {
   }
 }
 
+/**
+ * Fetch a local document's (PDF / Office / OpenDocument / iWork) bytes as a
+ * `data:` URL (base64-encoded) for the file viewer's document tab — the
+ * document twin of `readImageAsDataURL`: same uncontained RPC (invoked only
+ * on an explicit user open, never during automatic rendering) and same string
+ * validation at the boundary. The backend owns the fail-closed extension gate
+ * and the 64 MiB cap, so an unsupported extension or an oversized file comes
+ * back as an actionable error rather than bytes.
+ */
+export async function readDocumentAsDataURL(filePath: string): Promise<string> {
+  try {
+    const app = getApp()
+    const result = await app.ReadDocumentAsDataURL(filePath)
+    if (typeof result !== 'string') {
+      throw new Error('readDocumentAsDataURL: backend returned non-string data')
+    }
+    return result
+  } catch (err) {
+    logger.error('Failed to read document as data URL:', err)
+    throw err
+  }
+}
+
 export async function getFileDiff(filePath: string): Promise<string> {
   try {
     const app = getApp()

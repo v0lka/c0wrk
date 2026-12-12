@@ -88,6 +88,9 @@ Note: Wails auto-generates TypeScript types from Go structs using snake_case JSO
 - shadcn/ui + Radix UI (component primitives)
 - lucide-react (icons)
 - CodeMirror 6 (file viewer + chat input editor, with Markdown mode and custom extensions)
+- react-pdf 11 (`pdfjs-dist` engine) — PDF rendering in the viewer's document tab ([file-viewer.md](file-viewer.md))
+- @silurus/ooxml + @silurus/ooxml-opendocument (Rust/WASM canvas engine) — Office Open XML and OpenDocument document tabs ([file-viewer.md](file-viewer.md))
+- iwork-preview — embedded QuickLook preview-PDF extraction for the iWork document tab ([file-viewer.md](file-viewer.md))
 - react-markdown 10 + remark/rehype plugins (markdown rendering)
 - highlight.js 11 (syntax highlighting in rendered messages)
 - Mermaid 11 (lazy-loaded diagrams), sanitized with DOMPurify 3 in `MermaidBlock`
@@ -331,6 +334,7 @@ Frontend configuration is derived from backend (no separate frontend config file
 - [git-operation-console.md](git-operation-console.md) — the footer log of the last git mutation result (button tint, anchored popover, per-project scope, acknowledge semantics)
 - [git-changes-list.md](git-changes-list.md) — the Changes tab file list: porcelain-axis sections, flat name-first rows, tree basename rows, full-path tooltips
 - [git-history.md](git-history.md) — Git History: the Git panel's right-edge icon-button (the History glyph) opening the viewer's `c0wrk:graph` Git-graph page (expandable commit cards: full message, changed files, per-file diffs in the shared unified/split mode; refs on the author line collapsing into a «+N» badge on measured overflow) over one shared paginated source — deterministic heights, `title` on icon-only buttons, lazy per-SHA RPCs
+- [file-viewer.md](file-viewer.md) — the viewer pane's content dispatch: pseudo-path pages, image pan/zoom, the document engines (PDF / Office Open XML / OpenDocument / iWork — canvas-only untrusted-document rendering, bytes fetched only on an explicit open, extension-list backend↔frontend sync, bytes never persisted), the plan editor and the CodeMirror text/diff fallthrough
 - [sound-notifications.md](sound-notifications.md) — the audible notification channel: Web Audio-synthesized cues (no assets), webview autoplay-suspension recovery, and the persisted master toggle
 - [system-notifications.md](system-notifications.md) — the visual notification channel: native OS banners raised from the same cued session events, plus banner-click routing back to the session
 - [events.md](events.md) — event handling architecture
