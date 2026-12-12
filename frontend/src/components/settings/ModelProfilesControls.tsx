@@ -14,10 +14,11 @@ import { HighlightedText } from './search/HighlightedText'
  * `description` is the ONE-LINE digest of what the toggle does; `hint` (when
  * given) is the full explanation, revealed by the "?" affordance the
  * description then trails (see SettingHint). Splitting the two keeps the
- * settings window laconic without losing the details. The description renders
- * through HighlightedText, so while a settings search is active its matched
- * occurrences highlight; outside the search provider — dialog portals, bare
- * test renders — the default context renders it as plain text.
+ * settings window laconic without losing the details. The label and the
+ * description render through HighlightedText, so while a settings search is
+ * active their matched occurrences highlight; outside the search provider —
+ * dialog portals, bare test renders — the default context renders them as
+ * plain text.
  */
 interface ToggleProps {
   checked: boolean
@@ -43,7 +44,9 @@ export function Toggle({ checked, onChange, label, description, hint, disabled }
           />
           <div className="w-9 h-5 bg-muted rounded-full peer peer-checked:bg-primary transition-colors after:content-[''] after:absolute after:top-0.5 after:inset-s-0.5 after:bg-background after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full" />
         </label>
-        <span className={`text-sm font-medium ${disabled ? 'text-muted-foreground' : ''}`}>{label}</span>
+        <span className={`text-sm font-medium ${disabled ? 'text-muted-foreground' : ''}`}>
+          <HighlightedText text={label} />
+        </span>
       </div>
       {description && (
         <p className="text-xs text-muted-foreground pl-12">

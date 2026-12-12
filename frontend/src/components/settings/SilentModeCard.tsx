@@ -3,6 +3,7 @@ import { AlertTriangle, ShieldAlert } from 'lucide-react'
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox'
 import { SettingHint } from './SettingHint'
 import { UserConfirmDangerDialog } from './UserConfirmDangerDialog'
+import { HighlightedText } from './search/HighlightedText'
 import {
   SILENT_SUB_POLICIES,
   modeRequiresJudge,
@@ -104,7 +105,7 @@ export function SilentModeCard({ mode, value, judgeAvailable, onModeChange }: Si
       <div className="flex flex-col gap-0.5">
         <span className="flex items-center gap-1.5 text-sm font-medium">
           <ShieldAlert className="h-3.5 w-3.5" />
-          Silent-mode policies
+          <HighlightedText text="Silent-mode policies" />
         </span>
         <span className="text-xs text-muted-foreground">
           {mode === 'silent'
@@ -133,7 +134,7 @@ export function SilentModeCard({ mode, value, judgeAvailable, onModeChange }: Si
             <div className="flex flex-col gap-0.5 min-w-0">
               <span className="text-xs font-medium">{sp.label}</span>
               <span className="text-xs text-muted-foreground">
-                {SILENT_SUB_POLICY_COPY[sp.key].digest}
+                <HighlightedText text={SILENT_SUB_POLICY_COPY[sp.key].digest} />
                 <SettingHint text={SILENT_SUB_POLICY_COPY[sp.key].hint} />
               </span>
             </div>

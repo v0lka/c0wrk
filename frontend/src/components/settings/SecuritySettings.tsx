@@ -12,6 +12,7 @@ import { TrustedReposDialog } from "./TrustedReposDialog";
 import { HardenReposDialog } from "./HardenReposDialog";
 import { SilentModeCard } from "./SilentModeCard";
 import { useSettingsSearch } from "./search/SettingsSearchContext";
+import { HighlightedText } from "./search/HighlightedText";
 import {
   DEFAULT_GROUP_POLICY,
   EXECUTE_GROUP,
@@ -300,9 +301,9 @@ export function SecuritySettings() {
       {matchesUnit("security:trusted-repositories") && (
         <div className="flex items-center justify-between gap-3 p-4 rounded-lg border border-border bg-card/50">
           <div className="min-w-0">
-            <p className="text-sm font-medium">Trusted repositories</p>
+            <p className="text-sm font-medium"><HighlightedText text="Trusted repositories" /></p>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Repositories whose git-config warning you dismissed with &ldquo;Trust this repo&rdquo;
+              <HighlightedText text="Repositories whose git-config warning you dismissed with “Trust this repo”" />
               <SettingHint text="Each entry records a repository whose “untrusted git configuration” intake warning you dismissed with “Trust this repo”. Trust keys on the semantic fingerprint of the git-config snapshot, so a later command-bearing change evicts the trust and re-warns; removing an entry re-enables the warning." />
             </p>
           </div>
@@ -324,9 +325,9 @@ export function SecuritySettings() {
       {matchesUnit("security:hardened-repositories") && (
         <div className="flex items-center justify-between gap-3 p-4 rounded-lg border border-border bg-card/50">
           <div className="min-w-0">
-            <p className="text-sm font-medium">Hardened repositories</p>
+            <p className="text-sm font-medium"><HighlightedText text="Hardened repositories" /></p>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Repositories you marked &ldquo;Harden&rdquo; on the git-config warning
+              <HighlightedText text="Repositories you marked “Harden” on the git-config warning" />
               <SettingHint text="Hardened repositories are always neutralized and can never become raw-git eligible: their intake warning is never suppressed and they are excluded from the trusted list. Removing an entry returns the repository to the default intake path." />
             </p>
           </div>
@@ -357,10 +358,10 @@ export function SecuritySettings() {
               />
               <div className="w-9 h-5 bg-muted rounded-full peer peer-checked:bg-primary transition-colors after:content-[''] after:absolute after:top-0.5 after:inset-s-0.5 after:bg-background after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full" />
             </label>
-            <span className="text-sm font-medium">Auto-approve writes in workspace</span>
+            <span className="text-sm font-medium"><HighlightedText text="Auto-approve writes in workspace" /></span>
           </div>
           <p className="text-xs text-muted-foreground pl-12">
-            File write tools skip confirmation inside the session roots
+            <HighlightedText text="File write tools skip confirmation inside the session roots" />
             <SettingHint text="When enabled, write_file, edit_file, delete_file, delete_directory, and create_directory execute without confirmation while every path in their input stays within the session roots — the workspace, the session temp directory, and any additional working directories, all treated as equal peers. Symlink traversals that resolve out of the session roots still force a confirmation. Default: off." />
           </p>
         </div>
@@ -377,7 +378,7 @@ export function SecuritySettings() {
           className="flex flex-col gap-3 p-4 rounded-lg border border-border bg-card/50"
           data-testid="autonomy-mode-card"
         >
-          <span className="text-sm font-medium">Autonomy mode</span>
+          <span className="text-sm font-medium"><HighlightedText text="Autonomy mode" /></span>
           <SegmentedControl
             semantic="radio"
             ariaLabel="Autonomy mode"
@@ -391,7 +392,7 @@ export function SecuritySettings() {
             onValueChange={handleAutonomyMode}
           />
           <p data-testid="autonomy-mode-description" className="text-xs text-muted-foreground">
-            {AUTONOMY_MODE_COPY[settings.autonomy_mode].digest}
+            <HighlightedText text={AUTONOMY_MODE_COPY[settings.autonomy_mode].digest} />
             <SettingHint text={AUTONOMY_MODE_COPY[settings.autonomy_mode].hint} />
           </p>
           {settings.autonomy_mode === "assisted" && !judgeAvailable && (

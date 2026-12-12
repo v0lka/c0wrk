@@ -14,6 +14,7 @@ import { EmbeddedLLMSettings } from './EmbeddedLLMSettings'
 import { ServiceModelsSettings } from './ServiceModelsSettings'
 import { SettingHint } from './SettingHint'
 import { useSettingsSearch } from './search/SettingsSearchContext'
+import { HighlightedText } from './search/HighlightedText'
 
 // ---------------------------------------------------------------------------
 // Provider name validation
@@ -215,7 +216,7 @@ export function LLMSettings({
         <div className="flex flex-col gap-2">
           <label className="flex items-center gap-2 text-sm font-medium">
             <Sparkles className="h-4 w-4 text-muted-foreground" />
-            Default Model
+            <HighlightedText text="Default Model" />
           </label>
           <ModelPickerMenu
             ariaLabel="Default model"
@@ -232,7 +233,7 @@ export function LLMSettings({
             className="w-full h-9 text-sm px-3 max-w-none"
           />
           <p className="text-xs text-muted-foreground">
-            Used for every request without a per-message model override
+            <HighlightedText text="Used for every request without a per-message model override" />
             <SettingHint text="Requests that pick no specific model run on this one; it must be enabled in at least one provider below." />
           </p>
           {!defaultModel && (

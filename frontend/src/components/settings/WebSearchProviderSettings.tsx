@@ -9,6 +9,7 @@ import { useSearchProviderSave, type SearchConfig } from './useSearchProviderSav
 import { SearchProviderNotices } from './SearchProviderNotices'
 import { SettingHint } from './SettingHint'
 import { useSettingsSearch } from './search/SettingsSearchContext'
+import { HighlightedText } from './search/HighlightedText'
 
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   tavily: 'Tavily',
@@ -137,7 +138,7 @@ export function WebSearchProviderSettings() {
             headers in SettingsModal ("HTTP Proxy" carries the same Globe). */}
         <label className="flex items-center gap-2 text-sm font-medium">
           <Globe className="h-4 w-4 text-muted-foreground" />
-          Web Search Provider
+          <HighlightedText text="Web Search Provider" />
         </label>
         {matchesUnit('search:web-search-provider') && (
           <Combobox
@@ -161,7 +162,7 @@ export function WebSearchProviderSettings() {
 
       {!NO_API_KEY_PROVIDERS.includes(config.provider) && matchesUnit('search:web-search-api-key') && (
         <div className="flex flex-col gap-2">
-          <label className="text-xs text-muted-foreground">API Key</label>
+          <label className="text-xs text-muted-foreground"><HighlightedText text="API Key" /></label>
           <Input
             type={apiKeyInput.startsWith('${') ? 'text' : 'password'}
             placeholder={
@@ -175,16 +176,20 @@ export function WebSearchProviderSettings() {
             className="h-9 text-sm"
           />
           <p className="text-xs text-muted-foreground">
-            {config.api_key === MASKED_API_KEY
-              ? 'API key is configured. Enter a new value to change it.'
-              : 'Enter your API key for the search provider'}
+            <HighlightedText
+              text={
+                config.api_key === MASKED_API_KEY
+                  ? 'API key is configured. Enter a new value to change it.'
+                  : 'Enter your API key for the search provider'
+              }
+            />
           </p>
         </div>
       )}
 
       {config.provider === 'searxng' && matchesUnit('search:web-search-instance-url') && (
         <div className="flex flex-col gap-2">
-          <label className="text-xs text-muted-foreground">Instance URL</label>
+          <label className="text-xs text-muted-foreground"><HighlightedText text="Instance URL" /></label>
           <Input
             type="text"
             data-testid="searxng-base-url"
@@ -196,7 +201,7 @@ export function WebSearchProviderSettings() {
             className="h-9 text-sm"
           />
           <p className="text-xs text-muted-foreground">
-            URL of your self-hosted SearXNG instance
+            <HighlightedText text="URL of your self-hosted SearXNG instance" />
             <SettingHint text="The instance must enable JSON output (settings.yml: search.formats: [html, json]). An empty field falls back to the local default (http://127.0.0.1:8888)." />
           </p>
         </div>

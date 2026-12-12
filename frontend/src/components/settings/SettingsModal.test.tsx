@@ -1123,6 +1123,127 @@ describe('SettingsModal settings search', () => {
     expect(soundDescription!.querySelector('mark')?.textContent).toBe('tone')
   })
 
+  it('highlights the query in every matched tab, not only the first', async () => {
+    capMocks.listAgents.mockResolvedValue([])
+    capMocks.listSkills.mockResolvedValue([])
+    capMocks.getCapabilityModes.mockResolvedValue({ skills: {}, agents: {}, mcp: {} })
+    capMocks.getMCPStatus.mockResolvedValue([])
+    capMocks.getMCPServers.mockResolvedValue({})
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // 'skills' reaches TWO tabs: the General tab through the Sidebar
+    // Research & Specs block's prose and the Capabilities tab through the
+    // Skills catalog heading.
+    await typeSearch('skills')
+    await flush()
+
+    expect(tabLabels()).toEqual(['General', 'Capabilities'])
+    // The first matched tab's content carries its mark…
+    const researchDescription = Array.from(document.body.querySelectorAll('p')).find((p) =>
+      p.textContent?.includes('seeded'),
+    )
+    expect(researchDescription).toBeDefined()
+    expect(researchDescription!.querySelector('mark')?.textContent).toBe('skills')
+
+    // …and so must the second: activating its nav entry shows the Skills
+    // heading with the same highlighted match. (The trigger activates on
+    // mousedown, which jsdom's .click() does not synthesize, so the switch
+    // goes through the store the trigger writes to.)
+    await act(async () => {
+      useSettingsStore.setState({ activeTab: 'capabilities' })
+    })
+    await flush()
+    const skillsHeading = Array.from(
+      document.body.querySelectorAll<HTMLElement>('span.text-sm.font-medium'),
+    ).find((s) => s.textContent === 'Skills')
+    expect(skillsHeading).toBeDefined()
+    expect(skillsHeading!.querySelector('mark')?.textContent).toBe('Skills')
+  })
+
+  it("'model' highlights the LLM section label and the Model Profiles master card", async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // 'model' reaches the LLM tab (Default Model) and the Model Profiles tab
+    // (the master card's label, a Toggle label).
+    await typeSearch('model')
+    await flush()
+
+    expect(tabLabels()).toEqual(['LLM', 'Model Profiles'])
+    const defaultModelLabel = Array.from(document.body.querySelectorAll<HTMLElement>('label')).find(
+      (l) => l.textContent === 'Default Model',
+    )
+    expect(defaultModelLabel).toBeDefined()
+    expect(defaultModelLabel!.querySelector('mark')?.textContent).toBe('Model')
+
+    // The second matched tab's master card label highlights too (the switch
+    // goes through the store; see the sibling test above).
+    await act(async () => {
+      useSettingsStore.setState({ activeTab: 'model-profiles' })
+    })
+    await flush()
+    const masterLabel = Array.from(document.body.querySelectorAll<HTMLElement>('span')).find(
+      (s) => s.textContent === 'Enable the Model Profiles profile',
+    )
+    expect(masterLabel).toBeDefined()
+    expect(masterLabel!.querySelector('mark')?.textContent).toBe('Model')
+  })
+
+  it("'read' highlights the security group card's title and description", async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('read')
+    await flush()
+
+    expect(tabLabels()).toEqual(['Security'])
+    const localReadTitle = Array.from(document.body.querySelectorAll<HTMLElement>('span')).find(
+      (s) => s.textContent?.startsWith('Local Read'),
+    )
+    expect(localReadTitle).toBeDefined()
+    expect(localReadTitle!.querySelector('mark')?.textContent).toBe('Read')
+    const localReadDescription = Array.from(document.body.querySelectorAll<HTMLElement>('span')).find(
+      (s) => s.textContent?.startsWith('Read-only access to local workspace files'),
+    )
+    expect(localReadDescription).toBeDefined()
+    expect(localReadDescription!.querySelector('mark')?.textContent).toBe('Read')
+  })
+
+  it("'index' highlights the Search tab's Indexing heading and row labels", async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await typeSearch('index')
+    await flush()
+
+    expect(tabLabels()).toEqual(['Search'])
+    const indexingHeading = Array.from(
+      document.body.querySelectorAll<HTMLElement>('span.text-sm.font-medium'),
+    ).find((s) => s.textContent === 'Indexing')
+    expect(indexingHeading).toBeDefined()
+    expect(indexingHeading!.querySelector('mark')?.textContent).toBe('Index')
+    // The row's Toggle LABEL (its corpus title) highlights, not only the
+    // description.
+    const submodulesLabel = Array.from(document.body.querySelectorAll<HTMLElement>('span')).find(
+      (s) => s.textContent === 'Index Git submodules',
+    )
+    expect(submodulesLabel).toBeDefined()
+    expect(submodulesLabel!.querySelector('mark')?.textContent).toBe('Index')
+  })
+
   it('highlights the Check automatically row on the About tab', async () => {
     useSettingsStore.setState({ open: true, activeTab: 'about' })
     act(() => {

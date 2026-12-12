@@ -4,6 +4,7 @@ import { ProviderConfigForm } from '../ProviderConfigForm'
 import { useModelFetch } from '../useModelFetch'
 import { ModelConfigDialog } from '../ModelConfigDialog'
 import { SettingHint } from '../SettingHint'
+import { HighlightedText } from '../search/HighlightedText'
 import { invalidateConfigCache } from '@/hooks/useConfigData'
 import { compositeModelId, bareModel } from '@/lib/modelId'
 import { formatContextWindow } from '@/lib/chatgptFormat'
@@ -180,7 +181,7 @@ export function ProviderAccordion({
           ) : (
             <ChevronRight className="h-4 w-4" />
           )}
-          {label}
+          <HighlightedText text={label} />
         </span>
         <span className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground">

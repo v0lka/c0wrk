@@ -8,6 +8,7 @@ import { Toggle } from './ModelProfilesControls'
 import { ExcludeGlobsEditor } from './ExcludeGlobsEditor'
 import { VectorIndexSettings } from './VectorIndexSettings'
 import { useSettingsSearch } from './search/SettingsSearchContext'
+import { HighlightedText } from './search/HighlightedText'
 
 /**
  * Resolved defaults mirroring the backend's nil-pointer resolution for a
@@ -143,7 +144,7 @@ export function IndexingSettings() {
     <div className="flex flex-col gap-4" data-testid="indexing-settings">
       <div className="flex items-center gap-2">
         <Database className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium">Indexing</span>
+        <span className="text-sm font-medium"><HighlightedText text="Indexing" /></span>
       </div>
       {matchesUnit('search:indexing') && (
         <Toggle
@@ -189,7 +190,7 @@ export function IndexingSettings() {
             <>
               <div className="flex items-center gap-2">
                 <Database className="h-4 w-4 text-muted-foreground" />
-                <span className="text-sm font-medium">Vector Index</span>
+                <span className="text-sm font-medium"><HighlightedText text="Vector Index" /></span>
               </div>
               <VectorIndexSettings />
             </>

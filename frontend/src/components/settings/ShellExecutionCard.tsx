@@ -7,6 +7,7 @@ import { getShellExecSettings, updateShellExecSettings } from '@/api/config'
 import type { ShellExecSettingsResponse, ShellExecToolSettings, ShellExecShellKind } from '@/types/models'
 import { logger } from '@/lib/logger'
 import { SettingHint } from './SettingHint'
+import { HighlightedText } from './search/HighlightedText'
 
 /** The closed shell set the backend accepts (mirrors config.ShellExecToolConfig). */
 const SHELL_KINDS: { value: ShellExecShellKind; label: string }[] = [
@@ -96,9 +97,9 @@ export function ShellExecutionCard({ onSaved }: ShellExecutionCardProps) {
   return (
     <div className="flex flex-col gap-3 p-4 rounded-lg border border-border bg-card/50" data-testid="shell-exec-card">
       <div className="flex flex-col gap-0.5">
-        <span className="text-sm font-medium">Shell execution</span>
+        <span className="text-sm font-medium"><HighlightedText text="Shell execution" /></span>
         <span className="text-xs text-muted-foreground">
-          Override the shell tool&rsquo;s launch shape and declared shell
+          <HighlightedText text="Override the shell tool’s launch shape and declared shell" />
           <SettingHint text="Overrides how the platform shell tool (bash_exec on Linux/macOS, posh_exec on Windows) launches the agent’s command and declares which shell the command text is written in — the safety analysis and the agent prompts follow the declared shell, from a closed set the analysis can parse. Leave the shell menu at Default to keep the built-in launch shape (bash -c / powershell -Command); picking a shell arms the override. The saved override applies to new and running sessions." />
         </span>
       </div>

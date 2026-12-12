@@ -35,6 +35,7 @@ import { ArrowRightLeft, ChevronDown, ChevronRight, FlaskConical } from 'lucide-
 import { ModelPickerMenu } from '@/components/ui/ModelPickerMenu'
 import type { ModelRef } from '@/lib/modelId'
 import { SettingHint } from './SettingHint'
+import { HighlightedText } from './search/HighlightedText'
 
 /**
  * The fixed service keys and their presentation, in the backend's canonical
@@ -174,7 +175,7 @@ export function ServiceModelsSettings({
             <ChevronRight className="h-4 w-4" />
           )}
           <ArrowRightLeft className="h-4 w-4 text-muted-foreground" />
-          Service models
+          <HighlightedText text="Service models" />
           {/* Experimental-surface marker: the block rides the SAME master
               experimental switch as the embedded one above.
               Superscript-styled — small, raised, theme green — so it reads
@@ -186,7 +187,7 @@ export function ServiceModelsSettings({
       {expanded && (
         <div className="flex flex-col gap-3 border-t px-4 py-4">
           <p className="text-xs text-muted-foreground">
-            Route individual one-shot service calls to a dedicated model
+            <HighlightedText text="Route individual one-shot service calls to a dedicated model" />
             <SettingHint
               text="Pick e.g. a small fast local model for titles and commit messages, a strict one for the tool-call judge. Each picker lists the models enabled on the providers above; 'Not set' clears the override — a call made inside a running session (the judge, routing, reflection, compaction, goal suggestions) then uses that session's current model, while a call made outside any session (titles, commit messages, prompt optimization, follow-up suggestions) uses the global default model. Pins are applied when this dialog saves and in every new session. A pin is validated against the provider name only: one naming a provider that is no longer configured falls back the same way (a warning is logged), while the model part is passed to that provider as-is — it is not checked against the provider's enabled models."
             />

@@ -22,6 +22,7 @@ import {
 } from './ModelProfilesSections'
 import { ContextSection } from './ModelProfilesContextSection'
 import { useSettingsSearch } from './search/SettingsSearchContext'
+import { HighlightedText } from './search/HighlightedText'
 import type {
   ModelProfilesResponse,
   ModelProfileValues,
@@ -340,7 +341,7 @@ export function ModelProfilesSettings() {
           with the block they annotate. */}
       {matchesUnit('model-profiles:active-profile') && (
       <div className="flex flex-col gap-3 p-4 rounded-lg border border-border bg-card/50">
-        <h3 className="text-sm font-medium">Active profile</h3>
+        <h3 className="text-sm font-medium"><HighlightedText text="Active profile" /></h3>
         <div className="flex items-center gap-3 flex-wrap">
           <ModelProfileSelector
             profiles={resp.profiles}
@@ -391,8 +392,7 @@ export function ModelProfilesSettings() {
         </div>
         {readOnly && (
           <p className="text-xs text-muted-foreground">
-            Predefined profiles are read-only — duplicate this profile as a custom one to edit its
-            values
+            <HighlightedText text="Predefined profiles are read-only — duplicate this profile as a custom one to edit its values" />
           </p>
         )}
         {suggestionVisible && (
