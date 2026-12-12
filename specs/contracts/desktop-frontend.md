@@ -451,12 +451,14 @@ System-introspection RPCs. The two font probes share one house rule: "the probe 
 
 ### Goal (`backend/frontend_api_goal.go`)
 
-| Method          | Parameters                              | Returns | Description                                                                                          |
-| --------------- | --------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------- |
-| `ConfirmGoal`   | sessionID, requestID, condition, verify, verificationMode | error   | Approve a proposed goal (optionally with edits). `verificationMode` (`executable`/`re_derivation`) overrides the derivation-chosen mode. Resolves the pending `goal_proposal` action          |
-| `CancelGoal`    | sessionID, requestID                    | error   | Cancel a proposed goal                                                                               |
-| `AcceptGoalSuggestion` | sessionID, requestID             | error   | Accept a goal-mode suggestion: the blocked gate unblocks and the task enters the goal loop (routing already established) before any work starts. Resolves the pending `goal_suggestion` action |
-| `DeclineGoalSuggestion` | sessionID, requestID            | error   | Decline a goal-mode suggestion: the plain run continues and the session suppresses further suggestions. Resolves the pending `goal_suggestion` action |
+The four goal decision RPCs return `GoalDecisionResult {ok bool}`: `ok=true` means the pending prompt/suggestion was found and resolved with the user's decision; `ok=false` (no error) means the request_id had no live pending prompt — already settled, or its owning task died and the abandonment broadcast fired while the card sat unclicked. The frontend settles such a card stale (`settleStaleGoalCard`, neutral `{resolved, stale}` metadata) instead of surfacing an error; only genuine transport/guard failures reject. See [goal-mode.md](../domains/goal-mode.md).
+
+| Method          | Parameters                              | Returns                | Description                                                                                          |
+| --------------- | --------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------- |
+| `ConfirmGoal`   | sessionID, requestID, condition, verify, verificationMode | GoalDecisionResult   | Approve a proposed goal (optionally with edits). `verificationMode` (`executable`/`re_derivation`) overrides the derivation-chosen mode. Resolves the pending `goal_proposal` action          |
+| `CancelGoal`    | sessionID, requestID                    | GoalDecisionResult     | Cancel a proposed goal                                                                               |
+| `AcceptGoalSuggestion` | sessionID, requestID             | GoalDecisionResult     | Accept a goal-mode suggestion: the blocked gate unblocks and the task enters the goal loop (routing already established) before any work starts. Resolves the pending `goal_suggestion` action |
+| `DeclineGoalSuggestion` | sessionID, requestID            | GoalDecisionResult     | Decline a goal-mode suggestion: the plain run continues and the session suppresses further suggestions. Resolves the pending `goal_suggestion` action |
 
 > Pause/resume is a **session-level** control (not goal-specific): see the Session table below for `PauseSession`/`ResumeSession`.
 

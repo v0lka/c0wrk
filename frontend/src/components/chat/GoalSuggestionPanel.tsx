@@ -7,6 +7,7 @@ import { isResolved } from '@/types/messages'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useGoalStore } from '@/stores/goalStore'
+import { settleStaleGoalCard } from './goalStale'
 import { logger } from '@/lib/logger'
 
 interface GoalSuggestionPanelProps {
@@ -81,7 +82,16 @@ export function GoalSuggestionPanel({ item }: GoalSuggestionPanelProps) {
   const onAccept = async (): Promise<void> => {
     setSubmitting(true)
     try {
-      await goal.acceptGoalSuggestion(sessionId, requestId)
+      const res = await goal.acceptGoalSuggestion(sessionId, requestId)
+      if (!res.ok) {
+        // The suggestion is already dead — the task was stopped after the
+        // card rendered (its abandonment broadcast was missed). A no-pending
+        // result settles the card stale instead of surfacing an error for a
+        // prompt nobody owns, mirroring GoalProposalPanel; anything else is a
+        // real failure.
+        settleStaleGoalCard(sessionId, item.message.id, 'suggestion')
+        return
+      }
       markResolved('accept')
     } catch (err) {
       logger.error('Failed to accept goal suggestion:', err)
@@ -96,7 +106,12 @@ export function GoalSuggestionPanel({ item }: GoalSuggestionPanelProps) {
   const onDecline = async (): Promise<void> => {
     setSubmitting(true)
     try {
-      await goal.declineGoalSuggestion(sessionId, requestId)
+      const res = await goal.declineGoalSuggestion(sessionId, requestId)
+      if (!res.ok) {
+        // Same dead-suggestion settlement as onAccept: stale, no decision.
+        settleStaleGoalCard(sessionId, item.message.id, 'suggestion')
+        return
+      }
       markResolved('decline')
     } catch (err) {
       logger.error('Failed to decline goal suggestion:', err)

@@ -10,13 +10,8 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useGoalStore, useActiveGoal } from '@/stores/goalStore'
 import type { ActiveGoal } from '@/stores/goalStore'
+import { settleStaleGoalCard } from './goalStale'
 import { logger } from '@/lib/logger'
-
-// Stable message prefix of the backend's errNoPendingGoal sentinel
-// (backend/frontend_api_goal.go): the goal RPC hit a request_id whose prompt
-// is already dead (its abandonment was broadcast while the card sat
-// unclicked) — settle the card stale instead of surfacing an error.
-const ERR_NO_PENDING_GOAL = 'no pending goal'
 
 interface GoalProposalPanelProps {
   item: Extract<DisplayItem, { kind: 'goal_proposal' }>
@@ -152,7 +147,15 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
   const onApprove = async (): Promise<void> => {
     setSubmitting(true)
     try {
-      await goal.confirmGoal(sessionId, requestId, condition, verify, verificationMode)
+      const res = await goal.confirmGoal(sessionId, requestId, condition, verify, verificationMode)
+      if (!res.ok) {
+        // The proposal is already dead — the task was stopped after the card
+        // rendered (its abandonment broadcast was missed). A no-pending
+        // result settles the card stale instead of surfacing an error for a
+        // prompt nobody owns; anything else is a real failure.
+        settleStaleGoalCard(sessionId, item.message.id, 'proposal')
+        return
+      }
       markResolved('approve', { condition, verify, verification_mode: verificationMode })
       // Seed the approved goal into the goal store so the user's (possibly
       // edited) condition/verify/mode are retained before the first goal_status
@@ -168,18 +171,10 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
         verificationMode,
       })
     } catch (err) {
-      // The proposal may already be dead — the task was stopped after the card
-      // rendered (its abandonment broadcast was missed). A no-pending
-      // rejection settles the card stale instead of surfacing an error for a
-      // prompt nobody owns; anything else is a real failure.
-      if (err instanceof Error && err.message.includes(ERR_NO_PENDING_GOAL)) {
-        markResolved('cancel', { stale: true })
-      } else {
-        logger.error('Failed to confirm goal proposal:', err)
-        useChatStore.getState().updateMessage(sessionId, item.message.id, {
-          metadata: { ...item.message.metadata, error: 'Failed to approve goal' },
-        })
-      }
+      logger.error('Failed to confirm goal proposal:', err)
+      useChatStore.getState().updateMessage(sessionId, item.message.id, {
+        metadata: { ...item.message.metadata, error: 'Failed to approve goal' },
+      })
     } finally {
       setSubmitting(false)
     }
@@ -188,17 +183,18 @@ export function GoalProposalPanel({ item }: GoalProposalPanelProps) {
   const onCancel = async (): Promise<void> => {
     setSubmitting(true)
     try {
-      await goal.cancelGoal(sessionId, requestId)
+      const res = await goal.cancelGoal(sessionId, requestId)
+      if (!res.ok) {
+        // Same dead-proposal settlement as onApprove: stale, no decision.
+        settleStaleGoalCard(sessionId, item.message.id, 'proposal')
+        return
+      }
       markResolved('cancel')
     } catch (err) {
-      if (err instanceof Error && err.message.includes(ERR_NO_PENDING_GOAL)) {
-        markResolved('cancel', { stale: true })
-      } else {
-        logger.error('Failed to cancel goal proposal:', err)
-        useChatStore.getState().updateMessage(sessionId, item.message.id, {
-          metadata: { ...item.message.metadata, error: 'Failed to cancel goal' },
-        })
-      }
+      logger.error('Failed to cancel goal proposal:', err)
+      useChatStore.getState().updateMessage(sessionId, item.message.id, {
+        metadata: { ...item.message.metadata, error: 'Failed to cancel goal' },
+      })
     } finally {
       setSubmitting(false)
     }

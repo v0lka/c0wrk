@@ -34,8 +34,12 @@ func TestConfirmGoal_DelegatesToResolver(t *testing.T) {
 		gotDecision, gotCond, gotVerify, gotMode = decision, cond, verify, mode
 		return true
 	})
-	if err := f.ConfirmGoal("s", "req-1", "cond", "ver", "executable"); err != nil {
+	res, err := f.ConfirmGoal("s", "req-1", "cond", "ver", "executable")
+	if err != nil {
 		t.Fatalf("ConfirmGoal error = %v", err)
+	}
+	if !res.Ok {
+		t.Error("ConfirmGoal Ok = false, want true for a live proposal")
 	}
 	if gotDecision != "approve" || gotCond != "cond" || gotVerify != "ver" || gotMode != "executable" {
 		t.Errorf("resolver got (%q,%q,%q,%q), want (approve,cond,ver,executable)", gotDecision, gotCond, gotVerify, gotMode)
@@ -50,34 +54,73 @@ func TestCancelGoal_DelegatesToResolver(t *testing.T) {
 		gotDecision = decision
 		return true
 	})
-	if err := f.CancelGoal("s", "req-3"); err != nil {
+	if res, err := f.CancelGoal("s", "req-3"); err != nil {
 		t.Fatalf("CancelGoal error = %v", err)
+	} else if !res.Ok {
+		t.Error("CancelGoal Ok = false, want true for a live proposal")
 	}
 	if gotDecision != "cancel" {
 		t.Errorf("resolver decision = %q, want cancel", gotDecision)
 	}
 }
 
-// TestGoalRPCs_NoResolverReturnsError verifies the goal RPCs surface an error
-// when the resolver finds no pending proposal (returns false).
-func TestGoalRPCs_NoResolverReturnsError(t *testing.T) {
+// TestGoalSuggestionRPCs_DelegateToResolver verifies Accept/DeclineGoalSuggestion
+// forward accept/decline to the resolver and report a structured ok result on a
+// live suggestion.
+func TestGoalSuggestionRPCs_DelegateToResolver(t *testing.T) {
 	f := goalTestApp(t)
-	// No resolver installed — ResolveGoalProposal returns false.
-	if err := f.ConfirmGoal("s", "req-x", "c", "v", "executable"); err == nil {
-		t.Error("ConfirmGoal expected error for unresolved proposal")
+	var gotDecision string
+	f.app.manager.SetGoalSuggestionResolver(func(_, decision string) bool {
+		gotDecision = decision
+		return true
+	})
+	if res, err := f.AcceptGoalSuggestion("s", "req-2"); err != nil {
+		t.Fatalf("AcceptGoalSuggestion error = %v", err)
+	} else if !res.Ok {
+		t.Error("AcceptGoalSuggestion Ok = false, want true for a live suggestion")
 	}
-	if err := f.CancelGoal("s", "req-x"); err == nil {
-		t.Error("CancelGoal expected error for unresolved proposal")
+	if gotDecision != "accept" {
+		t.Errorf("resolver decision = %q, want accept", gotDecision)
+	}
+	gotDecision = ""
+	if res, err := f.DeclineGoalSuggestion("s", "req-4"); err != nil {
+		t.Fatalf("DeclineGoalSuggestion error = %v", err)
+	} else if !res.Ok {
+		t.Error("DeclineGoalSuggestion Ok = false, want true for a live suggestion")
+	}
+	if gotDecision != "decline" {
+		t.Errorf("resolver decision = %q, want decline", gotDecision)
+	}
+}
+
+// TestGoalRPCs_NoResolverReportsNotOk verifies the goal RPCs report a
+// structured not-ok result WITHOUT an error when the resolver finds no pending
+// prompt — a dead card settles stale on the frontend (ok=false), it does not
+// surface an error (frontend_api_goal.go GoalDecisionResult).
+func TestGoalRPCs_NoResolverReportsNotOk(t *testing.T) {
+	f := goalTestApp(t)
+	// No resolver installed — ResolveGoalProposal/ResolveGoalSuggestion return false.
+	if res, err := f.ConfirmGoal("s", "req-x", "c", "v", "executable"); err != nil || res.Ok {
+		t.Errorf("ConfirmGoal = (%+v, %v), want ({Ok:false}, nil)", res, err)
+	}
+	if res, err := f.CancelGoal("s", "req-x"); err != nil || res.Ok {
+		t.Errorf("CancelGoal = (%+v, %v), want ({Ok:false}, nil)", res, err)
+	}
+	if res, err := f.AcceptGoalSuggestion("s", "req-x"); err != nil || res.Ok {
+		t.Errorf("AcceptGoalSuggestion = (%+v, %v), want ({Ok:false}, nil)", res, err)
+	}
+	if res, err := f.DeclineGoalSuggestion("s", "req-x"); err != nil || res.Ok {
+		t.Errorf("DeclineGoalSuggestion = (%+v, %v), want ({Ok:false}, nil)", res, err)
 	}
 }
 
 // TestGoalRPCs_EmptyRequestID verifies the validation guard.
 func TestGoalRPCs_EmptyRequestID(t *testing.T) {
 	f := goalTestApp(t)
-	if err := f.ConfirmGoal("s", "", "c", "v", "executable"); err == nil {
+	if _, err := f.ConfirmGoal("s", "", "c", "v", "executable"); err == nil {
 		t.Error("ConfirmGoal with empty requestID should error")
 	}
-	if err := f.CancelGoal("s", ""); err == nil {
+	if _, err := f.CancelGoal("s", ""); err == nil {
 		t.Error("CancelGoal with empty requestID should error")
 	}
 }
@@ -87,13 +130,16 @@ func TestGoalRPCs_EmptyRequestID(t *testing.T) {
 func TestGoalRPCs_NoManagerReturnsError(t *testing.T) {
 	f := &FrontendAPI{} // no app
 	f.seedPublished.Store(true)
-	f.seedPublished.Store(true)
-	for _, err := range []error{
-		f.ConfirmGoal("s", "r", "c", "v", "executable"),
-		f.CancelGoal("s", "r"),
-	} {
-		if err == nil {
-			t.Error("expected error when manager is not initialized")
-		}
+	if _, err := f.ConfirmGoal("s", "r", "c", "v", "executable"); err == nil {
+		t.Error("ConfirmGoal expected error when manager is not initialized")
+	}
+	if _, err := f.CancelGoal("s", "r"); err == nil {
+		t.Error("CancelGoal expected error when manager is not initialized")
+	}
+	if _, err := f.AcceptGoalSuggestion("s", "r"); err == nil {
+		t.Error("AcceptGoalSuggestion expected error when manager is not initialized")
+	}
+	if _, err := f.DeclineGoalSuggestion("s", "r"); err == nil {
+		t.Error("DeclineGoalSuggestion expected error when manager is not initialized")
 	}
 }

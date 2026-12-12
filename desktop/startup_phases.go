@@ -673,7 +673,10 @@ func (a *App) buildConfirmCallback(uiEmit func(session.Event)) sdktools.ConfirmF
 			// persisted row (transient, mirroring the persister), so the
 			// broadcast is the whole settlement.
 			if _, loaded := a.pendingConfirmations.LoadAndDelete(requestID); loaded {
-				a.abandonPendingPrompt(sessionID, "tool_confirm", "confirm_id", requestID, session.HitlResolvedToolConfirm)
+				// tool_confirm carries no persisted row, so role and
+				// matchField stay empty — the broadcast is the whole
+				// settlement (see abandonPendingPrompt).
+				a.abandonPendingPrompt(sessionID, "", "", requestID, session.HitlResolvedToolConfirm)
 			}
 			return sdktools.ConfirmDenyAndStop, ctx.Err()
 		case <-a.wailsCtx().Done():

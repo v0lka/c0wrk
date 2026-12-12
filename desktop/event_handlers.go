@@ -67,27 +67,23 @@ func (a *App) handleToolConfirmResponse(payload map[string]any, log *slog.Logger
 		return
 	}
 
-	dataVal, ok := a.pendingConfirmations.Load(requestID)
-	if !ok {
+	// Atomic claim: LoadAndDelete IS the delete-before-deliver ordering — the
+	// channel send handshakes with a waiting consumer (the WS inbound delivery
+	// test receives the decision and immediately asserts the entry is gone), a
+	// concurrent duplicate response can no longer deliver twice, and the
+	// abandonment arm cannot settle a prompt whose answer is being delivered.
+	dataVal, loaded := a.pendingConfirmations.LoadAndDelete(requestID)
+	if !loaded {
 		log.Warn("no pending confirmation for confirm_id", "confirm_id", requestID)
 		return
 	}
 	confirmData, ok := dataVal.(*pendingConfirmData)
 	if !ok {
+		// The entry is already gone — LoadAndDelete removed it before the
+		// type check could fail.
 		log.Warn("pending confirmation has wrong type", "confirm_id", requestID)
-		a.pendingConfirmations.Delete(requestID)
 		return
 	}
-
-	// Delete from the pending map BEFORE delivering: the channel send
-	// handshakes with a waiting consumer (the WS inbound delivery test
-	// receives the decision and immediately asserts the entry is gone), so
-	// the delete must happen-before the send to keep that observation
-	// deterministic. It also strengthens the invariant the resolved event
-	// below relies on — no reacting surface can re-answer an entry that is
-	// already deleted — and loses nothing: the entry was Load-ed above, so
-	// a concurrent duplicate response can no longer deliver twice anyway.
-	a.pendingConfirmations.Delete(requestID)
 
 	sent := hitlwire.DeliverResponse(confirmData.ch, resp)
 	if !sent {
@@ -188,24 +184,20 @@ func (a *App) handleAskUserResponse(payload map[string]any, log *slog.Logger) {
 
 	resp := hitlwire.AskUserAnswers(payload)
 
-	chVal, ok := a.pendingAskUser.Load(requestID)
-	if !ok {
+	// Atomic claim (see handleToolConfirmResponse): the entry is gone from
+	// the pending map before the channel send, so no post-receive observation
+	// sees a deleted-alive entry and the abandonment arm cannot settle an
+	// answer that is being delivered.
+	chVal, loaded := a.pendingAskUser.LoadAndDelete(requestID)
+	if !loaded {
 		log.Warn("no pending ask_user for request_id", "request_id", requestID)
 		return
 	}
 	entry, ok := chVal.(*pendingAskUserEntry)
 	if !ok {
 		log.Warn("pending ask_user channel has wrong type", "request_id", requestID)
-		a.pendingAskUser.Delete(requestID)
 		return
 	}
-
-	// Delete BEFORE delivering — same ordering as handleToolConfirmResponse:
-	// the channel send handshakes with the waiting consumer, and any
-	// post-receive observation of the pending map must not see the entry
-	// (the deleted-alive window is also what the resolved-event invariant
-	// below relies on).
-	a.pendingAskUser.Delete(requestID)
 
 	sent := hitlwire.DeliverResponse(entry.ch, resp)
 	if !sent {
@@ -247,30 +239,27 @@ func (a *App) handleMCPInputResponse(payload map[string]any, log *slog.Logger) {
 		return
 	}
 
-	chVal, ok := a.pendingMCPInput.Load(requestID)
-	if !ok {
+	// Atomic claim — the delivery OWNERSHIP gate: LoadAndDelete hands the
+	// entry to exactly ONE responder. Two surfaces can answer the same card
+	// concurrently (the desktop webview and a web-access tab ride this one
+	// handler); the loser's claim finds no entry and returns without
+	// delivering, so no SECOND hitl_resolved can broadcast a decision the
+	// agent never saw. A read-only Load first keeps the diagnostics honest:
+	// an answer for a request_id that never existed warns, while losing the
+	// race to a concurrent valid answer is a Debug-level note.
+	if _, ok := a.pendingMCPInput.Load(requestID); !ok {
 		log.Warn("no pending mcp_input for request_id", "request_id", requestID)
+		return
+	}
+	chVal, loaded := a.pendingMCPInput.LoadAndDelete(requestID)
+	if !loaded {
+		log.Debug("mcp_input response lost the race: the card is already settled",
+			"request_id", requestID)
 		return
 	}
 	entry, ok := chVal.(*pendingMCPInputEntry)
 	if !ok {
 		log.Warn("pending mcp_input channel has wrong type", "request_id", requestID)
-		a.pendingMCPInput.Delete(requestID)
-		return
-	}
-
-	// Delete BEFORE delivering, and make the deletion the delivery
-	// OWNERSHIP gate: CompareAndDelete hands the entry to exactly ONE
-	// responder. Two surfaces can answer the same card concurrently (the
-	// desktop webview and a web-access tab ride this one handler); a plain
-	// Delete would let both pass their Load and both deliver — the waiting
-	// consumer drains the winner's answer in the gap between the two sends,
-	// the loser's buffered send then succeeds, and a SECOND hitl_resolved
-	// would broadcast a decision the agent never saw. The CAS loser returns
-	// without delivering, the same discipline as the no-pending path above.
-	if !a.pendingMCPInput.CompareAndDelete(requestID, entry) {
-		log.Debug("mcp_input response lost the race: the card is already settled",
-			"request_id", requestID)
 		return
 	}
 
@@ -305,22 +294,19 @@ func (a *App) handlePlanApprovalResponse(payload map[string]any, log *slog.Logge
 	}
 	feedback, _ := payload["feedback"].(string)
 
-	chVal, ok := a.pendingPlanApprovals.Load(requestID)
-	if !ok {
+	// Atomic claim (see handleToolConfirmResponse): the delete happens before
+	// the channel send, so a waiting consumer never observes a deleted-alive
+	// entry and the abandonment arm cannot settle an answered card.
+	chVal, loaded := a.pendingPlanApprovals.LoadAndDelete(requestID)
+	if !loaded {
 		log.Warn("no pending plan approval for request_id", "request_id", requestID)
 		return
 	}
 	entry, ok := chVal.(*pendingPlanApprovalEntry)
 	if !ok {
 		log.Warn("pending plan approval channel has wrong type", "request_id", requestID)
-		a.pendingPlanApprovals.Delete(requestID)
 		return
 	}
-
-	// Delete BEFORE delivering — same ordering as handleToolConfirmResponse
-	// (the delete must happen-before the channel send so a waiting consumer
-	// never observes a deleted-alive entry).
-	a.pendingPlanApprovals.Delete(requestID)
 
 	sent := hitlwire.DeliverResponse(entry.ch, planApprovalResponse{Decision: decision, Feedback: feedback})
 	if !sent {
@@ -352,13 +338,15 @@ func (a *App) resolveGoalProposal(requestID, decision, condition, verify, verifi
 	if requestID == "" {
 		return false
 	}
-	dataVal, ok := a.pendingGoalProposals.Load(requestID)
-	if !ok {
+	// Atomic claim (see handleToolConfirmResponse): happen-before the channel
+	// send; a waiting consumer must never observe a deleted-alive entry, and
+	// the abandonment arm cannot settle a proposal that is being answered.
+	dataVal, loaded := a.pendingGoalProposals.LoadAndDelete(requestID)
+	if !loaded {
 		return false
 	}
 	entry, ok := dataVal.(*pendingGoalProposalEntry)
 	if !ok {
-		a.pendingGoalProposals.Delete(requestID)
 		return false
 	}
 
@@ -368,10 +356,6 @@ func (a *App) resolveGoalProposal(requestID, decision, condition, verify, verifi
 		Verify:           verify,
 		VerificationMode: verificationMode,
 	}
-	// Delete BEFORE delivering — same ordering as handleToolConfirmResponse
-	// (happen-before the channel send; a waiting consumer must never observe
-	// a deleted-alive entry).
-	a.pendingGoalProposals.Delete(requestID)
 	sent := hitlwire.DeliverResponse(entry.ch, resp)
 
 	// Mark the persisted goal_proposal message as resolved so it doesn't
@@ -427,18 +411,19 @@ func (a *App) resolveGoalSuggestion(requestID, decision string) bool {
 	if requestID == "" {
 		return false
 	}
-	dataVal, ok := a.pendingGoalSuggestions.Load(requestID)
-	if !ok {
+	// Atomic claim (see handleToolConfirmResponse): the entry is gone from
+	// the pending map before the channel send, so the abandonment arm cannot
+	// settle a suggestion that is being answered.
+	dataVal, loaded := a.pendingGoalSuggestions.LoadAndDelete(requestID)
+	if !loaded {
 		return false
 	}
 	entry, ok := dataVal.(*pendingGoalSuggestionEntry)
 	if !ok {
-		a.pendingGoalSuggestions.Delete(requestID)
 		return false
 	}
 
 	sent := hitlwire.DeliverResponse(entry.ch, goalSuggestionResponse{Decision: decision})
-	a.pendingGoalSuggestions.Delete(requestID)
 
 	// Mark the persisted goal_suggestion message as resolved so it doesn't
 	// reappear as pending on session reload.
@@ -500,15 +485,17 @@ func (a *App) handleStepLimitResponse(payload map[string]any, log *slog.Logger) 
 		return
 	}
 
-	chVal, ok := a.pendingStepLimit.Load(requestID)
-	if !ok {
+	// Atomic claim (see handleToolConfirmResponse): the entry is gone from
+	// the pending map before the channel send, so the abandonment arm cannot
+	// settle a prompt that is being answered.
+	chVal, loaded := a.pendingStepLimit.LoadAndDelete(requestID)
+	if !loaded {
 		log.Warn("no pending step_limit for request_id", "request_id", requestID)
 		return
 	}
 	entry, ok := chVal.(*pendingStepLimitEntry)
 	if !ok {
 		log.Warn("pending step_limit channel has wrong type", "request_id", requestID)
-		a.pendingStepLimit.Delete(requestID)
 		return
 	}
 
@@ -517,7 +504,6 @@ func (a *App) handleStepLimitResponse(payload map[string]any, log *slog.Logger) 
 		log.Warn("step_limit response dropped: channel full or receiver gone",
 			"request_id", requestID)
 	}
-	a.pendingStepLimit.Delete(requestID)
 
 	// Mark the persisted step_limit message as resolved so it doesn't
 	// reappear as pending on session reload.

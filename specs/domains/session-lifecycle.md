@@ -1037,9 +1037,10 @@ the single `task_cancelled` + agent metrics:
   (`ResolvePendingMessage`, `{resolved, stale}`; skipped for the transient
   `tool_confirm`/`mcp_input` kinds) and broadcasts an empty-decision
   `hitl_resolved` — every surface retires the card, a reload never resurfaces
-  it as pending, and the answering RPC's "no pending …" rejection settles a
-  still-clickable stale card instead of erroring (the frontend panels treat
-  that rejection as stale). The broadcast lands BEFORE `task_cancelled` (the
+  it as pending, and the answering goal RPC's structured not-ok result
+  (`GoalDecisionResult {ok:false}`, no error) settles a still-clickable stale
+  card instead of erroring (both goal panels share the `settleStaleGoalCard`
+  neutral stale settlement). The broadcast lands BEFORE `task_cancelled` (the
   adapters unwind inside the task goroutine); the frontend's terminal handlers
   (`task_cancelled` / `error` / `task_failed_resumable`, active and background)
   run an idempotent sweep as the backstop for a missed broadcast, persisting
