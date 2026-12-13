@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/backend"
+	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/session"
 )
 
@@ -906,6 +908,73 @@ func TestEmitFunnelDrivesTrayDebounce(t *testing.T) {
 	})
 }
 
+// TestInitTrayRuntime_CrashLoopGuardDisablesMountAndFlag: a startup with
+// the flag persisted ON and the previous run marked crashed must not mount
+// the tray — the guard persists the flag off through the SetMinimizeToTray
+// funnel, flips the live mirror, and surfaces the tray_crash_loop_guard
+// notice: one crash degrades to a windowed launch instead of a boot loop
+// the user cannot escape. The clean-previous-run control case is
+// TestInitTrayRuntime_MountsWhenFlagSeeded above.
+func TestInitTrayRuntime_CrashLoopGuardDisablesMountAndFlag(t *testing.T) {
+	app, agentDir := newTrayFixture(t)
+	if err := os.WriteFile(config.WindowStatePath(agentDir),
+		[]byte(`{"width":1600,"height":1000,"minimize_to_tray":true}`), 0o600); err != nil {
+		t.Fatalf("seed persisted state: %v", err)
+	}
+	app.seedMinimizeToTray(agentDir)
+	app.prevRunCrashed.Store(true)
+
+	recorder := &emitRecorder{}
+	app.wailsEmit = recorder.emit
+	ctl := &fakeTrayController{alive: true}
+	app.trayController = ctl
+
+	app.initTrayRuntime(nil, app.logger)
+
+	if got := ctl.shows(); got != 0 {
+		t.Fatalf("crashed-previous startup mounted %d time(s), want 0", got)
+	}
+	if app.minimizeToTray.Load() {
+		t.Fatal("the crash-loop guard did not disarm the live mirror")
+	}
+	if backend.LoadWindowBounds(agentDir).MinimizeToTray {
+		t.Fatal("the crash-loop guard did not persist the flag off")
+	}
+	notices := phaseEventsByName(recorder.snapshot(), backend.EventRuntimeError)
+	if len(notices) != 1 {
+		t.Fatalf("the guard emitted %d runtime_error notice(s), want 1", len(notices))
+	}
+	payload, ok := notices[0].Data[0].(*backend.TrayCrashGuardNotice)
+	if !ok {
+		t.Fatalf("guard notice payload type = %T, want *backend.TrayCrashGuardNotice", notices[0].Data[0])
+	}
+	if payload.ErrorCode != trayCrashGuardCode {
+		t.Errorf("guard notice error_code = %q, want %q", payload.ErrorCode, trayCrashGuardCode)
+	}
+	// The notice is ALSO stored — the authoritative copy for the frontend
+	// pull: the mid-Startup emit races the webview subscription (Wails
+	// drops pre-subscription events, the toolSplashTotal drop class), so
+	// the stored notice is what survives the race. Same pointer: the emit
+	// and the pull answer one object, one id, one message.
+	stored := app.trayCrashGuardNotice.Load()
+	if stored == nil {
+		t.Fatal("the guard did not store the notice for the frontend pull")
+	}
+	if stored != payload {
+		t.Fatalf("the stored notice (%p) is not the emitted notice (%p)", stored, payload)
+	}
+	if stored.ID == "" || stored.Message == "" {
+		t.Errorf("stored notice has an empty id or message: %+v", stored)
+	}
+	// The pull path end-to-end: the provider the fixture wires exactly as
+	// buildFrontendAPI does hands the stored notice to the backend RPC.
+	if pulled := app.frontendAPI().GetTrayCrashGuardNotice(); pulled != stored {
+		t.Fatalf("GetTrayCrashGuardNotice() = %p, want the stored notice %p", pulled, stored)
+	}
+
+	app.stopTray()
+}
+
 // TestInitTrayRuntime_MountsWhenFlagSeeded is the full desktop seam over a
 // REAL Init'd FrontendAPI (the tray's session-list closure rides its
 // published seed): initTrayRuntime registers the emit-funnel observer,
@@ -934,6 +1003,14 @@ func TestInitTrayRuntime_MountsWhenFlagSeeded(t *testing.T) {
 	// fixture store → the placeholder model, no dot.
 	if apply := ctl.lastApply(); len(apply.model.Rows) != 0 || apply.dot != trayDotNone {
 		t.Errorf("initial apply = %+v, want zero rows and no dot", apply)
+	}
+	// Clean previous run: no guard notice stored, and the pull answers nil
+	// (the crash-loop self-heal only arms on prevRunCrashed).
+	if stored := app.trayCrashGuardNotice.Load(); stored != nil {
+		t.Errorf("clean startup stored a guard notice: %+v", stored)
+	}
+	if pulled := app.frontendAPI().GetTrayCrashGuardNotice(); pulled != nil {
+		t.Errorf("clean startup pull answered a notice: %+v", pulled)
 	}
 
 	app.stopTray()
@@ -1026,8 +1103,9 @@ func TestTrayMenuClicksThroughAppSeams(t *testing.T) {
 }
 
 // TestInitTrayRuntime_FlagOffMountsNothing: the default-off flag leaves
-// the controller hidden — the reconcile still runs (the native object was
-// created pre-Run and its Accessory promotion must be undone either way).
+// the controller hidden — the reconcile call still fires regardless of
+// the flag (the seam contract; the method itself is a vestigial no-op on
+// every platform — see the trayController doc).
 func TestInitTrayRuntime_FlagOffMountsNothing(t *testing.T) {
 	app, _ := newTrayFixture(t)
 	ctl := &fakeTrayController{alive: true}
@@ -1103,10 +1181,11 @@ func TestPendingHITLSessions_EmptyMapsSweepEmpty(t *testing.T) {
 
 // TestInitTrayHost_OneShotGuard: InitTrayHost rides the Wails binding
 // surface (the generator exports every App method — frontend/wailsjs),
-// so a stray repeat call must be a no-op — a second native-tray
-// construction would run off the main OS thread (a hard darwin crash) and
-// orphan the first status item. The newTrayControllerFn seam keeps the
-// guard testable without the native tray.
+// so a stray repeat call must be a no-op — a second constructor run
+// would execute off the main OS thread (breaking the library backend's
+// pre-Run contract) and orphan the first controller. The
+// newTrayControllerFn seam keeps the guard testable without the native
+// tray.
 func TestInitTrayHost_OneShotGuard(t *testing.T) {
 	calls := 0
 	prev := newTrayControllerFn

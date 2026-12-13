@@ -5,6 +5,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { subscribe } from '@/api/runtime'
 import { listProjects } from '@/api/projects'
 import { getToolInstallStatus } from '@/api/toolmanager'
+import { getTrayCrashGuardNotice } from '@/api/tray'
 import { AlertCircle, X } from 'lucide-react'
 import { SettingsModal } from '@/components/settings/SettingsModal'
 import { KeyboardHelpModal } from '@/components/keyboardHelp/KeyboardHelpModal'
@@ -302,6 +303,35 @@ function App() {
       if (!isRuntimeError(data)) return
       setRuntimeError(data)
     })
+  }, [])
+
+  // ── Tray crash-loop guard notice — pull, not only the event ────────────
+  // The guard's runtime_error emit happens mid-Startup, where Wails drops
+  // events emitted before the webview subscribes (the toolSplashTotal drop
+  // class). The notice is therefore ALSO stored backend-side and pulled
+  // here — on mount and on backend:ready, the update checker's raced-event
+  // pattern (getLastUpdateCheck): a mount pull can land while Startup is
+  // still running (the RPC waits for the backend seed), and backend:ready
+  // — which Startup emits only after the guard has stored the notice — is
+  // the guaranteed retry. The pull feeds the SAME single banner slot the
+  // event does, so a delivered emit plus a pull renders one banner, never
+  // two; a webview reload re-pulls, which is correct (the tray really is
+  // off for that launch — the React state died with the reload, the
+  // backend notice is authoritative).
+  useEffect(() => {
+    const pull = () => {
+      getTrayCrashGuardNotice()
+        .then((notice) => {
+          if (notice) setRuntimeError(notice)
+        })
+        .catch(() => {
+          // Backend not reachable yet — the backend:ready retry above
+          // covers it (same contract as the listProjects safety net).
+        })
+    }
+    const off = subscribe('backend:ready', pull)
+    pull()
+    return off
   }, [])
 
   const dismissRuntimeError = useCallback(() => {

@@ -2,42 +2,49 @@
 
 ## Purpose
 
-The native menu-bar/taskbar tray icon: a window-close alternative ("minimize to tray"), a live-session status surface (icon dot + session menu), and a quit surface. The tray mounts while the persisted `minimize_to_tray` flag is on and dismounts when it goes off — live, without an app restart. The tray library ([gogpu/systray](https://github.com/gogpu/systray) v0.3.0) is isolated behind a controller seam so the whole lifecycle is unit-testable with a fake and no native tray. Decisions with architectural weight live in [ADR-153](../decisions/153-system-tray.md); this spec owns the behavior.
+The native menu-bar/taskbar tray icon: a window-close alternative ("minimize to tray"), a live-session status surface (icon dot + session menu), and a quit surface. The tray mounts while the persisted `minimize_to_tray` flag is on and dismounts when it goes off — live, without an app restart. The backend is isolated behind a controller seam so the whole lifecycle is unit-testable with a fake and no native tray: darwin uses a native AppKit controller (`desktop/tray_darwin.go`, direct objc through the cgo the Wails build already links — the gogpu/systray library it replaced never retained its status item, so every post-runloop-turn mutation messaged freed memory and aborted the process); Linux/Windows keep gogpu/systray v0.3.0. Decisions with architectural weight live in [ADR-153](../decisions/153-system-tray.md); this spec owns the behavior.
 
 ## Key Files
 
-- `desktop/tray.go` — the controller seam (`trayController`), the production `systrayController` (gogpu) and the not-alive `failedTrayController`, the `trayManager` (flag state, refresh debounce, safety poll, click routing), the `trayDeps` injection surface, and the App seams (`InitTrayHost`, `initTrayRuntime`, `applyMinimizeToTray`, `stopTray`, `trayQuit`, `pendingHITLSessions`)
+- `desktop/tray.go` — the controller seam (`trayController`), the production `systrayController` (gogpu, Linux/Windows) and the not-alive `failedTrayController`, the `trayManager` (flag state, refresh debounce, safety poll, click routing, the crash-loop self-heal), the `trayDeps` injection surface, and the App seams (`InitTrayHost`, `initTrayRuntime`, `applyMinimizeToTray`, `stopTray`, `trayQuit`, `pendingHITLSessions`)
 - `desktop/tray_status.go` — the pure derivation: `deriveTraySessionStatus` / `isLiveTraySession` / `buildTrayLiveRows` / `sortTrayLiveRows` / `aggregateTrayBadgeFlags` / `trayBadgeDot` / `buildTrayMenuModel` — the Go double of `frontend/src/lib/activeSessions.ts`
 - `desktop/tray_icon.go` — the icon composer: embedded monochrome glyphs + the runtime status dot (`composeTrayIconPNG`)
 - `build/tray-glyph.svg` — the tray glyph source: a monochrome echo of the app icon (its composition mapped 1:1 from `build/appicon.svg` — the triangle behind the square plate, the circle over the plate's corner — with the under figure cut by a transparent moat along the over figure's outline so each contour reads in one color), carrying exactly one placeholder fill color
 - `desktop/icon/tray-dark.png`, `desktop/icon/tray-light.png`, `desktop/icon/tray-template.png` — the 64×64 assets rasterized from `build/tray-glyph.svg`
 - `scripts/regen-tray-icons.sh` — deterministic asset regeneration (rsvg-convert; any hex color beyond the placeholder fails loud)
-- `desktop/tray_darwin.go` — `trayOnMain` (AppKit main-thread dispatch), the host probe, the appearance read, the activation-policy reset
+- `desktop/tray_darwin.go` — the native darwin backend: `trayOnMain` (AppKit main-thread dispatch), the retained-status-item lifecycle, the NSMenu builder and click routing, the host probe, the appearance read
 - `desktop/tray_other.go` — non-darwin: inline `trayOnMain`, the Linux session-bus host probe
-- `backend/frontend_api_tray.go` — the Settings RPCs `GetTraySettings` / `SetMinimizeToTray` and the `TraySettings` wire shape
+- `backend/frontend_api_tray.go` — the Settings RPCs `GetTraySettings` / `SetMinimizeToTray`, the crash-guard notice pull `GetTrayCrashGuardNotice` (the `TrayCrashGuardNoticeProvider` desktop seam), and the `TraySettings` / `TrayCrashGuardNotice` wire shapes
 - `backend/window_state.go` — `WindowBounds.MinimizeToTray` and the `UpdateWindowState` read-modify-write funnel
 - `desktop/exit_guard.go` — the close guard's hide-to-tray branch (`hideToTrayOnClose`, `hideWindow`) and the `trayExitIntent` marker consumed there
-- `desktop/app.go` — the App fields (`trayController`, `trayMgr`, `trayEventObserver`, `minimizeToTray`, `trayExitIntent`, `windowHideFn`), the `emit` funnel's second observer slot, `applyMinimizeToTray`
-- `main.go` — `InitTrayHost()` before `wails.Run` (the only creation timing the darwin status item accepts)
+- `desktop/app.go` — the App fields (`trayController`, `trayMgr`, `trayEventObserver`, `minimizeToTray`, `trayExitIntent`, `trayCrashGuardNotice`, `windowHideFn`), the `emit` funnel's second observer slot, `applyMinimizeToTray`
+- `main.go` — `InitTrayHost()` before `wails.Run` on the main OS thread (the library backend's only creation timing; the darwin backend probes the host there and creates the item at Mount)
 - `desktop/startup.go`, `desktop/startup_phases.go` — `initTrayRuntime` after `buildFrontendAPI`, `seedMinimizeToTray`, the `OnMinimizeToTrayChanged` hook wiring, `stopTray` in Shutdown
-- `frontend/src/api/tray.ts`, `frontend/src/components/settings/TraySettings.tsx` — the Settings → General block (see [frontend/README.md](frontend/README.md))
+- `frontend/src/api/tray.ts`, `frontend/src/components/settings/TraySettings.tsx` — the Settings → General block, plus `getTrayCrashGuardNotice` — the startup notice pull in `App.tsx` (mount + `backend:ready`) that makes the crash-loop guard toast race-proof (see [frontend/README.md](frontend/README.md))
 - `frontend/src/components/settings/search/settingsSearchUnits.ts` — the `general:tray` search unit
 - `desktop/tray_test.go`, `desktop/tray_status_test.go`, `desktop/tray_icon_test.go`, `backend/frontend_api_tray_test.go`, `desktop/exit_guard_test.go` — the pins (see Invariants)
 
 ## Core Types
 
 ```go
-// desktop/tray.go — the swappable seam over the tray library. Production:
-// systrayController (gogpu/systray); tests: fakes. The manager owns every
-// decision; the controller only owns the native object.
+// desktop/tray.go — the swappable seam over the backends. Production:
+// darwinTrayController (native AppKit, tray_darwin.go) and
+// systrayController (gogpu/systray, Linux/Windows); tests: fakes. The
+// manager owns every decision; the controller only owns the native object.
 type trayController interface {
     Alive() bool               // host accepted the controller?
     HostErr() error            // why not; nil when Alive
     Mount() error              // reveal the icon (idempotent)
-    Unmount()                  // conceal without destroying (idempotent)
+    Unmount()                  // conceal: darwin removes+releases the item,
+                               // a later Mount creates a fresh one; the
+                               // library backend's Hide, a later Mount a
+                               // plain Show. Idempotent.
     Apply(model trayMenuModel, dot trayDotStatus, hooks trayMenuHooks) error
-    ReconcileAfterLaunch()     // darwin: restore the Regular activation policy
-    Destroy()                  // SHUTDOWN ONLY (removing the last tray stops the AppKit loop)
+    ReconcileAfterLaunch()     // vestigial: a no-op on every platform (the
+                               // Accessory promotion it historically undid
+                               // was the library's darwin Create; kept for
+                               // the seam/compile contract)
+    Destroy()                  // SHUTDOWN ONLY (App.Shutdown → stopTray)
 }
 
 // trayManager — the tray's decisions: mounted flag state, the debounced
@@ -75,15 +82,19 @@ type WindowBounds struct {
 
 ### Controller and creation timing
 
-The native tray object is created exactly once, **before `wails.Run`** on the main OS thread (`main.go` → `App.InitTrayHost` → `newSystrayController`): creating it later leaves a collapsed darwin status item, and gogpu's creation legitimately performs the NSApplication `finishLaunching` dance there. The tray starts **hidden** — the constructor seeds a tooltip, the icon and a placeholder menu directly (on the main thread, pre-Run) so a later `Mount` → `Show` restores exactly this state and the item never flashes empty — `Mount` re-seeds the tooltip itself, because gogpu's `Show` re-creates the status item and restores the stored icon, menu and click wiring but NOT the tooltip. A host that is unavailable (the probe fails) yields the not-alive `failedTrayController` — a placeholder whose every `Mount` fails with the host error — never an error, never a panic: the app must boot regardless. `InitTrayHost` is a ONE-SHOT (an atomic CAS ignores repeat calls): the method rides the Wails binding surface (the generator exports every `App` method), and a second invocation from a binding goroutine would re-create the tray off the main OS thread — a hard darwin crash — and orphan the first status item.
+**darwin runs the native AppKit controller** (`desktop/tray_darwin.go`, selected by the file's `init` override of `newTrayControllerFn`): the status item is created at `Mount` time, ON the AppKit main thread, and held through an **owned reference** (`objc_retain` of the `statusItemWithLength:` result) — the lifetime contract that replaces the library. The reference is released at `Unmount`/`Destroy` (`removeStatusItem:` + `objc_release`; removing an item never stops the application). A fresh `Mount` creates a fresh item and re-seeds the icon, tooltip and a placeholder menu in one dispatch, so the item never flashes empty. Nothing in this backend touches the activation policy, so no launch reconciliation is needed (`ReconcileAfterLaunch` is a no-op). The menu is an `NSMenu` rebuilt per `Apply` from the platform-neutral model; every item carries a tag routed through a runtime-registered target class back into a Go closure registry, and the tag ranges never repeat within a process — a click arriving from a menu instance older than the current build (a menu kept open across a refresh) misses the registry and becomes a no-op.
 
-**Mount verifies host liveness per attempt, not only at construction**: `systrayController.Mount` runs the platform's `trayMountProbe` before the native `Show`. On Linux the construction probe only proves the session bus connects — gogpu ALSO swallows a failed SNI registration with the watcher (a Warn and a background re-register if a watcher ever starts), so the mount additionally verifies the `org.kde.StatusNotifierWatcher` name owner and fails closed when it is absent: the manager's `mounted` flag is what the close guard trusts before hiding the window, and with no watcher (stock GNOME without the AppIndicator extension, a bare WM) the icon would never appear — a hidden window with no tray to restore it from. Per-attempt (a bar starting after the app is picked up on the next flag flip or relaunch), never a one-shot boot decision.
+The **retained reference is load-bearing**: `statusItemWithLength:` hands back a pointer the caller does not own, and no other owner keeps it alive — the gogpu/systray backend this replaced stored it raw, the object was freed at the enclosing runloop turn's autorelease-pool drain, and every later mutation (a debounced refresh, the 60 s poll) messaged freed memory. On macOS 26+ the reused memory carried live foreign objects (`-[NSExtraMIData setMenu:]`, `-[OS_xpc_connection setMenu:]`) and the resulting `NSInvalidArgumentException` aborted the process — with the persisted flag on, on every launch. `InitTrayHost` still runs pre-`wails.Run` on the main OS thread (the constructor's AppKit host probe is the one native call) and stays a ONE-SHOT (an atomic CAS ignores repeat calls): the method rides the Wails binding surface, and a second invocation from a binding goroutine would re-probe AppKit off the main OS thread.
 
-**Mount/unmount is `Show()`/`Hide()`** — never `Remove()` while the app is live: removing the only tray sends `[NSApp stop:]` and kills the Wails run loop. `Remove()` runs only in `Destroy()`, from `App.Shutdown` (`stopTray`, right after the event-batcher flush) — the one moment it is safe (the AppKit loop is already ending).
+**Linux/Windows keep gogpu/systray** (`systrayController`, `desktop/tray.go`): the native tray object is created exactly once, **before `wails.Run`** on the main OS thread (`main.go` → `App.InitTrayHost` → `newSystrayController`), hidden — the constructor seeds a tooltip, the icon and a placeholder menu directly, and a later `Mount` → `Show` reveals exactly this state (Windows: `Shell_NotifyIconW` NIM_ADD re-carries the stored icon, tooltip and message wiring; Linux: the SNI registration holds everything and `Show` flips the Status property to Active — `Mount`'s tooltip re-assert is belt-and-braces, both backends keep the tip across a Hide→Show). Mount/unmount is `Show()`/`Hide()` — plain visibility flips (the SNI Status property Active/Passive on Linux; Shell_NotifyIcon add/delete on Windows) that touch nothing else — and `Remove()` runs only in `Destroy()`, from `App.Shutdown`, as the plain teardown it is on these platforms (release the SNI bus name and close the connection / delete the icon and close the message window).
+
+The darwin-flavored caveats this seam was designed around — the Accessory activation-policy promotion in the library's `Create`/`Run`, the `[NSApp stop:]` its `Remove` sends into the live Cocoa loop, the status-item re-creation (and tooltip loss) in its `Show` — are behaviors of gogpu's darwin backend (`internal/platform_darwin.go`), which this app no longer runs anywhere: darwin uses the native controller, and the Linux/Windows backends have no activation-policy concept at all. `ReconcileAfterLaunch` is therefore a **vestigial no-op on every platform**: `trayResetActivationPolicy` no-ops in both `tray_other.go` and `tray_darwin.go` (the symbol exists for the compile contract — the library controller references it and is compiled on every platform), and the method stays on the `trayController` seam for the same reason. It is still called from `initTrayRuntime` regardless of the flag; nothing resets anything anywhere.
+
+A host that is unavailable (the probe fails) yields the not-alive `failedTrayController` — a placeholder whose every `Mount` fails with the host error — never an error, never a panic: the app must boot regardless.
+
+**Mount verifies host liveness per attempt, not only at construction**: `Mount` runs the platform's `trayMountProbe` before the native call. On Linux the construction probe only proves the session bus connects — gogpu ALSO swallows a failed SNI registration with the watcher (a Warn and a background re-register if a watcher ever starts), so the mount additionally verifies the `org.kde.StatusNotifierWatcher` name owner and fails closed when it is absent: the manager's `mounted` flag is what the close guard trusts before hiding the window, and with no watcher (stock GNOME without the AppIndicator extension, a bare WM) the icon would never appear — a hidden window with no tray to restore it from. Per-attempt (a bar starting after the app is picked up on the next flag flip or relaunch), never a one-shot boot decision.
 
 Every post-launch native mutation rides `trayOnMain`: on darwin an async `dispatch_async` onto the AppKit main queue through a Go closure registry (FIFO order preserved; never blocks the caller); on Linux/Windows it runs inline (the SNI/godbus and Shell_NotifyIcon backends are thread-tolerant). The enqueue never blocks, so a goroutine can never deadlock against a click callback already running on the main thread.
-
-gogpu's pre-Run creation unconditionally promotes the app to the Accessory activation policy (no dock icon) and Wails' launch does not undo it — `ReconcileAfterLaunch` (called from `initTrayRuntime` once the Wails loop pumps) resets the policy to Regular so the dock icon stays. It runs regardless of the flag: the native object exists either way.
 
 ### State and lifecycle
 
@@ -104,7 +115,8 @@ ShouldPreventClose ──────────┘ (hideToTrayOnClose reads th
 - The persisted flag is the authority; the App mirror (`App.minimizeToTray`, `atomic.Bool`) is what the close path reads — no state-file read on the quit path.
 - The RPC hook `OnMinimizeToTrayChanged` (`backend.FrontendAPIConfig`, wired in `buildFrontendAPI` next to `OnExperimentalChanged`) fires **only after a successful persist** and drives `applyMinimizeToTray`, which updates the mirror and calls `trayManager.setEnabled` — mount/dismount live, without a restart. A failed persist skips the hook (Warn + error), so the live tray never diverges from the file. The hook runs INSIDE the persist's `windowStateMu` critical section (`UpdateWindowStateNotifying`): Wails runs each binding call on its own goroutine, and two concurrent opposite flips must not let the apply order diverge from the persist order — the last applied value always matches the file.
 - `trayManager.setEnabled` is idempotent in both directions: re-asserting the current state is a no-op, so the RPC hook can fire freely. Silent skip when off; mounting is silent on success. The transition is SERIALIZED (`transitionMu`, held by `shutdown` too): Wails dispatches each binding call on its own goroutine, so two concurrent `SetMinimizeToTray` RPCs — or an RPC racing shutdown — must not interleave their mounted check with another caller's Mount; the loser re-checks into a no-op. The safety-poll handle slots are single-occupancy by construction (`startPollLoop` joins any prior loop before replacing them), so no poll goroutine can be orphaned behind overwritten handles.
-- `initTrayRuntime` (Startup, after `buildFrontendAPI`) completes the wiring: the manager over the real data/action seams, the emit-funnel observer, the activation-policy reconciliation, and the initial mount when the seeded flag is on. A missing controller (`InitTrayHost` never called — every test fixture) leaves the whole subsystem inert.
+- `initTrayRuntime` (Startup, after `buildFrontendAPI`) completes the wiring: the manager over the real data/action seams, the emit-funnel observer, the vestigial no-op launch reconciliation (`ReconcileAfterLaunch`), and the initial mount when the seeded flag is on. A missing controller (`InitTrayHost` never called — every test fixture) leaves the whole subsystem inert.
+- **Crash-loop self-heal**: `initTrayRuntime` reads the verdict of `crashlog.ReportUncleanShutdown` (stored on the App at the early startup phase) — when the previous run died with its liveness marker armed AND the seeded flag is on, the mount is skipped, the flag is persisted off through the `SetMinimizeToTray` funnel (file, mirror and live state stay one serialized step), and one `runtime_error` toast (`error_code: "tray_crash_loop_guard"`) tells the user why. The toast is **emitted mid-Startup and stored backend-side**: Wails drops events emitted before the webview subscribes (the `toolSplashTotal` drop class), so the stored notice is what the frontend can rely on — it pulls it via `GetTrayCrashGuardNotice` on mount and again on `backend:ready` (the update checker's raced-event pattern, `getLastUpdateCheck`); a delivered emit and a pull both feed the same single banner slot, so the user sees the notice exactly once. One crash degrades to a windowed launch instead of a boot loop; the user re-enables the tray from Settings once the underlying crash is fixed. A failed persist still disarms the live mirror for this run (the close path never trusts a tray that is not mounted).
 - Shutdown: `stopTray` stops the debounce and the safety poll (joined), then `Destroy` removes the native object — under the same transition lock, so an in-flight `setEnabled` completes first and nothing Mounts past `Destroy`.
 
 ### Refresh — the event tap and the safety poll
@@ -166,16 +178,18 @@ While `minimize_to_tray` is on, the tray's **Exit** item is the app's quit surfa
 
 | | darwin | Windows | Linux (SNI) |
 | - | ------ | ------- | ----------- |
-| Backend | gogpu/systray over goffi FFI (pure Go, no added cgo) | gogpu/systray (Shell_NotifyIcon) | gogpu/systray SNI client on a private D-Bus connection |
+| Backend | native AppKit controller (`tray_darwin.go`, direct objc through the cgo the Wails build already links; retained status item) | gogpu/systray (Shell_NotifyIcon) | gogpu/systray SNI client on a private D-Bus connection |
 | Host probe | `NSStatusBar systemStatusBar` exists | always ok | session bus connects at construction (the library's `New()` swallows Create errors — without the probe a headless session would silently mount nothing), PLUS the `org.kde.StatusNotifierWatcher` name owner verified per mount attempt (gogpu swallows a failed SNI registration too — a missing watcher must fail the mount closed, not leave an invisible icon the close guard would trust) |
 | Post-launch mutations | `trayOnMain` (AppKit main queue, async, FIFO) | inline | inline (godbus self-dispatches) |
 | Icon | non-template, appearance-driven variant (re-read per Apply) | auto-switching pair (`SetIcon` + `SetDarkModeIcon`) | best-effort single light glyph |
 | Click surface | menu (left-click with a menu opens it) | menu | menu (`ItemIsMenu=true`) |
 | Headless / no host | failedTrayController → not-live + one `runtime_error` toast (`tray_unavailable`) per mount attempt | n/a | failedTrayController → not-live + toast |
 
-The cgo darwin integration (`tray_darwin.go`) follows the `powerstate_darwin.go` pattern: desktop already links Foundation/AppKit on darwin; on other platforms the file is build-tag-excluded (`tray_other.go`).
+The darwin backend (`tray_darwin.go`) is direct objc through the cgo the Wails build already links (Foundation/AppKit; no new frameworks); on other platforms the file is build-tag-excluded, and `tray_other.go` carries the library backend's platform shims.
 
 ### Fail-safes
+
+- **Crash-loop self-heal** — a previous run that crashed with the tray flag on never repeats the crash on the next launch: the mount is skipped, the flag is persisted off, and the `tray_crash_loop_guard` toast explains the auto-disable. The verdict comes from the crash-log liveness marker (`crashlog.ReportUncleanShutdown`'s dead-pid branch); a live-pid marker (concurrent instance) or an unparsable one never triggers it. The toast's delivery cannot be lost to the startup race: the emit happens mid-Startup (before the webview subscribes — Wails drops pre-subscription events), so the notice is stored on the App and pulled by the frontend on mount and on `backend:ready` (`GetTrayCrashGuardNotice`, the `getLastUpdateCheck` pattern); a webview reload re-pulls it, which is correct — the tray really is off for that launch.
 
 - **Host unavailable at mount time** (the darwin/windows construction probe, or Linux's per-mount SNI-watcher check — stock GNOME without the AppIndicator extension, a bare WM) → the manager stays unmounted, logs a Warn, and raises exactly one `runtime_error` toast (`error_code: "tray_unavailable"`) per attempt — no panic, the app keeps running; a later flag flip re-attempts the mount. The toast rides the nil-tolerant `EmitRuntimeError` seam: a missing seam degrades to the Warn alone (the trayDeps nil-tolerance contract), never a panic.
 - **Corrupt / missing `window_state.json`** → the load resolves to the defaults (flag off), never an error — a corrupt state file must not take the Settings surface or startup down; the next `SetMinimizeToTray` heals the file.
@@ -185,18 +199,21 @@ The cgo darwin integration (`tray_darwin.go`) follows the `powerstate_darwin.go`
 - **Icon/menu apply failures** degrade (previous icon kept + Warn; the manager logs an Apply error) — never a crash.
 - **Close-guard fallback** — with the flag on but the tray NOT live (host unavailable, or the manager not yet wired), a window close falls back to today's exit-guard behavior: the window is never hidden with no way back (see [desktop-frontend.md](../contracts/desktop-frontend.md) Close guard).
 - **The tray never bypasses the exit guard** — `Exit` quits through `runtime.Quit` → `ShouldPreventClose`; an intercepted quit with live sessions opens the confirmation modal like every other quit path.
-- **Shutdown ordering** — the tray stops after the event-batcher flush (the final events still refresh it if they land) and before the notification cleanup; `Remove` is only safe there.
+- **Shutdown ordering** — the tray stops after the event-batcher flush (the final events still refresh it if they land) and before the notification cleanup; `Remove` runs there per the controller contract's shutdown-only placement (a plain teardown on Linux/Windows — see Architecture).
 
 ## Flow
 
 ```
-main.go: InitTrayHost ──────────► native tray created (hidden, seeded)     [pre-wails.Run]
-        │
+main.go: InitTrayHost ──────────► controller built (darwin: AppKit host probe;
+        │                          Linux/Windows: native tray created hidden, seeded)
 wails.Run ──► App.Startup
         │      ├─ buildFrontendAPI: seedMinimizeToTray + OnMinimizeToTrayChanged hook
         │      ├─ initTrayRuntime: manager + emit-funnel observer
-        │      │      ├─ ReconcileAfterLaunch (darwin dock restore)
-        │      │      └─ flag on ──► setEnabled(true) ──► Mount (Show) + refresh + poll
+        │      │      ├─ ReconcileAfterLaunch (vestigial no-op — see above)
+        │      │      ├─ prevRunCrashed? ──► guard: persist flag off + toast
+        │      │      │    (emitted + stored for the frontend pull), no mount
+        │      │      └─ flag on ──► setEnabled(true) ──► Mount (darwin: create+retain
+        │      │         the item; library: Show) + refresh + poll
         │
   runtime: emit funnel ──► trayEventObserver ──► 500 ms debounce ─┐
   (c0wrk:events:batch / sessions:changed)                          ├──► refresh
@@ -219,7 +236,7 @@ wails.Run ──► App.Startup
 
 ## Invariants
 
-- The native tray object is created exactly once, before `wails.Run`, on the main OS thread; it is never created or `Remove()`d while the app is live — mount/unmount is `Show()`/`Hide()`, `Remove()` runs only at shutdown.
+- On darwin the status item is held by an OWNED reference (`objc_retain` at creation, `removeStatusItem:` + `objc_release` at unmount/destroy) and every mutation runs on the AppKit main thread — the raw pointer the `statusItemWithLength:` result hands back has no other owner, and a backend that stores it unretained will message freed memory after the first runloop turn. On Linux/Windows the native tray object is created exactly once, before `wails.Run`, on the main OS thread, never `Remove()`d while the app is live (mount/unmount is `Show()`/`Hide()`, `Remove()` only at shutdown).
 - Every post-launch native mutation rides `trayOnMain`; the enqueue never blocks.
 - No controller call is ever made while holding the tray manager's mutex; the safety poll is joined outside the lock.
 - The mount/unmount/shutdown transitions are serialized (`transitionMu`) and the safety-poll handle slots are single-occupancy: exactly one poll loop exists at any time, nothing Mounts past `Destroy`, and no transition goroutine is orphaned.
@@ -230,8 +247,8 @@ wails.Run ──► App.Startup
 - The tray RPC's persist and its live-apply hook are ONE serialized step (`UpdateWindowStateNotifying`, the same `windowStateMu` critical section): the apply order equals the persist order, so the live tray never diverges from the file even under concurrent opposite flips.
 - The tray's status derivation stays the Go double of `frontend/src/lib/activeSessions.ts` (the parity tables in `tray_status_test.go` mirror `activeSessions.test.ts`; drift between the two tables is a spec-level finding in this file).
 - The session-row click emits the same `notification_clicked` event and payload shape as the system-notification click path (reveal-before-notify in both).
-- A tray host failure degrades: the app boots, the Settings toggle keeps working, the mount re-attempts on the next flag flip; the close path falls back to the exit guard when the tray is not live.
-- The tray library is never constructed in tests — the production controller is compiled but only exercised through the `trayController` seam with fakes.
+- A tray host failure degrades: the app boots, the Settings toggle keeps working, the mount re-attempts on the next flag flip; the close path falls back to the exit guard when the tray is not live. A tray CRASH degrades too: the next launch's self-heal guard starts windowed with the flag turned off (one `tray_crash_loop_guard` toast — emitted mid-Startup AND pulled on mount/`backend:ready` via `GetTrayCrashGuardNotice`, so the pre-subscription event drop cannot lose it), never a boot loop.
+- No test ever creates a native status item or makes a native call: both controllers are compiled (the gogpu one on every platform, the native one on darwin), the manager and RPC paths are exercised through the `trayController` seam with fakes, and the one direct construction — the darwin fail-closed probe test (`tray_darwin_test.go`) — swaps `trayMountProbeFn` so the failing probe precedes any native dispatch.
 - No tray menu action mutates model state directly; every action routes through the `trayDeps` seams (`ShowWindow`, `EmitNotificationClick`, `Quit`, `EmitRuntimeError`).
 
 ## Configuration
@@ -240,17 +257,17 @@ The tray owns no `config.yaml` section. The single knob is the persisted `minimi
 
 ## Extension Points
 
-- **A new menu action** — add a `trayMenuHooks` field, a row in `buildSystrayMenu`, and the routing closure in `trayManager.menuHooks`; the rebuild re-binds hooks automatically.
+- **A new menu action** — add a `trayMenuHooks` field, a row in `buildNativeMenuSpec` (darwin) / `buildSystrayMenu` (library), and the routing closure in `trayManager.menuHooks`; the rebuild re-binds hooks automatically.
 - **A new data source for the rows** — add a `trayDeps` field (nil-tolerant by convention) and fold it in `refresh` / `buildTrayLiveRows`.
 - **A new status dot color** — extend `trayDotStatus` + `trayDotPalette` + the `trayBadgeDot` fold; the icon composer is status-generic.
 - **A new icon asset** — regenerate via `scripts/regen-tray-icons.sh` (requires librsvg; edit `build/tray-glyph.svg`, keeping exactly its one placeholder fill — any other hex color fails the regeneration loud; `tray_icon_test.go` pins the asset contract, including the separated shapes with the original layering, so a drifted asset fails the build).
-- **Swapping the tray library** — implement `trayController`; everything above the seam (manager, status derivation, click routing, spec) is library-agnostic. The recorded fallback is energye/systray v1.0.3 ([ADR-153](../decisions/153-system-tray.md) Alternatives).
+- **Swapping a tray backend** — implement `trayController`; everything above the seam (manager, status derivation, click routing, spec) is backend-agnostic. The darwin backend is itself the precedent (a native replacement for a library whose status-item ownership was broken); the recorded library fallback for the non-darwin legs is energye/systray v1.0.3 ([ADR-153](../decisions/153-system-tray.md) Alternatives).
 
 ## Related Specs
 
 - [decisions/153-system-tray.md](../decisions/153-system-tray.md) — the tray decisions (library, close-to-tray semantics, quit intent, state-file boundary)
 - [contracts/desktop-frontend.md](../contracts/desktop-frontend.md) — `GetTraySettings` / `SetMinimizeToTray` RPCs and the close-guard amendment
-- [contracts/event-catalog.md](../contracts/event-catalog.md) — `notification_clicked` (the tray as second emitter), `app:exit_requested`, `runtime_error` (`tray_unavailable`), `c0wrk:events:batch`
+- [contracts/event-catalog.md](../contracts/event-catalog.md) — `notification_clicked` (the tray as second emitter), `app:exit_requested`, `runtime_error` (`tray_unavailable`, `tray_crash_loop_guard`), `c0wrk:events:batch`
 - [frontend/README.md](frontend/README.md) — the Settings → General tray toggle block
 - [frontend/settings-search.md](frontend/settings-search.md) — the `general:tray` corpus unit
 - [frontend/system-notifications.md](frontend/system-notifications.md) — the shared `notification_clicked` click path and the reveal-before-notify contract

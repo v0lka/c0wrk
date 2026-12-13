@@ -58,6 +58,42 @@ func (f *FrontendAPI) SetMinimizeToTray(enabled bool) (TraySettings, error) {
 	return traySettingsFrom(LoadWindowBounds(f.agentDir)), nil
 }
 
+// TrayCrashGuardNotice is the GetTrayCrashGuardNotice wire shape: the
+// startup crash-loop self-heal notice — the same payload the guard's
+// mid-Startup runtime_error emit carries (id, message, error_code
+// "tray_crash_loop_guard"), held backend-side for the frontend pull. See
+// specs/contracts/desktop-frontend.md.
+type TrayCrashGuardNotice struct {
+	// ID is the notice's fresh uuid, matching the runtime_error payload's
+	// id field.
+	ID string `json:"id"`
+	// Message is the user-facing explanation of the auto-disable (why the
+	// tray is off for this launch and where to re-enable it).
+	Message string `json:"message"`
+	// ErrorCode is "tray_crash_loop_guard" (the runtime_error toast code).
+	ErrorCode string `json:"error_code"`
+}
+
+// GetTrayCrashGuardNotice reports the crash-loop self-heal notice stored by
+// the desktop layer during Startup, or nil when the guard did not fire
+// (the previous run ended cleanly, or the tray flag was off — no
+// auto-disable happened, nothing to explain). Pull-based by design: the
+// notice's runtime_error toast is emitted mid-Startup, where Wails drops
+// events emitted before the webview subscribes (the toolSplashTotal drop
+// class, desktop/app.go), so the frontend re-reads the authoritative
+// notice on mount and again on backend:ready — the update checker's
+// raced-event pattern (getLastUpdateCheck, frontend/src/api/updater.ts).
+// The provider is the desktop seam (FrontendAPIConfig.
+// TrayCrashGuardNoticeProvider, wired in buildFrontendAPI); nil leaves
+// this a plain nil answer.
+func (f *FrontendAPI) GetTrayCrashGuardNotice() *TrayCrashGuardNotice {
+	f.seedAcquire()
+	if provider := f.trayCrashGuardNoticeProvider; provider != nil {
+		return provider()
+	}
+	return nil
+}
+
 // runMinimizeToTrayChangedHook invokes the installed desktop hook, which
 // was assigned inside Init's seed critical section — callers that passed
 // seedAcquire read it unlocked. It runs SYNCHRONOUSLY on the caller's

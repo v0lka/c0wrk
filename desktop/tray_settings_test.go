@@ -40,6 +40,12 @@ func newTrayFixture(t *testing.T) (app *App, agentDir string) {
 		EmitEvent:               recorder.emit,
 		AppCtx:                  context.Background,
 		OnMinimizeToTrayChanged: app.applyMinimizeToTray,
+		// Wired exactly as buildFrontendAPI wires it, so the tray tests
+		// exercise the production-shaped pull seam (GetTrayCrashGuardNotice
+		// → the App's stored notice).
+		TrayCrashGuardNoticeProvider: func() *backend.TrayCrashGuardNotice {
+			return app.trayCrashGuardNotice.Load()
+		},
 	})
 	t.Cleanup(func() { app.Lifecycle().Cleanup() })
 	app.seedMinimizeToTray(agentDir)

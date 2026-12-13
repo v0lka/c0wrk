@@ -18,23 +18,33 @@ import (
 
 // System tray: the native menu-bar icon with live-session state, mounted
 // while the minimize_to_tray flag is on (desktop/tray_settings seam,
-// backend/frontend_api_tray.go). The tray LIBRARY (gogpu/systray) is
-// isolated behind the trayController interface so the whole lifecycle —
-// flag flips, refresh debounce, safety poll, click routing — is unit-testable
-// with a fake controller and no native tray (the library itself is pure-Go
-// FFI, but its darwin calls must run on the AppKit main thread and would
-// crash a test binary). Spec: specs/domains/tray.md (step 7 of the tray
-// roadmap); the creation-timing and menu-rebuild recipes come from the
-// step-1 tray spike (temp/tray-harness, ADR-NOTES.md).
+// backend/frontend_api_tray.go). The backend is isolated behind the
+// trayController interface so the whole lifecycle — flag flips, refresh
+// debounce, safety poll, click routing — is unit-testable with a fake
+// controller and no native tray. Production backends: darwin uses the
+// native AppKit controller (desktop/tray_darwin.go — the gogpu/systray
+// library it replaced never retained the status item, so every mutation
+// after the first runloop turn messaged freed memory and aborted the
+// process); Linux/Windows use gogpu/systray (tray.go, inline trayOnMain
+// via tray_other.go). Spec: specs/domains/tray.md.
 //
-// Lifecycle shape (spike-proven):
-//   - the native tray object is created ONCE, before wails.Run on the main
-//     OS thread (creating it later leaves a collapsed status item on
-//     darwin); mount/unmount is Show()/Hide(), never Remove() — removing
-//     the only tray stops the AppKit loop while the app is live;
-//   - every post-launch mutation goes through trayOnMain (dispatch to the
-//     AppKit main thread; inline on Linux/Windows);
-//   - Remove() runs only at shutdown (App.Shutdown → stopTray).
+// Lifecycle shape:
+//   - every native mutation rides trayOnMain (dispatch to the AppKit main
+//     thread on darwin; inline on Linux/Windows);
+//   - darwin: Mount creates a RETAINED status item on the main thread,
+//     Unmount/Destroy remove and release it (removing an item never stops
+//     the AppKit loop — the replaced library's Remove did, and was the
+//     reason it was never called while live);
+//   - Linux/Windows: the library controller keeps its pre-Run creation
+//     (main.go → InitTrayHost), Show()/Hide() mount semantics (plain
+//     visibility flips — the SNI Status property on Linux,
+//     Shell_NotifyIcon add/delete on Windows), and Remove() at shutdown
+//     as the plain teardown it is on these platforms. The darwin-library
+//     caveats of the era this seam was designed around — the Accessory
+//     promotion in Create, the [NSApp stop:] Remove sends into the live
+//     loop, the status-item re-creation in Show — are behaviors of
+//     gogpu's darwin backend (internal/platform_darwin.go), which this
+//     app no longer runs on any platform; see the controller docs below.
 
 // Tray timing knobs: the event-tap refresh debounce (~500 ms collapses a
 // streaming burst into one menu rebuild) and the safety poll (60 s backstop
@@ -49,10 +59,18 @@ const (
 // unavailable at mount time (headless Linux, a degenerate darwin session).
 const trayErrorCode = "tray_unavailable"
 
-// trayTooltip is the tray icon's hover text, seeded by the constructor and
-// RE-seeded by Mount: gogpu's Show restores the icon, menu and click wiring
-// of a re-created status item but NOT its tooltip, so a Hide→Show cycle
-// would silently drop it without the re-seed.
+// trayCrashGuardCode is the runtime_error toast code for the startup
+// crash-loop self-heal: the previous run crashed with the tray flag on, so
+// this launch starts windowed with the preference turned off.
+const trayCrashGuardCode = "tray_crash_loop_guard"
+
+// trayTooltip is the tray icon's hover text, seeded at mount: the native
+// controller sets it on every fresh item; the library controller
+// re-asserts it after Show as belt-and-braces — both non-darwin backends
+// keep the tip across a Hide→Show (Windows re-carries the stored tip in
+// the NIM_ADD, Linux's SNI Title property is untouched by visibility),
+// the historical drop being the library's darwin Show, which this app no
+// longer runs.
 const trayTooltip = "c0wrk"
 
 // trayMenuHooks routes the controller's menu clicks back into the app.
@@ -64,10 +82,11 @@ type trayMenuHooks struct {
 	OnExit    func()
 }
 
-// trayController is the swappable seam over the tray library. Production
-// uses the gogpu/systray implementation below; tests inject fakes. The
-// manager owns every decision (flag state, refresh cadence, menu content);
-// the controller only owns the native object.
+// trayController is the swappable seam over the tray backends. Production
+// uses the native darwin controller (tray_darwin.go) and the gogpu/systray
+// implementation below (Linux/Windows); tests inject fakes. The manager
+// owns every decision (flag state, refresh cadence, menu content); the
+// controller only owns the native object.
 type trayController interface {
 	// Alive reports whether the native tray host accepted the controller.
 	Alive() bool
@@ -75,18 +94,30 @@ type trayController interface {
 	HostErr() error
 	// Mount reveals the tray icon. Idempotent.
 	Mount() error
-	// Unmount conceals the tray icon without destroying the native object,
-	// so a later Mount is a plain Show. Idempotent.
+	// Unmount conceals the tray icon (darwin: remove + release the item, a
+	// later Mount creates a fresh one; elsewhere: the library's Hide, a
+	// later Mount a plain Show). Idempotent.
 	Unmount()
 	// Apply swaps in the full menu (structural rebuild — the row set changes
 	// with session state) and pushes the composed icon for the status dot.
 	Apply(model trayMenuModel, dot trayDotStatus, hooks trayMenuHooks) error
-	// ReconcileAfterLaunch runs once the Wails loop is pumping: on darwin it
-	// restores the Regular activation policy (dock icon) the tray library's
-	// pre-Run creation may have left as Accessory. No-op elsewhere.
+	// ReconcileAfterLaunch runs once the Wails loop is pumping. VESTIGIAL
+	// today — a no-op on every platform: the Accessory-policy promotion it
+	// historically undid was the library's darwin Create (and darwin now
+	// runs the native controller, which never touches the policy), while
+	// the Linux/Windows backends have no activation-policy concept at
+	// all. trayResetActivationPolicy no-ops in both tray_other.go and
+	// tray_darwin.go; the method stays on the seam because the library
+	// controller's implementation (compiled on every platform) references
+	// that symbol — see tray_darwin.go's note on why it exists.
 	ReconcileAfterLaunch()
-	// Destroy tears the native tray down. SHUTDOWN ONLY — removing the last
-	// tray stops the AppKit run loop, killing the live app.
+	// Destroy tears the native tray down. SHUTDOWN ONLY (App.Shutdown →
+	// stopTray). On Linux/Windows the library's Remove is a plain teardown
+	// (release the SNI bus name and close the connection / delete the icon
+	// and close the message window); the AppKit-loop coupling that once
+	// made Remove a shutdown-only moment was the library's darwin backend,
+	// and the native darwin controller's remove never stops the loop
+	// either — shutdown-only is the seam's uniform contract.
 	Destroy()
 }
 
@@ -105,16 +136,18 @@ var trayMountProbeFn = trayMountProbe
 
 // newTrayControllerFn is InitTrayHost's constructor seam — a package var so
 // the one-shot guard is testable without touching the native tray (which
-// the tests must never construct). Production: newSystrayController.
+// the tests must never construct). Production: newSystrayController on
+// Linux/Windows; tray_darwin.go's init overrides it with the native
+// controller on darwin.
 var newTrayControllerFn = newSystrayController
 
-// newSystrayController builds the production controller. MUST run on the
-// main OS thread BEFORE wails.Run (main.go → InitTrayHost): the darwin
-// status item collapses when created after launch, and gogpu's creation
-// legitimately performs the NSApplication finishLaunching dance there.
-// The tray starts HIDDEN (the flag may be off); the manager's Mount is a
-// plain Show. A host that is unavailable yields a not-alive placeholder —
-// never an error, never a panic: the app must boot regardless.
+// newSystrayController builds the production controller for Linux/Windows
+// (darwin overrides the seam with tray_darwin.go's native controller).
+// MUST run on the main OS thread BEFORE wails.Run (main.go →
+// InitTrayHost). The tray starts HIDDEN (the flag may be off); the
+// manager's Mount is a plain Show. A host that is unavailable yields a
+// not-alive placeholder — never an error, never a panic: the app must
+// boot regardless.
 func newSystrayController(log *slog.Logger) trayController {
 	if log == nil {
 		log = slog.Default()
@@ -126,9 +159,11 @@ func newSystrayController(log *slog.Logger) trayController {
 	t := systray.New()
 	c := &systrayController{tray: t, log: log}
 	// Seed tooltip, icon and a placeholder menu directly (we are on the
-	// main thread, pre-Run): a later Mount→Show restores exactly this state
-	// (Show re-creates the status item and re-attaches the stored icon and
-	// menu), so the item never flashes empty.
+	// main thread, pre-Run): a later Mount→Show reveals exactly this state
+	// (Windows: Show re-adds the icon from the stored NIM state — icon,
+	// tooltip and message wiring included; Linux: the SNI registration
+	// holds everything and Show flips the Status property to Active), so
+	// the item never flashes empty.
 	t.SetTooltip(trayTooltip)
 	c.pushIcons(trayDotNone)
 	c.tray.SetMenu(buildSystrayMenu(trayMenuModel{}, trayMenuHooks{}))
@@ -148,9 +183,11 @@ type systrayController struct {
 func (c *systrayController) Alive() bool    { return true }
 func (c *systrayController) HostErr() error { return nil }
 
-// Mount reveals the tray icon. gogpu's Show re-creates the status item and
-// restores the icon, menu and click target stored by the constructor and
-// the last Apply; already-visible is a no-op.
+// Mount reveals the tray icon. gogpu's Show re-adds the icon from the
+// stored state (Windows: Shell_NotifyIconW NIM_ADD re-carries the icon,
+// tooltip and message wiring; Linux: the SNI Status property flips to
+// Active — the registration, menu and tooltip all persisted); already
+// visible is a no-op.
 func (c *systrayController) Mount() error {
 	// Per-mount host liveness — the construction probe's blind spot: on
 	// Linux gogpu also swallows a failed SNI-watcher registration (the
@@ -164,18 +201,22 @@ func (c *systrayController) Mount() error {
 	}
 	trayOnMain(func() {
 		c.tray.Show()
-		// Show re-creates the status item and restores the stored icon,
-		// menu and click wiring — but gogpu leaves the tooltip behind; the
-		// re-seed keeps the constructor's "restores exactly this state"
-		// contract across a Hide→Show cycle.
+		// Belt-and-braces tooltip re-assert after Show: both non-darwin
+		// backends keep the tip across a Hide→Show (Windows re-carries the
+		// stored tip in NIM_ADD; Linux's SNI Title property is untouched by
+		// visibility) — the historical drop was the library's darwin Show
+		// (status-item re-creation), which this app no longer runs.
 		c.tray.SetTooltip(trayTooltip)
 	})
 	return nil
 }
 
-// Unmount conceals the icon (removeStatusItem). Idempotent, and never
-// Remove(): removing the only tray sends [NSApp stop:] and kills the live
-// Wails loop (tray spike).
+// Unmount conceals the icon (the SNI Status property flips to Passive on
+// Linux; Shell_NotifyIcon NIM_DELETE on Windows). Idempotent, and never
+// Remove() while the app is live: Hide is a plain visibility flip here —
+// keeping the teardown shutdown-only preserves the discipline the
+// darwin-library era required (its Remove sent [NSApp stop:] into the
+// live run loop — the tray spike's finding; that backend no longer runs).
 func (c *systrayController) Unmount() {
 	trayOnMain(func() { c.tray.Hide() })
 }
@@ -199,9 +240,11 @@ func (c *systrayController) ReconcileAfterLaunch() {
 }
 
 func (c *systrayController) Destroy() {
-	// Shutdown runs after the AppKit loop stops; the spike verified a clean
-	// exit with Remove() here (the [NSApp stop:] it sends is harmless once
-	// the loop is already ending).
+	// Shutdown-only teardown, spike-verified: on Linux Remove releases the
+	// SNI bus name and closes the connection; on Windows it deletes the
+	// icon and closes the message window. (The [NSApp stop:] coupling this
+	// placement historically guarded against was the library's darwin
+	// Remove — that backend no longer runs here.)
 	c.tray.Remove()
 }
 
@@ -567,7 +610,9 @@ func (m *trayManager) stopPollLoop() {
 }
 
 // shutdown stops the debounce and the poll, then destroys the native tray
-// (Remove — safe only now, with the AppKit loop ending). Idempotent. Holds
+// (Remove — the shutdown-only teardown of the controller contract; a
+// plain teardown on Linux/Windows, see systrayController.Destroy).
+// Idempotent. Holds
 // transitionMu like every transition: an in-flight setEnabled finishes
 // first, so nothing Mounts onto a tray this method is about to Destroy
 // (the closed re-check under m.mu turns the loser into a no-op).
@@ -610,21 +655,28 @@ func (m *trayManager) isMounted() bool {
 
 // ── App seams ───────────────────────────────────────────────────────────
 
-// InitTrayHost creates the native tray object. Called by main.go BEFORE
-// wails.Run, on the main OS thread — the only creation timing the darwin
-// status item accepts (a later creation leaves a collapsed item; tray
-// spike). The tray starts hidden; Startup's initTrayRuntime mounts it when
-// the minimize_to_tray flag is on. A missing host degrades to a not-alive
-// controller and one Warn — never a boot failure. Never called from tests
-// (they swap newTrayControllerFn for the guard test instead); tests inject
-// fake controllers directly.
+// InitTrayHost builds the platform tray controller. Called by main.go
+// BEFORE wails.Run, on the main OS thread — the library backend's only
+// creation timing (it constructs its tray object here, inside the pre-Run
+// window); the darwin backend only probes the host here and creates the
+// status item later, at Mount, on the AppKit main thread with an owned
+// reference (the spike's "a later creation leaves a collapsed item"
+// reading was the library's use-after-free, not a timing constraint —
+// ADR-153's amendment). The tray starts hidden; Startup's initTrayRuntime
+// mounts it when the minimize_to_tray flag is on. A missing host degrades
+// to a not-alive controller and one Warn — never a boot failure. Never
+// called from tests (they swap newTrayControllerFn for the guard test
+// instead); tests inject fake controllers directly.
 //
 // ONE-SHOT: the method rides the Wails binding surface (the generator
-// exports every App method — see frontend/wailsjs/go/desktop/App.js), and
-// a second invocation from a binding goroutine would re-create the native
-// tray OFF the main OS thread (a hard darwin crash: systray.New/SetMenu
-// are main-thread-only, spike-proven) and orphan the first status item.
-// An atomic CAS ignores repeat calls.
+// exports every App method — see frontend/wailsjs/go/desktop/App.js), so
+// a repeat invocation from a binding goroutine is reachable after
+// startup. Binding-surface hygiene, not a crash guard: a second run would
+// re-execute the platform constructor off the main OS thread — breaking
+// the library backend's pre-Run contract — and orphan the controller the
+// first call published (or swap it out from under the manager once
+// initTrayRuntime has built around it). An atomic CAS ignores repeat
+// calls.
 func (a *App) InitTrayHost() {
 	if !a.trayHostInit.CompareAndSwap(false, true) {
 		a.log().Debug("InitTrayHost: the tray host is already initialized; ignoring the repeat call")
@@ -639,9 +691,11 @@ func (a *App) InitTrayHost() {
 // initTrayRuntime completes the tray wiring during Startup, once the Wails
 // context, the FrontendAPI and the project manager exist: it builds the
 // manager with the real data/action seams, registers the emit-funnel
-// observer, reconciles the darwin activation policy, and mounts if the
-// persisted flag is on. A missing controller (InitTrayHost was never
-// called — every test fixture) leaves the whole subsystem inert.
+// observer, runs the vestigial no-op ReconcileAfterLaunch (see the
+// trayController doc), and mounts if the persisted flag is on — or runs
+// the crash-loop self-heal when the previous run crashed with the flag
+// on. A missing controller (InitTrayHost was never called — every test
+// fixture) leaves the whole subsystem inert.
 func (a *App) initTrayRuntime(projectMgr *project.Manager, log *slog.Logger) {
 	ctl := a.trayController
 	if ctl == nil {
@@ -680,17 +734,56 @@ func (a *App) initTrayRuntime(projectMgr *project.Manager, log *slog.Logger) {
 	// alter, or fail an emit.
 	observer := func(name string, _ []interface{}) { mgr.notifyEvent(name) }
 	a.trayEventObserver.Store(&observer)
-	// Wails' launch does not undo the Accessory policy gogpu's pre-Run
-	// creation may have set — restore the dock icon once the loop pumps.
+	// The launch reconciliation: a vestigial no-op on every platform — the
+	// Accessory promotion it historically undid was the library's darwin
+	// Create, and darwin now runs the native controller (see the
+	// trayController doc). Still called unconditionally, per the seam
+	// contract (and pinned by TestInitTrayRuntime_FlagOffMountsNothing).
 	ctl.ReconcileAfterLaunch()
 	if a.minimizeToTray.Load() {
-		mgr.setEnabled(true)
+		if a.prevRunCrashed.Load() {
+			// Crash-loop self-heal: the previous run died with its liveness
+			// marker armed while this flag was on — the odds are the tray
+			// took the process down. Skip the mount and persist the flag
+			// off (through the SetMinimizeToTray funnel, so the file, the
+			// mirror and any live state stay one serialized step): ONE
+			// crash degrades to a normal windowed launch instead of a boot
+			// loop the user cannot escape. The user re-enables the tray
+			// from Settings once the underlying crash is fixed.
+			log.Warn("tray crash-loop guard: the previous run crashed with the tray flag on; starting without the tray and turning the preference off")
+			// The notice is BOTH emitted and stored. The emit is the fast
+			// path when the webview is already subscribed — but it races
+			// the subscription (Wails drops events emitted before the
+			// webview subscribes, the toolSplashTotal drop class), so the
+			// stored copy is the authoritative one the frontend pulls on
+			// mount and on backend:ready (GetTrayCrashGuardNotice — the
+			// update checker's raced-event pattern, getLastUpdateCheck).
+			// The struct marshals to the runtime_error payload shape
+			// (id/message/error_code) the toast consumes.
+			notice := &backend.TrayCrashGuardNotice{
+				ID:        uuid.New().String(),
+				Message:   "The previous c0wrk run crashed while the system tray was enabled. The tray has been turned off for this launch so the app can start — re-enable it in Settings → General.",
+				ErrorCode: trayCrashGuardCode,
+			}
+			a.trayCrashGuardNotice.Store(notice)
+			a.emit(backend.EventRuntimeError, notice)
+			if _, err := a.frontendAPI().SetMinimizeToTray(false); err != nil {
+				// A failed persist skips the funnel's hook, so flip the
+				// mirror here: THIS run's close path must never trust a
+				// tray that is not mounted.
+				a.minimizeToTray.Store(false)
+				log.Warn("tray crash-loop guard: persisting minimize_to_tray=false failed; the live mirror is off regardless", "error", err)
+			}
+		} else {
+			mgr.setEnabled(true)
+		}
 	}
 }
 
 // stopTray tears the tray down during Shutdown (after the batcher flush):
 // the debounce and safety poll stop, then the native tray is Removed —
-// the one moment Remove is safe (the AppKit loop is already ending).
+// the shutdown-only teardown of the controller contract (a plain teardown
+// on Linux/Windows; see systrayController.Destroy).
 func (a *App) stopTray() {
 	if m := a.trayMgr.Load(); m != nil {
 		m.shutdown()

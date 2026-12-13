@@ -117,11 +117,13 @@ type App struct {
 	// happens-before edge. Set it through setEventTap.
 	eventTap atomic.Pointer[func(name string, args []interface{})]
 
-	// trayController is the native tray handle, created by InitTrayHost
-	// BEFORE wails.Run on the main OS thread (the only creation timing the
-	// darwin status item accepts — tray spike, desktop/tray.go) and
-	// published once there, before any Wails goroutine exists — the same
-	// publication contract as webviewGpuWatchdog. Nil when InitTrayHost was
+	// trayController is the platform tray controller, built by InitTrayHost
+	// BEFORE wails.Run on the main OS thread and published once there,
+	// before any Wails goroutine exists — the same publication contract as
+	// webviewGpuWatchdog. On darwin it is probe-only at this point (the
+	// status item is created at Mount, on the AppKit main thread —
+	// desktop/tray.go); the library backend constructs its tray object
+	// here, in the pre-Run window it requires. Nil when InitTrayHost was
 	// never called (every test fixture; NewApp stays free of native-tray
 	// calls).
 	trayController trayController
@@ -129,9 +131,10 @@ type App struct {
 	// trayHostInit enforces InitTrayHost's one-shot contract: the method
 	// rides the Wails binding surface (the generator exports every App
 	// method — frontend/wailsjs exposes window.go.desktop.App.InitTrayHost),
-	// and a repeat invocation from a binding goroutine would re-create the
-	// native tray off the main OS thread (a hard darwin crash) and orphan
-	// the first status item. CAS-armed once, never reset.
+	// and a repeat invocation from a binding goroutine would re-run the
+	// platform constructor off the main OS thread (breaking the library
+	// backend's pre-Run contract) and orphan the first controller.
+	// CAS-armed once, never reset.
 	trayHostInit atomic.Bool
 
 	// trayMgr is the tray lifecycle manager (flag state, refresh debounce,
@@ -141,6 +144,25 @@ type App struct {
 	// SetMinimizeToTray RPC on a Wails binding goroutine can race the
 	// Startup goroutine that stores it.
 	trayMgr atomic.Pointer[trayManager]
+
+	// prevRunCrashed records crashlog's verdict that the previous app run
+	// died with its liveness marker armed (dead-pid marker consumed at
+	// Startup). The tray's crash-loop self-heal in initTrayRuntime reads
+	// it once: a crash while the tray flag was on must not repeat on the
+	// next launch.
+	prevRunCrashed atomic.Bool
+
+	// trayCrashGuardNotice holds the crash-loop self-heal notice for the
+	// frontend pull (GetTrayCrashGuardNotice, through the
+	// TrayCrashGuardNoticeProvider seam wired in buildFrontendAPI): the
+	// guard's runtime_error emit happens mid-Startup, where Wails drops
+	// events emitted before the webview subscribes (the toolSplashTotal
+	// drop class), so the notice is stored here as the authoritative
+	// process-lifetime copy the frontend re-reads on mount and on
+	// backend:ready — the update checker's raced-event pattern. Nil when
+	// the guard did not fire. Atomic pointer: the store happens on the
+	// Startup goroutine, the pull on a Wails binding goroutine.
+	trayCrashGuardNotice atomic.Pointer[backend.TrayCrashGuardNotice]
 
 	// trayEventObserver, when non-nil, observes every a.emit call — the
 	// SECOND observer slot next to eventTap (which the web-access sidecar

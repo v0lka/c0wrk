@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted — amended by the Amendment (darwin backend replacement, 2026-12-13) below
 
 ## Context
 
@@ -50,3 +50,11 @@ The wrapper closes every gogpu trap the spike caught by crash: `New()` silently 
 - [configuration.md](../domains/configuration.md) — the desktop state-file boundary this record extends (`window_state.json`).
 - [ADR-075](075-single-instance-lock.md) — the second-instance relay, one of the hidden-window reveal paths.
 - [ADR-023](023-auto-update.md) — the updater quit whose `update_quit` marker the hide branch respects.
+
+## Amendment (darwin backend replacement — 2026-12-13)
+
+D1's gogpu/systray choice is superseded ON DARWIN ONLY: the library's darwin backend stores the `statusItemWithLength:` result as a raw pointer without retaining it, the object is freed at the first runloop-turn autorelease-pool drain, and every later mutation (`SetMenu`/`SetIcon` from a debounced refresh or the 60 s poll) messages freed memory — on macOS 26+ the aborts surfaced as `-[NSExtraMIData setMenu:]` / `-[OS_xpc_connection setMenu:]` and, with `minimize_to_tray` persisted on, produced a launch crash loop (PR #317). The spike's "created later leaves a collapsed item" finding was this same use-after-free observed through the library, not a timing constraint: a main-thread creation at Mount time with an owned reference renders a fully working item (verified live on macOS 27).
+
+The replacement is a native AppKit controller in `desktop/tray_darwin.go` — direct objc through the cgo the Wails build already links, so the "no cgo beyond Wails" consequence still holds — implementing the same `trayController` seam: `objc_retain` at Mount, `removeStatusItem:` + release at Unmount/Destroy (never `[NSApp stop:]`), an NSMenu rebuilt per `Apply`, tag-routed clicks through a runtime-registered target, no activation-policy changes (the Accessory promotion and `ReconcileAfterLaunch` were library behavior). D1's library rationale, the Linux/Windows backend, the energye fallback, and the controller-seam decision stand unchanged — the seam is what made this swap local.
+
+Additionally, `initTrayRuntime` gained a crash-loop self-heal: when the previous run died with its crash-log liveness marker armed and the tray flag was on, the next launch skips the mount, persists the flag off through the `SetMinimizeToTray` funnel, and raises one `tray_crash_loop_guard` toast — no tray-backend bug can brick the app. Behavior: [domains/tray.md](../domains/tray.md).

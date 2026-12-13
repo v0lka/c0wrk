@@ -288,18 +288,22 @@ func rotateOversizedLog(logDir string) error {
 // dead pid warns unclean shutdown (pointing at stderr.log and the OS crash
 // reports), a live pid warns a suspected concurrent instance instead. Call
 // from Startup after the session logger exists so the report lands in the
-// log the user reads; the marker is removed after reporting. Details:
+// log the user reads; the marker is removed after reporting. The return is
+// true only for the dead-pid case (the previous run genuinely died with the
+// marker armed) — the tray's crash-loop self-heal consumes it to skip a
+// startup mount that would repeat the crash. Details:
 // specs/domains/crash-logging.md.
-func ReportUncleanShutdown(logger *slog.Logger, logDir string) {
+func ReportUncleanShutdown(logger *slog.Logger, logDir string) bool {
 	prev := filepath.Join(logDir, prevMarkerName)
 	data, err := safeio.ReadFile(prev)
 	if errors.Is(err, os.ErrNotExist) {
-		return // previous run exited cleanly
+		return false // previous run exited cleanly
 	}
 	if err != nil {
 		logger.Warn("previous shutdown state could not be read", "path", prev, "error", err)
-		return
+		return false
 	}
+	crashed := false
 	var rec runRecord
 	if uerr := json.Unmarshal(data, &rec); uerr != nil {
 		logger.Warn("previous app instance did not shut down cleanly (unparsable marker)",
@@ -317,8 +321,10 @@ func ReportUncleanShutdown(logger *slog.Logger, logDir string) {
 			"prev_started_at", rec.StartedAt,
 			"stderr_log", filepath.Join(logDir, stderrLogName),
 			"hint", "check stderr.log (rotated evidence: stderr.old.log) for a panic dump and the OS crash-report directory (macOS: ~/Library/Logs/DiagnosticReports)")
+		crashed = true
 	}
 	_ = os.Remove(prev)
+	return crashed
 }
 
 // StderrLogPath returns the absolute path of the crash-capture file for the

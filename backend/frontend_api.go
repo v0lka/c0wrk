@@ -461,6 +461,13 @@ type FrontendAPI struct {
 	// operation.
 	onMinimizeToTrayChanged func(enabled bool)
 
+	// trayCrashGuardNoticeProvider is the desktop seam behind
+	// GetTrayCrashGuardNotice (see FrontendAPIConfig.
+	// TrayCrashGuardNoticeProvider). Assigned inside Init's seed critical
+	// section — callers that passed seedAcquire read it unlocked, like
+	// onMinimizeToTrayChanged.
+	trayCrashGuardNoticeProvider func() *TrayCrashGuardNotice
+
 	// builderOverride, when non-nil, replaces f.app.Builder() in the builder
 	// accessor. Test-only seam substituting a fake appBuilder so config/MCP
 	// mutations are verifiable without the real router or gateway.
@@ -543,6 +550,17 @@ type FrontendAPIConfig struct {
 	// the seedPublished flag. Nil keeps the toggle a pure state-file
 	// operation.
 	OnMinimizeToTrayChanged func(enabled bool)
+	// TrayCrashGuardNoticeProvider is the desktop seam read by
+	// GetTrayCrashGuardNotice: it returns the crash-loop self-heal notice
+	// the desktop layer stored during Startup (nil when the guard did not
+	// fire) — a getter, not a hook, because the frontend PULLS the notice:
+	// its runtime_error emit happens mid-Startup, where Wails drops events
+	// emitted before the webview subscribes (the toolSplashTotal drop
+	// class), so the pull is the reliable delivery path. Rides the same
+	// construction seam as OnMinimizeToTrayChanged, consumed by Init with
+	// the other seed fields. Nil makes the RPC a plain nil answer (the
+	// notice read degrades, never blocks).
+	TrayCrashGuardNoticeProvider func() *TrayCrashGuardNotice
 	// WebviewGpuStderrObserved mirrors what main.go resolved at launch: the
 	// crash capture installed (and was not opted out of). The Init
 	// running-policy snapshot must consume the SAME fact the wails.Run
@@ -694,6 +712,7 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 	f.quitApp = cfg.QuitApp
 	f.onExperimentalChanged = cfg.OnExperimentalChanged
 	f.onMinimizeToTrayChanged = cfg.OnMinimizeToTrayChanged
+	f.trayCrashGuardNoticeProvider = cfg.TrayCrashGuardNoticeProvider
 	// Wire the session-orchestrator factory's config source to a
 	// lock-respecting conversion: the factory runs on Wails call goroutines,
 	// concurrently with Settings saves that mutate f.config's maps IN PLACE

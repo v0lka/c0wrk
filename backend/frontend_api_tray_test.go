@@ -228,3 +228,76 @@ func TestTraySettings_WireContract(t *testing.T) {
 		t.Fatalf("unmarshaled minimize_to_tray = true, want false")
 	}
 }
+
+// TestGetTrayCrashGuardNotice is the pull contract behind the crash-loop
+// self-heal toast: the getter returns VERBATIM whatever the desktop
+// provider holds — the stored notice when the guard fired, nil when it did
+// not (clean run, flag off) — and a nil provider (every fixture without
+// desktop wiring) degrades to a plain nil answer, never a panic. The
+// pull-based shape is the point: the mid-Startup runtime_error emit races
+// the webview subscription, so this RPC is the reliable delivery path.
+func TestGetTrayCrashGuardNotice(t *testing.T) {
+	agentDir := t.TempDir()
+
+	// No provider wired (the no-desktop-wiring case): plain nil.
+	bare := newTrayTestAPI(t, agentDir, nil, nil)
+	if got := bare.GetTrayCrashGuardNotice(); got != nil {
+		t.Fatalf("nil provider: GetTrayCrashGuardNotice() = %+v, want nil", got)
+	}
+
+	// The provider wired as buildFrontendAPI wires it, over the notice
+	// desktop stores: nil before the guard fires, the notice afterwards.
+	stored := &TrayCrashGuardNotice{
+		ID:        "notice-1",
+		Message:   "The previous c0wrk run crashed while the system tray was enabled.",
+		ErrorCode: "tray_crash_loop_guard",
+	}
+	f := NewFrontendAPI(FrontendAPIConfig{
+		Config:                       &config.Config{},
+		AgentDir:                     agentDir,
+		Logger:                       testLogger(),
+		TrayCrashGuardNoticeProvider: func() *TrayCrashGuardNotice { return stored },
+	})
+	t.Cleanup(func() { f.Lifecycle().Cleanup() })
+
+	if got := f.GetTrayCrashGuardNotice(); got != stored {
+		t.Fatalf("provider wired: GetTrayCrashGuardNotice() = %+v, want the stored notice verbatim", got)
+	}
+
+	empty := NewFrontendAPI(FrontendAPIConfig{
+		Config:                       &config.Config{},
+		AgentDir:                     agentDir,
+		Logger:                       testLogger(),
+		TrayCrashGuardNoticeProvider: func() *TrayCrashGuardNotice { return nil },
+	})
+	t.Cleanup(func() { empty.Lifecycle().Cleanup() })
+	if got := empty.GetTrayCrashGuardNotice(); got != nil {
+		t.Fatalf("provider reporting no notice: GetTrayCrashGuardNotice() = %+v, want nil", got)
+	}
+}
+
+// TestTrayCrashGuardNotice_WireContract pins the RPC wire shape: the same
+// three fields the runtime_error toast payload carries (id, message,
+// error_code), in both directions — the frontend binding surface
+// (specs/contracts/desktop-frontend.md) must not drift silently.
+func TestTrayCrashGuardNotice_WireContract(t *testing.T) {
+	data, err := json.Marshal(TrayCrashGuardNotice{
+		ID:        "n-1",
+		Message:   "m",
+		ErrorCode: "tray_crash_loop_guard",
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if string(data) != `{"id":"n-1","message":"m","error_code":"tray_crash_loop_guard"}` {
+		t.Fatalf("wire shape drifted: %s", data)
+	}
+
+	var n TrayCrashGuardNotice
+	if err := json.Unmarshal([]byte(`{"id":"n-2","message":"m2","error_code":"tray_crash_loop_guard"}`), &n); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if n.ID != "n-2" || n.Message != "m2" || n.ErrorCode != "tray_crash_loop_guard" {
+		t.Fatalf("unmarshaled notice = %+v", n)
+	}
+}
