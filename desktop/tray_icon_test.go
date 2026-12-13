@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"testing"
 )
 
@@ -24,10 +25,10 @@ var trayAssetSpecs = []struct {
 	{"template", trayTemplateIconPNG, color.RGBA{R: 0x00, G: 0x00, B: 0x00, A: 0xFF}}, // #000000
 }
 
-// trayDotCenterColors pins the composed dot color per status: the default
+// trayFillCenterColors pins the composed fill color per status: the default
 // light-theme semantic tokens (frontend/src/index.css). A palette change in
 // desktop/tray_icon.go must update this table deliberately.
-var trayDotCenterColors = map[trayDotStatus]color.NRGBA{
+var trayFillCenterColors = map[trayDotStatus]color.NRGBA{
 	trayDotError:   {R: 0xE4, G: 0x56, B: 0x49, A: 0xFF},
 	trayDotWarning: {R: 0xC1, G: 0x84, B: 0x01, A: 0xFF},
 	trayDotOK:      {R: 0x50, G: 0xA1, B: 0x4F, A: 0xFF},
@@ -71,8 +72,8 @@ func assertImagesEqual(t *testing.T, got, want *image.NRGBA, context string) {
 
 // TestTrayIconAssets_PinsMonochromeContract guards the committed PNGs
 // against regeneration drift: wrong size, a leaked palette color (the SVG
-// recolor missed a fill), a blank render, or a rasterization that eats into
-// the transparent bottom-left corner the status dot is composed onto.
+// recolor missed a fill), a blank render, or a rasterization that hollows
+// the circle interior the status fill is composed over.
 func TestTrayIconAssets_PinsMonochromeContract(t *testing.T) {
 	for _, spec := range trayAssetSpecs {
 		t.Run(spec.name, func(t *testing.T) {
@@ -114,16 +115,26 @@ func TestTrayIconAssets_PinsMonochromeContract(t *testing.T) {
 				t.Errorf("tray asset %s covers only %d of %d pixels; the render is blank or clipped",
 					spec.name, covered, trayIconAssetSide*trayIconAssetSide)
 			}
-			// The dot zone (the composed dot's center neighborhood) must
-			// stay fully transparent in the base so the composed dot color
-			// is exact.
-			cx, cy, _ := trayDotGeometry(trayIconAssetSide)
-			for y := cy - 2; y <= cy+2; y++ {
-				for x := cx - 2; x <= cx+2; x++ {
-					if c := nrgba.NRGBAAt(x, y); c.A != 0 {
-						t.Errorf("tray asset %s: dot zone pixel (%d,%d) is %v, want fully transparent",
+			// The fill zone (the icon circle's interior the runtime status
+			// fill repaints) must be fully opaque glyph ink in the base, so
+			// the composed fill color is exact, and the contour ring around
+			// it must be too, so the ring stays visible around the fill.
+			// Ring samples sit beyond the fill's antialiased edge
+			// (radius+0.5) but inside the disk's solid interior.
+			fx, fy, _ := trayStatusFillGeometry(trayIconAssetSide)
+			fillCx, fillCy := int(math.Round(fx)), int(math.Round(fy))
+			for y := fillCy - 2; y <= fillCy+2; y++ {
+				for x := fillCx - 2; x <= fillCx+2; x++ {
+					if c := nrgba.NRGBAAt(x, y); c.A != 0xFF {
+						t.Errorf("tray asset %s: fill zone pixel (%d,%d) is %v, want fully opaque glyph ink",
 							spec.name, x, y, c)
 					}
+				}
+			}
+			for _, p := range [][2]int{{46, 41}, {50, 41}} {
+				if c := nrgba.NRGBAAt(p[0], p[1]); c.A != 0xFF {
+					t.Errorf("tray asset %s: contour ring pixel (%d,%d) is %v, want fully opaque glyph ink",
+						spec.name, p[0], p[1], c)
 				}
 			}
 		})
@@ -172,7 +183,7 @@ var trayGlyphSamplePoints = []struct {
 	{18, 26, false, "plate left-edge moat along the triangle's sliver"},
 	{42, 40, false, "circle-to-plate moat"},
 	{2, 2, false, "canvas margin"},
-	{13, 51, false, "status-dot zone"},
+	{13, 51, false, "bottom-left canvas margin (no composed element lives there)"},
 }
 
 // TestTrayIconAssets_PinShapeSeparation guards the shape separation and
@@ -211,24 +222,49 @@ func TestTrayIconAssets_PinShapeSeparation(t *testing.T) {
 	}
 }
 
-// TestTrayDotGeometry_PinsBottomLeftCorner pins the dot layout: a bold dot
-// (≥25% of the side) inset into the bottom-left quadrant, fully inside the
-// square, with the pinned 64px values spelled out.
-func TestTrayDotGeometry_PinsBottomLeftCorner(t *testing.T) {
-	cx, cy, radius := trayDotGeometry(trayIconAssetSide)
-	if cx != 13 || cy != 51 || radius != 9 {
-		t.Fatalf("trayDotGeometry(64) = (%d,%d,r%d), want (13,51,r9)", cx, cy, radius)
+// The icon circle's own geometry, pinned independently from
+// build/tray-glyph.svg (the app icon's r64.4 contour disk at scale 65/521,
+// the 52-unit glyph rasterized onto the 64px canvas at offset 6): center
+// canvas (48.6442, 47.575), radius 8.0345.
+const (
+	pinnedCircleCenterX = 48.6442
+	pinnedCircleCenterY = 47.575
+	pinnedCircleRadius  = 8.0345
+)
+
+// TestTrayStatusFillGeometry_PinsIconCircle pins the fill layout: the fill
+// is the concentric inner disk of the icon circle (the app icon's green
+// r48 disk geometry — center in the bottom-right quadrant, on the plate's
+// corner), with the pinned 64px values spelled out, and its antialiased
+// edge clear of the contour ring's solid ink.
+func TestTrayStatusFillGeometry_PinsIconCircle(t *testing.T) {
+	const epsilon = 1e-9
+	cx, cy, radius := trayStatusFillGeometry(trayIconAssetSide)
+	if math.Abs(cx-pinnedCircleCenterX) > epsilon || math.Abs(cy-pinnedCircleCenterY) > epsilon || math.Abs(radius-5.9885) > epsilon {
+		t.Fatalf("trayStatusFillGeometry(64) = (%.4f,%.4f,r%.4f), want (%.4f,%.4f,r5.9885)",
+			cx, cy, radius, pinnedCircleCenterX, pinnedCircleCenterY)
 	}
 	for _, side := range []int{trayIconAssetSide, 128} {
-		cx, cy, radius := trayDotGeometry(side)
-		if cx-radius < 0 || cx+radius >= side || cy-radius < 0 || cy+radius >= side {
-			t.Errorf("side %d: dot (center %d,%d r %d) escapes the %dx%d square", side, cx, cy, radius, side, side)
+		cx, cy, radius := trayStatusFillGeometry(side)
+		if cx < float64(side)/2 || cy < float64(side)/2 {
+			t.Errorf("side %d: fill center (%.4f,%.4f) is not in the bottom-right quadrant", side, cx, cy)
 		}
-		if cx >= side/2 || cy < side/2 {
-			t.Errorf("side %d: dot center (%d,%d) is not in the bottom-left quadrant", side, cx, cy)
+		// Concentric with the contour disk; the fill's antialiased edge
+		// (radius+0.5) stays inside the contour's solid zone (≤ radius-0.5),
+		// so the ring reads at full strength around the fill.
+		wantCx := pinnedCircleCenterX * float64(side) / trayIconAssetSide
+		wantCy := pinnedCircleCenterY * float64(side) / trayIconAssetSide
+		wantR := pinnedCircleRadius * float64(side) / trayIconAssetSide
+		if math.Abs(cx-wantCx) > epsilon || math.Abs(cy-wantCy) > epsilon {
+			t.Errorf("side %d: fill center (%.4f,%.4f) is not the icon circle's center (%.4f,%.4f)",
+				side, cx, cy, wantCx, wantCy)
 		}
-		if 2*radius+1 < side/4 {
-			t.Errorf("side %d: dot diameter %d is below the bold floor (%d)", side, 2*radius+1, side/4)
+		if radius+0.5 > wantR-0.5 {
+			t.Errorf("side %d: fill radius %.4f +0.5 AA edge reaches into the contour ring's solid zone (contour radius %.4f)",
+				side, radius, wantR)
+		}
+		if cx+radius+0.5 >= float64(side) || cy+radius+0.5 >= float64(side) {
+			t.Errorf("side %d: fill (center %.4f,%.4f r %.4f) escapes the %dx%d square", side, cx, cy, radius, side, side)
 		}
 	}
 }
@@ -251,48 +287,47 @@ func TestComposeTrayIcon_WithoutDotMatchesBase(t *testing.T) {
 	}
 }
 
-// TestComposeTrayIcon_DotPositionAndColors verifies the composed dot for
-// every variant × status: the exact pinned color at the dot center, base
-// pixels just outside the dot, and a glyph pixel left untouched.
-func TestComposeTrayIcon_DotPositionAndColors(t *testing.T) {
-	cx, cy, radius := trayDotGeometry(trayIconAssetSide)
-	outside := [4]image.Point{
-		{X: cx - radius - 2, Y: cy},
-		{X: cx + radius + 2, Y: cy},
-		{X: cx, Y: cy - radius - 2},
-		{X: cx, Y: cy + radius + 2},
+// TestComposeTrayIcon_FillPositionAndColors verifies the composed fill for
+// every variant × status: the exact pinned color at the fill center, and
+// base pixels kept untouched around it — the contour ring on both sides of
+// the fill, the disk's own antialiased edge, the circle-to-plate moat, the
+// bottom-left margin, and a plate interior pixel.
+func TestComposeTrayIcon_FillPositionAndColors(t *testing.T) {
+	fx, fy, _ := trayStatusFillGeometry(trayIconAssetSide)
+	fillCenter := image.Point{X: int(math.Round(fx)), Y: int(math.Round(fy))}
+	staysBase := []image.Point{
+		{X: 46, Y: 41}, // contour ring, left of the fill's antialiased edge
+		{X: 50, Y: 41}, // contour ring, above the fill's antialiased edge
+		{X: 56, Y: 48}, // the contour disk's own antialiased edge
+		{X: 42, Y: 40}, // circle-to-plate moat
+		{X: 13, Y: 51}, // bottom-left margin — nothing composed there
+		{X: 30, Y: 30}, // plate interior
 	}
-	// Solid plate interior of the glyph (the sample points are pinned by
-	// TestTrayIconAssets_PinShapeSeparation).
-	glyphSample := image.Point{X: 30, Y: 30}
 	for _, v := range []trayIconVariant{trayVariantDark, trayVariantLight, trayVariantTemplate} {
 		base := decodeTrayBase(t, v)
-		if c := base.NRGBAAt(glyphSample.X, glyphSample.Y); c.A != 0xFF {
-			t.Fatalf("variant %d: glyph sample pixel (%d,%d) is %v, want opaque (sample is vacuous otherwise)", int(v), glyphSample.X, glyphSample.Y, c)
+		if c := base.NRGBAAt(fillCenter.X, fillCenter.Y); c.A != 0xFF {
+			t.Fatalf("variant %d: fill center pixel %v is %v, want opaque (the exact-color assertion is vacuous otherwise)",
+				int(v), fillCenter, c)
 		}
 		seen := map[color.NRGBA]bool{}
-		for status, want := range trayDotCenterColors {
+		for status, want := range trayFillCenterColors {
 			composed, err := composeTrayImage(v, status)
 			if err != nil {
 				t.Fatalf("composeTrayImage(%d, %d): %v", int(v), int(status), err)
 			}
-			if got := composed.NRGBAAt(cx, cy); got != want {
-				t.Errorf("variant %d status %d: dot center (%d,%d) is %v, want %v",
-					int(v), int(status), cx, cy, got, want)
+			if got := composed.NRGBAAt(fillCenter.X, fillCenter.Y); got != want {
+				t.Errorf("variant %d status %d: fill center %v is %v, want %v",
+					int(v), int(status), fillCenter, got, want)
 			}
 			seen[want] = true
-			for _, p := range outside {
+			for _, p := range staysBase {
 				if got, basePix := composed.NRGBAAt(p.X, p.Y), base.NRGBAAt(p.X, p.Y); got != basePix {
-					t.Errorf("variant %d status %d: pixel %v outside the dot is %v, want the base's %v",
+					t.Errorf("variant %d status %d: pixel %v outside the fill is %v, want the base's %v",
 						int(v), int(status), p, got, basePix)
 				}
 			}
-			if got, basePix := composed.NRGBAAt(glyphSample.X, glyphSample.Y), base.NRGBAAt(glyphSample.X, glyphSample.Y); got != basePix {
-				t.Errorf("variant %d status %d: glyph sample pixel (%d,%d) is %v, want the base's %v",
-					int(v), int(status), glyphSample.X, glyphSample.Y, got, basePix)
-			}
 		}
-		if len(seen) != len(trayDotCenterColors) {
+		if len(seen) != len(trayFillCenterColors) {
 			t.Errorf("variant %d: the four statuses do not map to four distinct colors (%d distinct)", int(v), len(seen))
 		}
 	}

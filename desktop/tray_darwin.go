@@ -139,7 +139,7 @@ static void c0wrkTraySetTooltip(void* p, const char* text) {
 
 // c0wrkTraySetIcon sets the status-item button's image from PNG bytes
 // (composited by composeTrayIconPNG; a template image is deliberately NOT
-// used — the status dot must keep its color). Main thread only.
+// used — the status fill must keep its color). Main thread only.
 static void c0wrkTraySetIcon(void* p, const void* bytes, long len) {
 	if (p == NULL || bytes == NULL || len <= 0) {
 		return;
@@ -513,7 +513,7 @@ func (c *darwinTrayController) applyMenu(spec []nativeMenuEntry) {
 	trayMenuActions = actions
 }
 
-// pushIcon composes the icon (non-template: the status dot must keep its
+// pushIcon composes the icon (non-template: the status fill must keep its
 // color) with the dark/light variant following the menu bar's effective
 // appearance, re-read on every Apply. Main thread only.
 func (c *darwinTrayController) pushIcon(dot trayDotStatus) {

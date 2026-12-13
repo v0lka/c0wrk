@@ -197,12 +197,13 @@ func aggregateTrayBadgeFlags(rows []trayLiveRow) trayBadgeFlags {
 	return f
 }
 
-// trayBadgeDot folds the aggregate badge flags into the ONE status dot the
-// tray icon can carry. The webview's radar badge paints an overlapping dot
-// CLUSTER (ActiveSessionsBadge, red → yellow → green → gray); the tray
-// icon has a single dot, so it shows the most urgent state in the same
-// color order: error → trayDotError, attention → trayDotWarning,
-// active → trayDotOK, paused → trayDotIdle, nothing live → no dot.
+// trayBadgeDot folds the aggregate badge flags into the ONE status the
+// tray icon's circle fill can carry. The webview's radar badge paints an
+// overlapping dot CLUSTER (ActiveSessionsBadge, red → yellow → green →
+// gray); the tray icon has a single fill, so it shows the most urgent
+// state in the same color order: error → trayDotError, attention →
+// trayDotWarning, active → trayDotOK, paused → trayDotIdle, nothing live
+// → no fill.
 func trayBadgeDot(f trayBadgeFlags) trayDotStatus {
 	switch {
 	case f.Error:
