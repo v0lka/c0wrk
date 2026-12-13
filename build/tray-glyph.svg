@@ -1,38 +1,70 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 52 52" fill="none">
   <!--
-    Monochrome tray-glyph source for scripts/regen-tray-icons.sh — a
-    gap-separated echo of the app-icon composition: a rounded-square plate,
-    the triangle over its top-left, the circle over its bottom-right.
+    Monochrome tray-glyph source for scripts/regen-tray-icons.sh — the
+    app-icon composition (build/appicon.svg) mapped 1:1 onto the glyph
+    canvas and layered exactly as the original draws it: the triangle
+    BEHIND the square plate (the plate's contour crosses the triangle's
+    protruding parts), the circle over the plate's bottom-right corner.
 
-    Unlike build/appicon.svg (the color app icon, NOT a tray source), every
-    shape here is the single placeholder fill #1F242A; the script replaces
-    it per variant, and any other hex color fails the regeneration. The
-    shapes are told apart by TRANSPARENT GAP RINGS, never by color: the
-    "gaps" mask cuts a 3-unit band around the triangle and the circle
-    (black band between the shape body and its dilation), so each figure
-    keeps a visible outline when the whole glyph is one color.
+    Mapping: appicon.svg's viewBox (52.19, 60.76, 416.8 x 416.8) maps onto
+    this 52x52 canvas with s = 52/416.8 = 65/521; glyph = (original -
+    (52.19, 60.76)) x 65/521. Every figure below is the original's own
+    geometry at that scale (original coordinates in brackets):
+      - the triangle: the app-icon path with its fill and its outline
+        stroke [M187.1 105.2 ... stroke-width 32], drawn first, under the
+        plate; its visible part is the apex wedge above the plate's top
+        edge plus the sliver left of the plate's left edge;
+      - the plate: the original's dark square [rect 163,162 240x240
+        rx39], over the triangle;
+      - the circle: the original's dark disk [circle 394,394 r64.4], over
+        the plate's corner.
+    Dropped on purpose: the original's light fills (the blue triangle
+    interior, the gray 208x208 interior, the green r48 disk) — a
+    single-color glyph cannot tell a fill from a frame — and the five
+    r22.25 dots, which vanish at menu-bar size.
+
+    Same-color overlaps would merge into one silhouette, so a 3-unit
+    transparent MOAT is cut from the UNDER figure along the OVER figure's
+    outline: the plate's contour stays exactly the original's and reads
+    across the triangle, the circle's edge stays exactly the original's
+    and reads against the plate. The separation lives in the alpha mask,
+    never in a second color; every ink fill below is the single
+    placeholder #1F242A that scripts/regen-tray-icons.sh replaces per
+    variant, and any other hex color fails the regeneration.
 
     Geometry contract (52-unit space, rasterized at 52px on a 64px page at
     offset 6 — see the script):
       - the plate leaves the bottom-left corner clear: the runtime status
         dot composed by desktop/tray_icon.go sits at canvas (13,51) r9,
         i.e. glyph (7,45) r9, and stays transparent in the base asset;
-      - the triangle body is the path with stroke 4 (dilated 2); its gap
-        ring reaches stroke 10 (dilated 5);
-      - the circle body is r8; its gap ring reaches r11.
+      - the moats are 3 units wide: the plate-outline stroke of the
+        triangle's mask and the circle stroke of the plate's mask both
+        carry stroke-width 6 (3 units each side).
   -->
   <defs>
-    <mask id="gaps" maskUnits="userSpaceOnUse" x="0" y="0" width="52" height="52">
+    <!-- Moat along the plate's outline, cut from the triangle (the under
+         figure) so the plate's contour stays exactly the original's. -->
+    <mask id="plate-moat" maskUnits="userSpaceOnUse" x="0" y="0" width="52" height="52">
       <rect x="0" y="0" width="52" height="52" fill="white"/>
-      <path d="M16 8 26 30 6 30Z" fill="black" stroke="black" stroke-width="10" stroke-linejoin="round"/>
-      <path d="M16 8 26 30 6 30Z" fill="white" stroke="white" stroke-width="4" stroke-linejoin="round"/>
-      <circle cx="42" cy="41" r="11" fill="black"/>
-      <circle cx="42" cy="41" r="8" fill="white"/>
+      <rect x="13.8247" y="12.6307" width="29.9424" height="29.9424" rx="4.8656" fill="none" stroke="black" stroke-width="6"/>
+    </mask>
+    <!-- Moat around the circle, cut from the plate so the circle's edge
+         stays exactly the original's. -->
+    <mask id="circle-moat" maskUnits="userSpaceOnUse" x="0" y="0" width="52" height="52">
+      <rect x="0" y="0" width="52" height="52" fill="white"/>
+      <circle cx="42.6442" cy="41.5750" r="8.0345" fill="none" stroke="black" stroke-width="6"/>
     </mask>
   </defs>
-  <g mask="url(#gaps)">
-    <rect x="14" y="12" width="34" height="34" rx="5.5" fill="#1F242A"/>
-    <path d="M16 8 26 30 6 30Z" fill="#1F242A" stroke="#1F242A" stroke-width="4" stroke-linejoin="round"/>
-    <circle cx="42" cy="41" r="8" fill="#1F242A"/>
+  <!-- The triangle, BEHIND the plate: the app-icon path with its fill and
+       its outline (the original's 32-unit stroke). -->
+  <g mask="url(#plate-moat)">
+    <path d="M16.8314 5.5443 26.1110 24.1024A2.2457 2.2457 0 0 1 24.1040 27.3524H5.5431A2.2457 2.2457 0 0 1 3.5345 24.1024L12.8141 5.5443A2.2457 2.2457 0 0 1 16.8314 5.5443Z" fill="#1F242A" stroke="#1F242A" stroke-width="3.9923" stroke-linejoin="round"/>
   </g>
+  <!-- The plate, OVER the triangle: the original's dark square. -->
+  <g mask="url(#circle-moat)">
+    <rect x="13.8247" y="12.6307" width="29.9424" height="29.9424" rx="4.8656" fill="#1F242A"/>
+  </g>
+  <!-- The circle, over the plate's bottom-right corner: the original's
+       dark disk. -->
+  <circle cx="42.6442" cy="41.5750" r="8.0345" fill="#1F242A"/>
 </svg>

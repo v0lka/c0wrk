@@ -11,13 +11,17 @@ import (
 	"math"
 )
 
-// Tray glyph assets, rasterized from build/tray-glyph.svg (a monochrome,
-// gap-separated echo of the app icon: a square plate with the triangle and
-// the circle cut apart by transparent gap rings) by
+// Tray glyph assets, rasterized from build/tray-glyph.svg (a monochrome
+// echo of the app icon: the original composition mapped 1:1 — the
+// triangle BEHIND the square plate, the circle over the plate's corner —
+// with the under figure cut by a transparent moat along the over
+// figure's outline, so the plate's contour reads across the triangle and
+// the circle against the plate in a single color) by
 // scripts/regen-tray-icons.sh (rsvg-convert) and committed here because the
 // embed directive cannot reference files outside the package.
 // tray_icon_test.go pins the asset contract (64px square, single-color
-// glyph, gap-separated shapes, transparent bottom-left dot zone) so
+// glyph, separated shapes with the original layering, transparent
+// bottom-left dot zone) so
 // regenerating with a changed palette, geometry or broken renderer fails
 // the build instead of shipping a broken tray icon.
 //

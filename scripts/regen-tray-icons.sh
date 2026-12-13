@@ -9,9 +9,12 @@
 #   desktop/icon/tray-template.png #000000 glyph — macOS NSImage template
 #
 # The glyph source is a dedicated monochrome SVG (the color app icon
-# build/appicon.svg is NOT a tray source): a rounded-square plate with the
-# triangle and the circle separated from it by transparent gap rings, so
-# the three shapes stay distinguishable in a single color. It carries
+# build/appicon.svg is NOT a tray source): the app-icon composition mapped
+# 1:1 onto the glyph canvas and layered as the original draws it — the
+# triangle BEHIND the square plate, the circle over the plate's corner —
+# with a 3-unit transparent moat cut from the under figure along the over
+# figure's outline, so the plate's contour reads across the triangle and
+# the circle reads against the plate even in a single color. It carries
 # exactly one fill color — the placeholder below, replaced per variant. A
 # hex color outside the placeholder fails the run, so a glyph edit can
 # never silently leak color into the monochrome tray assets (the mask's
@@ -55,7 +58,7 @@ render_variant() {
   if [[ -n "$leftover" ]]; then
     echo "error: build/tray-glyph.svg carries colors beyond the placeholder $PLACEHOLDER:" >&2
     while IFS= read -r line; do echo "  $line" >&2; done <<<"$leftover"
-    echo "  keep the tray glyph monochrome — separation comes from the gap rings, not color" >&2
+    echo "  keep the tray glyph monochrome — separation comes from the transparent moats, not color" >&2
     exit 1
   fi
   printf '%s' "$svg" | rsvg-convert -a \

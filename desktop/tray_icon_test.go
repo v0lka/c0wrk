@@ -151,33 +151,41 @@ func premultChannelDelta(c color.NRGBA, solid color.RGBA) int {
 	return maxDelta
 }
 
-// trayGlyphSamplePoints pins the gap-separated glyph geometry
-// (build/tray-glyph.svg, canvas px): opaque ink inside each of the three
-// bodies and fully transparent pixels in the gap rings that separate them.
+// trayGlyphSamplePoints pins the app-icon geometry of the glyph
+// (build/tray-glyph.svg, canvas px): opaque ink in each of the three
+// figures — the triangle's protruding apex wedge and left sliver, the
+// plate, the circle — and fully transparent pixels in the moats that
+// separate them: along the plate's outline (cut from the triangle BEHIND
+// the plate, so the plate's contour reads across it) and around the
+// circle (cut from the plate).
 var trayGlyphSamplePoints = []struct {
 	x, y int
 	ink  bool // want fully opaque glyph ink
 	why  string
 }{
-	{22, 28, true, "triangle body"},
-	{42, 26, true, "square plate"},
-	{36, 46, true, "square plate"},
-	{48, 47, true, "circle body"},
-	{31, 26, false, "triangle-to-plate gap ring"},
-	{22, 40, false, "triangle base gap ring"},
-	{48, 37, false, "circle-to-plate gap ring"},
-	{41, 40, false, "circle-to-plate gap ring"},
+	{21, 10, true, "triangle apex wedge (over the plate's top edge)"},
+	{13, 26, true, "triangle left sliver (left of the plate's left edge)"},
+	{30, 30, true, "square plate"},
+	{25, 40, true, "square plate"},
+	{48, 47, true, "circle"},
+	{21, 17, false, "plate top-edge moat crossing the triangle's wedge"},
+	{18, 26, false, "plate left-edge moat along the triangle's sliver"},
+	{42, 40, false, "circle-to-plate moat"},
 	{2, 2, false, "canvas margin"},
 	{13, 51, false, "status-dot zone"},
 }
 
-// TestTrayIconAssets_PinGapSeparatedShapes guards the shape separation of
-// the glyph: a single monochrome color must still read as a square plate
-// with a separate triangle and circle, because transparent gap rings
-// outline them (the separation lives in the alpha mask, never in a second
-// color). A regressed asset — the shapes merged back into one silhouette —
-// fails here even though the monochrome contract above still holds.
-func TestTrayIconAssets_PinGapSeparatedShapes(t *testing.T) {
+// TestTrayIconAssets_PinShapeSeparation guards the shape separation and
+// layering of the glyph: the original app-icon composition (the triangle
+// BEHIND the square plate, the circle over the plate's corner, geometry
+// mapped 1:1 from build/appicon.svg) must still read as three separate
+// figures in a single monochrome color, because transparent moats cut
+// from the under figure along the over figure's outline trace the
+// plate's contour across the triangle and the circle against the plate
+// (the separation lives in the alpha mask, never in a second color). A
+// regressed asset — the shapes merged back into one silhouette — fails
+// here even though the monochrome contract above still holds.
+func TestTrayIconAssets_PinShapeSeparation(t *testing.T) {
 	for _, spec := range trayAssetSpecs {
 		t.Run(spec.name, func(t *testing.T) {
 			img, err := png.Decode(bytes.NewReader(spec.raw))
@@ -254,13 +262,13 @@ func TestComposeTrayIcon_DotPositionAndColors(t *testing.T) {
 		{X: cx, Y: cy - radius - 2},
 		{X: cx, Y: cy + radius + 2},
 	}
-	// Solid plate interior of the gap-separated glyph (the sample points
-	// are pinned by TestTrayIconAssets_PinGapSeparatedShapes).
-	glyphSample := image.Point{X: 42, Y: 26}
+	// Solid plate interior of the glyph (the sample points are pinned by
+	// TestTrayIconAssets_PinShapeSeparation).
+	glyphSample := image.Point{X: 30, Y: 30}
 	for _, v := range []trayIconVariant{trayVariantDark, trayVariantLight, trayVariantTemplate} {
 		base := decodeTrayBase(t, v)
 		if c := base.NRGBAAt(glyphSample.X, glyphSample.Y); c.A != 0xFF {
-			t.Fatalf("variant %d: glyph sample pixel (30,20) is %v, want opaque (sample is vacuous otherwise)", int(v), c)
+			t.Fatalf("variant %d: glyph sample pixel (%d,%d) is %v, want opaque (sample is vacuous otherwise)", int(v), glyphSample.X, glyphSample.Y, c)
 		}
 		seen := map[color.NRGBA]bool{}
 		for status, want := range trayDotCenterColors {
@@ -280,8 +288,8 @@ func TestComposeTrayIcon_DotPositionAndColors(t *testing.T) {
 				}
 			}
 			if got, basePix := composed.NRGBAAt(glyphSample.X, glyphSample.Y), base.NRGBAAt(glyphSample.X, glyphSample.Y); got != basePix {
-				t.Errorf("variant %d status %d: glyph sample pixel (30,20) is %v, want the base's %v",
-					int(v), int(status), got, basePix)
+				t.Errorf("variant %d status %d: glyph sample pixel (%d,%d) is %v, want the base's %v",
+					int(v), int(status), glyphSample.X, glyphSample.Y, got, basePix)
 			}
 		}
 		if len(seen) != len(trayDotCenterColors) {
