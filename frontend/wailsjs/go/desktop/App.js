@@ -258,12 +258,20 @@ export function ForkSession(arg1) {
   return window['go']['desktop']['App']['ForkSession'](arg1);
 }
 
+export function GenerateAnswerPresentation(arg1, arg2) {
+  return window['go']['desktop']['App']['GenerateAnswerPresentation'](arg1, arg2);
+}
+
 export function GenerateCommitMessage() {
   return window['go']['desktop']['App']['GenerateCommitMessage']();
 }
 
 export function GenerateWebAccessCertificate() {
   return window['go']['desktop']['App']['GenerateWebAccessCertificate']();
+}
+
+export function GetAnswerPresentation(arg1) {
+  return window['go']['desktop']['App']['GetAnswerPresentation'](arg1);
 }
 
 export function GetAttachments(arg1) {
@@ -834,6 +842,10 @@ export function RunPaperLiterature(arg1, arg2) {
   return window['go']['desktop']['App']['RunPaperLiterature'](arg1, arg2);
 }
 
+export function SaveAnswerArtifactExport(arg1, arg2) {
+  return window['go']['desktop']['App']['SaveAnswerArtifactExport'](arg1, arg2);
+}
+
 export function SaveMessageAsMarkdown(arg1) {
   return window['go']['desktop']['App']['SaveMessageAsMarkdown'](arg1);
 }
@@ -896,6 +908,10 @@ export function SetActiveResearch(arg1, arg2) {
 
 export function SetActiveSDD(arg1, arg2, arg3) {
   return window['go']['desktop']['App']['SetActiveSDD'](arg1, arg2, arg3);
+}
+
+export function SetAnswerPresentationEnabled(arg1) {
+  return window['go']['desktop']['App']['SetAnswerPresentationEnabled'](arg1);
 }
 
 export function SetEmbeddedLLMAutoUnload(arg1, arg2) {

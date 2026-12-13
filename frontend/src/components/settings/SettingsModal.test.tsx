@@ -533,6 +533,10 @@ describe('SettingsModal General tab: web access experimental gate', () => {
       useExperimentalStore.setState({ enabled: true })
     })
     expect(document.body.querySelector('[data-testid="web-access-settings"]')).not.toBeNull()
+    // The flip-on REMOUNTS the gate-reading blocks (the answer-presentation
+    // settings reads getConfig on mount); settle that microtask inside act —
+    // the same boundary the initial mount's read settles through.
+    await flush()
   })
 })
 

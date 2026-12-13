@@ -109,6 +109,16 @@ func (s *captureStore) ListPromptSuggestions(_ context.Context, _ string) ([]cor
 func (s *captureStore) SetPromptSuggestionStatus(_ context.Context, _, _ string) error {
 	return nil
 }
+func (s *captureStore) SaveAnswerPresentation(_ context.Context, _ string, p core.AnswerPresentation) (*AnswerPresentationRecord, error) {
+	rec := &AnswerPresentationRecord{AnswerPresentation: p}
+	return rec, nil
+}
+func (s *captureStore) LoadLatestAnswerPresentation(_ context.Context, _ string) (*AnswerPresentationRecord, error) {
+	return nil, nil
+}
+func (s *captureStore) LoadAnswerPresentationByTask(_ context.Context, _ string) (*AnswerPresentationRecord, error) {
+	return nil, nil
+}
 func (s *captureStore) Close() error { return nil }
 
 func (s *captureStore) snapshot() []ChatMessage {

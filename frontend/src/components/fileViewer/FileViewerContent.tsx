@@ -12,6 +12,8 @@ import { GitGraphPage } from '@/components/gitGraph/GitGraphPage'
 import { GIT_GRAPH_TAB_PATH } from '@/stores/gitPanelStore'
 import { ResearchWorkspace } from '@/components/research/ResearchWorkspace'
 import { PaperWorkspace } from '@/components/papers/PaperWorkspace'
+import { AnswerArtifactTab } from '@/components/fileViewer/AnswerArtifactTab'
+import { ANSWER_TAB_PREFIX, answerTaskIdFromPath } from '@/stores/answerPresentationsStore'
 import { documentKind, isImageFilePath, isDocumentFilePath } from '@/lib/fileViewerUtils'
 import { RESEARCH_TAB_PATH } from '@/stores/researchStore'
 import { PAPER_TAB_PREFIX } from '@/stores/paperStore'
@@ -109,6 +111,16 @@ export function FileViewerContent() {
     const slug = activeFile.slice(PAPER_TAB_PREFIX.length)
     if (!slug) return null
     return <PaperWorkspace slug={slug} />
+  }
+
+  // Answer presentation: the pseudo-path carries the task id after
+  // "c0wrk:answer:" (see ANSWER_TAB_PREFIX — the «Развернуть во вьюере» card
+  // action's target). Renders the sandboxed artifact frame at full viewer
+  // width instead of a code viewer. A missing task id is a no-op.
+  if (activeFile.startsWith(ANSWER_TAB_PREFIX)) {
+    const taskId = answerTaskIdFromPath(activeFile)
+    if (!taskId) return null
+    return <AnswerArtifactTab taskId={taskId} />
   }
 
   const fileData = files[activeFile]

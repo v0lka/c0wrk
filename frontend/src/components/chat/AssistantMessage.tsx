@@ -1,10 +1,14 @@
-import React from 'react'
+import React, { useContext } from 'react'
 import type { DisplayItem } from '@/types/messages'
 import { areDisplayItemsEqual } from '@/lib/displayItemStability'
 import { itemKeyOf } from '@/lib/chatSearch'
 import { MarkdownViewer } from '@/components/MarkdownViewer'
 import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
 import { MessageFooter } from '@/components/chat/MessageFooter'
+import { AnswerPresentationCard } from '@/components/chat/AnswerPresentationCard'
+import { useAnswerPresentationTarget } from '@/components/chat/AnswerPresentationTargetContext'
+import { BookmarkableContext } from '@/components/chat/BookmarkableContext'
+import { isWebTransport } from '@/api/runtime'
 
 interface AssistantMessageProps {
   item?: Extract<DisplayItem, { kind: 'assistant' }>
@@ -41,9 +45,35 @@ export const AssistantMessage = React.memo(function AssistantMessage({
   // item). A streaming bubble has no corpus identity yet — never highlighted.
   const searchHighlight = useMarkdownSearchHighlight(item ? itemKeyOf(item) : null, 'content')
 
+  // The presentation surface (ADR-154) renders ONLY on the FINAL assistant
+  // message — the AnswerPresentationTargetContext match (provided by ChatArea
+  // from the top-level item tree). Double-gated: the bookmarkable scope
+  // excludes tooltip previews (they render the same items with
+  // bookmarkable=false — a preview must never mount the artifact chrome), and
+  // the web-transport check degrades the browser transport to the original
+  // markdown (the sidecar serves static dist only — no artifact route in v1).
+  // Store subscriptions live INSIDE AnswerPresentationCard, so non-final
+  // assistant messages never re-render when the presentation state changes.
+  const target = useAnswerPresentationTarget()
+  const bookmarkable = useContext(BookmarkableContext)
+  const isPresentationTarget =
+    !isStreaming &&
+    item != null &&
+    target != null &&
+    target.sessionId === item.message.sessionId &&
+    target.finalAssistantId === item.message.id &&
+    bookmarkable &&
+    !isWebTransport()
+
+  const markdown = <MarkdownViewer content={text} searchHighlight={searchHighlight} />
+
   return (
     <div className="group flex-1 min-w-0 overflow-hidden">
-      <MarkdownViewer content={text} searchHighlight={searchHighlight} />
+      {isPresentationTarget && item ? (
+        <AnswerPresentationCard sessionId={item.message.sessionId} markdown={markdown} />
+      ) : (
+        markdown
+      )}
       {isStreaming && (
         <span className="inline-block w-2 h-4 bg-primary ml-1 animate-pulse" />
       )}

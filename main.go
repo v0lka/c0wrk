@@ -264,7 +264,21 @@ func mainImpl() int {
 			// the dev variant in desktop/csp_dev.go is a no-op so it never
 			// breaks the Vite/HMR pipeline). Defense in depth for injected
 			// theme CSS: even a future sanitizer bypass cannot fetch anything.
+			// Path-aware since ADR-154: /c0wrk-artifact/ responses carry the
+			// artifact route's own no-egress policy.
 			Middleware: desktop.CSPMiddleware(),
+			// The artifact route (ADR-154): a GET that misses the static
+			// tree falls through to this handler — /c0wrk-artifact/<task_id>
+			// deterministically composes OUR wrapper head (charset, CSP meta,
+			// theme variables, zoom bootstrap, postMessage bridge) plus the
+			// task's lint-verified presentation fragment, verbatim.
+			// The FrontendAPI pointer is captured safely here: NewApp seeds
+			// it once and Startup initializes it in place (desktop/app.go).
+			Handler: desktop.ArtifactRoute(
+				backend.AnswerArtifactFragmentLookup(app.FrontendAPI),
+				config.ThemesDir(agentDir),
+				slog.Default(),
+			),
 		},
 		// Native file-drop emits dropped files' absolute paths to the frontend
 		// (files:dropped, wired in Startup). DisableWebViewDrop prevents the

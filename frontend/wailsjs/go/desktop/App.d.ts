@@ -139,9 +139,13 @@ export function FetchPaperOriginal(arg1:string,arg2:string):Promise<backend.Pape
 
 export function ForkSession(arg1:string):Promise<session.SessionInfo>;
 
+export function GenerateAnswerPresentation(arg1:string,arg2:string):Promise<backend.AnswerPresentationResponse>;
+
 export function GenerateCommitMessage():Promise<string>;
 
 export function GenerateWebAccessCertificate():Promise<void>;
+
+export function GetAnswerPresentation(arg1:string):Promise<backend.AnswerPresentationResponse>;
 
 export function GetAttachments(arg1:string):Promise<Array<session.AttachmentInfo>>;
 
@@ -427,6 +431,8 @@ export function RunBackgroundUpdateCheck():Promise<void>;
 
 export function RunPaperLiterature(arg1:string,arg2:string):Promise<backend.PaperLiteratureDTO>;
 
+export function SaveAnswerArtifactExport(arg1:string,arg2:string):Promise<string>;
+
 export function SaveMessageAsMarkdown(arg1:string):Promise<string>;
 
 export function SaveProjectActiveSession(arg1:string,arg2:string):Promise<void>;
@@ -458,6 +464,8 @@ export function SessionExportFileName(arg1:string):Promise<string>;
 export function SetActiveResearch(arg1:string,arg2:string):Promise<backend.ResearchStatusDTO>;
 
 export function SetActiveSDD(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function SetAnswerPresentationEnabled(arg1:boolean):Promise<void>;
 
 export function SetEmbeddedLLMAutoUnload(arg1:boolean,arg2:number):Promise<void>;
 

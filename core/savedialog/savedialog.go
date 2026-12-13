@@ -46,6 +46,18 @@ func ensureZipExtension(path string) string {
 	return path + ".zip"
 }
 
+// ensureArtifactExtension returns the ext-appending normalizer for the
+// answer-artifact export formats (".txt", ".json") — the same guarantee the
+// .md and .zip normalizers give, parameterized on the format's extension.
+func ensureArtifactExtension(ext string) func(string) string {
+	return func(path string) string {
+		if strings.HasSuffix(strings.ToLower(path), ext) {
+			return path
+		}
+		return path + ext
+	}
+}
+
 // resolveWithExtension guards the one case the dialog's overwrite
 // confirmation cannot cover: when extension normalization CHANGES the name,
 // the user confirmed the literal name, so an existing normalized file is
@@ -117,4 +129,28 @@ func ResolveWritePath(chosen string) (string, error) {
 // adapter.
 func ResolveZipWritePath(chosen string) (string, error) {
 	return resolveZipWritePath(chosen)
+}
+
+// ArtifactExtension resolves an answer-artifact export format token to its
+// file extension ("text" → ".txt", "json" → ".json"). An unknown token is
+// refused fail-closed: the format arrives from the renderer after the
+// postMessage validator, but the binding re-validates it (the same
+// never-trust-the-wire discipline the .md/.zip adapters apply via their
+// fixed extensions).
+func ArtifactExtension(format string) (string, error) {
+	switch format {
+	case "text":
+		return ".txt", nil
+	case "json":
+		return ".json", nil
+	default:
+		return "", fmt.Errorf("unknown artifact export format %q", format)
+	}
+}
+
+// ResolveArtifactWritePath resolves an artifact export target under the
+// format's extension normalization and the shared overwrite guard (the
+// .md/.zip resolvers' contract, parameterized on the format's extension).
+func ResolveArtifactWritePath(chosen, ext string) (string, error) {
+	return resolveWithExtension(chosen, ensureArtifactExtension(ext), ext)
 }

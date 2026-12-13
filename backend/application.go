@@ -464,6 +464,16 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 	manager.SetPromptSuggestionsGenerator(session.NewPromptSuggestGenerator(app.builder))
 	manager.SetPromptSuggestionsEnabled(cfg.Config.PromptSuggestions.SuggestionsEnabled())
 
+	// Answer-presentation generator (ADR-154), backed by the same builder.
+	// The gate is the EFFECTIVE conjunction experimental.enabled ∧
+	// answer_presentation.enabled (AnswerPresentationEnabled) — both must be
+	// on before a pass ever spawns; the pre-gate's length floor rides
+	// answer_presentation.min_chars (the loader already resolved 0/absent to
+	// the default).
+	manager.SetAnswerPresentGenerator(session.NewAnswerPresentGenerator(app.builder))
+	manager.SetAnswerPresentationEnabled(AnswerPresentationEnabled(cfg.Config))
+	manager.SetAnswerPresentationMinChars(cfg.Config.AnswerPresentation.MinChars)
+
 	return app, nil
 }
 

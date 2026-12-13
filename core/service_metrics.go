@@ -21,6 +21,7 @@ const (
 	ServiceKindCompactionSummary ServiceKind = "compaction_summarize" // context-compaction summarization
 	ServiceKindGoalSuggest       ServiceKind = "goal_suggest"         // goal-mode suitability classifier
 	ServiceKindPromptSuggest     ServiceKind = "prompt_suggest"       // follow-up prompt suggestions
+	ServiceKindAnswerPresent     ServiceKind = "answer_present"       // answer presentation generation (ADR-154)
 )
 
 // ServiceOutcome classifies the terminal result of a service call.

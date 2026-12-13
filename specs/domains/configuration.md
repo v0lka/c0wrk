@@ -43,6 +43,7 @@ type Config struct {
     Orchestration     OrchestrationConfig       `yaml:"orchestration"`
     GoalLoop          GoalLoopConfig            `yaml:"goal_loop"`
     PromptSuggestions PromptSuggestionsConfig   `yaml:"prompt_suggestions"`
+    AnswerPresentation AnswerPresentationConfig `yaml:"answer_presentation"`
     VectorIndex       VectorIndexConfig         `yaml:"vector_index"`
     Proxy             ProxyConfig               `yaml:"proxy"`
     Terminal          TerminalConfig            `yaml:"terminal"`
@@ -164,6 +165,7 @@ The document's own surface, by top-level section. Each section's parameters and 
 | `embedded_llm` | [embedded-llm.md](embedded-llm.md) (app-written install state; only `engine`, `auto_unload`, `tuning` are operator-owned) |
 | `mcp`, `capabilities`, `skills`, `agents`, `commands` | [capabilities.md](capabilities.md), [tool-system/mcp-gateway.md](tool-system/mcp-gateway.md), [commands.md](commands.md) |
 | `router`, `executor`, `orchestration`, `goal_loop`, `prompt_suggestions` | [orchestration/](orchestration/README.md), [memory/compaction.md](memory/compaction.md), [goal-mode.md](goal-mode.md), [prompt-suggestions.md](prompt-suggestions.md) |
+| `answer_presentation` | [answer-presentation.md](answer-presentation.md) (post-finish presenter: own gate, default off, resolved behind `experimental.enabled`; `min_chars` pre-gate floor) |
 | `security` | [../architecture/security-model.md](../architecture/security-model.md) |
 | `shell_exec` | [tool-system/builtins.md](tool-system/builtins.md) (Shell Invocation Override) |
 | `toolLimits` | [tool-system/builtins.md](tool-system/builtins.md) |

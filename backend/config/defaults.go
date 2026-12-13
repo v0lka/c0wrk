@@ -486,6 +486,14 @@ func ApplyDefaults(cfg *Config) {
 		cfg.GoalLoop.Suggest.MinComplexity = 3
 	}
 
+	// Answer presentation: the gate defaults OFF (an explicit section with
+	// no enabled key loads false — the conservative default for a new
+	// executable-content surface); the pre-gate length floor defaults to
+	// 400 characters (ADR-154 D4/D6).
+	if cfg.AnswerPresentation.MinChars == 0 {
+		cfg.AnswerPresentation.MinChars = AnswerPresentationMinCharsDefault
+	}
+
 	// Vector index / hybrid search defaults. Hybrid is a pointer-bool so
 	// callers can distinguish "unset" (defaults applied below) from an
 	// explicit false; set it directly here.
