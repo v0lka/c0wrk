@@ -2590,7 +2590,7 @@ func (m *mockSessionStoreForRestore) SetPromptSuggestionStatus(_ context.Context
 }
 
 func (m *mockSessionStoreForRestore) SaveAnswerPresentation(_ context.Context, _ string, p core.AnswerPresentation) (*AnswerPresentationRecord, error) {
-	rec := &AnswerPresentationRecord{AnswerPresentation: p}
+	rec := newAnswerPresentationRecord("", p, time.Time{})
 	return rec, nil
 }
 

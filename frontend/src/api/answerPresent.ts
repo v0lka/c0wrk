@@ -36,8 +36,9 @@ export interface AnswerSecondaryCategory {
 
 /** The persisted presentation row — the wire row GetAnswerPresentation and
  *  the session-scoped `answer_presentation` event share (mirrors
- *  backend/session.AnswerPresentationRecord, which embeds
- *  core.AnswerPresentation flat). */
+ *  backend/session.AnswerPresentationRecord, which carries
+ *  core.AnswerPresentation's fields flat (embedded struct fields are
+ *  invisible to the wails bindings generator's nested-type discovery). */
 export interface AnswerPresentationRow {
   /** The row's owning session, verbatim. */
   readonly session_id: string

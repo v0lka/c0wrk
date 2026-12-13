@@ -61,8 +61,9 @@ type AnswerPresentation struct {
 ```typescript
 // frontend/src/api/answerPresent.ts — the wire row (GetAnswerPresentation and
 // the answer_presentation event payload); mirrors session.AnswerPresentationRecord
-// (core.AnswerPresentation embedded flat — its fields marshal inline — plus the
-// storage identity). secondary_categories mirrors the Go field: null when the
+// (core.AnswerPresentation's fields carried flat — embedded struct fields are
+// invisible to the wails bindings generator's nested-type discovery, so the
+// record declares them explicitly — plus the storage identity). secondary_categories mirrors the Go field: null when the
 // pass carried none. The boundary treats it as a SOFT field: a malformed value
 // degrades the field to null and never fails the row, and the wire's
 // sections: null (a Go nil slice marshals as null) normalizes to [] so the

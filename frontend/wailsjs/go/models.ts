@@ -3596,6 +3596,20 @@ export namespace backend {
 
 export namespace core {
 	
+	export class AnswerCategoryAssignment {
+	    category: string;
+	    sections: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AnswerCategoryAssignment(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.category = source["category"];
+	        this.sections = source["sections"];
+	    }
+	}
 	export class CompactionAvailability {
 	    strategy: string;
 	    available: boolean;
@@ -4455,6 +4469,7 @@ export namespace session {
 	    language: string;
 	    input_tokens: number;
 	    output_tokens: number;
+	    secondary_categories: core.AnswerCategoryAssignment[];
 	    session_id: string;
 	    // Go type: time
 	    created_at: any;
@@ -4472,6 +4487,7 @@ export namespace session {
 	        this.language = source["language"];
 	        this.input_tokens = source["input_tokens"];
 	        this.output_tokens = source["output_tokens"];
+	        this.secondary_categories = this.convertValues(source["secondary_categories"], core.AnswerCategoryAssignment);
 	        this.session_id = source["session_id"];
 	        this.created_at = this.convertValues(source["created_at"], null);
 	    }

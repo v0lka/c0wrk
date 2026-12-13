@@ -1590,11 +1590,7 @@ func (s *SQLiteSessionStore) SaveAnswerPresentation(ctx context.Context, session
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("failed to commit the answer presentation: %w", err)
 	}
-	return &AnswerPresentationRecord{
-		AnswerPresentation: p,
-		SessionID:          sessionID,
-		CreatedAt:          createdAt,
-	}, nil
+	return newAnswerPresentationRecord(sessionID, p, createdAt), nil
 }
 
 // LoadLatestAnswerPresentation returns the session's most recent
@@ -1707,18 +1703,16 @@ func scanAnswerPresentation(row interface{ Scan(dest ...any) error }) (*AnswerPr
 	if err != nil {
 		return nil, err
 	}
-	rec.AnswerPresentation = core.AnswerPresentation{
-		TaskID:       taskID,
-		Category:     core.AnswerCategory(category),
-		Status:       status,
-		HTML:         html,
-		Language:     language,
-		InputTokens:  inputTokens,
-		OutputTokens: outputTokens,
-	}
-	rec.SecondaryCategories = secondary
-	rec.CreatedAt = parsed
-	return &rec, nil
+	return newAnswerPresentationRecord(rec.SessionID, core.AnswerPresentation{
+		TaskID:              taskID,
+		Category:            core.AnswerCategory(category),
+		Status:              status,
+		HTML:                html,
+		Language:            language,
+		InputTokens:         inputTokens,
+		OutputTokens:        outputTokens,
+		SecondaryCategories: secondary,
+	}, parsed), nil
 }
 
 // Close is a no-op — the DB lifecycle is managed externally.

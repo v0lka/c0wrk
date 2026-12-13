@@ -51,7 +51,7 @@ func (s *answerTestStore) SaveAnswerPresentation(_ context.Context, sessionID st
 		s.mu.Unlock()
 		return nil, s.saveErr
 	}
-	rec := &AnswerPresentationRecord{AnswerPresentation: p, SessionID: sessionID, CreatedAt: time.Now().UTC()}
+	rec := newAnswerPresentationRecord(sessionID, p, time.Now().UTC())
 	s.rows[sessionID+"\x00"+p.TaskID] = rec
 	s.order = append(s.order, rec)
 	s.mu.Unlock()

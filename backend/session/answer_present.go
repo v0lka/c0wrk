@@ -20,16 +20,53 @@ import (
 // the payload). See specs/domains/answer-presentation.md.
 
 // AnswerPresentationRecord is the persisted presentation row: the wire row
-// GetAnswerPresentation and the answer_presentation event share. It extends
-// core.AnswerPresentation with the row's storage identity (the session it
-// belongs to) and its creation timestamp; the embedded core fields marshal
-// flat, so the JSON shape is the documented wire row (session_id, task_id,
-// category, status, html, language, input_tokens, output_tokens,
-// created_at, secondary_categories).
+// GetAnswerPresentation and the answer_presentation event share. It carries
+// core.AnswerPresentation's fields FLAT plus the row's storage identity (the
+// session it belongs to) and its creation timestamp; the JSON shape is the
+// documented wire row (session_id, task_id, category, status, html, language,
+// input_tokens, output_tokens, created_at, secondary_categories).
+//
+// The fields are declared flat and NOT embedded deliberately: the wails
+// v2.16.0 bindings generator (internal/binding AddStructToGenerateTS) skips
+// anonymous/embedded struct fields when discovering the nested types it must
+// emit, so an embedded core.AnswerPresentation hides
+// core.AnswerCategoryAssignment from the generated models.ts — the field
+// reference is emitted but the class never is, leaving a dangling type in
+// the committed bindings (observed on the answer-presentation PR's CI run).
+// New fields on core.AnswerPresentation must be mirrored here by hand (the
+// wire row is the contract; the record constructor below is the single
+// place that copies them).
 type AnswerPresentationRecord struct {
-	core.AnswerPresentation
-	SessionID string    `json:"session_id"` // the row's owning session
-	CreatedAt time.Time `json:"created_at"` // stamped by the store on every save
+	TaskID       string              `json:"task_id"`       // the finished task the presentation reformats
+	Category     core.AnswerCategory `json:"category"`      // ALWAYS set — a decline is the category "prose"
+	Status       string              `json:"status"`        // AnswerStatusGenerated | AnswerStatusDeclined
+	HTML         string              `json:"html"`          // the lint-verified body fragment; empty on decline
+	Language     string              `json:"language"`      // the answer's language (the generation language)
+	InputTokens  int                 `json:"input_tokens"`  // per-row token cost, from the parsed response
+	OutputTokens int                 `json:"output_tokens"` // per-row token cost, from the parsed response
+	// SecondaryCategories carries the SECONDARY marker's category→sections
+	// assignments, as persisted (nil = none — see core.AnswerPresentation).
+	SecondaryCategories []core.AnswerCategoryAssignment `json:"secondary_categories"`
+	SessionID           string                          `json:"session_id"` // the row's owning session
+	CreatedAt           time.Time                       `json:"created_at"` // stamped by the store on every save
+}
+
+// newAnswerPresentationRecord stamps one presentation pass with its storage
+// identity. The single copy point of core.AnswerPresentation's fields into
+// the wire record (the flatten-mirror contract above).
+func newAnswerPresentationRecord(sessionID string, p core.AnswerPresentation, createdAt time.Time) *AnswerPresentationRecord {
+	return &AnswerPresentationRecord{
+		TaskID:              p.TaskID,
+		Category:            p.Category,
+		Status:              p.Status,
+		HTML:                p.HTML,
+		Language:            p.Language,
+		InputTokens:         p.InputTokens,
+		OutputTokens:        p.OutputTokens,
+		SecondaryCategories: p.SecondaryCategories,
+		SessionID:           sessionID,
+		CreatedAt:           createdAt,
+	}
 }
 
 // One-shot presentation generation; *core.OrchestratorBuilder implements
