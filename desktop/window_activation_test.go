@@ -30,6 +30,9 @@ func newWindowActivationFixture() *windowActivationFixture {
 		f.calls = append(f.calls, "IsMinimised")
 		return f.minimised
 	}
+	f.app.dockIconRestoreFn = func() {
+		f.calls = append(f.calls, "DockRestore")
+	}
 	return f
 }
 
@@ -83,14 +86,23 @@ func TestShowWindow_LinuxPagerActivationSkipsFallback(t *testing.T) {
 // full-activation WindowShow (makeKeyAndOrderFront +
 // activateIgnoringOtherApps) and does not touch Unminimise — deminiaturize
 // alone would not raise a covered window, and the Show already covers it.
+// The dock tile is restored first: it dropped with the hide-to-tray pass,
+// and the reveal must bring it back before the window is on screen again
+// (specs/domains/tray.md, dock tile).
 func TestShowWindow_DarwinUsesShow(t *testing.T) {
 	f := newWindowActivationFixture()
 	withShowWindowPlatform(t, "darwin")
 
 	f.app.showWindow(context.Background())
 
-	if len(f.calls) != 1 || f.calls[0] != "Show" {
-		t.Fatalf("darwin activation must be exactly one Show, got %v", f.calls)
+	want := []string{"DockRestore", "Show"}
+	if len(f.calls) != len(want) {
+		t.Fatalf("darwin activation expected %v, got %v", want, f.calls)
+	}
+	for i := range want {
+		if f.calls[i] != want[i] {
+			t.Fatalf("darwin activation expected %v, got %v", want, f.calls)
+		}
 	}
 }
 

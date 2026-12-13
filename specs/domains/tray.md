@@ -12,8 +12,9 @@ The native menu-bar/taskbar tray icon: a window-close alternative ("minimize to 
 - `build/tray-glyph.svg` — the tray glyph source: a monochrome echo of the app icon (its composition mapped 1:1 from `build/appicon.svg` — the triangle behind the square plate, the circle over the plate's corner — with the under figure cut by a transparent moat along the over figure's outline so each contour reads in one color), carrying exactly one placeholder fill color
 - `desktop/icon/tray-dark.png`, `desktop/icon/tray-light.png`, `desktop/icon/tray-template.png` — the 64×64 assets rasterized from `build/tray-glyph.svg`
 - `scripts/regen-tray-icons.sh` — deterministic asset regeneration (rsvg-convert; any hex color beyond the placeholder fails loud)
-- `desktop/tray_darwin.go` — the native darwin backend: `trayOnMain` (AppKit main-thread dispatch), the retained-status-item lifecycle, the NSMenu builder and click routing, the host probe, the appearance read
+- `desktop/tray_darwin.go` — the native darwin backend: `trayOnMain` (AppKit main-thread dispatch), the retained-status-item lifecycle, the NSMenu builder and click routing (the click actions hop OFF the AppKit main thread before any app code runs — see Main-thread Wails entry), the host probe, the appearance read
 - `desktop/tray_other.go` — non-darwin: inline `trayOnMain`, the Linux session-bus host probe
+- `desktop/dock_darwin.go`, `desktop/dock_other.go` — the darwin dock-tile toggle (`NSApplication` activation policy Accessory/Regular, dispatched on the AppKit main queue) and its no-op non-darwin twins; the App seams are `App.hideDockIcon` / `App.restoreDockIcon` (`dockIconHideFn` / `dockIconRestoreFn`)
 - `backend/frontend_api_tray.go` — the Settings RPCs `GetTraySettings` / `SetMinimizeToTray`, the crash-guard notice pull `GetTrayCrashGuardNotice` (the `TrayCrashGuardNoticeProvider` desktop seam), and the `TraySettings` / `TrayCrashGuardNotice` wire shapes
 - `backend/window_state.go` — `WindowBounds.MinimizeToTray` and the `UpdateWindowState` read-modify-write funnel
 - `desktop/exit_guard.go` — the close guard's hide-to-tray branch (`hideToTrayOnClose`, `hideWindow`) and the `trayExitIntent` marker consumed there
@@ -119,6 +120,14 @@ ShouldPreventClose ──────────┘ (hideToTrayOnClose reads th
 - **Crash-loop self-heal**: `initTrayRuntime` reads the verdict of `crashlog.ReportUncleanShutdown` (stored on the App at the early startup phase) — when the previous run died with its liveness marker armed AND the seeded flag is on, the mount is skipped, the flag is persisted off through the `SetMinimizeToTray` funnel (file, mirror and live state stay one serialized step), and one `runtime_error` toast (`error_code: "tray_crash_loop_guard"`) tells the user why. The toast is **emitted mid-Startup and stored backend-side**: Wails drops events emitted before the webview subscribes (the `toolSplashTotal` drop class), so the stored notice is what the frontend can rely on — it pulls it via `GetTrayCrashGuardNotice` on mount and again on `backend:ready` (the update checker's raced-event pattern, `getLastUpdateCheck`); a delivered emit and a pull both feed the same single banner slot, so the user sees the notice exactly once. One crash degrades to a windowed launch instead of a boot loop; the user re-enables the tray from Settings once the underlying crash is fixed. A failed persist still disarms the live mirror for this run (the close path never trusts a tray that is not mounted).
 - Shutdown: `stopTray` stops the debounce and the safety poll (joined), then `Destroy` removes the native object — under the same transition lock, so an in-flight `setEnabled` completes first and nothing Mounts past `Destroy`.
 
+### Dock tile (darwin)
+
+The macOS dock icon belongs to the application (the `NSApplication` activation policy), not to the window — a plain `WindowHide` leaves the tile in the dock, and a tile click on the hidden app goes nowhere (Wails v2 implements no `applicationShouldHandleReopen`). With minimize-to-tray the tile must follow the window: `hideWindow` drops it (`setActivationPolicy: Accessory`, dispatched on the AppKit main queue AFTER the window hide — the flip also strips the menu bar, which must not happen while the window is still on screen) and every `showWindow` reveal restores it (`Regular`, idempotent — the startup reveals of an already-Regular app change nothing). The toggle lives in `desktop/dock_darwin.go` behind the `App.hideDockIcon` / `App.restoreDockIcon` seams; it is a no-op on Linux/Windows, where the task-bar button belongs to the window and already vanishes with `WindowHide`. Accepted tradeoff: while hidden, an Accessory app has no menu bar and no Cmd+Tab entry — the tray IS the resting place, and its Exit item is the quit surface.
+
+### Main-thread Wails entry (wails#6214)
+
+Wails v2.16's darwin `ExecJS` (the sink under `EventsEmit`) over-releases its script `NSString` when the runtime is entered from the AppKit main thread: the string is autoreleased, the always-dispatched block retains it, the block body releases it, and the block's dispose helper releases it once more — on the main thread the run loop's autorelease pool drains the string between the dispatch and the block, so the dispose release touches freed memory (`SIGSEGV` in `objc_release` during the main-queue drain — the launch-after-tray-exit crash class, `wails#6214`). Go-created threads have no autorelease pool, so ordinary goroutine emits only leak the string. The rule: **no Wails runtime call is ever made synchronously from the AppKit main thread**. The main-thread entries hop first: the tray menu click callback (`c0wrkTrayMenuClicked` runs the clicked action on a goroutine — the map lookup itself stays on the main thread, its only writer is main-thread too) and the close guard's intercepted-quit emit (`ShouldPreventClose` runs on the main thread; its `app:exit_requested` emit rides `go a.emit`). The notification click callback needs no hop (Wails invokes it on its own goroutine), and `emit`'s doc comment carries the contract for future call sites.
+
 ### Refresh — the event tap and the safety poll
 
 The tray refreshes from three sources folded per refresh: the cross-project DB snapshot (`ListAllSessions`), the session manager's live-work set (running task or in-flight manual compaction), and the desktop HITL pending-map sweep (`pendingHITLSessions` — the Go double of the frontend's `GetPendingActions` override sweep over the seven pending maps; knowledge the message store cannot supply for sessions whose chat was never loaded).
@@ -168,7 +177,7 @@ Every `Apply` rebuilds the whole menu (`SetMenu` with a fresh `*systray.Menu`) �
 | Surface | Action |
 | ------- | ------ |
 | Icon click | opens the menu (a menu is always attached — there is no bare `OnClick` handler; on SNI `ItemIsMenu=true` does the same). The darwin spike: left-click with a menu opens the menu and does NOT fire `OnClick`; right-click fires no callback ever. |
-| **Open c0wrk** | `showWindow` — reveal + raise + focus (the shared funnel) |
+| **Open c0wrk** | `showWindow` — reveal + raise + focus (the shared funnel). On darwin every menu action first hops OFF the AppKit main thread (`c0wrkTrayMenuClicked` runs the action on a goroutine — the wails#6214 rule, see Main-thread Wails entry). |
 | **Session row** | `showWindow` FIRST (reveal-before-notify — the same contract as the system-notification click path: a busy or reloaded webview may drop the event), then emit the EXISTING `notification_clicked` global event with `{session_id, project_id}` — the same payload and event the notification click path emits, so the frontend navigates identically from either surface |
 | **Exit** | `trayQuit` — arms the `trayExitIntent` one-shot marker, then a graceful `runtime.Quit` that funnels through `ShouldPreventClose` (the exit guard), never bypassing it. No live Wails context (a click before Startup finished): the click is ignored with a Warn. |
 
@@ -225,11 +234,14 @@ wails.Run ──► App.Startup
   Settings flip: SetMinimizeToTray RPC ──► persist (RMW) ──► hook ──► applyMinimizeToTray
         ──► setEnabled ──► Mount/Unmount (live)
 
-  Window close: ShouldPreventClose ──► hideToTrayOnClose? ──► hideWindow (WindowHide)
-        (flag on ∧ tray live ∧ no quit intent)     else ──► today's exit guard
+  Window close: ShouldPreventClose ──► hideToTrayOnClose? ──► hideWindow (WindowHide
+        (flag on ∧ tray live ∧ no quit intent)         + dock tile drop, darwin)
+                                                     else ──► today's exit guard
+                                                              (modal emit hopped — wails#6214)
 
-  Tray Exit: menu click ──► trayQuit (trayExitIntent one-shot) ──► runtime.Quit
-        ──► ShouldPreventClose ──► exit guard (modal on live work / hide-skip bypass)
+  Tray Exit: menu click ──► (goroutine hop) ──► trayQuit (trayExitIntent one-shot)
+        ──► runtime.Quit ──► ShouldPreventClose ──► exit guard (modal on live work /
+        hide-skip bypass)
 
   Shutdown: stopEventBatcher ──► stopTray (debounce+poll join, Destroy/Remove)
 ```
@@ -237,6 +249,8 @@ wails.Run ──► App.Startup
 ## Invariants
 
 - On darwin the status item is held by an OWNED reference (`objc_retain` at creation, `removeStatusItem:` + `objc_release` at unmount/destroy) and every mutation runs on the AppKit main thread — the raw pointer the `statusItemWithLength:` result hands back has no other owner, and a backend that stores it unretained will message freed memory after the first runloop turn. On Linux/Windows the native tray object is created exactly once, before `wails.Run`, on the main OS thread, never `Remove()`d while the app is live (mount/unmount is `Show()`/`Hide()`, `Remove()` only at shutdown).
+- The darwin dock tile follows the window through the close-guard funnel: `hideWindow` drops it (after the window hide — the Accessory flip strips the menu bar, never while the window is on screen) and every `showWindow` reveal restores it (idempotent `Regular`). No other platform has a dock tile to toggle.
+- No Wails runtime call is ever made synchronously from the AppKit main thread (wails#6214 — the darwin `ExecJS` over-release). The tray menu click callback and the close guard's intercepted-quit emit hop onto a goroutine before touching the runtime; `App.emit`'s doc comment carries the contract for future main-thread call sites.
 - Every post-launch native mutation rides `trayOnMain`; the enqueue never blocks.
 - No controller call is ever made while holding the tray manager's mutex; the safety poll is joined outside the lock.
 - The mount/unmount/shutdown transitions are serialized (`transitionMu`) and the safety-poll handle slots are single-occupancy: exactly one poll loop exists at any time, nothing Mounts past `Destroy`, and no transition goroutine is orphaned.

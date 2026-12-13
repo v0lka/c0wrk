@@ -335,6 +335,13 @@ type App struct {
 	// x11ActivateOwnWindow) — the test seam; production keeps it nil.
 	x11PagerActivateFn func() bool
 
+	// dockIconHideFn / dockIconRestoreFn replace the darwin dock-tile
+	// toggles (production: dockIconHide / dockIconRestore, dispatched to the
+	// AppKit main queue and inert without a run loop) — the windowHideFn
+	// precedent; production keeps both nil.
+	dockIconHideFn    func()
+	dockIconRestoreFn func()
+
 	// ── Minimize to tray (window_state.json minimize_to_tray) ─────────────
 	//
 	// minimizeToTray is the live mirror of the persisted minimize_to_tray
@@ -757,9 +764,16 @@ func (a *App) setEventTap(fn func(name string, args []interface{})) {
 
 // emit dispatches a Wails event — the single event funnel
 // (specs/domains/web-access.md). Callers must not invoke it before Startup
-// binds a.wailsCtx() (or before a.wailsEmit is set in tests). The event tap,
-// when set, observes every dispatch and never alters, blocks, or fails it —
-// enforced by the panic isolation in invokeEventTap, not by convention.
+// bind emits a.wailsCtx() (or before a.wailsEmit is set in tests). The event
+// tap, when set, observes every dispatch and never alters, blocks, or fails
+// it — enforced by the panic isolation in invokeEventTap, not by convention.
+// MUST NOT be called from the AppKit main thread: wails v2.16's darwin ExecJS
+// over-releases its script NSString when the runtime is entered from that
+// thread (wails#6214) — the run loop's autorelease pool drains the string
+// between the internal dispatch and the block, and the block's dispose helper
+// then releases freed memory (SIGSEGV in objc_release). The main-thread
+// entries hop first (the tray click callback, the close guard's modal emit);
+// see specs/domains/tray.md (main-thread Wails entry).
 func (a *App) emit(eventName string, optionalData ...any) {
 	if tap := a.eventTap.Load(); tap != nil {
 		a.invokeEventTap(*tap, eventName, optionalData)
@@ -821,6 +835,11 @@ func (a *App) showWindow(ctx context.Context) {
 		// — raise + deiconify + focus in one call.
 		a.windowUnminimise(ctx)
 	case "darwin":
+		// The dock tile returns with the reveal — it dropped with the
+		// hide-to-tray pass, and a bare WindowShow cannot raise it. Runs
+		// before the raise so the menu bar is back before the window is.
+		// See specs/domains/tray.md (dock tile).
+		a.restoreDockIcon()
 		// makeKeyAndOrderFront + activateIgnoringOtherApps.
 		a.windowRaise(ctx)
 	case "windows":
@@ -849,6 +868,28 @@ func (a *App) windowRaise(ctx context.Context) {
 		return
 	}
 	wailsRuntime.WindowShow(ctx)
+}
+
+// hideDockIcon drops the dock tile on a hide-to-tray pass. MUST be called
+// after the window hide it belongs to: the policy flip strips the menu bar
+// with the tile, and that must never happen while the window is still on
+// screen. No-op off darwin. See specs/domains/tray.md (dock tile).
+func (a *App) hideDockIcon() {
+	if a.dockIconHideFn != nil {
+		a.dockIconHideFn()
+		return
+	}
+	dockIconHide()
+}
+
+// restoreDockIcon brings the dock tile back on a reveal. No-op off darwin and
+// idempotent on an already-Regular app (every startup reveal).
+func (a *App) restoreDockIcon() {
+	if a.dockIconRestoreFn != nil {
+		a.dockIconRestoreFn()
+		return
+	}
+	dockIconRestore()
 }
 
 // windowUnminimise dispatches to wailsRuntime.WindowUnminimise.

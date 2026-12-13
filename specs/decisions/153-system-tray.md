@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — amended by the Amendment (darwin backend replacement, 2026-12-13) below
+Accepted — amended twice on 2026-12-13: the Amendment (darwin backend replacement) and the later Amendment (dock tile + main-thread Wails entry) below
 
 ## Context
 
@@ -58,3 +58,11 @@ D1's gogpu/systray choice is superseded ON DARWIN ONLY: the library's darwin bac
 The replacement is a native AppKit controller in `desktop/tray_darwin.go` — direct objc through the cgo the Wails build already links, so the "no cgo beyond Wails" consequence still holds — implementing the same `trayController` seam: `objc_retain` at Mount, `removeStatusItem:` + release at Unmount/Destroy (never `[NSApp stop:]`), an NSMenu rebuilt per `Apply`, tag-routed clicks through a runtime-registered target, no activation-policy changes (the Accessory promotion and `ReconcileAfterLaunch` were library behavior). D1's library rationale, the Linux/Windows backend, the energye fallback, and the controller-seam decision stand unchanged — the seam is what made this swap local.
 
 Additionally, `initTrayRuntime` gained a crash-loop self-heal: when the previous run died with its crash-log liveness marker armed and the tray flag was on, the next launch skips the mount, persists the flag off through the `SetMinimizeToTray` funnel, and raises one `tray_crash_loop_guard` toast — no tray-backend bug can brick the app. Behavior: [domains/tray.md](../domains/tray.md).
+
+## Amendment (dock tile + main-thread Wails entry — 2026-12-13, later)
+
+Two darwin fixes close the loop on the same symptom class (the "crash on the launch after a tray exit", and the dead dock tile the hidden app left behind):
+
+**D3 amendment — the dock tile drops with the window.** The macOS dock icon belongs to the application (the `NSApplication` activation policy), not to the window: a plain `WindowHide` left a dead tile in the dock — Wails v2 implements no `applicationShouldHandleReopen`, so a click on the tile of the hidden app went nowhere. `hideWindow` now flips the policy to Accessory (AFTER the window hide — the flip strips the menu bar, never while the window is on screen) and every `showWindow` reveal restores Regular (idempotent), both dispatched on the AppKit main queue (`desktop/dock_darwin.go`; no-op on Linux/Windows, where the task-bar button is the window's). Accepted tradeoff, recorded in D3's consequence set: while hidden, the app has no menu bar and no Cmd+Tab entry — the tray IS the resting place, and its Exit item is the quit surface.
+
+**New rule — no Wails runtime entry from the AppKit main thread.** The post-replacement crashes were NOT a second tray-lifetime bug: wails v2.16's darwin `ExecJS` (the sink under `EventsEmit`) over-releases its script `NSString` when the runtime is entered from the AppKit main thread — the string is autoreleased, the always-dispatched block retains it, the block body releases it and the block's dispose helper releases it again; on the main thread the run loop's pool drains the string between the dispatch and the block, and the dispose release hits freed memory (`SIGSEGV` in `objc_release` on the main queue — `wails#6214`; Go threads have no pool, so ordinary goroutine emits only leak). The tray menu click callback and the close guard's intercepted-quit emit hop onto a goroutine before touching the runtime; `App.emit`'s doc comment carries the contract. The crash-loop self-heal above stays as the belt-and-braces for whatever the next native-edge bug turns out to be. Behavior: [domains/tray.md](../domains/tray.md) (Dock tile, Main-thread Wails entry).

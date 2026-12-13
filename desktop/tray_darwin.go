@@ -305,12 +305,18 @@ var (
 )
 
 // c0wrkTrayMenuClicked is the C→Go callback the menu target invokes with
-// the clicked item's tag.
+// the clicked item's tag. The action runs on a goroutine, never inline: the
+// click callback arrives on the AppKit main thread, and the hooks reach the
+// Wails runtime (WindowShow, EventsEmit, Quit) — a runtime entry from that
+// thread double-releases ExecJS's script NSString on wails v2.16
+// (wails#6214), the launch-after-tray-exit crash class. The map lookup
+// stays on the main thread: its only writer, applyMenu, is main-thread too,
+// so the swap never races the read.
 //
 //export c0wrkTrayMenuClicked
 func c0wrkTrayMenuClicked(tag C.long) {
 	if fn := trayMenuActions[int(tag)]; fn != nil {
-		fn()
+		go fn()
 	}
 }
 

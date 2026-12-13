@@ -15,6 +15,7 @@ package desktop
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 // TestDarwinTrayController_MountProbeFailsClosed: the native controller
@@ -29,5 +30,36 @@ func TestDarwinTrayController_MountProbeFailsClosed(t *testing.T) {
 	c := &darwinTrayController{}
 	if err := c.Mount(); err == nil {
 		t.Fatal("a failing host-liveness probe must fail the mount (fail-closed)")
+	}
+}
+
+// TestTrayMenuClickedRunsActionOffTheAppKitThread pins the wails#6214 hop:
+// the menu target's IMP invokes c0wrkTrayMenuClicked ON the AppKit main
+// thread, and the action must not run inline there — its hooks reach the
+// Wails runtime (WindowShow, EventsEmit, Quit), and a runtime entry from
+// that thread double-releases ExecJS's script NSString on wails v2.16 (the
+// launch-after-tray-exit crash class). The delivery still happens; the
+// bounded receive makes a lost action fail the test instead of hanging it.
+func TestTrayMenuClickedRunsActionOffTheAppKitThread(t *testing.T) {
+	done := make(chan struct{}, 1)
+	prev := trayMenuActions
+	trayMenuActions = map[int]func(){1: func() { done <- struct{}{} }}
+	t.Cleanup(func() { trayMenuActions = prev })
+
+	c0wrkTrayMenuClicked(1)
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the clicked action never ran — the hop lost the click")
+	}
+
+	// A tag that misses the registry (a click from a menu older than the
+	// current build) must stay a no-op.
+	c0wrkTrayMenuClicked(999)
+	select {
+	case <-done:
+		t.Fatal("an unknown tag must not run an action")
+	default:
 	}
 }

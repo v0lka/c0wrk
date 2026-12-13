@@ -96,7 +96,12 @@ func (a *App) ShouldPreventClose(_ context.Context) bool {
 	if a.wailsCtx() != nil {
 		a.showWindow(a.wailsCtx())
 	}
-	a.emit(EventAppExitRequested, exitGuardPayload{
+	// The emit rides a goroutine: this hook runs on the AppKit main thread
+	// (every quit gesture funnels through the window/NSApp delegates), and a
+	// runtime entry from that thread double-releases ExecJS's script
+	// NSString on wails v2.16 (wails#6214). The modal render is async in the
+	// webview anyway, so the hop changes no consumer.
+	go a.emit(EventAppExitRequested, exitGuardPayload{
 		Sessions:      active,
 		UpdatePending: a.updateQuitPending(),
 	})
@@ -136,14 +141,19 @@ func (a *App) hideToTrayOnClose() bool {
 // plain WindowHide, no confirmation modal, no app:exit_requested, no quit
 // (the guard returns prevent=true right after). Every reveal path — the
 // tray's Open item and session rows, the second-instance relay, the
-// notification clicks — goes through showWindow.
+// notification clicks — goes through showWindow. On darwin the dock tile
+// drops with the window (after it: the Accessory flip strips the menu bar,
+// which must not happen while the window is still on screen) and every
+// reveal restores it — see specs/domains/tray.md (dock tile).
 func (a *App) hideWindow() {
 	ctx := a.wailsCtx()
 	if a.windowHideFn != nil {
 		a.windowHideFn(ctx)
+		a.hideDockIcon()
 		return
 	}
 	wailsRuntime.WindowHide(ctx)
+	a.hideDockIcon()
 }
 
 // lookupActiveSessions returns the sessions with live background work for the
