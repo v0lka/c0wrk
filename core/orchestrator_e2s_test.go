@@ -761,6 +761,16 @@ func TestRunE2SLoop_PausePersistsSigmaAndResumeContinues(t *testing.T) {
 			t.Errorf("resumed output = %q, want the finish answer", resumed.Output)
 		}
 	})
+
+	t.Run("resume reports its own turns as NewSteps (Conductor parity)", func(t *testing.T) {
+		// The resumed run applied its finish turn beyond the checkpoint's
+		// TurnCount of 1 — HandleResult.NewSteps must carry that progress so
+		// a zero-progress guard keyed on the field cannot misread an E2S
+		// resume that did work as one that did nothing.
+		if got, want := resumed.NewSteps, 1; got != want {
+			t.Errorf("resumed HandleResult.NewSteps = %d, want %d (the finish turn applied past the checkpoint)", got, want)
+		}
+	})
 }
 
 // TestRunE2SLoop_ResumeWithImagesKeepsSigmaReachable pins the image-resume

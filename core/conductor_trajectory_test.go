@@ -289,3 +289,78 @@ func TestCompositeTrajectoryStore_FlushNilStoreNoOp(t *testing.T) {
 	cs.Flush() // must not panic or block
 	assertStepsEqual(t, cs.Steps(), trajSteps("a", "b"))
 }
+
+// TestCompositeTrajectoryStore_SeededHolderFlushPersistsCheckpoint is the
+// store-level half of the amnesic-resume regression: a resumed run whose ReAct
+// loop never produces a step (it fails before its first Sync) must still
+// persist the SEEDED checkpoint. The holder is seeded the way RunConductor
+// seeds it (defensive copy of the resumed steps); with no Sync at all, the
+// final Flush alone must leave every seeded step in the store — the old
+// behavior wrote the empty holder over the checkpoint and destroyed the only
+// copy of the prior work.
+func TestCompositeTrajectoryStore_SeededHolderFlushPersistsCheckpoint(t *testing.T) {
+	store := &trajectoryTaskStore{}
+	seed := trajSteps("a", "b", "c")
+	mem := &trajectoryHolder{steps: append([]agent.Step(nil), seed...)} // RunConductor-style seeding
+	cs := newCompositeTrajectoryStore(mem, "task-1", store, discardLogger())
+
+	// No Sync: the loop never ran. Flush alone must persist the checkpoint.
+	cs.Flush()
+
+	assertStepsEqual(t, store.lastSaved(), seed)
+	if got := store.count(); got != 1 {
+		t.Fatalf("persisted snapshots = %d, want 1 (the flush write)", got)
+	}
+}
+
+// TestCompositeTrajectoryStore_NeverShrinkGuard_RefusesShorterSnapshots pins
+// the persistence-boundary defense-in-depth: a snapshot shorter than the
+// seeded checkpoint is refused (logged, swallowed) rather than written. The
+// public API cannot produce such a snapshot anymore (the seeded holder is
+// length-monotonic), so this constructs the regression state directly — if a
+// future refactor breaks the holder's monotonicity, this guard is what still
+// stands between the run and the data loss.
+func TestCompositeTrajectoryStore_NeverShrinkGuard_RefusesShorterSnapshots(t *testing.T) {
+	store := &trajectoryTaskStore{}
+	mem := &trajectoryHolder{}
+	mem.Sync(trajSteps("a", "b")) // 2 steps — shorter than the seeded floor below
+	cs := &compositeTrajectoryStore{
+		memory: mem,
+		taskID: "task-1",
+		store:  store,
+		logger: discardLogger(),
+		seeded: 3,
+		sem:    make(chan struct{}, 1),
+	}
+
+	cs.Sync(trajSteps("a", "b")) // snapshot 2 < seeded 3 → refused
+	cs.Flush()                   // same → refused
+
+	if got := store.count(); got != 0 {
+		t.Errorf("persisted snapshots = %d, want 0 (writes below the seeded checkpoint must be refused, got %v)", got, store.saved)
+	}
+	// An at-floor snapshot is NOT refused: exactly the checkpoint still writes.
+	if err := cs.persistSnapshot(trajSteps("a", "b", "c")); err != nil {
+		t.Fatalf("persistSnapshot(at-floor) error = %v, want nil", err)
+	}
+	assertStepsEqual(t, store.lastSaved(), trajSteps("a", "b", "c"))
+}
+
+// TestCompositeTrajectoryStore_FreshRunStillReplacesTrajectory documents the
+// guard's scope: a FRESH run (holder never seeded) legitimately REPLACES the
+// persisted trajectory with its own — the continuation semantics for a task
+// whose new run owns the checkpoint from now on. The never-shrink floor binds
+// only runs that were seeded with a resumed checkpoint.
+func TestCompositeTrajectoryStore_FreshRunStillReplacesTrajectory(t *testing.T) {
+	store := &trajectoryTaskStore{}
+	// Simulate a previously persisted 3-step checkpoint.
+	store.mu.Lock()
+	store.saved = append(store.saved, trajSteps("a", "b", "c"))
+	store.mu.Unlock()
+	mem := &trajectoryHolder{} // fresh run: not seeded
+	cs := newCompositeTrajectoryStore(mem, "task-1", store, discardLogger())
+
+	cs.Sync(trajSteps("new")) // the new run's first step replaces the checkpoint
+	waitForTrajectoryCount(t, cs, store, 2, time.Second)
+	assertStepsEqual(t, store.lastSaved(), trajSteps("new"))
+}
