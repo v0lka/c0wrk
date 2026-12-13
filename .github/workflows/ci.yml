@@ -9,6 +9,13 @@ on:
 
 jobs:
   linux:
+    # The self-healing wailsjs/go bindings gate (below) is the one step that
+    # writes to git: on drift it pushes the regenerated bindings to the PR
+    # branch, which needs contents:write. Every other step stays read-only.
+    # On push/workflow_dispatch events the heal path is event-gated off, so
+    # the permission is inert there.
+    permissions:
+      contents: write
     strategy:
       # A failed arm64 leg must not cancel the amd64 diagnostics.
       fail-fast: false
@@ -107,21 +114,98 @@ jobs:
       # The committed `frontend/wailsjs/go/` bindings are the Go ↔ TS contract
       # (specs/contracts/desktop-frontend.md) and are rewritten by every
       # `wails build`. No build or test step consumes them mechanically, so a
-      # PR can otherwise merge with stale bindings (as happened after #193).
-      # Fail when the build just performed rewrote them: the author must run
-      # the same build locally and commit the result. `frontend/wailsjs/runtime/`
-      # is untracked by design and is deliberately not checked.
-      - name: Verify committed wailsjs/go bindings are fresh
+      # PR can otherwise merge with stale bindings (as happened after #193,
+      # and again on #319 where the drift could not even be committed by
+      # hand — the wails generator only emits types reachable through
+      # NON-embedded struct fields, so the wire record carries its fields
+      # flat; see backend/session/answer_present.go).
+      #
+      # Generated bindings are platform-independent: the wailsbindings
+      # generator reflects the bound methods of desktop.App / FrontendAPI,
+      # no platform-tagged file contributes an exported bound method (the
+      # *_darwin/*_linux pairs implement unexported internals), and the four
+      # OS legs' gates have always agreed. The gate therefore lives ONCE on
+      # this leg (linux amd64, the canonical leg that also runs lint and the
+      # audit); the macos/windows jobs and the linux arm64 leg carry no
+      # duplicate gate.
+      #
+      # On drift the gate SELF-HEALS instead of failing: the Build step above
+      # already regenerated the bindings in this workspace, so the exact tree
+      # this run built and tested is captured, re-rooted on the PR branch
+      # tip, and pushed as a fixup commit ("chore(ci): regenerate wailsjs/go
+      # bindings [skip ci]"), and this step passes — the PR is green without
+      # a manual local `make build` round-trip. The push uses this job's
+      # GITHUB_TOKEN (contents: write); a push made with that token
+      # deliberately triggers no new workflow run (GitHub's recursion guard),
+      # and none is needed: this run has already validated the pushed tree
+      # (bindings are the only delta). Healing is impossible on a push to
+      # main, a workflow_dispatch run, or a fork PR (the token cannot write
+      # the fork's branch), and the push itself can fail (branch moved
+      # concurrently, branch protection) — every such case falls back to the
+      # fail-closed error below. `frontend/wailsjs/runtime/` is untracked by
+      # design and is deliberately not checked.
+      - name: Verify / self-heal committed wailsjs/go bindings
+        if: matrix.arch == 'amd64'
         shell: bash
+        env:
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
         run: |
+          set -euo pipefail
           drift="$(git status --porcelain -- frontend/wailsjs/go)"
-          if [ -n "$drift" ]; then
-            echo "::error::frontend/wailsjs/go bindings are stale. Run 'make build' locally and commit the regenerated bindings."
-            echo "$drift"
-            git diff --stat -- frontend/wailsjs/go
+          if [ -z "$drift" ]; then
+            echo "OK: committed wailsjs/go bindings match the build output"
+            exit 0
+          fi
+          echo "Stale bindings: the committed frontend/wailsjs/go differs from what the pinned wails CLI just generated:"
+          echo "$drift"
+          git diff --stat -- frontend/wailsjs/go
+
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "::error::frontend/wailsjs/go bindings are stale and cannot be self-healed on a '$GITHUB_EVENT_NAME' event. Run 'make build' locally and commit the regenerated bindings."
             exit 1
           fi
-          echo "OK: committed wailsjs/go bindings match the build output"
+          if [ "${PR_HEAD_FORK:-false}" = "true" ] || [ "$PR_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::frontend/wailsjs/go bindings are stale and cannot be self-healed on a fork PR. Run 'make build' locally and commit the regenerated bindings."
+            exit 1
+          fi
+
+          # Capture the regenerated bindings (valid for the exact tree this
+          # run built and tested). The pull_request checkout is the MERGE
+          # commit, so the fixup below must be re-rooted on the branch tip.
+          heal_dir="$RUNNER_TEMP/wailsjs-go-heal"
+          rm -rf "$heal_dir"
+          cp -R frontend/wailsjs/go "$heal_dir"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "+refs/heads/${PR_HEAD_REF}"
+
+          # Sanity: the merge commit this run validated must contain the
+          # branch tip (it always does for a pull_request checkout). If not,
+          # refuse and fail closed rather than push something unvalidated.
+          if ! git merge-base --is-ancestor FETCH_HEAD HEAD; then
+            echo "::error::the PR branch tip is not contained in the merge commit this run validated; refusing to self-heal. Run 'make build' locally and commit the regenerated bindings."
+            exit 1
+          fi
+          git checkout --force --detach FETCH_HEAD
+
+          rm -rf frontend/wailsjs/go
+          cp -R "$heal_dir" frontend/wailsjs/go
+          git add -A frontend/wailsjs/go
+          if git diff --cached --quiet; then
+            echo "::notice::the branch tip already carries these bindings (healed concurrently); nothing to push"
+            exit 0
+          fi
+          git commit -m "chore(ci): regenerate wailsjs/go bindings [skip ci]"
+          if ! git push origin "HEAD:refs/heads/${PR_HEAD_REF}"; then
+            echo "::error::self-heal push to '${PR_HEAD_REF}' failed (branch moved or protected). Run 'make build' locally and commit the regenerated bindings."
+            exit 1
+          fi
+          sha="$(git rev-parse --short HEAD)"
+          echo "::notice::stale wailsjs/go bindings were regenerated by this build and pushed to '${PR_HEAD_REF}' as ${sha}. This run validated the regenerated tree; later runs will see the bindings committed."
+          exit 0
 
       # Recipe smoke for the OpenVINO flavor channel (ADR-046 pattern): a
       # broken wheel URL, a stale pinned digest, or a recipe regression must
@@ -205,19 +289,11 @@ jobs:
       - name: Build
         run: make build
 
-      # Same freshness gate as the linux job: committed `frontend/wailsjs/go/`
-      # bindings must match what the pinned wails CLI generates.
-      - name: Verify committed wailsjs/go bindings are fresh
-        shell: bash
-        run: |
-          drift="$(git status --porcelain -- frontend/wailsjs/go)"
-          if [ -n "$drift" ]; then
-            echo "::error::frontend/wailsjs/go bindings are stale. Run 'make build' locally and commit the regenerated bindings."
-            echo "$drift"
-            git diff --stat -- frontend/wailsjs/go
-            exit 1
-          fi
-          echo "OK: committed wailsjs/go bindings match the build output"
+      # No wailsjs/go freshness gate on this leg: generated bindings are
+      # platform-independent, and the canonical — self-healing — gate lives
+      # on the linux job's amd64 leg ("Verify / self-heal committed
+      # wailsjs/go bindings"); a gate here would only duplicate the same
+      # comparison and fail the run while that leg is healing the branch.
 
   windows:
     runs-on: windows-latest
@@ -336,20 +412,11 @@ jobs:
       - name: Build (Wails)
         run: wails build
 
-      # Same freshness gate as the linux/macos jobs: committed
-      # `frontend/wailsjs/go/` bindings must match what the pinned wails CLI
-      # generates.
-      - name: Verify committed wailsjs/go bindings are fresh
-        shell: bash
-        run: |
-          drift="$(git status --porcelain -- frontend/wailsjs/go)"
-          if [ -n "$drift" ]; then
-            echo "::error::frontend/wailsjs/go bindings are stale. Run 'wails build' locally and commit the regenerated bindings."
-            echo "$drift"
-            git diff --stat -- frontend/wailsjs/go
-            exit 1
-          fi
-          echo "OK: committed wailsjs/go bindings match the build output"
+      # No wailsjs/go freshness gate on this leg: generated bindings are
+      # platform-independent, and the canonical — self-healing — gate lives
+      # on the linux job's amd64 leg ("Verify / self-heal committed
+      # wailsjs/go bindings"); a gate here would only duplicate the same
+      # comparison and fail the run while that leg is healing the branch.
 
   # Dependency vulnerability gate: fails CI when a Go vulnerability from the
   # official database is reachable from this module's code. Run once, not
