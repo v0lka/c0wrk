@@ -242,6 +242,14 @@ type HandleResult struct {
 	Blackboard      conductor.Blackboard      `json:"-"`
 	Reflections     []conductor.Reflection    `json:"reflections,omitempty"`
 	Status          conductor.ExecutionStatus `json:"status,omitempty"`
+	// NewSteps is the number of ReAct steps THIS run executed — the final
+	// trajectory length minus the seeded resume steps. Zero on a resumed task
+	// means the run made no progress (a structural no-op the session manager
+	// must report honestly instead of an empty-output "[Task completed]"
+	// placeholder). Set by the plain Resume path; the goal loop leaves it at
+	// zero and callers gate the check on goal mode. JSON-omitted: backend-only
+	// signal, the frontend contract is unchanged.
+	NewSteps int `json:"-"`
 	// Err is the typed terminal cause of a DEGRADED outcome — non-nil only
 	// when the run returned a best-effort result with a nil error (today: the
 	// goal loop's errored-turn halt). It preserves the error VALUE so the

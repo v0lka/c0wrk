@@ -728,8 +728,12 @@ User clicks "Resume" (after task_failed_resumable)
           ├─ Seeds resumeSteps into the ContextManager (StepSeedable.SeedSteps)
           │   so they render as assistant+tool messages in BuildPrompt
           ├─ Seeds resumeSteps into the Executor (WithResumeSteps) so the step
-          │   counter continues from len(resumeSteps)+1 and the full trajectory
-          │   syncs to the TrajectoryStore (persisted on every Sync)
+          │   counter continues from len(resumeSteps)+1, the step budget counts
+          │   only NEW steps (effectiveMaxSteps = maxSteps + len(resumeSteps) —
+          │   the seeded trajectory is prior work, so a resume whose trajectory
+          │   reached the budget still gets a full budget of new iterations
+          │   and the step-limit HITL), and the full trajectory syncs to the
+          │   TrajectoryStore (persisted on every Sync)
           └─ Conductor continues toward completion (no plan required)
 ```
 
@@ -744,9 +748,13 @@ pause (`agent.ErrPaused`) is a clean checkpoint: the task persists as paused
 
 #### Task trajectory persistence
 
-`RunConductor` (`core/conductor.go`) wraps the in-memory `trajectoryHolder` in `compositeTrajectoryStore`: the holder serves the reflect tool synchronously, and every `Sync` additionally persists a full-snapshot upsert of the trajectory to the task DB — best-effort and non-blocking (at most one write outstanding; a `Sync` landing while a write is in flight is dropped, the next completed `Sync` carries a fresher snapshot, so the persisted trajectory never goes backwards; a final synchronous `Flush` after the ReAct loop stops persists the last state even when the final `Sync` was dropped).
+`RunConductor` (`core/conductor.go`) wraps the in-memory `trajectoryHolder` in `compositeTrajectoryStore`: the holder serves the reflect tool synchronously, and every `Sync` additionally persists a full-snapshot upsert of the trajectory to the task DB — best-effort and non-blocking (at most one write outstanding; a `Sync` landing while a write is in flight is dropped, the next completed `Sync` carries a fresher snapshot; a final synchronous `Flush` after the ReAct loop stops persists the last state even when the final `Sync` was dropped).
 
 The holder's sync guard is **length-monotonic**: any sync shorter than what is already held is ignored. Subagent executors get their own holders (`subagentCtx` detaches the parent's — see [delegation.md](orchestration/delegation.md#subagent-context-narrowing)), so under normal wiring only the parent conductor syncs here; the guard is defense in depth against a mis-wired foreign executor (a resumed seed narrower than the held trajectory) erasing the task checkpoint — guarding empty syncs alone would not suffice, since a first non-empty single-step foreign sync would still shrink it.
+
+On a resumed run (`deps.resumeSteps` non-empty), `RunConductor` **seeds the holder** with a defensive copy of the resumed steps before the loop starts. A resumed run is a continuation of the SAME trajectory, not a fresh one: a run whose loop never executes (or fails before its first `Sync` — e.g. the Conductor's `StepSeedable` fail-fast) would otherwise flush an EMPTY trajectory over the persisted checkpoint, destroying the only copy of the prior work and turning every later resume into a fresh start. The seed composes with the monotonic guard: the holder never holds fewer steps than the checkpoint the run resumed from, so the `Sync` writes and the final `Flush` leave at least the checkpoint persisted.
+
+The composite store adds a second, independent **never-shrink persistence guard**: it captures the seeded length at construction and refuses (logs, swallows) any DB write whose snapshot is shorter than that floor. This is defense in depth at the persistence boundary — unreachable through the public API while the holder is seeded and monotonic, it stands between the run and the data loss if a future refactor breaks either. A **fresh run** (nil `resumeSteps`, empty holder) legitimately REPLACES the persisted trajectory with its own: that is the continuation semantics for a task whose new run owns the checkpoint from now on (the old run's outcome lives in the conversation history, not the trajectory), so the floor binds only seeded runs.
 
 The per-Sync defensive copy is a shallow copy, safe for the async writer because the executor appends steps but never mutates an already-published step in place (the engine executor's trajectory lock); the shared slice/byte backing arrays are never written after publication. If that executor invariant ever changes, the snapshot must deep-copy the backing arrays.
 
@@ -1822,6 +1830,27 @@ operator intent (the boundary is the fully resolved root).
   `completion`, `failed_steps`). A degraded completion (`success=false`) is
   always followed by `task_failed_resumable` or a `service` warning — never
   delivered as a silent visual success (`Manager.emitTaskComplete`).
+- **A zero-progress resume reports honestly.** `Orchestrator.Resume` sets
+  `HandleResult.NewSteps` on the plain Conductor path (final trajectory
+  length minus the seeded checkpoint, nudge-only seeds excluded) and on the
+  E2S path (applied state patches beyond the resumed checkpoint — only Σ
+  survives a turn boundary, so an applied patch is E2S's unit of durable
+  progress); both resume entry points (`ResumeTask`'s goroutine and the
+  message-driven `tryContinueInterruptedTask`) run
+  `Manager.markZeroProgressResume` on the result: a plain-task resume seeded
+  with a checkpoint that degraded with `NewSteps == 0` and an EMPTY output
+  gets its `Output` rewritten to a truthful no-progress notice before
+  `emitTaskComplete`, so the persisted assistant row never reads as the
+  empty-output `[Task completed]` placeholder over a run that did nothing.
+  The rewrite is scoped to the empty output precisely: a degraded result
+  that already carries output (the E2S step-limit / spin-stop notices, a
+  partial's error text) keeps it — overwriting a path-specific notice would
+  destroy information, and for the terminal spin-stop verdict it would
+  contradict "cannot be resumed" with "resume again". A non-terminal goal
+  takes the goal loop, which leaves `NewSteps` unset, and the guard skips
+  it; the step-budget arithmetic makes a genuine zero-progress partial
+  unreachable in practice — the guard is the visible regression tripwire,
+  not an expected state.
 - Recovery is ledger-driven: every execution unit (plan step, subagent,
   goal-verification delegate) has one durable record in the task's unit ledger
   (`core/units`); the `conductorLauncher` is its single writer and `Resume`

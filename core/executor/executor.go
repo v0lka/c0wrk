@@ -858,10 +858,11 @@ func (o resumeStepsOption) apply(opts *executorOptions) { opts.resumeSteps = o.S
 // resumed steps into the context manager. Pass nil or an empty slice (or omit
 // the option) to restore the default fresh-start behavior.
 //
-// Budget: the resumed steps are counted against the shared maxSteps budget,
-// not in addition to it. The loop runs until stepNum <= maxSteps+1, so a
-// meaningful resume needs maxSteps meaningfully larger than len(steps);
-// otherwise the resumed loop may have little or no room for new steps.
+// Budget: the seeded steps are PRIOR work — the step budget counts only NEW
+// steps. The effective limit becomes maxSteps+len(steps) while the step
+// counter continues from len(steps)+1, so a resumed run gets a full maxSteps
+// of new iterations and the step-limit HITL boundary fires exactly maxSteps
+// new steps in, regardless of how long the seeded trajectory is.
 func WithResumeSteps(steps []Step) Option {
 	return resumeStepsOption{Steps: steps}
 }
@@ -1639,6 +1640,19 @@ func (e *Executor) Run(ctx context.Context, taskTools []tools.ToolDescriptor, cw
 	if len(e.resumeSteps) > 0 {
 		state.allSteps = e.resumeSteps
 		startStep = len(e.resumeSteps) + 1
+		// The step budget counts NEW steps: the seeded trajectory is prior
+		// work, not a charge against this run. Charging it (the old behavior:
+		// effectiveMaxSteps == e.maxSteps) made a resume whose trajectory had
+		// reached the budget a structural no-op — startStep sat beyond
+		// effectiveMaxSteps+1, the loop body never ran (no LLM call, no
+		// step-limit HITL), and the run "finished" partial with zero work.
+		// Extending the budget by the seeded length guarantees the loop is
+		// entered (startStep <= effectiveMaxSteps+1 always holds) and grants
+		// the resumed run a full e.maxSteps of new iterations; the boundary
+		// HITL then fires exactly e.maxSteps new steps in, with the displayed
+		// pair (stepNum from len+1, effectiveMaxSteps = maxSteps+len) staying
+		// coherent.
+		state.effectiveMaxSteps += len(e.resumeSteps)
 		// Seed the ResponseGroup counter past the resumed trajectory. The
 		// counter is per-Executor, and a resume may run on a fresh Executor
 		// (e.g. the Conductor builds one per Run): without seeding, the new

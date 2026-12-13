@@ -1,0 +1,241 @@
+package session
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/v0lka/fl1nt/llm"
+
+	_ "modernc.org/sqlite"
+)
+
+// reproScriptEntry is one scripted LLM outcome: either a response or an error.
+type reproScriptEntry struct {
+	resp *llm.ChatResponse
+	err  error
+}
+
+// reproScriptLLM replays a fixed script of outcomes in order, then repeats the
+// last response forever. Every request is recorded so tests can assert on what
+// the model actually saw.
+type reproScriptLLM struct {
+	mu       sync.Mutex
+	script   []reproScriptEntry
+	requests []llm.ChatRequest
+	idx      int
+}
+
+func (s *reproScriptLLM) Call(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = append(s.requests, req)
+	if s.idx < len(s.script) {
+		e := s.script[s.idx]
+		s.idx++
+		if e.err != nil {
+			return nil, e.err
+		}
+		return e.resp, nil
+	}
+	last := s.script[len(s.script)-1]
+	return last.resp, nil
+}
+
+func (s *reproScriptLLM) snapshot() []llm.ChatRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]llm.ChatRequest, len(s.requests))
+	copy(out, s.requests)
+	return out
+}
+
+// requestText flattens a request's messages into one string for contains-style
+// assertions.
+func requestText(req llm.ChatRequest) string {
+	var b strings.Builder
+	for _, m := range req.Messages {
+		b.WriteString(m.Role)
+		b.WriteString(":")
+		b.WriteString(m.Content)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// TestRepro_E2E_FailThenResume_ContextPreserved runs two tasks end-to-end:
+// task 1 completes (seeding the cross-task conversation history), task 2
+// records one step and then fails with an unrecoverable LLM error, and the
+// user continues with a message. The resumed run's first LLM request must
+// still carry BOTH the prior conversation (task 1's exchange) AND task 2's
+// trajectory (thought, tool call, observation) — the same context window, not
+// a fresh start.
+func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
+	script := &reproScriptLLM{script: []reproScriptEntry{
+		// Task 1: router + finish.
+		{resp: routingJSONResponse("general", 1)},
+		{resp: finishResponse("task-one-done")},
+		// Task 2: router, one tool-call step, then the unrecoverable failure.
+		{resp: routingJSONResponse("general", 1)},
+		{resp: &llm.ChatResponse{
+			Message: llm.Message{
+				Role:    "assistant",
+				Content: "I will inspect the file",
+				ToolCalls: []llm.ToolCall{{
+					ID: "run2-call1", Name: "read_file",
+					Input: json.RawMessage(`{"path":"/nonexistent/repro.txt"}`),
+				}},
+			},
+			StopReason: "tool_use",
+		}},
+		{err: errors.New("llm: unrecoverable provider failure (500)")},
+		// The continued run finishes.
+		{resp: finishResponse("resumed-done")},
+	}}
+
+	eventChan := make(chan Event, 200)
+	factory := routingFunctionalFactory(script)
+
+	// File-backed SQLite: the manager's task goroutines query the store
+	// concurrently with the test goroutine, and a pooled second :memory:
+	// connection would see an empty database.
+	dbPath := filepath.Join(runtimeTempDir(t), "repro.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("failed to open test db: %v", err)
+	}
+	if _, err := db.ExecContext(context.Background(), "PRAGMA foreign_keys=ON"); err != nil {
+		_ = db.Close()
+		t.Fatalf("failed to enable foreign keys: %v", err)
+	}
+	createProjectsTable(t, db)
+	insertTestProject(t, db, testProjectID)
+	store, err := NewSQLiteSessionStore(db)
+	if err != nil {
+		t.Fatalf("failed to create test store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	mgr := NewManager(factory, func(e Event) { eventChan <- e }, runtimeTempDir(t))
+	ws := runtimeTempDir(t)
+	t.Cleanup(mgr.Shutdown)
+	mgr.SetSessionStore(store)
+	mgr.SetTaskStore(store)
+
+	info, err := mgr.CreateSession(testProjectID, ws)
+	if err != nil {
+		t.Fatalf("CreateSession failed: %v", err)
+	}
+	// The frontend API layer persists the session row; mirror it so the tasks
+	// FK (session_id REFERENCES sessions(id)) is satisfied.
+	sessInfo := SessionInfo{
+		ID:        info.ID,
+		ProjectID: testProjectID,
+		Name:      info.Name,
+		CreatedAt: info.CreatedAt,
+	}
+	if err := store.SaveSession(context.Background(), sessInfo); err != nil {
+		t.Fatalf("SaveSession failed: %v", err)
+	}
+
+	send := func(text string) {
+		t.Helper()
+		if err := mgr.SendMessage(context.Background(), info.ID, text, nil, nil, nil, "", "", false, "", false, false); err != nil {
+			t.Fatalf("SendMessage(%q) failed: %v", text, err)
+		}
+	}
+	waitSettled := func(wantError bool) {
+		t.Helper()
+		deadline := time.After(15 * time.Second)
+		sawError, sawComplete := false, false
+		for {
+			select {
+			case e := <-eventChan:
+				if e.Type == "error" {
+					sawError = true
+				}
+				if e.Type == "task_complete" {
+					sawComplete = true
+				}
+				if e.Type == "agent_metrics" {
+					if wantError != sawError {
+						t.Fatalf("settled with sawError=%v, want %v", sawError, wantError)
+					}
+					if !wantError && !sawComplete {
+						t.Fatal("settled without task_complete")
+					}
+					return
+				}
+			case <-deadline:
+				t.Fatal("timeout waiting for the run to settle")
+			}
+		}
+	}
+
+	// Task 1 completes.
+	send("первая задача")
+	waitSettled(false)
+
+	// Task 2 runs one step, then fails unrecoverably.
+	send("вторая задача")
+	waitSettled(true)
+
+	// Diagnostics: what did the store record for the failed task?
+	ctx := context.Background()
+	func() {
+		rows, qerr := db.QueryContext(ctx, `SELECT id, session_id, status, original_request FROM tasks`)
+		if qerr != nil {
+			t.Logf("tasks query error: %v", qerr)
+			return
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id, sid, status, req string
+			if err := rows.Scan(&id, &sid, &status, &req); err == nil {
+				t.Logf("task row: id=%s status=%s request=%q", id, status, req)
+				if traj, terr := store.LoadTrajectory(ctx, id); terr == nil {
+					t.Logf("  trajectory bytes: %d", len(traj))
+				}
+			}
+		}
+	}()
+
+	// Continue with a user message.
+	send("продолжай")
+	waitSettled(false)
+
+	reqs := script.snapshot()
+	if len(reqs) < 6 {
+		t.Fatalf("expected at least 6 LLM requests, got %d", len(reqs))
+	}
+	resumed := reqs[len(reqs)-1]
+	for i, m := range resumed.Messages {
+		preview := m.Content
+		if len(preview) > 160 {
+			preview = preview[:160] + "…"
+		}
+		t.Logf("resumed msg[%d] role=%s content=%.160s", i, m.Role, preview)
+	}
+	text := requestText(resumed)
+
+	for _, want := range []string{
+		"вторая задача",           // the task message
+		"read_file",               // prior trajectory tool call
+		"I will inspect the file", // prior trajectory thought
+		"продолжай",               // the user's continuation message
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("resumed request missing prior-context fragment %q", want)
+		}
+	}
+	if !strings.Contains(text, "первая задача") || !strings.Contains(text, "task-one-done") {
+		t.Errorf("resumed request missing the cross-task conversation history (task 1's exchange)")
+	}
+	t.Logf("resumed request message count: %d, total requests: %d", len(resumed.Messages), len(reqs))
+}
