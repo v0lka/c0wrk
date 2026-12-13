@@ -136,9 +136,13 @@ func TestMarkZeroProgressResume(t *testing.T) {
 	}
 }
 
-// thresholdCollector drains the manager's event channel on a dedicated
-// goroutine: the threshold scenario emits per-step events for ~40 steps,
-// which would overflow a buffered channel and block the emitter.
+// thresholdCollector serializes the manager's event stream through a
+// buffered channel: waitFor is the single consumer, appending every event
+// it observes to the log. Channel synchronization replaces polling — no
+// sleeps; a watchdog bounds each wait against a lost event. The buffer
+// absorbs the bursts emitted between waits (the scenario's per-step events
+// for ~40 steps), and the test always resumes consuming before the event
+// it needs next is produced, so the emitter never blocks for long.
 type thresholdCollector struct {
 	mu     sync.Mutex
 	events []Event
@@ -146,35 +150,30 @@ type thresholdCollector struct {
 }
 
 func newThresholdCollector() *thresholdCollector {
-	c := &thresholdCollector{ch: make(chan Event, 64)}
-	go func() {
-		for e := range c.ch {
-			c.mu.Lock()
-			c.events = append(c.events, e)
-			c.mu.Unlock()
-		}
-	}()
-	return c
+	return &thresholdCollector{ch: make(chan Event, 64)}
 }
 
 func (c *thresholdCollector) emit(e Event) { c.ch <- e }
 
-// waitFor polls the collected events until one matches (with a deadline).
+// waitFor consumes events one by one until one matches; every consumed
+// event is appended to the log so the final assertions can scan the full
+// stream. A watchdog (not a sleep, not an empty timeout arm) bounds the
+// wait: it fires only when an expected event never arrives.
 func (c *thresholdCollector) waitFor(t *testing.T, what string, match func(Event) bool) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		c.mu.Lock()
-		for _, e := range c.events {
+	for {
+		select {
+		case e := <-c.ch:
+			c.mu.Lock()
+			c.events = append(c.events, e)
+			c.mu.Unlock()
 			if match(e) {
-				c.mu.Unlock()
 				return
 			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("timed out waiting for %s", what)
 		}
-		c.mu.Unlock()
-		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for %s", what)
 }
 
 // TestRepro_E2E_ThresholdTrajectoryAtBudget_ResumeButtonPreservesContext is
