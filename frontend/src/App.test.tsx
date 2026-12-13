@@ -12,7 +12,7 @@
 // duplicate the listeners.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { StrictMode, act } from 'react'
+import { StrictMode, act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 // Mutable session id so a test can mount the App with no active session.

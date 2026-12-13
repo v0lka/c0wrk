@@ -273,6 +273,8 @@ export function GetToolInstallStatus():Promise<backend.ToolInstallStatusDTO>;
 
 export function GetToolList():Promise<Array<backend.ToolInfo>>;
 
+export function GetTrayCrashGuardNotice():Promise<backend.TrayCrashGuardNotice>;
+
 export function GetTraySettings():Promise<backend.TraySettings>;
 
 export function GetTrustedGitRepos():Promise<Array<string>>;

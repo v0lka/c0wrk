@@ -3298,6 +3298,22 @@ export namespace backend {
 		    return a;
 		}
 	}
+	export class TrayCrashGuardNotice {
+	    id: string;
+	    message: string;
+	    error_code: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TrayCrashGuardNotice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.message = source["message"];
+	        this.error_code = source["error_code"];
+	    }
+	}
 	export class TraySettings {
 	    minimize_to_tray: boolean;
 	

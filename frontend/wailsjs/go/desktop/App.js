@@ -526,6 +526,10 @@ export function GetToolList() {
   return window['go']['desktop']['App']['GetToolList']();
 }
 
+export function GetTrayCrashGuardNotice() {
+  return window['go']['desktop']['App']['GetTrayCrashGuardNotice']();
+}
+
 export function GetTraySettings() {
   return window['go']['desktop']['App']['GetTraySettings']();
 }
