@@ -16,6 +16,50 @@ export namespace backend {
 	        this.model = source["model"];
 	    }
 	}
+	export class AnswerPresentationResponse {
+	    session_id: string;
+	    presentation?: session.AnswerPresentationRecord;
+	
+	    static createFrom(source: any = {}) {
+	        return new AnswerPresentationResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.session_id = source["session_id"];
+	        this.presentation = this.convertValues(source["presentation"], session.AnswerPresentationRecord);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AnswerPresentationSettingsResponse {
+	    enabled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AnswerPresentationSettingsResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	    }
+	}
 	export class BlackboardAttachmentResponse {
 	    id: string;
 	    original_name: string;
@@ -651,6 +695,7 @@ export namespace backend {
 	    prompt_suggestions: PromptSuggestionsSettingsResponse;
 	    research: SidebarPackSettingsResponse;
 	    specs: SidebarPackSettingsResponse;
+	    answer_presentation: AnswerPresentationSettingsResponse;
 	    vector_index: VectorIndexSettingsResponse;
 	
 	    static createFrom(source: any = {}) {
@@ -670,6 +715,7 @@ export namespace backend {
 	        this.prompt_suggestions = this.convertValues(source["prompt_suggestions"], PromptSuggestionsSettingsResponse);
 	        this.research = this.convertValues(source["research"], SidebarPackSettingsResponse);
 	        this.specs = this.convertValues(source["specs"], SidebarPackSettingsResponse);
+	        this.answer_presentation = this.convertValues(source["answer_presentation"], AnswerPresentationSettingsResponse);
 	        this.vector_index = this.convertValues(source["vector_index"], VectorIndexSettingsResponse);
 	    }
 	
@@ -3550,6 +3596,20 @@ export namespace backend {
 
 export namespace core {
 	
+	export class AnswerCategoryAssignment {
+	    category: string;
+	    sections: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AnswerCategoryAssignment(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.category = source["category"];
+	        this.sections = source["sections"];
+	    }
+	}
 	export class CompactionAvailability {
 	    strategy: string;
 	    available: boolean;
@@ -4401,6 +4461,55 @@ export namespace review {
 
 export namespace session {
 	
+	export class AnswerPresentationRecord {
+	    task_id: string;
+	    category: string;
+	    status: string;
+	    html: string;
+	    language: string;
+	    input_tokens: number;
+	    output_tokens: number;
+	    secondary_categories: core.AnswerCategoryAssignment[];
+	    session_id: string;
+	    // Go type: time
+	    created_at: any;
+	
+	    static createFrom(source: any = {}) {
+	        return new AnswerPresentationRecord(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.task_id = source["task_id"];
+	        this.category = source["category"];
+	        this.status = source["status"];
+	        this.html = source["html"];
+	        this.language = source["language"];
+	        this.input_tokens = source["input_tokens"];
+	        this.output_tokens = source["output_tokens"];
+	        this.secondary_categories = this.convertValues(source["secondary_categories"], core.AnswerCategoryAssignment);
+	        this.session_id = source["session_id"];
+	        this.created_at = this.convertValues(source["created_at"], null);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class AttachmentInfo {
 	    id: string;
 	    original_name: string;

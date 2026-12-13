@@ -104,6 +104,22 @@ func serviceModelsWithExperimentalGate(cfg *config.Config) map[string]string {
 	return cfg.LLM.ServiceModels
 }
 
+// AnswerPresentationEnabled resolves the answer_presentation gate behind the
+// experimental master switch (ADR-154 D6): the presenter generates only while
+// BOTH switches are on — the own flag defaults off (a new executable-content
+// surface and a real token cost per generation), and the experimental gate
+// keeps the rollout quiet and reversible. Exported for the backend finish
+// hook (the gate's consumer) so every caller resolves the conjunction in one
+// place, mirroring the service-models gate above. The section itself stays
+// persisted untouched, so flipping either switch back is a pure config
+// rebuild away.
+func AnswerPresentationEnabled(cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	return cfg.Experimental.Enabled && cfg.AnswerPresentation.Enabled
+}
+
 // ToBuilderConfig converts a *config.Config into a *core.BuilderConfig — the
 // single conversion point, so core never imports backend/config (see
 // specs/architecture/layers.md). modelProfilesCatalog resolves the effective

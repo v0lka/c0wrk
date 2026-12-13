@@ -1301,9 +1301,10 @@ User clicks Fork (GitFork icon) in SessionSelector on a session item
           │   + task_delegations (lets a Resume rebuild paused subagents)
           │   + task_mcp_mentions (server names copied under the new task ID;
           │     subsequent additions and deletion are independent of the source)
-          │   (task_units, session_bookmarks and prompt_suggestions are NOT
-          │    copied — a fork's tasks carry no unit-ledger rows, and the fork
-          │    starts with no bookmarks and no prompt suggestions)
+          │   (task_units, session_bookmarks, prompt_suggestions and
+          │    answer_presentations are NOT copied — a fork's tasks carry no
+          │    unit-ledger rows, and the fork starts with no bookmarks, no
+          │    prompt suggestions and no answer presentations)
           ├─ cloneReview(src, new) on the same tx (review_state + review_comments)
           └─ Commit (any error rolls back the whole fork; source untouched)
   → Frontend: sessionStore.addSession(forked) + selectSession(forked.id, forked.project_id)
@@ -1455,6 +1456,7 @@ Persisted in SQLite (`~/.c0wrk/database.db`) — schema defined in `backend/sess
 - `session_work_directories` — id, session_id, path, description, created_at (session-scoped additional work dirs; UNIQUE(session_id, path))
 - `session_bookmarks` — id, session_id, event_key, title, created_at (chat-event bookmarks, UNIQUE per (session_id, event_key); `event_key` is the stable `groupMessages` DisplayItem key, so a bookmark maps back to its rendered chat item across history reloads)
 - `prompt_suggestions` — id, session_id, task_id, kind (`next_task` | `goal_advance`), text, status (`active` | `accepted` | `dismissed` | `stale`), created_at (ADR-088 follow-up prompts; at most one active set per (session, kind); see [prompt-suggestions.md](prompt-suggestions.md))
+- `answer_presentations` — session_id, task_id (PRIMARY KEY (session_id, task_id)), category, status (`generated` | `declined`), html, language, input_tokens, output_tokens, created_at (ADR-154 post-finish rich answer view; at most one row per (session, task) — `SaveAnswerPresentation` atomically replaces it in a delete+insert transaction, so a re-finish or regeneration overwrites and a same-second recency tie breaks on the fresh rowid; `LoadLatestAnswerPresentation` serves the session's newest row; see [answer-presentation.md](answer-presentation.md))
 
 Every `task_*` table carries `task_id … REFERENCES tasks(id) ON DELETE CASCADE`
 and every session-scoped table carries `session_id … REFERENCES sessions(id) ON
@@ -1813,8 +1815,8 @@ operator intent (the boundary is the fully resolved root).
   `task_goal_state` preserves the forked task's goal history and
   `task_e2s_state` its Σ snapshot) with freshly generated identifiers in a
   single atomic transaction, so the fork shares no rows with the original;
-  `task_units`, `session_bookmarks` and `prompt_suggestions` stay with the
-  source. A fork with any unfinished (`in_progress`, `paused` or `failed`)
+  `task_units`, `session_bookmarks`, `prompt_suggestions` and
+  `answer_presentations` stay with the source. A fork with any unfinished (`in_progress`, `paused` or `failed`)
   task is rejected by `FrontendAPI.ForkSession` (backend guard) and the
   frontend fork button is disabled preemptively via `has_unfinished_task`
   plus the live active status.

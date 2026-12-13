@@ -21,15 +21,30 @@ type ConfigResponse struct {
 	PromptSuggestions PromptSuggestionsSettingsResponse `json:"prompt_suggestions"`
 	// Research and Specs mirror the sidebar surface gates research.enabled /
 	// specs.enabled — see SidebarPackSettingsResponse.
-	Research    SidebarPackSettingsResponse `json:"research"`
-	Specs       SidebarPackSettingsResponse `json:"specs"`
-	VectorIndex VectorIndexSettingsResponse `json:"vector_index"`
+	Research SidebarPackSettingsResponse `json:"research"`
+	Specs    SidebarPackSettingsResponse `json:"specs"`
+	// AnswerPresentation mirrors answer_presentation.enabled — the OWN flag
+	// (ADR-154), NOT the effective gate: the conjunction with
+	// experimental.enabled is composed by consumers.
+	AnswerPresentation AnswerPresentationSettingsResponse `json:"answer_presentation"`
+	VectorIndex        VectorIndexSettingsResponse        `json:"vector_index"`
 }
 
 // PromptSuggestionsSettingsResponse exposes the prompt_suggestions.enabled
 // gate via SuggestionsEnabled() — nil config = on, unloaded config = false
 // (ADR-088, specs/domains/prompt-suggestions.md).
 type PromptSuggestionsSettingsResponse struct {
+	Enabled bool `json:"enabled"`
+}
+
+// AnswerPresentationSettingsResponse exposes the answer_presentation.enabled
+// OWN flag (ADR-154, specs/domains/answer-presentation.md): the plain-bool
+// default is off — the conservative default for a new executable-content
+// surface — so an absent section reports false (contrast
+// PromptSuggestionsSettingsResponse, whose nil default is on). The EFFECTIVE
+// gate is the conjunction with the experimental master switch, resolved by
+// the consumer (the settings toggle's own visibility gate).
+type AnswerPresentationSettingsResponse struct {
 	Enabled bool `json:"enabled"`
 }
 

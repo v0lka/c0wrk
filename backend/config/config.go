@@ -71,12 +71,17 @@ type Config struct {
 	// PromptSuggestions gates the follow-up prompts the chat input offers
 	// after a task finishes. See specs/domains/prompt-suggestions.md.
 	PromptSuggestions PromptSuggestionsConfig `yaml:"prompt_suggestions"`
-	VectorIndex       VectorIndexConfig       `yaml:"vector_index"`
-	Proxy             ProxyConfig             `yaml:"proxy"`
-	Terminal          TerminalConfig          `yaml:"terminal"`
-	Git               GitConfig               `yaml:"git"`
-	Runtime           RuntimeConfig           `yaml:"runtime"`
-	Notifications     NotificationsConfig     `yaml:"notifications"`
+	// AnswerPresentation gates the post-finish answer presenter (ADR-154):
+	// one fail-open service call reformats the finish text into a sandboxed
+	// HTML artifact beside the untouched original. Default off, resolved
+	// behind experimental.enabled. See specs/domains/answer-presentation.md.
+	AnswerPresentation AnswerPresentationConfig `yaml:"answer_presentation"`
+	VectorIndex        VectorIndexConfig        `yaml:"vector_index"`
+	Proxy              ProxyConfig              `yaml:"proxy"`
+	Terminal           TerminalConfig           `yaml:"terminal"`
+	Git                GitConfig                `yaml:"git"`
+	Runtime            RuntimeConfig            `yaml:"runtime"`
+	Notifications      NotificationsConfig      `yaml:"notifications"`
 
 	// Research gates the sidebar's Research surface together with its
 	// globally-seeded skill/agent pack: a disabled gate hides the sidebar
@@ -2321,6 +2326,38 @@ func (c PromptSuggestionsConfig) SuggestionsEnabled() bool {
 	return c.Enabled == nil || *c.Enabled
 }
 
+// AnswerPresentationMinCharsDefault is the pre-gate length floor seeded by
+// ApplyDefaults when answer_presentation.min_chars is unset (0): below the
+// floor an answer is auto-skipped by the deterministic heuristic (the manual
+// "present" action is never gated by it). ADR-154 D4.
+const AnswerPresentationMinCharsDefault = 400
+
+// AnswerPresentationMinCharsMax is the validation ceiling for
+// answer_presentation.min_chars: the knob is a length floor, not an
+// auto-generation off-switch, and a floor no answer can ever reach (100k
+// characters would overflow the artifact byte cap anyway) is a hand-editing
+// mistake, not intent.
+const AnswerPresentationMinCharsMax = 100000
+
+// AnswerPresentationConfig gates the post-finish answer presenter (ADR-154):
+// a fail-open one-shot service call that classifies a finished answer and,
+// unless the category is prose (the decline), emits a lint-verified
+// self-contained HTML body fragment rendered in a sandboxed iframe.
+type AnswerPresentationConfig struct {
+	// Enabled is the subsystem's own gate; DEFAULT FALSE — unlike the cheap
+	// prompt suggestions, every generation is a real token cost and a new
+	// executable-content surface. The effective gate is the conjunction with
+	// experimental.enabled (resolved at the adapter, the service_models
+	// pattern), so both switches must be on for any generation to run.
+	Enabled bool `yaml:"enabled"`
+
+	// MinChars is the deterministic pre-gate's length floor: an answer
+	// shorter than it (with no structural markers) is auto-skipped — zero
+	// LLM calls. 0/absent = AnswerPresentationMinCharsDefault; the manual
+	// present action is not gated by the heuristic.
+	MinChars int `yaml:"min_chars"`
+}
+
 // SidebarPackConfig gates one sidebar feature surface. For Research the gate
 // also owns the surface's globally-seeded skill/agent pack: a disabled gate
 // hides the sidebar button and unseeds the pack copies; enabling it reseeds
@@ -3315,6 +3352,16 @@ func validate(cfg *Config) error {
 		return fmt.Errorf(
 			"goal_loop.suggest.min_complexity %d is not valid; must be within [0, 5] (0 = use the default)",
 			cfg.GoalLoop.Suggest.MinComplexity,
+		)
+	}
+
+	// Validate answer_presentation.min_chars bounds: the knob is a length
+	// floor, so negative/absurd values are config mistakes (0 means "use the
+	// default", resolved by ApplyDefaults — the min_complexity pattern).
+	if cfg.AnswerPresentation.MinChars < 0 || cfg.AnswerPresentation.MinChars > AnswerPresentationMinCharsMax {
+		return fmt.Errorf(
+			"answer_presentation.min_chars %d is not valid; must be within [0, %d] (0 = use the default)",
+			cfg.AnswerPresentation.MinChars, AnswerPresentationMinCharsMax,
 		)
 	}
 

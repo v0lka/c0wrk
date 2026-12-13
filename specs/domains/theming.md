@@ -207,6 +207,36 @@ style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src
 …` — even a hypothetical future sanitizer bypass cannot turn an injected
 stylesheet into a network request.
 
+Since ADR-154 (the answer-presentation artifact surface), that backstop is
+**path-aware**: the middleware stamps `core/csp.PolicyForPath`, so responses
+under `/c0wrk-artifact/` (the deterministic artifact route,
+`desktop/artifact_route.go`) carry the artifact policy —
+`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`
+— the no-egress policy for OUR wrapper plus a lint-verified fragment, where
+inline script is the point and `connect-src 'none'` keeps every outbound
+channel closed (the wrapper duplicates it as a `<meta>`, so webviews where
+scheme-response headers do not reach the CSP machinery still enforce it
+in-document). The global policy itself flipped exactly one directive:
+`frame-src 'none'` → `'self'` for the presenter's sandboxed artifact frame —
+the app's only iframe; every other directive is byte-identical (pinned by
+`core/csp` tests against the pre-flip policy).
+
+The artifact wrapper inlines the **active theme's CSS variables** — the frame
+is origin-opaque and cannot read the app's stylesheet, and its CSP admits
+inline styles only. `backend.ArtifactThemeCSS` resolves the theme id the
+iframe `src` carries: the built-ins pick a Go-side copy of the
+`frontend/src/index.css` token set (dark `@theme` / light override) —
+drift-pinned by `TestArtifactPalettesMatchFrontendTokens`, which parses the
+CSS source and fails on any token divergence — and a custom slug re-sanitizes
+`~/.c0wrk/themes/<slug>.css` on read (the `ListThemes` defense-in-depth
+discipline). One extra guard is specific to this path: the sanitized output
+is rejected when it contains `<` — the main webview injects theme CSS via
+textContent (where `<` is inert), but the artifact wrapper COMPOSES a
+document string, and a `</style>` inside a quoted CSS value must never break
+out of the wrapper's `<style>` element. Any resolution failure fails soft to
+the built-in dark base: theming never fails a route response. See
+[answer-presentation.md](answer-presentation.md) (Artifact Serving Model).
+
 ### Slug / identity
 
 - The theme ID is derived from the **source filename**: base name without extension, lowercased, restricted to `[a-z0-9-]` with runs of disallowed characters collapsed to single hyphens and edge hyphens trimmed; the result must be non-empty. `My Cool Theme.css` imports as `my-cool-theme.css`, ID `my-cool-theme`.

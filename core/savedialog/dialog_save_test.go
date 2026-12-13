@@ -209,3 +209,126 @@ func TestResolveZipWritePath(t *testing.T) {
 		}
 	})
 }
+
+// TestArtifactExtension verifies the format-token → extension mapping and
+// its fail-closed default: the token crosses the renderer boundary, so the
+// binding re-validates it.
+func TestArtifactExtension(t *testing.T) {
+	tests := []struct {
+		name    string
+		format  string
+		want    string
+		wantErr bool
+	}{
+		{name: "text", format: "text", want: ".txt"},
+		{name: "json", format: "json", want: ".json"},
+		{name: "empty", format: "", wantErr: true},
+		{name: "unknown", format: "yaml", wantErr: true},
+		{name: "case-sensitive", format: "JSON", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ArtifactExtension(tt.format)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("ArtifactExtension(%q) = %q, want an error", tt.format, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ArtifactExtension(%q): %v", tt.format, err)
+			}
+			if got != tt.want {
+				t.Errorf("ArtifactExtension(%q) = %q, want %q", tt.format, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestResolveArtifactWritePath verifies the .txt/.json normalization plus
+// the shared fail-closed overwrite guard, for both export formats.
+func TestResolveArtifactWritePath(t *testing.T) {
+	dir := t.TempDir()
+
+	existingJSON := filepath.Join(dir, "table.json")
+	if err := os.WriteFile(existingJSON, []byte("original"), 0o600); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	existingMdTxt := filepath.Join(dir, "notes.md.txt")
+	if err := os.WriteFile(existingMdTxt, []byte("original"), 0o600); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+
+	t.Run("verbatim .json name passes through even when it exists", func(t *testing.T) {
+		got, err := ResolveArtifactWritePath(existingJSON, ".json")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != existingJSON {
+			t.Errorf("got %q, want %q", got, existingJSON)
+		}
+	})
+
+	t.Run("uppercase .JSON suffix is recognized", func(t *testing.T) {
+		in := filepath.Join(dir, "TABLE.JSON")
+		got, err := ResolveArtifactWritePath(in, ".json")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != in {
+			t.Errorf("got %q, want %q (case-insensitive suffix must not re-append)", got, in)
+		}
+	})
+
+	t.Run("extensionless name normalizes to a free .txt path", func(t *testing.T) {
+		want := filepath.Join(dir, "fresh.txt")
+		got, err := ResolveArtifactWritePath(filepath.Join(dir, "fresh"), ".txt")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("json-normalized .txt target appends .json", func(t *testing.T) {
+		want := filepath.Join(dir, "data.txt.json")
+		got, err := ResolveArtifactWritePath(filepath.Join(dir, "data.txt"), ".json")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("existing normalized target fails closed and stays untouched", func(t *testing.T) {
+		if _, err := ResolveArtifactWritePath(filepath.Join(dir, "table"), ".json"); err == nil {
+			t.Fatal("expected an error when the .json-normalized target exists")
+		}
+		data, err := os.ReadFile(existingJSON)
+		if err != nil {
+			t.Fatalf("read back: %v", err)
+		}
+		if string(data) != "original" {
+			t.Errorf("existing file was modified: %q", data)
+		}
+	})
+
+	t.Run("txt: other extension with existing normalized target fails closed", func(t *testing.T) {
+		// "notes.md" normalizes to the existing "notes.md.txt" — the
+		// confirmed name differs from the written one, so the write must
+		// refuse instead of landing on the existing file silently.
+		if _, err := ResolveArtifactWritePath(filepath.Join(dir, "notes.md"), ".txt"); err == nil {
+			t.Fatal("expected an error when the .txt-normalized target exists")
+		}
+		data, err := os.ReadFile(existingMdTxt)
+		if err != nil {
+			t.Fatalf("read back: %v", err)
+		}
+		if string(data) != "original" {
+			t.Errorf("existing file was modified: %q", data)
+		}
+	})
+}

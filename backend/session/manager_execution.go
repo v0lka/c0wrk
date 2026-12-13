@@ -2706,6 +2706,15 @@ func (m *Manager) emitTaskComplete(sessionID string, result *core.HandleResult, 
 		m.maybeSpawnPromptSuggestions(sessionID, result)
 	}
 
+	// Answer presentation (ADR-154): one fail-open reformatting pass after a
+	// full or partial finish, on its own tracked background goroutine. The
+	// outcome gate reads the same TYPED status with the same Cancelled/
+	// Paused exclusion; the deterministic pre-gate and the effective feature
+	// gate are checked inside the spawn (a skip costs zero LLM calls).
+	if answerPresentOutcomeTriggers(result) {
+		m.maybeSpawnAnswerPresentation(sessionID, result)
+	}
+
 	// A successful completion is final — never offer a resume: warn if the
 	// just-completed row still reads unfinished (warnIfCompletionDidNotPersist)
 	// and cancel stale orphan rows (sweepStaleUnfinishedTasks). See

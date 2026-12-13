@@ -107,6 +107,16 @@ type PromptSuggestionsData struct {
 	Suggestions []core.PromptSuggestion `json:"suggestions"`
 }
 
+// AnswerPresentationData carries the FULL persisted presentation row
+// (ADR-154): the event is the notification, never the render source — the
+// frontend refetches through GetAnswerPresentation instead of applying the
+// payload. Presentation is nil only for a malformed emission; every real
+// emission follows a successful save.
+type AnswerPresentationData struct {
+	SessionID    string                    `json:"session_id"`
+	Presentation *AnswerPresentationRecord `json:"presentation"`
+}
+
 // TaskFailedResumableData is the payload for "task_failed_resumable" events;
 // TaskID lets the persisted banner message be resolved on resume/cancel.
 type TaskFailedResumableData struct {

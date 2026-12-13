@@ -14,6 +14,8 @@ import { AssistantMessage } from './AssistantMessage'
 import { ActivityIndicator } from './ActivityIndicator'
 import { ChatScrollManager } from './ChatScrollManager'
 import { ChatMessageRenderer, CompactErrorFallback } from './ChatMessageRenderer'
+import { AnswerPresentationTargetContext } from './AnswerPresentationTargetContext'
+import { useAnswerPresentationsSync } from '@/hooks/useAnswerPresentationsSync'
 import { ChatHoverRegion } from './ChatHoverRegion'
 import { ExecutionPanels } from './ExecutionPanels'
 import { BlackboardPanel } from './BlackboardPanel'
@@ -164,6 +166,27 @@ export function ChatArea() {
   const searchVisible = inputMode === 'search'
   const searchRenderState = searchVisible ? searchHighlight : EMPTY_SEARCH_RENDER_STATE
 
+  // The answer-presentation surface (ADR-154): refetch triggers live in
+  // useAnswerPresentationsSync (session switch, the session-scoped
+  // answer_presentation event, the once gate read, and the final-message
+  // identity change — see the hook); the target context tells the FINAL
+  // assistant message card (the last top-level assistant item — the newest
+  // finished task's answer, which the store's latest row belongs to) that it
+  // owns the presentation. Nested renders and tooltip previews never match
+  // it (see AnswerPresentationTargetContext).
+  const finalAssistantId = useMemo(() => {
+    for (let i = displayItems.length - 1; i >= 0; i--) {
+      const it = displayItems[i]
+      if (it?.kind === 'assistant') return it.message.id
+    }
+    return null
+  }, [displayItems])
+  useAnswerPresentationsSync(activeSessionId, finalAssistantId)
+  const presentationTarget = useMemo(
+    () => ({ sessionId: activeSessionId, finalAssistantId }),
+    [activeSessionId, finalAssistantId],
+  )
+
   if (!activeSessionId) {
     return <ChatAreaPlaceholder sessionId={null} historyInFlight={false} inputMode={inputMode} isArchived={false} />
   }
@@ -193,13 +216,15 @@ export function ChatArea() {
           <div className="relative flex flex-1 flex-col min-h-0 bg-background">
             <ChatScrollManager key={activeSessionId} sessionId={activeSessionId} messages={messages} streamingText={streamingText} scrollRef={scrollRef}>
               <ChatHoverRegion className="p-4 space-y-4 min-w-0">
-                <ChatMessageRenderer
-                  items={displayItems}
-                  stickyUserMessages
-                  lastTurnActive={isTaskActive}
-                  trailingContent={trailingContent}
-                  trailingFooter={<ActivityIndicator />}
-                />
+                <AnswerPresentationTargetContext.Provider value={presentationTarget}>
+                  <ChatMessageRenderer
+                    items={displayItems}
+                    stickyUserMessages
+                    lastTurnActive={isTaskActive}
+                    trailingContent={trailingContent}
+                    trailingFooter={<ActivityIndicator />}
+                  />
+                </AnswerPresentationTargetContext.Provider>
               </ChatHoverRegion>
             </ChatScrollManager>
             <ErrorBoundary fallback={<div className="text-xs text-destructive p-2">Panel error</div>}>

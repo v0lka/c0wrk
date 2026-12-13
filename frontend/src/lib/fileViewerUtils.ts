@@ -113,6 +113,13 @@ export function fileNameFromPath(path: string): string {
     const slug = path.slice('c0wrk:paper:'.length)
     return slug || 'Paper'
   }
+  // Answer presentation tab: "c0wrk:answer:<task_id>" → "Answer" (the task id
+  // is a correlation key, not display text — ANSWER_TAB_PREFIX in
+  // stores/answerPresentationsStore; the literal is inlined here so this lib
+  // stays free of store imports, the c0wrk:graph precedent).
+  if (path.startsWith('c0wrk:answer:')) {
+    return 'Answer'
+  }
   // History viewer tab: "c0wrk:graph" → "Git History" (GIT_GRAPH_TAB_PATH
   // in stores/gitPanelStore; the literal is inlined here so this lib stays
   // free of store imports).

@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware'
 import type { HunkDiffInfo } from '@/types/models'
 import { RESEARCH_TAB_PATH } from '@/stores/researchStore'
 import { PAPER_TAB_PREFIX } from '@/stores/paperStore'
+import { answerTabPath } from '@/stores/answerPresentationsStore'
 import { getUiZoomFactor } from '@/stores/uiScaleStore'
 
 // --- State types ---
@@ -84,6 +85,7 @@ interface FileViewerActions {
   openVirtualFile: (path: string, language?: string) => void
   openResearch: () => void
   openPaper: (slug: string) => void
+  openAnswer: (taskId: string) => void
   closeFile: (path: string) => void
   closeOthersFiles: (keepPath: string) => void
   setActiveFile: (path: string) => void
@@ -226,6 +228,16 @@ export const useFileViewerStore = create<FileViewerState & FileViewerActions>()(
       // component for the prefix instead of a code viewer.
       openPaper: (slug) => {
         get().openVirtualFile(`${PAPER_TAB_PREFIX}${slug}`)
+      },
+
+      // Open a task's answer presentation as a synthetic pseudo-path carrying
+      // the task id (`c0wrk:answer:<task_id>` — see ANSWER_TAB_PREFIX, the
+      // c0wrk:graph openVirtualFile pattern). The tab is virtual (never
+      // persisted), and FileViewerContent renders the AnswerArtifactTab
+      // component for the prefix instead of a code viewer — chat and artifact
+      // visible side by side (the «Развернуть во вьюере» card action).
+      openAnswer: (taskId) => {
+        get().openVirtualFile(answerTabPath(taskId))
       },
 
       closeFile: (path) => set((s) => {

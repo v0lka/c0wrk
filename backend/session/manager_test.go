@@ -2588,6 +2588,18 @@ func (m *mockSessionStoreForRestore) ListPromptSuggestions(_ context.Context, _ 
 func (m *mockSessionStoreForRestore) SetPromptSuggestionStatus(_ context.Context, _, _ string) error {
 	return nil
 }
+
+func (m *mockSessionStoreForRestore) SaveAnswerPresentation(_ context.Context, _ string, p core.AnswerPresentation) (*AnswerPresentationRecord, error) {
+	rec := newAnswerPresentationRecord("", p, time.Time{})
+	return rec, nil
+}
+
+func (m *mockSessionStoreForRestore) LoadLatestAnswerPresentation(_ context.Context, _ string) (*AnswerPresentationRecord, error) {
+	return nil, nil
+}
+func (m *mockSessionStoreForRestore) LoadAnswerPresentationByTask(_ context.Context, _ string) (*AnswerPresentationRecord, error) {
+	return nil, nil
+}
 func (m *mockSessionStoreForRestore) Close() error { return nil }
 
 // restoreTestManager creates a Manager pre-wired with a mock session store and
