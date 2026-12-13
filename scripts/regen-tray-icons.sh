@@ -27,9 +27,9 @@ SVG_PATH="$ROOT/build/tray-glyph.svg"
 OUT_DIR="$ROOT/desktop/icon"
 
 # Canvas geometry: 64px page, glyph rasterized at 52px offset by 6px — the
-# glyph fills ~77% of the canvas (macOS menu-bar guidance) and leaves the
-# bottom-left corner transparent for the runtime status dot composed by
-# desktop/tray_icon.go.
+# glyph fills ~77% of the canvas (macOS menu-bar guidance); the circle disk
+# stays solid ink so the runtime status fill composed by
+# desktop/tray_icon.go can repaint the app icon's fill zone over it.
 readonly SIZE=64
 readonly GLYPH=52
 readonly OFFSET=6

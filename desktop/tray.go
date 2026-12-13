@@ -99,7 +99,7 @@ type trayController interface {
 	// later Mount a plain Show). Idempotent.
 	Unmount()
 	// Apply swaps in the full menu (structural rebuild — the row set changes
-	// with session state) and pushes the composed icon for the status dot.
+	// with session state) and pushes the composed icon for the status fill.
 	Apply(model trayMenuModel, dot trayDotStatus, hooks trayMenuHooks) error
 	// ReconcileAfterLaunch runs once the Wails loop is pumping. VESTIGIAL
 	// today — a no-op on every platform: the Accessory-policy promotion it
@@ -222,7 +222,7 @@ func (c *systrayController) Unmount() {
 }
 
 // Apply rebuilds the whole menu (strategy C of the tray spike — the row set
-// is structural state) and re-composes the icon with the status dot. The
+// is structural state) and re-composes the icon with the status fill. The
 // gogpu API swallows per-call errors, so Apply reports none; composition
 // failures (an unknown variant — impossible with the constants) degrade to
 // keeping the previous icon with a Warn.
@@ -253,7 +253,7 @@ func (c *systrayController) Destroy() {
 // constructor.
 //
 // The icon strategy per platform (base glyphs from desktop/tray_icon.go):
-//   - darwin: a NON-template icon (the status dot must keep its color; a
+//   - darwin: a NON-template icon (the status fill must keep its color; a
 //     template image is rendered as a monochrome mask) whose dark/light
 //     variant follows the menu bar's effective appearance, re-read on every
 //     Apply — a mid-session theme flip heals on the next refresh (≤ the
