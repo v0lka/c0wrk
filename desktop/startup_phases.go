@@ -823,6 +823,20 @@ func (a *App) buildFrontendAPI(
 	// FrontendAPIConfig seam before Init so it can never race a toggle RPC —
 	// see specs/domains/web-access.md.
 	cfg.OnExperimentalChanged = a.webAccessService.ApplyExperimental
+	// Tray-settings live-apply hook: the minimize_to_tray flip (Settings →
+	// SetMinimizeToTray RPC) rides the same FrontendAPIConfig seam, and the
+	// App's live mirror is seeded from the same state file the RPCs read —
+	// fail-soft, so a corrupt window_state.json cannot block startup.
+	cfg.OnMinimizeToTrayChanged = a.applyMinimizeToTray
+	// Crash-loop guard notice pull seam (GetTrayCrashGuardNotice): the
+	// provider reads the atomic initTrayRuntime stores, so the frontend can
+	// re-read the notice after the webview subscribes — the mid-Startup
+	// emit alone races the subscription (Wails drops pre-subscription
+	// events; the toolSplashTotal drop class).
+	cfg.TrayCrashGuardNoticeProvider = func() *backend.TrayCrashGuardNotice {
+		return a.trayCrashGuardNotice.Load()
+	}
+	a.seedMinimizeToTray(cfg.AgentDir)
 	a.frontendAPI().Lifecycle().Init(cfg)
 	// The desktop's own handle on the live config + path: the web-access
 	// control RPCs (ADR-101) flip and persist the desktop-owned section

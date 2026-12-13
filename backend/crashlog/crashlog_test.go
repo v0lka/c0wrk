@@ -236,7 +236,9 @@ func TestReportUncleanShutdown_WarnsOnStashedMarker(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
 
-	ReportUncleanShutdown(log, dir)
+	if !ReportUncleanShutdown(log, dir) {
+		t.Fatal("dead-pid marker must report the previous run as crashed")
+	}
 
 	out := buf.String()
 	for _, want := range []string{
@@ -266,7 +268,9 @@ func TestReportUncleanShutdown_SoftensWhenPIDAlive(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
 
-	ReportUncleanShutdown(log, dir)
+	if ReportUncleanShutdown(log, dir) {
+		t.Fatal("live-pid marker must NOT report the previous run as crashed")
+	}
 
 	out := buf.String()
 	if !strings.Contains(out, "live process") {
@@ -285,7 +289,9 @@ func TestReportUncleanShutdown_SilentWhenClean(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
 
-	ReportUncleanShutdown(log, dir)
+	if ReportUncleanShutdown(log, dir) {
+		t.Fatal("no marker must not report a crash")
+	}
 
 	if buf.Len() != 0 {
 		t.Errorf("unexpected warning for clean previous shutdown: %s", buf.String())

@@ -266,9 +266,10 @@ func (a *App) Startup(ctx context.Context) {
 	log, sessionLogger = a.maybeReinitLogger(logLevel, sessionLogger, log, logDir)
 
 	// Crash forensics: report a surviving liveness marker now — after the
-	// logger reinit, so the warning lands in THIS run's session log. See
-	// specs/domains/crash-logging.md.
-	crashlog.ReportUncleanShutdown(log, logDir)
+	// logger reinit, so the warning lands in THIS run's session log. The
+	// verdict feeds the tray's crash-loop self-heal (initTrayRuntime).
+	// See specs/domains/crash-logging.md.
+	a.prevRunCrashed.Store(crashlog.ReportUncleanShutdown(log, logDir))
 
 	// ── GC memory soft limit (runtime.memory_soft_limit_mb) ──────────
 	// Set after config + logger re-init (the decision must land in the right
@@ -414,6 +415,18 @@ func (a *App) Startup(ctx context.Context) {
 		},
 	}, configLoadErrors, projStore, log, startTime)
 
+	// ── System tray (desktop/tray.go) ──────────────────────────────────
+	// The platform controller was built before wails.Run (main.go →
+	// InitTrayHost — probe-only on darwin, which creates its status item
+	// at Mount, on the AppKit main thread); here it gains its data/action
+	// seams, the emit-funnel observer, the vestigial no-op launch
+	// reconciliation (ReconcileAfterLaunch — see the trayController doc),
+	// and mounts if the persisted minimize_to_tray flag is on (or runs
+	// the crash-loop self-heal when the previous run crashed with it on).
+	// A missing controller (InitTrayHost never called — test fixtures)
+	// leaves the subsystem inert.
+	a.initTrayRuntime(projectMgr, log)
+
 	// Late-bind the per-root vector registry (ADR-081): the search closures
 	// resolve it at call time (session workspace root for agent calls,
 	// Git-panel focus for user search). See
@@ -544,6 +557,12 @@ func (a *App) Shutdown(ctx context.Context) {
 	// after this point are delivered synchronously.
 	a.stopEventBatcher()
 	shutdownStep("stopEventBatcher")
+
+	// Stop the tray (debounce + safety poll, then the native Remove — the
+	// shutdown-only teardown of the controller contract; a plain teardown
+	// on Linux/Windows).
+	a.stopTray()
+	shutdownStep("stopTray")
 
 	// Release notification service resources (see cleanupNotifications); safe
 	// when notifications were never initialized.

@@ -72,6 +72,7 @@ export const GENERAL_EXPERIMENTAL_UNIT: CorpusUnit = { id: 'general:experimental
 export const GENERAL_LOG_LEVEL_UNIT: CorpusUnit = { id: 'general:log-level', tab: 'general', title: 'Log Level', description: '' }
 export const GENERAL_SOUND_NOTIFICATIONS_UNIT: CorpusUnit = { id: 'general:sound-notifications', tab: 'general', title: 'Sound Notifications', description: 'Play a tone when a task finishes, needs your input, or fails' }
 export const GENERAL_SYSTEM_NOTIFICATIONS_UNIT: CorpusUnit = { id: 'general:system-notifications', tab: 'general', title: 'System Notifications', description: 'Show a system notification when a task finishes, needs your input, or fails' }
+export const GENERAL_TRAY_UNIT: CorpusUnit = { id: 'general:tray', tab: 'general', title: 'Minimize to Tray', description: 'Keep the app running in the system tray instead of exiting when the window closes' }
 export const GENERAL_PROMPT_SUGGESTIONS_UNIT: CorpusUnit = { id: 'general:prompt-suggestions', tab: 'general', title: 'Prompt Suggestions', description: 'Suggest follow-up prompts in the chat input after a task finishes' }
 export const GENERAL_SIDEBAR_RESEARCH_SPECS_UNIT: CorpusUnit = { id: 'general:sidebar-research-specs', tab: 'general', title: 'Sidebar Research & Specs', description: 'Show the Research sidebar tab and keep its seeded skills and agents. Show the Specs sidebar tab.' }
 export const GENERAL_SESSION_STATS_UNIT: CorpusUnit = { id: 'general:session-statistics', tab: 'general', title: 'Session Statistics', description: 'Show the per-run summary row under the chat', gates: { experimentalEnabled: true } }
@@ -101,6 +102,7 @@ export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
   GENERAL_LOG_LEVEL_UNIT,
   GENERAL_SOUND_NOTIFICATIONS_UNIT,
   GENERAL_SYSTEM_NOTIFICATIONS_UNIT,
+  GENERAL_TRAY_UNIT,
   GENERAL_PROMPT_SUGGESTIONS_UNIT,
   // The block renders two toggles and no prose of its own; the description
   // joins their descriptions verbatim so both halves stay searchable.

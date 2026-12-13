@@ -60,15 +60,27 @@ func (a *App) updateQuitPending() bool {
 // down: it emits app:exit_requested (with the active-session list) and
 // returns prevent=true; "quit anyway" calls ConfirmExit, so the regular
 // Shutdown path still runs.
+// With minimize_to_tray on and the tray live, a close gesture without an
+// explicit quit intent never reaches the guard: it hides the window instead
+// (hideToTrayOnClose) — the tray IS the window's resting place, and the
+// sessions keep running under the tray icon.
 // See specs/contracts/desktop-frontend.md (Close guard).
 func (a *App) ShouldPreventClose(_ context.Context) bool {
 	// Geometry must be snapshotted while the window is alive — this hook runs
 	// on every quit path before Wails destroys it (see captureWindowGeometry);
 	// on every pass, so a resize made under the open modal is still reflected.
+	// A hide-to-tray pass is no exception: the geometry must survive the hide
+	// the same way it survives an interception.
 	a.captureWindowGeometry()
 
 	if a.exitConfirmed.Load() {
 		return false
+	}
+
+	if a.hideToTrayOnClose() {
+		a.log().Info("close hidden to tray: minimize_to_tray on and the tray is live")
+		a.hideWindow()
+		return true
 	}
 
 	active := a.lookupActiveSessions()
@@ -84,11 +96,64 @@ func (a *App) ShouldPreventClose(_ context.Context) bool {
 	if a.wailsCtx() != nil {
 		a.showWindow(a.wailsCtx())
 	}
-	a.emit(EventAppExitRequested, exitGuardPayload{
+	// The emit rides a goroutine: this hook runs on the AppKit main thread
+	// (every quit gesture funnels through the window/NSApp delegates), and a
+	// runtime entry from that thread double-releases ExecJS's script
+	// NSString on wails v2.16 (wails#6214). The modal render is async in the
+	// webview anyway, so the hop changes no consumer.
+	go a.emit(EventAppExitRequested, exitGuardPayload{
 		Sessions:      active,
 		UpdatePending: a.updateQuitPending(),
 	})
 	return true
+}
+
+// hideToTrayOnClose decides whether THIS close pass is the minimize-to-tray
+// hide gesture: the minimize_to_tray setting on, the tray icon actually live
+// (mounted — a host unavailable at mount time leaves the manager unmounted
+// and the guard's today-behavior intact), and no explicit quit intent on the
+// pass. The intent markers: exitConfirmed (already handled above — the
+// webview-GPU fallback and ConfirmExit arm it), the updater's updateQuitAt
+// (that quit must complete a self-update restart), and the tray Exit
+// one-shot (consumed here).
+//
+// OS-level quits (Cmd+Q, dock Quit) cannot be told apart from the window
+// close button inside OnBeforeClose: the tray spike verified all five quit
+// gestures (close button, performClose, Cmd+Q, [NSApp terminate:],
+// runtime.Quit) funnel into this one hook with no distinguishing marker —
+// so they take the documented fallback and hide too. While minimize_to_tray
+// is on, the tray's Exit item is the quit surface, and any tray click (or
+// the second-instance relay) reveals the hidden window again. No live Wails
+// context: not a hide pass (nothing to hide, and no tray can be mounted
+// without one).
+func (a *App) hideToTrayOnClose() bool {
+	if !a.minimizeToTray.Load() || a.wailsCtx() == nil {
+		return false
+	}
+	if a.trayExitIntent.Swap(false) || a.updateQuitPending() {
+		return false
+	}
+	mgr := a.trayMgr.Load()
+	return mgr != nil && mgr.isMounted()
+}
+
+// hideWindow conceals the main window — the minimize-to-tray close outcome:
+// plain WindowHide, no confirmation modal, no app:exit_requested, no quit
+// (the guard returns prevent=true right after). Every reveal path — the
+// tray's Open item and session rows, the second-instance relay, the
+// notification clicks — goes through showWindow. On darwin the dock tile
+// drops with the window (after it: the Accessory flip strips the menu bar,
+// which must not happen while the window is still on screen) and every
+// reveal restores it — see specs/domains/tray.md (dock tile).
+func (a *App) hideWindow() {
+	ctx := a.wailsCtx()
+	if a.windowHideFn != nil {
+		a.windowHideFn(ctx)
+		a.hideDockIcon()
+		return
+	}
+	wailsRuntime.WindowHide(ctx)
+	a.hideDockIcon()
 }
 
 // lookupActiveSessions returns the sessions with live background work for the

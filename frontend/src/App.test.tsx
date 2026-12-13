@@ -12,7 +12,7 @@
 // duplicate the listeners.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { StrictMode, act } from 'react'
+import { StrictMode, act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 // Mutable session id so a test can mount the App with no active session.
@@ -62,9 +62,25 @@ const splashProbe = vi.hoisted(() => ({
   renders: [] as Array<{ tools: readonly unknown[]; toolsTotal: number | undefined }>,
 }))
 
+// The tray crash-loop guard notice the App pulls on mount and on
+// backend:ready (GetTrayCrashGuardNotice): each test plants what the
+// backend would answer — null is the clean-run steady state. `calls`
+// counts the pulls so the tests can assert the pull actually ran (an
+// emit-only delivery would leave it at zero).
+const trayNotice = vi.hoisted(() => ({
+  current: null as null | { id: string; message: string; error_code: string },
+  calls: 0,
+}))
+
 // --- child components: stubbed (never rendered in the splash phase anyway) ---
 vi.mock('@/components/layout/AppLayout', () => ({ AppLayout: () => null }))
-vi.mock('@/components/ui/tooltip', () => ({ TooltipProvider: () => null }))
+vi.mock('@/components/ui/tooltip', () => ({
+  // Renders children, unlike the other stubs: the MAIN phase's whole body
+  // (the runtime_error / startup error banners included) sits INSIDE
+  // TooltipProvider — a null stub would swallow it, and the banner tests
+  // below assert on that DOM.
+  TooltipProvider: ({ children }: { children: ReactNode }) => children,
+}))
 vi.mock('@/components/settings/SettingsModal', () => ({ SettingsModal: () => null }))
 vi.mock('@/components/chat/WorkDirsModal', () => ({ WorkDirsModal: () => null }))
 vi.mock('@/components/project/CreateProjectDialog', () => ({ CreateProjectDialog: () => null }))
@@ -126,6 +142,17 @@ vi.mock('@/api/projects', () => ({ listProjects: vi.fn().mockResolvedValue([]) }
 // recovery); each splash-recovery test plants the snapshot to return.
 vi.mock('@/api/toolmanager', () => ({
   getToolInstallStatus: vi.fn(() => Promise.resolve(toolInstallStatus.snapshot)),
+}))
+// The App mount (and its backend:ready retry) also pulls the tray
+// crash-loop guard notice — the raced-start recovery for the guard's
+// mid-Startup runtime_error emit. The closure reads the planted state at
+// call time so a test can flip the answer between the mount pull and the
+// backend:ready re-pull (exactly the startup race the pull exists for).
+vi.mock('@/api/tray', () => ({
+  getTrayCrashGuardNotice: vi.fn(() => {
+    trayNotice.calls++
+    return Promise.resolve(trayNotice.current)
+  }),
 }))
 // The App mount also fires two more RPC paths that must stay quiet here:
 // the theme-catalog refresh (App → themeStore.loadThemes → listThemes) and
@@ -305,6 +332,88 @@ describe('App — tool-install splash recovery (GetToolInstallStatus snapshot)',
     await act(async () => {
       resolveProjects()
     })
+
+    await unmount()
+  })
+})
+
+describe('App — tray crash-loop guard notice pull (GetTrayCrashGuardNotice)', () => {
+  const GUARD_MESSAGE =
+    'The previous c0wrk run crashed while the system tray was enabled. The tray has been turned off for this launch so the app can start — re-enable it in Settings → General.'
+
+  beforeEach(() => {
+    __resetSoundModule()
+    control.sessionId = null
+    trayNotice.current = null
+    trayNotice.calls = 0
+    runtimeEvents.reset()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    __resetSoundModule()
+    document.body.innerHTML = ''
+  })
+
+  it('surfaces the guard banner from the pull — the mid-Startup emit alone can be dropped by Wails before the webview subscribes', async () => {
+    trayNotice.current = { id: 'n-1', message: GUARD_MESSAGE, error_code: 'tray_crash_loop_guard' }
+
+    const unmount = await mountApp(null)
+
+    // The mount pull ran (StrictMode's double mount re-fires the effect —
+    // both pulls feed the same single banner slot, never two banners).
+    expect(trayNotice.calls).toBeGreaterThan(0)
+
+    // The banner renders in the main phase: drive the transition, and
+    // drain the pull's .then microtask INSIDE the act scope so the banner
+    // state update is applied (and act-wrapped) before the assertion.
+    await act(async () => {
+      runtimeEvents.emit('backend:ready')
+      await Promise.resolve()
+    })
+
+    expect(document.body.textContent).toContain(GUARD_MESSAGE)
+    // The backend:ready re-pull fired too (the one guaranteed retry).
+    expect(trayNotice.calls).toBeGreaterThan(1)
+
+    await unmount()
+  })
+
+  it('re-pulls on backend:ready when the mount pull predates the guard (Startup still running)', async () => {
+    // The mount-time answer is null — the mount RPC landed while Startup
+    // had not yet run initTrayRuntime. This is the drop-class case the
+    // pull exists for: the emit never arrived AND the first pull was
+    // early.
+    trayNotice.current = null
+
+    const unmount = await mountApp(null)
+
+    // Startup finishes: the guard stores the notice, THEN emits
+    // backend:ready — the retry pull is what surfaces the banner. The
+    // Promise.resolve drain lands the pull's .then (and its state update)
+    // inside the act scope, exactly as production microtasks would land.
+    trayNotice.current = { id: 'n-2', message: GUARD_MESSAGE, error_code: 'tray_crash_loop_guard' }
+    await act(async () => {
+      runtimeEvents.emit('backend:ready')
+      await Promise.resolve()
+    })
+
+    expect(document.body.textContent).toContain(GUARD_MESSAGE)
+
+    await unmount()
+  })
+
+  it('stays quiet when the guard did not fire (clean run)', async () => {
+    trayNotice.current = null
+
+    const unmount = await mountApp(null)
+    await act(async () => {
+      runtimeEvents.emit('backend:ready')
+      await Promise.resolve()
+    })
+
+    expect(document.body.textContent).not.toContain('previous c0wrk run crashed')
+    expect(trayNotice.calls).toBeGreaterThan(0)
 
     await unmount()
   })

@@ -33,6 +33,7 @@ func TestWebviewGpuWatchdogQuitBypassesCloseGuard(t *testing.T) {
 	if !f.app.ShouldPreventClose(context.Background()) {
 		t.Fatal("expected the guard to intercept a plain quit while a session is active")
 	}
+	f.waitForEmitted(t, 1)
 
 	w := &webviewGpuWatchdog{}
 	f.app.webviewGpuWatchdog = w
@@ -54,8 +55,8 @@ func TestWebviewGpuWatchdogQuitBypassesCloseGuard(t *testing.T) {
 	if f.app.ShouldPreventClose(context.Background()) {
 		t.Error("expected the fallback quit to pass the close guard")
 	}
-	if len(f.emitted) != 1 {
-		t.Errorf("expected no additional exit_requested events, got %v", f.emitted)
+	if got := len(f.emittedSnapshot()); got != 1 {
+		t.Errorf("expected no additional exit_requested events, got %v", f.emittedSnapshot())
 	}
 }
 

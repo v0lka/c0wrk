@@ -21,6 +21,7 @@ import { FontSettings } from './FontSettings'
 import { ProxySettings } from './ProxySettings'
 import { SoundSettings } from './SoundSettings'
 import { SystemNotificationSettings } from './SystemNotificationSettings'
+import { TraySettings } from './TraySettings'
 import { PromptSuggestionsSettings } from './PromptSuggestionsSettings'
 import { ResearchSpecsSettings } from './ResearchSpecsSettings'
 import { SessionStatsSettings } from './SessionStatsSettings'
@@ -397,6 +398,7 @@ export function SettingsModal() {
                     {matchesUnit('general:log-level') && <LogLevelSelector />}
                     {matchesUnit('general:sound-notifications') && <SoundSettings />}
                     {matchesUnit('general:system-notifications') && <SystemNotificationSettings />}
+                    {matchesUnit('general:tray') && <TraySettings />}
                     {matchesUnit('general:prompt-suggestions') && <PromptSuggestionsSettings />}
                     {matchesUnit('general:sidebar-research-specs') && <ResearchSpecsSettings />}
                     {/* Session Statistics is an experimental surface: rendered only

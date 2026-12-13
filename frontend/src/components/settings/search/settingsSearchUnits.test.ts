@@ -215,6 +215,18 @@ describe('corpus gates through searchUnits', () => {
     ])
   })
 
+  it('finds the tray unit by its keywords', () => {
+    // 'tray' / 'minimize' / 'exit' textually reach only the Minimize to Tray
+    // unit (the description's "exiting" carries the exit stem). The block is
+    // ungated — it renders on every host and transport — so the queries land
+    // on it under every flag combination, never on an empty tab.
+    for (const query of ['tray', 'minimize', 'exit']) {
+      expect(ids(searchUnits(query, SETTINGS_SEARCH_UNITS, ALL_ON))).toEqual(['general:tray'])
+    }
+    const matched = searchUnits('tray', SETTINGS_SEARCH_UNITS, EXPERIMENTAL_OFF)
+    expect(matchedTabs(SETTINGS_SEARCH_UNITS, matched)).toEqual(['general'])
+  })
+
   it('finds the proxy family and projects it onto the general tab', () => {
     // 'proxy' hits the three proxy titles and the Bypass List description;
     // the TLS Certificate Directory row carries neither the word nor prose

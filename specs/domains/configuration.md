@@ -181,7 +181,7 @@ The document's own surface, by top-level section. Each section's parameters and 
 | `session_artifacts` | [session-lifecycle.md](session-lifecycle.md) (Compressed Session Artifacts) |
 | `shutdown` | [crash-logging.md](crash-logging.md), [webview-gpu-policy.md](webview-gpu-policy.md) |
 
-Auxiliary operator stores live beside the document, each owned by its domain: `~/.c0wrk/model-profiles.yaml` ([model-profiles.md](model-profiles.md)), `~/.c0wrk/specs.yaml` plus `<workspace>/.c0wrk/specs.yaml` ([sdd-dsl.md](sdd-dsl.md)), `~/.c0wrk/update_state.json` ([updates.md](updates.md)), and the desktop state files (`window_state.json`, `dialog_state.json`, `webview_state.json`) owned by their desktop specs.
+Auxiliary operator stores live beside the document, each owned by its domain: `~/.c0wrk/model-profiles.yaml` ([model-profiles.md](model-profiles.md)), `~/.c0wrk/specs.yaml` plus `<workspace>/.c0wrk/specs.yaml` ([sdd-dsl.md](sdd-dsl.md)), `~/.c0wrk/update_state.json` ([updates.md](updates.md)), and the desktop state files owned by their desktop specs — `window_state.json` (window geometry plus the tray's `minimize_to_tray` flag, the state-file boundary of [ADR-153](../decisions/153-system-tray.md): a desktop window-close preference, deliberately not a config.yaml section; the load is fail-soft — a corrupt file resolves to the default-off flag — and every writer funnels through the `UpdateWindowState` read-modify-write so a geometry persist can never reset the flag; see [tray.md](tray.md)), `dialog_state.json`, and `webview_state.json` ([webview-gpu-policy.md](webview-gpu-policy.md)).
 
 `config.example.yaml` at the repository root is the operator-facing reference for every tunable.
 

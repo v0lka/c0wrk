@@ -273,6 +273,10 @@ export function GetToolInstallStatus():Promise<backend.ToolInstallStatusDTO>;
 
 export function GetToolList():Promise<Array<backend.ToolInfo>>;
 
+export function GetTrayCrashGuardNotice():Promise<backend.TrayCrashGuardNotice>;
+
+export function GetTraySettings():Promise<backend.TraySettings>;
+
 export function GetTrustedGitRepos():Promise<Array<string>>;
 
 export function GetUpdateSettings():Promise<backend.UpdateSettings>;
@@ -290,6 +294,8 @@ export function HasDefaultModel():Promise<boolean>;
 export function ImportSessionArchive(arg1:string,arg2:string,arg3:sessionexport.Options):Promise<backend.SessionImportResult>;
 
 export function InitNotifications():Promise<void>;
+
+export function InitTrayHost():Promise<void>;
 
 export function InspectSessionArchive(arg1:string):Promise<backend.SessionArchiveInspect>;
 
@@ -462,6 +468,8 @@ export function SetGitPanelFocus(arg1:string):Promise<void>;
 export function SetHypothesisPinned(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<void>;
 
 export function SetLogLevel(arg1:string):Promise<void>;
+
+export function SetMinimizeToTray(arg1:boolean):Promise<backend.TraySettings>;
 
 export function SetModelConfig(arg1:string,arg2:backend.ModelConfigRequest):Promise<void>;
 
