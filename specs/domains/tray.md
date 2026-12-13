@@ -9,8 +9,9 @@ The native menu-bar/taskbar tray icon: a window-close alternative ("minimize to 
 - `desktop/tray.go` — the controller seam (`trayController`), the production `systrayController` (gogpu) and the not-alive `failedTrayController`, the `trayManager` (flag state, refresh debounce, safety poll, click routing), the `trayDeps` injection surface, and the App seams (`InitTrayHost`, `initTrayRuntime`, `applyMinimizeToTray`, `stopTray`, `trayQuit`, `pendingHITLSessions`)
 - `desktop/tray_status.go` — the pure derivation: `deriveTraySessionStatus` / `isLiveTraySession` / `buildTrayLiveRows` / `sortTrayLiveRows` / `aggregateTrayBadgeFlags` / `trayBadgeDot` / `buildTrayMenuModel` — the Go double of `frontend/src/lib/activeSessions.ts`
 - `desktop/tray_icon.go` — the icon composer: embedded monochrome glyphs + the runtime status dot (`composeTrayIconPNG`)
-- `desktop/icon/tray-dark.png`, `desktop/icon/tray-light.png`, `desktop/icon/tray-template.png` — the 64×64 assets rasterized from `build/appicon.svg`
-- `scripts/regen-tray-icons.sh` — deterministic asset regeneration (rsvg-convert; palette colors fail loud)
+- `build/tray-glyph.svg` — the tray glyph source: a monochrome, gap-separated echo of the app icon (a rounded-square plate with the triangle and the circle as separate figures, each outlined by a transparent gap ring), carrying exactly one placeholder fill color
+- `desktop/icon/tray-dark.png`, `desktop/icon/tray-light.png`, `desktop/icon/tray-template.png` — the 64×64 assets rasterized from `build/tray-glyph.svg`
+- `scripts/regen-tray-icons.sh` — deterministic asset regeneration (rsvg-convert; any hex color beyond the placeholder fails loud)
 - `desktop/tray_darwin.go` — `trayOnMain` (AppKit main-thread dispatch), the host probe, the appearance read, the activation-policy reset
 - `desktop/tray_other.go` — non-darwin: inline `trayOnMain`, the Linux session-bus host probe
 - `backend/frontend_api_tray.go` — the Settings RPCs `GetTraySettings` / `SetMinimizeToTray` and the `TraySettings` wire shape
@@ -119,7 +120,7 @@ Two refresh triggers:
 
 ### Icons and the status dot
 
-The base glyphs are three monochrome 64×64 PNGs (dark `#1F242A` for a light OS theme, light `#B3BBC7` for a dark OS theme, and the black template variant) rasterized from `build/appicon.svg` with the glyph leaving the bottom-left corner transparent. `composeTrayIconPNG(variant, dot)` composes the dot over that corner in pure Go (`image/draw`, stateless, embedded bytes never mutated) and returns PNG bytes.
+The base glyphs are three monochrome 64×64 PNGs (dark `#1F242A` for a light OS theme, light `#B3BBC7` for a dark OS theme, and the black template variant) rasterized from `build/tray-glyph.svg` — a dedicated single-color source, NOT the color app icon. The glyph is a rounded-square plate carrying the triangle (top-left) and the circle (bottom-right) as separate figures: a transparent gap ring is cut around each, so the three shapes stay distinguishable even though the whole glyph is one color (the separation lives in the alpha mask, never in a second color). The glyph leaves the bottom-left corner transparent. `composeTrayIconPNG(variant, dot)` composes the dot over that corner in pure Go (`image/draw`, stateless, embedded bytes never mutated) and returns PNG bytes.
 
 The icon carries **one** status dot — the fold of the aggregate badge flags in the radar badge cluster's color order: error (red `#E45649`) > warning (yellow `#C18401`) > ok (green `#50A14F`) > idle/paused (gray `#696C77`) > no dot. The colors are the default light-theme semantic tokens, fixed (the tray renders on OS chrome whose theme the app cannot follow; the set reads on both light and dark menu bars). Unknown status values draw no dot (fail-soft).
 
@@ -242,7 +243,7 @@ The tray owns no `config.yaml` section. The single knob is the persisted `minimi
 - **A new menu action** — add a `trayMenuHooks` field, a row in `buildSystrayMenu`, and the routing closure in `trayManager.menuHooks`; the rebuild re-binds hooks automatically.
 - **A new data source for the rows** — add a `trayDeps` field (nil-tolerant by convention) and fold it in `refresh` / `buildTrayLiveRows`.
 - **A new status dot color** — extend `trayDotStatus` + `trayDotPalette` + the `trayBadgeDot` fold; the icon composer is status-generic.
-- **A new icon asset** — regenerate via `scripts/regen-tray-icons.sh` (requires librsvg; a changed `appicon.svg` palette needs the color added to the script's palette list — regeneration fails loud on unknown colors; `tray_icon_test.go` pins the asset contract so a drifted asset fails the build).
+- **A new icon asset** — regenerate via `scripts/regen-tray-icons.sh` (requires librsvg; edit `build/tray-glyph.svg`, keeping exactly its one placeholder fill — any other hex color fails the regeneration loud; `tray_icon_test.go` pins the asset contract, including the gap-separated shapes, so a drifted asset fails the build).
 - **Swapping the tray library** — implement `trayController`; everything above the seam (manager, status derivation, click routing, spec) is library-agnostic. The recorded fallback is energye/systray v1.0.3 ([ADR-153](../decisions/153-system-tray.md) Alternatives).
 
 ## Related Specs

@@ -151,6 +151,58 @@ func premultChannelDelta(c color.NRGBA, solid color.RGBA) int {
 	return maxDelta
 }
 
+// trayGlyphSamplePoints pins the gap-separated glyph geometry
+// (build/tray-glyph.svg, canvas px): opaque ink inside each of the three
+// bodies and fully transparent pixels in the gap rings that separate them.
+var trayGlyphSamplePoints = []struct {
+	x, y int
+	ink  bool // want fully opaque glyph ink
+	why  string
+}{
+	{22, 28, true, "triangle body"},
+	{42, 26, true, "square plate"},
+	{36, 46, true, "square plate"},
+	{48, 47, true, "circle body"},
+	{31, 26, false, "triangle-to-plate gap ring"},
+	{22, 40, false, "triangle base gap ring"},
+	{48, 37, false, "circle-to-plate gap ring"},
+	{41, 40, false, "circle-to-plate gap ring"},
+	{2, 2, false, "canvas margin"},
+	{13, 51, false, "status-dot zone"},
+}
+
+// TestTrayIconAssets_PinGapSeparatedShapes guards the shape separation of
+// the glyph: a single monochrome color must still read as a square plate
+// with a separate triangle and circle, because transparent gap rings
+// outline them (the separation lives in the alpha mask, never in a second
+// color). A regressed asset — the shapes merged back into one silhouette —
+// fails here even though the monochrome contract above still holds.
+func TestTrayIconAssets_PinGapSeparatedShapes(t *testing.T) {
+	for _, spec := range trayAssetSpecs {
+		t.Run(spec.name, func(t *testing.T) {
+			img, err := png.Decode(bytes.NewReader(spec.raw))
+			if err != nil {
+				t.Fatalf("decoding tray asset %s: %v", spec.name, err)
+			}
+			nrgba, ok := img.(*image.NRGBA)
+			if !ok {
+				t.Fatalf("tray asset %s: expected *image.NRGBA, got %T", spec.name, img)
+			}
+			for _, p := range trayGlyphSamplePoints {
+				a := nrgba.NRGBAAt(p.x, p.y).A
+				if p.ink && a != 0xFF {
+					t.Errorf("tray asset %s: %s pixel (%d,%d) has alpha %d, want fully opaque",
+						spec.name, p.why, p.x, p.y, a)
+				}
+				if !p.ink && a != 0 {
+					t.Errorf("tray asset %s: %s pixel (%d,%d) has alpha %d, want fully transparent",
+						spec.name, p.why, p.x, p.y, a)
+				}
+			}
+		})
+	}
+}
+
 // TestTrayDotGeometry_PinsBottomLeftCorner pins the dot layout: a bold dot
 // (≥25% of the side) inset into the bottom-left quadrant, fully inside the
 // square, with the pinned 64px values spelled out.
@@ -202,7 +254,9 @@ func TestComposeTrayIcon_DotPositionAndColors(t *testing.T) {
 		{X: cx, Y: cy - radius - 2},
 		{X: cx, Y: cy + radius + 2},
 	}
-	glyphSample := image.Point{X: 30, Y: 20}
+	// Solid plate interior of the gap-separated glyph (the sample points
+	// are pinned by TestTrayIconAssets_PinGapSeparatedShapes).
+	glyphSample := image.Point{X: 42, Y: 26}
 	for _, v := range []trayIconVariant{trayVariantDark, trayVariantLight, trayVariantTemplate} {
 		base := decodeTrayBase(t, v)
 		if c := base.NRGBAAt(glyphSample.X, glyphSample.Y); c.A != 0xFF {

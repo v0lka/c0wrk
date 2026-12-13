@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 52 52" fill="none">
+  <!--
+    Monochrome tray-glyph source for scripts/regen-tray-icons.sh — a
+    gap-separated echo of the app-icon composition: a rounded-square plate,
+    the triangle over its top-left, the circle over its bottom-right.
+
+    Unlike build/appicon.svg (the color app icon, NOT a tray source), every
+    shape here is the single placeholder fill #1F242A; the script replaces
+    it per variant, and any other hex color fails the regeneration. The
+    shapes are told apart by TRANSPARENT GAP RINGS, never by color: the
+    "gaps" mask cuts a 3-unit band around the triangle and the circle
+    (black band between the shape body and its dilation), so each figure
+    keeps a visible outline when the whole glyph is one color.
+
+    Geometry contract (52-unit space, rasterized at 52px on a 64px page at
+    offset 6 — see the script):
+      - the plate leaves the bottom-left corner clear: the runtime status
+        dot composed by desktop/tray_icon.go sits at canvas (13,51) r9,
+        i.e. glyph (7,45) r9, and stays transparent in the base asset;
+      - the triangle body is the path with stroke 4 (dilated 2); its gap
+        ring reaches stroke 10 (dilated 5);
+      - the circle body is r8; its gap ring reaches r11.
+  -->
+  <defs>
+    <mask id="gaps" maskUnits="userSpaceOnUse" x="0" y="0" width="52" height="52">
+      <rect x="0" y="0" width="52" height="52" fill="white"/>
+      <path d="M16 8 26 30 6 30Z" fill="black" stroke="black" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M16 8 26 30 6 30Z" fill="white" stroke="white" stroke-width="4" stroke-linejoin="round"/>
+      <circle cx="42" cy="41" r="11" fill="black"/>
+      <circle cx="42" cy="41" r="8" fill="white"/>
+    </mask>
+  </defs>
+  <g mask="url(#gaps)">
+    <rect x="14" y="12" width="34" height="34" rx="5.5" fill="#1F242A"/>
+    <path d="M16 8 26 30 6 30Z" fill="#1F242A" stroke="#1F242A" stroke-width="4" stroke-linejoin="round"/>
+    <circle cx="42" cy="41" r="8" fill="#1F242A"/>
+  </g>
+</svg>
