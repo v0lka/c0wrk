@@ -78,7 +78,7 @@ export const GENERAL_SIDEBAR_RESEARCH_SPECS_UNIT: CorpusUnit = { id: 'general:si
 export const GENERAL_SESSION_STATS_UNIT: CorpusUnit = { id: 'general:session-statistics', tab: 'general', title: 'Session Statistics', description: 'Show the per-run summary row under the chat', gates: { experimentalEnabled: true } }
 // Mirrors the modal's `{experimentalEnabled && <AnswerPresentationSettings />}` render guard —
 // the same master switch as the Session Statistics block.
-export const GENERAL_ANSWER_PRESENTATION_UNIT: CorpusUnit = { id: 'general:answer-presentation', tab: 'general', title: 'Answer Presentation', description: 'Reformat a finished answer into a sandboxed HTML artifact beside the original', gates: { experimentalEnabled: true } }
+export const GENERAL_ANSWER_PRESENTATION_UNIT: CorpusUnit = { id: 'general:answer-presentation', tab: 'general', title: 'Answer Presentation', description: 'Format a finished answer into a sandboxed HTML artifact opened in the viewer', gates: { experimentalEnabled: true } }
 // Mirrors WebviewGpuPolicySettings' `if (!isLinuxHost()) return null` render
 // guard — the block renders only on Linux hosts, so off Linux no query may
 // offer it (the modal would auto-switch to a General tab that stays empty).

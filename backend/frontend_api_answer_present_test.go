@@ -17,14 +17,15 @@ import (
 )
 
 // This file pins the RPC surface of the answer-presentation bridge
-// (ADR-154): the fail-open restore read (GetAnswerPresentation), the manual
-// trigger routed through the session manager (GenerateAnswerPresentation),
+// (ADR-154, amended by ADR-156): the fail-open restore read
+// (GetAnswerPresentations), the manual trigger routed through the session
+// manager (GenerateAnswerPresentation),
 // and the persist+apply toggle (SetAnswerPresentationEnabled) with its
 // no-op-on-unchanged, rollback-on-failure, and compound-experimental-gate
 // contracts.
 
 // apiAnswerCaller is a session.LLMAnswerPresentCaller double for the RPC
-// harness: it records inputs, can fail, and stamps the input's task id
+// harness: it records inputs, can fail, and stamps the input's answer id
 // host-side like the real builder.
 type apiAnswerCaller struct {
 	mu     sync.Mutex
@@ -51,7 +52,7 @@ func (c *apiAnswerCaller) GenerateAnswerPresentation(_ context.Context, in core.
 		return core.AnswerPresentation{}, err
 	}
 	return core.AnswerPresentation{
-		TaskID:              in.TaskID,
+		AnswerID:            in.AnswerID,
 		Category:            core.AnswerCategoryStatusReport,
 		Status:              core.AnswerStatusGenerated,
 		HTML:                "<p>report</p>",
@@ -159,20 +160,17 @@ func (h *answerPresentAPIHarness) recordEvent(e session.Event) {
 	h.events = append(h.events, e)
 }
 
-// mustTask persists a completed task with its final output and returns its id.
-func (h *answerPresentAPIHarness) mustTask(t *testing.T, id, output string) {
+// mustAnswer persists one final assistant answer carrying answerID.
+func (h *answerPresentAPIHarness) mustAnswer(t *testing.T, answerID, output string) {
 	t.Helper()
-	if err := h.store.SaveTask(context.Background(), session.TaskRecord{
-		ID:              id,
-		SessionID:       "ans-api-session",
-		OriginalRequest: "present this",
-		Status:          "in_progress",
-		CreatedAt:       time.Now().UTC(),
+	if err := h.store.SaveMessage(context.Background(), session.ChatMessage{
+		SessionID: "ans-api-session",
+		Role:      "assistant",
+		Content:   output,
+		AnswerID:  answerID,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
-		t.Fatalf("SaveTask(%q): %v", id, err)
-	}
-	if err := h.store.CompleteTask(context.Background(), id, output, 1); err != nil {
-		t.Fatalf("CompleteTask(%q): %v", id, err)
+		t.Fatalf("SaveMessage(%q): %v", answerID, err)
 	}
 }
 
@@ -198,6 +196,26 @@ func wirePresentationObj(t *testing.T, v any) map[string]any {
 		t.Fatalf("the wire payload %s carries no presentation object", raw)
 	}
 	return env.Presentation
+}
+
+// wireFirstPresentation extracts the first row of a list response's wire
+// payload (GetAnswerPresentations carries rows in `presentations`).
+func wireFirstPresentation(t *testing.T, v any) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal the wire payload: %v", err)
+	}
+	var env struct {
+		Presentations []map[string]any `json:"presentations"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("unmarshal the wire payload %s: %v", raw, err)
+	}
+	if len(env.Presentations) == 0 {
+		t.Fatalf("the wire payload %s carries no presentation object", raw)
+	}
+	return env.Presentations[0]
 }
 
 // assertWireSecondaryCategories pins the flat wire key: present as an array
@@ -267,133 +285,120 @@ func assertAPIRowSecondaries(t *testing.T, got []core.AnswerCategoryAssignment) 
 	}
 }
 
-// TestGetAnswerPresentation_ReturnsLatestRow pins the restore read: the
-// session's LATEST row wins, and the row's secondary category set rides the
-// RPC response — nil (the canonical JSON null) for a pass without the
-// SECONDARY marker, the full set verbatim (typed and on the flat wire) for
-// one with it.
-func TestGetAnswerPresentation_ReturnsLatestRow(t *testing.T) {
+// TestGetAnswerPresentations_ReturnsAllRows pins the restore read: the
+// session's rows come back newest-first, one per final answer, and the
+// row's secondary category set rides the RPC response — nil (the canonical
+// JSON null) for a pass without the SECONDARY marker, the full set verbatim
+// (typed and on the flat wire) for one with it.
+func TestGetAnswerPresentations_ReturnsAllRows(t *testing.T) {
 	h := newAnswerPresentAPIHarness(t)
 
-	if got := h.f.GetAnswerPresentation("ans-api-session"); got.Presentation != nil {
-		t.Fatalf("Presentation before any save = %+v, want nil", got.Presentation)
+	if got := h.f.GetAnswerPresentations("ans-api-session"); len(got.Presentations) != 0 {
+		t.Fatalf("Presentations before any save = %+v, want empty", got.Presentations)
 	}
 
 	older, err := h.store.SaveAnswerPresentation(context.Background(), "ans-api-session", core.AnswerPresentation{
-		TaskID: "task-older", Category: core.AnswerCategoryPlan, Status: core.AnswerStatusGenerated, HTML: "<p>old</p>", Language: "ru",
+		AnswerID: "answer-older", Category: core.AnswerCategoryPlan, Status: core.AnswerStatusGenerated, HTML: "<p>old</p>", Language: "ru",
 	})
 	if err != nil {
 		t.Fatalf("SaveAnswerPresentation: %v", err)
 	}
 
-	// While the older row is the latest, its absent secondaries read as the
-	// canonical none: nil typed, the JSON null on the wire.
-	firstRead := h.f.GetAnswerPresentation("ans-api-session")
-	if firstRead.Presentation == nil || firstRead.Presentation.TaskID != "task-older" {
-		t.Fatalf("first read = %+v, want the older row", firstRead.Presentation)
+	firstRead := h.f.GetAnswerPresentations("ans-api-session")
+	if len(firstRead.Presentations) != 1 || firstRead.Presentations[0].AnswerID != "answer-older" {
+		t.Fatalf("first read = %+v, want the older row", firstRead.Presentations)
 	}
-	if firstRead.Presentation.SecondaryCategories != nil {
-		t.Errorf("older row SecondaryCategories = %+v, want nil (a pass without the SECONDARY marker)", firstRead.Presentation.SecondaryCategories)
+	if firstRead.Presentations[0].SecondaryCategories != nil {
+		t.Errorf("older row SecondaryCategories = %+v, want nil", firstRead.Presentations[0].SecondaryCategories)
 	}
-	assertWireSecondaryCategoriesNull(t, wirePresentationObj(t, firstRead))
+	assertWireSecondaryCategoriesNull(t, wireFirstPresentation(t, firstRead))
 
 	_, err = h.store.SaveAnswerPresentation(context.Background(), "ans-api-session", core.AnswerPresentation{
-		TaskID: "task-newer", Category: core.AnswerCategoryComparison, Status: core.AnswerStatusGenerated, HTML: "<p>new</p>", Language: "en", InputTokens: 5, OutputTokens: 7,
+		AnswerID: "answer-newer", Category: core.AnswerCategoryComparison, Status: core.AnswerStatusGenerated, HTML: "<p>new</p>", Language: "en", InputTokens: 5, OutputTokens: 7,
 		SecondaryCategories: apiAnswerSecondaries,
 	})
 	if err != nil {
 		t.Fatalf("SaveAnswerPresentation: %v", err)
 	}
 
-	resp := h.f.GetAnswerPresentation("ans-api-session")
+	resp := h.f.GetAnswerPresentations("ans-api-session")
 	if resp.SessionID != "ans-api-session" {
 		t.Errorf("SessionID = %q, want ans-api-session", resp.SessionID)
 	}
-	p := resp.Presentation
-	if p == nil {
-		t.Fatal("Presentation = nil, want the latest row")
+	if len(resp.Presentations) != 2 {
+		t.Fatalf("Presentations = %d, want 2 (one per final answer)", len(resp.Presentations))
 	}
-	if p.TaskID != "task-newer" {
-		t.Errorf("TaskID = %q, want task-newer (the latest pass)", p.TaskID)
+	p := resp.Presentations[0]
+	if p.AnswerID != "answer-newer" {
+		t.Errorf("first row AnswerID = %q, want answer-newer (newest first)", p.AnswerID)
 	}
 	if p.Category != core.AnswerCategoryComparison || p.HTML != "<p>new</p>" || p.Language != "en" {
-		t.Errorf("row = {%s %q %s}, want {comparison <p>new</p> en}", p.Category, p.HTML, p.Language)
+		t.Errorf("row = {%s %q %s}", p.Category, p.HTML, p.Language)
 	}
 	if p.InputTokens != 5 || p.OutputTokens != 7 {
 		t.Errorf("tokens = %d/%d, want 5/7", p.InputTokens, p.OutputTokens)
 	}
 	assertAPIRowSecondaries(t, p.SecondaryCategories)
-	// The wire pin: the serialized RPC response carries secondary_categories
-	// flat inside the presentation object — the set verbatim, sections null
-	// when the assignment names none.
-	assertWireSecondaryCategories(t, wirePresentationObj(t, resp), apiAnswerSecondaries)
+	assertWireSecondaryCategories(t, wireFirstPresentation(t, resp), apiAnswerSecondaries)
 	if p.CreatedAt.Before(older.CreatedAt) {
 		t.Errorf("CreatedAt = %s, want >= the older row's %s", p.CreatedAt, older.CreatedAt)
 	}
 }
 
-// TestGetAnswerPresentation_FailOpenShape pins the read path's fail-open
+// TestGetAnswerPresentations_FailOpenShape pins the read path's fail-open
 // contract: an empty session id, an unknown session, and no store at all
-// all yield a presentation-less response — never an error.
-func TestGetAnswerPresentation_FailOpenShape(t *testing.T) {
+// all yield an empty list — never an error.
+func TestGetAnswerPresentations_FailOpenShape(t *testing.T) {
 	f, _, _ := newTestAPI(t)
 
 	for _, sessionID := range []string{"", "never-seen"} {
-		resp := f.GetAnswerPresentation(sessionID)
-		if resp.Presentation != nil {
-			t.Errorf("GetAnswerPresentation(%q).Presentation = %+v, want nil (no store wired)", sessionID, resp.Presentation)
+		resp := f.GetAnswerPresentations(sessionID)
+		if len(resp.Presentations) != 0 {
+			t.Errorf("GetAnswerPresentations(%q).Presentations = %+v, want empty", sessionID, resp.Presentations)
 		}
 		if resp.SessionID != sessionID {
-			t.Errorf("SessionID = %q, want the addressed id %q verbatim", resp.SessionID, sessionID)
+			t.Errorf("SessionID = %q, want %q", resp.SessionID, sessionID)
 		}
 	}
 
 	h := newAnswerPresentAPIHarness(t)
-	if got := h.f.GetAnswerPresentation("ans-api-unknown"); got.Presentation != nil {
-		t.Errorf("Presentation for an unknown session = %+v, want nil", got.Presentation)
+	if got := h.f.GetAnswerPresentations("ans-api-unknown"); len(got.Presentations) != 0 {
+		t.Errorf("Presentations for an unknown session = %+v, want empty", got.Presentations)
 	}
 }
 
 // TestGenerateAnswerPresentation_ManualTrigger pins the manual RPC end to
-// end: the task's persisted final output rides the input, the generated row
-// is returned AND persisted (the restore read serves it), and the
-// session-scoped event announces the pass. The secondary category set rides
-// every surface — the RPC response, the restore read, and the event payload
-// — pinned typed and at the flat wire level.
+// end: the addressed answer's persisted text rides the input, the generated
+// row is returned AND persisted (the restore read serves it), and the
+// session-scoped event announces the pass.
 func TestGenerateAnswerPresentation_ManualTrigger(t *testing.T) {
 	h := newAnswerPresentAPIHarness(t)
-	h.mustTask(t, "task-manual", "# Findings\n- one\n- two\n"+string(bytes.Repeat([]byte("x"), 500)))
+	h.mustAnswer(t, "answer-manual", "# Findings\n- one\n- two\n"+string(bytes.Repeat([]byte("x"), 500)))
 
-	resp, err := h.f.GenerateAnswerPresentation("ans-api-session", "task-manual")
+	resp, err := h.f.GenerateAnswerPresentation("ans-api-session", "answer-manual")
 	if err != nil {
 		t.Fatalf("GenerateAnswerPresentation: %v", err)
 	}
 	if got := h.calls.callCount(); got != 1 {
 		t.Fatalf("generation calls = %d, want 1", got)
 	}
-	if in := h.calls.input(0); in.TaskID != "task-manual" {
-		t.Errorf("input TaskID = %q, want task-manual", in.TaskID)
+	if in := h.calls.input(0); in.AnswerID != "answer-manual" {
+		t.Errorf("input AnswerID = %q, want answer-manual", in.AnswerID)
 	}
-	if resp.Presentation == nil || resp.Presentation.TaskID != "task-manual" || resp.Presentation.HTML != "<p>report</p>" {
-		t.Fatalf("response Presentation = %+v, want the generated task-manual row", resp.Presentation)
+	if resp.Presentation == nil || resp.Presentation.AnswerID != "answer-manual" || resp.Presentation.HTML != "<p>report</p>" {
+		t.Fatalf("response Presentation = %+v, want the generated answer-manual row", resp.Presentation)
 	}
 	if resp.Presentation != nil {
 		assertAPIRowSecondaries(t, resp.Presentation.SecondaryCategories)
 	}
-	// The wire pin: the serialized RPC response carries the flat
-	// secondary_categories row key with the set verbatim.
 	assertWireSecondaryCategories(t, wirePresentationObj(t, resp), apiAnswerSecondaries)
 
-	// The restore read serves the just-persisted row.
-	got := h.f.GetAnswerPresentation("ans-api-session")
-	if got.Presentation == nil || got.Presentation.TaskID != "task-manual" {
-		t.Fatalf("restore read = %+v, want the persisted task-manual row", got.Presentation)
+	got := h.f.GetAnswerPresentations("ans-api-session")
+	if got.Presentations[0] == nil || got.Presentations[0].AnswerID != "answer-manual" {
+		t.Fatalf("restore read = %+v, want the persisted answer-manual row", got.Presentations)
 	}
-	if got.Presentation != nil {
-		assertAPIRowSecondaries(t, got.Presentation.SecondaryCategories)
-	}
+	assertAPIRowSecondaries(t, got.Presentations[0].SecondaryCategories)
 
-	// The session event announces the pass with the FULL row payload.
 	events := h.answerEvents()
 	if len(events) != 1 {
 		t.Fatalf("answer_presentation events = %d, want 1", len(events))
@@ -406,28 +411,26 @@ func TestGenerateAnswerPresentation_ManualTrigger(t *testing.T) {
 	if !ok {
 		t.Fatalf("event Data = %T, want session.AnswerPresentationData", e.Data)
 	}
-	if data.Presentation == nil || data.Presentation.TaskID != "task-manual" ||
+	if data.Presentation == nil || data.Presentation.AnswerID != "answer-manual" ||
 		data.Presentation.HTML != "<p>report</p>" || data.Presentation.SessionID != "ans-api-session" {
-		t.Errorf("event row = %+v, want the full task-manual row", data.Presentation)
+		t.Errorf("event row = %+v, want the full answer-manual row", data.Presentation)
 	}
 	if data.Presentation != nil {
 		assertAPIRowSecondaries(t, data.Presentation.SecondaryCategories)
 	}
-	// The event's wire pin: the flat secondary_categories row key marshals
-	// inside the payload's presentation object, the set verbatim.
 	assertWireSecondaryCategories(t, wirePresentationObj(t, data), apiAnswerSecondaries)
 }
 
 // TestGenerateAnswerPresentation_DisabledRefuses pins the fail-fast gate:
 // with the effective gate off (either switch), the RPC refuses BEFORE any
-// embedded warm-up or task lookup; with no manager wired the RPC reports
+// embedded warm-up or answer lookup; with no manager wired the RPC reports
 // the missing wiring.
 func TestGenerateAnswerPresentation_DisabledRefuses(t *testing.T) {
 	h := newAnswerPresentAPIHarness(t)
 	h.mgr.SetAnswerPresentationEnabled(false)
-	h.mustTask(t, "task-off", "output")
+	h.mustAnswer(t, "answer-off", "output")
 
-	if _, err := h.f.GenerateAnswerPresentation("ans-api-session", "task-off"); err == nil {
+	if _, err := h.f.GenerateAnswerPresentation("ans-api-session", "answer-off"); err == nil {
 		t.Error("disabled GenerateAnswerPresentation = nil error, want a refusal")
 	}
 	if got := h.calls.callCount(); got != 0 {
@@ -439,8 +442,8 @@ func TestGenerateAnswerPresentation_DisabledRefuses(t *testing.T) {
 	f.config.Experimental.Enabled = true
 	f.config.AnswerPresentation.Enabled = true
 	f.configMu.Unlock()
-	f.app = nil // no manager wired
-	if _, err := f.GenerateAnswerPresentation("s", "t"); err == nil {
+	f.app = nil
+	if _, err := f.GenerateAnswerPresentation("s", "a"); err == nil {
 		t.Error("GenerateAnswerPresentation without a manager = nil error, want an initialization error")
 	}
 }

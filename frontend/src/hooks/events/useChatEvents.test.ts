@@ -344,6 +344,37 @@ describe('useChatEvents terminal events → live unfinished-task overlay', () =>
     expect(isSessionBusy(SESSION)).toBe(false) // no app restart needed
   })
 
+  it('task_complete stamps the answer_id on the newly added final assistant message', () => {
+    useChatStore.setState({ messages: {}, messageOrder: {} })
+    emit('task_complete', { success: true, output: 'the answer', answer_id: 'ans-1' })
+    const order = useChatStore.getState().messageOrder[SESSION] ?? []
+    const id = order[order.length - 1]
+    const last = id ? useChatStore.getState().messages[SESSION]?.[id] : undefined
+    expect(last?.type).toBe('assistant')
+    expect(last?.metadata?.answer_id).toBe('ans-1')
+  })
+
+  it('task_complete dedup stamps the answer_id onto the already-streamed final answer', () => {
+    const streamed = {
+      id: 'a-live',
+      sessionId: SESSION,
+      type: 'assistant' as const,
+      content: 'the answer',
+      timestamp: 1000,
+      metadata: { other: 'kept' },
+    }
+    useChatStore.setState({
+      messages: { [SESSION]: { 'a-live': streamed } },
+      messageOrder: { [SESSION]: ['a-live'] },
+    })
+    emit('task_complete', { success: true, output: 'the answer', answer_id: 'ans-2' })
+    const order = useChatStore.getState().messageOrder[SESSION] ?? []
+    expect(order).toHaveLength(1)
+    const row = useChatStore.getState().messages[SESSION]?.['a-live']
+    expect(row?.metadata?.answer_id).toBe('ans-2')
+    expect(row?.metadata?.other).toBe('kept')
+  })
+
   it('a degraded task_complete also clears the overlay (task_failed_resumable re-arms it, see useActionEvents)', () => {
     // The backend emits task_failed_resumable right AFTER a degraded
     // completion whenever the task stays resumable — that handler owns

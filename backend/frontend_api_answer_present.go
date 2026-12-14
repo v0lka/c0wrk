@@ -15,50 +15,62 @@ import (
 // and reads, fail-open like the whole subsystem.
 // See specs/domains/answer-presentation.md.
 
-// AnswerPresentationResponse is the GetAnswerPresentation and
+// AnswerPresentationResponse is the GetAnswerPresentations and
 // GenerateAnswerPresentation payload: the addressed session plus its
-// presentation row. Presentation is nil when the session has none — a valid
-// state, never an error (the read path is fail-open: a store read failure
-// degrades to the same shape with a Debug log).
+// presentation rows (one per final answer). The list is empty when the
+// session has none — a valid state, never an error (the read path is
+// fail-open: a store read failure degrades to the same shape with a Debug
+// log).
 type AnswerPresentationResponse struct {
 	SessionID string `json:"session_id"` // addressed session, verbatim
-	// Presentation is the session's LATEST persisted row (the newest pass
-	// across its tasks), as persisted.
+	// Presentations are the session's persisted rows, newest first, keyed to
+	// their final answers by answer_id.
+	Presentations []*session.AnswerPresentationRecord `json:"presentations"`
+	// Presentation is the single row a Generate request produced (nil on a
+	// list read — the list carries Presentations instead).
 	Presentation *session.AnswerPresentationRecord `json:"presentation"`
 }
 
-// GetAnswerPresentation returns the session's latest answer-presentation row
-// (ADR-154): the row the chat's presentation slot serves, carrying the
-// task_id the frontend correlates with the final assistant message. An
-// empty or unknown session id yields a presentation-less response; a store
-// read failure degrades the same way (fail-open, D9 — never an error).
-func (f *FrontendAPI) GetAnswerPresentation(sessionID string) AnswerPresentationResponse {
+// GetAnswerPresentations returns every answer-presentation row of the
+// session (ADR-154, keyed by ADR-156): each row carries the answer_id the
+// frontend correlates with its final assistant message, so a session with
+// several continuations sees each answer's own artifact. An empty or
+// unknown session id yields an empty list; a store read failure degrades
+// the same way (fail-open, D9 — never an error).
+func (f *FrontendAPI) GetAnswerPresentations(sessionID string) AnswerPresentationResponse {
 	f.seedAcquire()
-	resp := AnswerPresentationResponse{SessionID: sessionID}
+	resp := AnswerPresentationResponse{SessionID: sessionID, Presentations: []*session.AnswerPresentationRecord{}}
 	if sessionID == "" || f.store == nil {
 		return resp
 	}
 	ctx, cancel := f.storeOpCtx()
 	defer cancel()
-	rec, err := f.store.LoadLatestAnswerPresentation(ctx, sessionID)
+	recs, err := f.store.LoadAnswerPresentations(ctx, sessionID)
 	if err != nil {
-		f.log().Debug("answer presentation: latest row unavailable",
+		f.log().Debug("answer presentation: rows unavailable",
 			"session", sessionID, "error", err)
 		return resp
 	}
-	resp.Presentation = rec
+	if recs != nil {
+		resp.Presentations = recs
+	}
 	return resp
 }
 
-// GenerateAnswerPresentation is the MANUAL trigger (the "Оформить" action):
-// one synchronous generation pass for the addressed finished task's
-// persisted final output, atomically replacing the task's row and emitting
-// the session-scoped "answer_presentation" event. The manual path is NOT
-// gated by the deterministic pre-gate heuristic (a short answer can still
-// be presented by hand), but it obeys the effective feature gate and the
-// embedded-model readiness discipline (the gate runs BEFORE the request
-// budget, ADR-066 D13 — a cold load is never charged to the call).
-func (f *FrontendAPI) GenerateAnswerPresentation(sessionID, taskID string) (*AnswerPresentationResponse, error) {
+// GetAnswerPresentation is kept as a thin compatibility read: the session's
+// rows list. (External callers use GetAnswerPresentations.)
+func (f *FrontendAPI) GetAnswerPresentation(sessionID string) AnswerPresentationResponse {
+	return f.GetAnswerPresentations(sessionID)
+}
+
+// GenerateAnswerPresentation is the MANUAL trigger (the "Format" action):
+// one synchronous generation pass for the addressed final answer (its
+// persisted answer row), atomically replacing the answer's row and emitting
+// the session-scoped "answer_presentation" event. It obeys the effective
+// feature gate and the embedded-model readiness discipline (the gate runs
+// BEFORE the request budget, ADR-066 D13 — a cold load is never charged to
+// the call).
+func (f *FrontendAPI) GenerateAnswerPresentation(sessionID, answerID string) (*AnswerPresentationResponse, error) {
 	// Fail fast on the disabled feature BEFORE the embedded warm-up: the
 	// interactive gate may spend minutes on a cold load, and a disabled
 	// refusal after that wait is the worst possible ordering.
@@ -79,7 +91,7 @@ func (f *FrontendAPI) GenerateAnswerPresentation(sessionID, taskID string) (*Ans
 		return nil, err
 	}
 
-	rec, err := f.app.Manager().GenerateAnswerPresentationForTask(f.ctx(), sessionID, taskID)
+	rec, err := f.app.Manager().GenerateAnswerPresentationForAnswer(f.ctx(), sessionID, answerID)
 	if err != nil {
 		return nil, err
 	}

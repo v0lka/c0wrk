@@ -85,7 +85,7 @@ interface FileViewerActions {
   openVirtualFile: (path: string, language?: string) => void
   openResearch: () => void
   openPaper: (slug: string) => void
-  openAnswer: (taskId: string) => void
+  openAnswer: (answerId: string) => void
   closeFile: (path: string) => void
   closeOthersFiles: (keepPath: string) => void
   setActiveFile: (path: string) => void
@@ -230,14 +230,14 @@ export const useFileViewerStore = create<FileViewerState & FileViewerActions>()(
         get().openVirtualFile(`${PAPER_TAB_PREFIX}${slug}`)
       },
 
-      // Open a task's answer presentation as a synthetic pseudo-path carrying
-      // the task id (`c0wrk:answer:<task_id>` — see ANSWER_TAB_PREFIX, the
+      // Open an answer's presentation as a synthetic pseudo-path carrying
+      // the durable answer id (`c0wrk:answer:<answer_id>` — see ANSWER_TAB_PREFIX, the
       // c0wrk:graph openVirtualFile pattern). The tab is virtual (never
       // persisted), and FileViewerContent renders the AnswerArtifactTab
       // component for the prefix instead of a code viewer — chat and artifact
-      // visible side by side (the «Развернуть во вьюере» card action).
-      openAnswer: (taskId) => {
-        get().openVirtualFile(answerTabPath(taskId))
+      // visible side by side (the chat card's View / Format action).
+      openAnswer: (answerId) => {
+        get().openVirtualFile(answerTabPath(answerId))
       },
 
       closeFile: (path) => set((s) => {

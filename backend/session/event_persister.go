@@ -58,7 +58,7 @@ func (p *EventPersister) Persist(evt Event) {
 		return
 	}
 
-	var role, content string
+	var role, content, answerID string
 
 	// Reset per-session assistant tracking on a new user message or session
 	// deletion: the task_complete dedup (below) must not false-positive
@@ -104,11 +104,15 @@ func (p *EventPersister) Persist(evt Event) {
 		switch d := evt.Data.(type) {
 		case TaskCompleteData:
 			output = d.Output
+			answerID = d.AnswerID
 		case map[string]any:
 			if o, ok := d["output"].(string); ok {
 				output = o
 			} else {
 				return // no output field — nothing to persist
+			}
+			if a, ok := d["answer_id"].(string); ok {
+				answerID = a
 			}
 		}
 		// In the implicit text-only finish path the executor streams the answer
@@ -119,6 +123,24 @@ func (p *EventPersister) Persist(evt Event) {
 			last := p.lastAssistantContent[evt.SessionID]
 			p.assistantMu.Unlock()
 			if output == last {
+				// The streamed assistant row is already persisted (from
+				// assistant_done, which carries no answer id). Attach the
+				// completion's answer id to that row through the ordered
+				// single-writer queue so it lands after the existing write.
+				if answerID != "" {
+					store := p.store
+					p.SubmitWrite(func() {
+						ctx, cancel := context.WithTimeout(context.Background(), restoreDBReadTimeout)
+						defer cancel()
+						if ann, ok := store.(interface {
+							AnnotateLatestAssistantAnswerID(context.Context, string, string) error
+						}); ok {
+							if err := ann.AnnotateLatestAssistantAnswerID(ctx, evt.SessionID, answerID); err != nil {
+								p.log().Error("failed to annotate the assistant answer id", "session", evt.SessionID, "error", err)
+							}
+						}
+					})
+				}
 				return
 			}
 		}
@@ -209,6 +231,7 @@ func (p *EventPersister) Persist(evt Event) {
 		"task_started",
 		"work_unit_settled",
 		"e2s_state",
+		"answer_presentation",
 		"mcp_input":
 		// Transient — each event's durable source is named in its
 		// specs/contracts/event-catalog.md row; persisting would add one dead
@@ -336,6 +359,7 @@ func (p *EventPersister) Persist(evt Event) {
 			Role:      role,
 			Content:   content,
 			Metadata:  metadata,
+			AnswerID:  answerID,
 			CreatedAt: createdAt,
 		}); err != nil {
 			p.log().Error("failed to persist event message", "type", evt.Type, "session", evt.SessionID, "error", err)

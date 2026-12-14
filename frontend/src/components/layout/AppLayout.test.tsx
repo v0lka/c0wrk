@@ -42,15 +42,19 @@ vi.mock('@/stores/uiStore', () => ({
   // lib/tabSnapshot (via tabStore) builds its default snapshots from these.
   getDefaultSidebarWidth: () => 280,
 }))
+const viewerMock = vi.hoisted(() => ({
+  state: {
+    width: 400,
+    collapsed: false,
+    pinned: false,
+    activeFile: 'c0wrk:answer:answer-1',
+    openTabs: ['c0wrk:answer:answer-1'],
+    setWidth: () => {},
+    setCollapsed: (collapsed: boolean) => { viewerMock.state.collapsed = collapsed },
+  },
+}))
 vi.mock('@/stores/fileViewerStore', () => ({
-  useFileViewerStore: (select: (s: Record<string, unknown>) => unknown) =>
-    select({
-      width: 400,
-      collapsed: false,
-      pinned: false,
-      setWidth: () => {},
-      setCollapsed: () => {},
-    }),
+  useFileViewerStore: (select: (s: Record<string, unknown>) => unknown) => select(viewerMock.state),
   getDefaultViewerWidth: () => 400,
 }))
 
@@ -71,7 +75,14 @@ vi.mock('@/hooks/useTabController', () => ({
 vi.mock('@/components/chat/ChatArea', () => ({ ChatArea: () => <div data-testid="chat-area" /> }))
 vi.mock('@/components/chat/BonsaiProfileBanner', () => ({ BonsaiProfileBanner: () => <div data-testid="bonsai-banner" /> }))
 vi.mock('@/components/layout/StatusBar', () => ({ StatusBar: () => null }))
-vi.mock('@/components/fileViewer/FileViewerPanel', () => ({ FileViewerPanel: () => null }))
+vi.mock('@/components/fileViewer/FileViewerTabBar', () => ({
+  FileViewerTabBar: ({ onToggleCollapse }: { onToggleCollapse: () => void }) => (
+    <button title="Collapse viewer" onClick={onToggleCollapse} />
+  ),
+}))
+vi.mock('@/components/fileViewer/FileViewerContent', () => ({
+  FileViewerContent: () => <iframe title="HTML artifact" />,
+}))
 vi.mock('./floatingViewerOutside', () => ({
   createFloatingViewerOutsideHandler: () => () => {},
 }))
@@ -126,6 +137,36 @@ describe('AppLayout shell sizing', () => {
     expect(classes).toContain('h-full')
     expect(classes).toContain('w-full')
     expect(classes).toContain('overflow-hidden')
+  })
+})
+
+describe('AppLayout answer viewer', () => {
+  afterEach(() => {
+    viewerMock.state.collapsed = false
+    viewerMock.state.pinned = false
+  })
+
+  it.each([true, false])('keeps the active artifact mounted through collapse (pinned: %s)', (pinned) => {
+    viewerMock.state.pinned = pinned
+    const shell = renderShell()
+    const frame = shell.querySelector('iframe')
+    expect(frame).not.toBeNull()
+    const contentWindow = frame?.contentWindow
+
+    act(() => {
+      shell.querySelector<HTMLButtonElement>('[title="Collapse viewer"]')!.click()
+      root.render(<AppLayout />)
+    })
+    expect(shell.querySelector('iframe')).toBe(frame)
+    expect(frame?.closest('.hidden')).not.toBeNull()
+
+    act(() => {
+      shell.querySelector<HTMLButtonElement>('[title="Expand file viewer"]')!.click()
+      root.render(<AppLayout />)
+    })
+    expect(shell.querySelector('iframe')).toBe(frame)
+    expect(frame?.contentWindow).toBe(contentWindow)
+    expect(frame?.closest('.hidden')).toBeNull()
   })
 })
 

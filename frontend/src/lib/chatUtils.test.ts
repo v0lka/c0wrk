@@ -759,6 +759,17 @@ describe('chatMessageToUI end-to-end', () => {
     expect(result.type).toBe('assistant')
   })
 
+  it('merges the persisted answer_id into metadata, keeping existing fields', () => {
+    const msg = { ...makeMsg({ role: 'assistant', metadata: JSON.stringify({ other: 'kept' }) }), answer_id: 'ans-1' }
+    const result = chatMessageToUI(msg as unknown as Parameters<typeof chatMessageToUI>[0])
+    expect(result.metadata).toEqual({ other: 'kept', answer_id: 'ans-1' })
+  })
+
+  it('leaves metadata untouched when the row carries no answer_id', () => {
+    const result = chatMessageToUI(makeMsg({ role: 'assistant', metadata: JSON.stringify({ other: 'kept' }) }))
+    expect(result.metadata).toEqual({ other: 'kept' })
+  })
+
   it('sessionId is mapped from session_id', () => {
     const result = chatMessageToUI(makeMsg({ session_id: 'abc-123' }))
     expect(result.sessionId).toBe('abc-123')

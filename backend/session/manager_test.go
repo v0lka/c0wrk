@@ -2594,10 +2594,10 @@ func (m *mockSessionStoreForRestore) SaveAnswerPresentation(_ context.Context, _
 	return rec, nil
 }
 
-func (m *mockSessionStoreForRestore) LoadLatestAnswerPresentation(_ context.Context, _ string) (*AnswerPresentationRecord, error) {
+func (m *mockSessionStoreForRestore) LoadAnswerPresentations(_ context.Context, _ string) ([]*AnswerPresentationRecord, error) {
 	return nil, nil
 }
-func (m *mockSessionStoreForRestore) LoadAnswerPresentationByTask(_ context.Context, _ string) (*AnswerPresentationRecord, error) {
+func (m *mockSessionStoreForRestore) LoadAnswerPresentationByAnswerID(_ context.Context, _ string) (*AnswerPresentationRecord, error) {
 	return nil, nil
 }
 func (m *mockSessionStoreForRestore) Close() error { return nil }

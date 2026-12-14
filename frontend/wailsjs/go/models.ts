@@ -18,6 +18,7 @@ export namespace backend {
 	}
 	export class AnswerPresentationResponse {
 	    session_id: string;
+	    presentations: session.AnswerPresentationRecord[];
 	    presentation?: session.AnswerPresentationRecord;
 	
 	    static createFrom(source: any = {}) {
@@ -27,6 +28,7 @@ export namespace backend {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.session_id = source["session_id"];
+	        this.presentations = this.convertValues(source["presentations"], session.AnswerPresentationRecord);
 	        this.presentation = this.convertValues(source["presentation"], session.AnswerPresentationRecord);
 	    }
 	
@@ -4462,7 +4464,7 @@ export namespace review {
 export namespace session {
 	
 	export class AnswerPresentationRecord {
-	    task_id: string;
+	    answer_id: string;
 	    category: string;
 	    status: string;
 	    html: string;
@@ -4480,7 +4482,7 @@ export namespace session {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.task_id = source["task_id"];
+	        this.answer_id = source["answer_id"];
 	        this.category = source["category"];
 	        this.status = source["status"];
 	        this.html = source["html"];
@@ -4544,6 +4546,7 @@ export namespace session {
 	    reasoning_content?: string;
 	    tool_calls?: number[];
 	    metadata: number[];
+	    answer_id?: string;
 	    created_at: string;
 	
 	    static createFrom(source: any = {}) {
@@ -4559,6 +4562,7 @@ export namespace session {
 	        this.reasoning_content = source["reasoning_content"];
 	        this.tool_calls = source["tool_calls"];
 	        this.metadata = source["metadata"];
+	        this.answer_id = source["answer_id"];
 	        this.created_at = source["created_at"];
 	    }
 	}

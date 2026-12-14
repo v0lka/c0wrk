@@ -33,15 +33,21 @@ vi.mock('@/api/bookmarks', () => ({
   renameBookmark: vi.fn(),
 }))
 
-// --- the answer-presentation slot (ADR-154): ChatArea mounts its sync hook,
-// so the presentation transport joins the stubbed layer above — the gate
-// read and the row load resolve (no block, null row) instead of hitting the
-// absent Wails bindings. The hook, the store and the card wiring stay REAL
-// (the subsystem's own suites pin them); importOriginal keeps the wire-row
-// guard genuine. ---
+// --- the answer-presentation transport (ADR-154, amended by ADR-156):
+// ChatArea mounts its sync hook, so the presentation transport joins the
+// stubbed layer above — the gate read and the per-answer list load resolve
+// (no block, empty presentations set) instead of hitting the absent Wails
+// bindings. The hook, the store and the card wiring stay REAL (the
+// subsystem's own suites pin them); importOriginal keeps the wire-row guard
+// genuine. ---
 vi.mock('@/api/answerPresent', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/answerPresent')>()
-  return { ...actual, getAnswerPresentation: vi.fn().mockResolvedValue(null) }
+  return {
+    ...actual,
+    getAnswerPresentations: vi.fn((sessionId: string) =>
+      Promise.resolve({ session_id: sessionId, presentations: [], presentation: null }),
+    ),
+  }
 })
 vi.mock('@/api/config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/config')>()

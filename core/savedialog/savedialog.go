@@ -132,9 +132,9 @@ func ResolveZipWritePath(chosen string) (string, error) {
 }
 
 // ArtifactExtension resolves an answer-artifact export format token to its
-// file extension ("text" → ".txt", "json" → ".json"). An unknown token is
-// refused fail-closed: the format arrives from the renderer after the
-// postMessage validator, but the binding re-validates it (the same
+// file extension ("text" → ".txt", "json" → ".json", "html" → ".html"). An
+// unknown token is refused fail-closed: the format arrives from the renderer
+// after the postMessage validator, but the binding re-validates it (the same
 // never-trust-the-wire discipline the .md/.zip adapters apply via their
 // fixed extensions).
 func ArtifactExtension(format string) (string, error) {
@@ -143,6 +143,8 @@ func ArtifactExtension(format string) (string, error) {
 		return ".txt", nil
 	case "json":
 		return ".json", nil
+	case "html":
+		return ".html", nil
 	default:
 		return "", fmt.Errorf("unknown artifact export format %q", format)
 	}

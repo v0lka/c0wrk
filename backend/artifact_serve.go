@@ -11,7 +11,7 @@ import (
 )
 
 // Artifact-route serving support (ADR-154, the T4 wave): the deterministic
-// /c0wrk-artifact/<task_id> route lives in desktop/artifact_route.go (W1 —
+// /c0wrk-artifact/<answer_id> route lives in desktop/artifact_route.go (W1 —
 // the assetserver.Options.Handler value); this file is the backend half
 // behind its two injected seams — the fragment lookup over the
 // answer_presentations table and the active theme's CSS-variable resolution.
@@ -27,16 +27,16 @@ import (
 var artifactThemeSlugRe = regexp.MustCompile(`^[a-z0-9-]+$`)
 
 // AnswerArtifactFragmentLookup returns the artifact route's fragment
-// provider bound to f's session store: one bounded per-task read
-// (LoadAnswerPresentationByTask — the route carries no session identity)
+// provider bound to f's session store: one bounded per-answer read
+// (LoadAnswerPresentationByAnswerID — the route carries no session identity)
 // that serves ONLY a generated row's lint-verified fragment. Every
 // no-artifact outcome — the api or its store not yet initialized (the route
-// can serve before Startup finishes), an unknown task, a declined row, an
+// can serve before Startup finishes), an unknown answer, a declined row, an
 // empty fragment, or a store failure — is found=false: the route answers
 // 404 and never 500 (the subsystem is fail-open end to end; a store failure
 // is one Debug log).
 func AnswerArtifactFragmentLookup(f *FrontendAPI) func(context.Context, string) (string, bool) {
-	return func(ctx context.Context, taskID string) (string, bool) {
+	return func(ctx context.Context, answerID string) (string, bool) {
 		if f == nil || f.store == nil {
 			return "", false
 		}
@@ -49,9 +49,9 @@ func AnswerArtifactFragmentLookup(f *FrontendAPI) func(context.Context, string) 
 			stop := context.AfterFunc(ctx, cancel)
 			defer stop()
 		}
-		rec, err := f.store.LoadAnswerPresentationByTask(readCtx, taskID)
+		rec, err := f.store.LoadAnswerPresentationByAnswerID(readCtx, answerID)
 		if err != nil {
-			f.log().Debug("artifact route: presentation read failed", "task_id", taskID, "error", err)
+			f.log().Debug("artifact route: presentation read failed", "answer_id", answerID, "error", err)
 			return "", false
 		}
 		if rec == nil || rec.Status != core.AnswerStatusGenerated || strings.TrimSpace(rec.HTML) == "" {

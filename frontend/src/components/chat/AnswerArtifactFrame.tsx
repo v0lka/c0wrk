@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, FileCode2, Save } from 'lucide-react'
+import { AlertTriangle, Check, FileCode2, Save } from 'lucide-react'
 import {
   Dialog,
   DialogContent,
@@ -11,9 +11,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { openExternalURL } from '@/api/runtime'
-import { saveAnswerArtifactExport } from '@/api/answerPresent'
+import { saveAnswerArtifactExport, saveAnswerArtifactHTML } from '@/api/answerPresent'
 import { selectActiveThemeId, useThemeStore } from '@/stores/themeStore'
-import { useUiScaleStore } from '@/stores/uiScaleStore'
 import { logger } from '@/lib/logger'
 import {
   ARTIFACT_HEIGHT_MIN_PX,
@@ -28,13 +27,13 @@ import {
 const HEIGHT_DEBOUNCE_MS = 100
 
 interface AnswerArtifactFrameProps {
-  /** The presentation row's task id — the conservative slug the artifact
-   *  route keys on (`/c0wrk-artifact/<task_id>`). */
-  taskId: string
-  /** The category chip labels, already localized by the caller (the spec
-   *  renders them in the answer's language): the primary category first,
-   *  then the secondary labels. Rendered as plain text, compactly joined
-   *  with the separator below. */
+  /** The answer's durable id — the conservative slug the artifact route
+   *  keys on (`/c0wrk-artifact/<answer_id>`). */
+  answerId: string
+  /** The category chip labels, always English (the caller passes the store's
+   *  English chip labels; the artifact CONTENT stays in the answer's
+   *  language): the primary category first, then the secondary labels.
+   *  Rendered as plain text, compactly joined with the separator below. */
   categories: readonly string[]
   className?: string
 }
@@ -68,10 +67,10 @@ type ArtifactSaveState =
  *   origin: it cannot read the parent DOM, app storage, or cookies.
  * - `src` is a RELATIVE URL resolved against the app's own location (never
  *   a hardcoded scheme), so the route works under every platform's custom
- *   scheme and in the dev server proxy. The active theme id and the UI
- *   scale ride the query (`?theme=<id>&zoom=<percent>`): the frame is
- *   origin-opaque and cannot read the parent DOM, so the served wrapper
- *   bakes both in.
+ *   scheme and in the dev server proxy. The active theme id rides the query
+ *   (`?theme=<id>`): the frame is origin-opaque and cannot read the parent
+ *   DOM, so the served wrapper bakes the palette in. No zoom parameter —
+ *   the app-level CSS zoom propagates into the iframe already.
  * - The frame is lazy-mounted (IntersectionObserver; mounts once, shortly
  *   before it scrolls into view) — a long chat does not pay for artifacts
  *   nobody looks at.
@@ -91,9 +90,8 @@ type ArtifactSaveState =
  *   injection sinks at all: React children escaping is the only rendering
  *   path for untrusted strings (pinned by a source-scan test).
  */
-export function AnswerArtifactFrame({ taskId, categories, className }: AnswerArtifactFrameProps) {
+export function AnswerArtifactFrame({ answerId, categories, className }: AnswerArtifactFrameProps) {
   const themeId = useThemeStore(selectActiveThemeId)
-  const scale = useUiScaleStore((s) => s.scale)
   // The chrome chip's text: the labels joined compactly (the primary first,
   // the secondaries after — one chip, never a chip per label).
   const categoryText = categories.join(CATEGORY_LABEL_SEPARATOR)
@@ -107,6 +105,7 @@ export function AnswerArtifactFrame({ taskId, categories, className }: AnswerArt
   const [heightPx, setHeightPx] = useState(ARTIFACT_HEIGHT_MIN_PX)
   const [exportState, setExportState] = useState<ArtifactExportState | null>(null)
   const [saveState, setSaveState] = useState<ArtifactSaveState | null>(null)
+  const [htmlSaveState, setHtmlSaveState] = useState<ArtifactSaveState | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   // Relative on purpose: the browser resolves it against the document's
@@ -115,9 +114,8 @@ export function AnswerArtifactFrame({ taskId, categories, className }: AnswerArt
   // hardcoded one. encodeURIComponent is defense-in-depth: the route
   // already 404s any non-slug task id.
   const src = useMemo(
-    () =>
-      `/c0wrk-artifact/${encodeURIComponent(taskId)}?theme=${encodeURIComponent(themeId)}&zoom=${scale}`,
-    [taskId, themeId, scale],
+    () => `/c0wrk-artifact/${encodeURIComponent(answerId)}?theme=${encodeURIComponent(themeId)}`,
+    [answerId, themeId],
   )
 
   // Lazy mount: observe the host (which always renders, giving the observer
@@ -161,6 +159,17 @@ export function AnswerArtifactFrame({ taskId, categories, className }: AnswerArt
     setSaveState(null)
   }, [])
 
+  const handleSaveHTML = useCallback(async () => {
+    setHtmlSaveState({ kind: 'saving' })
+    try {
+      const path = await saveAnswerArtifactHTML(answerId, themeId)
+      setHtmlSaveState(path !== null ? { kind: 'saved', path } : null)
+    } catch (err) {
+      logger.error('Failed to save the artifact HTML:', err)
+      setHtmlSaveState({ kind: 'error', message: 'Failed to save the file' })
+    }
+  }, [answerId, themeId])
+
   const handleSaveExport = useCallback(async () => {
     if (exportState === null) return
     setSaveState({ kind: 'saving' })
@@ -169,7 +178,7 @@ export function AnswerArtifactFrame({ taskId, categories, className }: AnswerArt
       setSaveState(path !== null ? { kind: 'saved', path } : null)
     } catch (err) {
       logger.error('Failed to save the artifact export:', err)
-      setSaveState({ kind: 'error', message: 'Не удалось сохранить файл' })
+      setSaveState({ kind: 'error', message: 'Failed to save the file' })
     }
   }, [exportState])
 
@@ -216,22 +225,43 @@ export function AnswerArtifactFrame({ taskId, categories, className }: AnswerArt
       {/* Artifact chrome: the frame region is always visually marked as an
           artifact (the visual-spoofing mitigation — the drawn UI inside the
           frame is the frame's own, never the app's). */}
-      <div className="flex items-center gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs break-words text-muted-foreground">
         <span
           data-testid="artifact-category-chip"
-          className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary"
+          className="rounded bg-success/10 px-1.5 py-0.5 font-medium text-success"
         >
           {categoryText}
         </span>
         <span className="inline-flex items-center gap-1">
           <FileCode2 className="size-3.5" />
-          <span>HTML-артефакт</span>
+          <span>HTML artifact</span>
         </span>
+        <button
+          type="button"
+          data-testid="artifact-save-html-button"
+          title="Save HTML"
+          aria-label="Save HTML"
+          className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-success hover:bg-success/10"
+          onClick={() => { void handleSaveHTML() }}
+          disabled={htmlSaveState !== null && htmlSaveState.kind === 'saving'}
+        >
+          {htmlSaveState !== null && htmlSaveState.kind === 'saved' ? (
+            <Check className="size-3.5" />
+          ) : (
+            <Save className="size-3.5" />
+          )}
+          <span>Save HTML</span>
+        </button>
+        {htmlSaveState !== null && htmlSaveState.kind === 'error' && (
+          <span data-testid="artifact-html-save-error" className="text-destructive">
+            {htmlSaveState.message}
+          </span>
+        )}
         {errorMsg !== null && (
           <span
             data-testid="artifact-error-badge"
-            className="ml-auto inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-destructive"
-            title="Артефакт сообщил об ошибке"
+            className="inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-destructive"
+            title="Artifact reported an error"
           >
             <AlertTriangle className="size-3.5 shrink-0" />
             <span className="min-w-0 break-words">{errorMsg}</span>
@@ -248,7 +278,7 @@ export function AnswerArtifactFrame({ taskId, categories, className }: AnswerArt
             // allow-same-origin — that combination with allow-scripts
             // removes the sandbox entirely (specs/domains/answer-presentation.md).
             sandbox="allow-scripts"
-            title={`HTML-артефакт: ${categoryText}`}
+            title={`HTML artifact: ${categoryText}`}
             className="block w-full border-0 bg-transparent"
             style={{ height: `${heightPx}px` }}
           />
@@ -259,10 +289,10 @@ export function AnswerArtifactFrame({ taskId, categories, className }: AnswerArt
         <Dialog open onOpenChange={(open) => { if (!open) closeExport() }}>
           <DialogContent className="sm:max-w-2xl">
             <DialogHeader>
-              <DialogTitle>Экспорт артефакта</DialogTitle>
+              <DialogTitle>Export artifact</DialogTitle>
               <DialogDescription>
-                Текст артефакта для копирования или сохранения. Выделите текст и скопируйте
-                его (⌘C / Ctrl+C), либо сохраните в файл.
+                The artifact text for copying or saving. Select the text and copy it
+                (⌘C / Ctrl+C), or save it to a file.
               </DialogDescription>
             </DialogHeader>
             {/* Plain text only: a React string child is escaped — the
@@ -278,20 +308,20 @@ export function AnswerArtifactFrame({ taskId, categories, className }: AnswerArt
               <div data-testid="artifact-save-state" className="text-xs">
                 {saveState.kind === 'saved' && (
                   <span className="break-all text-success">
-                    Сохранено: {saveState.path}
+                    Saved: {saveState.path}
                   </span>
                 )}
                 {saveState.kind === 'error' && (
                   <span className="text-destructive">{saveState.message}</span>
                 )}
                 {saveState.kind === 'saving' && (
-                  <span className="text-muted-foreground">Сохранение…</span>
+                  <span className="text-muted-foreground">Saving…</span>
                 )}
               </div>
             )}
             <DialogFooter>
               <Button variant="outline" onClick={closeExport}>
-                Закрыть
+                Close
               </Button>
               <Button
                 onClick={() => {
@@ -300,7 +330,7 @@ export function AnswerArtifactFrame({ taskId, categories, className }: AnswerArt
                 disabled={saveState !== null && saveState.kind === 'saving'}
               >
                 <Save className="size-4" />
-                Сохранить в файл
+                Save to file
               </Button>
             </DialogFooter>
           </DialogContent>

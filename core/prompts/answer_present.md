@@ -232,7 +232,7 @@ Every fragment carries one small export-back button (the sticky `.export-bar`, o
 1. Standalone render: no external URL, font, script, or fetch — the fragment renders complete inside the sandboxed frame; no navigation constructs anywhere in executable script text.
 2. Shape, not divs: side-by-side things sit in a grid, sequences on a timeline, risks in a table, flows in SVG — not stacked paragraphs in `<div>`s.
 3. Semantic HTML: `<section>`, `<article>`, `<details>`, `<figure>`, `<table>`; headings nest in order.
-4. Collapse on mobile: grids collapse in narrow frames, type scales — no fixed-width overrides, no viewport units.
+4. Reflow in a narrow file viewer (about 350 px): avoid fixed widths and minimum widths that can exceed the container; stack custom columns, wrap controls, size media to fit, and keep overflow local to wide code or tables. No viewport units. Preserve literal spaces around inline markup when the text needs them.
 5. Compact: the kit carries the base CSS; your `<style>` holds only pattern-specific additions.
 6. Substance complete: strip the styling and the answer's full content is still reconstructible — nothing invented, nothing lost.
 7. Working export: the button posts a meaningful plain-text rendering of the current view through the bridge — not the raw input, not an empty payload.

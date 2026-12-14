@@ -274,6 +274,10 @@ export function GetAnswerPresentation(arg1) {
   return window['go']['desktop']['App']['GetAnswerPresentation'](arg1);
 }
 
+export function GetAnswerPresentations(arg1) {
+  return window['go']['desktop']['App']['GetAnswerPresentations'](arg1);
+}
+
 export function GetAttachments(arg1) {
   return window['go']['desktop']['App']['GetAttachments'](arg1);
 }
@@ -844,6 +848,10 @@ export function RunPaperLiterature(arg1, arg2) {
 
 export function SaveAnswerArtifactExport(arg1, arg2) {
   return window['go']['desktop']['App']['SaveAnswerArtifactExport'](arg1, arg2);
+}
+
+export function SaveAnswerArtifactHTML(arg1, arg2) {
+  return window['go']['desktop']['App']['SaveAnswerArtifactHTML'](arg1, arg2);
 }
 
 export function SaveMessageAsMarkdown(arg1) {

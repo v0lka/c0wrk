@@ -6,7 +6,6 @@ import { MarkdownViewer } from '@/components/MarkdownViewer'
 import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightContext'
 import { MessageFooter } from '@/components/chat/MessageFooter'
 import { AnswerPresentationCard } from '@/components/chat/AnswerPresentationCard'
-import { useAnswerPresentationTarget } from '@/components/chat/AnswerPresentationTargetContext'
 import { BookmarkableContext } from '@/components/chat/BookmarkableContext'
 import { isWebTransport } from '@/api/runtime'
 
@@ -45,23 +44,23 @@ export const AssistantMessage = React.memo(function AssistantMessage({
   // item). A streaming bubble has no corpus identity yet — never highlighted.
   const searchHighlight = useMarkdownSearchHighlight(item ? itemKeyOf(item) : null, 'content')
 
-  // The presentation surface (ADR-154) renders ONLY on the FINAL assistant
-  // message — the AnswerPresentationTargetContext match (provided by ChatArea
-  // from the top-level item tree). Double-gated: the bookmarkable scope
-  // excludes tooltip previews (they render the same items with
-  // bookmarkable=false — a preview must never mount the artifact chrome), and
-  // the web-transport check degrades the browser transport to the original
-  // markdown (the sidecar serves static dist only — no artifact route in v1).
-  // Store subscriptions live INSIDE AnswerPresentationCard, so non-final
-  // assistant messages never re-render when the presentation state changes.
-  const target = useAnswerPresentationTarget()
+  // The presentation controls (ADR-154, amended by ADR-156) render on
+  // EVERY final assistant answer: the durable answer id (stamped on the
+  // persisted final assistant row and delivered on task_complete for the
+  // live one) is the key — a session's continuations each own one. Gated on
+  // the finished message, the bookmarkable scope (tooltip previews never
+  // mount the controls) and the desktop transport (the browser sidecar has
+  // no artifact route). Store subscriptions live INSIDE the card, so
+  // non-answer messages never re-render when the presentation state changes.
   const bookmarkable = useContext(BookmarkableContext)
+  const answerId =
+    item?.message.metadata && typeof item.message.metadata.answer_id === 'string'
+      ? item.message.metadata.answer_id
+      : ''
   const isPresentationTarget =
     !isStreaming &&
     item != null &&
-    target != null &&
-    target.sessionId === item.message.sessionId &&
-    target.finalAssistantId === item.message.id &&
+    answerId !== '' &&
     bookmarkable &&
     !isWebTransport()
 
@@ -70,7 +69,11 @@ export const AssistantMessage = React.memo(function AssistantMessage({
   return (
     <div className="group flex-1 min-w-0 overflow-hidden">
       {isPresentationTarget && item ? (
-        <AnswerPresentationCard sessionId={item.message.sessionId} markdown={markdown} />
+        <AnswerPresentationCard
+          sessionId={item.message.sessionId}
+          answerId={answerId}
+          markdown={markdown}
+        />
       ) : (
         markdown
       )}

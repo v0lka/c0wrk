@@ -253,6 +253,11 @@ export function useChatEvents(sessionId: string | null): void {
         // a previously-no-op session may be compactable again — refresh the
         // compaction no-op flag (the compact button's disabled state).
         refreshCompactionAvailability(sessionId)
+        // The completion's durable answer id (ADR-156) — the presentation
+        // controls key on it, so a final answer can be formatted in its own
+        // row (a continuation's earlier answers keep theirs).
+        const answerId = typeof data.answer_id === 'string' ? data.answer_id : ''
+        const answerMeta = answerId !== '' ? { answer_id: answerId } : undefined
         if (data.output) {
           // Dedup: in the implicit text-only finish path the executor streams
           // the answer via assistant_done (already flushed to a permanent
@@ -269,8 +274,20 @@ export function useChatEvents(sessionId: string | null): void {
               sessionId,
               type: 'assistant',
               content: data.output,
+              metadata: answerMeta,
               timestamp: Date.now(),
             })
+          } else if (answerMeta) {
+            // The streamed final answer is already in the message list: stamp
+            // the completion's answer id onto it so the card renders controls.
+            for (let i = msgs.length - 1; i >= 0; i--) {
+              const m = msgs[i]!
+              if (m.type === 'user') break
+              if (m.type === 'assistant') {
+                store.updateMessage(sessionId, m.id, { metadata: answerMeta })
+                break
+              }
+            }
           }
         } else {
           // No output — add a "[Task completed]" placeholder to match the
@@ -282,6 +299,7 @@ export function useChatEvents(sessionId: string | null): void {
             sessionId,
             type: 'assistant',
             content: '[Task completed]',
+            metadata: answerMeta,
             timestamp: Date.now(),
           })
         }

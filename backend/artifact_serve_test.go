@@ -27,7 +27,7 @@ func TestAnswerArtifactFragmentLookup(t *testing.T) {
 	const sessionID = "ans-api-session" // the harness's seeded session
 
 	if _, err := h.store.SaveAnswerPresentation(context.Background(), sessionID, core.AnswerPresentation{
-		TaskID:   "task-generated",
+		AnswerID: "task-generated",
 		Category: core.AnswerCategoryPlan,
 		Status:   core.AnswerStatusGenerated,
 		HTML:     "<p>the fragment</p>",
@@ -35,7 +35,7 @@ func TestAnswerArtifactFragmentLookup(t *testing.T) {
 		t.Fatalf("SaveAnswerPresentation(generated): %v", err)
 	}
 	if _, err := h.store.SaveAnswerPresentation(context.Background(), sessionID, core.AnswerPresentation{
-		TaskID:   "task-declined",
+		AnswerID: "task-declined",
 		Category: core.AnswerCategoryProse,
 		Status:   core.AnswerStatusDeclined,
 	}); err != nil {

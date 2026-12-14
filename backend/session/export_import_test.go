@@ -1649,3 +1649,80 @@ func TestImportSkipsWorkDirsAndMentionsWithoutRefusing(t *testing.T) {
 		t.Fatalf("skip warnings missing: workDirs=%v mentions=%v (warnings: %v)", workDirWarned, mentionWarned, result.Warnings)
 	}
 }
+
+// TestExportImportCarriesAnswerIdentity pins the answer-id half of the
+// transfer parity (ADR-156): the export snapshot carries a final answer's
+// answer id, and the import stamps a FRESH one onto the imported row (answer
+// ids are globally unique and the artifact route resolves a presentation by
+// answer id alone). Non-answer rows import with the empty default.
+func TestExportImportCarriesAnswerIdentity(t *testing.T) {
+	store, reviewStore, _, cleanup := setupTransferStore(t)
+	defer cleanup()
+	ctx := context.Background()
+	createAnswerSession(t, store, "ans-export-src")
+
+	if err := store.SaveMessage(ctx, ChatMessage{
+		SessionID: "ans-export-src", Role: "user", Content: "q",
+		Metadata: []byte(`{}`), CreatedAt: "2026-01-02T00:00:01Z",
+	}); err != nil {
+		t.Fatalf("SaveMessage(user): %v", err)
+	}
+	if err := store.SaveMessage(ctx, ChatMessage{
+		SessionID: "ans-export-src", Role: "assistant", Content: "final",
+		Metadata: []byte(`{}`), AnswerID: "src-answer", CreatedAt: "2026-01-02T00:00:02Z",
+	}); err != nil {
+		t.Fatalf("SaveMessage(assistant): %v", err)
+	}
+
+	snap, err := store.ExportSnapshot(ctx, "ans-export-src", sessionexport.Options{}, func(ctx context.Context, tx *sql.Tx, sessionID string) (*sessionexport.ReviewSnapshot, error) {
+		return reviewStore.ExportReviewSnapshotTx(ctx, tx, sessionID)
+	})
+	if err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+	exported := false
+	for _, m := range snap.Messages {
+		if m.Content != "final" {
+			continue
+		}
+		exported = true
+		if m.AnswerID != "src-answer" {
+			t.Errorf("exported answer_id = %q, want src-answer", m.AnswerID)
+		}
+	}
+	if !exported {
+		t.Fatal("final answer missing from the export snapshot")
+	}
+
+	result, err := store.ImportSnapshot(ctx, snap, testProjectID, ws2(t, store), func(ctx context.Context, tx *sql.Tx, dst string) error {
+		return reviewStore.ImportReviewTx(ctx, tx, dst, snap.Review)
+	})
+	if err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+	msgs, err := store.LoadMessages(ctx, result.SessionID)
+	if err != nil {
+		t.Fatalf("LoadMessages(imported): %v", err)
+	}
+	var sawFinal, sawUser bool
+	for _, m := range msgs {
+		switch m.Content {
+		case "final":
+			sawFinal = true
+			switch m.AnswerID {
+			case "":
+				t.Error("imported final answer lost its answer id")
+			case "src-answer":
+				t.Errorf("imported answer id = %q, want a fresh id", m.AnswerID)
+			}
+		case "q":
+			sawUser = true
+			if m.AnswerID != "" {
+				t.Errorf("imported user row answer_id = %q, want empty", m.AnswerID)
+			}
+		}
+	}
+	if !sawFinal || !sawUser {
+		t.Fatalf("imported messages missing: final=%v user=%v", sawFinal, sawUser)
+	}
+}

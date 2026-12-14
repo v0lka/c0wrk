@@ -2,7 +2,12 @@
 
 ## Status
 
-Accepted
+Accepted — **amended by [ADR-156](156-manual-answer-presentation.md)**: the automatic post-finish
+pass and its pre-gate are removed (manual-only Format), the presentation is keyed by the
+per-answer id rather than the task id (continuations each own an artifact), the chat renders
+no formatted HTML (Format / Reformat + View controls only; the viewer tab is the sole
+surface), and the in-frame zoom bootstrap is removed (the app-level CSS zoom already crosses
+the iframe boundary).
 
 ## Context
 

@@ -15,9 +15,8 @@ import { join } from 'node:path'
 
 import { AnswerArtifactFrame } from './AnswerArtifactFrame'
 import { openExternalURL } from '@/api/runtime'
-import { saveAnswerArtifactExport } from '@/api/answerPresent'
+import { saveAnswerArtifactExport, saveAnswerArtifactHTML } from '@/api/answerPresent'
 import { useThemeStore } from '@/stores/themeStore'
-import { useUiScaleStore } from '@/stores/uiScaleStore'
 
 vi.mock('@/api/runtime', () => ({
   openExternalURL: vi.fn(),
@@ -25,6 +24,7 @@ vi.mock('@/api/runtime', () => ({
 
 vi.mock('@/api/answerPresent', () => ({
   saveAnswerArtifactExport: vi.fn(),
+  saveAnswerArtifactHTML: vi.fn(),
 }))
 
 // The save-rejection test below deliberately drives the component's error
@@ -56,7 +56,6 @@ describe('AnswerArtifactFrame', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     useThemeStore.setState({ themeId: 'default-dark', themeCss: '', themeType: 'dark' })
-    useUiScaleStore.setState({ scale: 100 })
     container = document.createElement('div')
     document.body.replaceChildren(container)
     root = createRoot(container)
@@ -79,48 +78,47 @@ describe('AnswerArtifactFrame', () => {
 
   // --- containment invariants ------------------------------------------------
 
-  it('renders the artifact chrome (category chip + HTML-артефакт label) as plain text', () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
-    expect(container.textContent).toContain('HTML-артефакт')
+  it('renders the artifact chrome (category chip + HTML artifact label) as plain text', () => {
+    render({ answerId: 'task-1', categories: ['Comparison'] })
+    expect(container.textContent).toContain('HTML artifact')
     const chip = container.querySelector('[data-testid="artifact-category-chip"]')
-    expect(chip?.textContent).toBe('Сравнение')
+    expect(chip?.textContent).toBe('Comparison')
   })
 
   it('joins the primary and secondary labels into ONE compact chrome chip', () => {
-    render({ taskId: 'task-1', categories: ['Сравнение', 'Диаграмма', 'Таблица'] })
+    render({ answerId: 'task-1', categories: ['Comparison', 'Diagram', 'Data table'] })
     // One chip, never a chip per label: the labels join compactly, the
     // primary first.
     const chips = container.querySelectorAll('[data-testid="artifact-category-chip"]')
     expect(chips).toHaveLength(1)
-    expect(chips[0]?.textContent).toBe('Сравнение · Диаграмма · Таблица')
+    expect(chips[0]?.textContent).toBe('Comparison · Diagram · Data table')
     // The iframe's accessible title carries the same joined text.
-    expect(frame()?.getAttribute('title')).toBe('HTML-артефакт: Сравнение · Диаграмма · Таблица')
+    expect(frame()?.getAttribute('title')).toBe('HTML artifact: Comparison · Diagram · Data table')
   })
 
   it('mounts the iframe with sandbox="allow-scripts" and NEVER allow-same-origin', () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const iframe = frame()
     expect(iframe).not.toBeNull()
     expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts')
   })
 
-  it('builds a RELATIVE src from location (theme + zoom on the query, no hardcoded scheme)', () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
-    expect(frame()?.getAttribute('src')).toBe('/c0wrk-artifact/task-1?theme=default-dark&zoom=100')
+  it('builds a RELATIVE src from location (theme on the query, no zoom, no hardcoded scheme)', () => {
+    render({ answerId: 'task-1', categories: ['Comparison'] })
+    expect(frame()?.getAttribute('src')).toBe('/c0wrk-artifact/task-1?theme=default-dark')
 
-    // Theme and UI-scale changes ride the query (the opaque-origin frame
-    // cannot read the parent DOM) — the src swaps, never a scheme.
+    // A theme change rides the query (the opaque-origin frame cannot read the
+    // parent DOM) — the src swaps, never a scheme.
     act(() => {
       useThemeStore.setState({ themeId: 'default-light' })
-      useUiScaleStore.setState({ scale: 125 })
     })
-    expect(frame()?.getAttribute('src')).toBe('/c0wrk-artifact/task-1?theme=default-light&zoom=125')
+    expect(frame()?.getAttribute('src')).toBe('/c0wrk-artifact/task-1?theme=default-light')
   })
 
-  it('encodes a hostile task id instead of splicing it into the path', () => {
-    render({ taskId: 'a/b?c=d', categories: ['x'] })
+  it('encodes a hostile answer id instead of splicing it into the path', () => {
+    render({ answerId: 'a/b?c=d', categories: ['x'] })
     expect(frame()?.getAttribute('src')).toBe(
-      `/c0wrk-artifact/${encodeURIComponent('a/b?c=d')}?theme=default-dark&zoom=100`,
+      `/c0wrk-artifact/${encodeURIComponent('a/b?c=d')}?theme=default-dark`,
     )
   })
 
@@ -142,7 +140,7 @@ describe('AnswerArtifactFrame', () => {
     const original = globalWindow.IntersectionObserver
     globalWindow.IntersectionObserver = FakeIntersectionObserver
     try {
-      render({ taskId: 'task-1', categories: ['Сравнение'] })
+      render({ answerId: 'task-1', categories: ['Comparison'] })
       // Off-screen: the chrome renders, the frame does not.
       expect(frame()).toBeNull()
       expect(container.querySelector('[data-testid="artifact-category-chip"]')).not.toBeNull()
@@ -164,14 +162,14 @@ describe('AnswerArtifactFrame', () => {
   it('mounts immediately when IntersectionObserver is unavailable', () => {
     // jsdom has no IntersectionObserver — the component's own fallback.
     expect(typeof IntersectionObserver).toBe('undefined')
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     expect(frame()).not.toBeNull()
   })
 
   // --- height: clamp + debounce -------------------------------------------------
 
   it('starts at the protocol floor and applies clamped heights from bridge messages', async () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     expect(frame()?.style.height).toBe('64px')
 
     const frameWindow = frame()?.contentWindow ?? null
@@ -198,7 +196,7 @@ describe('AnswerArtifactFrame', () => {
   })
 
   it('debounces height bursts: the last message inside the window wins, applied once', async () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
 
     postFromFrame(frameWindow, { v: 1, type: 'height', px: 300 })
@@ -214,7 +212,7 @@ describe('AnswerArtifactFrame', () => {
   })
 
   it('ignores height messages from any window other than its own frame', async () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const foreign = document.createElement('iframe')
     document.body.appendChild(foreign)
     postFromFrame(foreign.contentWindow, { v: 1, type: 'height', px: 900 })
@@ -229,7 +227,7 @@ describe('AnswerArtifactFrame', () => {
   // --- link dispatch ------------------------------------------------------------
 
   it('routes link messages through openExternalURL', () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
     postFromFrame(frameWindow, { v: 1, type: 'link', url: 'https://example.com/paper' })
     expect(openExternalURL).toHaveBeenCalledTimes(1)
@@ -237,7 +235,7 @@ describe('AnswerArtifactFrame', () => {
   })
 
   it('drops invalid link messages (never reaches the browser funnel)', () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
     postFromFrame(frameWindow, { v: 1, type: 'link', url: 'javascript:alert(1)' })
     postFromFrame(frameWindow, { v: 1, type: 'link', url: '//evil.example' })
@@ -247,17 +245,17 @@ describe('AnswerArtifactFrame', () => {
   // --- error badge ---------------------------------------------------------------
 
   it('renders an error message from the frame as a plain-text badge', () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
-    postFromFrame(frameWindow, { v: 1, type: 'error', message: 'таблица не построилась' })
+    postFromFrame(frameWindow, { v: 1, type: 'error', message: 'the table failed to build' })
     const badge = container.querySelector('[data-testid="artifact-error-badge"]')
-    expect(badge?.textContent).toContain('таблица не построилась')
+    expect(badge?.textContent).toContain('the table failed to build')
   })
 
   // --- export modal ----------------------------------------------------------------
 
   it('opens the export modal and renders the payload as PLAIN TEXT (an HTML-shaped payload stays inert)', async () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
     const hostile = '<img src=x onerror="alert(1)"><script>alert(2)</script>&table'
     postFromFrame(frameWindow, { v: 1, type: 'export', format: 'text', payload: hostile })
@@ -269,17 +267,17 @@ describe('AnswerArtifactFrame', () => {
     expect(payload?.querySelector('img')).toBeNull()
     expect(payload?.querySelector('script')).toBeNull()
     expect(payload?.textContent).toContain(hostile)
-    expect(document.body.textContent).toContain('Экспорт артефакта')
+    expect(document.body.textContent).toContain('Export artifact')
   })
 
   it('saves the payload through the native save dialog and shows the written path', async () => {
     vi.mocked(saveAnswerArtifactExport).mockResolvedValue('/proj/artifact.json')
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
     postFromFrame(frameWindow, { v: 1, type: 'export', format: 'json', payload: '{"a":1}' })
 
     const saveButton = [...document.body.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Сохранить в файл'),
+      b.textContent?.includes('Save to file'),
     )
     expect(saveButton).toBeDefined()
     await act(async () => {
@@ -296,12 +294,12 @@ describe('AnswerArtifactFrame', () => {
 
   it('keeps the modal idle when the user cancels the native save dialog', async () => {
     vi.mocked(saveAnswerArtifactExport).mockResolvedValue(null)
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
     postFromFrame(frameWindow, { v: 1, type: 'export', format: 'text', payload: 'x' })
 
     const saveButton = [...document.body.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Сохранить в файл'),
+      b.textContent?.includes('Save to file'),
     )
     await act(async () => {
       saveButton?.click()
@@ -314,29 +312,29 @@ describe('AnswerArtifactFrame', () => {
 
   it('shows an inline error when the save fails (never a toast while the modal is open)', async () => {
     vi.mocked(saveAnswerArtifactExport).mockRejectedValue(new Error('boom'))
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
     postFromFrame(frameWindow, { v: 1, type: 'export', format: 'text', payload: 'x' })
 
     const saveButton = [...document.body.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Сохранить в файл'),
+      b.textContent?.includes('Save to file'),
     )
     await act(async () => {
       saveButton?.click()
       await vi.advanceTimersByTimeAsync(0)
     })
     expect(document.querySelector('[data-testid="artifact-save-state"]')?.textContent).toContain(
-      'Не удалось сохранить файл',
+      'Failed to save the file',
     )
   })
 
   it('closes the export modal and resets its save feedback', async () => {
     vi.mocked(saveAnswerArtifactExport).mockResolvedValue('/proj/a.txt')
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
     postFromFrame(frameWindow, { v: 1, type: 'export', format: 'text', payload: 'x' })
     const closeButton = [...document.body.querySelectorAll('button')].find((b) =>
-      b.textContent === 'Закрыть',
+      b.textContent === 'Close',
     )
     await act(async () => {
       closeButton?.click()
@@ -349,19 +347,45 @@ describe('AnswerArtifactFrame', () => {
   })
 
   it('drops oversize and malformed export messages without opening the modal', () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
     postFromFrame(frameWindow, { v: 1, type: 'export', format: 'text', payload: 'a'.repeat(64 * 1024 + 1) })
     postFromFrame(frameWindow, { v: 1, type: 'export', format: 'html', payload: '<b>x</b>' })
     postFromFrame(frameWindow, { v: 2, type: 'export', format: 'text', payload: 'x' })
     expect(document.querySelector('[data-testid="artifact-export-payload"]')).toBeNull()
-    expect(document.body.textContent).not.toContain('Экспорт артефакта')
+    expect(document.body.textContent).not.toContain('Export artifact')
+  })
+
+  // --- the Save HTML action --------------------------------------------------------
+
+  it('saves the composed HTML document through the desktop save seam', async () => {
+    vi.mocked(saveAnswerArtifactHTML).mockResolvedValue('/proj/answer.html')
+    render({ answerId: 'answer-1', categories: ['Comparison'] })
+    const save = container.querySelector('[data-testid="artifact-save-html-button"]')
+    if (!(save instanceof HTMLButtonElement)) throw new Error('no save html button')
+    await act(async () => {
+      save.click()
+      await Promise.resolve()
+    })
+    expect(saveAnswerArtifactHTML).toHaveBeenCalledWith('answer-1', 'default-dark')
+  })
+
+  it('cancelling the save dialog leaves the button in its idle state', async () => {
+    vi.mocked(saveAnswerArtifactHTML).mockResolvedValue(null)
+    render({ answerId: 'answer-1', categories: ['Comparison'] })
+    const save = container.querySelector('[data-testid="artifact-save-html-button"]')
+    if (!(save instanceof HTMLButtonElement)) throw new Error('no save html button')
+    await act(async () => {
+      save.click()
+      await Promise.resolve()
+    })
+    expect(container.querySelector('[data-testid="artifact-html-save-error"]')).toBeNull()
   })
 
   // --- listener lifecycle --------------------------------------------------------
 
   it('removes the window listener on unmount (a late message reaches no handler)', () => {
-    render({ taskId: 'task-1', categories: ['Сравнение'] })
+    render({ answerId: 'task-1', categories: ['Comparison'] })
     const frameWindow = frame()?.contentWindow ?? null
     act(() => {
       root.unmount()

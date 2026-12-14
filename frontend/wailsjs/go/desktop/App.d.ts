@@ -147,6 +147,8 @@ export function GenerateWebAccessCertificate():Promise<void>;
 
 export function GetAnswerPresentation(arg1:string):Promise<backend.AnswerPresentationResponse>;
 
+export function GetAnswerPresentations(arg1:string):Promise<backend.AnswerPresentationResponse>;
+
 export function GetAttachments(arg1:string):Promise<Array<session.AttachmentInfo>>;
 
 export function GetBlackboardAttachmentMarkdown(arg1:string,arg2:string):Promise<string>;
@@ -432,6 +434,8 @@ export function RunBackgroundUpdateCheck():Promise<void>;
 export function RunPaperLiterature(arg1:string,arg2:string):Promise<backend.PaperLiteratureDTO>;
 
 export function SaveAnswerArtifactExport(arg1:string,arg2:string):Promise<string>;
+
+export function SaveAnswerArtifactHTML(arg1:string,arg2:string):Promise<string>;
 
 export function SaveMessageAsMarkdown(arg1:string):Promise<string>;
 
