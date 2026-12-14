@@ -835,13 +835,11 @@ func TestInitChatGPTAuth_RestoreMirrorsSeamRebuildsOnlyInOAuth(t *testing.T) {
 
 // --- GetChatGPTModelPreset ---
 
-// TestGetChatGPTModelPreset_PinsNamesAndOrder pins the preset itself: the
-// seven Codex models in subscription-catalog priority order (the order the
-// live catalog renders), exactly the intersection of fl1nt/llm's registry and
-// the subscription allowed-list.
+// TestGetChatGPTModelPreset_PinsNamesAndOrder checks the offline preset against
+// the curated subscription list in specs/contracts/desktop-frontend.md.
 func TestGetChatGPTModelPreset_PinsNamesAndOrder(t *testing.T) {
 	want := []string{
-		"gpt-6.2-sol", "gpt-6.2-astra",
+		"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra",
 		"gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "codex-mini-latest",
 	}
 
