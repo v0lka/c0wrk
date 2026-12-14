@@ -718,6 +718,10 @@ User clicks "Resume" (after task_failed_resumable)
           │   any load/write failure stops here with ErrMCPAuthorizationState
           ├─ resumePausedWork → resumeUnits: settle plan/delegate auto-resume wave
           │   using that prepared gate (before any main-loop branch or LLM turn)
+          │   (the wave relaunches units directly through the launcher, so it
+          │   carries runConductor's launcher context itself: the BB-backed
+          │   stores, the agent resolver and the model-override validator — a
+          │   resumed `agent:` unit resolves its Subagent Profile)
           ├─ IF a resumable E2S checkpoint exists:
           │   └─ resumeE2SLoop — consume prepared names outside model-controlled Σ
           ├─ IF goalState != nil && !goalState.Status.IsTerminal():
