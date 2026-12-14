@@ -979,6 +979,17 @@ func (l *conductorLauncher) planStepDepsReady(step conductor.PlanStep, registry 
 }
 
 func (l *conductorLauncher) Launch(ctx context.Context, tasks []tools.DelegationTask, registry *tools.DelegationRegistry) []tools.DelegationResult {
+	// A delegation launched from a verification context inherits the
+	// read-only mandate: the verifier's delegate call arrives with its
+	// VerificationSink still in context, so the launcher marks the context
+	// here — the mark survives the subagent context builders (which strip the
+	// SINK itself, so the child can never declare a verdict into it) and
+	// makes resolveTaskTools clamp the effective grant to the verification
+	// set. It also rides the child's own execution context, so the mandate
+	// stays transitive at every delegation depth below the verifier.
+	if tools.VerificationSinkFrom(ctx) != nil {
+		ctx = tools.WithVerificationDelegation(ctx)
+	}
 	results := make([]tools.DelegationResult, 0, len(tasks))
 	pending := make(map[string]tools.DelegationTask, len(tasks))
 
@@ -1867,8 +1878,31 @@ func stripSubagentTools(descs []sdktools.ToolDescriptor) []sdktools.ToolDescript
 // nil/""/"all" = full grant minus conductor-only/mode-disabled; "read-only" =
 // system ∪ local/remote_read (no MCP); a group-token array = system ∪ granted
 // (empty array errors). Fail-closed; MCP-mode gated via stripGatedMCPTools.
+// In a verification context (the verifier's sink in context, or the
+// launch-side verification-delegation mark — see WithVerificationDelegation)
+// the RESOLVED set is then forcibly clamped to the verification set: the
+// write groups and the mutating builtins drop, whatever the task, preset or
+// Subagent Profile requested (the profile preference overrides the task
+// field and its default is "all", so the clamp must bind the EFFECTIVE
+// grant, post-override). This is the silent half of the read-only mandate;
+// the delegate call validation (validateVerificationGrant) is the fail-closed
+// half — an explicit write request never reaches this clamp.
 // See specs/domains/orchestration/delegation.md + mcp-gateway.md.
 func (l *conductorLauncher) resolveTaskTools(ctx context.Context, t tools.DelegationTask) ([]sdktools.ToolDescriptor, error) {
+	descs, err := l.resolveGrantedTools(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	if tools.VerificationSinkFrom(ctx) == nil && !tools.VerificationDelegationFrom(ctx) {
+		return descs, nil
+	}
+	return clampVerifierGrant(descs), nil
+}
+
+// resolveGrantedTools is resolveTaskTools' grant resolution: the preset/
+// group-token interpretation of DelegationTask.Tools against the stripped
+// registry descriptor set, WITHOUT the verification-context clamp.
+func (l *conductorLauncher) resolveGrantedTools(ctx context.Context, t tools.DelegationTask) ([]sdktools.ToolDescriptor, error) {
 	all := stripGatedMCPTools(ctx, l.stripDisabled(l.allToolDescriptors()))
 
 	// No explicit tool request: give everything (minus conductor-only and

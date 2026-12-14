@@ -429,6 +429,14 @@ type Orchestrator struct {
 	// pass, fresh blackboard); nil → defaultGoalVerifier. See specs/domains/goal-mode.md.
 	goalVerifier func(ctx context.Context, gs *goal.GoalState, verdict *goal.Verdict, message string, lastTurnOutput string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, deps conductorDeps) (*tools.VerificationOutcome, error)
 
+	// goalGitScopeProbe observes the workspace's git state for the goal loop's
+	// per-turn change scope (snapshot before/after a turn, diff for the
+	// verification gate); nil keeps the git side off (scope = tool trace,
+	// incomplete when a turn used the shell). core cannot import
+	// core/workspace (that package imports core), so the backend injects the
+	// concrete probe via SetGoalGitScopeProbe.
+	goalGitScopeProbe GoalGitScopeProbe
+
 	// goalSuggester is the goal-mode suitability classifier seam
 	// (SuggestGoalMode); nil → production implementation. See core/goal_suggest.go.
 	goalSuggester GoalSuggester

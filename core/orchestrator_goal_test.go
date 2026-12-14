@@ -628,6 +628,112 @@ func TestRunGoalTurns_FinishWithWorkAfterRejectRetriesVerification(t *testing.T)
 	}
 }
 
+// TestRunGoalTurns_RejectionFindingsThreadThrough pins the structured-findings
+// data flow END-TO-END: a verifier reject carrying findings (1) journals them
+// on the GoalState — persisted with the goal state (the JSON round-trip is
+// pinned in core/goal/types_test.go) and restored on resume; (2) renders them
+// as the verdict message's numbered checklist in the accumulated trajectory —
+// the addressable fix list the next iteration sees; and (3) carries them in
+// the goal_verdict payload and every goal_status snapshot's journal.
+func TestRunGoalTurns_RejectionFindingsThreadThrough(t *testing.T) {
+	emitter := &goalStatusCaptureEmitter{}
+	o := newVerificationTestOrchestrator()
+	o.emitter = emitter
+	verifierCalls := 0
+	o.goalVerifier = func(_ context.Context, _ *goal.GoalState, _ *goal.Verdict, _, _ string, _ conductor.Blackboard, _ []sdktools.ToolDescriptor, _ conductorDeps) (*tools.VerificationOutcome, error) {
+		verifierCalls++
+		if verifierCalls == 1 {
+			return &tools.VerificationOutcome{
+				Confirmed: false,
+				Reason:    "the empty-query path fails",
+				Findings: []goal.GoalFinding{
+					{ID: "F1", Ref: "api/search.go", Summary: "returns 500 on an empty query", Expected: "200 with an empty result set"},
+					{ID: "F2", Ref: "api/search_test.go", Summary: "no test pins the empty-query behavior"},
+				},
+				DeclaredAt: time.Now(),
+			}, nil
+		}
+		return &tools.VerificationOutcome{Confirmed: true, Reason: "green", DeclaredAt: time.Now()}, nil
+	}
+
+	runner := &mockGoalTurnRunner{
+		turnFinishes: []string{"claimed done", "fixed and re-checked"},
+		turnCalls:    []int{2, 3},
+	}
+	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "search works"}
+	bb := conductor.NewMapBlackboard()
+
+	result, _ := o.runGoalTurns(context.Background(), "msg", bb, nil, "", nil, gs, runner.run)
+
+	if result.Status != goal.StatusMet {
+		t.Fatalf("Status = %q, want met (second claim confirmed)", result.Status)
+	}
+	if verifierCalls != 2 {
+		t.Errorf("verifier called %d times, want 2 (reject, then confirm)", verifierCalls)
+	}
+
+	// (1) The journal entry carries the outcome's findings verbatim — the
+	// persisted rejection is structured, not prose-only.
+	if len(result.Rejections) != 1 {
+		t.Fatalf("len(Rejections) = %d, want 1", len(result.Rejections))
+	}
+	journalFindings := result.Rejections[0].Findings
+	if len(journalFindings) != 2 || journalFindings[0].ID != "F1" || journalFindings[1].ID != "F2" {
+		t.Fatalf("journal findings = %+v, want the outcome's F1/F2 verbatim", journalFindings)
+	}
+	if journalFindings[0].Expected != "200 with an empty result set" || journalFindings[1].Expected != "" {
+		t.Errorf("journal findings = %+v, want expected preserved verbatim", journalFindings)
+	}
+
+	// (2) The trajectory's verdict message (user role, between the two
+	// answers) renders the numbered checklist with ids.
+	if len(result.Conversation) != 3 {
+		t.Fatalf("Conversation = %d entries, want 3 (answer, verdict message, answer), got %+v", len(result.Conversation), result.Conversation)
+	}
+	verdictMsg := result.Conversation[1]
+	if verdictMsg.Role != "user" {
+		t.Fatalf("Conversation[1].Role = %q, want user (the verdict message)", verdictMsg.Role)
+	}
+	for _, want := range []string{"1. [F1] returns 500 on an empty query (api/search.go)", "2. [F2] no test pins the empty-query behavior"} {
+		if !strings.Contains(verdictMsg.Content, want) {
+			t.Errorf("verdict message missing %q:\n%s", want, verdictMsg.Content)
+		}
+	}
+
+	// (3) The goal_verdict payload carries the findings array and the
+	// checklist text.
+	if len(emitter.verdicts) != 1 {
+		t.Fatalf("GoalVerdict emissions = %d, want 1", len(emitter.verdicts))
+	}
+	v := emitter.verdicts[0]
+	if got, ok := v["findings"].([]goal.GoalFinding); !ok || len(got) != 2 || got[0].ID != "F1" {
+		t.Errorf("goal_verdict findings = %v (%T), want two findings starting F1", v["findings"], v["findings"])
+	}
+	if text, _ := v["text"].(string); !strings.Contains(text, "1. [F1]") {
+		t.Errorf("goal_verdict text missing the checklist: %q", text)
+	}
+
+	// And every goal_status snapshot's journal entry carries them (the final
+	// met snapshot included — the journal rides every snapshot so the goal
+	// store rebuilds it on reload).
+	var lastWithJournal map[string]any
+	for _, s := range emitter.statuses {
+		if s["rejections"] != nil {
+			lastWithJournal = s
+		}
+	}
+	if lastWithJournal == nil {
+		t.Fatalf("no goal_status snapshot carried the rejection journal; snapshots: %+v", emitter.statuses)
+	}
+	journal, ok := lastWithJournal["rejections"].([]map[string]any)
+	if !ok || len(journal) != 1 {
+		t.Fatalf("goal_status rejections = %v (%T), want one journal entry", lastWithJournal["rejections"], lastWithJournal["rejections"])
+	}
+	if got, ok := journal[0]["findings"].([]goal.GoalFinding); !ok || len(got) != 2 || got[1].ID != "F2" {
+		t.Errorf("goal_status journal findings = %v (%T), want two findings ending F2", journal[0]["findings"], journal[0]["findings"])
+	}
+}
+
 // TestRunGoalTurns_FinishWithoutWorkNoPriorRejectStillVerified pins that the
 // anti-spin v2 rule is REJECT-scoped: a first-turn finish with zero tool
 // calls (no prior rejection) still goes to the verification gate — an
@@ -1703,6 +1809,10 @@ func TestEmitGoalStatus_RejectionJournalAndAttempt(t *testing.T) {
 				Evidence: []goal.GoalEvidence{
 					{Type: goal.EvidenceTypeCommand, Ref: "go build ./...", Summary: "fails"},
 				},
+				Findings: []goal.GoalFinding{
+					{ID: "F1", Ref: "core/x.go", Summary: "undefined: helper", Expected: "compiles"},
+					{ID: "F2", Ref: "core/x_test.go", Summary: "missing case"},
+				},
 				At: at,
 			},
 			{Attempt: 2, Reason: "tests fail", At: at.Add(time.Minute)},
@@ -1743,6 +1853,23 @@ func TestEmitGoalStatus_RejectionJournalAndAttempt(t *testing.T) {
 	if _, present := journal[1]["evidence"]; present {
 		t.Errorf("journal[1][evidence] should be omitted for an empty evidence slice, got %v", journal[1]["evidence"])
 	}
+	// Structured findings ride the journal entry additively: the same
+	// []goal.GoalFinding slice the state holds, keyed under "findings".
+	entryFindings, ok := journal[0]["findings"].([]goal.GoalFinding)
+	if !ok {
+		t.Fatalf("journal[0][findings] is %T, want []goal.GoalFinding", journal[0]["findings"])
+	}
+	if len(entryFindings) != 2 || entryFindings[0].ID != "F1" || entryFindings[1].ID != "F2" {
+		t.Errorf("journal[0][findings] = %+v, want two findings id F1/F2", entryFindings)
+	}
+	if entryFindings[0].Expected != "compiles" || entryFindings[1].Expected != "" {
+		t.Errorf("journal[0][findings] expected fields = %+v, want preserved verbatim", entryFindings)
+	}
+	// An entry without findings omits the key (additive — legacy/prose-only
+	// rejections keep their exact pre-findings wire shape).
+	if _, present := journal[1]["findings"]; present {
+		t.Errorf("journal[1][findings] should be omitted for a findings-less rejection, got %v", journal[1]["findings"])
+	}
 
 	// No rejections: the counter is 0 and the journal key is absent (older
 	// consumers treat absent/null identically — "no evidence").
@@ -1763,6 +1890,104 @@ func TestEmitGoalStatus_RejectionJournalAndAttempt(t *testing.T) {
 	}
 	if _, present := meta2["rejections"]; present {
 		t.Errorf("meta[rejections] should be omitted when the journal is empty, got %v", meta2["rejections"])
+	}
+}
+
+// TestGoalVerdictMessageText_FindingsChecklist pins the verdict message's
+// structured-findings rendering: a rejection with findings renders a NUMBERED
+// checklist keyed by each finding's id — the addressable "fix F1, F2, …" list
+// the next iteration works through — with the ref and the expected state per
+// entry. A findings-less (prose-only) rejection keeps the legacy shape: no
+// numbered entries at all.
+func TestGoalVerdictMessageText_FindingsChecklist(t *testing.T) {
+	r := goal.GoalRejection{
+		Attempt: 2,
+		Reason:  "the empty-query path fails",
+		Evidence: []goal.GoalEvidence{
+			{Type: goal.EvidenceTypeCommand, Ref: "go test ./...", Summary: "1 test failed"},
+		},
+		Findings: []goal.GoalFinding{
+			{ID: "F1", Ref: "api/search.go", Summary: "returns 500 on an empty query", Expected: "200 with an empty result set"},
+			{ID: "F2", Ref: "api/search_test.go", Summary: "no test pins the empty-query behavior"},
+		},
+	}
+	text := goalVerdictMessageText(r)
+
+	for _, want := range []string{
+		"The independent verifier rejected attempt 2",
+		"the empty-query path fails",
+		"\n1. [F1] returns 500 on an empty query (api/search.go) — expected: 200 with an empty result set",
+		"\n2. [F2] no test pins the empty-query behavior (api/search_test.go)",
+		"\n- command go test ./... — 1 test failed",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("verdict message missing %q:\n%s", want, text)
+		}
+	}
+
+	// Findings-less rejection: the legacy prose shape — no numbered entries.
+	legacy := goalVerdictMessageText(goal.GoalRejection{Attempt: 1, Reason: "prose only"})
+	if strings.Contains(legacy, "1. [") {
+		t.Errorf("findings-less verdict message must not render a checklist, got:\n%s", legacy)
+	}
+	if !strings.Contains(legacy, "The independent verifier rejected attempt 1: prose only") {
+		t.Errorf("findings-less verdict message lost its prose header, got:\n%s", legacy)
+	}
+}
+
+// TestEmitGoalVerdict_FindingsInPayload pins the goal_verdict wire contract
+// for structured findings: the payload carries the rejection's findings
+// (additive — omitted for a findings-less verdict) next to the rendered
+// message text, so the frontend can key per-finding UI off the array while
+// the text remains the single rendering source.
+func TestEmitGoalVerdict_FindingsInPayload(t *testing.T) {
+	emitter := &spyEmitter{}
+	o := &Orchestrator{emitter: emitter}
+	gs := &goal.GoalState{
+		Status:    goal.StatusActive,
+		TurnCount: 2,
+		Condition: "search works",
+		CreatedAt: time.Unix(1724073600, 0),
+	}
+	r := goal.GoalRejection{
+		Attempt: 2,
+		Reason:  "the empty-query path fails",
+		Findings: []goal.GoalFinding{
+			{ID: "F1", Ref: "api/search.go", Summary: "returns 500 on an empty query", Expected: "200 with an empty result set"},
+			{ID: "F2", Ref: "api/search_test.go", Summary: "no test pins the empty-query behavior"},
+		},
+		At: time.Unix(1724073660, 0),
+	}
+
+	o.emitGoalVerdict(gs, r, "not_met")
+	if len(emitter.calls) != 1 {
+		t.Fatalf("expected 1 emission, got %d", len(emitter.calls))
+	}
+	meta, ok := emitter.calls[0].args[0].(map[string]any)
+	if !ok {
+		t.Fatalf("args[0] is %T, want map[string]any", emitter.calls[0].args[0])
+	}
+	gotFindings, ok := meta["findings"].([]goal.GoalFinding)
+	if !ok {
+		t.Fatalf("meta[findings] is %T, want []goal.GoalFinding", meta["findings"])
+	}
+	if len(gotFindings) != 2 || gotFindings[0].ID != "F1" || gotFindings[1].ID != "F2" {
+		t.Errorf("meta[findings] = %+v, want two findings id F1/F2", gotFindings)
+	}
+	if text, _ := meta["text"].(string); !strings.Contains(text, "1. [F1]") || !strings.Contains(text, "2. [F2]") {
+		t.Errorf("meta[text] = %q, want the numbered checklist with ids", text)
+	}
+
+	// Additive: a findings-less verdict omits the key entirely.
+	emitter2 := &spyEmitter{}
+	o2 := &Orchestrator{emitter: emitter2}
+	o2.emitGoalVerdict(gs, goal.GoalRejection{Attempt: 1, Reason: "prose only", At: time.Now()}, "not_met")
+	meta2, ok := emitter2.calls[0].args[0].(map[string]any)
+	if !ok {
+		t.Fatalf("emission args[0] is %T, want map[string]any", emitter2.calls[0].args[0])
+	}
+	if _, present := meta2["findings"]; present {
+		t.Errorf("meta[findings] should be omitted for a findings-less verdict, got %v", meta2["findings"])
 	}
 }
 

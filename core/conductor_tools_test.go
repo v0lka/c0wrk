@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/v0lka/c0wrk/core/tools"
+	"github.com/v0lka/fl1nt/agent"
 	"github.com/v0lka/fl1nt/agents"
+	"github.com/v0lka/fl1nt/llm"
 	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
@@ -647,4 +650,153 @@ func TestDelegationCatalogToolExec_InjectsCatalog(t *testing.T) {
 	if !catalog.Allows("read_file") || catalog.Allows("delegate") {
 		t.Errorf("injected catalog = %+v, want exactly the descriptor set", catalog)
 	}
+}
+
+// ----------------------------------------------------------------------------
+// Verification-context grant clamp (goal-mode read-only mandate)
+// ----------------------------------------------------------------------------
+
+// TestResolveTaskTools_VerificationClamp pins the read-only mandate's silent
+// half: in a verification context — the verifier's sink directly in context,
+// or the launch-side verification-delegation mark (the marker that survives
+// subagentCtx, which strips the sink itself) — the RESOLVED grant is clamped
+// to the verification set whatever the task asked for: the mutating groups
+// and the mutating builtins drop, reads/execute/system/MCP stay.
+func TestResolveTaskTools_VerificationClamp(t *testing.T) {
+	mutating := []string{"edit_file", "write_file", "create_directory"}
+
+	sinkCtx := func() context.Context {
+		return tools.WithVerificationSink(context.Background(), &memVerificationSink{})
+	}
+	markCtx := func() context.Context {
+		return tools.WithVerificationDelegation(context.Background())
+	}
+	// The mark set by Launch survives the subagent context builders (the
+	// sink does not) — the clamp must hold on that path too.
+	markAfterSubagentCtx := func() context.Context {
+		return subagentCtx(markCtx())
+	}
+
+	for _, ctxCase := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{name: "verifier sink", ctx: sinkCtx()},
+		{name: "verification-delegation mark", ctx: markCtx()},
+		{name: "mark surviving subagentCtx", ctx: markAfterSubagentCtx()},
+	} {
+		for _, grantCase := range []struct {
+			grant any
+			kept  []string
+		}{
+			// The full/default grant clamps down to the whole verification
+			// set: reads, remote reads, execute, system, MCP.
+			{grant: nil, kept: []string{"read_file", "web_search", "finish", "bash_exec", "search_graph", "mcp_write", "wait"}},
+			{grant: "all", kept: []string{"read_file", "web_search", "finish", "bash_exec", "search_graph", "mcp_write", "wait"}},
+			// A write-carrying array keeps what the verification set allows
+			// of it: execute + local-read + system, no remote/MCP (never
+			// granted), and local-write dropped by the clamp.
+			{grant: []any{"execute", "local-read", "local-write"}, kept: []string{"read_file", "bash_exec", "finish", "wait"}},
+			// read-only is already below the verification set: unchanged.
+			{grant: "read-only", kept: []string{"read_file", "web_search", "finish", "wait"}},
+		} {
+			t.Run(ctxCase.name+"/"+fmtGrantLabel(grantCase.grant), func(t *testing.T) {
+				l := &conductorLauncher{deps: conductorDeps{toolRegistry: newSubagentTestRegistry(subagentToolSet())}}
+				got, err := l.resolveTaskTools(ctxCase.ctx, tools.DelegationTask{Tools: grantCase.grant})
+				if err != nil {
+					t.Fatalf("resolveTaskTools: unexpected error: %v", err)
+				}
+				names := descriptorNames(got)
+				assertAbsent(t, names, mutating)
+				assertPresent(t, names, grantCase.kept)
+			})
+		}
+	}
+}
+
+// fmtGrantLabel renders a grant value compactly for subtest names.
+func fmtGrantLabel(grant any) string {
+	switch v := grant.(type) {
+	case nil:
+		return "default"
+	case string:
+		if v == "" {
+			return "empty"
+		}
+		return v
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			parts = append(parts, fmt.Sprint(item))
+		}
+		return "array-" + strings.Join(parts, "+")
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+// TestResolveTaskTools_OrdinaryDelegationKeepsWriteGrant is the regression
+// acceptance criterion: OUTSIDE a verification context (no sink, no mark —
+// the plain Conductor's delegation) a write-group grant resolves exactly as
+// it always did.
+func TestResolveTaskTools_OrdinaryDelegationKeepsWriteGrant(t *testing.T) {
+	l := &conductorLauncher{deps: conductorDeps{toolRegistry: newSubagentTestRegistry(subagentToolSet())}}
+	got, err := l.resolveTaskTools(context.Background(), tools.DelegationTask{Tools: []any{"execute", "local-read", "local-write"}})
+	if err != nil {
+		t.Fatalf("resolveTaskTools: unexpected error: %v", err)
+	}
+	names := descriptorNames(got)
+	assertPresent(t, names, []string{"edit_file", "write_file", "bash_exec", "read_file", "finish"})
+}
+
+// TestVerificationDelegationMarkSurvivesSubagentCtx pins the marker contract
+// the clamp depends on: subagentCtx strips the verification SINK (a child
+// must never declare a verdict into it) but must keep the verification
+// delegation MARK — otherwise the read-only mandate would end with the first
+// generation of the verifier's delegates.
+func TestVerificationDelegationMarkSurvivesSubagentCtx(t *testing.T) {
+	ctx := tools.WithVerificationDelegation(tools.WithVerificationSink(context.Background(), &memVerificationSink{}))
+
+	ctx = subagentCtx(ctx)
+
+	if tools.VerificationSinkFrom(ctx) != nil {
+		t.Error("the verification sink must stay cleared in subagent contexts")
+	}
+	if !tools.VerificationDelegationFrom(ctx) {
+		t.Error("the verification-delegation mark must survive subagentCtx (the read-only mandate is transitive)")
+	}
+	// The redelegating path keeps the mark too.
+	rCtx := (&conductorLauncher{}).redelegTaskCtx(ctx, tools.NewDelegationRegistry())
+	if !tools.VerificationDelegationFrom(rCtx) {
+		t.Error("the verification-delegation mark must survive redelegTaskCtx (a verifier child re-delegating keeps the mandate)")
+	}
+}
+
+// TestBuildSubAgentTask_VerificationClampBindsEffectiveGrant pins that the
+// clamp binds the EFFECTIVE grant, not the task field: a Subagent Profile
+// whose tool preference explicitly carries a write group overrides the task's
+// tools field BEFORE resolveTaskTools runs, and the clamp still drops the
+// write groups from what the profile widened to — the launch-side narrowing
+// is defense in depth exactly for grants that never went through the
+// delegate tool's fail-closed validation (profile-derived ones).
+func TestBuildSubAgentTask_VerificationClampBindsEffectiveGrant(t *testing.T) {
+	profile := testAgentProfile("body", agents.AgentMetadata{Name: "reviewer", Tools: "local-write,execute"})
+	caller := &mockLLMCaller{responses: []*llm.ChatResponse{executorFinishResponse("done")}}
+	l := modelOverrideLauncher(captureMetaContextFactory(nil), nil, caller, nil)
+
+	// The mark rides the context exactly the way Launch threads it; the
+	// task's own tools field is "read-only", the profile widens it to
+	// local-write+execute, and the clamp cuts the write back out.
+	ctx := tools.WithVerificationDelegation(modelOverrideProfileCtx("reviewer", profile))
+
+	st, err := l.buildSubAgentTask(ctx, tools.DelegationTask{ID: "d1", Summary: "s", Task: "do work", Tools: "read-only", Agent: "reviewer"}, tools.NewDelegationRegistry(), &agent.NoopEvents{})
+	if err != nil {
+		t.Fatalf("buildSubAgentTask: %v", err)
+	}
+	// The profile's local-write+execute preference clamps to execute+system
+	// (it never granted the read groups; the task's own "read-only" field
+	// was overridden away by the preference).
+	names := descriptorNames(st.TaskTools)
+	assertAbsent(t, names, []string{"edit_file", "write_file", "create_directory"})
+	assertPresent(t, names, []string{"bash_exec", "finish"})
 }

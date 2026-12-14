@@ -28,6 +28,18 @@ The verifier has rejected earlier "met" claims for this goal. Each entry names t
 
 {prior_rejections}
 
+### Unresolved Findings
+
+The structured findings behind those rejections — each entry is a specific unmet expectation (its id, the reference checked, what was wrong, what was expected). This is the checklist view of the history above: every finding named here must be closed by the current claim before any confirm, however the rest of your investigation goes:
+
+{unresolved_findings}
+
+### Change Scope (This Turn)
+
+The files this turn touched (git-observed changes plus traced mutation calls) — informational on this full pass: you verify the COMPLETE claim, not only these paths. But they are where the executor's work actually landed, so probe them first:
+
+{change_scope}
+
 ## How to Verify
 
 Work through these checks in order. You MUST gather your own evidence at each step.

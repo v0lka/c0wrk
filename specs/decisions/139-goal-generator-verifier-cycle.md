@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — supersedes Decision 1 of [ADR-019](./019-goal-mode.md) (the self-agent + evidence-mandate primary verdict; ADR-019's Decisions 2–6 survive) and amends the calibration of [ADR-086](./086-goal-mode-suggestion.md)
+Accepted — supersedes Decision 1 of [ADR-019](./019-goal-mode.md) (the self-agent + evidence-mandate primary verdict; ADR-019's Decisions 2–6 survive) and amends the calibration of [ADR-086](./086-goal-mode-suggestion.md); superseded in part by [ADR-155](./155-differential-generator-verifier-cycle.md) (the repeat-verification method and the rejection feedback channel; the verdict-authority, finish-terminal, isolation, and read-only invariants survive, strengthened)
 
 ## Context
 

@@ -544,6 +544,42 @@ func TestRenderGoalModeProgress_OnlyProgressLine(t *testing.T) {
 	}
 }
 
+// TestRenderGoalModeProgress_RemediationMarker pins the remediation mark:
+// the iteration that runs under the remediation directive (gs.Remediation
+// set — the loop keeps it set for the whole iteration so prompt assembly
+// sees it) carries the "remediation" segment after the rejection count; a
+// non-remediation iteration never does.
+func TestRenderGoalModeProgress_RemediationMarker(t *testing.T) {
+	base := goal.GoalState{
+		Condition: "Ship it.",
+		Budget:    goal.GoalBudget{MaxTurns: 5},
+		TurnCount: 2,
+		Rejections: []goal.GoalRejection{
+			{Attempt: 1, Reason: "first"},
+		},
+	}
+
+	plain := renderGoalModeProgress(&base)
+	if !strings.Contains(plain, "iteration 2/5; rejected 1") {
+		t.Errorf("progress line missing the base segments, got %q", plain)
+	}
+	if strings.Contains(plain, "remediation") {
+		t.Errorf("non-remediation iteration must not carry the marker, got %q", plain)
+	}
+
+	remediating := base
+	remediating.Remediation = &goal.GoalRemediation{Attempt: 1, Message: "REMEDIATION iteration…"}
+	got := renderGoalModeProgress(&remediating)
+	if !strings.Contains(got, "iteration 2/5; rejected 1; remediation") {
+		t.Errorf("remediation iteration missing the marker segment, got %q", got)
+	}
+	// The marker carries only the flag — the directive itself is the
+	// iteration's task message, never the progress line.
+	if strings.Contains(got, "REMEDIATION iteration") {
+		t.Errorf("progress line leaked the directive text, got %q", got)
+	}
+}
+
 // TestRenderGoalModeStatic_NilOrEmpty pins the nil/empty contract of the
 // cacheable goal-mode section.
 func TestRenderGoalModeStatic_NilOrEmpty(t *testing.T) {
@@ -1347,8 +1383,14 @@ func TestBuildSpecializedSystemPromptWithLite_RealGoalDirectives(t *testing.T) {
 
 	// Verification: verbose directive swapped for the lite one, placeholders resolved.
 	const cond, verify, evidence, rejects = "COND-XYZ", "go test ./...", "EVIDENCE-QQQ", "JOURNAL-RRR"
-	directive := prompts.GoalVerificationSubstitute(prompts.GoalVerification, cond, verify, evidence, rejects)
-	liteDirective := prompts.GoalVerificationLiteDirectiveByMode("executable", cond, verify, evidence, rejects)
+	in := prompts.GoalVerificationInputs{
+		Condition:        cond,
+		VerifyClause:     verify,
+		ReportedEvidence: evidence,
+		PriorRejections:  rejects,
+	}
+	directive := prompts.GoalVerificationSubstitute(prompts.GoalVerification, in)
+	liteDirective := prompts.GoalVerificationLiteDirectiveByMode("executable", goal.VerificationPassFull, in)
 	ver := buildSpecializedSystemPromptWithLite(ctx, "verify", meta, directive, liteDirective)
 
 	if !strings.Contains(ver, liteDirective) {

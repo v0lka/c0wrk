@@ -26,6 +26,18 @@ Earlier "met" claims the verifier already rejected (what was wrong with each). J
 
 {prior_rejections}
 
+### Unresolved Findings
+
+The structured findings behind those rejections — each entry a specific unmet expectation (id, reference, what was wrong). Every entry must be closed before any confirm:
+
+{unresolved_findings}
+
+### Change Scope (This Turn)
+
+The files this turn touched — informational on this full pass (verify the COMPLETE claim, not only these paths), but probe them first:
+
+{change_scope}
+
 ## Steps
 
 1. **Re-run the verify clause** when it is runnable: execute it yourself via the `{shell_tool}` tool and capture the real exit code and output. A reported pass you cannot reproduce is a **reject**.

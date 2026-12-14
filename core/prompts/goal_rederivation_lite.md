@@ -26,6 +26,18 @@ Earlier "met" claims the verifier already rejected. Use this history when instru
 
 {prior_rejections}
 
+### Unresolved Findings
+
+The structured findings behind those rejections (id, reference, what was wrong). Have the delegation re-check every entry; confirm nothing short of ALL of them closed:
+
+{unresolved_findings}
+
+### Change Scope (This Turn)
+
+The files this turn touched — context for the delegation, never the ceiling of the re-derivation:
+
+{change_scope}
+
 ## Steps
 
 1. **delegate a fresh, read-only re-derivation.** Use the `delegate` tool to run an independent execution of the goal's process, driven only by the condition and verify clause above — NOT by the prior agent's work. The delegate MUST be read-only: investigate and re-check only, no edits or mutating commands. Ask it to report whether the condition holds, citing only artifacts it gathered itself. Launch it BLOCKING (`mode: "blocking"`, the default): you have no async-settle waits (`wait_for_one` / `wait_for_all`), so an `async` delegation could never be awaited.
