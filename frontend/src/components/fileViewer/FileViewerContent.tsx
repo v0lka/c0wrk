@@ -145,8 +145,13 @@ export function FileViewerContent() {
   // Image files render as a picture (with pan/zoom) rather than text. The
   // loader supplies `imageDataUrl`; checked BEFORE the binary branch because
   // image bytes also contain null bytes and would otherwise be reported as an
-  // unsupported format.
-  if (isImageFilePath(activeFile)) {
+  // unsupported format. Virtual tabs (`fileData.virtual`) are excluded: their
+  // path is a synthetic pseudo-path (e.g. a blackboard attachment
+  // `c0wrk:attachment/<id>/photo.png`) whose content is text supplied directly
+  // via `setFileContent`, never bytes fetched from disk — without the guard the
+  // extension match would route it here with no `imageDataUrl` and dead-end in
+  // the unsupported-format notice.
+  if (!fileData.virtual && isImageFilePath(activeFile)) {
     if (!fileData.imageDataUrl) {
       return (
         <div className="flex-1 flex items-center justify-center">
@@ -162,8 +167,11 @@ export function FileViewerContent() {
   // Also checked BEFORE the binary branch: document bytes contain null bytes,
   // and a successful `setFileDocument` read clears `isBinary` anyway —
   // without this branch a document would fall through to an empty CodeMirror
-  // view.
-  if (isDocumentFilePath(activeFile)) {
+  // view. Like the image branch, a virtual tab is excluded: a synthetic path
+  // is not a disk file and carries supplied text content, so an attachment
+  // whose original name ends in .pdf/.docx/... must render its markdown, not
+  // dead-end in the document branch with no `documentDataUrl`.
+  if (!fileData.virtual && isDocumentFilePath(activeFile)) {
     const kind = documentKind(activeFile)
     if (!fileData.documentDataUrl) {
       return (

@@ -249,6 +249,16 @@ describe('OfficeFileViewer — docx family', () => {
     expect(record.viewer.fitWidth).toHaveBeenCalled()
     expect(silurus.autoResize).toHaveBeenCalledTimes(1)
     expect(resizeAt(0).element).toBe(canvas!.parentElement)
+    // The anchor must span the pane (w-full): the silurus viewers measure
+    // fitWidth/fitPage from the wrapper's parentElement, so a shrink-to-fit
+    // host would fit to its own canvas width (a no-op) and open tiny.
+    const anchor = resizeAt(0).element as HTMLElement
+    expect(anchor.classList.contains('w-full')).toBe(true)
+    // Vertical centering rides on auto cross-axis margins in the pane's flex
+    // row: a fitted slide shorter than the pane is centered instead of
+    // pinned to the top, and the auto margins collapse to 0 once the content
+    // overflows, so a tall page still scrolls from its start.
+    expect(anchor.classList.contains('my-auto')).toBe(true)
   })
 
   it('odt routes through the OpenDocument add-on reader as a source option', async () => {

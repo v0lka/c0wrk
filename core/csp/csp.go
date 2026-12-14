@@ -20,13 +20,21 @@ package csp
 // (connect-src 'self') stays closed. frame-src is 'self' (ADR-154): the one
 // iframe it admits is the answer-presentation artifact frame, which is
 // sandboxed and served under ArtifactPolicy.
+//
+// The Office/OpenDocument document viewer (OfficeFileViewer) widened two
+// directives, both narrowly: script-src carries 'wasm-unsafe-eval' so the
+// @silurus/ooxml Rust/WASM parser may compile its module without admitting
+// JS eval(), and worker-src admits 'self' blob: because the library parses in
+// a module Web Worker spawned from a Blob URL (its self-contained worker
+// bundle). Neither grants network egress (connect-src stays 'self') or remote
+// script execution (script-src stays same-origin + wasm-unsafe-eval only).
 const productionCSP = "default-src 'none'; " +
-	"script-src 'self'; " +
+	"script-src 'self' 'wasm-unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; " +
 	"img-src 'self' data: https: http:; " +
 	"font-src 'self' data:; " +
 	"connect-src 'self'; " +
-	"worker-src 'none'; " +
+	"worker-src 'self' blob:; " +
 	"frame-src 'self'; " +
 	"object-src 'none'; " +
 	"base-uri 'none'; " +

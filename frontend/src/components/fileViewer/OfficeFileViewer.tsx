@@ -512,10 +512,22 @@ export function OfficeFileViewer({ kind, dataUrl, path }: OfficeFileViewerProps)
         <div ref={hostRef} className="flex flex-1 min-h-0 flex-col" />
       ) : (
         <div className="flex flex-1 min-h-0 overflow-auto custom-scrollbar bg-muted/20">
-          {/* m-auto in a flex scroll container centers the canvas while it
-              fits and keeps its start reachable when it overflows (auto
-              margins collapse to zero instead of clipping like safe-center). */}
-          <div className="m-auto py-4" ref={hostRef}>
+          {/* The host MUST span the full scroll pane: the silurus viewers
+              compute fitWidth/fitPage from this element (`wrapper.parentElement`
+              for pptx, `container` fallback for docx). A shrink-to-fit host
+              (the old `m-auto` wrapper) reported the canvas's CURRENT width
+              as the pane width — the initial canvas is the 300px browser
+              default, so documents opened tiny and fitWidth computed the
+              same scale → a no-op button. w-full + items-center keeps the
+              canvas horizontally centered while giving the viewer the real
+              pane width. Vertically, `my-auto` centers the canvas in the
+              pane when it is shorter (a fitted slide) and collapses to 0
+              when the content overflows (a tall page), so a tall page still
+              scrolls from its top with no clipped overflow. */}
+          <div
+            ref={hostRef}
+            className="my-auto flex w-full flex-col items-center py-4"
+          >
             <canvas ref={canvasRef} className="block" />
           </div>
         </div>
