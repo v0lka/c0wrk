@@ -44,6 +44,12 @@
       - the moats are 3 units wide: the plate-outline stroke of the
         triangle's mask and the circle stroke of the plate's mask both
         carry stroke-width 6 (3 units each side).
+
+    Ink contract: the glyph carries exactly two placeholders the
+    regeneration script replaces per variant — the single fill/stroke
+    color and ONE opacity attribute on the ink group. The ink values and
+    their rationale (the contrast of the OS's own tray icons) are
+    specified in specs/domains/tray.md, "Icons and the status fill".
   -->
   <defs>
     <!-- Moat along the plate's outline, cut from the triangle (the under
@@ -59,6 +65,10 @@
       <circle cx="42.6442" cy="41.5750" r="8.0345" fill="none" stroke="black" stroke-width="6"/>
     </mask>
   </defs>
+  <!-- The ink group: its opacity attribute is the regeneration script's
+       second placeholder (replaced per variant; see the ink contract
+       above). -->
+  <g opacity="1">
   <!-- The triangle, BEHIND the plate: the app-icon path with its fill and
        its outline (the original's 32-unit stroke). -->
   <g mask="url(#plate-moat)">
@@ -71,4 +81,5 @@
   <!-- The circle, over the plate's bottom-right corner: the original's
        dark disk. -->
   <circle cx="42.6442" cy="41.5750" r="8.0345" fill="#1F242A"/>
+  </g>
 </svg>

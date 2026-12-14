@@ -19,9 +19,9 @@ import (
 // the circle against the plate in a single color) by
 // scripts/regen-tray-icons.sh (rsvg-convert) and committed here because the
 // embed directive cannot reference files outside the package.
-// tray_icon_test.go pins the asset contract (64px square, single-color
-// glyph, separated shapes with the original layering, an opaque circle
-// interior the runtime status fill repaints over) so
+// tray_icon_test.go pins the asset contract (64px square, single-ink glyph,
+// separated shapes with the original layering, a solid-ink circle interior
+// the runtime status fill repaints over) so
 // regenerating with a changed palette, geometry or broken renderer fails
 // the build instead of shipping a broken tray icon.
 //
@@ -35,14 +35,32 @@ var trayLightIconPNG []byte
 var trayTemplateIconPNG []byte
 
 // trayIconVariant selects which monochrome glyph a tray icon is composed
-// from; the dark/light pair serves the Windows and Linux appearance themes.
+// from; the dark/light pair serves every platform's appearance following
+// (the macOS menu bar's own appearance, the Windows theme pair, the Linux
+// portal color-scheme).
 type trayIconVariant int
 
 const (
-	trayVariantDark     trayIconVariant = iota // #1F242A glyph for a light OS theme
-	trayVariantLight                           // #B3BBC7 glyph for a dark OS theme
-	trayVariantTemplate                        // black glyph, macOS NSImage template
+	trayVariantDark     trayIconVariant = iota // black ink (opacity 0.85) for a light tray surface
+	trayVariantLight                           // white ink (opacity 0.92) for a dark tray surface
+	trayVariantTemplate                        // black glyph at full opacity, macOS NSImage template
 )
+
+// The dark/light ink values live in scripts/regen-tray-icons.sh's variant
+// table (pinned by tray_icon_test.go); the ink rationale is specified in
+// specs/domains/tray.md, "Icons and the status fill".
+
+// trayVariantForAppearance maps the tray surface's effective appearance to
+// the glyph variant: a dark bar takes the light ink, a light bar the dark
+// one — the shared mapping both darwin legs read through (the native
+// pushIcon's re-read and the gogpu controller's branch), so an inversion
+// fails a pin instead of shipping invisible ink.
+func trayVariantForAppearance(dark bool) trayIconVariant {
+	if dark {
+		return trayVariantLight
+	}
+	return trayVariantDark
+}
 
 // trayDotStatus selects the status whose color fills the icon's circle (the
 // glyph's dark disk over the plate's bottom-right corner); the color

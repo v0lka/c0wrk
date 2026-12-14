@@ -1,38 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// tray_other_compile_test.go — pins the BUILD of the build-tag-excluded
-// platform file. Every local gate (gofmt, golangci-lint, go test) runs on
-// the HOST platform, so desktop/tray_other.go — //go:build !darwin — is
-// never compiled by them: a wrong API against one of its imports (the
-// original regression: godbus v5 has no Conn.NameHasOwner, the correct
-// call is the org.freedesktop.DBus.NameHasOwner bus method) shipped green
-// through every check and only broke the linux/windows package build,
-// masked further by the pre-existing onnxruntime cross-compile exclusion.
-// This test builds the file for BOTH other target OSes through the
-// single-file build (go build <file.go> synthesizes the
-// command-line-arguments package with the module's import resolution), so
-// the excluded file is compiled on every platform, on every run.
+// Cross-build-context guards for the desktop package. The local gates
+// (gofmt, golangci-lint, go test) compile only the HOST platform's file
+// set, so regressions in build-tag-excluded files — a wrong API against
+// one of their imports, or a package-level declaration colliding across
+// contexts — are invisible to them and break only the excluded platform's
+// CI leg. The contracts and rationale: specs/domains/tray.md, "Invariants".
 
 package desktop
 
 import (
+	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 )
 
-// crossCompileEnv rebuilds the child environment for the single-file
-// cross-builds: inherited CGO knobs are DROPPED (the CI windows leg sets
-// CGO_ENABLED=1 module-wide for onnxruntime_go, and a cross GOOS with cgo
-// on makes the go tool compile runtime/cgo for the target OS with the HOST
-// compiler — MinGW gcc against linux headers, a guaranteed build failure
-// that this test would report as a source regression), then cgo is forced
-// off: tray_other.go is pure Go + godbus, so the check never needs it.
-// Duplicate env keys are avoided outright rather than relying on
-// last-wins semantics, which differ between platforms.
-func crossCompileEnv(goos string) []string {
-	dropPrefixes := []string{"CGO_ENABLED=", "CC=", "CXX=", "CGO_"}
+// goToolEnv rebuilds the child environment for the cross-context go
+// invocations: compiler knobs are dropped (a cross GOOS with cgo on
+// compiles runtime/cgo with the HOST compiler — MinGW gcc against linux
+// headers — a failure the guard would misreport as a source regression),
+// duplicate env keys are avoided outright rather than relying on
+// last-wins semantics (they differ between platforms), and cgo comes back
+// as the caller needs: off for the pure-Go single-file builds, on for
+// the go list contexts (the real legs build with cgo, and evaluating
+// build constraints needs no compiler).
+func goToolEnv(goos, goarch, cgo string) []string {
+	dropPrefixes := []string{"GOOS=", "GOARCH=", "CGO_ENABLED=", "CC=", "CXX=", "CGO_"}
 	env := make([]string, 0, len(os.Environ())+3)
 	for _, kv := range os.Environ() {
 		dropped := false
@@ -46,7 +44,7 @@ func crossCompileEnv(goos string) []string {
 			env = append(env, kv)
 		}
 	}
-	return append(env, "CGO_ENABLED=0", "GOOS="+goos, "GOARCH=amd64")
+	return append(env, "CGO_ENABLED="+cgo, "GOOS="+goos, "GOARCH="+goarch)
 }
 
 // TestTrayOtherFileCompilesCrossPlatform: tray_other.go must build for
@@ -69,12 +67,164 @@ func TestTrayOtherFileCompilesCrossPlatform(t *testing.T) {
 	for _, goos := range []string{"linux", "windows"} {
 		t.Run(goos, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), goBin, "build", "-o", os.DevNull, file)
-			cmd.Env = crossCompileEnv(goos)
+			cmd.Env = goToolEnv(goos, "amd64", "0")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
-				t.Fatalf("tray_other.go does not compile for %s — the host-platform gates never build this file, so this is the only local check:\n%s",
+				t.Fatalf("tray_other.go does not compile for %s — no other local gate builds this file:\n%s",
 					goos, out)
 			}
 		})
 	}
+}
+
+// TestTrayThemeFilesCompileCrossPlatform: tray_theme.go (the Linux portal
+// watcher; its godbus platform files are never exercised by the darwin
+// host's gates) builds for linux and windows from any host, together with
+// tray_icon.go (the variant types it references) — pure Go + stdlib +
+// godbus, cgo off, same rationale as above.
+func TestTrayThemeFilesCompileCrossPlatform(t *testing.T) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skipf("go binary not found on PATH: %v", err)
+	}
+	files := []string{"tray_theme.go", "tray_icon.go"}
+	for _, goos := range []string{"linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			args := append([]string{"build", "-o", os.DevNull}, files...)
+			cmd := exec.CommandContext(t.Context(), goBin, args...)
+			cmd.Env = goToolEnv(goos, "amd64", "0")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v do not compile for %s — no other local gate compiles the godbus %s platform files:\n%s",
+					files, goos, goos, out)
+			}
+		})
+	}
+}
+
+// buildContextFiles asks the go tool for the exact file set a build
+// context compiles: go list evaluates build constraints with the given
+// GOOS/GOARCH/cgo exactly as a real build would — import "C" files
+// (tray_darwin.go, window_activation_linux.go) included — without
+// compiling anything. GoFiles, CgoFiles and the in-package TestGoFiles
+// share one package scope (a test build compiles them together); the
+// external _test package is a scope of its own.
+func buildContextFiles(t *testing.T, goBin, goos, goarch string, tags []string) (inPkg, xtest []string) {
+	t.Helper()
+	args := []string{"list"}
+	if len(tags) > 0 {
+		args = append(args, "-tags", strings.Join(tags, ","))
+	}
+	args = append(args, "-f", "{{.GoFiles}}||{{.CgoFiles}}||{{.TestGoFiles}}||{{.XTestGoFiles}}", ".")
+	cmd := exec.CommandContext(t.Context(), goBin, args...)
+	cmd.Env = goToolEnv(goos, goarch, "1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("go list for the %s-%s (tags %v) context failed: %v\n%s", goos, goarch, tags, err, stderr.String())
+	}
+	parts := strings.Split(stdout.String(), "||")
+	if len(parts) != 4 {
+		t.Fatalf("go list -f returned %d lists, want 4: %q", len(parts), stdout.String())
+	}
+	list := func(s string) []string { return strings.Fields(strings.Trim(s, "[] \n\t")) }
+	return append(append(list(parts[0]), list(parts[1])...), list(parts[2])...), list(parts[3])
+}
+
+// TestPackageDeclsDisjointPerBuildContext: within every build context,
+// each package-level name is declared at most once across the files the
+// context compiles together — a name declared twice fails that context's
+// build and only that context's, so the host gates stay green while a CI
+// leg breaks (the dbusDialSessionBus regression: an untagged file
+// colliding with notifications_linux.go's linux-only seam). A full
+// package cross-build cannot catch this locally (onnxruntime_go has no
+// cgo-free build), so the contexts are enumerated instead: both
+// non-darwin legs, both darwin arches, and the in-repo dev tag's file
+// partition (csp.go vs csp_dev.go). Methods, blank names and init
+// functions are the only legal redeclarations and are not package-scope
+// names.
+func TestPackageDeclsDisjointPerBuildContext(t *testing.T) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skipf("go binary not found on PATH: %v", err)
+	}
+	for _, ctx := range []struct {
+		goos, goarch string
+		tags         []string
+	}{
+		{goos: "linux", goarch: "amd64"},
+		{goos: "linux", goarch: "amd64", tags: []string{"dev"}},
+		{goos: "windows", goarch: "amd64"},
+		{goos: "windows", goarch: "amd64", tags: []string{"dev"}},
+		{goos: "darwin", goarch: "amd64"},
+		{goos: "darwin", goarch: "amd64", tags: []string{"dev"}},
+		{goos: "darwin", goarch: "arm64"},
+		{goos: "darwin", goarch: "arm64", tags: []string{"dev"}},
+	} {
+		name := ctx.goos + "-" + ctx.goarch
+		if len(ctx.tags) > 0 {
+			name += "-" + strings.Join(ctx.tags, "-")
+		}
+		t.Run(name, func(t *testing.T) {
+			inPkg, xtest := buildContextFiles(t, goBin, ctx.goos, ctx.goarch, ctx.tags)
+			auditPackageDecls(t, inPkg, name)
+			if len(xtest) > 0 {
+				auditPackageDecls(t, xtest, name+" (external test package)")
+			}
+		})
+	}
+}
+
+// auditPackageDecls fails the test when two files of one scope declare
+// the same package-level name.
+func auditPackageDecls(t *testing.T, files []string, scope string) {
+	t.Helper()
+	fset := token.NewFileSet()
+	declared := map[string]string{}
+	for _, file := range files {
+		f, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parsing %s for the %s scope: %v", file, scope, err)
+		}
+		for _, name := range packageLevelDeclNames(f) {
+			if prev, dup := declared[name]; dup {
+				t.Errorf("%s: package-level %q is declared in both %s and %s — the context compiles them into one package, which cannot build there",
+					scope, name, prev, file)
+			} else {
+				declared[name] = file
+			}
+		}
+	}
+}
+
+// packageLevelDeclNames lists the package-scope names a file declares:
+// functions, variables, constants and types. Methods attach to their
+// receiver, init functions to the runtime, and blank names are legal to
+// redeclare — none of them collides.
+func packageLevelDeclNames(f *ast.File) []string {
+	var names []string
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil && d.Name.Name != "init" && d.Name.Name != "_" {
+				names = append(names, d.Name.Name)
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.ValueSpec:
+					for _, n := range s.Names {
+						if n.Name != "_" {
+							names = append(names, n.Name)
+						}
+					}
+				case *ast.TypeSpec:
+					if s.Name.Name != "_" {
+						names = append(names, s.Name.Name)
+					}
+				}
+			}
+		}
+	}
+	return names
 }

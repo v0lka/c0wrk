@@ -27,6 +27,10 @@ extern void c0wrkTrayRunMainFn(int idx);
 // menu target's IMP calls it with the clicked item's tag.
 extern void c0wrkTrayMenuClicked(long tag);
 
+// c0wrkTrayAppearanceFlip is implemented in Go (see the //export below);
+// the KVO observer's IMP calls it on a menu bar appearance flip.
+extern void c0wrkTrayAppearanceFlip(void);
+
 // c0wrkTrayDispatchMain enqueues idx onto the AppKit main queue. The block
 // calls back into Go, which runs the registered closure. The main queue is
 // FIFO, so the controller's call order (icon apply before a menu swap, a
@@ -43,19 +47,42 @@ static BOOL c0wrkTrayHostAvailable(void) {
 	return [NSStatusBar systemStatusBar] != nil;
 }
 
-// c0wrkTrayAppearanceDark reports the menu bar's effective appearance.
-// Main-thread only (AppKit state); call from inside trayOnMain.
-static BOOL c0wrkTrayAppearanceDark(void) {
-	NSApplication *app = [NSApplication sharedApplication];
-	if (app == nil) {
-		return NO;
+// c0wrkTrayAppearanceDark reports the appearance a status item should
+// draw for — the item button's effectiveAppearance, the application's as
+// the NULL-p fallback (specs/domains/tray.md, "Icons and the status
+// fill"). Main-thread only; call inside trayOnMain.
+static BOOL c0wrkTrayAppearanceDark(void* p) {
+	NSAppearance *appearance = nil;
+	if (p != NULL) {
+		NSStatusItem* item = (NSStatusItem*)p;
+		NSStatusBarButton* btn = [item button];
+		if (btn != nil) {
+			appearance = [btn effectiveAppearance];
+		}
 	}
-	NSAppearance *appearance = [app effectiveAppearance];
+	if (appearance == nil) {
+		NSApplication *app = [NSApplication sharedApplication];
+		if (app != nil) {
+			appearance = [app effectiveAppearance];
+		}
+	}
 	if (appearance == nil) {
 		return NO;
 	}
 	NSString *name = [appearance name];
 	return name != nil && [name containsString:@"Dark"];
+}
+
+// c0wrkTrayAppearanceObserverIMP is C0wrkTrayTarget's KVO delivery IMP
+// (the "v@:@@@^v" encoding of
+// observeValueForKeyPath:ofObject:change:context:); only
+// button.effectiveAppearance is ever observed, and the flip forwards to
+// Go on the AppKit main thread.
+static void c0wrkTrayAppearanceObserverIMP(id self, SEL _cmd, NSString* keyPath, id object, NSDictionary* change, void* context) {
+	(void)self; (void)_cmd; (void)object; (void)change; (void)context;
+	if (keyPath != nil && [keyPath isEqualToString:@"button.effectiveAppearance"]) {
+		c0wrkTrayAppearanceFlip();
+	}
 }
 
 // c0wrkMenuClickedIMP is the IMP for C0wrkTrayTarget's c0wrkMenuClicked:.
@@ -74,7 +101,9 @@ static void c0wrkMenuClickedIMP(id self, SEL _cmd, id sender) {
 static id c0wrkTrayTargetShared = nil;
 
 // c0wrkTrayEnsureTarget registers the menu-target class once and creates
-// the shared instance. Called from menu building on the main thread.
+// the shared instance. Called from menu building and appearance
+// observation on the main thread; the class carries both IMPs the tray
+// needs (menu click, KVO delivery).
 static void c0wrkTrayEnsureTarget(void) {
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
@@ -83,9 +112,37 @@ static void c0wrkTrayEnsureTarget(void) {
 			return;
 		}
 		class_addMethod(cls, @selector(c0wrkMenuClicked:), (IMP)c0wrkMenuClickedIMP, "v@:@");
+		class_addMethod(cls, @selector(observeValueForKeyPath:ofObject:change:context:), (IMP)c0wrkTrayAppearanceObserverIMP, "v@:@@@^v");
 		objc_registerClassPair(cls);
 		c0wrkTrayTargetShared = [[cls alloc] init];
 	});
+}
+
+// c0wrkTrayObserveAppearance registers the shared target as a KVO
+// observer of the item's button.effectiveAppearance. MUST be balanced by
+// c0wrkTrayUnobserveAppearance before the item is released (a dangling
+// KVO observer crashes). Main thread only.
+static void c0wrkTrayObserveAppearance(void* p) {
+	if (p == NULL) {
+		return;
+	}
+	c0wrkTrayEnsureTarget();
+	[(NSStatusItem*)p addObserver:c0wrkTrayTargetShared
+	               forKeyPath:@"button.effectiveAppearance"
+	                  options:NSKeyValueObservingOptionNew
+	                  context:NULL];
+}
+
+// c0wrkTrayUnobserveAppearance removes the observer registered by
+// c0wrkTrayObserveAppearance. Main thread only; nil-tolerant.
+static void c0wrkTrayUnobserveAppearance(void* p) {
+	if (p == NULL) {
+		return;
+	}
+	@autoreleasepool {
+		[(NSStatusItem*)p removeObserver:c0wrkTrayTargetShared
+		                     forKeyPath:@"button.effectiveAppearance"];
+	}
 }
 
 // c0wrkTrayCreateItem creates a status item and RETURNS AN OWNED
@@ -279,10 +336,41 @@ func trayHostProbe() error {
 // SNI-watcher check is the reason the seam exists.
 func trayMountProbe() error { return nil }
 
-// trayAppearanceDark reports the menu bar's effective appearance. MUST be
-// called on the main thread — i.e. from inside a trayOnMain closure.
-func trayAppearanceDark() bool {
-	return bool(C.c0wrkTrayAppearanceDark())
+// trayAppearanceDark reports the appearance a status item should draw
+// for (the C helper's doc; specs/domains/tray.md, "Icons and the status
+// fill"). MUST be called on the main thread — from inside a trayOnMain
+// closure.
+func trayAppearanceDark(item unsafe.Pointer) bool {
+	return bool(C.c0wrkTrayAppearanceDark(item))
+}
+
+// trayAppearanceFlipFn is the current appearance-flip callback,
+// registered at mount and cleared at item removal; the mutex keeps the
+// swap correct under any future calling pattern.
+var (
+	trayAppearanceMu     sync.Mutex
+	trayAppearanceFlipFn func()
+)
+
+func setTrayAppearanceFlipFn(fn func()) {
+	trayAppearanceMu.Lock()
+	trayAppearanceFlipFn = fn
+	trayAppearanceMu.Unlock()
+}
+
+// c0wrkTrayAppearanceFlip is the C→Go callback the KVO observer invokes
+// on a bar appearance flip: it re-dispatches the registered callback
+// through trayOnMain (never-blocking; the re-compose path touches no
+// Wails runtime entry, so no goroutine hop is needed).
+//
+//export c0wrkTrayAppearanceFlip
+func c0wrkTrayAppearanceFlip() {
+	trayAppearanceMu.Lock()
+	fn := trayAppearanceFlipFn
+	trayAppearanceMu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // trayResetActivationPolicy is a no-op on this backend: nothing here ever
@@ -374,6 +462,10 @@ type darwinTrayController struct {
 	// access rides trayOnMain (or the pre-Run constructor's goroutine,
 	// which only builds the struct).
 	item unsafe.Pointer
+	// dot is the status fill last pushed to the item; an appearance flip
+	// re-composes with it (the status derivation is
+	// appearance-independent). Main-thread only.
+	dot trayDotStatus
 }
 
 // init installs the darwin controller as the production constructor:
@@ -440,6 +532,13 @@ func (c *darwinTrayController) mountItem() {
 		return
 	}
 	c.item = item
+	// The flip handler arms before the observer goes live and the item
+	// shows an icon: a flip in between is covered, and a flip with no
+	// handler is a harmless no-op.
+	setTrayAppearanceFlipFn(func() {
+		trayOnMain(func() { c.pushIcon(c.dot) })
+	})
+	C.c0wrkTrayObserveAppearance(c.item)
 	tooltip := C.CString(trayTooltip)
 	C.c0wrkTraySetTooltip(c.item, tooltip)
 	C.free(unsafe.Pointer(tooltip))
@@ -462,11 +561,15 @@ func (c *darwinTrayController) Destroy() {
 }
 
 // removeItem drops the owned reference and clears the field. Main thread
-// only; idempotent.
+// only; idempotent. The flip handler is disarmed and the KVO observer
+// removed FIRST (the balance AppKit requires before the release; a late
+// delivery is a no-op, not a push onto a dead item).
 func (c *darwinTrayController) removeItem() {
 	if c.item == nil {
 		return
 	}
+	setTrayAppearanceFlipFn(nil)
+	C.c0wrkTrayUnobserveAppearance(c.item)
 	C.c0wrkTrayRemoveItem(c.item)
 	c.item = nil
 }
@@ -513,14 +616,13 @@ func (c *darwinTrayController) applyMenu(spec []nativeMenuEntry) {
 	trayMenuActions = actions
 }
 
-// pushIcon composes the icon (non-template: the status fill must keep its
-// color) with the dark/light variant following the menu bar's effective
-// appearance, re-read on every Apply. Main thread only.
+// pushIcon composes the icon with the variant following the bar's own
+// appearance, re-read here and on every KVO flip (non-template: the fill
+// keeps its color — specs/domains/tray.md, "Icons and the status fill").
+// Main thread only.
 func (c *darwinTrayController) pushIcon(dot trayDotStatus) {
-	variant := trayVariantDark
-	if trayAppearanceDark() {
-		variant = trayVariantLight
-	}
+	c.dot = dot
+	variant := trayVariantForAppearance(trayAppearanceDark(c.item))
 	png, err := composeTrayIconPNG(variant, dot)
 	if err != nil {
 		c.log.Warn("composing tray icon failed; keeping the previous icon", "error", err)

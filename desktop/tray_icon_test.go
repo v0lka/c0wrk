@@ -13,16 +13,31 @@ import (
 // must stay in lockstep with SIZE in scripts/regen-tray-icons.sh.
 const trayIconAssetSide = 64
 
-// trayAssetSpec pairs an embedded tray asset with the glyph color the
-// regeneration script bakes into it.
+// trayAssetSpec pairs an embedded tray asset with the glyph ink the
+// regeneration script bakes into it (straight-alpha color: color + ink
+// opacity; the ink rationale is specified in specs/domains/tray.md,
+// "Icons and the status fill").
 var trayAssetSpecs = []struct {
-	name  string
-	raw   []byte
-	glyph color.RGBA
+	variant trayIconVariant
+	name    string
+	raw     []byte
+	glyph   color.NRGBA
 }{
-	{"dark", trayDarkIconPNG, color.RGBA{R: 0x1F, G: 0x24, B: 0x2A, A: 0xFF}},         // #1F242A
-	{"light", trayLightIconPNG, color.RGBA{R: 0xB3, G: 0xBB, B: 0xC7, A: 0xFF}},       // #B3BBC7
-	{"template", trayTemplateIconPNG, color.RGBA{R: 0x00, G: 0x00, B: 0x00, A: 0xFF}}, // #000000
+	{trayVariantDark, "dark", trayDarkIconPNG, color.NRGBA{R: 0x00, G: 0x00, B: 0x00, A: 217}},              // black, ink opacity 0.85 (light OS theme)
+	{trayVariantLight, "light", trayLightIconPNG, color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 235}},           // white, ink opacity 0.92 (dark OS theme)
+	{trayVariantTemplate, "template", trayTemplateIconPNG, color.NRGBA{R: 0x00, G: 0x00, B: 0x00, A: 0xFF}}, // black at full opacity — the alpha-mask source
+}
+
+// variantInkAlpha returns the ink opacity baked into the variant's asset
+// (trayAssetSpecs is the single source; an unknown variant falls back to
+// the template's full opacity).
+func variantInkAlpha(v trayIconVariant) uint8 {
+	for _, s := range trayAssetSpecs {
+		if s.variant == v {
+			return s.glyph.A
+		}
+	}
+	return 0xFF
 }
 
 // trayFillCenterColors pins the composed fill color per status: the default
@@ -106,7 +121,7 @@ func TestTrayIconAssets_PinsMonochromeContract(t *testing.T) {
 					// rounding step (verified ≤1 on the shipped assets);
 					// a leaked palette color is off by tens or more.
 					if premultChannelDelta(c, spec.glyph) > 2 {
-						t.Fatalf("tray asset %s: pixel (%d,%d) %v is not the monochrome glyph color %v",
+						t.Fatalf("tray asset %s: pixel (%d,%d) %v is not the monochrome glyph ink %v",
 							spec.name, x, y, c, spec.glyph)
 					}
 				}
@@ -115,26 +130,25 @@ func TestTrayIconAssets_PinsMonochromeContract(t *testing.T) {
 				t.Errorf("tray asset %s covers only %d of %d pixels; the render is blank or clipped",
 					spec.name, covered, trayIconAssetSide*trayIconAssetSide)
 			}
-			// The fill zone (the icon circle's interior the runtime status
-			// fill repaints) must be fully opaque glyph ink in the base, so
-			// the composed fill color is exact, and the contour ring around
-			// it must be too, so the ring stays visible around the fill.
-			// Ring samples sit beyond the fill's antialiased edge
-			// (radius+0.5) but inside the disk's solid interior.
+			// The fill zone and the contour ring must carry the variant's
+			// solid ink in the base: the fill drawn over it is opaque, so
+			// the composed fill color is exact, and the ring stays visible
+			// around it. Ring samples sit beyond the fill's antialiased
+			// edge (radius+0.5) but inside the disk's solid interior.
 			fx, fy, _ := trayStatusFillGeometry(trayIconAssetSide)
 			fillCx, fillCy := int(math.Round(fx)), int(math.Round(fy))
 			for y := fillCy - 2; y <= fillCy+2; y++ {
 				for x := fillCx - 2; x <= fillCx+2; x++ {
-					if c := nrgba.NRGBAAt(x, y); c.A != 0xFF {
-						t.Errorf("tray asset %s: fill zone pixel (%d,%d) is %v, want fully opaque glyph ink",
-							spec.name, x, y, c)
+					if c := nrgba.NRGBAAt(x, y); c.A != spec.glyph.A {
+						t.Errorf("tray asset %s: fill zone pixel (%d,%d) is %v, want the variant's solid ink alpha %d",
+							spec.name, x, y, c, spec.glyph.A)
 					}
 				}
 			}
 			for _, p := range [][2]int{{46, 41}, {50, 41}} {
-				if c := nrgba.NRGBAAt(p[0], p[1]); c.A != 0xFF {
-					t.Errorf("tray asset %s: contour ring pixel (%d,%d) is %v, want fully opaque glyph ink",
-						spec.name, p[0], p[1], c)
+				if c := nrgba.NRGBAAt(p[0], p[1]); c.A != spec.glyph.A {
+					t.Errorf("tray asset %s: contour ring pixel (%d,%d) is %v, want the variant's solid ink alpha %d",
+						spec.name, p[0], p[1], c, spec.glyph.A)
 				}
 			}
 		})
@@ -142,8 +156,9 @@ func TestTrayIconAssets_PinsMonochromeContract(t *testing.T) {
 }
 
 // premultChannelDelta returns the largest per-channel difference between a
-// pixel and a solid color, both in 8-bit premultiplied space.
-func premultChannelDelta(c color.NRGBA, solid color.RGBA) int {
+// pixel and a solid ink color, both in 8-bit premultiplied space (both
+// inputs are straight-alpha NRGBA).
+func premultChannelDelta(c, solid color.NRGBA) int {
 	maxDelta := 0
 	channels := [3]struct{ got, want uint8 }{
 		{c.R, solid.R}, {c.G, solid.G}, {c.B, solid.B},
@@ -171,7 +186,7 @@ func premultChannelDelta(c color.NRGBA, solid color.RGBA) int {
 // circle (cut from the plate).
 var trayGlyphSamplePoints = []struct {
 	x, y int
-	ink  bool // want fully opaque glyph ink
+	ink  bool // want the variant's solid ink (at its ink alpha)
 	why  string
 }{
 	{21, 10, true, "triangle apex wedge (over the plate's top edge)"},
@@ -209,9 +224,9 @@ func TestTrayIconAssets_PinShapeSeparation(t *testing.T) {
 			}
 			for _, p := range trayGlyphSamplePoints {
 				a := nrgba.NRGBAAt(p.x, p.y).A
-				if p.ink && a != 0xFF {
-					t.Errorf("tray asset %s: %s pixel (%d,%d) has alpha %d, want fully opaque",
-						spec.name, p.why, p.x, p.y, a)
+				if p.ink && a != spec.glyph.A {
+					t.Errorf("tray asset %s: %s pixel (%d,%d) has alpha %d, want the variant's solid ink alpha %d",
+						spec.name, p.why, p.x, p.y, a, spec.glyph.A)
 				}
 				if !p.ink && a != 0 {
 					t.Errorf("tray asset %s: %s pixel (%d,%d) has alpha %d, want fully transparent",
@@ -305,9 +320,9 @@ func TestComposeTrayIcon_FillPositionAndColors(t *testing.T) {
 	}
 	for _, v := range []trayIconVariant{trayVariantDark, trayVariantLight, trayVariantTemplate} {
 		base := decodeTrayBase(t, v)
-		if c := base.NRGBAAt(fillCenter.X, fillCenter.Y); c.A != 0xFF {
-			t.Fatalf("variant %d: fill center pixel %v is %v, want opaque (the exact-color assertion is vacuous otherwise)",
-				int(v), fillCenter, c)
+		if c := base.NRGBAAt(fillCenter.X, fillCenter.Y); c.A != variantInkAlpha(v) {
+			t.Fatalf("variant %d: fill center pixel %v is %v, want the variant's solid ink alpha %d (the exact-color assertion below is vacuous otherwise)",
+				int(v), fillCenter, c, variantInkAlpha(v))
 		}
 		seen := map[color.NRGBA]bool{}
 		for status, want := range trayFillCenterColors {

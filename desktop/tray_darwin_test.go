@@ -63,3 +63,26 @@ func TestTrayMenuClickedRunsActionOffTheAppKitThread(t *testing.T) {
 	default:
 	}
 }
+
+// TestTrayAppearanceFlipDispatchesToRegisteredHandler pins the KVO flip
+// delivery contract: the observer's Go entry invokes the registered
+// handler, and with no handler registered (unmounted, or between removal
+// and release) the entry is a no-op instead of a panic.
+func TestTrayAppearanceFlipDispatchesToRegisteredHandler(t *testing.T) {
+	// No handler registered: a late KVO delivery (the window between
+	// removeItem disarming the handler and the observer removal) must be
+	// inert.
+	setTrayAppearanceFlipFn(nil)
+	c0wrkTrayAppearanceFlip()
+
+	done := make(chan struct{}, 1)
+	setTrayAppearanceFlipFn(func() { done <- struct{}{} })
+	t.Cleanup(func() { setTrayAppearanceFlipFn(nil) })
+
+	c0wrkTrayAppearanceFlip()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the appearance flip never reached the registered handler")
+	}
+}
