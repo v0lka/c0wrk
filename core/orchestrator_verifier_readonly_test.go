@@ -230,7 +230,17 @@ func (s *recordingToolExecSpy) CacheStrategy(ctx context.Context, name string, i
 // result — a refusal is a tool observation, not a crash).
 func verifierGuardE2ERun(t *testing.T, command string) (spy *recordingToolExecSpy, llmCalls int) {
 	t.Helper()
-	shellTool := activeShellToolName()
+	// The shell tool the mock LLM calls must match the name the mock test
+	// registry registers: createTestRegistry's shell mock is the fixed
+	// ToolBashExec (the pre-existing suite-wide convention — a mock NAME, not
+	// the real platform shell), so the platform-aware activeShellToolName
+	// (posh_exec on Windows) would dispatch to a name the registry never
+	// registered. The guard under test recognizes BOTH shell names on every
+	// platform and the write-intent analysis picks its dialect by name, so
+	// the wiring under test is exercised identically on every platform; the
+	// platform naming itself is pinned by the shellname tests and the
+	// Windows-specific registry suites.
+	shellTool := ToolBashExec
 	caller := &mockLLMCaller{responses: []*llm.ChatResponse{
 		{
 			Message: llm.Message{
@@ -280,7 +290,7 @@ func TestDefaultGoalVerifier_ReadonlyGuardRefusesShellWrite(t *testing.T) {
 // tool and the run continues normally.
 func TestDefaultGoalVerifier_ReadonlyGuardPassesTestRunner(t *testing.T) {
 	spy, llmCalls := verifierGuardE2ERun(t, "go test ./...")
-	if len(spy.calls) != 1 || spy.calls[0].name != activeShellToolName() {
+	if len(spy.calls) != 1 || spy.calls[0].name != ToolBashExec {
 		t.Fatalf("the go test command must dispatch to the registry's bash tool exactly once, got %v", spy.calls)
 	}
 	if spy.calls[0].result.IsError || !strings.Contains(spy.calls[0].result.Content, "PASSED:Build succeeded") {
@@ -356,7 +366,11 @@ func TestDefaultGoalVerifier_DelegationGrantClampedEndToEnd(t *testing.T) {
 		// subagent) — use that to identify the subagent leg.
 		if _, has := names["delegate"]; !has && len(c.Tools) > 0 {
 			subagentRequests++
-			if _, has := names[activeShellToolName()]; !has {
+			// The execute-group shell tool kept here is the mock registry's
+			// own name (createTestRegistryWithDelegate's fixed ToolBashExec —
+			// a mock NAME, not the platform shell), which is exactly what the
+			// clamp resolves against.
+			if _, has := names[ToolBashExec]; !has {
 				t.Errorf("the subagent request must keep the execute-group shell tool (the verification set includes execute), got %v", names)
 			}
 		}

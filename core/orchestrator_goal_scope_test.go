@@ -35,6 +35,19 @@ func executeTraced(ctx context.Context, t *testing.T, name, input string) *count
 	return wrapped
 }
 
+// expectedTracedPath expresses resolveGoalScopePath's contract for a fixture
+// path via the platform's own filepath primitives: a platform-absolute input
+// stays verbatim; anything else resolves against the workspace. On Windows a
+// POSIX-shaped "/abs/…" path is volume-relative — not absolute — so it joins
+// the workspace exactly like "rel/out.md" does on every platform; pinning
+// the Unix literals verbatim would fail there.
+func expectedTracedPath(ws, path string) string {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	return filepath.Join(ws, path)
+}
+
 // TestCountingToolExec_TracesMutationsAndShellUse pins the wrapper's trace
 // half: mutation tools record {tool, path} with relative paths resolved
 // against the call's workspace, shell tools set the bash flag, non-mutation
@@ -75,10 +88,10 @@ func TestCountingToolExec_TracesMutationsAndShellUse(t *testing.T) {
 	}
 
 	want := []tracedMutation{
-		{Tool: "write_file", Path: filepath.Join(ws, "rel", "out.md")},
-		{Tool: "edit_file", Path: "/abs/file.go"},
-		{Tool: "delete_file", Path: "/abs/gone.txt"},
-		{Tool: "create_directory", Path: filepath.Join(ws, "rel", "dir")},
+		{Tool: "write_file", Path: expectedTracedPath(ws, "rel/out.md")},
+		{Tool: "edit_file", Path: expectedTracedPath(ws, "/abs/file.go")},
+		{Tool: "delete_file", Path: expectedTracedPath(ws, "/abs/gone.txt")},
+		{Tool: "create_directory", Path: expectedTracedPath(ws, "rel/dir")},
 	}
 	got := counter.mutationTrace()
 	if len(got) != len(want) {
@@ -96,8 +109,8 @@ func TestCountingToolExec_TracesMutationsAndShellUse(t *testing.T) {
 func TestCountingToolExec_TraceWithoutWorkspace(t *testing.T) {
 	wrapped := executeTraced(context.Background(), t, "write_file", `{"path":"rel/out.md","content":"x"}`)
 	trace := wrapped.counter.mutationTrace()
-	if len(trace) != 1 || trace[0].Path != "rel/out.md" {
-		t.Fatalf("mutationTrace() = %v, want one write_file entry with the raw relative path", trace)
+	if len(trace) != 1 || trace[0].Path != filepath.Clean("rel/out.md") {
+		t.Fatalf("mutationTrace() = %v, want one write_file entry with the relative path, Cleaned to the platform's separators", trace)
 	}
 }
 
