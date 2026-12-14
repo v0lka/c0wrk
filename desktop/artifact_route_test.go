@@ -257,6 +257,36 @@ func TestArtifactRoute_WrapperScriptContracts(t *testing.T) {
 	}
 }
 
+// TestArtifactRoute_HeightMeasuredFromContentBoxes pins the bridge's height
+// source: the reported height must come from the content boxes (CSS px),
+// never directly from documentElement.scrollHeight. The app-wide UI scale is
+// a CSS `zoom` on the app's <html> that WebKit propagates into the frame as
+// an inherited zoom, which makes the root's clientHeight — and therefore
+// scrollHeight's viewport floor — zoom-scaled while the parent applies the
+// reported value as an unzoomed CSS iframe height. A scrollHeight-derived
+// value is floored by that viewport, so at UI scale > 100% every resize cycle
+// multiplies the reported height by the zoom factor until the 2000 px clamp
+// (empty screens below the artifact).
+func TestArtifactRoute_HeightMeasuredFromContentBoxes(t *testing.T) {
+	handler := ArtifactRoute(artifactTestFragment, "", nil)
+	body := getArtifact(t, handler, csp.ArtifactRoutePrefix+"probe-task").Body.String()
+
+	if strings.Contains(body, "var height = root.scrollHeight") {
+		t.Error("bridge must not report the viewport-floored documentElement.scrollHeight directly")
+	}
+	for _, want := range []string{
+		"var height = root.offsetHeight",
+		"body.offsetHeight",
+		"body.scrollHeight",
+		"body.getBoundingClientRect().height",
+		"root.scrollHeight > root.clientHeight",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("bridge height measurement missing %q", want)
+		}
+	}
+}
+
 func TestArtifactRoute_ResponsiveLayout(t *testing.T) {
 	handler := ArtifactRoute(artifactTestFragment, "", nil)
 	body := getArtifact(t, handler, csp.ArtifactRoutePrefix+"probe-task").Body.String()

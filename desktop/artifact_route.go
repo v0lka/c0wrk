@@ -349,6 +349,20 @@ const artifactBaseCSS = `html{font-size:14px;max-width:var(--artifact-visible-wi
 // — everything the frame sends is untrusted data. The fragment's own export
 // button posts its messages directly (the generation prompt teaches the
 // shape); the bridge never relays or interprets them.
+//
+// The height comes from the CONTENT boxes, never from
+// documentElement.scrollHeight alone: the app-wide UI scale is a CSS `zoom`
+// on the app's <html>, and WebKit propagates it into the frame as an
+// inherited zoom, making the root element's clientHeight — and so
+// scrollHeight's viewport floor — zoom-scaled while the parent applies the
+// reported value as an unzoomed CSS iframe height. A value floored by that
+// viewport therefore grows by the zoom factor on every resize cycle until the
+// 2000 px clamp (at UI scale > 100% — e.g. 125% drove an 1184 px artifact
+// step by step to the 2000 px clamp, leaving hundreds of pixels of empty
+// canvas below it). body/root offset
+// heights and the body's bounding rect are CSS-px and content-driven;
+// scrollHeight still contributes when it genuinely exceeds the viewport floor
+// (real overflow outside the body box).
 const artifactBridgeScript = `(function () {
   'use strict';
   var MIN_HEIGHT = 64, MAX_HEIGHT = 2000;
@@ -365,10 +379,24 @@ const artifactBridgeScript = `(function () {
       root.style.removeProperty('--artifact-visible-width');
     }
   }
+  function contentHeight() {
+    // Content boxes are CSS-px and content-driven; the root's scrollHeight
+    // carries a zoom-scaled viewport floor under WebKit's inherited zoom.
+    var body = document.body;
+    var height = root.offsetHeight;
+    if (body) {
+      height = Math.max(height, body.offsetHeight, body.scrollHeight,
+        body.getBoundingClientRect().height);
+    }
+    if (root.scrollHeight > root.clientHeight) {
+      height = Math.max(height, root.scrollHeight);
+    }
+    return height;
+  }
   function post() {
     queued = false;
     fitWidth();
-    var height = root.scrollHeight;
+    var height = contentHeight();
     if (!isFinite(height) || height <= 0) { return; }
     height = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.ceil(height)));
     try {

@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 // Tests for AnswerPresentationCard — the presentation controls of a FINAL
-// assistant answer (ADR-154, amended by ADR-156). The chat never renders the
-// formatted HTML: no prepared artifact → ONE "Format" button; a generated
-// artifact → "Reformat" + "View" (icons RefreshCw / Eye). Format opens the
-// artifact in the File Viewer's virtual tab; View reopens it. Gated on the
-// effective feature switch (answer_presentation.enabled ∧
-// experimental.enabled).
+// assistant answer (ADR-154, amended by ADR-156), rendered inside the message
+// footer row. The chat never renders the formatted HTML: no prepared artifact
+// → ONE "Format" button (WandSparkles); a generated artifact → "Reformat"
+// (RefreshCcw) + "View" (ScanEye). Retry uses Repeat2, the indicator uses
+// LoaderCircle, the error uses CircleAlert. Every control matches the Copy
+// control's style (MESSAGE_FOOTER_CONTROL_CLASS) and shares its hover reveal
+// through MessageFooter. Format opens the artifact in the File Viewer's
+// virtual tab; View reopens it. Gated on the effective feature switch
+// (answer_presentation.enabled ∧ experimental.enabled).
 //
 // Follows the createRoot + jsdom harness pattern (see
 // AnswerArtifactFrame.test.tsx).
@@ -25,6 +28,7 @@ vi.mock('@/lib/logger', () => ({
 }))
 
 import { AnswerPresentationCard } from './AnswerPresentationCard'
+import { MESSAGE_FOOTER_CONTROL_CLASS } from './messageControlStyles'
 import { useAnswerPresentationsStore } from '@/stores/answerPresentationsStore'
 import { useExperimentalStore } from '@/stores/experimentalStore'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
@@ -52,12 +56,9 @@ function makeRow(overrides: Partial<AnswerPresentationRow> = {}): AnswerPresenta
 let container: HTMLDivElement
 let root: Root
 
-const MARKDOWN_TEXT = 'the original answer markdown'
-const markdown = createElement('p', null, MARKDOWN_TEXT)
-
 function renderCard(answerId = ANSWER): void {
   act(() => {
-    root.render(createElement(AnswerPresentationCard, { sessionId: SESSION, answerId, markdown }))
+    root.render(createElement(AnswerPresentationCard, { sessionId: SESSION, answerId }))
   })
 }
 
@@ -96,11 +97,38 @@ afterEach(() => {
 })
 
 describe('AnswerPresentationCard', () => {
-  it('renders the markdown alone and no controls while the gate is off', () => {
+  it('renders no controls while the gate is off', () => {
     useAnswerPresentationsStore.setState({ gateEnabled: false })
     renderCard()
-    expect(text()).toContain(MARKDOWN_TEXT)
+    expect(text()).toBe('')
     expect(container.querySelector('[data-testid="answer-present-button"]')).toBeNull()
+    expect(container.querySelector('[data-testid="message-footer-divider"]')).toBeNull()
+  })
+
+  it('renders the vertical separator before its controls only while the gate is on', () => {
+    renderCard()
+    const divider = container.querySelector('[data-testid="message-footer-divider"]')
+    const format = container.querySelector('[data-testid="answer-present-button"]')
+    expect(divider).not.toBeNull()
+    expect(format).not.toBeNull()
+    expect(
+      divider!.compareDocumentPosition(format!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    act(() => {
+      useAnswerPresentationsStore.setState({ rows: { [ANSWER]: makeRow() } })
+    })
+    const reformat = container.querySelector('[data-testid="answer-reformat-button"]')
+    expect(
+      container
+        .querySelector('[data-testid="message-footer-divider"]')!
+        .compareDocumentPosition(reformat!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    act(() => {
+      useAnswerPresentationsStore.setState({ gateEnabled: false })
+    })
+    expect(container.querySelector('[data-testid="message-footer-divider"]')).toBeNull()
   })
 
   it('renders no controls when the experimental master gate is off (the conjunction)', () => {
@@ -115,10 +143,9 @@ describe('AnswerPresentationCard', () => {
     expect(container.querySelector('[data-testid="answer-view-button"]')).toBeNull()
   })
 
-  it('renders only the original markdown — never the formatted HTML inline', () => {
+  it('never renders the formatted HTML inline', () => {
     useAnswerPresentationsStore.setState({ rows: { [ANSWER]: makeRow() } })
     renderCard()
-    expect(text()).toContain(MARKDOWN_TEXT)
     expect(container.querySelector('[data-testid="artifact-frame"]')).toBeNull()
     expect(container.querySelector('[data-testid="artifact-iframe"]')).toBeNull()
     // No toggle / chips / hide / old expand affordances remain in the chat.
@@ -148,6 +175,49 @@ describe('AnswerPresentationCard', () => {
     expect(container.querySelector('[data-testid="answer-present-button"]')).toBeNull()
   })
 
+  it('styles every action button exactly like the message copy control', () => {
+    renderCard()
+    const format = container.querySelector('[data-testid="answer-present-button"]') as HTMLElement
+    expect(format.className).toBe(MESSAGE_FOOTER_CONTROL_CLASS)
+    expect(format.className).not.toContain('success')
+
+    act(() => {
+      useAnswerPresentationsStore.setState({ rows: { [ANSWER]: makeRow() } })
+    })
+    for (const id of ['answer-reformat-button', 'answer-view-button']) {
+      const button = container.querySelector(`[data-testid="${id}"]`) as HTMLElement
+      expect(button.className).toBe(MESSAGE_FOOTER_CONTROL_CLASS)
+      expect(button.className).not.toContain('success')
+    }
+  })
+
+  it('uses the unused footer icons for every control', () => {
+    renderCard()
+    expect(
+      container.querySelector('[data-testid="answer-present-button"] svg')?.getAttribute('class'),
+    ).toContain('lucide-wand-sparkles')
+
+    act(() => {
+      useAnswerPresentationsStore.setState({ rows: { [ANSWER]: makeRow() } })
+    })
+    expect(
+      container.querySelector('[data-testid="answer-reformat-button"] svg')?.getAttribute('class'),
+    ).toContain('lucide-refresh-ccw')
+    expect(
+      container.querySelector('[data-testid="answer-view-button"] svg')?.getAttribute('class'),
+    ).toContain('lucide-scan-eye')
+  })
+
+  it('styles the indicator like a passive footer control and uses the unused spinner icon', () => {
+    useAnswerPresentationsStore.setState({ generating: { [ANSWER]: true } })
+    renderCard()
+    const indicator = container.querySelector(
+      '[data-testid="answer-presentation-indicator"]',
+    ) as HTMLElement
+    expect(indicator.className).toContain('px-1.5 py-1 text-xs text-muted-foreground')
+    expect(indicator.querySelector('svg')?.getAttribute('class')).toContain('lucide-loader-circle')
+  })
+
   it('offers Format again for a declined row (no prepared HTML)', () => {
     useAnswerPresentationsStore.setState({
       rows: { [ANSWER]: makeRow({ status: 'declined', category: 'prose', html: '' }) },
@@ -170,7 +240,6 @@ describe('AnswerPresentationCard', () => {
     useAnswerPresentationsStore.setState({ generating: { [ANSWER]: true } })
     renderCard()
     expect(text()).toContain('Formatting answer…')
-    expect(text()).toContain(MARKDOWN_TEXT)
     expect(container.querySelector('[data-testid="answer-present-button"]')).toBeNull()
 
     act(() => {
@@ -190,6 +259,13 @@ describe('AnswerPresentationCard', () => {
     expect(errorEl).not.toBeNull()
     expect(text()).toContain('answer presentation is disabled')
     expect(text()).toContain('Retry')
+    expect(errorEl?.querySelector('svg')?.getAttribute('class')).toContain('lucide-circle-alert')
+    const retryButton = errorEl?.querySelector(
+      '[data-testid="answer-retry-button"]',
+    ) as HTMLElement
+    expect(retryButton.className).toContain(MESSAGE_FOOTER_CONTROL_CLASS)
+    expect(retryButton.className).not.toContain('success')
+    expect(retryButton.querySelector('svg')?.getAttribute('class')).toContain('lucide-repeat2')
 
     // Retry re-runs the pass.
     generateAnswerPresentationMock.mockReset()
@@ -198,9 +274,7 @@ describe('AnswerPresentationCard', () => {
       presentations: [],
       presentation: makeRow(),
     })
-    const retry = errorEl?.querySelector('button')
-    if (!(retry instanceof HTMLElement)) throw new Error('no retry button')
-    act(() => { retry.click() })
+    act(() => { retryButton.click() })
     await act(async () => {})
     expect(generateAnswerPresentationMock).toHaveBeenCalledWith(SESSION, ANSWER)
   })

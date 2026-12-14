@@ -1,6 +1,11 @@
 import type { ReactNode } from 'react'
-import { Eye, Loader2, RefreshCw, Sparkles } from 'lucide-react'
+import { CircleAlert, LoaderCircle, RefreshCcw, Repeat2, ScanEye, WandSparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import {
+  MESSAGE_FOOTER_CONTROL_CLASS,
+  MESSAGE_FOOTER_ICON_CLASS,
+  MESSAGE_FOOTER_STATUS_CLASS,
+} from '@/components/chat/messageControlStyles'
 import {
   answerCategoryLabel,
   answerSecondaryLabels,
@@ -17,32 +22,36 @@ interface AnswerPresentationCardProps {
   sessionId: string
   /** The final answer's durable id (the presentation key). */
   answerId: string
-  /** The untouched original markdown — always the surface rendered in chat. */
-  markdown: ReactNode
 }
 
 /**
  * The presentation controls of a FINAL assistant answer (specs/domains/
- * answer-presentation.md, ADR-154 amended by ADR-156).
+ * answer-presentation.md, ADR-154 amended by ADR-156), rendered inside the
+ * message footer row (MessageFooter's `actions` slot) to the right of the
+ * copy control, after the footer's vertical separator.
  *
  * The chat NEVER renders the formatted HTML: the artifact lives in the File
- * Viewer's virtual tab (c0wrk:answer:<answer_id>). The card offers:
+ * Viewer's virtual tab (c0wrk:answer:<answer_id>). The controls offer:
  *
- * - no prepared HTML yet (no row, or a declined pass) → ONE "Format" button;
- *   clicking it prepares the HTML, persists it, and opens it in the viewer;
- * - a prepared (generated) artifact → "Reformat" and "View" (icons: RefreshCw
- *   and Eye). Reformat regenerates and replaces the answer's own row; View
+ * - no prepared HTML yet (no row, or a declined pass) → ONE "Format" button
+ *   (WandSparkles); clicking it prepares the HTML, persists it, and opens it
+ *   in the viewer;
+ * - a prepared (generated) artifact → "Reformat" (RefreshCcw) and "View"
+ *   (ScanEye). Reformat regenerates and replaces the answer's own row; View
  *   opens the artifact tab;
- * - an in-flight pass → the cosmetic "Formatting answer…" indicator;
- * - a failure → the error text plus Retry.
+ * - an in-flight pass → the cosmetic "Formatting answer…" indicator
+ *   (LoaderCircle);
+ * - a failure → the error text (CircleAlert) plus Retry (Repeat2).
  *
- * Every control is gated on the effective feature switch
- * (answer_presentation.enabled ∧ experimental.enabled): with the feature off
- * the answer renders as plain markdown (no indicator, error, or action).
- * A failed pass on a prepared artifact keeps the Reformat/View chrome with
- * the error and Retry rendered alongside it.
+ * Every control uses the Copy control's exact styling and shares its hover
+ * reveal, because MessageFooter renders the copy control, the vertical
+ * separator and these controls inside one reveal wrapper. With the effective
+ * feature switch off (answer_presentation.enabled ∧ experimental.enabled)
+ * the footer renders no presentation controls (no indicator, error, or
+ * action). A failed pass on a prepared artifact keeps the Reformat/View
+ * chrome with the error and Retry rendered alongside it.
  */
-export function AnswerPresentationCard({ sessionId, answerId, markdown }: AnswerPresentationCardProps) {
+export function AnswerPresentationCard({ sessionId, answerId }: AnswerPresentationCardProps) {
   const row = useAnswerPresentationRow(sessionId, answerId)
   const generating = useAnswerPresentationGenerating(sessionId, answerId)
   const error = useAnswerPresentationError(sessionId, answerId)
@@ -65,20 +74,35 @@ export function AnswerPresentationCard({ sessionId, answerId, markdown }: Answer
 
   const openViewer = () => useFileViewerStore.getState().openAnswer(answerId)
 
+  if (!effectiveGate) return null
+
   return (
     <>
-      {markdown}
-      {!effectiveGate ? null : generating ? (
-        <div className="flex items-center gap-1.5 mt-1 text-xs text-muted-foreground" data-testid="answer-presentation-indicator">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      {/* Vertical separator between the message's copy control and its
+          presentation controls — rendered inside MessageFooter's shared
+          hover-reveal wrapper, so it appears and disappears with Copy. */}
+      <span
+        className="mx-1 h-4 w-px shrink-0 bg-border"
+        aria-hidden="true"
+        data-testid="message-footer-divider"
+      />
+      {generating ? (
+        <div
+          className={cn(MESSAGE_FOOTER_STATUS_CLASS, 'whitespace-nowrap')}
+          data-testid="answer-presentation-indicator"
+        >
+          <LoaderCircle className={cn(MESSAGE_FOOTER_ICON_CLASS, 'animate-spin')} />
           <span>Formatting answer…</span>
         </div>
       ) : generated && row !== null ? (
         <>
-          <div className="flex flex-wrap items-center gap-2 mt-1" data-testid="answer-presentation-chrome">
+          <div
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap"
+            data-testid="answer-presentation-chrome"
+          >
             <ActionButton
               label="Reformat"
-              icon={<RefreshCw className="h-3.5 w-3.5" />}
+              icon={<RefreshCcw className={MESSAGE_FOOTER_ICON_CLASS} />}
               testId="answer-reformat-button"
               title={`Reformat (${answerCategoryLabel(row.category)}${
                 answerSecondaryLabels(row).length > 0 ? ` +${answerSecondaryLabels(row).join(', +')}` : ''
@@ -87,7 +111,7 @@ export function AnswerPresentationCard({ sessionId, answerId, markdown }: Answer
             />
             <ActionButton
               label="View"
-              icon={<Eye className="h-3.5 w-3.5" />}
+              icon={<ScanEye className={MESSAGE_FOOTER_ICON_CLASS} />}
               testId="answer-view-button"
               title="View formatted answer"
               onClick={openViewer}
@@ -100,10 +124,9 @@ export function AnswerPresentationCard({ sessionId, answerId, markdown }: Answer
       ) : (
         <ActionButton
           label="Format"
-          icon={<Sparkles className="h-3.5 w-3.5" />}
+          icon={<WandSparkles className={MESSAGE_FOOTER_ICON_CLASS} />}
           testId="answer-present-button"
           title="Format answer"
-          className="mt-1"
           onClick={runPass}
         />
       )}
@@ -114,20 +137,29 @@ export function AnswerPresentationCard({ sessionId, answerId, markdown }: Answer
 /** The failed manual pass: the error text plus the Retry action. */
 function PresentationError({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
-    <div className="flex items-center gap-2 mt-1 text-xs" data-testid="answer-presentation-error">
-      <span className="text-destructive">{error}</span>
-      <button
-        type="button"
-        className="text-success underline underline-offset-2"
+    <div
+      className="flex min-w-0 items-center gap-1 text-xs"
+      data-testid="answer-presentation-error"
+    >
+      <div className={cn(MESSAGE_FOOTER_STATUS_CLASS, 'min-w-0 text-destructive')}>
+        <CircleAlert className={cn(MESSAGE_FOOTER_ICON_CLASS, 'shrink-0')} />
+        <span className="truncate" title={error}>
+          {error}
+        </span>
+      </div>
+      <ActionButton
+        label="Retry"
+        icon={<Repeat2 className={MESSAGE_FOOTER_ICON_CLASS} />}
+        testId="answer-retry-button"
+        title="Retry formatting"
+        className="shrink-0 whitespace-nowrap"
         onClick={onRetry}
-      >
-        Retry
-      </button>
+      />
     </div>
   )
 }
 
-/** One labeled action pill (success-tinted — the feature's control color). */
+/** One labeled action button, styled exactly like the message Copy control. */
 function ActionButton({
   label,
   icon,
@@ -149,10 +181,7 @@ function ActionButton({
       title={title}
       aria-label={label}
       data-testid={testId}
-      className={cn(
-        'inline-flex items-center gap-1.5 rounded-md border border-success/40 bg-success/10 px-2 py-0.5 text-xs font-medium text-success hover:bg-success/20',
-        className,
-      )}
+      className={cn(MESSAGE_FOOTER_CONTROL_CLASS, className)}
       onClick={onClick}
     >
       {icon}

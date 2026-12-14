@@ -1,6 +1,10 @@
 import { useCallback } from 'react'
 import { Copy, Check, Save, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import {
+  MESSAGE_FOOTER_CONTROL_CLASS,
+  MESSAGE_FOOTER_ICON_CLASS,
+} from '@/components/chat/messageControlStyles'
 import { emit, isWebTransport } from '@/api/runtime'
 import { saveMessageAsMarkdown } from '@/api/files'
 import { useShiftHeld } from '@/hooks/useShiftHeld'
@@ -100,16 +104,13 @@ export function CopyButton({ text, label = 'Copy', className }: CopyButtonProps)
     <button
       type="button"
       onClick={shiftHeld ? handleSave : handleCopy}
-      className={cn(
-        'inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted/50 hover:text-foreground transition-colors',
-        className,
-      )}
+      className={cn(MESSAGE_FOOTER_CONTROL_CLASS, className)}
       title={currentLabel}
       aria-label={currentLabel}
     >
       <Icon
         className={cn(
-          'h-3.5 w-3.5',
+          MESSAGE_FOOTER_ICON_CLASS,
           feedback === 'failed' ? 'text-destructive' : feedback !== null && 'text-success',
         )}
       />

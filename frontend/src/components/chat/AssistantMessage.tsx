@@ -66,22 +66,26 @@ export const AssistantMessage = React.memo(function AssistantMessage({
 
   const markdown = <MarkdownViewer content={text} searchHighlight={searchHighlight} />
 
+  // The answer-presentation controls live in the message footer row, at the
+  // same level as the copy control (to its right, after a vertical divider).
+  const presentationControls =
+    isPresentationTarget && item ? (
+      <AnswerPresentationCard sessionId={item.message.sessionId} answerId={answerId} />
+    ) : undefined
+
   return (
     <div className="group flex-1 min-w-0 overflow-hidden">
-      {isPresentationTarget && item ? (
-        <AnswerPresentationCard
-          sessionId={item.message.sessionId}
-          answerId={answerId}
-          markdown={markdown}
-        />
-      ) : (
-        markdown
-      )}
+      {markdown}
       {isStreaming && (
         <span className="inline-block w-2 h-4 bg-primary ml-1 animate-pulse" />
       )}
       {!isStreaming && (
-        <MessageFooter copyText={canCopy ? text : undefined} time={formattedTime} className="mt-1" />
+        <MessageFooter
+          copyText={canCopy ? text : undefined}
+          time={formattedTime}
+          actions={presentationControls}
+          className="mt-1"
+        />
       )}
     </div>
   )

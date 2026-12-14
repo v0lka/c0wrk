@@ -101,4 +101,66 @@ describe('MessageFooter', () => {
     expect(clipboardSetText).toHaveBeenCalledTimes(1)
     expect(parentClick).not.toHaveBeenCalled()
   })
+
+  it('renders actions to the right of the copy control in the same row', () => {
+    render({
+      copyText: 'hello',
+      time: '12:34',
+      actions: <button type="button">Format</button>,
+    })
+    const row = container.firstElementChild as HTMLElement
+    const copy = row.querySelector('button') as HTMLElement
+    const actionButton = Array.from(row.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Format',
+    ) as HTMLElement
+    expect(actionButton).toBeDefined()
+    expect(actionButton.closest('.h-6')).toBe(row)
+    // DOM order: Copy → actions.
+    expect(copy.compareDocumentPosition(actionButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('reveals the copy control and the actions through one shared hover wrapper', () => {
+    render({
+      copyText: 'hello',
+      time: '12:34',
+      actions: <button type="button">Format</button>,
+    })
+    const row = container.firstElementChild as HTMLElement
+    const copy = row.querySelector('button') as HTMLElement
+    const actionButton = Array.from(row.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Format',
+    ) as HTMLElement
+    const reveal = copy.parentElement as HTMLElement
+    expect(reveal.className).toContain('opacity-0')
+    expect(reveal.className).toContain('transition-opacity')
+    expect(reveal.className).toContain('duration-150')
+    expect(reveal.className).toContain('group-hover:opacity-100')
+    expect(reveal.contains(actionButton)).toBe(true)
+    // Exactly one reveal wrapper owns the whole left slot, so the actions
+    // appear and disappear in lockstep with the copy control.
+    expect(row.querySelectorAll('.opacity-0').length).toBe(1)
+  })
+
+  it('renders actions when there is no copy control', () => {
+    render({ time: '12:34', actions: <button type="button">Format</button> })
+    expect(container.textContent).toContain('Format')
+  })
+
+  it('does not bubble action clicks to ancestor handlers', () => {
+    const parentClick = vi.fn()
+    act(() => {
+      root.render(
+        <div onClick={parentClick}>
+          <MessageFooter copyText="hello" actions={<button type="button">Format</button>} />
+        </div>,
+      )
+    })
+    const actionButton = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Format',
+    ) as HTMLButtonElement
+    act(() => {
+      actionButton.click()
+    })
+    expect(parentClick).not.toHaveBeenCalled()
+  })
 })
