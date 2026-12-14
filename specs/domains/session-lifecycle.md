@@ -716,6 +716,12 @@ User clicks "Resume" (after task_failed_resumable)
           ├─ prepareTaskMCP: load durable server names, snapshot current modes once,
           │   and overwrite mention/gate context (empty values included);
           │   any load/write failure stops here with ErrMCPAuthorizationState
+          ├─ attachCapabilitySnapshots, then enrichAgentContext: the auto-mode
+          │   subagent roster plus the task's persisted requested subagents
+          │   (LoadAgentMentions, re-filtered by mentionedAgentsForTask against
+          │   the fresh snapshot) — the resumed Conductor sees the same
+          │   "## Available Subagents" / "## Requested Subagents" sections as the
+          │   original run; a load failure is logged and resumes without them
           ├─ resumePausedWork → resumeUnits: settle plan/delegate auto-resume wave
           │   using that prepared gate (before any main-loop branch or LLM turn)
           ├─ IF a resumable E2S checkpoint exists:
@@ -1309,10 +1315,11 @@ User clicks Fork (GitFork icon) in SessionSelector on a session item
           │   + task_delegations (lets a Resume rebuild paused subagents)
           │   + task_mcp_mentions (server names copied under the new task ID;
           │     subsequent additions and deletion are independent of the source)
-          │   (task_units, session_bookmarks, prompt_suggestions and
-          │    answer_presentations are NOT copied — a fork's tasks carry no
-          │    unit-ledger rows, and the fork starts with no bookmarks, no
-          │    prompt suggestions and no answer presentations)
+          │   (task_units, task_agent_mentions, session_bookmarks,
+          │    prompt_suggestions and answer_presentations are NOT copied — a
+          │    fork's tasks carry no unit-ledger rows and no requested-subagent
+          │    directive, and the fork starts with no bookmarks, no prompt
+          │    suggestions and no answer presentations)
           ├─ cloneReview(src, new) on the same tx (review_state + review_comments)
           └─ Commit (any error rolls back the whole fork; source untouched)
   → Frontend: sessionStore.addSession(forked) + selectSession(forked.id, forked.project_id)
@@ -1431,7 +1438,7 @@ Two flows stop a PTY whose session SURVIVES the stop — session promotion, and 
 
 Single-session transfer to a plain ZIP archive and back, gated fail-closed on `experimental.enabled` on every RPC. Decision record: [ADR-143](../decisions/143-session-export-import.md); RPC surface: [contracts/desktop-frontend.md](../contracts/desktop-frontend.md) (§ Session Transfer). Implementation: `backend/sessionexport/` (archive format + guards), `backend/session/export_source.go` / `backend/session/import_dest.go` (store reads/transactional write), `backend/review/persistence_transfer.go` (review buffer), `backend/frontend_api_session_transfer.go` + `desktop/session_transfer.go` (RPCs + native dialogs).
 
-**Snapshot = fork parity + opt-in extras.** The archive always carries exactly the table set `ForkSession` copies — `session_messages`, `tasks` (+ `task_steps`, `task_facts`, `task_attachments`, `task_trajectory`, `task_goal_state`, `task_e2s_state`, `task_delegations`, `task_mcp_mentions`), `session_work_directories`, and the review clone — plus the session's on-disk `images/` store behind an opt-in checkbox (default on). `terminal_commands`, `session_bookmarks`, `prompt_suggestions`, and the DEBUG `dumps/` subtree (copied verbatim, never recompressed) are each opt-in, default off. `task_units` never exports. Message metadata carries no task-id references (enforced by a repository test — if a future persister writes one, import must grow a remap), which is what lets import mint fresh task ids while copying message rows verbatim, exactly like fork.
+**Snapshot = fork parity + opt-in extras.** The archive always carries exactly the table set `ForkSession` copies — `session_messages`, `tasks` (+ `task_steps`, `task_facts`, `task_attachments`, `task_trajectory`, `task_goal_state`, `task_e2s_state`, `task_delegations`, `task_mcp_mentions`), `session_work_directories`, and the review clone — plus the session's on-disk `images/` store behind an opt-in checkbox (default on). `terminal_commands`, `session_bookmarks`, `prompt_suggestions`, and the DEBUG `dumps/` subtree (copied verbatim, never recompressed) are each opt-in, default off. `task_units` and `task_agent_mentions` never export. Message metadata carries no task-id references (enforced by a repository test — if a future persister writes one, import must grow a remap), which is what lets import mint fresh task ids while copying message rows verbatim, exactly like fork.
 
 **Archive layout.** A ZIP: `manifest.json` (schema version with unknown-major refusal and higher-minor warning, app version, exported-at, source project name, session summary, per-table counts, options used), `session.json`, one JSON/JSONL file per table (`tasks.json` entries carry no steps — steps live only in `task_steps.jsonl`, correlated by source task id), and optional `images/` + `dumps/` subtrees mirrored byte-for-byte.
 
@@ -1456,6 +1463,7 @@ Persisted in SQLite (`~/.c0wrk/database.db`) — schema defined in `backend/sess
 - `task_attachments` — task_id, attachments (JSON-marshaled `[]conductor.Attachment`), updated_at
 - `task_trajectory` — task_id, steps (JSON), updated_at (persisted ReAct trajectory for resume)
 - `task_mcp_mentions` — task_id, server_name (PRIMARY KEY (task_id, server_name), task FK ON DELETE CASCADE); additive migration, monotonic name union, ordered load, independent fork copies; task/session deletion cascades rows
+- `task_agent_mentions` — task_id, agent_name (PRIMARY KEY (task_id, agent_name), task FK ON DELETE CASCADE); the subagents the task's LATEST request /-mentioned, replaced on every send to the task (a send without mentions clears it) and re-applied on resume; additive migration; NOT copied by fork and therefore not exported (forks only take finished tasks; an imported task resumes without the directive); task/session deletion cascades rows
 - `task_goal_state` — task_id, goal_state (JSON), updated_at (goal-mode state for resume; see [goal-mode.md](goal-mode.md))
 - `task_e2s_state` — task_id, e2s_state (JSON), updated_at (the E2S Σ plus bookkeeping, persisted after every applied state patch so an interrupted run resumes with the restored Σ; see [e2s.md](e2s.md))
 - `task_delegations` — task_id, delegation_id, parent_id, depth, spec, created_at (PRIMARY KEY (task_id, delegation_id); durable delegation specs, merged with the unit ledger on resume for pre-ledger tasks)
@@ -1823,8 +1831,8 @@ operator intent (the boundary is the fully resolved root).
   `task_goal_state` preserves the forked task's goal history and
   `task_e2s_state` its Σ snapshot) with freshly generated identifiers in a
   single atomic transaction, so the fork shares no rows with the original;
-  `task_units`, `session_bookmarks`, `prompt_suggestions` and
-  `answer_presentations` stay with the source. A fork with any unfinished (`in_progress`, `paused` or `failed`)
+  `task_units`, `task_agent_mentions`, `session_bookmarks`,
+  `prompt_suggestions` and `answer_presentations` stay with the source. A fork with any unfinished (`in_progress`, `paused` or `failed`)
   task is rejected by `FrontendAPI.ForkSession` (backend guard) and the
   frontend fork button is disabled preemptively via `has_unfinished_task`
   plus the live active status.

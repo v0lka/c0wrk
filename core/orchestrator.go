@@ -945,6 +945,10 @@ func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, rout
 	// Capability snapshots pin the authorization view for a resumed task (no fresh
 	// mentions exist on resume): restored skills may have changed mode while paused.
 	ctx = o.attachCapabilitySnapshots(ctx)
+	// The subagent roster and the latest request's /-mentioned subagents ride
+	// the resumed context as they did the original run (re-filtered through the
+	// fresh snapshot: an agent disabled while paused is dropped).
+	ctx = o.enrichAgentContext(ctx, mentionedAgentsForTask(ctx, o.loadTaskAgentMentions(ctx, bb)), nil)
 
 	// The user-picked compaction strategy for THIS resume (RequestResumeCompaction),
 	// threaded into BOTH resume paths; empty = not requested.
@@ -2543,6 +2547,7 @@ func (o *Orchestrator) HandleMessage(ctx context.Context, message, sessionID str
 	ctx = o.attachCapabilitySnapshots(ctx)
 	opts.UserSkills = mentionedSkillsForTask(ctx, opts.UserSkills)
 	opts.UserAgents = mentionedAgentsForTask(ctx, opts.UserAgents)
+	o.persistTaskAgentMentions(ctx, bb, opts.UserAgents)
 
 	// Only the Conductor sees attachments; images travel as ContentBlocks below.
 	conductorMessage := o.augmentWithAttachments(taskMessage, bb)

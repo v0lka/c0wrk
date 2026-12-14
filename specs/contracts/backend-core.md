@@ -153,6 +153,18 @@ rows. Names survive pause, continuation and restart; legacy tasks with no rows
 load successfully as an empty set. Only names are persisted, not tool catalogs
 or effective permissions; an in-memory cache is not authorization authority.
 
+`TaskPersistence.PersistAgentMentions(ctx, taskID, names)` REPLACES the
+subagents the task's latest request /-mentioned (after the
+`mentionedAgentsForTask` filter; empty clears them) and
+`LoadAgentMentions(ctx, taskID)` returns them ordered by name; `TaskStoreAdapter`
+forwards to `TaskStore.SaveAgentMentions` / `LoadAgentMentions` over the
+`task_agent_mentions` table (task/agent primary key, task FK cascade, not copied
+by fork). `HandleMessage` persists them on every send; `Resume` reloads them,
+re-filters them against the fresh capability snapshot and re-renders the
+"Requested Subagents" directive with the roster. Unlike MCP mentions this is
+advisory prompt state, not authorization: both calls are fail-soft (logged),
+never block a send or a resume.
+
 `prepareTaskMCP` uses the blackboard's actual task ID on both `HandleMessage`
 and `Resume`: load intent, transactionally union accepted additions, reload the
 committed union, then replace both mention and gate context values even when

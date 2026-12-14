@@ -81,6 +81,11 @@ type TaskPersistence interface {
 	PersistMCPMentions(ctx context.Context, taskID string, names []string) error
 	// LoadMCPMentions returns the ordered task intent; legacy empty state is not an error.
 	LoadMCPMentions(ctx context.Context, taskID string) ([]string, error)
+	// PersistAgentMentions replaces the subagents the task's latest request
+	// /-mentioned (empty clears them); Resume re-applies them.
+	PersistAgentMentions(ctx context.Context, taskID string, names []string) error
+	// LoadAgentMentions returns the task's requested subagents; legacy tasks load empty.
+	LoadAgentMentions(ctx context.Context, taskID string) ([]string, error)
 	PersistNewTask(taskID, sessionID, originalRequest string) error
 	PersistPlan(taskID string, plan *conductor.Plan) error
 	PersistRouting(taskID string, routing *router.RoutingDecision) error

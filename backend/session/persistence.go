@@ -254,6 +254,12 @@ func (s *SQLiteSessionStore) createTables() error {
 		PRIMARY KEY (task_id, server_name)
 	);
 
+	CREATE TABLE IF NOT EXISTS task_agent_mentions (
+		task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+		agent_name TEXT NOT NULL,
+		PRIMARY KEY (task_id, agent_name)
+	);
+
 	CREATE TABLE IF NOT EXISTS task_facts (
 		task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
 		facts TEXT DEFAULT '[]',
@@ -1921,6 +1927,11 @@ type TaskStore interface {
 	SaveMCPMentions(ctx context.Context, taskID string, names []string) error
 	// LoadMCPMentions returns names ordered by server name, including empty legacy state.
 	LoadMCPMentions(ctx context.Context, taskID string) ([]string, error)
+	// SaveAgentMentions replaces the subagents the task's latest request
+	// /-mentioned (empty clears them), so a resume re-applies them.
+	SaveAgentMentions(ctx context.Context, taskID string, names []string) error
+	// LoadAgentMentions returns them ordered by name; legacy tasks load empty.
+	LoadAgentMentions(ctx context.Context, taskID string) ([]string, error)
 	SaveTask(ctx context.Context, task TaskRecord) error
 	UpdateTaskPlan(ctx context.Context, taskID string, plan json.RawMessage) error
 	UpdateTaskRouting(ctx context.Context, taskID string, routing json.RawMessage) error
