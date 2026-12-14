@@ -66,7 +66,7 @@ export function AppLayout() {
   // SearchPanel input handler's find-bar convention).
   useSearchHotkey()
 
-  // F1 toggles the keyboard-shortcuts help modal (the status-bar keyboard
+  // F1 toggles the keyboard-shortcuts help modal (the sidebar-header help
   // button opens it too — one keyboardHelpStore flag behind both).
   useKeyboardHelpHotkey()
 

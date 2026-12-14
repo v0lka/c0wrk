@@ -93,7 +93,7 @@ describe('SidebarHeader keyboard-help button', () => {
     ).not.toBe(0)
   })
 
-  it('carries the same F1 tooltip as the status-bar entry', () => {
+  it('carries the F1 tooltip', () => {
     renderHeader()
     expect(help()?.title).toBe('Keyboard shortcuts (F1)')
   })

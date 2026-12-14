@@ -84,7 +84,6 @@ vi.mock('@/hooks/useIndexingSettings', () => ({
 }))
 
 import { StatusBar } from './StatusBar'
-import { useKeyboardHelpStore } from '@/stores/keyboardHelpStore'
 
 let container: HTMLElement
 let root: Root
@@ -99,7 +98,6 @@ beforeEach(() => {
   projectStoreState.projects = [{ id: 'p1', is_no_project: false }]
   projectStoreState.activeProjectId = 'p1'
   processMemoryState.rss = 1_234_567_896
-  useKeyboardHelpStore.setState({ open: false })
   container = document.createElement('div')
   document.body.replaceChildren(container)
   root = createRoot(container)
@@ -155,27 +153,9 @@ describe('StatusBar process-memory placement', () => {
     // the blocks that own their (here: mocked-away) separator.
     expect(container.querySelectorAll('[data-testid="sep"]')).toHaveLength(1)
     const bar = container.firstElementChild as HTMLElement
-    // The keyboard-shortcuts help button is the rightmost element; with the
-    // memory indicator hidden, the embedded-model block is the element
-    // before it.
-    const help = bar.lastElementChild as HTMLElement
-    expect(help.getAttribute('data-testid')).toBe('status-bar-help')
-    expect(help.previousElementSibling?.textContent).toBe('EMB')
-  })
-
-  it('the keyboard button opens the shortcuts help modal store', () => {
-    render()
-
-    const help = container.querySelector('[data-testid="status-bar-help"]') as HTMLButtonElement
-    // Icon-only: the native title is the hover name (button-tooltips R1).
-    expect(help.title).toBe('Keyboard shortcuts (F1)')
-    expect(useKeyboardHelpStore.getState().open).toBe(false)
-
-    act(() => {
-      help.click()
-    })
-
-    expect(useKeyboardHelpStore.getState().open).toBe(true)
+    // With the memory indicator hidden, the embedded-model block is the last
+    // element — nothing trails it.
+    expect(bar.lastElementChild?.textContent).toBe('EMB')
   })
 
   it('hides the whole index block — separator included — while indexing is disabled', () => {

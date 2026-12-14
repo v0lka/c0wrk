@@ -3,10 +3,8 @@ import { useSessionStore } from "@/stores/sessionStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useFileViewerStore } from "@/stores/fileViewerStore";
-import { useKeyboardHelpStore } from "@/stores/keyboardHelpStore";
 import { formatTokenCount } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
-import { Keyboard } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
 import { ModelBadge } from "@/components/ModelBadge";
 import { IndexingStatus } from "./IndexingStatus";
@@ -34,7 +32,6 @@ export function StatusBar() {
   // on, so the whole block — separator included — hides (the status-bar
   // pill is one of the index surfaces gated on the switch).
   const indexingEnabled = useIndexingSettings();
-  const openHelp = useKeyboardHelpStore((s) => s.openHelp);
 
   return (
     <div
@@ -106,21 +103,6 @@ export function StatusBar() {
           included) until the first sample arrives, so a hidden indicator never
           leaves a stray separator at the right edge. */}
       <ProcessMemoryStatus />
-
-      {/* Keyboard-shortcuts help (F1): app-level, so always present with no
-          separator and no project gating. Icon-only — the native title is
-          the hover name (button-tooltips R1; the F1 hotkey lives in
-          useKeyboardHelpHotkey). */}
-      <button
-        type="button"
-        data-testid="status-bar-help"
-        title="Keyboard shortcuts (F1)"
-        aria-label="Keyboard shortcuts (F1)"
-        onClick={openHelp}
-        className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      >
-        <Keyboard className="size-3" aria-hidden="true" />
-      </button>
     </div>
   );
 }

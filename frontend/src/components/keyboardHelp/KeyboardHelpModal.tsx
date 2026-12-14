@@ -1,5 +1,5 @@
 // KeyboardHelpModal — the F1 keyboard-shortcuts help. The hotkey, the
-// status-bar entry button, the curation policy, and the visibility gates
+// sidebar-header entry button, the curation policy, and the visibility gates
 // live in specs/domains/frontend/keyboard-help.md; the rendered copy comes
 // entirely from keyboardHelpRows.ts.
 
@@ -132,7 +132,7 @@ export function KeyboardHelpModal() {
           </tbody>
         </table>
         <div className="mt-4 space-y-1 border-t border-border pt-3 text-xs text-muted-foreground">
-          <p>F1 opens and closes this help — the status-bar keyboard button opens it too.</p>
+          <p>F1 opens and closes this help — the circled-question button in the sidebar header opens it too.</p>
           <p>Every shortcut works in any keyboard layout (Cyrillic, German, Dvorak…).</p>
         </div>
       </DialogContent>

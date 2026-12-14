@@ -222,7 +222,7 @@ Three-column panel layout (no router): Sidebar (persisted width, clamped 180-500
 | `proxyDraftStore`  | DRAFT effective HTTP-proxy state shared across settings tabs — what the user currently sees, ahead of the debounced persist and the proxy/MCP/router rebuild it triggers (ADR-054's per-provider TLS pin is inert while the proxy dials, so the LLM tab reads this draft) |
 | `exitGuardStore`   | Close-guard modal state for the intercepted-quit confirmation (`app:exit_requested`); a store so the dialog survives the app-phase remounts that local state would not |
 | `fontStore`        | User font-family overrides written to `--font-sans`/`--font-mono` on `<html>` plus the per-surface font-smoothing mode (persisted `c0wrk-fonts`; ADR-078/ADR-079) |
-| `keyboardHelpStore` | Open flag of the F1 keyboard-shortcuts help modal — one transient flag shared by the F1 hotkey and the status-bar keyboard button (see `specs/domains/frontend/keyboard-help.md`) |
+| `keyboardHelpStore` | Open flag of the F1 keyboard-shortcuts help modal — one transient flag shared by the F1 hotkey and the sidebar-header help button (see `specs/domains/frontend/keyboard-help.md`) |
 
 Cross-component scroll coordination uses a React context (`ScrollContext.tsx`), not a Zustand store.
 

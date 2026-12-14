@@ -2,15 +2,14 @@
 
 ## Role
 
-The F1 keyboard-shortcuts help modal: the app-level catalog of the chords worth telling users about — the non-guessable app behavior, never the everyday input conventions — plus the Shift+click mouse-modifier gestures, opened by the F1 hotkey and by two icon buttons — the status-bar keyboard icon and the sidebar-header circled question.
+The F1 keyboard-shortcuts help modal: the app-level catalog of the chords worth telling users about — the non-guessable app behavior, never the everyday input conventions — plus the Shift+click mouse-modifier gestures, opened by the F1 hotkey and by the sidebar-header circled-question icon button.
 
 ## Key Files
 
 - `frontend/src/hooks/useKeyboardHelpHotkey.ts` — the F1 toggle (window-level keydown, mounted in AppLayout next to `useSearchHotkey`)
 - `frontend/src/components/keyboardHelp/KeyboardHelpModal.tsx` — the modal view (mounted at the App root next to `SettingsModal`)
 - `frontend/src/components/keyboardHelp/keyboardHelpRows.ts` — the row data; the single source of the rendered copy
-- `frontend/src/stores/keyboardHelpStore.ts` — the `open` flag shared by the hotkey and both entry buttons
-- `frontend/src/components/layout/StatusBar.tsx` — the icon-button entry (rightmost element of the status bar)
+- `frontend/src/stores/keyboardHelpStore.ts` — the `open` flag shared by the hotkey and the entry button
 - `frontend/src/components/layout/SidebarHeader.tsx` — the icon-button entry (circled question, immediately left of the Settings gear)
 
 ## Behavior
@@ -31,7 +30,7 @@ The modal documents only shortcuts a user **cannot guess** from OS/browser/messe
 - A Radix `Dialog` (standard close button, Escape, focus trap) with zoom-safe scroll: `max-h-[calc(var(--ui-vh)*0.85)]` (the `--ui-vh` primitive, never a raw viewport unit).
 - Two platform columns — **macOS** / **Windows & Linux** — rendered for every user (documentation, not platform detection). Rows whose chords are named keys or mouse gestures identical everywhere (Enter/Esc in search, panel resize, Shift+click) carry `shared` and render one cell spanning both columns; every other row carries both `mac` and `win` chord lists.
 - The **Workspace tabs** section renders only while the effective tabs flag (`selectEffectiveTabsEnabled`) is on: with the tab bar hidden the cycling chords are inert, and the modal never advertises dead keys. All other sections are unconditional.
-- Footer: the F1 hint (both icon buttons open it too) and the layout-independence note (every listed shortcut works in Cyrillic/German/Dvorak layouts — the letter chords via their printed-character/physical-code matchers, the tab pair by physical `code`).
+- Footer: the F1 hint (the sidebar-header icon button opens it too) and the layout-independence note (every listed shortcut works in Cyrillic/German/Dvorak layouts — the letter chords via their printed-character/physical-code matchers, the tab pair by physical `code`).
 
 ### The documented catalog
 
@@ -56,7 +55,7 @@ Session-initiating action buttons in the Research, Specs, and Papers panels thre
 - The hotkey matches plain F1 only; any modifier chord with F1 stays untouched, and the terminal yield leaves the keystroke unprevented.
 - The modal's copy comes entirely from `keyboardHelpRows.ts` (data, not inline JSX text) — changing a hotkey's implementation without updating its row, or vice versa, is spec-code drift; the row ids are pinned by `keyboardHelpRows.test.ts` and the render assertions in `KeyboardHelpModal.test.tsx`.
 - The Workspace-tabs section's visibility always equals the effective tabs flag at render time.
-- Both entry buttons are icon-only with the native `title` "Keyboard shortcuts (F1)" (button-tooltips R1; neither ever renders disabled, so no Radix wrapper).
+- The entry button is icon-only with the native `title` "Keyboard shortcuts (F1)" (button-tooltips R1; it never renders disabled, so no Radix wrapper).
 - The modal renders nothing while closed — no portal content, no focus effects.
 
 ## Related Specs
@@ -64,5 +63,5 @@ Session-initiating action buttons in the Research, Specs, and Papers panels thre
 - [tabs.md](tabs.md) — the tab-cycling chords and the `tabsEnabled` flag scope the gated section documents
 - [chat-search.md](chat-search.md) — the Ctrl/Cmd+F entry and the search-mode navigation the Chat rows document
 - [ui-scale.md](ui-scale.md) — the zoom chords and the `--ui-vh` sizing the modal itself uses
-- [button-tooltips.md](button-tooltips.md) — the entry buttons' title channel
+- [button-tooltips.md](button-tooltips.md) — the entry button's title channel
 - [stores.md](stores.md) — the `keyboardHelpStore` catalog entry
