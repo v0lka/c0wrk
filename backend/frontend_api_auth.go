@@ -105,6 +105,7 @@ func (f *FrontendAPI) GetChatGPTModelPreset() ChatGPTModelPresetResponse {
 }
 
 var chatGPTModelPreset = []string{
+	"gpt-6.3-astra",
 	"gpt-6.2-sol",
 	"gpt-6.2-astra",
 	"gpt-5.5",
@@ -120,7 +121,7 @@ const (
 	// model catalog PER ENTRY by minimal_client_version and answers a stale
 	// client with a 200 and an empty (or clipped) catalog, so this pin must
 	// track Codex CLI releases or newly shipped models stay invisible.
-	chatGPTCatalogClientVersion = "0.170.0"
+	chatGPTCatalogClientVersion = "0.177.4"
 )
 
 type chatGPTModelsCatalog struct {
