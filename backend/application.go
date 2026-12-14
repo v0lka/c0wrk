@@ -20,6 +20,7 @@ import (
 	"github.com/v0lka/c0wrk/core/sdd"
 	"github.com/v0lka/c0wrk/core/toolmanager"
 	coretools "github.com/v0lka/c0wrk/core/tools"
+	"github.com/v0lka/c0wrk/core/workspace"
 	"github.com/v0lka/fl1nt/agent"
 	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/fl1nt/tools/builtins"
@@ -396,6 +397,11 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 		if app.goalSuggestionProposer != nil {
 			orch.SetGoalSuggestionProposer(app.goalSuggestionProposer)
 		}
+		// Inject the git-side change-scope probe for goal-loop verification:
+		// the hardened git pipeline lives in core/workspace, which core
+		// cannot import without a cycle — the probe is wired here, mirroring
+		// the goal-proposer injection above.
+		orch.SetGoalGitScopeProbe(workspace.NewGoalGitScopeProbe())
 		return orch, nil
 	}
 

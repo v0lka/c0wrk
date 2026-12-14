@@ -414,9 +414,12 @@ func renderGoalModeStatic(gs *goal.GoalState) string {
 // when a turn cap is set), K the number of verifier rejections so far (the
 // goal's persistent rejection journal). The verifier's rejection FEEDBACK
 // itself is a persistent conversation message (the accumulated goal
-// trajectory), so this line carries only the counts. Lives after the
-// CacheBreak boundary. See specs/domains/goal-mode.md. Empty without a
-// condition.
+// trajectory), so this line carries only the counts. A remediation iteration
+// (the one immediately following a journaled rejection — its task message is
+// the verifier's fix directive, not the original request) carries the
+// "remediation" marker so the executor knows which shape of task message it
+// is serving. Lives after the CacheBreak boundary. See
+// specs/domains/goal-mode.md. Empty without a condition.
 func renderGoalModeProgress(gs *goal.GoalState) string {
 	if gs == nil || strings.TrimSpace(gs.Condition) == "" {
 		return ""
@@ -431,6 +434,9 @@ func renderGoalModeProgress(gs *goal.GoalState) string {
 	}
 	b.WriteString("; rejected ")
 	b.WriteString(strconv.Itoa(len(gs.Rejections)))
+	if gs.Remediation != nil {
+		b.WriteString("; remediation")
+	}
 	return b.String()
 }
 

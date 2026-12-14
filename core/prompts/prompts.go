@@ -38,11 +38,18 @@ var OrchestratorLiteFewShot string
 var OrchestratorPlanContext string
 
 // Goal mode — injected into the system prompt when a goal is active. Carries
-// the condition, verify clause, finish protocol, and budget template; the
+// the condition, verify clause, finish protocol (including the remediation
+// contract: the iteration after a rejected claim threads the verifier's fix
+// directive as its task message, fixes the findings surgically, does not
+// self-verify, and finishes early), and budget template; the
 // {goal_condition}, {goal_verify_clause}, and {goal_budget_line} placeholders
 // are substituted by renderGoalModeStatic (the cacheable section;
 // core/systemprompt.go) from the active GoalState — the live iteration count
-// renders separately after the CacheBreak boundary (renderGoalModeProgress).
+// and the volatile remediation marker render separately after the CacheBreak
+// boundary (renderGoalModeProgress). One template serves BOTH the verbose and
+// the Lite orchestrator directives (the goal-mode section is appended
+// independently of the Lite core-directive swap), so there is no Lite
+// counterpart file.
 
 //go:embed goal_mode.md
 var GoalMode string
@@ -93,6 +100,42 @@ var GoalReDerivation string
 //
 //go:embed goal_rederivation_lite.md
 var GoalReDerivationLite string
+
+// Goal verification delta — the directive for a REPEAT adjudication in
+// executable mode: the verifier checks the prior rejections' unresolved
+// findings, the finished turn's change scope, and the cheap runnable clause
+// instead of repeating the full first-pass verification. Selected by
+// GoalVerificationDirectiveByMode when the pass mode is delta.
+// See specs/domains/goal-mode.md (delta verification).
+//
+//go:embed goal_verification_delta.md
+var GoalVerificationDelta string
+
+// GoalVerificationDeltaLite is the compact Lite counterpart of
+// GoalVerificationDelta; the same placeholder set, selected by
+// GoalVerificationLiteDirectiveByMode for a delta pass.
+// See specs/domains/model-profiles.md (goal-agent Lite parity).
+//
+//go:embed goal_verification_delta_lite.md
+var GoalVerificationDeltaLite string
+
+// Goal re-derivation delta — the directive for a REPEAT adjudication in
+// re_derivation mode: the verifier delegates a SCOPED, read-only re-check
+// (the unresolved findings + the change scope), not a fresh full re-execution
+// of the goal's process. Selected by GoalVerificationDirectiveByMode when the
+// pass mode is delta.
+// See specs/domains/goal-mode.md (delta verification).
+//
+//go:embed goal_rederivation_delta.md
+var GoalReDerivationDelta string
+
+// GoalReDerivationDeltaLite is the compact Lite counterpart of
+// GoalReDerivationDelta; the same placeholder set, selected by
+// GoalVerificationLiteDirectiveByMode for a delta pass.
+// See specs/domains/model-profiles.md (goal-agent Lite parity).
+//
+//go:embed goal_rederivation_delta_lite.md
+var GoalReDerivationDeltaLite string
 
 // Orchestrator family-specific prompts
 

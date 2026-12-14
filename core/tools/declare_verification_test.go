@@ -31,9 +31,10 @@ func TestDeclareVerification_NameAndSchema(t *testing.T) {
 	if tool.Name() != "declare_verification" {
 		t.Errorf("Name = %q, want declare_verification", tool.Name())
 	}
-	// Schema must require confirmed + reason and describe an evidence array.
+	// Schema must require confirmed + reason and describe the evidence and
+	// findings arrays.
 	s := string(tool.InputSchema())
-	for _, want := range []string{`"confirmed"`, `"blocked"`, `"reason"`, `"evidence"`, `"required"`} {
+	for _, want := range []string{`"confirmed"`, `"blocked"`, `"reason"`, `"evidence"`, `"findings"`, `"required"`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("schema missing %q", want)
 		}
@@ -292,6 +293,165 @@ func TestDeclareVerification_ConfirmedWithIncompleteEvidenceRejected(t *testing.
 	}
 	if sink.Last() != nil {
 		t.Errorf("no verdict should have been recorded in the sink, got %+v", sink.Last())
+	}
+}
+
+// --- findings (structured rejection checklist) ---
+
+// TestDeclareVerification_RejectWithFindings pins the happy path: a reject may
+// carry structured findings; each complete entry rides the outcome verbatim
+// (id/ref/summary/expected) and the transcript echo counts them.
+func TestDeclareVerification_RejectWithFindings(t *testing.T) {
+	tool := NewDeclareVerificationTool()
+	sink := &verifSink{}
+	ctx := WithVerificationSink(context.Background(), sink)
+	input, _ := json.Marshal(declareVerificationInput{
+		Confirmed: false,
+		Reason:    "the empty-query path fails",
+		Findings: []goal.GoalFinding{
+			{ID: "F1", Ref: "api/search.go", Summary: "returns 500 on an empty query", Expected: "200 with an empty result set"},
+			{ID: "F2", Ref: "api/search_test.go", Summary: "no test pins the empty-query behavior"},
+		},
+	})
+
+	res, err := tool.Execute(ctx, input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("reject with complete findings must be accepted, got %q", res.Content)
+	}
+	out := sink.Last()
+	if out == nil || out.Confirmed || out.Blocked {
+		t.Fatalf("sink outcome = %+v, want a plain reject", out)
+	}
+	if len(out.Findings) != 2 {
+		t.Fatalf("len(outcome.Findings) = %d, want 2", len(out.Findings))
+	}
+	if out.Findings[0] != (goal.GoalFinding{ID: "F1", Ref: "api/search.go", Summary: "returns 500 on an empty query", Expected: "200 with an empty result set"}) {
+		t.Errorf("Findings[0] = %+v, want the verbatim entry", out.Findings[0])
+	}
+	if out.Findings[1] != (goal.GoalFinding{ID: "F2", Ref: "api/search_test.go", Summary: "no test pins the empty-query behavior"}) {
+		t.Errorf("Findings[1] = %+v, want the verbatim entry (empty expected preserved)", out.Findings[1])
+	}
+	if !strings.Contains(res.Content, "2 finding(s)") {
+		t.Errorf("expected the echo to count the findings, got %q", res.Content)
+	}
+}
+
+// TestDeclareVerification_IncompleteFindingsRejected pins the fail-closed
+// findings validation on the verdict the findings are FOR (a plain reject):
+// an entry missing its id, ref, or summary is rejected before any state
+// change — a dead reference or an unaddressable checklist item must never
+// reach the journal or the verdict message.
+func TestDeclareVerification_IncompleteFindingsRejected(t *testing.T) {
+	tool := NewDeclareVerificationTool()
+	sink := &verifSink{}
+	ctx := WithVerificationSink(context.Background(), sink)
+
+	cases := []struct {
+		name string
+		f    goal.GoalFinding
+	}{
+		{"empty id", goal.GoalFinding{ID: "  ", Ref: "api/search.go", Summary: "500 on empty query"}},
+		{"empty ref", goal.GoalFinding{ID: "F1", Ref: "  ", Summary: "500 on empty query"}},
+		{"empty summary", goal.GoalFinding{ID: "F1", Ref: "api/search.go", Summary: "  "}},
+		{"all blank object", goal.GoalFinding{ID: " ", Ref: " ", Summary: " "}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			input, _ := json.Marshal(declareVerificationInput{
+				Confirmed: false,
+				Reason:    "not verified",
+				Findings:  []goal.GoalFinding{c.f},
+			})
+			res, _ := tool.Execute(ctx, input)
+			if !res.IsError || !strings.Contains(res.Content, "incomplete") {
+				t.Errorf("expected incomplete-findings rejection, got %q (IsError=%v)", res.Content, res.IsError)
+			}
+		})
+	}
+	if sink.Last() != nil {
+		t.Errorf("no verdict should have been recorded in the sink, got %+v", sink.Last())
+	}
+}
+
+// TestDeclareVerification_ConfirmedWithIncompleteFindingsRejected pins that
+// the findings completeness check runs for EVERY verdict a finding rides —
+// confirmed included: incomplete findings on a confirmed verdict are rejected
+// just like incomplete evidence.
+func TestDeclareVerification_ConfirmedWithIncompleteFindingsRejected(t *testing.T) {
+	tool := NewDeclareVerificationTool()
+	sink := &verifSink{}
+	ctx := WithVerificationSink(context.Background(), sink)
+	input, _ := json.Marshal(declareVerificationInput{
+		Confirmed: true,
+		Reason:    "done",
+		Evidence:  []goal.GoalEvidence{{Type: "file", Ref: "x", Summary: "y"}},
+		Findings:  []goal.GoalFinding{{ID: "F1", Ref: " ", Summary: "stale"}},
+	})
+
+	res, err := tool.Execute(ctx, input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.IsError || !strings.Contains(res.Content, "incomplete") {
+		t.Errorf("expected incomplete-findings rejection, got %q (IsError=%v)", res.Content, res.IsError)
+	}
+	if sink.Last() != nil {
+		t.Errorf("no verdict should have been recorded in the sink, got %+v", sink.Last())
+	}
+}
+
+// TestDeclareVerification_FindingsDoNotWeakenMandates pins that adding
+// findings[] never relaxes the pre-existing fail-closed gates: the
+// confirmed/blocked mutual exclusion, the blocked reason mandate, and the
+// confirmed evidence mandate all still reject — findings presence must not
+// become a side door around them.
+func TestDeclareVerification_FindingsDoNotWeakenMandates(t *testing.T) {
+	tool := NewDeclareVerificationTool()
+	findings := []goal.GoalFinding{{ID: "F1", Ref: "api/search.go", Summary: "500 on empty query"}}
+
+	cases := []struct {
+		name   string
+		input  declareVerificationInput
+		wantIn string
+	}{
+		{
+			name: "confirmed and blocked remain mutually exclusive",
+			input: declareVerificationInput{
+				Confirmed: true, Blocked: true, Reason: "both", Findings: findings,
+				Evidence: []goal.GoalEvidence{{Type: "file", Ref: "x", Summary: "y"}},
+			},
+			wantIn: "mutually exclusive",
+		},
+		{
+			name:   "blocked still requires a reason",
+			input:  declareVerificationInput{Blocked: true, Reason: " ", Findings: findings},
+			wantIn: "blocked=true requires a non-empty reason",
+		},
+		{
+			name:   "confirmed still requires evidence",
+			input:  declareVerificationInput{Confirmed: true, Reason: "done", Findings: findings},
+			wantIn: "requires concrete evidence",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sink := &verifSink{}
+			ctx := WithVerificationSink(context.Background(), sink)
+			input, _ := json.Marshal(c.input)
+			res, err := tool.Execute(ctx, input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !res.IsError || !strings.Contains(res.Content, c.wantIn) {
+				t.Errorf("expected %q rejection, got %q (IsError=%v)", c.wantIn, res.Content, res.IsError)
+			}
+			if sink.Last() != nil {
+				t.Errorf("rejected verdict must not be recorded in the sink, got %+v", sink.Last())
+			}
+		})
 	}
 }
 

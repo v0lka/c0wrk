@@ -607,3 +607,214 @@ func TestDefaultGoalVerifier_DispatchSurfaceMatchesAdvertisedSet(t *testing.T) {
 		t.Error("the verifier catalog must exclude write_file from the advertised set")
 	}
 }
+
+// ----------------------------------------------------------------------------
+// Verification pass-mode tests (full vs delta).
+//
+// The pass mode selects the DIRECTIVE for one adjudication: full on the first
+// adjudication of the chain (an empty rejection journal) or an escalated pass
+// (an incomplete change scope), delta on a repeat adjudication over a
+// complete scope. These tests run the production defaultGoalVerifier (mock
+// LLM + prompt-capturing Context Factory) so they assert on the actual
+// directive the isolated Conductor pass received.
+// ----------------------------------------------------------------------------
+
+// newPromptCapturingVerifierOrchestrator builds an orchestrator whose Context
+// Factory captures the system prompt RunConductor hands the verifier pass,
+// and whose mock LLM finishes immediately (no tool calls, no verdict — the
+// no-verdict reject fallback is expected and irrelevant to the directive
+// branch). The returned pointer reads the captured prompt after the pass.
+func newPromptCapturingVerifierOrchestrator(t *testing.T) (o *Orchestrator, prompt *string) {
+	t.Helper()
+	var gotSystemPrompt string
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
+		gotSystemPrompt = systemPrompt
+		return &mockContextManager{systemPrompt: systemPrompt}
+	}
+	mockLLM := &mockLLMCaller{
+		callFn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+			return &llm.ChatResponse{
+				Message:    llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "fin", Name: "finish", Input: json.RawMessage(`{}`)}}},
+				StopReason: "tool_use",
+			}, nil
+		},
+	}
+	o = NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
+		LLM:            mockLLM,
+		ToolExec:       &mockToolExecutor{results: map[string]sdktools.ToolResult{}},
+		ToolRegistry:   createTestRegistry(),
+		TokenCounter:   llm.NewSimpleTokenCounter(),
+		ContextFactory: cf,
+		Emitter:        &mockEmitter{},
+		CircuitBreaker: defaultCircuitBreakerConfig,
+	})
+	return o, &gotSystemPrompt
+}
+
+// deltaPassFixture builds the goal state of a REPEAT adjudication: one prior
+// rejection whose structured findings are the delta checklist.
+func deltaPassFixture() *goal.GoalState {
+	return &goal.GoalState{
+		Status:           goal.StatusActive,
+		Condition:        "the goal findings ride the rejection journal",
+		VerifyClause:     "go test ./core/goal/... passes",
+		VerificationMode: goal.VerificationModeExecutable,
+		Rejections: []goal.GoalRejection{
+			{
+				Attempt: 1,
+				Reason:  "the findings checklist is not rendered into the verifier directive",
+				Findings: []goal.GoalFinding{
+					{ID: "F1", Ref: "core/goal/types.go", Summary: "GoalRejection carries no findings field", Expected: "findings ride the journal entry"},
+					{ID: "F2", Ref: "go test -count=3", Summary: "still one flaky failure on run 2"},
+				},
+				At: time.Now(),
+			},
+		},
+	}
+}
+
+// completeScopeFixture is a complete turn scope: git observed the turn, no
+// shell use.
+func completeScopeFixture() *goalTurnScope {
+	return &goalTurnScope{
+		Root:      "/ws",
+		GitPaths:  []string{"/ws/core/goal/types.go"},
+		GitUsable: true,
+		Paths:     []string{"/ws/core/goal/types.go", "/ws/core/goal/types_test.go"},
+	}
+}
+
+// runVerifierPass drives the production defaultGoalVerifier once and asserts
+// the isolated pass received a system prompt.
+func runVerifierPass(ctx context.Context, t *testing.T, o *Orchestrator, prompt *string, gs *goal.GoalState) {
+	t.Helper()
+	deps := o.buildConductorDeps(nil, nil)
+	if _, err := o.defaultGoalVerifier(ctx, gs, &goal.Verdict{Status: "met", Reason: "done"}, "msg", "work product", conductor.NewMapBlackboard(), verifierFixtureDescriptors(), deps); err != nil {
+		t.Fatalf("defaultGoalVerifier returned error: %v", err)
+	}
+	if *prompt == "" {
+		t.Fatal("the verifier pass received no system prompt")
+	}
+}
+
+// TestDefaultGoalVerifier_FirstAdjudication_SelectsFullDirective — the FIRST
+// adjudication of the chain (an empty rejection journal) selects the FULL
+// directive: the executable "Re-run the verify clause" signature, never the
+// delta one, even with a complete scope in the context.
+func TestDefaultGoalVerifier_FirstAdjudication_SelectsFullDirective(t *testing.T) {
+	o, prompt := newPromptCapturingVerifierOrchestrator(t)
+	gs := &goal.GoalState{
+		Status:           goal.StatusActive,
+		Condition:        "x",
+		VerifyClause:     "y",
+		VerificationMode: goal.VerificationModeExecutable,
+	}
+	ctx := withGoalTurnScope(context.Background(), completeScopeFixture())
+	runVerifierPass(ctx, t, o, prompt, gs)
+
+	if !strings.Contains(*prompt, "Re-run the verify clause") {
+		t.Errorf("first adjudication must select the FULL executable directive, got (first 300 chars): %s", truncate(*prompt, 300))
+	}
+	if strings.Contains(*prompt, "Delta Pass") {
+		t.Error("first adjudication must NOT select the delta directive")
+	}
+}
+
+// TestDefaultGoalVerifier_DeltaPass_SelectsDeltaDirectiveWithFindingsAndScope
+// — a REPEAT adjudication (a prior rejection with structured findings) over a
+// COMPLETE scope selects the delta directive, and the substitution carries
+// the findings checklist (ids, refs, expected) and the scope paths.
+func TestDefaultGoalVerifier_DeltaPass_SelectsDeltaDirectiveWithFindingsAndScope(t *testing.T) {
+	o, prompt := newPromptCapturingVerifierOrchestrator(t)
+	gs := deltaPassFixture()
+	ctx := withGoalTurnScope(context.Background(), completeScopeFixture())
+	runVerifierPass(ctx, t, o, prompt, gs)
+
+	if !strings.Contains(*prompt, "Delta Pass") {
+		t.Errorf("a repeat adjudication over a complete scope must select the DELTA directive, got (first 300 chars): %s", truncate(*prompt, 300))
+	}
+	if strings.Contains(*prompt, "Re-run the verify clause") {
+		t.Error("the delta directive must not carry the full-executable step signature")
+	}
+	// The findings checklist rides the substitution: both ids with their refs,
+	// and the expected state where declared.
+	for _, want := range []string{"F1 — core/goal/types.go", "findings ride the journal entry", "F2 — go test -count=3"} {
+		if !strings.Contains(*prompt, want) {
+			t.Errorf("delta directive missing the finding %q, got (first 400 chars): %s", want, truncate(*prompt, 400))
+		}
+	}
+	// The change scope rides the substitution: both touched paths.
+	for _, want := range []string{"/ws/core/goal/types.go", "/ws/core/goal/types_test.go"} {
+		if !strings.Contains(*prompt, want) {
+			t.Errorf("delta directive missing the scope path %q, got (first 400 chars): %s", want, truncate(*prompt, 400))
+		}
+	}
+	// The delta contract wording: every finding closed before confirm; a
+	// reject carries the updated findings.
+	if !strings.Contains(*prompt, "must be closed") {
+		t.Errorf("delta directive missing the every-finding-closed confirm rule")
+	}
+	if !strings.Contains(*prompt, "UPDATED findings") {
+		t.Errorf("delta directive missing the updated-findings reject rule")
+	}
+	for _, ph := range []string{"{unresolved_findings}", "{change_scope}", "{prior_rejections}"} {
+		if strings.Contains(*prompt, ph) {
+			t.Errorf("delta directive carries the unresolved placeholder %s", ph)
+		}
+	}
+}
+
+// TestDefaultGoalVerifier_IncompleteScopeAfterRejection_SelectsFullDirective
+// — the incomplete-scope escalation flag forces the FULL pass: a repeat
+// adjudication whose turn scope is incomplete (shell used while git could not
+// observe the workspace) escalates to the full re-derivation directive, never
+// the delta one — the verifier must not anchor a delta on a scope it knows is
+// partial.
+func TestDefaultGoalVerifier_IncompleteScopeAfterRejection_SelectsFullDirective(t *testing.T) {
+	o, prompt := newPromptCapturingVerifierOrchestrator(t)
+	gs := deltaPassFixture()
+	gs.VerificationMode = goal.VerificationModeExecutable
+	scope := &goalTurnScope{
+		Root:       "/ws",
+		BashUsed:   true,
+		Incomplete: true,
+		Paths:      []string{"/ws/known.go"},
+	}
+	ctx := withGoalTurnScope(context.Background(), scope)
+	runVerifierPass(ctx, t, o, prompt, gs)
+
+	if !strings.Contains(*prompt, "Re-derivation Mode") {
+		t.Errorf("an incomplete scope must escalate to the re_derivation mode directive, got (first 300 chars): %s", truncate(*prompt, 300))
+	}
+	if strings.Contains(*prompt, "Delta Pass") {
+		t.Error("an incomplete scope must NOT select the delta directive (the delta anchor would be partial)")
+	}
+	// The incompleteness warning rides the scope section — the verifier is
+	// told WHY the pass is full.
+	if !strings.Contains(*prompt, "INCOMPLETE") {
+		t.Errorf("the incomplete-scope warning is missing from the directive, got (first 400 chars): %s", truncate(*prompt, 400))
+	}
+}
+
+// TestDefaultGoalVerifier_DeltaReDerivation_SelectsScopedRecheckDirective — a
+// repeat adjudication in re_derivation mode over a complete scope selects the
+// delta re-derivation directive: the delegation is a SCOPED re-check of the
+// unresolved findings and the change scope, not a fresh full re-execution.
+func TestDefaultGoalVerifier_DeltaReDerivation_SelectsScopedRecheckDirective(t *testing.T) {
+	o, prompt := newPromptCapturingVerifierOrchestrator(t)
+	gs := deltaPassFixture()
+	gs.VerificationMode = goal.VerificationModeReDerivation
+	ctx := withGoalTurnScope(context.Background(), completeScopeFixture())
+	runVerifierPass(ctx, t, o, prompt, gs)
+
+	if !strings.Contains(*prompt, "Re-derivation Mode") || !strings.Contains(*prompt, "Delta Pass") {
+		t.Errorf("a repeat re_derivation adjudication must select the delta re-derivation directive, got (first 300 chars): %s", truncate(*prompt, 300))
+	}
+	if !strings.Contains(*prompt, "SCOPED, read-only re-check") {
+		t.Errorf("the delta re-derivation directive must instruct a SCOPED re-check, not a full re-execution, got (first 400 chars): %s", truncate(*prompt, 400))
+	}
+	if !strings.Contains(*prompt, "F1 — core/goal/types.go") || !strings.Contains(*prompt, "/ws/core/goal/types.go") {
+		t.Errorf("the scoped re-check directive must carry the findings checklist and the scope paths")
+	}
+}

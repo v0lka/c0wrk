@@ -44,7 +44,7 @@ const delegateSchemaTemplate = `{
 					"task": {"type": "string", "description": "Full task description with What/How/Where/Acceptance Criteria"},
 					"acceptance_criteria": {"type": "array", "items": {"type": "string"}, "description": "Optional explicit criteria the subagent verifies before finishing"},
 					"tools": {
-						"description": "Capability groups granted to the subagent, on top of the always-included system group (finish, facts, checklist, meta tools, the plain wait tool — but NOT the goal-loop tools, which never reach a subagent): \"all\" (default — full toolset minus Conductor-only tools), \"read-only\" (read-only exploration: local-read + remote-read, no MCP), or a non-empty array of group names to grant selectively (e.g. [\"local-read\",\"execute\"]); [\"system\"] alone grants only the system group. Kebab-case (\"local-read\") is the canonical spelling; the underscore spelling of the same tokens (\"local_read\") is also accepted, mirroring Subagent Profile AGENT.md tool lists. \"all\" and \"read-only\" are bare-string presets only — never valid inside the array ([\"read-only\"] is rejected); the array form carries group tokens only.",
+						"description": "Capability groups granted to the subagent, on top of the always-included system group (finish, facts, checklist, meta tools, the plain wait tool — but NOT the goal-loop tools, which never reach a subagent): \"all\" (default — full toolset minus Conductor-only tools), \"read-only\" (read-only exploration: local-read + remote-read, no MCP), or a non-empty array of group names to grant selectively (e.g. [\"local-read\",\"execute\"]); [\"system\"] alone grants only the system group. Kebab-case (\"local-read\") is the canonical spelling; the underscore spelling of the same tokens (\"local_read\") is also accepted, mirroring Subagent Profile AGENT.md tool lists. \"all\" and \"read-only\" are bare-string presets only — never valid inside the array ([\"read-only\"] is rejected); the array form carries group tokens only. From a verification pass (the goal-mode verifier or its delegations), \"all\" and any write-group token (local-write, remote-write) are REFUSED — the verifier and its delegates are read-only; request \"read-only\", a write-free group array, or omit tools to receive the verification-safe set.",
 						"anyOf": [
 							{"type": "string", "enum": ["all", "read-only"]},
 							{"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["__GROUP_TOKENS__"]}}
@@ -205,6 +205,26 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 	// validation wired (the router's per-request provider miss remains the
 	// backstop).
 	modelValidator := ModelOverrideValidatorFrom(ctx)
+	// Verification-context grant guard (goal-mode read-only mandate,
+	// specs/domains/goal-mode.md): a delegate call running inside — or on
+	// behalf of — a verification pass may not REQUEST write capability: the
+	// independent verifier and everything it delegates observe the work
+	// product, they never mutate it (a verifier that could write could forge
+	// the very evidence it judges). An explicit request for more than the
+	// verification set — the "all" preset, or a group-token array naming a
+	// write group — fails closed BEFORE any launch with an actionable
+	// message. An omitted tools field and profile-derived grants (whose
+	// default is "all") stay valid here: they never explicitly asked for
+	// writes, and the launch-side clamp (resolveTaskTools via
+	// WithVerificationDelegation) narrows whatever they resolve to.
+	// The sink marks the verifier's OWN delegate call; the mark flags a call
+	// deeper in the verifier's delegation tree (a verifier child
+	// re-delegating) — the read-only mandate is transitive.
+	if VerificationSinkFrom(ctx) != nil || VerificationDelegationFrom(ctx) {
+		if err := validateVerificationGrant(params.Tasks); err != nil {
+			return sdktools.InvalidCallResult("delegate validation failed: %v", err), nil
+		}
+	}
 	// Every validation failure here is an argument-contract violation reported
 	// BEFORE any launch, so it carries the invalid_call class (ADR-137).
 	if err := validateDelegationTasks(params.Tasks, registry, agentResolver, modelValidator); err != nil {
@@ -471,6 +491,86 @@ func validateDelegationTasks(tasks []DelegationTask, registry *DelegationRegistr
 	return nil
 }
 
+// verificationGrantForbiddenTokens are the mutating capability group tokens a
+// verification-context delegate call may never request, in their canonical
+// kebab spelling (the only spelling agents.NormalizeToolGroupToken returns;
+// both input spellings normalize onto it).
+var verificationGrantForbiddenTokens = map[string]struct{}{
+	"local-write":  {},
+	"remote-write": {},
+}
+
+// verificationGrantReadonlyHelp is the actionable alternative the grant guard
+// names: the verification-safe requests a verifier may delegate with.
+const verificationGrantReadonlyHelp = `request "read-only" or a write-free group array (local-read, remote-read, execute, local-mcp, remote-mcp, system), or omit tools to receive the verification-safe set`
+
+// validateVerificationGrant enforces the goal-mode read-only mandate on a
+// delegate call's EXPLICIT tools requests (the fail-closed half of the guard;
+// the launch-side clamp in core/conductor.go resolveTaskTools is the silent
+// half): the "all" preset (and its empty-string alias) asks for everything
+// including the write groups, and a group-token array naming local-write or
+// remote-write asks for mutation directly — both fail the whole call with a
+// message naming the read-only alternatives. "read-only" and write-free
+// arrays pass; an omitted (nil) tools field passes (the model asked for
+// nothing specific — the launch clamps the default). Profile-derived grants
+// are deliberately NOT checked here: a profile's default preference is "all",
+// and agent-named delegation from a verifier must stay possible — the clamp
+// narrows whatever the profile resolves to.
+func validateVerificationGrant(tasks []DelegationTask) error {
+	for _, task := range tasks {
+		switch v := task.Tools.(type) {
+		case nil:
+			// Omitted: nothing explicit to refuse; the launch clamps.
+		case string:
+			switch v {
+			case "read-only":
+				// Below the verification set — granted as asked.
+			case "", "all":
+				return fmt.Errorf(
+					"task %q: tools %q requests the full toolset, but this delegate call runs inside a verification pass — the independent verifier and its delegations are read-only (no local-write/remote-write at any depth); %s",
+					task.ID, v, verificationGrantReadonlyHelp)
+			default:
+				// Any other string fails the general tools validation below
+				// with its own message; no write shape is spellable here.
+			}
+		default:
+			for _, tok := range verificationGrantTokens(task.Tools) {
+				canonical, ok := agents.NormalizeToolGroupToken(tok)
+				if !ok {
+					// Unknown tokens fail the general validation below.
+					continue
+				}
+				if _, forbidden := verificationGrantForbiddenTokens[canonical]; forbidden {
+					return fmt.Errorf(
+						"task %q: tools requests %q, but this delegate call runs inside a verification pass — the independent verifier and its delegations are read-only (no local-write/remote-write at any depth); %s",
+						task.ID, canonical, verificationGrantReadonlyHelp)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// verificationGrantTokens extracts the string tokens of a tools value's array
+// form ([]any or []string), tolerating non-string items (they fail the
+// general validation below); nil for every other shape.
+func verificationGrantTokens(v any) []string {
+	switch arr := v.(type) {
+	case []any:
+		tokens := make([]string, 0, len(arr))
+		for _, item := range arr {
+			if s, ok := item.(string); ok {
+				tokens = append(tokens, s)
+			}
+		}
+		return tokens
+	case []string:
+		return arr
+	default:
+		return nil
+	}
+}
+
 // detectDelegationCycle DFS-checks the combined graph; registry delegations
 // are already-validated roots, so only new-task edges are walked.
 func detectDelegationCycle(tasks []DelegationTask, registry *DelegationRegistry) string {
@@ -550,6 +650,32 @@ func DelegationLauncherFrom(ctx context.Context) DelegationLauncher {
 		return v
 	}
 	return nil
+}
+
+// --- Verification-delegation mark ---
+
+type verificationDelegationKey struct{}
+
+// WithVerificationDelegation marks a context as launching (or running)
+// delegations on behalf of a goal-mode verification pass. It is set by the
+// launcher when a delegate call arrives with the verifier's VerificationSink
+// still in context, and — unlike the sink itself — it is NOT stripped by the
+// subagent context builders (subagentCtx/redelegTaskCtx clear the SINK so a
+// delegated child can never declare a verdict into it, but the read-only
+// mandate must survive). The mark makes the read-only mandate transitive: it
+// rides the child's execution context, so the child's own delegate calls and
+// every deeper launch keep clamping grants to the verification set. Consumers:
+// resolveTaskTools (the silent grant clamp) and the delegate call validation
+// (validateVerificationGrant, the fail-closed half).
+func WithVerificationDelegation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, verificationDelegationKey{}, true)
+}
+
+// VerificationDelegationFrom reports whether the context carries the
+// verification-delegation mark (see WithVerificationDelegation).
+func VerificationDelegationFrom(ctx context.Context) bool {
+	v, _ := ctx.Value(verificationDelegationKey{}).(bool)
+	return v
 }
 
 // PlanChecker enforces the plan/delegate orthogonality

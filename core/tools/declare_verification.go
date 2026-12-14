@@ -11,12 +11,12 @@ import (
 	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
-const toolDeclareVerificationDescription = `Purpose: record the independent verifier's verdict on the goal condition — the structured outcome of the verification pass.
-Use when: you are executing the verification pass itself; declare once, after actually running the checks the verify clause names. Confirming REQUIRES concrete evidence — a bare "done" is rejected.
-Inputs: confirmed (true: the condition holds; false: it could not be verified); blocked (true ONLY when the goal is unachievable as formulated — contradictory criteria, an external dependency, or a required user action; mutually exclusive with confirmed); reason (narrative of what was verified, why it failed, or what makes the goal unachievable — REQUIRED for blocked); evidence (array of {type, ref, summary} artifacts — REQUIRED when confirmed=true).
+const toolDeclareVerificationDescription = `Purpose: record the verifier's verdict on the goal condition — the verification pass's structured outcome.
+Use when: executing the verification pass; declare once, after running the verify clause's checks. Confirming REQUIRES concrete evidence — a bare "done" is rejected.
+Inputs: confirmed (true: the condition holds; false: it could not be verified); blocked (true ONLY when the goal is unachievable as formulated — contradictory criteria, an external dependency, or a user-only action; mutually exclusive with confirmed); reason (what was verified, why it failed, or what makes it unachievable — REQUIRED for blocked); evidence (array of {type, ref, summary} artifacts — REQUIRED when confirmed=true); findings (array of {id, ref, summary, expected?} — the reject's unmet expectations, keyed by id).
 Outputs: the verdict is stored for the goal loop to read.
-Example: confirmed true, reason naming the checks run, evidence citing the command and its passing output.
-Anti-example: not for mid-task checks (run them directly as you work); never confirm without evidence; never declare blocked because the executor ran out of time — that is confirmed=false; declaring is not a substitute for running the checks.`
+Example: confirmed false, findings F1 "search 500s on empty query", evidence the failing command.
+Anti-example: not for mid-task checks (run them directly); never confirm without evidence; never declare blocked because the executor ran out of time — that is confirmed=false; declaring is not a substitute for running them.`
 
 // VerificationOutcome mirrors goal.Verdict in shape but is a distinct type:
 // the verifier's external verdict must never be confused with the agent's
@@ -28,6 +28,7 @@ type VerificationOutcome struct {
 	Blocked    bool                `json:"blocked"`
 	Reason     string              `json:"reason"`
 	Evidence   []goal.GoalEvidence `json:"evidence"`
+	Findings   []goal.GoalFinding  `json:"findings"` // the rejection's structured findings (optional; complete entries only — the tool validates)
 	DeclaredAt time.Time           `json:"declared_at"`
 }
 
@@ -83,6 +84,20 @@ func NewDeclareVerificationTool() *DeclareVerificationTool {
 				"required": ["type", "ref", "summary"]
 			}
 		},
+		"findings": {
+			"type": "array",
+			"description": "The specific unmet expectations, one entry per finding, when the condition could not be verified. Each entry is {id, ref, summary, expected?}: id is a short stable identifier (e.g. F1) the verdict checklist renders and references; ref is what was checked (file path, command, test id); summary is what is wrong; expected is what the claim asserted should hold there (optional). Incomplete entries (empty id, ref, or summary) are rejected. Optional — a verdict may be prose-only.",
+			"items": {
+				"type": "object",
+				"properties": {
+					"id": {"type": "string", "description": "Short stable identifier for the finding (e.g. F1) — rendered into the verdict checklist and referenceable by it."},
+					"ref": {"type": "string", "description": "What was checked: a file path, a command string, a test id, or another concrete reference."},
+					"summary": {"type": "string", "description": "What is wrong — the unmet or incorrect outcome at this reference."},
+					"expected": {"type": "string", "description": "What the claim asserted should hold at this reference (optional — not every finding has a checkable expectation)."}
+				},
+				"required": ["id", "ref", "summary"]
+			}
+		},
 		"reason": {
 			"type": "string",
 			"description": "Narrative explanation of the verdict: what was verified, what failed, or what remains unconfirmed."
@@ -99,6 +114,7 @@ type declareVerificationInput struct {
 	Confirmed bool                `json:"confirmed"`
 	Blocked   bool                `json:"blocked"`
 	Evidence  []goal.GoalEvidence `json:"evidence"`
+	Findings  []goal.GoalFinding  `json:"findings"`
 	Reason    string              `json:"reason"`
 }
 
@@ -148,6 +164,24 @@ func (t *DeclareVerificationTool) Execute(ctx context.Context, input json.RawMes
 		}
 	}
 
+	// Findings completeness (fail-closed): findings are the rejection's
+	// actionable payload — they ride the journal, the verdict message's
+	// numbered checklist and the goal_verdict payload — so an entry missing
+	// its id, ref, or summary would render a dead reference and an
+	// unaddressable checklist item. Expected is deliberately optional (a
+	// missing artifact has no checkable expectation). Validation runs for
+	// EVERY verdict a finding rides — an incomplete entry is rejected before
+	// any state changes, exactly like incomplete evidence above; it adds no
+	// new mandates and weakens none of the ones above.
+	for i, f := range params.Findings {
+		if strings.TrimSpace(f.ID) == "" || strings.TrimSpace(f.Ref) == "" || strings.TrimSpace(f.Summary) == "" {
+			return sdktools.InvalidCallResult(
+				"validation error: findings[%d] is incomplete — each finding needs non-empty id, ref, and summary (expected is optional). A finding names what to fix: {\"id\":\"F1\",\"ref\":\"path/to/file\",\"summary\":\"what is wrong\",\"expected\":\"what should hold\"}.",
+				i,
+			), nil
+		}
+	}
+
 	sink := VerificationSinkFrom(ctx)
 	if sink == nil {
 		return sdktools.ErrorResult("declare_verification: no verification sink in context (not running inside a verification pass)"), nil
@@ -157,6 +191,7 @@ func (t *DeclareVerificationTool) Execute(ctx context.Context, input json.RawMes
 		Confirmed:  params.Confirmed,
 		Blocked:    params.Blocked,
 		Evidence:   params.Evidence,
+		Findings:   params.Findings,
 		Reason:     params.Reason,
 		DeclaredAt: time.Now(),
 	}
@@ -171,6 +206,9 @@ func (t *DeclareVerificationTool) Execute(ctx context.Context, input json.RawMes
 		summary = "Verification recorded: BLOCKED — the goal is unachievable as formulated. " + strings.TrimSpace(params.Reason)
 	default:
 		summary = "Verification recorded: NOT CONFIRMED. The condition could not be verified."
+		if len(params.Findings) > 0 {
+			summary = fmt.Sprintf("Verification recorded: NOT CONFIRMED — %d finding(s). The condition could not be verified.", len(params.Findings))
+		}
 	}
 	return sdktools.ToolResult{Content: summary}, nil
 }

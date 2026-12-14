@@ -237,6 +237,91 @@ func TestRenderReportedEvidence(t *testing.T) {
 	})
 }
 
+// TestRenderUnresolvedFindings verifies the {unresolved_findings} renderer:
+// the conservative unresolved set — every finding id any rejection reported,
+// the most recent description for re-reported ids, an explicit note for an
+// empty set.
+func TestRenderUnresolvedFindings(t *testing.T) {
+	t.Run("empty journal renders the no-findings note", func(t *testing.T) {
+		s := renderUnresolvedFindings(nil)
+		if !strings.Contains(s, "No structured findings") {
+			t.Errorf("expected the no-findings note; got %q", s)
+		}
+	})
+
+	t.Run("prose-only rejections render the no-findings note", func(t *testing.T) {
+		s := renderUnresolvedFindings([]goal.GoalRejection{{Attempt: 1, Reason: "prose only"}})
+		if !strings.Contains(s, "No structured findings") {
+			t.Errorf("expected the no-findings note for prose-only rejections; got %q", s)
+		}
+	})
+
+	t.Run("findings render id, ref, summary, and expected", func(t *testing.T) {
+		s := renderUnresolvedFindings([]goal.GoalRejection{{
+			Attempt: 1,
+			Findings: []goal.GoalFinding{
+				{ID: "F1", Ref: "core/goal/types.go", Summary: "field missing", Expected: "findings ride the entry"},
+				{ID: "F2", Ref: "go test -count=3", Summary: "still flaky"},
+			},
+		}})
+		if !strings.Contains(s, "F1 — core/goal/types.go: field missing (expected: findings ride the entry)") {
+			t.Errorf("expected the F1 line with ref/summary/expected; got %q", s)
+		}
+		if !strings.Contains(s, "F2 — go test -count=3: still flaky") {
+			t.Errorf("expected the F2 line without an expected clause; got %q", s)
+		}
+	})
+
+	t.Run("a re-reported id keeps one entry with the latest description", func(t *testing.T) {
+		s := renderUnresolvedFindings([]goal.GoalRejection{
+			{Attempt: 1, Findings: []goal.GoalFinding{{ID: "F1", Ref: "a.go", Summary: "first description"}}},
+			{Attempt: 2, Findings: []goal.GoalFinding{{ID: "F1", Ref: "a.go", Summary: "refreshed description"}}},
+		})
+		if strings.Count(s, "- F1") != 1 {
+			t.Errorf("expected one F1 entry (deduplicated by id); got %q", s)
+		}
+		if !strings.Contains(s, "refreshed description") {
+			t.Errorf("expected the LATEST description for the re-reported id; got %q", s)
+		}
+	})
+}
+
+// TestRenderGoalTurnScope verifies the {change_scope} renderer: the touched
+// path list, the incompleteness warning for a scope the turn's shell use
+// broke, and the explicit notes for an absent or empty scope.
+func TestRenderGoalTurnScope(t *testing.T) {
+	t.Run("nil scope renders the unavailable note", func(t *testing.T) {
+		s := renderGoalTurnScope(nil)
+		if !strings.Contains(s, "No change scope is available") {
+			t.Errorf("expected the no-scope note; got %q", s)
+		}
+	})
+
+	t.Run("paths render as a list", func(t *testing.T) {
+		s := renderGoalTurnScope(&goalTurnScope{Paths: []string{"/ws/a.go", "/ws/b.go"}})
+		if !strings.Contains(s, "Touched paths") || !strings.Contains(s, "\n- /ws/a.go") || !strings.Contains(s, "\n- /ws/b.go") {
+			t.Errorf("expected the touched-paths list; got %q", s)
+		}
+	})
+
+	t.Run("empty scope renders the no-paths note", func(t *testing.T) {
+		s := renderGoalTurnScope(&goalTurnScope{})
+		if !strings.Contains(s, "touched no files") {
+			t.Errorf("expected the no-paths note; got %q", s)
+		}
+	})
+
+	t.Run("incomplete scope renders the untraceable warning", func(t *testing.T) {
+		s := renderGoalTurnScope(&goalTurnScope{Incomplete: true, BashUsed: true, Paths: []string{"/ws/known.go"}})
+		if !strings.Contains(s, "INCOMPLETE") || !strings.Contains(s, "must not anchor the verdict") {
+			t.Errorf("expected the incompleteness warning; got %q", s)
+		}
+		if !strings.Contains(s, "/ws/known.go") {
+			t.Errorf("the known-touched paths still render under the warning; got %q", s)
+		}
+	})
+}
+
 // TestResolveGoalVerifier_Default verifies a nil goalVerifier field resolves to
 // the production defaultGoalVerifier (the nil→default seam contract).
 func TestResolveGoalVerifier_Default(t *testing.T) {

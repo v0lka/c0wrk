@@ -21,6 +21,22 @@ const (
 	VerificationModeReDerivation = "re_derivation" // re-derive the goal from conversation state and compare
 )
 
+// Verification pass kinds — the per-adjudication SCOPE of one verification
+// pass (specs/domains/goal-mode.md, delta verification). Unlike
+// VerificationMode these are NOT persisted on GoalState: the pass kind is
+// derived at adjudication time from the rejection journal (the chain
+// position) and the finished turn's change scope. `full` — the first
+// adjudication of the chain or an escalated pass (an incomplete change
+// scope): the verifier re-checks the whole claim. `delta` — a repeat
+// adjudication with a complete scope: the verifier checks the unresolved
+// findings, the change scope, and the cheap runnable clause instead of
+// repeating the full verification.
+const (
+	VerificationPassFull = "full" // re-check the entire claim (first adjudication / escalation)
+
+	VerificationPassDelta = "delta" // repeat adjudication: unresolved findings + change scope + cheap clause
+)
+
 // GoalStatus is the goal's lifecycle state, a string enum that round-trips
 // through JSON/YAML. Transitions are driven by the orchestrator/reflector,
 // not enforced here (specs/domains/goal-mode.md).
@@ -82,6 +98,70 @@ type Verdict struct {
 	DeclaredAt time.Time      `json:"declared_at"` // when the verdict was recorded
 }
 
+// GoalFinding is one structured finding of a verifier rejection: the specific
+// unmet, incorrect, or missing piece of the rejected "met" claim. Where Reason
+// is prose and Evidence points at inspected artifacts, a finding names WHAT to
+// fix — its Ref is what was checked, Summary what is wrong, Expected what the
+// claim asserted should hold — so the verdict message, the rejection journal
+// and the frontend can render an actionable checklist instead of a paragraph.
+// Expected is optional: not every finding has a checkable expectation (a
+// missing artifact has none). ID is the finding's short stable identifier —
+// the checklist renders and references findings by it.
+type GoalFinding struct {
+	ID       string `json:"id"`                 // short stable identifier (checklist rendering and referencing)
+	Ref      string `json:"ref"`                // what was checked: a path, command, test id, or other concrete reference
+	Summary  string `json:"summary"`            // what is wrong — the unmet or incorrect outcome
+	Expected string `json:"expected,omitempty"` // what the claim asserted should hold here (optional)
+}
+
+// GoalRemediation is the remediation directive the goal loop threads as the
+// task message of the iteration immediately following a verifier rejection:
+// the fix directive built from that rejection's reason and findings (see
+// goalRemediationDirective), NOT the original request — the original request
+// stays in the entry snapshot, on the blackboard (task output and the
+// verifier's context read it there) and in the verifier call. The directive
+// is installed by the loop's reject branch, consumed by the iteration it
+// directs (cleared when that iteration completes; a mid-iteration pause or an
+// errored retry leaves it set so a resume or retry re-renders it), and
+// replaced by a fresh directive on every new rejection. Persisted with the
+// goal state so a pause before or during the remediation iteration restores
+// the directive on resume.
+type GoalRemediation struct {
+	// Attempt is the rejected iteration the directive remediates (the
+	// journal entry's attempt).
+	Attempt int `json:"attempt"`
+	// Message is the rendered remediation directive — the task message of
+	// the remediation iteration. Stored clean (no attachment augmentation):
+	// the loop re-applies the augmentation per iteration.
+	Message string `json:"message"`
+}
+
+// GoalTurnScopeCarry carries an interrupted iteration's partial change scope
+// across a pause: the paths the iteration had touched so far plus the
+// completeness flags, persisted with the goal state when the loop suspends
+// mid-iteration (a mid-turn pause or cancel, a turn-error halt, or a paused
+// verification pass) and consumed by the resumed loop's FIRST iteration —
+// the one that CONTINUES the interrupted iteration — whose verification gate
+// merges it with the freshly computed scope (union of paths, OR of the
+// flags). Without the carry the resumed iteration's scope would cover only
+// its post-resume work — the interrupted segment's mutations are invisible
+// to a fresh baseline and trace — and a delta pass would weigh the wrongly
+// empty scope as a reject signal. Additive and omitted-when-nil: persisted
+// states from before the field existed decode unchanged.
+type GoalTurnScopeCarry struct {
+	// Paths the interrupted iteration had touched (the deduplicated
+	// git ∪ mutation-trace union at carry time).
+	Paths []string `json:"paths,omitempty"`
+	// Incomplete: the carried segment's scope-incompleteness flag (shell use
+	// in a git-unobservable workspace).
+	Incomplete bool `json:"incomplete,omitempty"`
+	// BashUsed / GitUsable carry the segment's shell and git flags so the
+	// merged scope's log line and conservatively merged incompleteness stay
+	// honest (an incomplete segment keeps the merged scope incomplete).
+	BashUsed  bool `json:"bash_used,omitempty"`
+	GitUsable bool `json:"git_usable,omitempty"`
+}
+
 // GoalRejection is one entry of the goal's rejection journal: the independent
 // verifier's rejection of a "met" claim. The journal is cumulative (entries
 // are appended, never removed), persisted with the goal state, and restored
@@ -91,7 +171,13 @@ type GoalRejection struct {
 	Attempt  int            `json:"attempt"`            // the iteration whose finish report was rejected
 	Reason   string         `json:"reason"`             // the verifier's rejection reason
 	Evidence []GoalEvidence `json:"evidence,omitempty"` // the verifier's supporting artifacts
-	At       time.Time      `json:"at"`                 // when the rejection was recorded
+	// Findings is the rejection's structured checklist — one entry per unmet
+	// expectation (specs/domains/goal-mode.md). Optional and additive: a
+	// findings-less (prose-only) rejection keeps its legacy shape everywhere —
+	// the verdict message, the goal_status journal payload and persistence all
+	// omit the key when empty.
+	Findings []GoalFinding `json:"findings,omitempty"`
+	At       time.Time     `json:"at"` // when the rejection was recorded
 }
 
 // GoalState is the full runtime state of a goal, mutated and persisted
@@ -123,13 +209,29 @@ type GoalState struct {
 	// dialogue (the entry snapshot) when each iteration's context is built, so
 	// every iteration of the executor shares one growing context window instead
 	// of re-seeing the bare entry snapshot. The original request itself is
-	// threaded per iteration as the task message, not stored here.
+	// threaded per iteration as the task message, not stored here — except the
+	// iteration immediately after a rejection, which threads the remediation
+	// directive (see Remediation) instead.
 	Conversation []llm.Message `json:"conversation,omitempty"`
 	// Rejections journals every verifier rejection of a "met" claim —
 	// cumulative, persisted, restored on resume. len(Rejections) is the
 	// "rejected K" count in the executor's goal progress line.
 	Rejections []GoalRejection `json:"rejections,omitempty"`
-	CreatedAt  time.Time       `json:"created_at"` // when the goal was created
+	// Remediation, when non-nil, directs the NEXT iteration to remediate the
+	// journaled rejection: that iteration's task message becomes the fix
+	// directive instead of the original request (see GoalRemediation).
+	// Nil = the next iteration threads the original request. Additive and
+	// omitted-when-nil, so persisted states from before the field existed
+	// decode unchanged.
+	Remediation *GoalRemediation `json:"remediation,omitempty"`
+	// TurnScopeCarry, when non-nil, carries the interrupted iteration's
+	// partial change scope to the resumed loop's first iteration (see
+	// GoalTurnScopeCarry); nil otherwise. Set on the pause/cancel/verifier-
+	// pause exits, consumed by the resumed continuation, replaced by the next
+	// interruption. Additive and omitted-when-nil, so persisted states from
+	// before the field existed decode unchanged.
+	TurnScopeCarry *GoalTurnScopeCarry `json:"turn_scope_carry,omitempty"`
+	CreatedAt      time.Time           `json:"created_at"` // when the goal was created
 }
 
 // RejectedInPriorIteration reports whether the most recent journal entry

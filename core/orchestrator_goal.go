@@ -591,6 +591,11 @@ func withResumeContinuation() goalTurnOption {
 // specs/domains/goal-mode.md (per-turn invariant, anti-spin, resume
 // continuity). With withResumeContinuation the first iteration continues the
 // interrupted turn.
+//
+// The iteration's task message is the ORIGINAL request, except the iteration
+// immediately following a journaled rejection, which threads the remediation
+// directive (gs.Remediation — installed by the reject branch, consumed by
+// the iteration it directs, restored from persistence by a resumed loop).
 func (o *Orchestrator) runGoalTurns(
 	ctx context.Context,
 	message string,
@@ -638,7 +643,38 @@ func (o *Orchestrator) runGoalTurns(
 		// (an after-run increment rendered "turn 0" for every turn). A retried
 		// errored turn charges again: the increment is at the top of the loop.
 		gs.TurnCount = turn
-		o.logInfo("goal_loop: starting turn", "turn", turn)
+		o.logInfo("goal_loop: starting turn", "turn", turn, "remediation", gs.Remediation != nil)
+
+		// A resumed loop's FIRST iteration CONTINUES the interrupted one, so
+		// it inherits that iteration's partial change scope: the carry
+		// persisted at the interruption (goal.GoalTurnScopeCarry — see the
+		// pause branches below) merges into this iteration's verification
+		// gate, because the fresh baseline and counter below observe only
+		// POST-resume work and the interrupted segment's mutations would
+		// otherwise vanish from the adjudicated scope (a delta pass weighs a
+		// wrongly empty scope as a reject signal). Consumed here, not
+		// persisted further: a deeper iteration is a NEW turn with its own
+		// scope; a pause of THIS iteration re-carries the merged partial.
+		var carriedScope *goalTurnScope
+		if firstResumedTurn && gs.TurnScopeCarry != nil {
+			carriedScope = carryToScope(gs.TurnScopeCarry)
+			gs.TurnScopeCarry = nil
+			o.logDebug("goal_loop: resuming with a carried turn scope",
+				"turn", turn, "carried_paths", len(carriedScope.Paths), "carried_incomplete", carriedScope.Incomplete)
+		}
+
+		// The iteration's task message: the ORIGINAL request by default; the
+		// remediation directive for the iteration immediately following a
+		// journaled rejection (installed by the reject branch below, restored
+		// from persistence on a mid-iteration pause). The stored directive is
+		// clean — the attachment augmentation is (re-)applied here per
+		// iteration, because the "## Attached files" section is the only place
+		// the model learns an attachment_id and every iteration, remediation
+		// or not, must carry it.
+		taskMessage := message
+		if gs.Remediation != nil {
+			taskMessage = o.augmentWithAttachments(gs.Remediation.Message, bb)
+		}
 
 		// Build per-turn deps with the counting wrapper (the anti-spin tally).
 		// The history each iteration sees is CUMULATIVE: the entry snapshot
@@ -647,11 +683,21 @@ func (o *Orchestrator) runGoalTurns(
 		// message). Iterations share one growing context window instead of
 		// re-seeing the bare entry snapshot (goal-mode.md, accumulated
 		// trajectory). The original request itself is threaded per iteration
-		// as the task message (the `message` argument below).
+		// as the task message (the `taskMessage` argument below), except the
+		// remediation iteration, which threads the fix directive.
 		turnHistory := appendGoalConversation(conversationHistory, gs.Conversation)
 		deps := o.buildConductorDeps(turnHistory, nil)
 		counter := &turnUsageCounter{}
 		deps.toolExec = &countingToolExec{inner: deps.toolExec, counter: counter}
+		// Change-scope baseline: the git observation the post-turn comparison
+		// diffs against, taken before the turn runs because the pre-turn
+		// content hashes of already-dirty files are unrecoverable afterwards.
+		// Skipped when verification is off — the verification gate is the
+		// scope's only consumer.
+		baseline := goalGitBaseline{}
+		if o.config.GoalLoop.Verification != "off" {
+			baseline = o.takeGoalGitBaseline(ctx)
+		}
 		// verify-on-edit runs on goal-loop turns like on any CODE-task
 		// Conductor run. The suppression this line used to carry predates
 		// the finish-terminal verdict protocol: its rationale (commit
@@ -666,7 +712,7 @@ func (o *Orchestrator) runGoalTurns(
 
 		toolCalls, execResult, terr := turnRunner(
 			WithGoalState(ctx, gs),
-			turn, message, bb, availableTools, plansDir, turnHistory, deps,
+			turn, taskMessage, bb, availableTools, plansDir, turnHistory, deps,
 		)
 
 		// Mid-turn pause (universal signal): break, goal stays ACTIVE — the
@@ -676,6 +722,7 @@ func (o *Orchestrator) runGoalTurns(
 		// misclassified as blocked_idle.
 		if execResult != nil && execResult.Status == conductor.ExecutionStatusPaused {
 			o.logInfo("goal_loop: paused by signal mid-turn (goal stays active)", "turn", gs.TurnCount)
+			o.carryInterruptedGoalTurnScope(ctx, gs, baseline, counter, carriedScope)
 			paused = true
 			break
 		}
@@ -687,6 +734,10 @@ func (o *Orchestrator) runGoalTurns(
 		if ctx.Err() != nil {
 			gs.LastError = ""
 			gs.LastErrorTyped = nil
+			// A shutdown-cancelled task stays resumable and its resume
+			// continues THIS interrupted iteration — carry the partial scope
+			// exactly like the pause above.
+			o.carryInterruptedGoalTurnScope(ctx, gs, baseline, counter, carriedScope)
 			break
 		}
 		// Turn error: branched BEFORE the outcome logic — an errored turn is
@@ -711,12 +762,25 @@ func (o *Orchestrator) runGoalTurns(
 				continue
 			}
 			o.logInfo("goal_loop: turn errored, halting as a resumable failure", "turn", turn, "attempts", consecutiveErrors, "budget_spent", budgetSpent, "error", terr)
+			// The halted turn's resume retries THIS iteration from its
+			// checkpoint ("resume to retry from the checkpoint"), so the
+			// errored iteration's partial scope carries like a pause's.
+			o.carryInterruptedGoalTurnScope(ctx, gs, baseline, counter, carriedScope)
 			o.emitGoalStatus(ctx, gs, nil)
 			break
 		}
 		consecutiveErrors = 0
 		gs.LastError = ""
 		gs.LastErrorTyped = nil
+
+		// The remediation directive has been CONSUMED by this iteration: the
+		// next iteration threads the ORIGINAL request again (the verdict
+		// message — with its findings — stays in the accumulated trajectory,
+		// and a new rejection below installs a fresh directive). Cleared only
+		// here, never at the iteration's start: a mid-iteration pause or an
+		// errored retry skips this point, so the resumed or retried iteration
+		// re-renders the directive.
+		gs.Remediation = nil
 
 		// A turn that ended via `finish` (ExecutionStatusSuccess) is the
 		// turn's terminal and a met CLAIM: the finish answer is the final
@@ -796,14 +860,37 @@ func (o *Orchestrator) runGoalTurns(
 				o.emitGoalStatus(ctx, gs, &goalVerification{marker: "confirmed"})
 				break
 			}
-			outcome, verr := verifier(ctx, gs, v, message, execResultOutput(execResult), bb, availableTools, deps)
+			// The turn's change scope — git diff ∪ mutation trace — computed
+			// here (the verification gate is its only consumer) and threaded
+			// to the verifier via the context; an incomplete scope forces the
+			// escalated verification mode (goalVerificationModeForTurn). A
+			// resumed continuation of an interrupted iteration MERGES the
+			// carried pre-pause segment (see the carry consumption at the top
+			// of the loop) — its mutations are invisible to this invocation's
+			// fresh baseline/counter, and the adjudicated scope must cover the
+			// WHOLE iteration, not only its post-resume half.
+			turnScope := o.computeGoalTurnScope(ctx, baseline, counter)
+			if carriedScope != nil {
+				turnScope = mergeGoalTurnScopes(carriedScope, turnScope)
+			}
+			o.logDebug("goal_loop: turn change scope",
+				"turn", turn, "touched", len(turnScope.Paths),
+				"git_usable", turnScope.GitUsable, "bash_used", turnScope.BashUsed,
+				"incomplete", turnScope.Incomplete,
+				"carried", carriedScope != nil)
+			outcome, verr := verifier(withGoalTurnScope(ctx, turnScope), gs, v, message, execResultOutput(execResult), bb, availableTools, deps)
 			// A pause inside the verification pass INTERRUPTED it — the
 			// condition was neither confirmed nor refuted. Suspend the
 			// request (goal stays ACTIVE, Resume re-runs verification);
 			// never synthesize not_met from an interrupted pass. Checked
 			// before the confirm/reject branches for exactly that reason.
+			// The gate's ALREADY-COMPUTED scope carries: the re-run
+			// adjudication's fresh baseline postdates the adjudicated turn's
+			// work, so without the carry the re-run would weigh a wrongly
+			// empty scope.
 			if isPaused(verr) {
 				o.logInfo("goal_loop: verifier paused by signal (goal stays active)", "turn", turn)
+				gs.TurnScopeCarry = scopeToCarry(turnScope)
 				paused = true
 				break
 			}
@@ -868,14 +955,22 @@ func (o *Orchestrator) runGoalTurns(
 			// pattern: feedback as a user message), and persist a chat
 			// message (goal_verdict) so the verdict is visible in the chat
 			// stream after a restart. The claimed report is kept for context.
+			// The verifier's structured findings (declare_verification's
+			// findings[]) ride the journal entry and the verdict message's
+			// checklist — the next iteration gets an addressable list of
+			// unmet expectations, not only prose.
 			rejectReason := goalVerifierDefaultRejectReason
 			rejectEvidence := v.Evidence
+			var rejectFindings []goal.GoalFinding
 			if outcome != nil {
 				if strings.TrimSpace(outcome.Reason) != "" {
 					rejectReason = outcome.Reason
 				}
 				if len(outcome.Evidence) > 0 {
 					rejectEvidence = outcome.Evidence
+				}
+				if len(outcome.Findings) > 0 {
+					rejectFindings = outcome.Findings
 				}
 			}
 			gs.LastVerdict = &goal.Verdict{
@@ -888,6 +983,7 @@ func (o *Orchestrator) runGoalTurns(
 				Attempt:  turn,
 				Reason:   rejectReason,
 				Evidence: rejectEvidence,
+				Findings: rejectFindings,
 				At:       time.Now(),
 			}
 			gs.Rejections = append(gs.Rejections, rejection)
@@ -896,6 +992,18 @@ func (o *Orchestrator) runGoalTurns(
 				Content: goalVerdictMessageText(rejection),
 			})
 			o.emitGoalVerdict(gs, rejection, "not_met")
+			// Install the remediation directive for the NEXT iteration: its
+			// task message becomes the fix directive built from THIS
+			// rejection (reason + findings) — the original request stays in
+			// the entry snapshot, on the blackboard (task output, finalize
+			// and the verifier's seeded context read it there) and in the
+			// verifier call above. Persisted with the goal state, so a pause
+			// before or during the remediation iteration restores the
+			// directive on resume; a new rejection replaces it.
+			gs.Remediation = &goal.GoalRemediation{
+				Attempt: turn,
+				Message: goalRemediationDirective(rejection),
+			}
 			adjudication = &goalVerification{marker: "rejected"}
 			if verr != nil {
 				o.logInfo("goal_loop: met claim rejected by verifier (verifier error)", "turn", turn, "error", verr, "reason", rejectReason)
@@ -991,11 +1099,62 @@ type goalVerification struct {
 // persistent feedback the verifier's rejection hands to the NEXT iteration
 // (appended to the accumulated trajectory as a user message, mirroring the
 // review-loop feedback pattern) and persisted as a goal_verdict chat message.
-// Evidence references point at the concrete artifacts the verifier inspected.
+// The rejection's structured findings render as a NUMBERED CHECKLIST keyed by
+// each finding's id (the addressable "fix F1, F2, …" list the next iteration
+// works through); evidence references point at the concrete artifacts the
+// verifier inspected. A findings-less (prose-only) rejection keeps the legacy
+// shape — reason + evidence references, no checklist.
 func goalVerdictMessageText(r goal.GoalRejection) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "The independent verifier rejected attempt %d: %s. Address these findings before your next `finish` — re-submitting the same report without new work will be rejected again.", r.Attempt, r.Reason)
+	appendGoalFindingChecklist(&b, r.Findings)
 	appendGoalEvidenceRefs(&b, r.Evidence)
+	return b.String()
+}
+
+// appendGoalFindingChecklist renders a rejection's structured findings as a
+// numbered checklist — one entry per finding, keyed by the finding's id so
+// the message (and the user reading it) can reference "F1"/"F2" unambiguously.
+// Ref names what was checked; expected states what the claim asserted should
+// hold there. A nil/empty findings slice renders nothing (legacy rejections
+// keep their prose-only shape).
+func appendGoalFindingChecklist(b *strings.Builder, findings []goal.GoalFinding) {
+	for i, f := range findings {
+		fmt.Fprintf(b, "\n%d. [%s] %s", i+1, f.ID, f.Summary)
+		if f.Ref != "" {
+			fmt.Fprintf(b, " (%s)", f.Ref)
+		}
+		if f.Expected != "" {
+			fmt.Fprintf(b, " — expected: %s", f.Expected)
+		}
+	}
+}
+
+// goalRemediationDirective renders the remediation task message the loop
+// threads as the NEXT iteration's task message after a journaled rejection:
+// a fix directive built from the rejection's reason and findings — NOT the
+// original request (which stays in the entry snapshot, on the blackboard and
+// in the verifier's context; only the remediation iteration's task message
+// is swapped). The directive scopes the iteration to fixing the named
+// findings (surgical changes, not a re-implementation), forbids
+// self-verification (the independent verifier re-adjudicates the next finish
+// report — the executor's job is the fix, not the verdict) and encourages an
+// EARLY finish once the findings are addressed. A findings-less (prose-only)
+// rejection directs the iteration at its reason.
+func goalRemediationDirective(r goal.GoalRejection) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "REMEDIATION iteration for this goal: the independent verifier rejected your last finish report (attempt %d).", r.Attempt)
+	if strings.TrimSpace(r.Reason) != "" {
+		fmt.Fprintf(&b, " Rejection reason: %s.", r.Reason)
+	}
+	b.WriteString("\n\nThis iteration's task is to FIX the verifier's findings — not to redo the whole task from scratch, and not to re-verify the goal: an independent verifier re-checks your next finish report, so your job is the fix, not the verdict.")
+	if len(r.Findings) > 0 {
+		b.WriteString("\n\nFindings to fix:")
+		appendGoalFindingChecklist(&b, r.Findings)
+	} else {
+		b.WriteString("\n\nThe rejection carried no structured findings — address the rejection reason above.")
+	}
+	b.WriteString("\n\nAs soon as the findings are addressed, call `finish` EARLY with what you changed and what you actually observed (real file paths, command output, test results). Re-submitting the same report without new work will be rejected again.")
 	return b.String()
 }
 
@@ -1176,6 +1335,12 @@ func (o *Orchestrator) emitGoalStatus(_ context.Context, gs *goal.GoalState, ver
 			if len(r.Evidence) > 0 {
 				entry["evidence"] = r.Evidence
 			}
+			// Structured findings (additive): present only when the
+			// rejection carries them, omitted otherwise — a legacy/prose
+			// rejection keeps its exact pre-findings wire shape.
+			if len(r.Findings) > 0 {
+				entry["findings"] = r.Findings
+			}
 			journal = append(journal, entry)
 		}
 		data["rejections"] = journal
@@ -1224,6 +1389,13 @@ func (o *Orchestrator) emitGoalVerdict(gs *goal.GoalState, r goal.GoalRejection,
 		"evidence":   r.Evidence,
 		"text":       text,
 	}
+	// Structured findings (additive): present only when the verdict carries
+	// them — the frontend renders the checklist from `text` and can key
+	// per-finding UI off this array; a findings-less verdict keeps its exact
+	// pre-findings wire shape.
+	if len(r.Findings) > 0 {
+		data["findings"] = r.Findings
+	}
 	o.emitter.GoalVerdict(data)
 }
 
@@ -1243,12 +1415,22 @@ func (o *Orchestrator) emitGoalProgress(_ context.Context, gs *goal.GoalState) {
 
 // turnUsageCounter tallies one goal-loop turn's tool calls for the anti-spin
 // (idle-turn) check; installed fresh per turn, read after the turn completes.
+// It also carries the turn's change-scope trace: the mutation-tool calls
+// ({tool, path}, call order — the scope's fallback half) and the shell-used
+// flag (the incompleteness signal). See orchestrator_goal_scope.go.
 type turnUsageCounter struct {
 	toolCalls atomic.Int64
+
+	mu        sync.Mutex
+	mutations []tracedMutation
+	shellUsed atomic.Bool
 }
 
 // countingToolExec wraps an agent.ToolExecutor, counting Execute calls so the
-// loop can detect an idle (zero-tool-call) turn. See specs/domains/goal-mode.md.
+// loop can detect an idle (zero-tool-call) turn, and recording the turn's
+// mutation trace and shell use for the change scope (the counter's trace
+// methods; the anti-spin count itself is unchanged — every Execute call
+// counts, traced or not). See specs/domains/goal-mode.md.
 type countingToolExec struct {
 	inner   agent.ToolExecutor
 	counter *turnUsageCounter
@@ -1256,6 +1438,7 @@ type countingToolExec struct {
 
 func (c *countingToolExec) Execute(ctx context.Context, name string, input json.RawMessage) (sdktools.ToolResult, error) {
 	c.counter.toolCalls.Add(1)
+	c.counter.traceCall(ctx, name, input)
 	return c.inner.Execute(ctx, name, input)
 }
 func (c *countingToolExec) GetToolSource(name string) string { return c.inner.GetToolSource(name) }
@@ -1381,6 +1564,35 @@ func buildVerifierToolset(all []sdktools.ToolDescriptor, disabled map[string]boo
 	return out
 }
 
+// clampVerifierGrant forcibly narrows a delegated subagent's RESOLVED
+// toolset to the verification set (the silent half of the goal-mode
+// read-only mandate, applied by resolveTaskTools in a verification context):
+// a descriptor survives only when its group is in verifierIncludeGroups
+// (system + reads + execute + MCP) and its name is not one of the classic
+// mutating builtins (verifierMutatingToolNames). The goal-loop actor tools
+// and coordination names are already gone at this point — the input has been
+// through stripSubagentTools — so the group ceiling and the name backstop
+// carry the whole write exclusion; a profile preference overriding the task
+// field cannot resurface a write capability. Belt and braces with
+// validateVerificationGrant (delegate.go), which refuses an EXPLICIT write
+// request before any launch; this clamp catches everything that was never
+// explicitly requested (an omitted tools field, the "all" default, profile
+// defaults) and everything that arrives through a path that skipped the
+// delegate tool's validation.
+func clampVerifierGrant(descs []sdktools.ToolDescriptor) []sdktools.ToolDescriptor {
+	out := make([]sdktools.ToolDescriptor, 0, len(descs))
+	for _, d := range descs {
+		if _, included := verifierIncludeGroups[d.Group]; !included {
+			continue
+		}
+		if _, mutating := verifierMutatingToolNames[d.Name]; mutating {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
 // verifierToolFilter builds the executable mode's read-only/test toolset (the
 // default); declare_verification is guaranteed present.
 func verifierToolFilter(all []sdktools.ToolDescriptor, disabled map[string]bool) []sdktools.ToolDescriptor {
@@ -1441,6 +1653,71 @@ func renderReportedEvidence(verdict *goal.Verdict) string {
 	return b.String()
 }
 
+// renderUnresolvedFindings formats the rejection journal's structured
+// findings for the {unresolved_findings} placeholder: the CONSERVATIVE
+// unresolved set — every finding id any rejection ever reported, with the
+// most recent description for re-reported ids (the reject directive keeps
+// prior ids for still-open findings, so a re-reported id is refreshed in
+// place; an id that vanished from a later rejection is NOT trusted as closed
+// — only the verifier's own current-pass check closes a finding). First-seen
+// id order. An empty set renders an explicit note so the section never reads
+// as an omission.
+func renderUnresolvedFindings(rejections []goal.GoalRejection) string {
+	order := make([]string, 0, len(rejections))
+	latest := make(map[string]goal.GoalFinding)
+	for _, r := range rejections {
+		for _, f := range r.Findings {
+			if _, seen := latest[f.ID]; !seen {
+				order = append(order, f.ID)
+			}
+			latest[f.ID] = f
+		}
+	}
+	if len(order) == 0 {
+		return "(No structured findings — either this is the first adjudication of a \"met\" claim, or every prior rejection was prose-only. There is no findings checklist: verify the full claim.)"
+	}
+	var b strings.Builder
+	for _, id := range order {
+		f := latest[id]
+		fmt.Fprintf(&b, "- %s — %s: %s", f.ID, f.Ref, strings.TrimSpace(f.Summary))
+		if e := strings.TrimSpace(f.Expected); e != "" {
+			fmt.Fprintf(&b, " (expected: %s)", e)
+		}
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// renderGoalTurnScope formats the finished turn's change scope for the
+// {change_scope} placeholder: the deduplicated touched paths (git-observed
+// changes ∪ traced mutation calls). The surrounding template frames the
+// section's role per pass mode; this renderer carries the DATA plus the two
+// data-conditioned notes: an incomplete scope (the turn used the shell in a
+// workspace git could not observe — never anchor a verdict on it) and an
+// absent scope (a verification pass entered outside the goal loop's gate). An
+// empty path list renders an explicit note, not silence.
+func renderGoalTurnScope(scope *goalTurnScope) string {
+	if scope == nil {
+		return "(No change scope is available for this pass — it did not enter through the goal loop's verification gate.)"
+	}
+	var b strings.Builder
+	if scope.Incomplete {
+		b.WriteString("The turn used the shell in a workspace git could not observe, so shell-driven mutations are UNTRACEABLE — this scope is INCOMPLETE and must not anchor the verdict.\n")
+	}
+	if len(scope.Paths) == 0 {
+		if b.Len() > 0 {
+			b.WriteString("Known-touched paths: none (no git-observed changes, no traced mutation calls).")
+			return b.String()
+		}
+		return "(The turn touched no files — no git-observed changes, no traced mutation calls.)"
+	}
+	b.WriteString("Touched paths (git-observed changes ∪ traced mutation calls):")
+	for _, p := range scope.Paths {
+		fmt.Fprintf(&b, "\n- %s", p)
+	}
+	return b.String()
+}
+
 // defaultGoalVerifier is the production independent verifier: an ISOLATED
 // Conductor pass on the same complexity-derived step budget as a working turn,
 // reporting through declare_verification into a fresh memVerificationSink. It
@@ -1448,8 +1725,13 @@ func renderReportedEvidence(verdict *goal.Verdict) string {
 // FULL finish answer (execResultOutput → SetFinalResult, so read_final_result
 // returns the executor's final report itself); its directive is seeded with
 // the claimed verdict's reported evidence (the full report rides the claim's
-// Reason) and the goal's rejection journal ({prior_rejections}); directive +
-// toolset follow gs.VerificationMode; a pass ending without a verdict is a
+// Reason), the goal's rejection journal ({prior_rejections}), the journal's
+// structured findings ({unresolved_findings}), and the finished turn's change
+// scope ({change_scope}); directive + toolset follow gs.VerificationMode, and
+// the directive's PASS follows the adjudication's position in the chain —
+// full on the first adjudication or an incomplete-scope escalation, delta on
+// a repeat adjudication (the unresolved-findings + change-scope + cheap
+// runnable clause re-check); a pass ending without a verdict is a
 // REJECT; a cooperative pause inside the pass returns the agent.ErrPaused
 // sentinel (nil outcome) so an interrupted verification is never misread as a
 // rejection — a CONFIRMED verdict still wins. See specs/domains/goal-mode.md.
@@ -1481,8 +1763,28 @@ func (o *Orchestrator) defaultGoalVerifier(
 		verifierBB.SetFinalResult(lastTurnOutput)
 	}
 
+	// The verification mode: the goal's stored mode, escalated to
+	// re_derivation when the finished turn's change scope is incomplete
+	// (shell used while git could not observe the workspace) — a scope the
+	// verifier knows is partial must not anchor a plain verify-clause
+	// re-run, so the fresh read-only re-derivation runs instead.
+	verificationMode, escalated := goalVerificationModeForTurn(ctx, gs)
+	if escalated {
+		o.logInfo("goal verification: change scope incomplete (shell used, git unavailable) — escalating to re_derivation", "turn", gs.TurnCount)
+	}
+	// The pass mode: a REPEAT adjudication over a complete scope runs the
+	// delta directive (the unresolved findings + the change scope + the
+	// cheap runnable clause — the loop's repeated-adjudication economy); the
+	// first adjudication of the chain and an escalated pass keep the full
+	// directive. The pass shapes only the DIRECTIVE — the verdict semantics
+	// (confirmed → met, rejected → the loop continues, blocked → halt,
+	// paused → suspend) are pass-independent.
+	passMode := goalVerificationPassModeForTurn(ctx, gs)
+	if passMode == goal.VerificationPassDelta {
+		o.logInfo("goal verification: delta pass (repeat adjudication — unresolved findings + change scope)", "turn", gs.TurnCount, "prior_rejections", len(gs.Rejections))
+	}
 	verifierTools := verifierToolFilter(availableTools, deps.disabledTools)
-	if gs.VerificationMode == goal.VerificationModeReDerivation {
+	if verificationMode == goal.VerificationModeReDerivation {
 		verifierTools = verifierReDerivationToolFilter(availableTools, deps.disabledTools)
 	}
 	// The verifier's dispatch surface must match its advertised descriptor
@@ -1503,21 +1805,40 @@ func (o *Orchestrator) defaultGoalVerifier(
 		inner:   deps.toolExec,
 		catalog: tools.CatalogFromDescriptors(verifierTools),
 	}
-	// Single mode→directive mapping in the prompts layer — the verbose and
-	// Lite branches cannot drift apart. The directive carries the claimed
-	// verdict's rendered evidence (the full finish report rides the claimed
-	// verdict's Reason) and the goal's rejection journal: the verifier judges
-	// the current claim knowing every prior rejection's findings.
-	evidence := renderReportedEvidence(verdict)
-	priorRejections := renderPriorRejections(gs.Rejections)
-	directive := prompts.GoalVerificationDirectiveByMode(
-		gs.VerificationMode, gs.Condition, gs.VerifyClause, evidence, priorRejections,
-	)
+	// Read-only shell guard — the execute-group backstop of the read-only
+	// mandate: execute is granted precisely so the verifier can re-run the
+	// verify clause's checks (go test, npm test, tsc…), but a shell can
+	// express every mutation the tool-level narrowing refuses. The guard is
+	// the OUTERMOST executor decorator (first to see each call): it runs the
+	// same deterministic flowsh analysis the registry attaches for every
+	// bash_exec/posh_exec call and refuses commands with filesystem write
+	// intent — recognized test/build runners pass (the analysis's own
+	// driver recognition) — with an actionable read-only error. It is
+	// ADDITIVE to the registry's gates: a command the guard passes still
+	// flows through every group policy, judge and confirmation below; it
+	// never weakens a security gate, only tightens the verifier's dispatch
+	// surface.
+	deps.toolExec = &verificationReadonlyToolExec{inner: deps.toolExec}
+	// Single (mode × pass)→directive mapping in the prompts layer — the
+	// verbose and Lite branches cannot drift apart. The directive carries
+	// the claimed verdict's rendered evidence (the full finish report rides
+	// the claimed verdict's Reason), the goal's rejection journal, the
+	// journal's structured findings as the unresolved-findings checklist, and
+	// the finished turn's change scope: the verifier judges the current
+	// claim knowing every prior rejection's findings and where this turn's
+	// work actually landed.
+	directiveInput := prompts.GoalVerificationInputs{
+		Condition:          gs.Condition,
+		VerifyClause:       gs.VerifyClause,
+		ReportedEvidence:   renderReportedEvidence(verdict),
+		PriorRejections:    renderPriorRejections(gs.Rejections),
+		UnresolvedFindings: renderUnresolvedFindings(gs.Rejections),
+		ChangeScope:        renderGoalTurnScope(goalTurnScopeFrom(ctx)),
+	}
+	directive := prompts.GoalVerificationDirectiveByMode(verificationMode, passMode, directiveInput)
 	// Lite counterpart: swapped in only when the model-profile Lite profile is
 	// active; otherwise the verbose directive above is used verbatim.
-	liteDirective := prompts.GoalVerificationLiteDirectiveByMode(
-		gs.VerificationMode, gs.Condition, gs.VerifyClause, evidence, priorRejections,
-	)
+	liteDirective := prompts.GoalVerificationLiteDirectiveByMode(verificationMode, passMode, directiveInput)
 	deps.systemPromptOverride = func(ctx context.Context, msg string, modelMeta llm.ModelMetadata) string {
 		return buildSpecializedSystemPromptWithLite(ctx, msg, modelMeta, directive, liteDirective)
 	}
@@ -1569,6 +1890,124 @@ func (o *Orchestrator) defaultGoalVerifier(
 	}, nil
 }
 
+// verificationReadonlyToolExec is the goal verifier's shell write guard: the
+// outermost decorator on the verifier pass's tool executor, it intercepts
+// bash_exec/posh_exec calls and refuses commands whose deterministic shell
+// analysis shows filesystem write intent (see verifierShellWriteIntent) with
+// an actionable read-only error. Every other tool name — and every command
+// without write intent — passes through untouched, still subject to every
+// registry gate below (group policies, judges, confirmations): the guard is
+// an ADDITIONAL restriction on the verifier's dispatch surface, never a
+// bypass or weakening of the security gates. Mirrors the delegationCatalog
+// decorator's passthrough shape (GetToolSource/IsToolUntrusted/CacheStrategy
+// forward to the inner executor).
+type verificationReadonlyToolExec struct {
+	inner agent.ToolExecutor
+}
+
+func (g *verificationReadonlyToolExec) Execute(ctx context.Context, name string, input json.RawMessage) (sdktools.ToolResult, error) {
+	if name == sdktools.ToolBashExec || name == sdktools.ToolPoshExec {
+		if detail, refuse := verifierShellWriteIntent(ctx, name, input); refuse {
+			return sdktools.ErrorResult(
+				"read-only verification guard: %s refused — the command reports filesystem write intent (%s), and the independent verifier observes the work product, it never mutates it. Re-run the check read-only (reads, searches, git status/diff/log) or as a recognized test/build runner (go test, go build, npm test, vitest, tsc, …); writes belong to the executor, not the verifier.",
+				name, detail), nil
+		}
+	}
+	return g.inner.Execute(ctx, name, input)
+}
+
+func (g *verificationReadonlyToolExec) GetToolSource(name string) string {
+	return g.inner.GetToolSource(name)
+}
+
+func (g *verificationReadonlyToolExec) IsToolUntrusted(name string) bool {
+	return g.inner.IsToolUntrusted(name)
+}
+
+func (g *verificationReadonlyToolExec) CacheStrategy(ctx context.Context, name string, input json.RawMessage) sdktools.CacheMode {
+	return g.inner.CacheStrategy(ctx, name, input)
+}
+
+// verifierShellWriteIntent runs the deterministic shell analysis — the same
+// flowsh pipeline the registry attaches to every bash_exec/posh_exec call
+// (sdktools.AnalyzeShellCommandForJudge) — and decides whether a shell
+// command the verifier wants to dispatch carries filesystem write intent:
+//
+//   - any FSWrite effect (a file write, however spelled — a redirection,
+//     tee, cp's destination, sed -i, rm, an unresolvable ⊤ write), or
+//   - an FSMeta effect beyond the universal "." working-directory probe:
+//     mkdir/touch/chmod and mv's source side are metadata mutations, while
+//     read-only metadata queries (stat, ls, wc) surface as FSRead, not
+//     FSMeta — so an FSMeta target other than the cwd (or an unresolvable
+//     target) is intent;
+//
+// UNLESS the analysis recognizes the whole run as a catalogued verification
+// driver over the session roots (Digest.WorkspaceScopedVerification: go
+// test/build/vet, gofmt, golangci-lint, tsc, vitest, jest, npm test/run, …) —
+// the everyday test/build runners the verifier exists to re-run. The marker
+// encodes the same operator-trust premise ("the session roots are trusted")
+// the registry's judges already weigh, so the guard reuses the analysis's
+// own recognition instead of inventing a second runner catalog; a command
+// the marker clears still faces every registry gate below. The effect kind
+// strings are the frozen flowsh effect-IR contract values (SchemaVersion
+// "effect-ir/v2"). An analysis error fails CLOSED — the same convention the
+// registry applies to the shell judge — the command is refused.
+//
+// The guard deliberately does NOT treat ProcSpawn/CodeExec as write intent:
+// those are the spawn/exec dimension, owned by the registry's criteria
+// (C5/C6) and the judge, and the guard only tightens the write dimension.
+func verifierShellWriteIntent(ctx context.Context, name string, input json.RawMessage) (detail string, refuse bool) {
+	analysis, err := sdktools.AnalyzeShellCommandForJudge(ctx, name, input)
+	if err != nil {
+		return fmt.Sprintf("the deterministic shell analysis failed: %v — failing closed", err), true
+	}
+	if analysis.Digest.WorkspaceScopedVerification {
+		return "", false
+	}
+	var evidence []string
+	for _, e := range analysis.Digest.Effects {
+		switch e.Kind {
+		case "FSWrite":
+			evidence = append(evidence, shellEffectIntentEvidence("file write", e))
+		case "FSMeta":
+			// The "." target rides on every command (the working-directory
+			// probe); anything beyond it — or an unresolvable target — is a
+			// metadata mutation.
+			if e.Arbitrary || shellEffectHasBeyondCwdTarget(e) {
+				evidence = append(evidence, shellEffectIntentEvidence("filesystem metadata change", e))
+			}
+		}
+	}
+	if len(evidence) == 0 {
+		return "", false
+	}
+	return strings.Join(evidence, "; "), true
+}
+
+// shellEffectIntentEvidence renders one write-intent effect for the refusal
+// message: the intent label plus the effect's targets (or the unresolvable
+// marker).
+func shellEffectIntentEvidence(label string, e sdktools.ShellEffectDigest) string {
+	if e.Arbitrary {
+		return label + " with an unresolvable target"
+	}
+	if len(e.Targets) == 0 {
+		return label
+	}
+	return label + " → " + strings.Join(e.Targets, ", ")
+}
+
+// shellEffectHasBeyondCwdTarget reports whether an FSMeta effect's targets
+// include anything other than the universal "." working-directory probe.
+func shellEffectHasBeyondCwdTarget(e sdktools.ShellEffectDigest) bool {
+	for _, t := range e.Targets {
+		if t != "." {
+			return true
+		}
+	}
+	return false
+}
+
 // verifierUnitSink builds the ledger-bound unit sink for one verification
 // pass, scoped to the judged goal task. Nil without a task id (an in-memory
 // run has nothing to persist under); units.StoreFrom degrades a store without
@@ -1594,5 +2033,6 @@ func (o *Orchestrator) resolveGoalVerifier() func(ctx context.Context, gs *goal.
 // compile-time assertions that the wrappers satisfy their interfaces.
 var (
 	_ agent.ToolExecutor     = (*countingToolExec)(nil)
+	_ agent.ToolExecutor     = (*verificationReadonlyToolExec)(nil)
 	_ tools.VerificationSink = (*memVerificationSink)(nil)
 )

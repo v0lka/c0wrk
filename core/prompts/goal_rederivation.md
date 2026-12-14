@@ -28,6 +28,18 @@ The verifier has rejected earlier "met" claims for this goal (each entry names t
 
 {prior_rejections}
 
+### Unresolved Findings
+
+The structured findings behind those rejections — specific unmet expectations (id, the reference checked, what was wrong, what was expected). Instruct the delegated re-derivation to re-check every entry, and confirm nothing short of ALL of them closed:
+
+{unresolved_findings}
+
+### Change Scope (This Turn)
+
+The files this turn touched (git-observed changes plus traced mutation calls) — context for the delegation, never the ceiling of the re-derivation (a partial or empty scope is exactly why the fresh full re-run exists):
+
+{change_scope}
+
 ## How to Verify (Re-derivation)
 
 Your method is to delegate a FRESH, READ-ONLY execution of the goal's process and inspect its outcome. Work through these steps:
