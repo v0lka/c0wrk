@@ -144,7 +144,7 @@ func (s *SQLiteSessionStore) queryTaskIDs(ctx context.Context, tx *sql.Tx, sessi
 
 func (s *SQLiteSessionStore) exportMessages(ctx context.Context, tx *sql.Tx, sessionID string, snap *sessionexport.Snapshot) error {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, role, content, reasoning_content, tool_calls, metadata, created_at
+		SELECT id, role, content, reasoning_content, tool_calls, metadata, answer_id, created_at
 		FROM session_messages WHERE session_id = ?
 		ORDER BY created_at ASC, id ASC`, sessionID)
 	if err != nil {
@@ -158,7 +158,7 @@ func (s *SQLiteSessionStore) exportMessages(ctx context.Context, tx *sql.Tx, ses
 	for rows.Next() {
 		var m sessionexport.MessageRow
 		var reasoning, toolCalls, metadata sql.NullString
-		if err := rows.Scan(&m.SourceID, &m.Role, &m.Content, &reasoning, &toolCalls, &metadata, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.SourceID, &m.Role, &m.Content, &reasoning, &toolCalls, &metadata, &m.AnswerID, &m.CreatedAt); err != nil {
 			return fmt.Errorf("scan source message: %w", err)
 		}
 		if reasoning.Valid && reasoning.String != "" {

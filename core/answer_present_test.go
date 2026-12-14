@@ -18,7 +18,7 @@ import (
 // secondary assignments included — the struct is not comparable once it
 // carries the SecondaryCategories slice, so == no longer compiles.
 func answerPresentationEqual(got, want AnswerPresentation) bool {
-	if got.TaskID != want.TaskID || got.Category != want.Category || got.Status != want.Status ||
+	if got.AnswerID != want.AnswerID || got.Category != want.Category || got.Status != want.Status ||
 		got.HTML != want.HTML || got.Language != want.Language ||
 		got.InputTokens != want.InputTokens || got.OutputTokens != want.OutputTokens {
 		return false
@@ -626,7 +626,7 @@ func TestAnswerCategoryValid_Vocabulary(t *testing.T) {
 // TestGenerateAnswerPresentationWithCaller_RequestShape pins the request
 // the one-shot service call builds: the embedded prompt as the system
 // message, the answer text wrapped in the untrusted-content boundary as
-// DATA, the oneshot service policy pins, and the parsed row (task id
+// DATA, the oneshot service policy pins, and the parsed row (answer id
 // stamped by the seam, tokens from the parsed response).
 func TestGenerateAnswerPresentationWithCaller_RequestShape(t *testing.T) {
 	mock := &mockLLMCaller{responses: []*llm.ChatResponse{{
@@ -636,13 +636,13 @@ func TestGenerateAnswerPresentationWithCaller_RequestShape(t *testing.T) {
 
 	got, err := generateAnswerPresentationWithCaller(
 		context.Background(), mock, newServiceMetrics(), "test-model", nil, slog.New(slog.DiscardHandler),
-		AnswerPresentInput{TaskID: "task-1", AnswerText: "the answer text"},
+		AnswerPresentInput{AnswerID: "task-1", AnswerText: "the answer text"},
 	)
 	if err != nil {
 		t.Fatalf("generateAnswerPresentationWithCaller() error = %v", err)
 	}
 	want := AnswerPresentation{
-		TaskID: "task-1", Category: AnswerCategoryComparison, Status: AnswerStatusGenerated,
+		AnswerID: "task-1", Category: AnswerCategoryComparison, Status: AnswerStatusGenerated,
 		HTML: "<div>ok</div>", Language: "en", InputTokens: 11, OutputTokens: 7,
 	}
 	if !answerPresentationEqual(got, want) {
@@ -692,7 +692,7 @@ func TestGenerateAnswerPresentationWithCaller_LintViolationRetriesThenDeclines(t
 
 	got, err := generateAnswerPresentationWithCaller(
 		context.Background(), mock, newServiceMetrics(), "m", nil, slog.New(slog.DiscardHandler),
-		AnswerPresentInput{TaskID: "task-2", AnswerText: "answer"},
+		AnswerPresentInput{AnswerID: "task-2", AnswerText: "answer"},
 	)
 	if err != nil {
 		t.Fatalf("error = %v, want nil (the second attempt declines)", err)
@@ -727,19 +727,19 @@ func TestGenerateAnswerPresentationWithCaller_LintViolationRetriesThenDeclines(t
 // TestGenerateAnswerPresentationWithCaller_FailSafeFallback pins the
 // fail-safe contract: a model that never produces a parseable response rides
 // the nudge loop to exhaustion and resolves to the typed fail-safe DECLINED
-// presentation — no error, no fragment, the task id still stamped.
+// presentation — no error, no fragment, the answer id still stamped.
 func TestGenerateAnswerPresentationWithCaller_FailSafeFallback(t *testing.T) {
 	mock := &mockLLMCaller{responses: []*llm.ChatResponse{answerPresentResp("total garbage")}}
 
 	got, err := generateAnswerPresentationWithCaller(
 		context.Background(), mock, newServiceMetrics(), "m", nil, slog.New(slog.DiscardHandler),
-		AnswerPresentInput{TaskID: "task-3", AnswerText: "answer"},
+		AnswerPresentInput{AnswerID: "task-3", AnswerText: "answer"},
 	)
 	if err != nil {
 		t.Fatalf("error = %v, want nil (fail-safe fallback to the decline)", err)
 	}
 	want := AnswerPresentation{
-		TaskID: "task-3", Category: AnswerCategoryProse, Status: AnswerStatusDeclined,
+		AnswerID: "task-3", Category: AnswerCategoryProse, Status: AnswerStatusDeclined,
 	}
 	if !answerPresentationEqual(got, want) {
 		t.Errorf("presentation = %+v, want %+v", got, want)

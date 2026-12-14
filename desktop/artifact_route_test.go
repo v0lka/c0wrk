@@ -20,9 +20,9 @@ import (
 // palettes and frontend/src/index.css.
 
 // artifactTestFragment is the injected fragment source serving one fixed
-// row: the "probe" task id.
-func artifactTestFragment(_ context.Context, taskID string) (string, bool) {
-	if taskID == "probe-task" {
+// row: the "probe" answer id.
+func artifactTestFragment(_ context.Context, answerID string) (string, bool) {
+	if answerID == "probe-task" {
 		return `<p class="x">probe fragment</p>`, true
 	}
 	return "", false
@@ -85,7 +85,7 @@ func TestArtifactRoute_CSPMetaDuplicate(t *testing.T) {
 	if styleIdx := strings.Index(body, "<style>"); styleIdx >= 0 && styleIdx < metaIdx {
 		t.Error("the CSP meta must precede the wrapper's <style>")
 	}
-	for _, script := range []string{artifactZoomBootstrap, artifactBridgeScript} {
+	for _, script := range []string{artifactBridgeScript} {
 		if scriptIdx := strings.Index(body, script); scriptIdx >= 0 && scriptIdx < metaIdx {
 			t.Error("the CSP meta must precede the wrapper's scripts")
 		}
@@ -93,7 +93,7 @@ func TestArtifactRoute_CSPMetaDuplicate(t *testing.T) {
 }
 
 // TestArtifactRoute_UnknownIDAndShapes_404 pins the not-found contract: an
-// unknown task id, the empty id, nested paths, path-shaped or non-slug ids,
+// unknown answer id, the empty id, nested paths, path-shaped or non-slug ids,
 // and paths outside the route prefix all answer 404.
 func TestArtifactRoute_UnknownIDAndShapes_404(t *testing.T) {
 	handler := ArtifactRoute(artifactTestFragment, "", nil)
@@ -207,11 +207,11 @@ func TestArtifactRoute_DeterministicComposition(t *testing.T) {
 	if first != second {
 		t.Error("identical requests must compose byte-identical documents")
 	}
-	// The zoom is NOT a server-side composition input — the bootstrap reads
-	// it from the frame's own query, so the document stays identical.
+	// No zoom compensation exists (ADR-156): a legacy ?zoom= query is ignored
+	// and the document stays identical.
 	zoomed := getArtifact(t, handler, csp.ArtifactRoutePrefix+"probe-task?zoom=125").Body.String()
 	if zoomed != first {
-		t.Error("the zoom query parameter must not change the composed document (the bootstrap reads it client-side)")
+		t.Error("the zoom query parameter must not change the composed document (no in-frame zoom)")
 	}
 	// The utility kit rides the fixed head verbatim: exactly once, inside the
 	// wrapper's single <style>, closing the cascade (palette → theme →
@@ -223,7 +223,7 @@ func TestArtifactRoute_DeterministicComposition(t *testing.T) {
 	baseIdx := strings.Index(first, artifactBaseCSS)
 	kitIdx := strings.Index(first, artifactUtilityCSS)
 	styleEndIdx := strings.Index(first, "</style>")
-	scriptIdx := strings.Index(first, artifactZoomBootstrap)
+	scriptIdx := strings.Index(first, artifactBridgeScript)
 	if aliasIdx < 0 || baseIdx < 0 || kitIdx < 0 || styleEndIdx < 0 || scriptIdx < 0 {
 		t.Fatalf("style cascade markers missing: alias=%d base=%d kit=%d styleEnd=%d script=%d", aliasIdx, baseIdx, kitIdx, styleEndIdx, scriptIdx)
 	}
@@ -232,17 +232,19 @@ func TestArtifactRoute_DeterministicComposition(t *testing.T) {
 	}
 }
 
-// TestArtifactRoute_WrapperScriptContracts pins the two fixed scripts'
-// observable contracts: the zoom bootstrap's query read and UI-Scale bounds,
-// the bridge's clamped height protocol and parent posting.
+// TestArtifactRoute_WrapperScriptContracts pins the fixed wrapper script's
+// observable contract: the bridge's clamped height protocol and parent
+// posting. There is NO zoom bootstrap — the app-level CSS zoom propagates
+// into the iframe on both engines (a second in-frame zoom double-applied it
+// and inflated the artifact's text).
 func TestArtifactRoute_WrapperScriptContracts(t *testing.T) {
 	handler := ArtifactRoute(artifactTestFragment, "", nil)
 	body := getArtifact(t, handler, csp.ArtifactRoutePrefix+"probe-task").Body.String()
 
+	if strings.Contains(body, "document.documentElement.style.zoom") {
+		t.Error("wrapper must not apply a second zoom (the app-level zoom already crosses the iframe boundary)")
+	}
 	for _, want := range []string{
-		"URLSearchParams(window.location.search).get('zoom')",
-		"n >= 50 && n <= 200",                 // the UI-Scale bounds guard
-		"document.documentElement.style.zoom", // mirrors applyScaleToDocument
 		"{ v: 1, type: 'height', px: height }",
 		"Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.ceil(height)))",
 		"var MIN_HEIGHT = 64, MAX_HEIGHT = 2000", // the protocol's clamp
@@ -251,6 +253,30 @@ func TestArtifactRoute_WrapperScriptContracts(t *testing.T) {
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("wrapper script missing %q", want)
+		}
+	}
+}
+
+func TestArtifactRoute_ResponsiveLayout(t *testing.T) {
+	handler := ArtifactRoute(artifactTestFragment, "", nil)
+	body := getArtifact(t, handler, csp.ArtifactRoutePrefix+"probe-task").Body.String()
+	for _, want := range []string{
+		`<meta name="viewport" content="width=device-width, initial-scale=1">`,
+		`max-width:var(--artifact-visible-width,100%)`,
+		`viewport.scale === 1 ? Math.floor(viewport.width) : 0`,
+		`width > 0 && width < root.clientWidth`,
+		`root.style.setProperty('--artifact-visible-width', width + 'px')`,
+		`root.style.removeProperty('--artifact-visible-width')`,
+		`viewport.addEventListener('resize', schedule)`,
+		`body{margin:0;padding:clamp(10px,4%,24px);overflow-wrap:anywhere;`,
+		`.grid{grid-template-columns:minmax(0,1fr)!important}`,
+		`.glance{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,105px),1fr));`,
+		`.glance .stat .label{display:block;`,
+		`.glance .stat .val{display:block;`,
+		`table{display:block;max-width:100%;overflow-x:auto}`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("wrapper missing responsive layout rule %q", want)
 		}
 	}
 }
@@ -291,6 +317,51 @@ func TestArtifactPalettesMatchFrontendTokens(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestArtifactRootFontSizeMatchesFrontend pins the wrapper's document root
+// font-size against frontend/src/index.css's html rule. The artifact frame
+// is a standalone document whose rem-based kit resolves against its OWN
+// root, so a root drift (the wrapper pinning 14px while the app moves its
+// html root elsewhere) rescales every rem in the frame while the chat prose
+// stays put — the kit's prose-sm scale is only equal to the chat's at the
+// same root, and this test is the guard for that duplication.
+func TestArtifactRootFontSizeMatchesFrontend(t *testing.T) {
+	cssBytes, err := os.ReadFile(filepath.Join("..", "frontend", "src", "index.css"))
+	if err != nil {
+		t.Fatalf("read frontend root styles: %v", err)
+	}
+	// Comments are stripped first: index.css's prose mentions `html {` inside
+	// comments, and a naive first-match would parse the wrong block.
+	noComments := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(cssBytes), "")
+	want := firstHTMLRuleFontSize(t, noComments, "frontend/src/index.css")
+	got := firstHTMLRuleFontSize(t, artifactBaseCSS, "artifactBaseCSS")
+	if got != want {
+		t.Errorf("artifact root font-size = %s, frontend html root declares %s (drift!)", got, want)
+	}
+}
+
+// firstHTMLRuleFontSize extracts the font-size declaration of the first
+// top-level `html { … }` rule — the root font-size carrier in both the app
+// stylesheet and the artifact wrapper's base CSS. The declaration may end
+// with either `;` (the app's formatted CSS) or `}` (the wrapper's minified
+// form), so both terminate the value.
+func firstHTMLRuleFontSize(t *testing.T, css, source string) string {
+	t.Helper()
+	loc := regexp.MustCompile(`(?s)\bhtml\s*\{`).FindStringIndex(css)
+	if loc == nil {
+		t.Fatalf("%s declares no top-level html rule", source)
+	}
+	rule := css[loc[1]:]
+	end := strings.Index(rule, "}")
+	if end < 0 {
+		t.Fatalf("%s: the html rule is unterminated", source)
+	}
+	m := regexp.MustCompile(`font-size\s*:\s*([^;{}]+)[;}]`).FindStringSubmatch(rule[:end+1])
+	if m == nil {
+		t.Fatalf("%s: the html rule declares no font-size", source)
+	}
+	return strings.TrimSpace(m[1])
 }
 
 // cssBlockTokens extracts the --color-* custom-property declarations of one

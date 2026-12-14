@@ -84,8 +84,16 @@ type MessageReceivedData struct {
 
 // TaskCompleteData is the payload for "task_complete" events.
 type TaskCompleteData struct {
-	SessionID       string                  `json:"session_id"`
-	Output          string                  `json:"output"`
+	SessionID string `json:"session_id"`
+	Output    string `json:"output"`
+	// AnswerID is the completion's durable final-answer identity (ADR-156):
+	// continuations reuse one task row, so the per-answer id (not the task
+	// id) is what the presentation layer keys on. Rides to the persisted
+	// assistant row and the live renderer.
+	AnswerID string `json:"answer_id,omitempty"`
+	// TaskID is the task row the completion settled (informational; the
+	// continuation chain reuses one task id).
+	TaskID          string                  `json:"task_id,omitempty"`
 	RoutingDecision *router.RoutingDecision `json:"routing_decision"`
 	Plan            *conductor.Plan         `json:"plan,omitempty"`
 	Reflections     []conductor.Reflection  `json:"reflections,omitempty"`
@@ -108,10 +116,10 @@ type PromptSuggestionsData struct {
 }
 
 // AnswerPresentationData carries the FULL persisted presentation row
-// (ADR-154): the event is the notification, never the render source — the
-// frontend refetches through GetAnswerPresentation instead of applying the
-// payload. Presentation is nil only for a malformed emission; every real
-// emission follows a successful save.
+// (ADR-154, amended by ADR-156): the event is the notification, never the
+// render source — the frontend refetches through GetAnswerPresentations
+// instead of applying the payload. Presentation is nil only for a malformed
+// emission; every real emission follows a successful save.
 type AnswerPresentationData struct {
 	SessionID    string                    `json:"session_id"`
 	Presentation *AnswerPresentationRecord `json:"presentation"`

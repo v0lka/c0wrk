@@ -87,6 +87,9 @@ export interface ChatMessage {
   readonly role: string
   readonly content: string
   readonly metadata: number[]
+  /** Durable final-answer identity (ADR-156) stamped on a task's final
+   *  assistant row; absent on every other row. */
+  readonly answer_id?: string
   readonly created_at: string
 }
 

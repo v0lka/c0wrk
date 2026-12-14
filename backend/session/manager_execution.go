@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core"
@@ -2731,16 +2732,26 @@ func (m *Manager) markZeroProgressResume(sessionID string, goalResumed bool, res
 // specs/domains/session-lifecycle.md.
 func (m *Manager) emitTaskComplete(sessionID string, result *core.HandleResult, plan *conductor.Plan) {
 	success, completion := taskCompletionInfo(result)
+	// The completion's durable ANSWER identity (ADR-156): a session's
+	// continuations reuse one task row but each produces its own final
+	// answer, so the answer — not the task — is the unit the presentation
+	// layer keys on. The id rides the event to the persisted assistant row
+	// (and to the live renderer) so every final answer stays individually
+	// addressable across restarts.
 	data := TaskCompleteData{
 		SessionID:  sessionID,
 		Success:    success,
 		Completion: completion,
+		AnswerID:   uuid.NewString(),
 	}
 	if result != nil {
 		data.Output = result.Output
 		data.RoutingDecision = result.RoutingDecision
 		data.Plan = result.Plan
 		data.Reflections = result.Reflections
+		if pbb, ok := result.Blackboard.(core.PersistableBlackboard); ok {
+			data.TaskID = pbb.TaskID()
+		}
 	}
 	if plan != nil {
 		data.Plan = plan
@@ -2754,15 +2765,6 @@ func (m *Manager) emitTaskComplete(sessionID string, result *core.HandleResult, 
 	// string but finished nothing, so they never trigger.
 	if promptSuggestOutcomeTriggers(result) {
 		m.maybeSpawnPromptSuggestions(sessionID, result)
-	}
-
-	// Answer presentation (ADR-154): one fail-open reformatting pass after a
-	// full or partial finish, on its own tracked background goroutine. The
-	// outcome gate reads the same TYPED status with the same Cancelled/
-	// Paused exclusion; the deterministic pre-gate and the effective feature
-	// gate are checked inside the spawn (a skip costs zero LLM calls).
-	if answerPresentOutcomeTriggers(result) {
-		m.maybeSpawnAnswerPresentation(sessionID, result)
 	}
 
 	// A successful completion is final — never offer a resume: warn if the

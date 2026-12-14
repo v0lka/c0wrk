@@ -458,6 +458,49 @@ describe('SettingsModal General tab: session statistics display toggle', () => {
   })
 })
 
+describe('SettingsModal General tab: answer presentation experimental marker', () => {
+  it('hides the Answer Presentation block while the experimental switch is off', async () => {
+    // The block is an experimental surface: with the master switch off it
+    // must not render anywhere on the General tab, flask included.
+    useExperimentalStore.setState({ enabled: false, loaded: true })
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    const headers = Array.from(document.body.querySelectorAll('span'))
+    expect(headers.find((s) => s.textContent === 'Answer Presentation')).toBeUndefined()
+  })
+
+  it('marks the Answer Presentation title with the experimental flask superscript', async () => {
+    // Gate on: the block renders (the own gate defaults off; the config
+    // mock carries no answer_presentation block, which reads as off).
+    useExperimentalStore.setState({ enabled: true, loaded: true })
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    const headers = Array.from(document.body.querySelectorAll('span'))
+    const header = headers.find((s) => s.textContent === 'Answer Presentation')
+    expect(header).toBeDefined()
+    // The experimental-surface marker: the header row carries the flask glyph
+    // next to the title (the block is gated on the master switch above). It
+    // is a superscript annotation — small, raised, theme green — not a
+    // block icon.
+    const flask = header!.parentElement!.querySelector('svg.lucide-flask-conical')
+    expect(flask).not.toBeNull()
+    expect(flask!.getAttribute('class')).toContain('text-success')
+    expect(flask!.getAttribute('class')).toContain('h-3 w-3')
+    expect(flask!.getAttribute('class')).toContain('self-start')
+    // The block's own leading icon stays the Presentation glyph — only the
+    // trailing marker is the flask.
+    expect(header!.previousElementSibling!.getAttribute('class')).toContain('h-4 w-4')
+  })
+})
+
 describe('SettingsModal General tab: web access experimental gate', () => {
   it('hides the Web Access block entirely while the experimental switch is off', async () => {
     // The block is an experimental surface (as well as a desktop-only one):

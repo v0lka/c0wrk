@@ -1,14 +1,17 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/v0lka/c0wrk/backend"
+	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core/savedialog"
 	"github.com/v0lka/fl1nt/safeio"
 )
@@ -142,6 +145,69 @@ func (a *App) SaveAnswerArtifactExport(format, content string) (string, error) {
 
 	// Remember the directory so the next native dialog opens where the user
 	// last worked (the same UX memory SaveMessageAsMarkdown maintains).
+	backend.RememberDialogDirectory(a.agentDir(), filepath.Dir(path), a.log())
+	return path, nil
+}
+
+// SaveAnswerArtifactHTML opens a native save-file dialog for one final
+// answer's composed HTML artifact — OUR wrapper (theme, kit, postMessage
+// bridge) plus the lint-verified fragment, exactly the document the artifact
+// route serves — and writes it as a standalone .html file. The composition
+// runs here (desktop owns it) with the ACTIVE theme so the saved file opens
+// in a browser with the same look. Returns the written path, or "" on cancel
+// (the SaveMessageAsMarkdown contract).
+func (a *App) SaveAnswerArtifactHTML(answerID, themeID string) (string, error) {
+	if a.wailsCtx() == nil {
+		return "", errors.New("SaveAnswerArtifactHTML: application context is not initialized")
+	}
+	answerID = strings.TrimSpace(answerID)
+	if answerID == "" {
+		return "", errors.New("SaveAnswerArtifactHTML: answer id is required")
+	}
+	lookup := backend.AnswerArtifactFragmentLookup(a.FrontendAPI)
+	fragment, found := lookup(context.Background(), answerID)
+	if !found {
+		return "", errors.New("SaveAnswerArtifactHTML: the artifact was not found")
+	}
+	themeCSS, kind := backend.ArtifactThemeCSS(config.ThemesDir(a.agentDir()), themeID)
+	content := composeArtifactDocument(fragment, themeCSS, kind)
+
+	ext, err := savedialog.ArtifactExtension("html")
+	if err != nil {
+		return "", err
+	}
+	options := wailsRuntime.SaveDialogOptions{
+		Title:           "Save Answer Artifact",
+		DefaultFilename: "answer" + ext,
+		Filters: []wailsRuntime.FileFilter{
+			{DisplayName: "HTML (*" + ext + ")", Pattern: "*" + ext},
+		},
+	}
+	if dir := savedialog.PickSaveDialogDir(a.ActiveProjectDir(), backend.LoadDialogState(a.agentDir()).LastDirectory); dir != "" {
+		options.DefaultDirectory = dir
+	}
+	path, err := wailsRuntime.SaveFileDialog(a.wailsCtx(), options)
+	if err != nil {
+		return "", fmt.Errorf("save dialog failed: %w", err)
+	}
+	if path == "" {
+		return "", nil
+	}
+	path, err = savedialog.ResolveArtifactWritePath(path, ext)
+	if err != nil {
+		return "", err
+	}
+	f, err := safeio.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return "", fmt.Errorf("failed to write artifact html file: %w", err)
+	}
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		return "", fmt.Errorf("failed to write artifact html file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("failed to write artifact html file: %w", err)
+	}
 	backend.RememberDialogDirectory(a.agentDir(), filepath.Dir(path), a.log())
 	return path, nil
 }

@@ -183,7 +183,13 @@ type MessageRow struct {
 	ReasoningContent *string         `json:"reasoning_content,omitempty"`
 	ToolCalls        json.RawMessage `json:"tool_calls,omitempty"`
 	Metadata         json.RawMessage `json:"metadata"`
-	CreatedAt        string          `json:"created_at"`
+	// AnswerID marks a message that is a task's final answer (ADR-156). An
+	// archive carries the source's value so an import knows which rows were
+	// final answers; the importer mints fresh ids (answer ids are globally
+	// unique and the artifact route resolves a presentation by answer id
+	// alone). Older archives omit it.
+	AnswerID  string `json:"answer_id,omitempty"`
+	CreatedAt string `json:"created_at"`
 }
 
 // TaskRow is the tasks row minus identity; Status travels verbatim and is

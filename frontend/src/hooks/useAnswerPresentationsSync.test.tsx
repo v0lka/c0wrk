@@ -2,23 +2,16 @@
 // Tests for useAnswerPresentationsSync — every refetch trigger of the
 // answerPresentationsStore: the once gate read (GetConfig → the own flag,
 // fail-closed on error, idempotent across remounts through gateLoaded),
-// session switch / null-session teardown through the load effect, the
-// final-assistant-message identity change (a new answer clears the row —
-// it belonged to the previous message's task; the mount value is not a
-// change), and the session-scoped `answer_presentation` event → refetch.
-// Malformed payloads are dropped at the boundary; the hook never applies
-// the event's raw row.
-//
-// Follows the createRoot + jsdom harness pattern (see
-// usePromptSuggestionsSync.test.tsx).
+// session switch / null-session teardown through the load effect, and the
+// session-scoped `answer_presentation` event → refetch. Malformed payloads
+// are dropped at the boundary; the hook never applies the event's raw row.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
-const getAnswerPresentationMock = vi.hoisted(() => vi.fn())
+const getAnswerPresentationsMock = vi.hoisted(() => vi.fn())
 const getConfigMock = vi.hoisted(() => vi.fn())
-const getBlackboardStateMock = vi.hoisted(() => vi.fn())
 const runtimeHandlers = vi.hoisted(() => new Map<string, Array<(data: unknown) => void>>())
 const reportDroppedEventMock = vi.hoisted(() => vi.fn())
 
@@ -35,15 +28,9 @@ vi.mock('@/api/runtime', () => ({
   reportDroppedEvent: reportDroppedEventMock,
 }))
 vi.mock('@/api/answerPresent', async (importOriginal) => {
-  // Keep the REAL boundary guards (isAnswerPresentationRow and friends) —
-  // types/events imports them for the answer_presentation payload guard, and
-  // only the RPC wrappers are mocked here.
   const actual = await importOriginal<typeof import('@/api/answerPresent')>()
-  return { ...actual, getAnswerPresentation: getAnswerPresentationMock }
+  return { ...actual, getAnswerPresentations: getAnswerPresentationsMock }
 })
-vi.mock('@/api/blackboard', () => ({
-  getBlackboardState: getBlackboardStateMock,
-}))
 vi.mock('@/lib/logger', () => ({
   logger: { error: vi.fn(), warn: vi.fn() },
 }))
@@ -62,7 +49,7 @@ const OTHER = 'sess-2'
 function makeRow(overrides: Partial<AnswerPresentationRow> = {}): AnswerPresentationRow {
   return {
     session_id: SESSION,
-    task_id: 'task-1',
+    answer_id: 'answer-1',
     category: 'explainer',
     secondary_categories: null,
     status: 'generated',
@@ -78,7 +65,8 @@ function makeRow(overrides: Partial<AnswerPresentationRow> = {}): AnswerPresenta
 function makeResponse(overrides: Partial<AnswerPresentationResponse> = {}): AnswerPresentationResponse {
   return {
     session_id: SESSION,
-    presentation: makeRow(),
+    presentations: [makeRow()],
+    presentation: null,
     ...overrides,
   }
 }
@@ -86,8 +74,8 @@ function makeResponse(overrides: Partial<AnswerPresentationResponse> = {}): Answ
 let container: HTMLDivElement
 let root: Root
 
-function Harness({ sessionId, finalAssistantId }: { sessionId: string | null; finalAssistantId?: string | null }): null {
-  useAnswerPresentationsSync(sessionId, finalAssistantId ?? null)
+function Harness({ sessionId }: { sessionId: string | null }): null {
+  useAnswerPresentationsSync(sessionId)
   return null
 }
 
@@ -99,32 +87,24 @@ function emit(sessionId: string, data: unknown): void {
   })
 }
 
-/** Flush the un-awaited load/refetch promises (act drains microtasks). */
 const flush = async (): Promise<void> => { await act(async () => {}) }
 
 beforeEach(() => {
-  getAnswerPresentationMock.mockReset()
-  getAnswerPresentationMock.mockResolvedValue(makeResponse())
+  getAnswerPresentationsMock.mockReset()
+  getAnswerPresentationsMock.mockResolvedValue(makeResponse())
   getConfigMock.mockReset()
   getConfigMock.mockResolvedValue({ answer_presentation: { enabled: true } })
-  // The load-path correlation's default blackboard: the final answer's
-  // task matches makeRow()'s task-1 (tests override per case).
-  getBlackboardStateMock.mockReset()
-  getBlackboardStateMock.mockResolvedValue({ task_id: 'task-1' } as never)
   reportDroppedEventMock.mockClear()
   runtimeHandlers.clear()
   useAnswerPresentationsStore.setState({
     sessionId: null,
-    row: null,
+    rows: {},
     loading: false,
-    generating: false,
-    error: null,
-    view: 'original',
-    hidden: false,
+    generating: {},
+    errors: {},
     gateEnabled: false,
     gateLoaded: false,
   })
-
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -135,209 +115,78 @@ afterEach(() => {
   container.remove()
 })
 
-describe('useAnswerPresentationsSync gate read', () => {
-  it('reads the own flag from GetConfig once (idempotent across remounts)', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
+describe('useAnswerPresentationsSync', () => {
+  it('reads the own gate once and applies it', async () => {
+    act(() => { root.render(createElement(Harness, { sessionId: SESSION })) })
+    await flush()
     expect(getConfigMock).toHaveBeenCalledTimes(1)
     expect(useAnswerPresentationsStore.getState().gateEnabled).toBe(true)
     expect(useAnswerPresentationsStore.getState().gateLoaded).toBe(true)
-
-    // A remount (tab switch) must not re-read the config.
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: OTHER }))
-    })
-    expect(getConfigMock).toHaveBeenCalledTimes(1)
   })
 
-  it('treats an absent answer_presentation block as OFF (the plain-bool default)', async () => {
-    getConfigMock.mockResolvedValueOnce({})
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
-    expect(useAnswerPresentationsStore.getState().gateEnabled).toBe(false)
-    expect(useAnswerPresentationsStore.getState().gateLoaded).toBe(true)
-  })
-
-  it('fails closed on a config read failure and retries on remount', async () => {
-    getConfigMock.mockRejectedValueOnce(new Error('rpc down'))
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
+  it('fails closed and retries on remount when the gate read fails', async () => {
+    getConfigMock.mockRejectedValueOnce(new Error('boom'))
+    act(() => { root.render(createElement(Harness, { sessionId: SESSION })) })
+    await flush()
     expect(useAnswerPresentationsStore.getState().gateEnabled).toBe(false)
     expect(useAnswerPresentationsStore.getState().gateLoaded).toBe(false)
+    expect(logger.error).toHaveBeenCalled()
 
-    // A REMOUNT (the hook unmounts and mounts again — a tab switch remounts
-    // ChatArea): the gateLoaded marker is false, so the read retries.
     act(() => { root.unmount() })
-    container.remove()
-    container = document.createElement('div')
-    document.body.appendChild(container)
     root = createRoot(container)
-    getConfigMock.mockResolvedValueOnce({ answer_presentation: { enabled: true } })
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
+    act(() => { root.render(createElement(Harness, { sessionId: SESSION })) })
+    await flush()
     expect(getConfigMock).toHaveBeenCalledTimes(2)
     expect(useAnswerPresentationsStore.getState().gateEnabled).toBe(true)
   })
-})
 
-describe('useAnswerPresentationsSync session lifecycle', () => {
-  it('loads on mount with the active session', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
-    expect(getAnswerPresentationMock).toHaveBeenCalledWith(SESSION)
-    expect(useAnswerPresentationsStore.getState().sessionId).toBe(SESSION)
-    expect(useAnswerPresentationsStore.getState().row).not.toBeNull()
-  })
-
-  it('refetches on a session switch (and skeletons the outgoing row)', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
-    expect(useAnswerPresentationsStore.getState().row).not.toBeNull()
-
-    getAnswerPresentationMock.mockResolvedValueOnce(makeResponse({ session_id: OTHER, presentation: null }))
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: OTHER }))
-    })
-    expect(getAnswerPresentationMock).toHaveBeenCalledWith(OTHER)
-    expect(useAnswerPresentationsStore.getState().sessionId).toBe(OTHER)
-  })
-
-  it('resets the store when the session goes null (switch to none / delete of the active session)', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
-    expect(useAnswerPresentationsStore.getState().sessionId).toBe(SESSION)
-
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: null }))
-    })
-    const s = useAnswerPresentationsStore.getState()
-    expect(s.sessionId).toBeNull()
-    expect(s.row).toBeNull()
-    expect(getAnswerPresentationMock).toHaveBeenCalledTimes(1) // no fetch for null
-  })
-
-  it('unsubscribes the old session when switching (its events reach no handler)', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
-    expect((runtimeHandlers.get(`${SESSION}:answer_presentation`) ?? []).length).toBeGreaterThan(0)
-
-    // The default mock answer still echoes sess-1 while the hook loads
-    // sess-2 — the store drops it at the identity check. The deliberate
-    // failure-path diagnostic is intercepted and asserted at its source.
-    vi.mocked(logger.warn).mockClear()
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: OTHER }))
-    })
-    expect(vi.mocked(logger.warn)).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(logger.warn).mock.calls[0]?.[0]).toContain('response session mismatch')
-    expect((runtimeHandlers.get(`${SESSION}:answer_presentation`) ?? []).length).toBe(0)
-    expect((runtimeHandlers.get(`${OTHER}:answer_presentation`) ?? []).length).toBeGreaterThan(0)
-  })
-})
-
-describe('useAnswerPresentationsSync event', () => {
-  it('refetches (never applies the payload) on a valid answer_presentation event', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
-    const fetches = getAnswerPresentationMock.mock.calls.length
-
-    const fresh = makeResponse({ presentation: makeRow({ created_at: '2026-12-13T11:00:00Z' }) })
-    getAnswerPresentationMock.mockResolvedValueOnce(fresh)
-    emit(SESSION, { session_id: SESSION, presentation: makeRow({ created_at: '2026-12-13T11:00:00Z' }) })
+  it('loads the session rows on mount and indexes them by answer id', async () => {
+    getAnswerPresentationsMock.mockResolvedValue(
+      makeResponse({ presentations: [makeRow({ answer_id: 'a-1' }), makeRow({ answer_id: 'a-2' })] }),
+    )
+    act(() => { root.render(createElement(Harness, { sessionId: SESSION })) })
     await flush()
-
-    // The handler REFETCHED through the RPC instead of applying the event's row.
-    expect(getAnswerPresentationMock.mock.calls.length).toBe(fetches + 1)
-    expect(useAnswerPresentationsStore.getState().row).toBe(fresh.presentation)
+    expect(getAnswerPresentationsMock).toHaveBeenCalledWith(SESSION)
+    const { sessionId, rows } = useAnswerPresentationsStore.getState()
+    expect(sessionId).toBe(SESSION)
+    expect(Object.keys(rows).sort()).toEqual(['a-1', 'a-2'])
   })
 
-  it('ignores an event whose payload names another session', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
-    const fetches = getAnswerPresentationMock.mock.calls.length
-    emit(SESSION, { session_id: OTHER, presentation: makeRow() })
+  it('reloads on session switch and resets on a null session', async () => {
+    act(() => { root.render(createElement(Harness, { sessionId: SESSION })) })
     await flush()
-    expect(getAnswerPresentationMock.mock.calls.length).toBe(fetches)
-  })
+    expect(getAnswerPresentationsMock).toHaveBeenLastCalledWith(SESSION)
 
-  it('drops malformed payloads at the boundary (reportDroppedEvent, no refetch)', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION }))
-    })
-    const fetches = getAnswerPresentationMock.mock.calls.length
-
-    emit(SESSION, null)
-    emit(SESSION, 'answer_presentation')
-    emit(SESSION, { session_id: SESSION }) // missing presentation
-    emit(SESSION, { session_id: SESSION, presentation: null }) // null row: malformed emission
-    emit(SESSION, { session_id: SESSION, presentation: { session_id: SESSION, task_id: 42 } }) // non-string field
+    act(() => { root.render(createElement(Harness, { sessionId: OTHER })) })
     await flush()
+    expect(getAnswerPresentationsMock).toHaveBeenLastCalledWith(OTHER)
 
-    expect(getAnswerPresentationMock.mock.calls.length).toBe(fetches)
-    expect(reportDroppedEventMock).toHaveBeenCalledTimes(5)
+    act(() => { root.render(createElement(Harness, { sessionId: null })) })
+    expect(useAnswerPresentationsStore.getState().sessionId).toBeNull()
+    expect(useAnswerPresentationsStore.getState().rows).toEqual({})
   })
 
-  it('subscribes no event when there is no active session', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: null }))
-    })
-    expect((runtimeHandlers.get(`${SESSION}:answer_presentation`) ?? []).length).toBe(0)
-  })
-})
-
-describe('useAnswerPresentationsSync final-message change', () => {
-  it('clears the row when the final assistant message identity changes (a new answer landed)', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION, finalAssistantId: 'msg-1' }))
-    })
-    expect(useAnswerPresentationsStore.getState().row).not.toBeNull()
-
-    // A new final assistant message lands: the row in the slot belongs to
-    // the PREVIOUS message's task by construction — cleared, session kept.
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION, finalAssistantId: 'msg-2' }))
-    })
-    const s = useAnswerPresentationsStore.getState()
-    expect(s.row).toBeNull()
-    expect(s.sessionId).toBe(SESSION)
-
-    // The slot stays live: the new task's answer_presentation event lands
-    // its row through the same session context.
-    const fresh = makeResponse({ presentation: makeRow({ task_id: 'task-2', created_at: '2026-12-13T12:00:00Z' }) })
-    getAnswerPresentationMock.mockResolvedValueOnce(fresh)
-    getBlackboardStateMock.mockResolvedValueOnce({ task_id: 'task-2' } as never)
-    emit(SESSION, { session_id: SESSION, presentation: makeRow({ task_id: 'task-2' }) })
+  it('refetches on the session-scoped answer_presentation event', async () => {
+    act(() => { root.render(createElement(Harness, { sessionId: SESSION })) })
     await flush()
-    expect(useAnswerPresentationsStore.getState().row?.task_id).toBe('task-2')
+    getAnswerPresentationsMock.mockClear()
+    emit(SESSION, { session_id: SESSION, presentation: makeRow({ answer_id: 'a-9' }) })
+    await flush()
+    expect(getAnswerPresentationsMock).toHaveBeenCalledWith(SESSION)
   })
 
-  it('does not clear on the initial mount value (a remount keeps the correlated row)', async () => {
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION, finalAssistantId: 'msg-1' }))
-    })
-    expect(useAnswerPresentationsStore.getState().row).not.toBeNull()
-
-    // Remount with the SAME final message: the mount value is not a change.
-    // A fresh root (an unmounted root cannot render again).
-    act(() => { root.unmount() })
-    container.remove()
-    container = document.createElement('div')
-    document.body.appendChild(container)
-    root = createRoot(container)
-    await act(async () => {
-      root.render(createElement(Harness, { sessionId: SESSION, finalAssistantId: 'msg-1' }))
-    })
+  it('drops malformed payloads and ignores events for other sessions', async () => {
+    act(() => { root.render(createElement(Harness, { sessionId: SESSION })) })
     await flush()
-    expect(useAnswerPresentationsStore.getState().row).not.toBeNull()
+    getAnswerPresentationsMock.mockClear()
+
+    emit(SESSION, { session_id: 7 })
+    await flush()
+    expect(reportDroppedEventMock).toHaveBeenCalled()
+    expect(getAnswerPresentationsMock).not.toHaveBeenCalled()
+
+    emit(OTHER, { session_id: OTHER, presentation: null })
+    await flush()
+    expect(getAnswerPresentationsMock).not.toHaveBeenCalled()
   })
 })

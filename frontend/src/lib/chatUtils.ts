@@ -98,6 +98,12 @@ export function chatMessageToUI(msg: ChatMessage): ChatMessageUI {
       }
     } catch { metadata = undefined }
   }
+  // The durable answer id rides the message metadata so the presentation
+  // card can key on it after a reload (the live path stamps it from the
+  // task_complete event).
+  if (typeof msg.answer_id === 'string' && msg.answer_id !== '') {
+    metadata = { ...(metadata ?? {}), answer_id: msg.answer_id }
+  }
   const msgType = roleToType[msg.role as ChatRole] || 'assistant'
   const timestamp = msg.created_at ? new Date(msg.created_at).getTime() : 0
   const content = reconstructContent(msg.role, msg.content, metadata)

@@ -58,6 +58,17 @@ func (s *captureStore) SaveMessage(_ context.Context, msg ChatMessage) error {
 	s.messages = append(s.messages, msg)
 	return nil
 }
+func (s *captureStore) AnnotateLatestAssistantAnswerID(_ context.Context, sessionID, answerID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		if s.messages[i].SessionID == sessionID && s.messages[i].Role == "assistant" {
+			s.messages[i].AnswerID = answerID
+			return nil
+		}
+	}
+	return nil
+}
 func (s *captureStore) ReplaceStepTodoUpdate(_ context.Context, sessionID, stepID string, msg ChatMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -113,10 +124,10 @@ func (s *captureStore) SaveAnswerPresentation(_ context.Context, _ string, p cor
 	rec := newAnswerPresentationRecord("", p, time.Time{})
 	return rec, nil
 }
-func (s *captureStore) LoadLatestAnswerPresentation(_ context.Context, _ string) (*AnswerPresentationRecord, error) {
+func (s *captureStore) LoadAnswerPresentations(_ context.Context, _ string) ([]*AnswerPresentationRecord, error) {
 	return nil, nil
 }
-func (s *captureStore) LoadAnswerPresentationByTask(_ context.Context, _ string) (*AnswerPresentationRecord, error) {
+func (s *captureStore) LoadAnswerPresentationByAnswerID(_ context.Context, _ string) (*AnswerPresentationRecord, error) {
 	return nil, nil
 }
 func (s *captureStore) Close() error { return nil }
@@ -162,6 +173,43 @@ func TestEventPersister_DedupTaskCompleteAgainstAssistantDone(t *testing.T) {
 	}
 	if rows[0].Content != answer {
 		t.Errorf("expected persisted content %q, got %q", answer, rows[0].Content)
+	}
+}
+
+// TestEventPersister_TaskCompleteCarriesAnswerID pins the durable answer
+// identity (ADR-156): a task_complete that persists its own assistant row
+// stores the answer id on it, and the dedup path (the streamed row already
+// exists) stamps the id onto that row through the ordered annotation write.
+func TestEventPersister_TaskCompleteCarriesAnswerID(t *testing.T) {
+	store := &captureStore{}
+	p := NewEventPersister(store)
+
+	// Explicit-finish path: task_complete writes the assistant row itself.
+	p.Persist(Event{SessionID: "s1", Type: "task_complete", Data: TaskCompleteData{
+		Output: "explicit finish answer", Success: true, AnswerID: "answer-explicit",
+	}})
+	rows := store.assistantRows()
+	if len(rows) != 1 || rows[0].AnswerID != "answer-explicit" {
+		t.Fatalf("explicit-finish rows = %+v, want one row carrying answer-explicit", rows)
+	}
+
+	// Implicit-finish path: assistant_done writes the row, then task_complete
+	// dedups and annotates it with the answer id.
+	p.Persist(Event{SessionID: "s2", Type: "assistant_done", Data: AssistantDoneEventData{Content: "streamed answer"}})
+	p.Persist(Event{SessionID: "s2", Type: "task_complete", Data: TaskCompleteData{
+		Output: "streamed answer", Success: true, AnswerID: "answer-streamed",
+	}})
+	var s2Rows []ChatMessage
+	for _, m := range store.snapshot() {
+		if m.SessionID == "s2" && m.Role == "assistant" {
+			s2Rows = append(s2Rows, m)
+		}
+	}
+	if len(s2Rows) != 1 {
+		t.Fatalf("dedup rows = %d, want 1: %+v", len(s2Rows), s2Rows)
+	}
+	if s2Rows[0].AnswerID != "answer-streamed" {
+		t.Errorf("dedup row AnswerID = %q, want answer-streamed (annotated)", s2Rows[0].AnswerID)
 	}
 }
 

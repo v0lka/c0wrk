@@ -11,15 +11,15 @@ import (
 	"github.com/v0lka/c0wrk/core/csp"
 )
 
-// The deterministic artifact route (ADR-154, the T4 wave): the Wails asset
-// server falls back to assetserver.Options.Handler for GET requests that miss
-// the embedded static tree, and this file is that handler — it serves
-// /c0wrk-artifact/<task_id> as OUR fixed wrapper document with the
+// The deterministic artifact route (ADR-154, amended by ADR-156): the Wails
+// asset server falls back to assetserver.Options.Handler for GET requests
+// that miss the embedded static tree, and this file is that handler — it
+// serves /c0wrk-artifact/<answer_id> as OUR fixed wrapper document with the
 // lint-verified presentation fragment inserted verbatim. Composition model:
 // no string surgery over untrusted HTML — the wrapper head is entirely our
-// code (charset meta, CSP meta duplicate, the active theme's CSS variables,
-// the utility CSS kit, a zoom bootstrap from the query, the postMessage
-// bridge), and the fragment is appended unchanged between our <body> tags.
+// code (charset meta, viewport meta, CSP meta duplicate, the active theme's
+// CSS variables, the utility CSS kit, the postMessage bridge), and the
+// fragment is appended unchanged between our <body> tags.
 //
 // W1 (ADR-119): every top-level symbol here exists solely as the
 // assetserver.Options.Handler value wired in main.go — the Wails asset-server
@@ -30,23 +30,23 @@ import (
 //
 // See specs/domains/answer-presentation.md (Artifact Serving Model).
 
-// ArtifactFragmentFunc serves the lint-verified HTML fragment of one task's
+// ArtifactFragmentFunc serves the lint-verified HTML fragment of one answer's
 // presentation row. found=false covers every no-artifact outcome — an unknown
-// task id, a declined row, an empty fragment, or a store failure — the route
-// answers 404 and never 500 (the subsystem is fail-open end to end).
-type ArtifactFragmentFunc func(ctx context.Context, taskID string) (fragment string, found bool)
+// answer id, a declined row, an empty fragment, or a store failure — the
+// route answers 404 and never 500 (the subsystem is fail-open end to end).
+type ArtifactFragmentFunc func(ctx context.Context, answerID string) (fragment string, found bool)
 
-// artifactTaskIDMaxRunes caps the task id length: task ids are slug-like
+// artifactAnswerIDMaxRunes caps the answer id length: answer ids are slug-like
 // ([A-Za-z0-9_-]); anything path-shaped (dots, slashes, percent escapes
 // already decoded by net/http) or oversized is an unknown id → 404. The id
 // is only ever a SQLite lookup key, never a filesystem path. The zoom scale
-// is intentionally NOT parsed server-side: the fixed bootstrap script reads
-// the ?zoom= query parameter inside the frame and guards its own [50, 200]
-// UI-Scale bounds, so a hostile or malformed value collapses to 100
-// client-side with no server-side surface to abuse.
-const artifactTaskIDMaxRunes = 128
+// is NOT a parameter at all (ADR-156): the app-level CSS zoom propagates
+// into the iframe on both engines, so the document is identical at every
+// scale — the ?zoom= of older links is simply ignored (the document does
+// not read it).
+const artifactAnswerIDMaxRunes = 128
 
-// ArtifactRoute builds the /c0wrk-artifact/<task_id> handler for
+// ArtifactRoute builds the /c0wrk-artifact/<answer_id> handler for
 // assetserver.Options.Handler. fragment serves the presentation rows;
 // themesDir (~/.c0wrk/themes) resolves the active custom theme's CSS; log
 // receives the route's rare failure diagnostics.
@@ -65,12 +65,12 @@ func ArtifactRoute(fragment ArtifactFragmentFunc, themesDir string, log *slog.Lo
 			http.Error(w, "artifact route serves GET only", http.StatusMethodNotAllowed)
 			return
 		}
-		taskID, ok := artifactTaskIDFromPath(r.URL.Path)
+		answerID, ok := artifactAnswerIDFromPath(r.URL.Path)
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		html, found := fragment(r.Context(), taskID)
+		html, found := fragment(r.Context(), answerID)
 		if !found {
 			http.NotFound(w, r)
 			return
@@ -83,22 +83,22 @@ func ArtifactRoute(fragment ArtifactFragmentFunc, themesDir string, log *slog.Lo
 		// never outlive its fragment.
 		w.Header().Set("Cache-Control", "no-store")
 		if _, err := io.WriteString(w, doc); err != nil {
-			log.Debug("artifact route: failed to write the document", "task_id", taskID, "error", err)
+			log.Debug("artifact route: failed to write the document", "answer_id", answerID, "error", err)
 		}
 	})
 }
 
-// artifactTaskIDFromPath extracts the task id from
-// /c0wrk-artifact/<task_id>: exactly one non-empty segment under the route
+// artifactAnswerIDFromPath extracts the answer id from
+// /c0wrk-artifact/<answer_id>: exactly one non-empty segment under the route
 // prefix (csp.ArtifactRoutePrefix — the same constant that selects the
 // artifact CSP), matching the conservative slug charset, within the length
 // cap. Anything else is not a route we serve.
-func artifactTaskIDFromPath(path string) (string, bool) {
+func artifactAnswerIDFromPath(path string) (string, bool) {
 	rest, ok := strings.CutPrefix(path, csp.ArtifactRoutePrefix)
 	if !ok || rest == "" || strings.ContainsRune(rest, '/') {
 		return "", false
 	}
-	if len([]rune(rest)) > artifactTaskIDMaxRunes {
+	if len([]rune(rest)) > artifactAnswerIDMaxRunes {
 		return "", false
 	}
 	for _, r := range rest {
@@ -113,14 +113,12 @@ func artifactTaskIDFromPath(path string) (string, bool) {
 
 // composeArtifactDocument deterministically composes the artifact document:
 // our fixed head (charset, the CSP meta duplicate, the theme's CSS variables,
-// the zoom bootstrap, the postMessage bridge, the utility CSS kit) followed
-// by the fragment verbatim inside our body tags. Same inputs → byte-identical
-// document.
-// The zoom scale is deliberately NOT a composition input: the app-level CSS
-// zoom does not cross iframe boundaries, so the iframe src carries the scale
-// as a ?zoom=<percent> query parameter and the fixed bootstrap script reads
-// it from window.location.search at frame load — the served document is
-// identical at every zoom.
+// the postMessage bridge, the utility CSS kit) followed by the fragment
+// verbatim inside our body tags. Same inputs → byte-identical document.
+// No zoom compensation is composed in: the app-level CSS zoom on <html>
+// propagates into the iframe (both Blink and WebKit raise the child frame's
+// devicePixelRatio by the zoom factor), so the artifact renders at the same
+// size as the UI chrome at every scale without a second bootstrap zoom.
 //
 // Untrusted input reaches the composition through exactly two channels, both
 // pre-verified: themeCSS (backend.ArtifactThemeCSS output — the sanitizer's
@@ -139,6 +137,7 @@ func composeArtifactDocument(fragment, themeCSS, kind string) string {
 	var b strings.Builder
 	b.WriteString("<!DOCTYPE html>\n<html>\n<head>\n")
 	b.WriteString(`<meta charset="utf-8">` + "\n")
+	b.WriteString(`<meta name="viewport" content="width=device-width, initial-scale=1">` + "\n")
 	b.WriteString(`<meta http-equiv="Content-Security-Policy" content="` + csp.ArtifactPolicy() + `">` + "\n")
 	b.WriteString("<style>\n")
 	b.WriteString(palette)
@@ -153,7 +152,6 @@ func composeArtifactDocument(fragment, themeCSS, kind string) string {
 	b.WriteString("\n")
 	b.WriteString(artifactUtilityCSS)
 	b.WriteString("\n</style>\n")
-	b.WriteString(`<script>` + "\n" + artifactZoomBootstrap + "\n</script>\n")
 	b.WriteString(`<script>` + "\n" + artifactBridgeScript + "\n</script>\n")
 	b.WriteString("</head>\n<body>\n")
 	b.WriteString(fragment)
@@ -216,32 +214,45 @@ const artifactAliasCSS = `:root{--canvas:var(--color-background);--text:var(--co
 // never sees the original user prompt, ADR-154 D7), .callout-coral/
 // .surface-dark (fixed cream-coral and fixed-dark surfaces would fight the
 // active theme), and the EB Garamond display face (the wrapper stays on the
-// system stack; only the scale — sizes, line heights, margins — comes over).
-// The max-width 720px collapse reacts to the IFRAME's width, not the
-// window's, so grids collapse inside narrow frames.
-const artifactUtilityCSS = `/* Typography — the skill's scale on the wrapper's system stack. */
-body{line-height:1.55;-webkit-font-smoothing:antialiased}
+// system stack). The type scale is NOT the skill's display scale either: it
+// is the app's chat prose scale — @tailwindcss/typography's prose-sm (the
+// `prose prose-sm` classes the chat markdown renders through) resolved on
+// the 14px root pinned by artifactBaseCSS: body .875rem, h1 1.875rem, h2
+// 1.25rem, h3 1.125rem, h4 1rem — because the artifact must read at the
+// same size as the chat markdown it answers. Small-text and surface sizes
+// ride em/proportional px so the whole kit shrinks with that scale, and the
+// narrow-frame media query demotes each heading one prose-sm step (the
+// skill's original narrow pattern: its narrow h1 equaled its wide h2).
+// Layout rules follow the iframe width (specs/domains/answer-presentation.md).
+const artifactUtilityCSS = `/* Typography — the app's chat prose scale (@tailwindcss/typography
+   prose-sm on the 14px root): body .875rem, h1 1.875rem, h2 1.25rem,
+   h3 1.125rem, h4 1rem. The artifact must read at the same size as the
+   chat markdown it answers, so the rem values are the prose-sm rem values
+   and every fixed padding/gap shrinks proportionally. */
+body{font-size:.875rem;line-height:1.55;-webkit-font-smoothing:antialiased}
 h1,h2,h3,h4{margin:0 0 .4em;line-height:1.15}
-h1{font-size:3rem;line-height:1.05}
-h2{font-size:2.1rem;margin-top:2.4em}
-h3{font-size:1.45rem;margin-top:1.6em}
-h4{font-size:1.1rem;font-weight:500}
+h1{font-size:1.875rem;line-height:1.05}
+h2{font-size:1.25rem;margin-top:2.4em}
+h3{font-size:1.125rem;margin-top:1.6em}
+h4{font-size:1rem;font-weight:500}
 p{margin:0 0 1em}
 strong{font-weight:600}
 a{color:var(--accent);text-decoration:none;border-bottom:1px solid color-mix(in srgb,var(--accent) 30%,transparent)}
 a:hover{border-bottom-color:var(--accent)}
 code,pre,kbd{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;font-size:.9em}
-code{background:var(--muted-bg);color:var(--text);padding:.1em .35em;border-radius:4px}
-pre{background:var(--muted-bg);color:var(--text);border-radius:12px;padding:18px 20px;overflow-x:auto;line-height:1.55}
+code{background:var(--muted-bg);color:var(--text);padding:.1em .35em;border-radius:3px}
+pre{background:var(--muted-bg);color:var(--text);border-radius:9px;padding:14px 15px;overflow-x:auto;line-height:1.55}
 pre code{background:transparent;padding:0;color:inherit}
 hr{border:0;border-top:1px solid var(--border);margin:2.4em 0}
 /* Tables — uppercase th labels. */
 table{width:100%;border-collapse:collapse;margin:1em 0}
-th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--border);vertical-align:top;font-size:.95rem}
-th{font-size:.72rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:500}
+figure{margin-inline:0}
+img,svg,video,canvas{max-width:100%;height:auto}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top;font-size:.95em}
+th{font-size:.72em;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:500}
 /* Callouts — the leading strong is the label. */
-.callout{padding:16px 20px;border-radius:0 8px 8px 0;margin:14px 0;border-left:3px solid;background:var(--card)}
-.callout>strong:first-child{display:block;font-size:.68rem;font-weight:600;letter-spacing:.12em;text-transform:uppercase;margin-bottom:4px}
+.callout{padding:12px 15px;border-radius:0 6px 6px 0;margin:10px 0;border-left:2px solid;background:var(--card)}
+.callout>strong:first-child{display:block;font-size:.68em;font-weight:600;letter-spacing:.12em;text-transform:uppercase;margin-bottom:3px}
 .callout.info{background:color-mix(in srgb,var(--info) 12%,var(--canvas));border-color:var(--info)}
 .callout.info>strong:first-child{color:var(--info)}
 .callout.warn{background:color-mix(in srgb,var(--warning) 14%,var(--canvas));border-color:var(--warning)}
@@ -251,91 +262,81 @@ th{font-size:.72rem;letter-spacing:.1em;text-transform:uppercase;color:var(--mut
 .callout.good{background:color-mix(in srgb,var(--success) 12%,var(--canvas));border-color:var(--success)}
 .callout.good>strong:first-child{color:var(--success)}
 /* Chips — status tags, severity labels. */
-.chip{display:inline-block;font-size:.7rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;padding:3px 10px;border-radius:9999px;vertical-align:middle;background:var(--card);color:var(--muted)}
+.chip{display:inline-block;font-size:.7em;font-weight:600;letter-spacing:.08em;text-transform:uppercase;padding:2px 8px;border-radius:9999px;vertical-align:middle;background:var(--card);color:var(--muted)}
 .chip.coral{background:var(--accent);color:var(--accent-text)}
 .chip.info{background:color-mix(in srgb,var(--info) 18%,var(--canvas));color:var(--info)}
 .chip.warn{background:color-mix(in srgb,var(--warning) 20%,var(--canvas));color:var(--warning)}
 .chip.bad{background:color-mix(in srgb,var(--error) 16%,var(--canvas));color:var(--error)}
 .chip.good{background:color-mix(in srgb,var(--success) 16%,var(--canvas));color:var(--success)}
 /* Grids. */
-.grid{display:grid;gap:24px}
-.grid.cols-2{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
-.grid.cols-3{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
-.grid.cols-4{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.grid{display:grid;gap:18px}
+.grid>*,.glance>*{min-width:0}
+.grid.cols-2{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+.grid.cols-3{grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}
+.grid.cols-4{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}
 /* Cards — bounded surfaces. */
-.card{border:1px solid var(--border);border-radius:12px;padding:32px;background:var(--card);color:var(--card-text)}
-.card .num{display:inline-block;font-size:.95rem;color:var(--muted);margin-right:8px}
-.card .summary{margin:.4em 0 1em;font-size:.95rem}
+.card{border:1px solid var(--border);border-radius:9px;padding:24px;background:var(--card);color:var(--card-text)}
+.card .num{display:inline-block;font-size:.95em;color:var(--muted);margin-right:6px}
+.card .summary{margin:.4em 0 1em;font-size:.95em}
 /* Timeline — vertical sequence with dots. */
-.timeline{position:relative;padding-left:32px;margin:1.4em 0}
-.timeline::before{content:"";position:absolute;left:8px;top:0;bottom:0;width:2px;background:var(--border)}
-.timeline .event{position:relative;padding:8px 0 16px}
-.timeline .event::before{content:"";position:absolute;left:-32px;top:12px;width:12px;height:12px;border-radius:50%;background:var(--muted);border:2px solid var(--canvas);margin-left:2px}
+.timeline{position:relative;padding-left:24px;margin:1.4em 0}
+.timeline::before{content:"";position:absolute;left:6px;top:0;bottom:0;width:2px;background:var(--border)}
+.timeline .event{position:relative;padding:6px 0 12px}
+.timeline .event::before{content:"";position:absolute;left:-24px;top:9px;width:9px;height:9px;border-radius:50%;background:var(--muted);border:2px solid var(--canvas);margin-left:2px}
 .timeline .event.info::before{background:var(--info)}
 .timeline .event.warn::before{background:var(--warning)}
 .timeline .event.bad::before{background:var(--error)}
 .timeline .event.good::before{background:var(--success)}
-.timeline .event .when{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.8rem;color:var(--muted)}
+.timeline .event .when{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.8em;color:var(--muted)}
 /* Section numbering. */
-.section-num{display:inline-block;background:var(--text);color:var(--canvas);font-size:.72rem;font-weight:500;padding:3px 10px;border-radius:9999px;margin-right:12px;vertical-align:middle;letter-spacing:.05em}
+.section-num{display:inline-block;background:var(--text);color:var(--canvas);font-size:.72em;font-weight:500;padding:2px 8px;border-radius:9999px;margin-right:9px;vertical-align:middle;letter-spacing:.05em}
 /* At-a-glance stat row. */
-.glance{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:16px;margin:2em 0;padding:24px;background:var(--card);border-radius:12px}
-.glance .stat .label{font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:6px;font-weight:500}
-.glance .stat .val{font-size:1.7rem;color:var(--card-text)}
+.glance{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,105px),1fr));gap:12px;margin:2em 0;padding:18px;background:var(--card);border-radius:9px}
+.glance .stat .label{display:block;font-size:.68em;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:500}
+.glance .stat .val{display:block;font-size:1.7em;color:var(--card-text)}
+.glance .stat :is(.val,.label)+:is(.val,.label){margin-top:4px}
 /* Native details as collapsible cards. */
-details{border:1px solid var(--border);border-radius:8px;padding:14px 18px;margin:12px 0;background:var(--canvas)}
+details{border:1px solid var(--border);border-radius:6px;padding:10px 14px;margin:9px 0;background:var(--canvas)}
 details>summary{cursor:pointer;font-weight:500;color:var(--text);list-style:none}
-details>summary::before{content:"›";display:inline-block;margin-right:10px;color:var(--muted);transition:transform .15s;font-weight:400}
+details>summary::before{content:"›";display:inline-block;margin-right:8px;color:var(--muted);transition:transform .15s;font-weight:400}
 details[open]>summary::before{transform:rotate(90deg)}
 details>*:not(summary){margin-top:.6em}
 /* Buttons — the skill's coral maps onto the accent alias. */
 button{font:inherit;cursor:pointer}
-.button-primary{appearance:none;border:0;background:var(--accent);color:var(--accent-text);font-weight:500;font-size:.92rem;padding:12px 22px;border-radius:8px}
+.button-primary{appearance:none;border:0;background:var(--accent);color:var(--accent-text);font-weight:500;font-size:.92em;padding:9px 16px;border-radius:6px}
 .button-primary:hover{background:color-mix(in srgb,var(--accent) 88%,var(--canvas))}
 .button-primary[data-copied="1"]{background:var(--success)}
-.button-secondary{appearance:none;border:1px solid var(--border);background:var(--canvas);color:var(--text);font-weight:500;font-size:.92rem;padding:11px 20px;border-radius:8px}
+.button-secondary{appearance:none;border:1px solid var(--border);background:var(--canvas);color:var(--text);font-weight:500;font-size:.92em;padding:8px 15px;border-radius:6px}
 .button-secondary:hover{border-color:var(--muted)}
 .button-secondary[data-copied="1"]{background:color-mix(in srgb,var(--success) 14%,var(--canvas));border-color:var(--success);color:var(--success)}
-.button-text{appearance:none;background:none;border:0;color:var(--accent);font-weight:500;padding:4px 0;border-bottom:1px solid color-mix(in srgb,var(--accent) 30%,transparent);border-radius:0}
+.button-text{appearance:none;background:none;border:0;color:var(--accent);font-weight:500;padding:3px 0;border-bottom:1px solid color-mix(in srgb,var(--accent) 30%,transparent);border-radius:0}
 .button-text:hover{border-bottom-color:var(--accent)}
 /* Sticky export bar. */
-.export-bar{position:sticky;bottom:0;margin:2.4em 0 0;padding:18px 24px;background:color-mix(in srgb,var(--canvas) 92%,transparent);backdrop-filter:blur(8px);border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:16px}
+.export-bar{position:sticky;bottom:0;margin:2.4em 0 0;padding:14px 18px;background:color-mix(in srgb,var(--canvas) 92%,transparent);backdrop-filter:blur(6px);border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
 /* Form primitives. */
-input[type="text"],input[type="search"],input[type="number"],select,textarea{font:inherit;background:var(--canvas);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px 14px}
+input[type="text"],input[type="search"],input[type="number"],select,textarea{max-width:100%;font:inherit;background:var(--canvas);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px 10px}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 15%,transparent)}
 /* Frame-width collapse — reacts to the iframe width, not the window. */
 @media (max-width:720px){
-.grid{grid-template-columns:1fr!important}
-h1{font-size:2.1rem}
-h2{font-size:1.5rem}
-h3{font-size:1.2rem}
+.grid{grid-template-columns:minmax(0,1fr)!important}
+table{display:block;max-width:100%;overflow-x:auto}
+h1{font-size:1.25rem}
+h2{font-size:1.125rem}
+h3{font-size:1rem}
 }`
 
-// artifactBaseCSS is the wrapper's document baseline: no browser default
+// artifactBaseCSS is the wrapper's document baseline: the document ROOT
+// font-size — 14px, mirroring the app's html{font-size:14px} root. The frame
+// is a standalone document: without this pin every rem in the kit resolves
+// against the browser's 16px default and the artifact renders ~30% larger
+// than the chat prose it answers (drift-pinned against frontend/src/index.css
+// by TestArtifactRootFontSizeMatchesFrontend). Plus no browser default
 // margins, the theme canvas/text colors, and the system font stack (the
 // fragment conventions keep fonts system-level; the fragment's own styles
 // override freely).
-const artifactBaseCSS = `html,body{margin:0;padding:0}` + "\n" +
-	`body{background:var(--canvas);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}`
-
-// artifactZoomBootstrap mirrors the app shell's applyScaleToDocument: the
-// app-level CSS zoom does not cross iframe document boundaries, so the iframe
-// src carries the scale as a ?zoom=<percent> query parameter and this fixed
-// bootstrap re-applies it on the frame's own documentElement before first
-// paint. The frame defines no viewport-unit primitives (the fragment
-// conventions forbid viewport units), so the zoom factor alone — not the
-// --ui-zoom/--ui-vh pair — is what the frame needs.
-const artifactZoomBootstrap = `(function () {
-  var scale = 100;
-  try {
-    var raw = new URLSearchParams(window.location.search).get('zoom');
-    if (raw !== null) {
-      var n = parseInt(raw, 10);
-      if (n >= 50 && n <= 200) { scale = n; }
-    }
-  } catch (e) { /* keep 100 */ }
-  document.documentElement.style.zoom = String(scale / 100);
-})();`
+const artifactBaseCSS = `html{font-size:14px;max-width:var(--artifact-visible-width,100%)}` + "\n" +
+	`*,*::before,*::after{box-sizing:border-box}` + "\n" +
+	`body{margin:0;padding:clamp(10px,4%,24px);overflow-wrap:anywhere;background:var(--canvas);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}`
 
 // artifactBridgeScript is the postMessage bridge — our code, identical for
 // every artifact, the only script the wrapper itself runs. It reports the
@@ -352,9 +353,22 @@ const artifactBridgeScript = `(function () {
   'use strict';
   var MIN_HEIGHT = 64, MAX_HEIGHT = 2000;
   var queued = false;
+  var viewport = window.visualViewport;
+  var root = document.documentElement;
+  function fitWidth() {
+    // CSS zoom on the parent can make WebKit lay out the document wider
+    // than it paints. Cap the layout without interfering with pinch zoom.
+    var width = viewport && viewport.scale === 1 ? Math.floor(viewport.width) : 0;
+    if (width > 0 && width < root.clientWidth) {
+      root.style.setProperty('--artifact-visible-width', width + 'px');
+    } else {
+      root.style.removeProperty('--artifact-visible-width');
+    }
+  }
   function post() {
     queued = false;
-    var height = document.documentElement.scrollHeight;
+    fitWidth();
+    var height = root.scrollHeight;
     if (!isFinite(height) || height <= 0) { return; }
     height = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.ceil(height)));
     try {
@@ -372,8 +386,9 @@ const artifactBridgeScript = `(function () {
   }
   schedule();
   window.addEventListener('resize', schedule);
+  if (viewport) { viewport.addEventListener('resize', schedule); }
   if (window.ResizeObserver) {
-    new ResizeObserver(schedule).observe(document.documentElement);
+    new ResizeObserver(schedule).observe(root);
   }
   if (window.MutationObserver) {
     new MutationObserver(schedule).observe(document.documentElement, {

@@ -81,15 +81,22 @@ func (s *SQLiteSessionStore) ForkSessionWithBinding(ctx context.Context, srcID, 
 	}
 
 	// 2. Messages — tool_call_id correlation is self-consistent JSON within
-	// the copied set; no id rewriting.
+	// the copied set; no id rewriting. answer_id (ADR-156) is copied so the
+	// remint below knows which copied rows were final answers.
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO session_messages (session_id, role, content, reasoning_content, tool_calls, metadata, created_at)
-		SELECT ?, role, content, reasoning_content, tool_calls, metadata, created_at
+		INSERT INTO session_messages (session_id, role, content, reasoning_content, tool_calls, metadata, answer_id, created_at)
+		SELECT ?, role, content, reasoning_content, tool_calls, metadata, answer_id, created_at
 		FROM session_messages WHERE session_id = ?
 		ORDER BY id`,
 		newSessionID, srcID,
 	); err != nil {
 		return nil, fmt.Errorf("failed to copy session messages: %w", err)
+	}
+	// Give every copied final answer its own durable id (ADR-156): answer ids
+	// are globally unique and the artifact route resolves a presentation by
+	// answer id alone, so a fork must not share its source's identities.
+	if err := s.remintForkAnswerIDs(ctx, tx, newSessionID); err != nil {
+		return nil, err
 	}
 
 	// 3. Terminal commands — autoincrement id.
@@ -133,6 +140,48 @@ func (s *SQLiteSessionStore) ForkSessionWithBinding(ctx context.Context, srcID, 
 		return nil, fmt.Errorf("forked session %q not found after insert", newSessionID)
 	}
 	return created, nil
+}
+
+// remintForkAnswerIDs gives every copied final answer a fresh durable answer
+// id (ADR-156): answer ids are globally unique and the artifact route
+// resolves a presentation by answer id alone, so a fork must not share its
+// source's identities. Rows copied without an answer id (non-answer messages)
+// are left untouched.
+func (s *SQLiteSessionStore) remintForkAnswerIDs(ctx context.Context, tx *sql.Tx, sessionID string) error {
+	ids, err := forkAnswerRowIDs(ctx, tx, sessionID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE session_messages SET answer_id = ? WHERE id = ?`, uuid.NewString(), id); err != nil {
+			return fmt.Errorf("remint forked answer id on message %d: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// forkAnswerRowIDs lists the copied answer rows of a fresh fork (the rows
+// carrying a copied answer id), closing the cursor before the caller updates.
+func forkAnswerRowIDs(ctx context.Context, tx *sql.Tx, sessionID string) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id FROM session_messages WHERE session_id = ? AND answer_id != '' ORDER BY id`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("query forked answer rows: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan forked answer row: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate forked answer rows: %w", err)
+	}
+	return ids, nil
 }
 
 // Copies the source's work directories with a regenerated UUID PK per row

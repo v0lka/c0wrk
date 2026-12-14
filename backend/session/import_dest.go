@@ -289,10 +289,19 @@ func (s *SQLiteSessionStore) ImportStream(ctx context.Context, src ImportSource,
 		if len(m.ToolCalls) > 0 {
 			toolCallsVal = string(m.ToolCalls)
 		}
+		// Answer id (ADR-156): an archive row that was a final answer gets a
+		// FRESH id on import — answer ids are globally unique and the artifact
+		// route resolves a presentation by answer id alone, so two sessions
+		// (the source and this import, or two imports of one archive) must not
+		// share an identity. Rows without one import with the empty default.
+		answerID := ""
+		if m.AnswerID != "" {
+			answerID = uuid.NewString()
+		}
 		res, err := tx.ExecContext(ctx, `
-			INSERT INTO session_messages (session_id, role, content, reasoning_content, tool_calls, metadata, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			newSessionID, m.Role, m.Content, m.ReasoningContent, toolCallsVal, string(metadata), m.CreatedAt,
+			INSERT INTO session_messages (session_id, role, content, reasoning_content, tool_calls, metadata, answer_id, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			newSessionID, m.Role, m.Content, m.ReasoningContent, toolCallsVal, string(metadata), answerID, m.CreatedAt,
 		)
 		if err != nil {
 			return fmt.Errorf("insert imported message: %w", err)

@@ -1,5 +1,6 @@
 import { Folder, PanelRightClose, PanelRightOpen, Pin, PinOff } from 'lucide-react'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
+import { answerIdFromPath } from '@/stores/answerPresentationsStore'
 import { Button } from '@/components/ui/button'
 import { FileViewerTabBar } from './FileViewerTabBar'
 import { FileViewerContent } from './FileViewerContent'
@@ -11,24 +12,11 @@ export function FileViewerPanel() {
   const pinned = useFileViewerStore((s) => s.pinned)
   const setPinned = useFileViewerStore((s) => s.setPinned)
 
-  // Collapsed: narrow strip with expand button, vertically centered (mirrors Sidebar pattern)
-  if (collapsed) {
-    return (
-      <div className="flex flex-col items-end pr-2 justify-center h-full">
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          onClick={() => setCollapsed(false)}
-          title="Expand file viewer"
-        >
-          <PanelRightOpen className="size-4" />
-        </Button>
-      </div>
-    )
-  }
+  const activeFile = useFileViewerStore((s) => s.activeFile)
+  const activeAnswerId = activeFile ? answerIdFromPath(activeFile) : ''
 
   // No open tabs: top bar with collapse button (same position as tab bar) + placeholder
-  if (openTabs.length === 0) {
+  if (!collapsed && openTabs.length === 0) {
     return (
       <div className="flex flex-col h-full">
         {/* Top bar matching tab bar height — collapse button in the same pixel position as when tabs are open */}
@@ -61,9 +49,28 @@ export function FileViewerPanel() {
   }
 
   return (
-    <div className="flex flex-col bg-background border-l border-border overflow-hidden h-full" data-file-viewer-root="">
-      <FileViewerTabBar onToggleCollapse={() => setCollapsed(true)} collapsed={collapsed} />
-      <FileViewerContent />
-    </div>
+    <>
+      {collapsed && (
+        <div className="flex h-full flex-col items-end justify-center pr-2">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => setCollapsed(false)}
+            title="Expand file viewer"
+          >
+            <PanelRightOpen className="size-4" />
+          </Button>
+        </div>
+      )}
+      {(!collapsed || (activeAnswerId && openTabs.length > 0)) && (
+        <div
+          className={collapsed ? 'hidden' : 'flex h-full min-w-0 flex-col overflow-hidden border-l border-border bg-background'}
+          data-file-viewer-root={collapsed ? undefined : ''}
+        >
+          {!collapsed && <FileViewerTabBar onToggleCollapse={() => setCollapsed(true)} collapsed={false} />}
+          <FileViewerContent />
+        </div>
+      )}
+    </>
   )
 }

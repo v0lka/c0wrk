@@ -349,6 +349,11 @@ export interface TaskCompleteData {
   success?: boolean
   /** Refines the outcome: 'full' | 'partial' | 'failed' | 'aborted'. */
   completion?: string
+  /** The completion's durable final-answer identity (ADR-156) — the key the
+   *  presentation controls on the final assistant message use. */
+  answer_id?: string
+  /** The task row the completion settled (continuations reuse one). */
+  task_id?: string
 }
 /** `model` carries the profile's honored "provider/model" pin for the subagent
  *  badge; empty/absent = the session's active model (no badge). */
@@ -808,14 +813,14 @@ export interface PromptSuggestionsData {
 // --- Answer presentation payload (ADR-154) ---
 
 /** Payload of the `answer_presentation` session event: the emitting session
- *  id plus its LATEST persisted row (the newest pass across the session's
- *  tasks; `null` only for a malformed emission — every real emission
- *  follows a successful save). The row type is shared with the
- *  GetAnswerPresentation RPC and lives in @/api/answerPresent. The payload
- *  is the NOTIFICATION: the consumer refetches through GetAnswerPresentation
- *  instead of applying it (the store is the render source, never the event).
- *  Transient (not persisted): the durable source is the store's row,
- *  restored on session open/switch via GetAnswerPresentation. */
+ *  id plus the persisted row of the addressed final answer (`null` only for
+ *  a malformed emission — every real emission follows a successful save).
+ *  The row type is shared with the GetAnswerPresentations RPC and lives in
+ *  @/api/answerPresent. The payload is the NOTIFICATION: the consumer
+ *  refetches through GetAnswerPresentations instead of applying it (the
+ *  store is the render source, never the event). Transient (not persisted):
+ *  the durable source is the store's per-answer row map, restored on session
+ *  open/switch via GetAnswerPresentations. */
 export interface AnswerPresentationData {
   readonly session_id: string
   readonly presentation: AnswerPresentationRow | null
@@ -961,11 +966,11 @@ export interface SessionEventMap {
    *  its set outright. Consumed by the prompt-suggestions sync hook, which
    *  refetches via GetPromptSuggestions so the backend re-routes by content. */
   readonly prompt_suggestions: PromptSuggestionsData
-  /** Answer presentation (ADR-154): the FULL persisted presentation row
-   *  after an automatic or manual pass atomically replaced the (session,
-   *  task) row — the newest pass across the session's tasks. The payload is
-   *  the NOTIFICATION, never the render source: useAnswerPresentationsSync
-   *  refetches via GetAnswerPresentation (see
+  /** Answer presentation (ADR-154, amended by ADR-156): the FULL persisted
+   *  presentation row after a MANUAL Format/Reformat pass atomically
+   *  replaced the (session, answer_id) row. The payload is the NOTIFICATION,
+   *  never the render source: useAnswerPresentationsSync refetches via
+   *  GetAnswerPresentations (see
    *  specs/domains/answer-presentation.md). */
   readonly answer_presentation: AnswerPresentationData
   /** Attachment list + optional per-file failures. Replace the store, toast failures. */
@@ -1629,6 +1634,8 @@ export function isTaskCompleteData(d: unknown): d is TaskCompleteData {
   if (!(hasValidOutput || hasValidRouting || hasValidSuccess)) return false
   if ('completion' in d && d.completion !== undefined && typeof d.completion !== 'string') return false
   if ('session_id' in d && d.session_id !== undefined && typeof d.session_id !== 'string') return false
+  if ('answer_id' in d && d.answer_id !== undefined && typeof d.answer_id !== 'string') return false
+  if ('task_id' in d && d.task_id !== undefined && typeof d.task_id !== 'string') return false
   // Allow missing output when other validators pass (defensive fallback).
   if ('output' in d && d.output !== undefined && typeof d.output !== 'string') return false
   return true

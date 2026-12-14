@@ -1,74 +1,53 @@
 import { create } from 'zustand'
 import type { AnswerPresentationRow } from '@/api/answerPresent'
-import { generateAnswerPresentation, getAnswerPresentation } from '@/api/answerPresent'
-import { getBlackboardState } from '@/api/blackboard'
+import { generateAnswerPresentation, getAnswerPresentations } from '@/api/answerPresent'
 import { logger } from '@/lib/logger'
 
-// Answer-presentations store (ADR-154, specs/domains/answer-presentation.md)
-// — the per-session presentation slot the FINAL assistant message card serves.
-// Single-slot by design (the promptSuggestionsStore pattern): only the active
-// session's row is ever displayed, so the store holds one row plus the
-// identity (sessionId) it was loaded for. Consumers MUST compare the store's
-// sessionId against their own before rendering — a mid-switch row may briefly
-// lag the active id.
+// Answer-presentations store (ADR-154, amended by ADR-156,
+// specs/domains/answer-presentation.md) — the per-session presentation rows,
+// keyed by ANSWER id. A session's continuations each produce their own final
+// answer, so the store holds a map (answer_id → row) rather than a single
+// slot: every final answer's card reads its own row, its own generating
+// flag, and its own error.
 //
-// Refetch semantics: the session-scoped `answer_presentation` event is the
-// NOTIFICATION, never the render source — the handler refetches through
-// GetAnswerPresentation (the backend stays the single authority on which row
-// is latest). Triggers live in useAnswerPresentationsSync: session switch,
-// and the event. The manual «Оформить» action applies its own RPC response
-// (the synchronous read-back of the pass it just ran); the follow-up event
+// Rows are loaded for the active session (GetAnswerPresentations — the
+// backend is the single authority). The manual Format/Reformat action
+// applies its own RPC response; the follow-up `answer_presentation` event
 // refetch lands the same row and converges.
 //
-// UI state (view / hidden) is per-session interaction state, reset when a
-// NEW task's row arrives: a fresh presentation for a fresh answer starts in
-// the progressive rhythm (markdown on top, the toggle appears), regardless
-// of what the previous answer's presentation was left as.
+// No view/toggle/hide state: the artifact is never rendered inline in the
+// chat (it opens in the File Viewer's virtual tab), so there is nothing to
+// toggle or dismiss.
 
-/** The virtual File Viewer tab prefix for one task's presentation
- *  (c0wrk:answer:<task_id> — the c0wrk:graph / c0wrk:paper pattern; the tab
- *  is virtual, never persisted, and the viewer's data loader never reads it). */
+/** The virtual File Viewer tab prefix for one answer's presentation
+ *  (c0wrk:answer:<answer_id> — the c0wrk:graph / c0wrk:paper pattern; the
+ *  tab is virtual, never persisted, and the viewer's data loader never reads
+ *  it). */
 export const ANSWER_TAB_PREFIX = 'c0wrk:answer:'
 
-/** The virtual tab path for one task's presentation. */
-export function answerTabPath(taskId: string): string {
-  return `${ANSWER_TAB_PREFIX}${taskId}`
+/** The virtual tab path for one answer's presentation. */
+export function answerTabPath(answerId: string): string {
+  return `${ANSWER_TAB_PREFIX}${answerId}`
 }
 
-/** Parse the task id out of a c0wrk:answer:<task_id> tab path ('' when the
- *  path carries none — the viewer router's no-op guard). */
-export function answerTaskIdFromPath(path: string): string {
+/** Parse the answer id out of a c0wrk:answer:<answer_id> tab path ('' when
+ *  the path carries none — the viewer router's no-op guard). */
+export function answerIdFromPath(path: string): string {
   return path.startsWith(ANSWER_TAB_PREFIX) ? path.slice(ANSWER_TAB_PREFIX.length) : ''
 }
 
-// --- Types ---
-
-/** Which half of the final answer the card shows: the untouched original
- *  markdown, or the sandboxed artifact frame. */
-export type AnswerPresentationView = 'original' | 'formatted'
-
 export interface AnswerPresentationsState {
-  /** The session the current row was loaded for (null = pristine). */
+  /** The session the current rows were loaded for (null = pristine). */
   sessionId: string | null
-  /** The session's LATEST presentation row (null = none yet). Direct
-   *  reference — the object identity changes only when a row is applied. */
-  row: AnswerPresentationRow | null
-  /** True while a load is in flight for the current session (the restore /
-   *  switch read; not the manual pass — that is `generating`). */
+  /** Presentation rows keyed by answer_id. Direct reference — the object
+   *  identity changes only when rows are applied. */
+  rows: Record<string, AnswerPresentationRow>
+  /** True while a load is in flight for the current session. */
   loading: boolean
-  /** True while the manual «Оформить» pass is in flight. Drives the cosmetic
-   *  «Оформляю ответ…» indicator — never a pending action (the task is
-   *  already finished; see the UX contract). */
-  generating: boolean
-  /** The manual pass's failure text (null = clean). Surfaced inline on the
-   *  card — a user-initiated action deserves a visible failure. */
-  error: string | null
-  /** The card's current half (see AnswerPresentationView). */
-  view: AnswerPresentationView
-  /** True once the user hid THIS presentation (the «Скрыть» action): the
-   *  card renders neither the chrome nor the frame until a new task's row
-   *  arrives. */
-  hidden: boolean
+  /** Answers whose manual Format/Reformat pass is in flight. */
+  generating: Record<string, boolean>
+  /** The manual pass's failure text per answer (absent = clean). */
+  errors: Record<string, string>
   /** The `answer_presentation.enabled` OWN flag from GetConfig (fail-closed
    *  false until loaded; the effective gate is the conjunction with
    *  experimental.enabled, composed by consumers). */
@@ -79,62 +58,33 @@ export interface AnswerPresentationsState {
 }
 
 interface AnswerPresentationsActions {
-  /** Load the session's row (the single refetch entry): the switch/restore
-   *  read. A switch to a different session clears the previous row
-   *  immediately (skeleton); responses are sequence-guarded so a stale
-   *  in-flight response never applies. A failed/null response degrades
-   *  fail-open WITHOUT blanking a row this session may already display. */
+  /** Load the session's rows (the single refetch entry). A switch to a
+   *  different session clears the previous rows immediately; responses are
+   *  sequence-guarded so a stale in-flight response never applies. */
   load: (sessionId: string) => Promise<void>
   /** Re-run load for the store's current session — the `answer_presentation`
-   *  event entry point. No-op without a loaded context. */
+   *  event entry point. */
   refetch: () => Promise<void>
-  /** Drop the slot entirely (no active session / chat teardown). */
+  /** Drop everything (no active session / chat teardown). */
   reset: () => void
-  /** Drop the presentation ROW while KEEPING the session context: the final
-   *  assistant message identity changed (a new answer landed), so the row in
-   *  the slot — which by construction belongs to the PREVIOUS message's task
-   *  — is stale and must not render under the new answer. The slot stays
-   *  session-bound so the `answer_presentation` event refetch can land the
-   *  new task's row when its pass runs. In-flight manual passes are
-   *  superseded (their response would re-apply the old task's row);
-   *  in-flight loads are NOT invalidated — their responses are
-   *  correlation-guarded at apply time, and a session-switch load fires in
-   *  the same commit as this clear. */
-  clearRow: () => void
-  /** The toggle: switch the card's half. */
-  setView: (view: AnswerPresentationView) => void
-  /** The «Скрыть» action: dismiss this presentation (back to the original). */
-  hide: () => void
-  /** The manual «Оформить» action: one synchronous generation pass. Resolves
-   *  the task id from the row when one exists, else from the session's
-   *  blackboard state (the latest completed task); applies the response row
-   *  and flips the view to `formatted` on a generated pass. Failures surface
-   *  through `error` (never a throw — the card renders the flag). */
-  generate: () => Promise<void>
-  /** Set the `answer_presentation.enabled` own flag (read once from
-   *  GetConfig by the sync hook; updated optimistically by the Settings
-   *  toggle after its write lands). */
+  /** The manual Format/Reformat action for one answer: one synchronous
+   *  generation pass. Applies the response row; failures surface through the
+   *  per-answer error map and never throw. Resolves the applied row (null on
+   *  failure) so the caller can open the viewer on a generated pass. */
+  generate: (answerId: string) => Promise<AnswerPresentationRow | null>
+  /** Set the `answer_presentation.enabled` own flag. */
   setGate: (enabled: boolean, loaded: boolean) => void
 }
 
-/** Monotonic load token — only the latest load response may apply, and a
- *  response in flight when the store is torn down can never re-populate it.
- *  Lives on the closure, not the state (not a selector concern). */
+/** Monotonic load token — only the latest load response may apply. */
 let loadSeq = 0
-
-/** Monotonic generate token — a second manual pass supersedes the first. */
-let generateSeq = 0
-
-// --- Store ---
 
 export const useAnswerPresentationsStore = create<AnswerPresentationsState & AnswerPresentationsActions>((set, get) => ({
   sessionId: null,
-  row: null,
+  rows: {},
   loading: false,
-  generating: false,
-  error: null,
-  view: 'original',
-  hidden: false,
+  generating: {},
+  errors: {},
   gateEnabled: false,
   gateLoaded: false,
 
@@ -142,30 +92,20 @@ export const useAnswerPresentationsStore = create<AnswerPresentationsState & Ans
     const switching = get().sessionId !== sessionId
     const seq = ++loadSeq
     if (switching) {
-      // Immediate skeleton: the outgoing session's row must never render
-      // under the incoming one while the fetch is in flight.
       set({
         sessionId,
-        row: null,
+        rows: {},
         loading: true,
-        generating: false,
-        error: null,
-        view: 'original',
-        hidden: false,
+        generating: {},
+        errors: {},
       })
     } else {
-      // Same-session refetch: keep the current row visible until the fresh
-      // one lands (the event that triggered the refetch replaced the row on
-      // the backend; blanking the card mid-flight would flash the toggle).
       set({ loading: true })
     }
 
-    const resp = await getAnswerPresentation(sessionId)
+    const resp = await getAnswerPresentations(sessionId)
     if (seq !== loadSeq) return // a newer load superseded this one
     if (resp === null || resp.session_id !== sessionId) {
-      // Transport/validation failure (or the backend echoed another
-      // session): fail-open WITHOUT blanking a row this session may already
-      // display — a switching load already shows the empty skeleton.
       if (resp !== null) {
         logger.warn('answerPresentationsStore: response session mismatch, dropping', {
           requested: sessionId,
@@ -175,133 +115,72 @@ export const useAnswerPresentationsStore = create<AnswerPresentationsState & Ans
       set({ loading: false })
       return
     }
-    // TASK CORRELATION: the loaded row is the session's latest pass — which
-    // may belong to an OLDER task than the final assistant message (the
-    // newest task's pass auto-skipped or failed fail-open, so no newer row
-    // exists). The blackboard state is the authority on the final answer's
-    // task (the same source the manual action resolves its target through):
-    // a row kept only when its task IS the blackboard's task. Any mismatch —
-    // including a blackboard read that fails or returns nothing — drops the
-    // row (the fail-safe direction: a missing presentation chrome, never a
-    // previous task's artifact shown under the new answer). The seq is
-    // re-checked after the second await: a switch or clearRow may have
-    // superseded this load while the blackboard RPC was in flight.
-    let row = resp.presentation
-    if (row !== null) {
-      const bb = await getBlackboardState(sessionId).catch(() => null)
-      if (seq !== loadSeq) return
-      if (bb === null || bb.task_id !== row.task_id) {
-        row = null
-      }
-    }
-    set((s) => applyRow(s, row, { loading: false }))
+    const rows: Record<string, AnswerPresentationRow> = {}
+    for (const row of resp.presentations) rows[row.answer_id] = row
+    set({ rows, loading: false })
   },
 
   refetch: async () => {
     const { sessionId } = get()
-    if (sessionId === null) return // nothing loaded (pristine store)
+    if (sessionId === null) return
     await get().load(sessionId)
   },
 
   reset: () => {
-    // Invalidate in-flight loads FIRST, unconditionally — load() publishes
-    // its context synchronously before awaiting, so no legitimate response
-    // can outlive the teardown (the promptSuggestionsStore reset contract).
     ++loadSeq
-    ++generateSeq
     const s = get()
-    if (s.sessionId === null && s.row === null && !s.loading && !s.generating && s.error === null) {
-      return // already pristine — keep the reference-stable no-op
+    if (s.sessionId === null && Object.keys(s.rows).length === 0 && !s.loading && Object.keys(s.generating).length === 0) {
+      return // already pristine
     }
     set({
       sessionId: null,
-      row: null,
+      rows: {},
       loading: false,
-      generating: false,
-      error: null,
-      view: 'original',
-      hidden: false,
+      generating: {},
+      errors: {},
     })
   },
 
-  clearRow: () => {
-    ++generateSeq // supersede any in-flight manual pass (its row is the OLD task's)
-    set({
-      row: null,
-      view: 'original',
-      hidden: false,
-      generating: false,
-      error: null,
-    })
-  },
-
-  setView: (view) =>
-    set((s) => {
-      if (s.view === view) return s // reference-stable no-op
-      return { view }
-    }),
-
-  hide: () => set({ hidden: true, view: 'original' }),
-
-  generate: async () => {
-    const { sessionId, row } = get()
-    if (sessionId === null) return
-    const seq = ++generateSeq
-    set({ generating: true, error: null })
+  generate: async (answerId) => {
+    const { sessionId } = get()
+    if (sessionId === null || answerId === '') return null
+    if (get().generating[answerId] === true) return null // already in flight
+    set((s) => ({
+      generating: { ...s.generating, [answerId]: true },
+      errors: omitKey(s.errors, answerId),
+    }))
     try {
-      // Task-id resolution: the row's own task when one exists (the
-      // regenerate case), else the session's latest completed task from the
-      // blackboard state — the final answer's task. A failure here surfaces
-      // through the error flag (never a throw: the card renders the flag).
-      let taskId = row?.task_id ?? null
-      if (taskId === null || taskId === '') {
-        const bb = await getBlackboardState(sessionId)
-        taskId = bb?.task_id ?? null
-      }
-      if (taskId === null || taskId === '') {
-        throw new Error('no finished task to present')
-      }
-      const resp = await generateAnswerPresentation(sessionId, taskId)
-      if (seq !== generateSeq || get().sessionId !== sessionId) {
-        return // superseded by a newer pass or a session switch
-      }
-      set((s) => ({
-        ...applyRow(s, resp.presentation, { generating: false, error: null }),
-        // The user asked for the presentation: a generated pass switches the
-        // card to it. A decline keeps the original (the prose answer stays
-        // the surface — the spec's decline contract).
-        view: resp.presentation !== null && resp.presentation.status === 'generated' ? 'formatted' : 'original',
-      }))
+      const resp = await generateAnswerPresentation(sessionId, answerId)
+      if (get().sessionId !== sessionId) return null
+      const row = resp.presentation
+      set((s) => {
+        const nextRows = row !== null ? { ...s.rows, [row.answer_id]: row } : s.rows
+        return {
+          rows: nextRows,
+          generating: omitKey(s.generating, answerId),
+          errors: omitKey(s.errors, answerId),
+        }
+      })
+      return row
     } catch (err) {
-      if (seq !== generateSeq || get().sessionId !== sessionId) {
-        return // superseded — the newer pass owns the flags
-      }
       logger.error('answerPresentationsStore: manual presentation pass failed', err)
-      set({ generating: false, error: err instanceof Error ? err.message : String(err) })
+      if (get().sessionId !== sessionId) return null
+      set((s) => ({
+        generating: omitKey(s.generating, answerId),
+        errors: { ...s.errors, [answerId]: err instanceof Error ? err.message : String(err) },
+      }))
+      return null
     }
   },
 
   setGate: (enabled, loaded) => set({ gateEnabled: enabled, gateLoaded: loaded }),
 }))
 
-/** Pure row application shared by load/generate: a row for a NEW task resets
- *  the per-answer UI state (view back to the original half, a hide undone) —
- *  a fresh presentation for a fresh answer enters the progressive rhythm
- *  regardless of what the previous answer's presentation was left as. A row
- *  for the SAME task (a regenerate landing) keeps the current view: the user
- *  was looking at the formatted half and the refreshed artifact reloads in
- *  place (the route serves no-store). */
-function applyRow(
-  s: AnswerPresentationsState,
-  row: AnswerPresentationRow | null,
-  extra: Partial<AnswerPresentationsState>,
-): Partial<AnswerPresentationsState> {
-  const taskChanged = (row?.task_id ?? null) !== (s.row?.task_id ?? null)
-  return {
-    row,
-    ...extra,
-    ...(taskChanged ? { view: 'original' as const, hidden: false } : {}),
-  }
+function omitKey<T>(rec: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in rec)) return rec
+  const next = { ...rec }
+  delete next[key]
+  return next
 }
 
 // --- Stable selectors (hooks) ---
@@ -309,65 +188,47 @@ function applyRow(
 // Each selector returns a PRIMITIVE or a DIRECT store reference (the row
 // object) — never a freshly allocated array/object (the React 19
 // useSyncExternalStore stability contract). The sessionId guard keeps a
-// mid-switch row from leaking into another session's card: consumers pass
-// the session they render for and get the neutral value while the store
-// still holds (or loads) a different session's row.
+// mid-switch row from leaking into another session's card.
 
-/** The session's latest presentation row (null when none, or when the
- *  snapshot belongs to another / no session). */
-export function useAnswerPresentationRow(sessionId: string | null): AnswerPresentationRow | null {
+/** One answer's presentation row (null when none, or when the snapshot
+ *  belongs to another / no session). */
+export function useAnswerPresentationRow(
+  sessionId: string | null,
+  answerId: string | null,
+): AnswerPresentationRow | null {
   return useAnswerPresentationsStore((s) =>
-    sessionId !== null && s.sessionId === sessionId ? s.row : null,
+    sessionId !== null && answerId !== null && s.sessionId === sessionId ? s.rows[answerId] ?? null : null,
   )
 }
 
-/** The card's current half for `sessionId` (always 'original' for a foreign
- *  or absent snapshot). */
-export function useAnswerPresentationView(sessionId: string | null): AnswerPresentationView {
+/** True while the manual Format pass for `answerId` is in flight. */
+export function useAnswerPresentationGenerating(
+  sessionId: string | null,
+  answerId: string | null,
+): boolean {
   return useAnswerPresentationsStore((s) =>
-    sessionId !== null && s.sessionId === sessionId ? s.view : 'original',
+    sessionId !== null && answerId !== null && s.sessionId === sessionId ? s.generating[answerId] === true : false,
   )
 }
 
-/** True while the manual «Оформить» pass is in flight for `sessionId`. */
-export function useAnswerPresentationGenerating(sessionId: string | null): boolean {
+/** The manual pass's failure text for `answerId` (null when clean). */
+export function useAnswerPresentationError(
+  sessionId: string | null,
+  answerId: string | null,
+): string | null {
   return useAnswerPresentationsStore((s) =>
-    sessionId !== null && s.sessionId === sessionId ? s.generating : false,
-  )
-}
-
-/** The manual pass's failure text for `sessionId` (null when clean). */
-export function useAnswerPresentationError(sessionId: string | null): string | null {
-  return useAnswerPresentationsStore((s) =>
-    sessionId !== null && s.sessionId === sessionId ? s.error : null,
-  )
-}
-
-/** True when the user hid the presentation for `sessionId`. */
-export function useAnswerPresentationHidden(sessionId: string | null): boolean {
-  return useAnswerPresentationsStore((s) =>
-    sessionId !== null && s.sessionId === sessionId ? s.hidden : false,
+    sessionId !== null && answerId !== null && s.sessionId === sessionId ? s.errors[answerId] ?? null : null,
   )
 }
 
 // --- Category labels ---
 //
-// The chip label renders in the ANSWER's language (the row's `language`,
-// set by the generation prompt): Russian for 'ru', English otherwise. An
+// The chip labels are UI CHROME and always render in English — the
+// artifact CONTENT stays in the answer's language (the row's `language`,
+// set by the generation prompt, drives the backend's generation only). An
 // unknown category falls back to the raw token (honest, never a guess).
 
-const CATEGORY_LABELS_RU: Readonly<Record<string, string>> = {
-  comparison: 'Сравнение',
-  plan: 'План',
-  status_report: 'Отчёт',
-  explainer: 'Объяснение',
-  code_findings: 'Находки в коде',
-  data_table: 'Таблица',
-  diagram: 'Диаграмма',
-  prose: 'Проза',
-}
-
-const CATEGORY_LABELS_EN: Readonly<Record<string, string>> = {
+const CATEGORY_LABELS: Readonly<Record<string, string>> = {
   comparison: 'Comparison',
   plan: 'Plan',
   status_report: 'Status report',
@@ -378,21 +239,15 @@ const CATEGORY_LABELS_EN: Readonly<Record<string, string>> = {
   prose: 'Prose',
 }
 
-/** The category chip label for one presentation row, in the answer's
- *  language (the spec's chip contract). Pure — safe in any render path. */
-export function answerCategoryLabel(category: string, language: string): string {
-  const labels = language === 'ru' ? CATEGORY_LABELS_RU : CATEGORY_LABELS_EN
-  return labels[category] ?? category
+/** The category chip label for one presentation row — always English UI
+ *  chrome. Pure — safe in any render path. */
+export function answerCategoryLabel(category: string): string {
+  return CATEGORY_LABELS[category] ?? category
 }
 
-/** The secondary chip labels for one presentation row, in the answer's
- *  language — one label per secondary category assignment, the row's order
- *  preserved; [] when the row carries none (the decline and fail-safe
- *  rows always carry none). The sections are NOT rendered here — the chips
- *  carry categories only. Pure, but allocates: call from a render path,
- *  never inside a selector (the useSyncExternalStore stability contract). */
+/** The secondary chip labels for one presentation row (always English). */
 export function answerSecondaryLabels(row: AnswerPresentationRow): string[] {
   const entries = row.secondary_categories
   if (entries === null) return []
-  return entries.map((entry) => answerCategoryLabel(entry.category, row.language))
+  return entries.map((entry) => answerCategoryLabel(entry.category))
 }

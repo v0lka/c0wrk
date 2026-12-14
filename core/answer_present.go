@@ -73,7 +73,7 @@ type AnswerCategoryAssignment struct {
 // language, the per-row token cost, and the optional secondary category
 // assignments.
 type AnswerPresentation struct {
-	TaskID       string         `json:"task_id"`       // the finished task the presentation reformats
+	AnswerID     string         `json:"answer_id"`     // the final answer this presentation reformats (its durable identity)
 	Category     AnswerCategory `json:"category"`      // ALWAYS set — a decline is the category "prose"
 	Status       string         `json:"status"`        // AnswerStatusGenerated | AnswerStatusDeclined
 	HTML         string         `json:"html"`          // the lint-verified body fragment; empty on decline
@@ -90,12 +90,12 @@ type AnswerPresentation struct {
 }
 
 // AnswerPresentInput is the assembled generation input for one pass: the
-// finish output text and the triggering task's id. The answer text is DATA
-// (wrapped in an untrusted-content boundary; D7 — the input is the finish
+// final answer text and the answer's durable id. The answer text is DATA
+// (wrapped in an untrusted-content boundary; D7 — the input is the answer
 // text alone, nothing about the task, session or project rides along); the
-// task id is threaded to the row and never sent to the model.
+// answer id is threaded to the row and never sent to the model.
 type AnswerPresentInput struct {
-	TaskID     string
+	AnswerID   string
 	AnswerText string
 }
 
@@ -152,9 +152,9 @@ func answerCategoryValid(c AnswerCategory) bool {
 // service call's fail-safe fallback value (an unparseable or lint-rejecting
 // response must never yield a fragment — the fail-closed side of D3's
 // content-discipline layer).
-func declinedAnswerPresentation(taskID, language string) AnswerPresentation {
+func declinedAnswerPresentation(answerID, language string) AnswerPresentation {
 	return AnswerPresentation{
-		TaskID:   taskID,
+		AnswerID: answerID,
 		Category: AnswerCategoryProse,
 		Status:   AnswerStatusDeclined,
 		Language: language,
@@ -544,14 +544,15 @@ func generateAnswerPresentationWithCaller(
 	if err != nil {
 		return AnswerPresentation{}, err
 	}
-	// The row's task identity is host-owned data, never model output: it is
+	// The row's answer identity is host-owned data, never model output: it is
 	// stamped here so the parsed and the fail-safe paths both carry it.
-	presentation.TaskID = in.TaskID
+	presentation.AnswerID = in.AnswerID
 	return presentation, nil
 }
 
-// GenerateAnswerPresentation generates the post-finish presentation for one
-// finished task (ADR-154): one app-level one-shot service call on the global
+// GenerateAnswerPresentation generates the presentation for one addressed
+// final answer (ADR-154, amended by ADR-156): one app-level one-shot service
+// call on the global
 // default model (serviceLLMRequestTimeout governs the caller's deadline;
 // the llm.service_models.answer_present pin, when configured and resolved,
 // overrides the model). The caller owns the outcome gate and the

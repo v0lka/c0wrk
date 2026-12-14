@@ -175,7 +175,7 @@ export function AppLayout() {
       {/* The main row — sidebar | chat | viewer — fills whatever the column
           leaves below the (optional) tab bar. min-h-0 lets the row shrink
           instead of overflowing when the bar is shown. */}
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
         {/* Sidebar */}
         <Sidebar
           width={sidebarCollapsed ? COLLAPSED_WIDTH : sidebarWidth}
@@ -196,58 +196,32 @@ export function AppLayout() {
           <BonsaiProfileBanner />
           <ChatArea />
           <StatusBar />
-
-          {/* Floating (unpinned, expanded) viewer: absolute overlay anchored to
-              the right edge of the main column. Covers ~3/5 of the central chat
-              area by default (the persisted, user-resizable width), stays
-              resizable via its left-edge handle, and auto-collapses on outside
-              focus. Note: a collapsed floating viewer does NOT render here — it
-              is drawn by the docked block below as a slim in-flow bar (so it
-              never overlaps the chat), and expanding from that bar returns here. */}
-          {!viewerPinned && !viewerCollapsed && (
-            <div
-              ref={floatingViewerRef}
-              className="absolute right-0 top-0 bottom-0 z-20 flex flex-col border-l border-border bg-background shadow-xl"
-              style={{ width: viewerWidth }}
-            >
-              <ResizeHandle
-                // Left-edge handle of a right-aligned panel: drag left grows it.
-                onMouseDown={viewerResize.handleMouseDown}
-                onKeyDown={viewerResize.handleKeyDown}
-                className="absolute left-0 top-0 bottom-0 w-1 h-auto"
-              />
-              <FileViewerPanel />
-            </div>
-          )}
         </div>
 
-        {/* Docked (in-flow) viewer: rendered whenever pinned OR collapsed.
-            When a floating (unpinned) viewer collapses — whether via the tab-bar
-            collapse button, the focus-outside auto-collapse, or the empty-tabs
-            auto-collapse — it "artificially" docks so a slim 40px expand
-            affordance stays visible (in-flow, so it never overlaps the chat)
-            instead of vanishing entirely. Expanding restores the floating overlay
-            because the user's `pinned` preference (false) is preserved: collapse
-            only changes *rendering*, never intent. */}
-        {(viewerPinned || viewerCollapsed) && (
-          <>
-            {/* Resize handle between main and file viewer */}
-            {!viewerCollapsed && (
-              <ResizeHandle
-                onMouseDown={viewerResize.handleMouseDown}
-                onKeyDown={viewerResize.handleKeyDown}
-              />
-            )}
-
-            {/* File viewer */}
-            <div
-              className="flex shrink-0 flex-col border-l border-border bg-background"
-              style={{ width: viewerCollapsed ? COLLAPSED_WIDTH : viewerWidth }}
-            >
-              <FileViewerPanel />
-            </div>
-          </>
+        {!viewerCollapsed && !floating && (
+          <ResizeHandle
+            onMouseDown={viewerResize.handleMouseDown}
+            onKeyDown={viewerResize.handleKeyDown}
+          />
         )}
+
+        {/* Keep one viewer at a stable DOM position across dock/overlay transitions. */}
+        <div
+          ref={floatingViewerRef}
+          className={`flex shrink-0 flex-col border-l border-border bg-background ${
+            floating ? 'absolute inset-y-0 right-0 z-20 shadow-xl' : ''
+          }`}
+          style={{ width: viewerCollapsed ? COLLAPSED_WIDTH : viewerWidth }}
+        >
+          {floating && (
+            <ResizeHandle
+              onMouseDown={viewerResize.handleMouseDown}
+              onKeyDown={viewerResize.handleKeyDown}
+              className="absolute left-0 top-0 bottom-0 w-1 h-auto"
+            />
+          )}
+          <FileViewerPanel />
+        </div>
       </div>
     </div>
   )

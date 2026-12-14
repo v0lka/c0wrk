@@ -71,7 +71,7 @@ llm:
   #   compaction_summarize   — context-compaction summarizer
   #   goal_suggest           — goal suggestion
   #   prompt_suggest         — follow-up prompt suggestions
-  #   answer_present         — answer presentation (post-finish HTML artifact)
+  #   answer_present         — answer presentation (manual Format action → HTML artifact)
   # service_models:
   #   judge: "anthropic/claude-haiku-4-5"
   #   title: "lmstudio/gpt-4"
@@ -1573,29 +1573,25 @@ orchestration:
 # ---------------------------------------------------------------------------
 # Answer Presentation
 # ---------------------------------------------------------------------------
-# The post-finish presenter (ADR-154): after a task finishes successfully
-# (full) or partially (partial), one fail-open service call classifies the
-# answer and — unless it is plain prose — reformats it into a self-contained
-# HTML artifact rendered in a sandboxed iframe beside the untouched original
-# ("Оригинал / Оформлено" toggle on the final message card). The original
-# answer stays authoritative; the artifact is a derivative, regenerable
-# layer. Fragments pass a fail-closed static lint before they are ever
-# persisted or served (byte cap ~256 KiB; no external/protocol-relative
-# URLs; no embeds/frames/objects). The manual "Оформить" action is always
-# available and is not gated by the pre-gate heuristic; the whole subsystem
-# is fail-open and can never delay, block, or break the chat path.
+# The answer presenter (ADR-154, amended by ADR-156): a MANUAL-ONLY
+# service call. A final answer's card offers Format / Reformat + View; Format
+# runs one one-shot service call that classifies the answer and — unless it
+# is plain prose — reformats it into a self-contained HTML artifact opened in
+# the File Viewer's sandboxed iframe (never inline in the chat). Nothing runs
+# automatically. The original answer stays authoritative; the artifact is a
+# derivative, regenerable layer. Fragments pass a fail-closed static lint
+# before they are ever persisted or served (byte cap ~256 KiB; no
+# external/protocol-relative URLs; no embeds/frames/objects). The whole
+# subsystem is fail-open and can never delay, block, or break the chat path.
 #
-#   enabled   (default false) — master gate, resolved BEHIND
-#                               experimental.enabled (both must be on; a
-#                               generation is a real token cost and a new
-#                               executable-content surface).
-#   min_chars (default 400)   — the pre-gate length floor: below it (with no
-#                               structural markers) an answer is auto-skipped
-#                               with zero LLM calls (0 = use the default).
+#   enabled   (default false) — master gate for the manual Format action,
+#                               resolved BEHIND experimental.enabled (both
+#                               must be on; a generation is a real token cost
+#                               and a new executable-content surface). Nothing
+#                               generates automatically.
 #
 # answer_presentation:
 #   enabled: false
-#   min_chars: 400
 
 # ---------------------------------------------------------------------------
 # Sidebar Packs (Research / Specs)
@@ -2154,7 +2150,8 @@ orchestration:
 #     sidecar no longer mounts until experimental.enabled is turned on too.
 #   - the answer presentation presenter (answer_presentation.*) — a COMPOUND
 #     gate with answer_presentation.enabled (itself default off): the
-#     post-finish HTML artifact generates only while both switches are on.
+#     manual Format/Reformat controls are offered only while both switches
+#     are on (nothing is generated automatically on task completion).
 #
 # experimental:
 #   # Master switch. Default: false (gated features off).

@@ -53,7 +53,12 @@ type ChatMessage struct {
 	ReasoningContent *string          `json:"reasoning_content,omitempty"` // chain-of-thought / reasoning content (DeepSeek)
 	ToolCalls        *json.RawMessage `json:"tool_calls,omitempty"`        // JSON-encoded tool calls (for assistant)
 	Metadata         json.RawMessage  `json:"metadata"`                    // JSON blob for extra data
-	CreatedAt        string           `json:"created_at"`                  // RFC 3339 formatted timestamp
+	// AnswerID is the durable final-answer identity (ADR-156) stamped on a
+	// task's final assistant row: a session's continuations reuse one task
+	// row, so each completion mints its own answer id and the presentation
+	// layer keys on it. Empty for every non-answer row.
+	AnswerID  string `json:"answer_id,omitempty"`
+	CreatedAt string `json:"created_at"` // RFC 3339 formatted timestamp
 }
 
 // TerminalCommand represents a stored terminal command.
@@ -137,13 +142,13 @@ type SessionStore interface {
 	ListPromptSuggestions(ctx context.Context, sessionID string) ([]core.PromptSuggestion, error)
 	SetPromptSuggestionStatus(ctx context.Context, id, status string) error
 
-	// Answer presentations (ADR-154: the post-finish rich answer view; one
-	// atomically replaced row per (session, task))
+	// Answer presentations (ADR-154, ADR-156: the rich answer view; one
+	// atomically replaced row per (session, answer))
 	SaveAnswerPresentation(ctx context.Context, sessionID string, p core.AnswerPresentation) (*AnswerPresentationRecord, error)
-	LoadLatestAnswerPresentation(ctx context.Context, sessionID string) (*AnswerPresentationRecord, error)
-	// LoadAnswerPresentationByTask is the artifact route's per-task read
-	// (the route carries no session identity).
-	LoadAnswerPresentationByTask(ctx context.Context, taskID string) (*AnswerPresentationRecord, error)
+	LoadAnswerPresentations(ctx context.Context, sessionID string) ([]*AnswerPresentationRecord, error)
+	// LoadAnswerPresentationByAnswerID is the artifact route's per-answer
+	// read (the route carries no session identity).
+	LoadAnswerPresentationByAnswerID(ctx context.Context, answerID string) (*AnswerPresentationRecord, error)
 
 	// Lifecycle
 	Close() error
@@ -205,6 +210,7 @@ func (s *SQLiteSessionStore) createTables() error {
 		role TEXT NOT NULL,
 		content TEXT NOT NULL,
 		metadata TEXT DEFAULT '',
+		answer_id TEXT NOT NULL DEFAULT '',
 		created_at TIMESTAMP NOT NULL
 	);
 
@@ -380,28 +386,29 @@ func (s *SQLiteSessionStore) createTables() error {
 	CREATE INDEX IF NOT EXISTS idx_prompt_suggestions_session
 		ON prompt_suggestions(session_id, status);
 
-	-- answer_presentations holds the post-finish rich answer view (ADR-154):
-	-- one row per (session, task) — the composite PK — atomically replaced by
-	-- SaveAnswerPresentation on every pass (a re-finish or regeneration
-	-- overwrites the row, never adds a second one). status records what the
-	-- pass produced: "generated" (a lint-verified fragment) or "declined"
-	-- (category prose, empty html — the fail-safe outcome of an unparseable
-	-- response). The category is ALWAYS set; the html column stays empty on a
-	-- decline, and a generated row never persists without its fragment.
-	-- secondary_categories stores the SECONDARY marker's category→sections
-	-- assignments as the strict JSON array of core.AnswerCategoryAssignment
-	-- records; the canonical empty is '[]' — a pass with no secondaries (the
-	-- missing marker, the prose decline, the fail-safe fallback) and every
-	-- pre-migration row all read back as none. The column sits LAST: the
-	-- additive ALTER TABLE migration appends there too, so fresh and
-	-- migrated databases share one column order.
+	-- answer_presentations holds the rich answer view (ADR-154, re-keyed by
+	-- ADR-156): one row per (session, ANSWER) — the composite PK — atomically
+	-- replaced by SaveAnswerPresentation on every pass (a Reformat overwrites
+	-- the row, never adds a second one). The key is the answer id, NOT the
+	-- task id: a session's continuations reuse one task row while each
+	-- produces its own final answer, so each final answer owns its artifact.
+	-- status records what the pass produced: "generated" (a lint-verified
+	-- fragment) or "declined" (category prose, empty html — the fail-safe
+	-- outcome of an unparseable response). The category is ALWAYS set; the
+	-- html column stays empty on a decline, and a generated row never
+	-- persists without its fragment. secondary_categories stores the
+	-- SECONDARY marker's category→sections assignments as the strict JSON
+	-- array of core.AnswerCategoryAssignment records; the canonical empty is
+	-- '[]' — a pass with no secondaries (the missing marker, the prose
+	-- decline, the fail-safe fallback) and every pre-migration row all read
+	-- back as none. The column sits LAST.
 	-- TEXT↔typed conversion happens only at this boundary (category/status
 	-- strings, RFC3339 created_at, INTEGER token counts, the secondary
 	-- categories' JSON). Session deletion cascades via the FK; a fork does
 	-- not copy the rows (the prompt_suggestions contract).
 	CREATE TABLE IF NOT EXISTS answer_presentations (
 		session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-		task_id       TEXT NOT NULL,
+		answer_id     TEXT NOT NULL,
 		category      TEXT NOT NULL,
 		status        TEXT NOT NULL CHECK (status IN ('generated','declined')),
 		html          TEXT NOT NULL DEFAULT '',
@@ -410,7 +417,7 @@ func (s *SQLiteSessionStore) createTables() error {
 		output_tokens INTEGER NOT NULL DEFAULT 0,
 		created_at    TIMESTAMP NOT NULL,
 		secondary_categories TEXT NOT NULL DEFAULT '[]',
-		PRIMARY KEY (session_id, task_id)
+		PRIMARY KEY (session_id, answer_id)
 	);
 	CREATE INDEX IF NOT EXISTS idx_answer_presentations_session
 		ON answer_presentations(session_id, created_at);
@@ -524,6 +531,59 @@ func (s *SQLiteSessionStore) createTables() error {
 		}
 	}
 
+	// Migration: add the answer_id column to session_messages (ADR-156 — the
+	// durable per-final-answer identity the presentation layer keys on; a
+	// continuation reuses one task row but mints its own answer id). The
+	// additive ALTER mirrors the CREATE TABLE column order; every existing
+	// row reads back with the empty answer_id, which simply has no
+	// presentation.
+	if !s.columnExists("session_messages", "answer_id") {
+		if _, err := s.db.ExecContext(context.Background(),
+			`ALTER TABLE session_messages ADD COLUMN answer_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			s.log().Warn("migration ALTER TABLE failed", "table", "session_messages", "column", "answer_id", "error", err)
+		}
+	}
+	if _, err := s.db.ExecContext(context.Background(),
+		`CREATE INDEX IF NOT EXISTS idx_session_messages_session_answer ON session_messages(session_id, answer_id)`); err != nil {
+		s.log().Warn("migration CREATE INDEX failed", "index", "idx_session_messages_session_answer", "error", err)
+	}
+
+	// Migration: rebuild answer_presentations when it predates the answer-id
+	// key (ADR-156). The old table was keyed by (session, task), which
+	// collapsed every continuation's answer into one row; the new key is
+	// (session, answer_id). Presentations are regenerable derivatives, so a
+	// pre-keying database loses only regenerable rows — the rebuild drops
+	// the stale table and recreates it under the current schema.
+	if !s.columnExists("answer_presentations", "answer_id") {
+		if _, err := s.db.ExecContext(context.Background(), `
+			DROP TABLE IF EXISTS answer_presentations;
+			CREATE TABLE answer_presentations (
+				session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+				answer_id     TEXT NOT NULL,
+				category      TEXT NOT NULL,
+				status        TEXT NOT NULL CHECK (status IN ('generated','declined')),
+				html          TEXT NOT NULL DEFAULT '',
+				language      TEXT NOT NULL DEFAULT '',
+				input_tokens  INTEGER NOT NULL DEFAULT 0,
+				output_tokens INTEGER NOT NULL DEFAULT 0,
+				created_at    TIMESTAMP NOT NULL,
+				secondary_categories TEXT NOT NULL DEFAULT '[]',
+				PRIMARY KEY (session_id, answer_id)
+			);
+			CREATE INDEX IF NOT EXISTS idx_answer_presentations_session
+				ON answer_presentations(session_id, created_at);
+			CREATE INDEX IF NOT EXISTS idx_answer_presentations_answer
+				ON answer_presentations(answer_id);
+		`); err != nil {
+			s.log().Warn("migration rebuild of answer_presentations failed", "error", err)
+		}
+	}
+
+	if _, err := s.db.ExecContext(context.Background(),
+		`CREATE INDEX IF NOT EXISTS idx_answer_presentations_answer ON answer_presentations(answer_id)`); err != nil {
+		s.log().Warn("migration CREATE INDEX failed", "index", "idx_answer_presentations_answer", "error", err)
+	}
+
 	// Migration: normalize session_messages.created_at to UTC (Z-suffixed
 	// RFC3339). Ordering is lexicographic TEXT, so SendMessage's historic
 	// LOCAL-time RFC3339 user rows sorted after every other row of the same
@@ -537,6 +597,15 @@ func (s *SQLiteSessionStore) createTables() error {
 		  AND strftime('%Y-%m-%dT%H:%M:%SZ', created_at) IS NOT NULL
 	`); err != nil {
 		s.log().Warn("failed to normalize session_messages.created_at to UTC RFC3339", "error", err)
+	}
+
+	// Migration: one-shot backfill of session_messages.answer_id for final
+	// assistant rows persisted before ADR-156 (runs after the created_at
+	// normalization so the ordered scan sees canonical timestamps). Fail-open
+	// — a failed backfill leaves the presentation controls absent until a
+	// later start succeeds.
+	if err := s.migrateAnswerIDs(); err != nil {
+		s.log().Warn("answer id backfill migration failed", "error", err)
 	}
 
 	if err := s.migrateWorkspaceBindings(); err != nil {
@@ -836,9 +905,9 @@ func (s *SQLiteSessionStore) insertMessage(ctx context.Context, ex execer, msg C
 		toolCallsVal = string(*msg.ToolCalls)
 	}
 	_, err := ex.ExecContext(ctx, `
-		INSERT INTO session_messages (session_id, role, content, reasoning_content, tool_calls, metadata, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		msg.SessionID, msg.Role, msg.Content, reasoningVal, toolCallsVal, string(msg.Metadata), msg.CreatedAt,
+		INSERT INTO session_messages (session_id, role, content, reasoning_content, tool_calls, metadata, answer_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		msg.SessionID, msg.Role, msg.Content, reasoningVal, toolCallsVal, string(msg.Metadata), msg.AnswerID, msg.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to save message: %w", err)
@@ -948,7 +1017,7 @@ func (s *SQLiteSessionStore) ReplaceStepTodoUpdate(ctx context.Context, sessionI
 // marker must precede the resumed task's first row).
 func (s *SQLiteSessionStore) LoadMessages(ctx context.Context, sessionID string) ([]ChatMessage, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, session_id, role, content, reasoning_content, tool_calls, metadata, created_at
+		SELECT id, session_id, role, content, reasoning_content, tool_calls, metadata, answer_id, created_at
 		FROM session_messages
 		WHERE session_id = ?
 		ORDER BY created_at ASC, id ASC`,
@@ -968,7 +1037,7 @@ func (s *SQLiteSessionStore) LoadMessages(ctx context.Context, sessionID string)
 		var msg ChatMessage
 		var metadataStr string
 		var reasoningStr, toolCallsStr sql.NullString
-		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Content, &reasoningStr, &toolCallsStr, &metadataStr, &msg.CreatedAt); err != nil {
+		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Content, &reasoningStr, &toolCallsStr, &metadataStr, &msg.AnswerID, &msg.CreatedAt); err != nil {
 			return nil, fmt.Errorf("failed to scan message: %w", err)
 		}
 		if reasoningStr.Valid && reasoningStr.String != "" {
@@ -1013,7 +1082,7 @@ const nonContentMessageRolesSQL = `('thinking', 'step_done')`
 // blind LIMIT. See specs/domains/session-lifecycle.md.
 func (s *SQLiteSessionStore) LoadSessionHistory(ctx context.Context, sessionID string) ([]ChatMessage, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, session_id, role, content, reasoning_content, tool_calls, metadata, created_at
+		SELECT id, session_id, role, content, reasoning_content, tool_calls, metadata, answer_id, created_at
 		FROM session_messages
 		WHERE session_id = ? AND role NOT IN `+nonContentMessageRolesSQL+`
 		ORDER BY created_at ASC, id ASC`,
@@ -1033,7 +1102,7 @@ func (s *SQLiteSessionStore) LoadSessionHistory(ctx context.Context, sessionID s
 		var msg ChatMessage
 		var metadataStr string
 		var reasoningStr, toolCallsStr sql.NullString
-		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Content, &reasoningStr, &toolCallsStr, &metadataStr, &msg.CreatedAt); err != nil {
+		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Content, &reasoningStr, &toolCallsStr, &metadataStr, &msg.AnswerID, &msg.CreatedAt); err != nil {
 			return nil, fmt.Errorf("failed to scan message: %w", err)
 		}
 		if reasoningStr.Valid && reasoningStr.String != "" {
@@ -1526,12 +1595,12 @@ func (s *SQLiteSessionStore) SetPromptSuggestionStatus(ctx context.Context, id, 
 }
 
 // SaveAnswerPresentation atomically replaces the presentation row of one
-// (session, task) (ADR-154): a single transaction that deletes the pair's
-// previous row and inserts the new pass, so a re-finish or regeneration
+// (session, answer) (ADR-154, keyed by ADR-156): a single transaction that
+// deletes the pair's previous row and inserts the new pass, so a Reformat
 // overwrites in place and at most one row ever exists per pair — idempotent
 // by construction (the composite PK backs the same guarantee). The
 // delete-then-insert shape (not an in-place upsert) keeps the row's rowid
-// fresh, which the latest-row read uses as its same-second tie-break — the
+// fresh, which the list read's recency tie-break uses — the
 // SavePromptSuggestions discipline. The store stamps the row identity
 // (session_id, created_at) and enforces the fail-closed content floor the
 // core lint guarantees upstream: only "generated"/"declined" statuses, a
@@ -1544,17 +1613,17 @@ func (s *SQLiteSessionStore) SaveAnswerPresentation(ctx context.Context, session
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, errors.New("answer presentation save: session id is required")
 	}
-	if strings.TrimSpace(p.TaskID) == "" {
-		return nil, errors.New("answer presentation save: task id is required")
+	if strings.TrimSpace(p.AnswerID) == "" {
+		return nil, errors.New("answer presentation save: answer id is required")
 	}
 	switch p.Status {
 	case core.AnswerStatusGenerated:
 		if strings.TrimSpace(p.HTML) == "" {
-			return nil, fmt.Errorf("answer presentation save: generated row for task %q carries no fragment", p.TaskID)
+			return nil, fmt.Errorf("answer presentation save: generated row for answer %q carries no fragment", p.AnswerID)
 		}
 	case core.AnswerStatusDeclined:
 		if p.HTML != "" {
-			return nil, fmt.Errorf("answer presentation save: declined row for task %q carries a fragment", p.TaskID)
+			return nil, fmt.Errorf("answer presentation save: declined row for answer %q carries a fragment", p.AnswerID)
 		}
 	default:
 		return nil, fmt.Errorf("answer presentation save: invalid status %q", p.Status)
@@ -1575,15 +1644,15 @@ func (s *SQLiteSessionStore) SaveAnswerPresentation(ctx context.Context, session
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM answer_presentations
-		WHERE session_id = ? AND task_id = ?`,
-		sessionID, p.TaskID,
+		WHERE session_id = ? AND answer_id = ?`,
+		sessionID, p.AnswerID,
 	); err != nil {
 		return nil, fmt.Errorf("failed to replace the previous answer presentation: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO answer_presentations (session_id, task_id, category, status, html, language, input_tokens, output_tokens, created_at, secondary_categories)
+		INSERT INTO answer_presentations (session_id, answer_id, category, status, html, language, input_tokens, output_tokens, created_at, secondary_categories)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sessionID, p.TaskID, string(p.Category), p.Status, p.HTML, p.Language, p.InputTokens, p.OutputTokens, createdAt.Format(time.RFC3339), secondaryJSON,
+		sessionID, p.AnswerID, string(p.Category), p.Status, p.HTML, p.Language, p.InputTokens, p.OutputTokens, createdAt.Format(time.RFC3339), secondaryJSON,
 	); err != nil {
 		return nil, fmt.Errorf("failed to insert the answer presentation: %w", err)
 	}
@@ -1593,58 +1662,121 @@ func (s *SQLiteSessionStore) SaveAnswerPresentation(ctx context.Context, session
 	return newAnswerPresentationRecord(sessionID, p, createdAt), nil
 }
 
-// LoadLatestAnswerPresentation returns the session's most recent
-// presentation row (the newest pass across the session's tasks — the row
-// the chat's presentation slot serves), or nil when the session has none.
-// Recency is created_at DESC with the fresh rowid as the same-second
-// tie-break (every save re-inserts, so rowid order is pass order). An
+// LoadAnswerPresentations returns every presentation row of one session,
+// newest first (created_at DESC with the fresh rowid as the same-second
+// tie-break). The chat maps each row to its final answer by answer_id, so a
+// session with several continuations sees each answer's own artifact. An
 // unparseable timestamp or secondary_categories JSON fails the whole read
-// (callers fail open to no presentation). See
+// (callers fail open to no presentations). See
 // specs/domains/answer-presentation.md.
-func (s *SQLiteSessionStore) LoadLatestAnswerPresentation(ctx context.Context, sessionID string) (*AnswerPresentationRecord, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT session_id, task_id, category, status, html, language, input_tokens, output_tokens, created_at, secondary_categories
+func (s *SQLiteSessionStore) LoadAnswerPresentations(ctx context.Context, sessionID string) ([]*AnswerPresentationRecord, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT session_id, answer_id, category, status, html, language, input_tokens, output_tokens, created_at, secondary_categories
 		FROM answer_presentations
 		WHERE session_id = ?
+		ORDER BY created_at DESC, rowid DESC`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load answer presentations: %w", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			s.log().Warn("failed to close answer presentation rows", "error", cerr)
+		}
+	}()
+	var out []*AnswerPresentationRecord
+	for rows.Next() {
+		rec, err := scanAnswerPresentation(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan answer presentation: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate answer presentations: %w", err)
+	}
+	return out, nil
+}
+
+// LoadAnswerPresentationByAnswerID returns the presentation row of one
+// answer id, or nil when no row exists for it. The artifact route
+// (/c0wrk-artifact/<answer_id>, backend.AnswerArtifactFragmentLookup)
+// carries no session identity, so the lookup is by answer id alone; answer
+// ids are minted unique per completion. The created_at DESC + rowid DESC
+// recency order makes a pathological duplicate deterministic (the newest
+// pass wins). An unparseable timestamp or secondary_categories JSON fails
+// the read (the route fails open to 404). See
+// specs/domains/answer-presentation.md.
+func (s *SQLiteSessionStore) LoadAnswerPresentationByAnswerID(ctx context.Context, answerID string) (*AnswerPresentationRecord, error) {
+	if strings.TrimSpace(answerID) == "" {
+		return nil, nil
+	}
+	row := s.db.QueryRowContext(ctx, `
+		SELECT session_id, answer_id, category, status, html, language, input_tokens, output_tokens, created_at, secondary_categories
+		FROM answer_presentations
+		WHERE answer_id = ?
 		ORDER BY created_at DESC, rowid DESC
-		LIMIT 1`, sessionID)
+		LIMIT 1`, answerID)
 	rec, err := scanAnswerPresentation(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("failed to load latest answer presentation: %w", err)
+		return nil, fmt.Errorf("failed to load answer presentation by answer: %w", err)
 	}
 	return rec, nil
 }
 
-// LoadAnswerPresentationByTask returns the presentation row of one task id,
-// or nil when no row exists for it. The artifact route (/c0wrk-artifact/
-// <task_id>, backend.AnswerArtifactFragmentLookup) carries no session
-// identity, so the lookup is by task id alone; task ids are unique across
-// sessions in practice, and the created_at DESC + rowid DESC recency order
-// makes a pathological duplicate deterministic (the newest pass wins — the
-// same discipline as LoadLatestAnswerPresentation). An unparseable
-// timestamp or secondary_categories JSON fails the read (the route fails
-// open to 404). See specs/domains/answer-presentation.md.
-func (s *SQLiteSessionStore) LoadAnswerPresentationByTask(ctx context.Context, taskID string) (*AnswerPresentationRecord, error) {
-	if strings.TrimSpace(taskID) == "" {
-		return nil, nil
+// AnnotateLatestAssistantAnswerID stamps the answer id onto the session's
+// most recently persisted assistant row. The event persister uses it on the
+// task_complete dedup path: the implicit text-only finish already wrote the
+// assistant row from assistant_done (which carries no answer id), so the
+// completion's answer id is attached to that row afterwards. The write runs
+// through the persister's single-writer queue, so the row is guaranteed to
+// exist when this executes.
+func (s *SQLiteSessionStore) AnnotateLatestAssistantAnswerID(ctx context.Context, sessionID, answerID string) error {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(answerID) == "" {
+		return nil
 	}
-	row := s.db.QueryRowContext(ctx, `
-		SELECT session_id, task_id, category, status, html, language, input_tokens, output_tokens, created_at, secondary_categories
-		FROM answer_presentations
-		WHERE task_id = ?
-		ORDER BY created_at DESC, rowid DESC
-		LIMIT 1`, taskID)
-	rec, err := scanAnswerPresentation(row)
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE session_messages
+		SET answer_id = ?
+		WHERE id = (
+			SELECT id FROM session_messages
+			WHERE session_id = ? AND role = 'assistant'
+			ORDER BY id DESC
+			LIMIT 1
+		)`, answerID, sessionID)
+	if err != nil {
+		return fmt.Errorf("failed to annotate the assistant answer id: %w", err)
+	}
+	return nil
+}
+
+// LoadAnswerTextByAnswerID returns the text of the final answer carrying
+// answerID in sessionID, or "" when no such answer row exists. The manual
+// presentation pass reads its input through this lookup so the persisted
+// finish text stays the sole authority (the renderer never supplies the
+// content).
+func (s *SQLiteSessionStore) LoadAnswerTextByAnswerID(ctx context.Context, sessionID, answerID string) (string, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(answerID) == "" {
+		return "", nil
+	}
+	var content string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT content FROM session_messages
+		WHERE session_id = ? AND answer_id = ?
+		ORDER BY id DESC
+		LIMIT 1`, sessionID, answerID).Scan(&content)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+			return "", nil
 		}
-		return nil, fmt.Errorf("failed to load answer presentation by task: %w", err)
+		return "", fmt.Errorf("failed to load answer text: %w", err)
 	}
-	return rec, nil
+	return content, nil
 }
 
 // marshalAnswerSecondaryCategories serializes the SECONDARY marker's
@@ -1690,9 +1822,9 @@ func unmarshalAnswerSecondaryCategories(raw string) ([]core.AnswerCategoryAssign
 func scanAnswerPresentation(row interface{ Scan(dest ...any) error }) (*AnswerPresentationRecord, error) {
 	var rec AnswerPresentationRecord
 	var category, status, createdAt string
-	var taskID, html, language, secondaryJSON string
+	var answerID, html, language, secondaryJSON string
 	var inputTokens, outputTokens int
-	if err := row.Scan(&rec.SessionID, &taskID, &category, &status, &html, &language, &inputTokens, &outputTokens, &createdAt, &secondaryJSON); err != nil {
+	if err := row.Scan(&rec.SessionID, &answerID, &category, &status, &html, &language, &inputTokens, &outputTokens, &createdAt, &secondaryJSON); err != nil {
 		return nil, err
 	}
 	parsed, err := time.Parse(time.RFC3339, createdAt)
@@ -1704,7 +1836,7 @@ func scanAnswerPresentation(row interface{ Scan(dest ...any) error }) (*AnswerPr
 		return nil, err
 	}
 	return newAnswerPresentationRecord(rec.SessionID, core.AnswerPresentation{
-		TaskID:              taskID,
+		AnswerID:            answerID,
 		Category:            core.AnswerCategory(category),
 		Status:              status,
 		HTML:                html,
