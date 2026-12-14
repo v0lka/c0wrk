@@ -152,6 +152,13 @@ type compositeTrajectoryStore struct {
 	store  TaskPersistence
 	logger *slog.Logger
 
+	// seeded is the trajectory length this store was constructed with (the
+	// resumed run's checkpoint floor). Persistence writes below it are
+	// rejected — see persistSnapshot. Captured at construction because the
+	// in-memory holder is seeded BEFORE the composite store is built
+	// (RunConductor seeds it from deps.resumeSteps).
+	seeded int
+
 	// mu guards the async-writer lifecycle (wg Add/Wait transitions, upsert
 	// interleaving): async subagents inherit this store, so Sync and Flush run
 	// on different goroutines.
@@ -173,6 +180,7 @@ func newCompositeTrajectoryStore(memory *trajectoryHolder, taskID string, store 
 		taskID: taskID,
 		store:  store,
 		logger: logger,
+		seeded: len(memory.Steps()),
 		sem:    make(chan struct{}, 1),
 	}
 }
@@ -256,10 +264,29 @@ func (c *compositeTrajectoryStore) Sync(steps []agent.Step) {
 	go func() {
 		defer c.wg.Done()
 		defer func() { <-c.sem }()
-		if err := c.store.SaveTrajectory(c.taskID, snapshot); err != nil && c.logger != nil {
+		if err := c.persistSnapshot(snapshot); err != nil && c.logger != nil {
 			c.logger.Debug("trajectory persistence failed (best-effort)", "taskID", c.taskID, "error", err)
 		}
 	}()
+}
+
+// persistSnapshot writes the snapshot to the DB unless it would shrink the
+// trajectory below the seeded checkpoint floor (never-shrink guard): the
+// persisted trajectory is the task's resumable checkpoint, and a run that
+// resumed from N steps must never leave fewer than N persisted — a shrink
+// here means an unseeded or erased holder, i.e. a data-loss bug, never a
+// legitimate state (a legitimate replacement comes from a FRESH run whose
+// holder was never seeded). Refusals are logged and swallowed: the guard is
+// defense-in-depth on the best-effort persistence path.
+func (c *compositeTrajectoryStore) persistSnapshot(snapshot []agent.Step) error {
+	if len(snapshot) < c.seeded {
+		if c.logger != nil {
+			c.logger.Warn("trajectory persistence refused: snapshot shorter than the resumed checkpoint (never-shrink guard)",
+				"taskID", c.taskID, "snapshotSteps", len(snapshot), "seededSteps", c.seeded)
+		}
+		return nil
+	}
+	return c.store.SaveTrajectory(c.taskID, snapshot)
 }
 
 // Flush drains in-flight writes and persists the trajectory synchronously —
@@ -279,7 +306,7 @@ func (c *compositeTrajectoryStore) Flush() {
 	snapshot := make([]agent.Step, len(steps))
 	copy(snapshot, steps)
 
-	if err := c.store.SaveTrajectory(c.taskID, snapshot); err != nil && c.logger != nil {
+	if err := c.persistSnapshot(snapshot); err != nil && c.logger != nil {
 		c.logger.Debug("trajectory final flush failed (best-effort)", "taskID", c.taskID, "error", err)
 	}
 }
@@ -2617,6 +2644,22 @@ func RunConductor(
 	// Composite trajectory store (see compositeTrajectoryStore): persists the
 	// task checkpoint best-effort when a PersistableBlackboard carries a task ID.
 	trajHolder := &trajectoryHolder{}
+	// Seed the holder with the resumed steps: a resumed run is a continuation
+	// of the SAME trajectory, not a fresh one. Without the seed, a run whose
+	// loop never executes (or fails before its first Sync) would flush an
+	// EMPTY trajectory over the persisted checkpoint — destroying the only
+	// copy of the prior work and turning every later resume into a fresh
+	// start (the amnesic-resume data loss). Seeded here, the holder's
+	// length-monotonic Sync plus the store's never-below-seed guard keep the
+	// persisted trajectory at least as long as the checkpoint this run
+	// resumed from. A fresh run (nil resumeSteps) keeps the empty holder and
+	// REPLACES the persisted trajectory as before — the intended semantics
+	// for a continuation task whose new run owns the checkpoint from now on.
+	// Seeded through Sync (not a raw field write) so the holder's own
+	// locking and copy semantics apply.
+	if len(deps.resumeSteps) > 0 {
+		trajHolder.Sync(deps.resumeSteps)
+	}
 	taskID := ""
 	if pbb, ok := bb.(PersistableBlackboard); ok {
 		taskID = pbb.TaskID()

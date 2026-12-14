@@ -25,6 +25,7 @@ import { TraySettings } from './TraySettings'
 import { PromptSuggestionsSettings } from './PromptSuggestionsSettings'
 import { ResearchSpecsSettings } from './ResearchSpecsSettings'
 import { SessionStatsSettings } from './SessionStatsSettings'
+import { AnswerPresentationSettings } from './AnswerPresentationSettings'
 import { WebAccessSettings } from './WebAccessSettings'
 import { WebviewGpuPolicySettings } from './WebviewGpuPolicySettings'
 import { LLMSettings } from './LLMSettings'
@@ -409,6 +410,15 @@ export function SettingsModal() {
                         gate intersects it: the block also needs its corpus unit. */}
                     {experimentalEnabled && matchesUnit('general:session-statistics') && (
                       <SessionStatsSettings />
+                    )}
+                    {/* Answer Presentation is an experimental surface, gated on
+                        the master switch like Session Statistics above (the
+                        Service-models-block visibility pattern): the own gate
+                        defaults off, and the EFFECTIVE gate is the conjunction
+                        with this switch. Gated here (not inside the component)
+                        so the whole block disappears with the switch. */}
+                    {experimentalEnabled && matchesUnit('general:answer-presentation') && (
+                      <AnswerPresentationSettings />
                     )}
                     {matchesUnit('general:webview-gpu-acceleration') && <WebviewGpuPolicySettings />}
                     {matchesAny(HTTP_PROXY_UNIT_IDS) && (

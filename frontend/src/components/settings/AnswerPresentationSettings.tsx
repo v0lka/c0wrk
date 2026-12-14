@@ -1,0 +1,98 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Presentation } from 'lucide-react'
+import { getConfig } from '@/api/config'
+import { setAnswerPresentationEnabled } from '@/api/answerPresent'
+import { useSessionStore } from '@/stores/sessionStore'
+import { useAnswerPresentationRow, useAnswerPresentationsStore } from '@/stores/answerPresentationsStore'
+import { logger } from '@/lib/logger'
+import { Toggle } from './ModelProfilesControls'
+import { HighlightedText } from './search/HighlightedText'
+import { GENERAL_ANSWER_PRESENTATION_UNIT } from './search/settingsSearchUnits'
+
+/**
+ * General-tab control for the answer-presentation own gate (ADR-154),
+ * mirroring PromptSuggestionsSettings above it — but rendered only while the
+ * experimental master switch is on (the Session Statistics visibility
+ * pattern: the block disappears with the switch). The own gate decides
+ * whether the backend runs the post-finish presentation pass at all (the
+ * effective gate is the conjunction with experimental.enabled); disabling it
+ * never touches the chat path itself — the subsystem is fail-open and its
+ * absence is silent.
+ *
+ * The value lives in backend config (plain bool, default off), so the
+ * section reads it through GetConfig on mount and writes through
+ * SetAnswerPresentationEnabled — which persists AND applies in the same call
+ * (the manager's outcome gate flips without a restart). Writes are optimistic
+ * with a rollback; a successful write also updates the presentation store's
+ * gate flag so the chat surface reacts immediately.
+ *
+ * The row's token cost is visible here (the spec's "costs are visible"
+ * contract): the ACTIVE session's latest pass — input + output tokens —
+ * read from the presentation store the chat surface keeps current.
+ */
+export function AnswerPresentationSettings() {
+  // null until the config answers — the toggle stays disabled rather than
+  // showing a guessed state.
+  const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [saving, setSaving] = useState(false)
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const row = useAnswerPresentationRow(activeSessionId)
+
+  useEffect(() => {
+    let cancelled = false
+    void getConfig()
+      .then((cfg) => {
+        // Absent block = off (the plain-bool backend default).
+        if (!cancelled) setEnabled(cfg.answer_presentation?.enabled ?? false)
+      })
+      .catch((err) => logger.warn('[answer-presentation] gate read failed', err))
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const handleChange = useCallback(
+    async (next: boolean) => {
+      if (enabled === null) return
+      const previous = enabled
+      setEnabled(next) // optimistic: the control must feel immediate
+      setSaving(true)
+      try {
+        await setAnswerPresentationEnabled(next)
+        // Keep the chat surface's gate flag in step with the persisted
+        // value (the «Оформить» action's availability follows live).
+        useAnswerPresentationsStore.getState().setGate(next, true)
+      } catch (err) {
+        logger.error('Failed to toggle answer presentation:', err)
+        setEnabled(previous) // the backend still holds the previous value
+      } finally {
+        setSaving(false)
+      }
+    },
+    [enabled],
+  )
+
+  return (
+    <div className="flex flex-col gap-2" data-testid="answer-presentation-settings">
+      <div className="flex items-center gap-2">
+        <Presentation className="h-4 w-4 text-muted-foreground" />
+        <span className="text-sm font-medium">
+          <HighlightedText text={GENERAL_ANSWER_PRESENTATION_UNIT.title} />
+        </span>
+      </div>
+      <Toggle
+        checked={enabled ?? false}
+        onChange={(next) => void handleChange(next)}
+        disabled={enabled === null || saving}
+        label={enabled === false ? 'Disabled' : 'Enabled'}
+        description={GENERAL_ANSWER_PRESENTATION_UNIT.description}
+        hint="After a task finishes (fully or partially), a service call reformats the final answer into a sandboxed HTML artifact shown beside the untouched original — toggle «Оригинал / Оформлено» on the final answer. Off by default; the change persists and applies immediately. Each pass costs tokens (shown below)."
+      />
+      {row !== null && (
+        <p className="text-xs text-muted-foreground" data-testid="answer-presentation-cost">
+          {`Latest pass (this session): ${row.input_tokens} input + ${row.output_tokens} output tokens`}
+        </p>
+      )}
+    </div>
+  )
+}

@@ -188,12 +188,20 @@ type Manager struct {
 	titleGen             *TitleGenerator         // optional title generator for auto-naming
 	promptSuggestGen     *PromptSuggestGenerator // optional follow-up prompt suggestion generator (ADR-088)
 	promptSuggestEnabled bool                    // prompt_suggestions.enabled config gate; the feature defaults to on
-	envInfo              *sdktools.EnvInfo       // environment info for context injection
-	envInfoDone          chan struct{}           // closed when the background env-info collection finishes (WriteOnce)
-	envInfoOnce          sync.Once               // guards StartEnvInfoCollection against double-launch
-	stopTimeout          time.Duration           // how long to wait for goroutine on cancel/delete
-	maxSummaryLen        int                     // character limit for auto-generated step summaries
-	serviceLLMTimeout    time.Duration           // timeout for one-shot service LLM requests (session title); default 10m
+	// Answer presentations (ADR-154): the post-finish rich answer view.
+	// answerPresentEnabled carries the EFFECTIVE gate (experimental.enabled
+	// ∧ answer_presentation.enabled, resolved by the wiring); it defaults
+	// off. answerPresentMinChars is the deterministic pre-gate's length
+	// floor (answer_presentation.min_chars).
+	answerPresentGen      *AnswerPresentGenerator
+	answerPresentEnabled  bool
+	answerPresentMinChars int
+	envInfo               *sdktools.EnvInfo // environment info for context injection
+	envInfoDone           chan struct{}     // closed when the background env-info collection finishes (WriteOnce)
+	envInfoOnce           sync.Once         // guards StartEnvInfoCollection against double-launch
+	stopTimeout           time.Duration     // how long to wait for goroutine on cancel/delete
+	maxSummaryLen         int               // character limit for auto-generated step summaries
+	serviceLLMTimeout     time.Duration     // timeout for one-shot service LLM requests (session title); default 10m
 	// promoteRename is the fault-injection seam for MoveSessionStorage's
 	// renames; in-package tests assign it directly. nil = os.Rename.
 	promoteRename func(oldpath, newpath string) error
@@ -330,7 +338,12 @@ func NewManager(factory OrchestratorFactory, emitFunc func(Event), agentDir stri
 		stopTimeout:          10 * time.Second,
 		serviceLLMTimeout:    10 * time.Minute,
 		promptSuggestEnabled: true, // prompt_suggestions.enabled: nil config = on
-		envInfoDone:          make(chan struct{}),
+		// answer_presentation: the effective gate defaults off (ADR-154 D6 —
+		// a new executable-content surface and a real token cost); the
+		// pre-gate floor mirrors the config default.
+		answerPresentEnabled:  false,
+		answerPresentMinChars: config.AnswerPresentationMinCharsDefault,
+		envInfoDone:           make(chan struct{}),
 	}
 	m.bg = newBackgroundTracker()
 	m.shutdownCtx, m.shutdownCancel = context.WithCancel(context.Background())

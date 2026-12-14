@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"unsafe"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -79,9 +80,10 @@ func trayMountProbe() error {
 	return nil
 }
 
-// trayAppearanceDark is the darwin-only appearance read; on other platforms
-// the icon variant is fixed (see systrayController.pushIcons).
-func trayAppearanceDark() bool { return false }
+// trayAppearanceDark is the darwin-only appearance read; on other
+// platforms the variant is fixed or OS-driven (see
+// systrayController.pushIcons), so the answer is a constant false.
+func trayAppearanceDark(_ unsafe.Pointer) bool { return false }
 
 // trayResetActivationPolicy is the darwin-only activation-policy
 // reconciliation; nothing to do elsewhere.

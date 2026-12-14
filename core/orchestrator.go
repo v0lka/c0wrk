@@ -1144,6 +1144,12 @@ func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, rout
 		Blackboard:      execResult.Blackboard,
 		Reflections:     execResult.Reflections,
 		Status:          execResult.Status,
+		// NewSteps: steps this run executed beyond the seeded checkpoint
+		// (manager-appended nudge steps are part of the seed and never
+		// counted). Zero on a degraded result means the resume made no
+		// progress — the session manager reports that honestly instead of an
+		// empty-output "[Task completed]" placeholder.
+		NewSteps: newStepsExecuted(execResult.Steps, resumeSteps),
 	}
 
 	if pbb, ok := bb.(PersistableBlackboard); ok {
@@ -1152,6 +1158,18 @@ func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, rout
 
 	o.logDebug("orchestrator: resume completed")
 	return result, incompleteErr
+}
+
+// newStepsExecuted counts the steps a run ADDED on top of the seeded
+// checkpoint: the final trajectory length minus the seeded length, clamped at
+// zero (a final trajectory shorter than the seed cannot happen with the
+// seeded holder's monotonic Sync, but a nil result or a shrunk trajectory
+// must never report a negative count).
+func newStepsExecuted(final, seeded []agent.Step) int {
+	if len(final) <= len(seeded) {
+		return 0
+	}
+	return len(final) - len(seeded)
 }
 
 // rerouteResumedTask re-runs routing for a resumed task whose original run failed

@@ -76,6 +76,9 @@ export const GENERAL_TRAY_UNIT: CorpusUnit = { id: 'general:tray', tab: 'general
 export const GENERAL_PROMPT_SUGGESTIONS_UNIT: CorpusUnit = { id: 'general:prompt-suggestions', tab: 'general', title: 'Prompt Suggestions', description: 'Suggest follow-up prompts in the chat input after a task finishes' }
 export const GENERAL_SIDEBAR_RESEARCH_SPECS_UNIT: CorpusUnit = { id: 'general:sidebar-research-specs', tab: 'general', title: 'Sidebar Research & Specs', description: 'Show the Research sidebar tab and keep its seeded skills and agents. Show the Specs sidebar tab.' }
 export const GENERAL_SESSION_STATS_UNIT: CorpusUnit = { id: 'general:session-statistics', tab: 'general', title: 'Session Statistics', description: 'Show the per-run summary row under the chat', gates: { experimentalEnabled: true } }
+// Mirrors the modal's `{experimentalEnabled && <AnswerPresentationSettings />}` render guard —
+// the same master switch as the Session Statistics block.
+export const GENERAL_ANSWER_PRESENTATION_UNIT: CorpusUnit = { id: 'general:answer-presentation', tab: 'general', title: 'Answer Presentation', description: 'Reformat a finished answer into a sandboxed HTML artifact beside the original', gates: { experimentalEnabled: true } }
 // Mirrors WebviewGpuPolicySettings' `if (!isLinuxHost()) return null` render
 // guard — the block renders only on Linux hosts, so off Linux no query may
 // offer it (the modal would auto-switch to a General tab that stays empty).
@@ -109,6 +112,8 @@ export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
   GENERAL_SIDEBAR_RESEARCH_SPECS_UNIT,
   // Mirrors the modal's `{experimentalEnabled && <SessionStatsSettings />}` render guard.
   GENERAL_SESSION_STATS_UNIT,
+  // Mirrors the modal's `{experimentalEnabled && <AnswerPresentationSettings />}` render guard.
+  GENERAL_ANSWER_PRESENTATION_UNIT,
   GENERAL_WEBVIEW_GPU_UNIT,
   { id: 'general:http-proxy', tab: 'general', title: 'HTTP Proxy', description: '' },
   // Inner rows of the ProxySettings block, below the HTTP Proxy heading.

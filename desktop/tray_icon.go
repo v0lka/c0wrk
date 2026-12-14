@@ -19,9 +19,9 @@ import (
 // the circle against the plate in a single color) by
 // scripts/regen-tray-icons.sh (rsvg-convert) and committed here because the
 // embed directive cannot reference files outside the package.
-// tray_icon_test.go pins the asset contract (64px square, single-color
-// glyph, separated shapes with the original layering, transparent
-// bottom-left dot zone) so
+// tray_icon_test.go pins the asset contract (64px square, single-ink glyph,
+// separated shapes with the original layering, a solid-ink circle interior
+// the runtime status fill repaints over) so
 // regenerating with a changed palette, geometry or broken renderer fails
 // the build instead of shipping a broken tray icon.
 //
@@ -35,34 +35,53 @@ var trayLightIconPNG []byte
 var trayTemplateIconPNG []byte
 
 // trayIconVariant selects which monochrome glyph a tray icon is composed
-// from; the dark/light pair serves the Windows and Linux appearance themes.
+// from; the dark/light pair serves every platform's appearance following
+// (the macOS menu bar's own appearance, the Windows theme pair, the Linux
+// portal color-scheme).
 type trayIconVariant int
 
 const (
-	trayVariantDark     trayIconVariant = iota // #1F242A glyph for a light OS theme
-	trayVariantLight                           // #B3BBC7 glyph for a dark OS theme
-	trayVariantTemplate                        // black glyph, macOS NSImage template
+	trayVariantDark     trayIconVariant = iota // black ink (opacity 0.85) for a light tray surface
+	trayVariantLight                           // white ink (opacity 0.92) for a dark tray surface
+	trayVariantTemplate                        // black glyph at full opacity, macOS NSImage template
 )
 
-// trayDotStatus selects the status dot composed over the glyph's transparent
-// bottom-left corner; the color mapping mirrors the live-sessions badge
-// cluster (frontend ActiveSessionsBadge): error → red, attention → yellow,
+// The dark/light ink values live in scripts/regen-tray-icons.sh's variant
+// table (pinned by tray_icon_test.go); the ink rationale is specified in
+// specs/domains/tray.md, "Icons and the status fill".
+
+// trayVariantForAppearance maps the tray surface's effective appearance to
+// the glyph variant: a dark bar takes the light ink, a light bar the dark
+// one — the shared mapping both darwin legs read through (the native
+// pushIcon's re-read and the gogpu controller's branch), so an inversion
+// fails a pin instead of shipping invisible ink.
+func trayVariantForAppearance(dark bool) trayIconVariant {
+	if dark {
+		return trayVariantLight
+	}
+	return trayVariantDark
+}
+
+// trayDotStatus selects the status whose color fills the icon's circle (the
+// glyph's dark disk over the plate's bottom-right corner); the color
+// mapping mirrors the live-sessions badge cluster
+// (frontend ActiveSessionsBadge): error → red, attention → yellow,
 // active → green, paused → gray.
 type trayDotStatus int
 
 const (
-	trayDotNone    trayDotStatus = iota // no dot — the plain glyph
+	trayDotNone    trayDotStatus = iota // no fill — the plain glyph
 	trayDotError                        // red — failed session or pending attention
 	trayDotWarning                      // yellow — waiting on the user
 	trayDotOK                           // green — healthy activity
 	trayDotIdle                         // gray — paused or idle
 )
 
-// trayDotPalette holds the dot colors: the default light-theme semantic
+// trayDotPalette holds the fill colors: the default light-theme semantic
 // tokens (frontend/src/index.css — destructive, warning, success,
 // muted-foreground). One fixed set, not the app theme: the tray renders on
 // the OS chrome, whose appearance the app cannot follow, and these values
-// stay readable over both a light and a dark menu bar.
+// stay readable over both glyph inks on both a light and a dark menu bar.
 var trayDotPalette = map[trayDotStatus]color.RGBA{
 	trayDotError:   {R: 0xE4, G: 0x56, B: 0x49, A: 0xFF},
 	trayDotWarning: {R: 0xC1, G: 0x84, B: 0x01, A: 0xFF},
@@ -70,23 +89,29 @@ var trayDotPalette = map[trayDotStatus]color.RGBA{
 	trayDotIdle:    {R: 0x69, G: 0x6C, B: 0x77, A: 0xFF},
 }
 
-// Status-dot geometry as fractions of the icon side, so a differently sized
-// asset would keep the same proportions.
+// Status-fill geometry, mirrored from the glyph source (build/tray-glyph.svg:
+// the app icon's own figures at scale 65/521, the 52-unit glyph rasterized
+// onto the 64px canvas at offset 6 — scripts/regen-tray-icons.sh). The
+// icon's circle — the dark contour disk over the plate's bottom-right
+// corner — is centered at canvas (48.6442, 47.575) with radius 8.0345 (the
+// app icon's r64.4 disk); the FILL the status repaints is the concentric
+// disk of radius 5.9885 (the app icon's green r48 disk, dropped from the
+// monochrome glyph). Expressed as fractions of the icon side, so a
+// differently sized asset would keep the same proportions.
 const (
-	trayDotDiameterRatio = 0.30 // "bold": the dot spans ~30% of the icon
-	trayDotInsetRatio    = 1.0 / 16.0
+	trayFillCenterXRatio = (6.0 + 42.6442) / 64.0
+	trayFillCenterYRatio = (6.0 + 41.5750) / 64.0
+	trayFillRadiusRatio  = 5.9885 / 64.0
 )
 
-// trayDotGeometry returns the dot's center and radius in pixels for a
-// square icon of the given side. The dot sits in the bottom-left corner,
-// over the margin the rasterized glyph leaves transparent there.
-func trayDotGeometry(side int) (cx, cy, radius int) {
-	diameter := int(math.Round(trayDotDiameterRatio * float64(side)))
-	radius = diameter / 2
-	inset := int(math.Round(trayDotInsetRatio * float64(side)))
-	cx = inset + radius
-	cy = side - inset - radius
-	return cx, cy, radius
+// trayStatusFillGeometry returns the status fill's center and radius in
+// pixels for a square icon of the given side: concentric with the icon
+// circle, at the fill radius — the drawn disk covers the circle's fill
+// completely and stops short of the contour ring, which stays the glyph's
+// own ink.
+func trayStatusFillGeometry(side int) (cx, cy, radius float64) {
+	s := float64(side)
+	return trayFillCenterXRatio * s, trayFillCenterYRatio * s, trayFillRadiusRatio * s
 }
 
 // baseTrayIconPNG returns the embedded base asset for a variant.
@@ -120,8 +145,8 @@ func composeTrayIconPNG(v trayIconVariant, status trayDotStatus) ([]byte, error)
 }
 
 // composeTrayImage decodes the variant's embedded base into a fresh NRGBA
-// copy and, unless the status is trayDotNone, draws the status dot into
-// the bottom-left corner.
+// copy and, unless the status is trayDotNone, paints the status fill over
+// the icon's circle.
 func composeTrayImage(v trayIconVariant, status trayDotStatus) (*image.NRGBA, error) {
 	raw, err := baseTrayIconPNG(v)
 	if err != nil {
@@ -135,25 +160,36 @@ func composeTrayImage(v trayIconVariant, status trayDotStatus) (*image.NRGBA, er
 	out := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 	draw.Draw(out, out.Bounds(), decoded, bounds.Min, draw.Src)
 	if status != trayDotNone {
-		drawTrayStatusDot(out, status)
+		drawTrayStatusFill(out, status)
 	}
 	return out, nil
 }
 
-// drawTrayStatusDot paints the status dot onto dst (assumed square) with an
-// antialiased circular alpha mask composited via draw.DrawMask. An
-// unrecognized status draws nothing rather than a wrong-colored dot.
-func drawTrayStatusDot(dst *image.NRGBA, status trayDotStatus) {
-	dotColor, ok := trayDotPalette[status]
+// drawTrayStatusFill paints the status fill onto dst (assumed square): a
+// status-colored disk at trayStatusFillGeometry, composited over the
+// glyph's opaque circle disk with an antialiased circular alpha mask — the
+// interior replaces the glyph ink exactly, the soft edge blends into the
+// contour ring. An unrecognized status draws nothing rather than a
+// wrong-colored fill.
+func drawTrayStatusFill(dst *image.NRGBA, status trayDotStatus) {
+	fillColor, ok := trayDotPalette[status]
 	if !ok {
 		return
 	}
-	cx, cy, radius := trayDotGeometry(dst.Bounds().Dx())
-	mask := image.NewAlpha(image.Rect(0, 0, 2*radius+1, 2*radius+1))
-	for y := 0; y <= 2*radius; y++ {
-		for x := 0; x <= 2*radius; x++ {
-			dist := math.Hypot(float64(x-radius), float64(y-radius))
-			coverage := float64(radius) + 0.5 - dist
+	b := dst.Bounds()
+	cx, cy, radius := trayStatusFillGeometry(b.Dx())
+	// The mask spans the fill's bounding box, one pixel out on each side to
+	// carry the antialiased edge, and shares dst coordinates (mp = r.Min =
+	// (0,0)): a mask pixel (x, y) lands on dst (x, y), and DrawMask clips
+	// to the mask bounds, so nothing outside the fill's box is touched.
+	x0 := int(math.Floor(cx-radius)) - 1
+	y0 := int(math.Floor(cy-radius)) - 1
+	x1 := int(math.Ceil(cx+radius)) + 1
+	y1 := int(math.Ceil(cy+radius)) + 1
+	mask := image.NewAlpha(image.Rect(x0, y0, x1+1, y1+1))
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			coverage := radius + 0.5 - math.Hypot(float64(x)-cx, float64(y)-cy)
 			switch {
 			case coverage >= 1:
 				mask.SetAlpha(x, y, color.Alpha{A: 0xFF})
@@ -162,7 +198,6 @@ func drawTrayStatusDot(dst *image.NRGBA, status trayDotStatus) {
 			}
 		}
 	}
-	// mask pixel (radius, radius) — the circle center — lands on dst (cx, cy).
-	draw.DrawMask(dst, dst.Bounds(), image.NewUniform(dotColor), image.Point{},
-		mask, image.Point{X: radius - cx, Y: radius - cy}, draw.Over)
+	draw.DrawMask(dst, b, image.NewUniform(fillColor), image.Point{},
+		mask, image.Point{}, draw.Over)
 }

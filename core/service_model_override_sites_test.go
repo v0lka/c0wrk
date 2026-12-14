@@ -10,7 +10,7 @@ import (
 	"github.com/v0lka/fl1nt/llm"
 )
 
-// Per-kind llm.service_models override coverage for the seven one-shot service
+// Per-kind llm.service_models override coverage for the eight one-shot service
 // call-sites (step 3 of the service-model overrides cycle): every test drives
 // the site's own seam with a mock caller and asserts the four AC dimensions —
 // the pin is stamped onto the request (req.Provider/req.Model), the reasoning
@@ -410,6 +410,30 @@ func TestServiceModelOverride_PromptSuggest_PinsRequestReasoningAndTelemetry(t *
 	}
 	if req.ReasoningEffort != "" {
 		t.Errorf("ReasoningEffort = %q, want \"\" from the gpt-4o pin (session qwen3:8b spells minimal as %q)", req.ReasoningEffort, serviceReasoningEffort("qwen3:8b", oneshotTierPromptSuggest))
+	}
+	assertSingleServiceLogModel(t, capture, "openai/gpt-4o")
+}
+
+// TestServiceModelOverride_AnswerPresent_PinsRequestAndTelemetry drives the
+// answer-presenter seam with an answer_present pin: the generation request
+// rides the pinned model and the unified telemetry log reports the composite.
+func TestServiceModelOverride_AnswerPresent_PinsRequestAndTelemetry(t *testing.T) {
+	capture := &recordCapture{}
+	set := serviceOverrideSetFor(t, "answer_present", "openai/gpt-4o")
+	mock := &mockLLMCaller{responses: []*llm.ChatResponse{{
+		Message: llm.Message{Content: "CATEGORY: comparison\nLANGUAGE: en\nHTML:\n<div>ok</div>"},
+	}}}
+
+	got, err := generateAnswerPresentationWithCaller(context.Background(), mock, newServiceMetrics(), "qwen3:8b", set, slog.New(capture), AnswerPresentInput{AnswerText: "answer"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.Status != AnswerStatusGenerated || got.HTML != "<div>ok</div>" {
+		t.Errorf("presentation = %+v, want the pinned model's generated fragment", got)
+	}
+	req := mock.calls[0]
+	if req.Provider != "openai" || req.Model != "gpt-4o" {
+		t.Errorf("request carried provider=%q model=%q, want the pin", req.Provider, req.Model)
 	}
 	assertSingleServiceLogModel(t, capture, "openai/gpt-4o")
 }

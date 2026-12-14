@@ -1,5 +1,10 @@
 import type { ProjectInfo, VectorIndexStatus, PasteKind, CompactionAvailability } from '@/types/models'
 import { isObj, has, isArrayOf } from '@/types/guards'
+// Type-only + guard import from the answer-present API module (no import
+// cycle: that module reads types/guards and lib/logger only). The row type
+// and its boundary guard are shared by the RPC envelope and the session
+// event payload (ADR-154), so a single definition stays authoritative.
+import { isAnswerPresentationRow, type AnswerPresentationRow } from '@/api/answerPresent'
 
 // Re-export isObj/has from guards for backward compatibility
 export { isObj, has }
@@ -800,6 +805,22 @@ export interface PromptSuggestionsData {
   readonly suggestions: readonly PromptSuggestionRow[]
 }
 
+// --- Answer presentation payload (ADR-154) ---
+
+/** Payload of the `answer_presentation` session event: the emitting session
+ *  id plus its LATEST persisted row (the newest pass across the session's
+ *  tasks; `null` only for a malformed emission — every real emission
+ *  follows a successful save). The row type is shared with the
+ *  GetAnswerPresentation RPC and lives in @/api/answerPresent. The payload
+ *  is the NOTIFICATION: the consumer refetches through GetAnswerPresentation
+ *  instead of applying it (the store is the render source, never the event).
+ *  Transient (not persisted): the durable source is the store's row,
+ *  restored on session open/switch via GetAnswerPresentation. */
+export interface AnswerPresentationData {
+  readonly session_id: string
+  readonly presentation: AnswerPresentationRow | null
+}
+
 // --- Tool manager event payloads ---
 
 export interface ToolManagerToolInfo { readonly name: string; readonly version: string }
@@ -940,6 +961,13 @@ export interface SessionEventMap {
    *  its set outright. Consumed by the prompt-suggestions sync hook, which
    *  refetches via GetPromptSuggestions so the backend re-routes by content. */
   readonly prompt_suggestions: PromptSuggestionsData
+  /** Answer presentation (ADR-154): the FULL persisted presentation row
+   *  after an automatic or manual pass atomically replaced the (session,
+   *  task) row — the newest pass across the session's tasks. The payload is
+   *  the NOTIFICATION, never the render source: useAnswerPresentationsSync
+   *  refetches via GetAnswerPresentation (see
+   *  specs/domains/answer-presentation.md). */
+  readonly answer_presentation: AnswerPresentationData
   /** Attachment list + optional per-file failures. Replace the store, toast failures. */
   readonly 'attachments:changed': AttachmentsChangedData
 }
@@ -2136,6 +2164,20 @@ export function isPromptSuggestionsData(d: unknown): d is PromptSuggestionsData 
   if (typeof d.session_id !== 'string') return false
   if (!Array.isArray(d.suggestions)) return false
   return d.suggestions.every((row) => isPromptSuggestionRow(row))
+}
+
+/** Guard for an `answer_presentation` payload (ADR-154): the emitting session
+ *  id plus the FULL persisted row (null only for a malformed emission). The
+ *  consumer refetches rather than applying the payload, so the guard's job is
+ *  only to keep a malformed event from reaching the refetch path's identity
+ *  check — every FIELD of the row is still untrusted data downstream (the
+ *  store re-validates the refetched row through the same row guard). An
+ *  invalid payload is dropped at the boundary (reportDroppedEvent). */
+export function isAnswerPresentationData(d: unknown): d is AnswerPresentationData {
+  if (!isObj(d)) return false
+  if (typeof d.session_id !== 'string') return false
+  if (d.presentation === null || d.presentation === undefined) return false
+  return isAnswerPresentationRow(d.presentation)
 }
 
 // --- Global event type guards ---

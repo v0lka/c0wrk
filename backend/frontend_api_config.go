@@ -82,6 +82,13 @@ func (f *FrontendAPI) GetConfig() ConfigResponse {
 		Specs: SidebarPackSettingsResponse{
 			Enabled: f.config.Specs.PackEnabled(),
 		},
+		// The answer-presentation OWN flag (ADR-154): the plain-bool default
+		// is off; the EFFECTIVE gate is the conjunction with
+		// experimental.enabled, composed by the consumer — see
+		// specs/domains/answer-presentation.md.
+		AnswerPresentation: AnswerPresentationSettingsResponse{
+			Enabled: f.config.AnswerPresentation.Enabled,
+		},
 	}
 
 	// The identity half (active/suggested) is filled FRESH — pure in-memory
@@ -924,6 +931,12 @@ func (f *FrontendAPI) UpdateExperimentalFeatures(enabled bool) error {
 	if app := f.app; app != nil {
 		if mgr := app.Manager(); mgr != nil {
 			mgr.SetE2SSettings(builderCfg.E2S)
+			// The answer-presentation gate is a CONJUNCTION with this switch
+			// (ADR-154 D6): a master-gate flip re-resolves the effective
+			// value onto the manager in the same beat, so a switched-off
+			// experiment stops presenting immediately instead of at the
+			// next restart.
+			mgr.SetAnswerPresentationEnabled(AnswerPresentationEnabled(f.config))
 		}
 	}
 

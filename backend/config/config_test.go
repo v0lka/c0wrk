@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -2742,6 +2743,83 @@ goal_loop:
 	}
 	if !contains(err.Error(), "min_complexity") {
 		t.Errorf("expected error to mention 'min_complexity', got: %v", err)
+	}
+}
+
+// TestAnswerPresentationConfig_DefaultsOff verifies the conservative default
+// (ADR-154 D6): an absent section loads enabled=false (a new executable-
+// content surface is opt-in) and min_chars seeds 400.
+func TestAnswerPresentationConfig_DefaultsOff(t *testing.T) {
+	cfg, err := Load(writeTestConfig(t, securityGroupsTestBase))
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if cfg.AnswerPresentation.Enabled {
+		t.Error("expected answer_presentation to default to disabled, got enabled")
+	}
+	if got := cfg.AnswerPresentation.MinChars; got != AnswerPresentationMinCharsDefault {
+		t.Errorf("expected default min_chars %d, got %d", AnswerPresentationMinCharsDefault, got)
+	}
+}
+
+// TestAnswerPresentationConfig_ExplicitRoundTrip verifies that an explicit
+// section survives a load round-trip verbatim — enabled stays off unless
+// explicitly on, min_chars passes through, and an explicit 0 resolves to the
+// default (the min_complexity pattern).
+func TestAnswerPresentationConfig_ExplicitRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		section string
+		wantOn  bool
+		wantMin int
+	}{
+		{"explicit on with a floor", `
+answer_presentation:
+  enabled: true
+  min_chars: 600
+`, true, 600},
+		{"explicit off with a floor", `
+answer_presentation:
+  enabled: false
+  min_chars: 600
+`, false, 600},
+		{"zero min_chars resolves to the default", `
+answer_presentation:
+  enabled: true
+  min_chars: 0
+`, true, AnswerPresentationMinCharsDefault},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(writeTestConfig(t, securityGroupsTestBase+tc.section))
+			if err != nil {
+				t.Fatalf("Load() failed: %v", err)
+			}
+			if got := cfg.AnswerPresentation.Enabled; got != tc.wantOn {
+				t.Errorf("enabled = %v, want %v", got, tc.wantOn)
+			}
+			if got := cfg.AnswerPresentation.MinChars; got != tc.wantMin {
+				t.Errorf("min_chars = %d, want %d", got, tc.wantMin)
+			}
+		})
+	}
+}
+
+// TestAnswerPresentationConfig_RejectsInvalidMinChars verifies that a
+// min_chars outside [0,AnswerPresentationMinCharsMax] is a config error,
+// not a silent clamp — the knob is a length floor, not an off-switch.
+func TestAnswerPresentationConfig_RejectsInvalidMinChars(t *testing.T) {
+	for _, bad := range []string{"-1", strconv.Itoa(AnswerPresentationMinCharsMax + 1)} {
+		content := securityGroupsTestBase + `
+answer_presentation:
+  min_chars: ` + bad + `
+`
+		_, err := Load(writeTestConfig(t, content))
+		if err == nil {
+			t.Fatalf("expected error for min_chars %s, got nil", bad)
+		}
+		if !contains(err.Error(), "answer_presentation.min_chars") {
+			t.Errorf("expected error to mention 'answer_presentation.min_chars', got: %v", err)
+		}
 	}
 }
 

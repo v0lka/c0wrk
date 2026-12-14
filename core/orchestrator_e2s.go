@@ -657,6 +657,16 @@ func (o *Orchestrator) runE2SWithState(
 	}
 
 	result := o.finalizeResult(bb, routing, execResult)
+	// NewSteps parity with the Conductor resume path: E2S's progress unit is
+	// an applied state patch (only Σ survives a turn boundary — unpached
+	// work is forgotten by design), so report the patches THIS run applied
+	// beyond the checkpoint it resumed from. Fresh runs resume from a
+	// zero-turn state, so the count is theirs too. Without this the field
+	// reads "no progress" on every E2S resume merely because the path never
+	// set it, and a zero-progress guard keyed on NewSteps could misfire.
+	if res != nil && res.Snapshot.TurnCount > snapshotBase.TurnCount {
+		result.NewSteps = res.Snapshot.TurnCount - snapshotBase.TurnCount
+	}
 	if runErr != nil {
 		// Terminal failure (LLM error, cancellation): the HandleResult still
 		// carries the checkpointed output/status; the error tells the manager

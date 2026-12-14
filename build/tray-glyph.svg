@@ -21,7 +21,8 @@
     Dropped on purpose: the original's light fills (the blue triangle
     interior, the gray 208x208 interior, the green r48 disk) — a
     single-color glyph cannot tell a fill from a frame — and the five
-    r22.25 dots, which vanish at menu-bar size.
+    r22.25 dots, which vanish at menu-bar size. The green disk's zone is
+    what the runtime status fill repaints (desktop/tray_icon.go).
 
     Same-color overlaps would merge into one silhouette, so a 3-unit
     transparent MOAT is cut from the UNDER figure along the OVER figure's
@@ -34,12 +35,21 @@
 
     Geometry contract (52-unit space, rasterized at 52px on a 64px page at
     offset 6 — see the script):
-      - the plate leaves the bottom-left corner clear: the runtime status
-        dot composed by desktop/tray_icon.go sits at canvas (13,51) r9,
-        i.e. glyph (7,45) r9, and stays transparent in the base asset;
+      - the circle's disk stays SOLID INK in the base asset: the runtime
+        status fill composed by desktop/tray_icon.go repaints the app
+        icon's green r48 disk — canvas center (48.6442, 47.575) (= glyph
+        (42.6442, 41.575)), radius 5.9885 — over it, leaving the
+        5.9885–8.0345 ring (the circle's contour) and the moat around the
+        circle untouched;
       - the moats are 3 units wide: the plate-outline stroke of the
         triangle's mask and the circle stroke of the plate's mask both
         carry stroke-width 6 (3 units each side).
+
+    Ink contract: the glyph carries exactly two placeholders the
+    regeneration script replaces per variant — the single fill/stroke
+    color and ONE opacity attribute on the ink group. The ink values and
+    their rationale (the contrast of the OS's own tray icons) are
+    specified in specs/domains/tray.md, "Icons and the status fill".
   -->
   <defs>
     <!-- Moat along the plate's outline, cut from the triangle (the under
@@ -55,6 +65,10 @@
       <circle cx="42.6442" cy="41.5750" r="8.0345" fill="none" stroke="black" stroke-width="6"/>
     </mask>
   </defs>
+  <!-- The ink group: its opacity attribute is the regeneration script's
+       second placeholder (replaced per variant; see the ink contract
+       above). -->
+  <g opacity="1">
   <!-- The triangle, BEHIND the plate: the app-icon path with its fill and
        its outline (the original's 32-unit stroke). -->
   <g mask="url(#plate-moat)">
@@ -67,4 +81,5 @@
   <!-- The circle, over the plate's bottom-right corner: the original's
        dark disk. -->
   <circle cx="42.6442" cy="41.5750" r="8.0345" fill="#1F242A"/>
+  </g>
 </svg>

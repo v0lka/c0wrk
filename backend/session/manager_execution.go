@@ -1430,6 +1430,11 @@ func (m *Manager) tryContinueInterruptedTask(
 		session.mu.Unlock()
 	}
 
+	// Honest zero-progress report (markZeroProgressResume): a plain-task
+	// resume that executed no new steps must not surface as the empty-output
+	// "[Task completed]" placeholder plus a vague banner.
+	m.markZeroProgressResume(id, goalState != nil && !goalState.Status.IsTerminal(), resumeSteps, result)
+
 	// Deactivate BEFORE task_complete; the follow-up drains here and the
 	// caller marks the run finished, so the deferred epilogue does not
 	// deactivate a second time and clobber the just-launched follow-up.
@@ -1793,6 +1798,11 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 			session.lastCompletedTaskID = pbb.TaskID()
 			session.mu.Unlock()
 		}
+
+		// Honest zero-progress report (markZeroProgressResume): a plain-task
+		// resume that executed no new steps must not surface as the
+		// empty-output "[Task completed]" placeholder plus a vague banner.
+		m.markZeroProgressResume(id, goalState != nil && !goalState.Status.IsTerminal(), resumeSteps, result)
 
 		action = liveActionFollowUp
 		// Close the processing window BEFORE task_complete (the frontend's
@@ -2675,6 +2685,46 @@ func taskCompletionInfo(result *core.HandleResult) (success bool, completion str
 	}
 }
 
+// zeroProgressResumeNotice is the honest terminal report for a resumed run
+// that executed no new steps. Non-empty Output suppresses the event
+// persister's "[Task completed]" placeholder (written only for empty
+// task_complete output), so the persisted assistant row tells the truth.
+const zeroProgressResumeNotice = "The resumed run executed no new steps — the task was not advanced. You can resume again to retry."
+
+// markZeroProgressResume rewrites a DEGRADED plain-task resume that executed
+// zero new steps (HandleResult.NewSteps == 0 on a run seeded with a
+// checkpoint) into an honest report: the task was not advanced. Without it
+// the empty output persists as "[Task completed]" and the follow-up resumable
+// banner reads as a finished task inviting a blind re-resume. goalResumed
+// mirrors Orchestrator.Resume's own dispatch (a non-terminal goal takes the
+// goal loop, which does not set NewSteps — the guard must not misfire there);
+// nudge-only seeds (a checkpoint with only injected user messages) count as
+// progress-neutral and still report honestly. Scoped to the EMPTY output
+// only: a degraded result that already carries output — the E2S step-limit /
+// spin-stop notices, a partial's error text — tells the user something
+// path-specific and true, and overwriting it would destroy that information
+// (for E2S spin_stop it would contradict a terminal "cannot be resumed"
+// verdict with "resume again"). No-op for results that made progress,
+// succeeded, are nil, or already say something.
+func (m *Manager) markZeroProgressResume(sessionID string, goalResumed bool, resumeSteps []agent.Step, result *core.HandleResult) {
+	if goalResumed || len(resumeSteps) == 0 || result == nil || result.NewSteps != 0 {
+		return
+	}
+	if success, _ := taskCompletionInfo(result); success {
+		return
+	}
+	// Only the EMPTY output is rewritten (see the doc comment): the
+	// persister turns exactly this shape into the "[Task completed]"
+	// placeholder, and any non-empty degraded output already carries
+	// path-specific information worth keeping.
+	if result.Output != "" {
+		return
+	}
+	m.log().Warn("resumed run executed no new steps — reporting honestly instead of an empty completion",
+		"session", sessionID, "status", string(result.Status), "seeded_steps", len(resumeSteps))
+	result.Output = zeroProgressResumeNotice
+}
+
 // emitTaskComplete emits the "task_complete" event with the typed success
 // contract and guarantees degraded-outcome surfacing: task_failed_resumable
 // or a visible service warning — never a silent visual success. See
@@ -2704,6 +2754,15 @@ func (m *Manager) emitTaskComplete(sessionID string, result *core.HandleResult, 
 	// string but finished nothing, so they never trigger.
 	if promptSuggestOutcomeTriggers(result) {
 		m.maybeSpawnPromptSuggestions(sessionID, result)
+	}
+
+	// Answer presentation (ADR-154): one fail-open reformatting pass after a
+	// full or partial finish, on its own tracked background goroutine. The
+	// outcome gate reads the same TYPED status with the same Cancelled/
+	// Paused exclusion; the deterministic pre-gate and the effective feature
+	// gate are checked inside the spawn (a skip costs zero LLM calls).
+	if answerPresentOutcomeTriggers(result) {
+		m.maybeSpawnAnswerPresentation(sessionID, result)
 	}
 
 	// A successful completion is final — never offer a resume: warn if the

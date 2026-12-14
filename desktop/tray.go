@@ -99,7 +99,7 @@ type trayController interface {
 	// later Mount a plain Show). Idempotent.
 	Unmount()
 	// Apply swaps in the full menu (structural rebuild — the row set changes
-	// with session state) and pushes the composed icon for the status dot.
+	// with session state) and pushes the composed icon for the status fill.
 	Apply(model trayMenuModel, dot trayDotStatus, hooks trayMenuHooks) error
 	// ReconcileAfterLaunch runs once the Wails loop is pumping. VESTIGIAL
 	// today — a no-op on every platform: the Accessory-policy promotion it
@@ -134,6 +134,14 @@ var trayPlatform = runtime.GOOS
 // platform default (tray_darwin.go / tray_other.go).
 var trayMountProbeFn = trayMountProbe
 
+// trayAppearanceDarkFn is the gogpu controller's darwin-branch appearance
+// seam — a package var (the trayPlatform pattern) so any-platform tests
+// flip the bar's answer and pin the appearance→ink mapping (the branch is
+// production-dormant: darwin installs the native controller, the other
+// platforms never enter the case). Production resolves to the platform
+// default (tray_darwin.go / tray_other.go).
+var trayAppearanceDarkFn = trayAppearanceDark
+
 // newTrayControllerFn is InitTrayHost's constructor seam — a package var so
 // the one-shot guard is testable without touching the native tray (which
 // the tests must never construct). Production: newSystrayController on
@@ -157,7 +165,14 @@ func newSystrayController(log *slog.Logger) trayController {
 		return &failedTrayController{err: err}
 	}
 	t := systray.New()
-	c := &systrayController{tray: t, log: log}
+	c := &systrayController{tray: t, log: log, dispatch: trayOnMain}
+	// The theme watcher's production start (the Linux portal watcher; see
+	// tray_theme.go). Mount starts it on Linux only (the trayPlatform
+	// guard), and darwin never constructs this controller — the seam stays
+	// dormant elsewhere.
+	c.themeWatch.startFn = func(onScheme func(scheme uint32)) (stop func(), ok bool) {
+		return startLinuxThemeWatcher(log, onScheme)
+	}
 	// Seed tooltip, icon and a placeholder menu directly (we are on the
 	// main thread, pre-Run): a later Mount→Show reveals exactly this state
 	// (Windows: Show re-adds the icon from the stored NIM state — icon,
@@ -171,13 +186,51 @@ func newSystrayController(log *slog.Logger) trayController {
 	return c
 }
 
+// traySurface is the gogpu surface the controller drives, as an
+// interface seam (the trayController pattern one level down): production
+// wires the *systray.SystemTray from New(); tests inject a recording
+// fake, so the controller's wiring — lifecycle, icon and theme pushes —
+// is exercised without a native tray (the invariant that no test ever
+// constructs a native item; specs/domains/tray.md, "Invariants"). The
+// chaining returns are the library's; the controller discards them.
+type traySurface interface {
+	Show() *systray.SystemTray
+	Hide() *systray.SystemTray
+	Remove()
+	SetTooltip(text string) *systray.SystemTray
+	SetIcon(png []byte) *systray.SystemTray
+	SetDarkModeIcon(png []byte) *systray.SystemTray
+	SetMenu(menu *systray.Menu) *systray.SystemTray
+}
+
 // systrayController adapts gogpu/systray to trayController. All mutations
-// after the constructor ride trayOnMain (AppKit main thread on darwin);
-// none of them block the caller, so the manager can never deadlock against
-// a click callback that is already running on the main thread.
+// after the constructor ride dispatch (trayOnMain in production, the
+// AppKit main thread on darwin); none of them block the caller, so the
+// manager can never deadlock against a click callback that is already
+// running on the main thread.
 type systrayController struct {
-	tray *systray.SystemTray
+	tray traySurface
 	log  *slog.Logger
+
+	// dot is the status fill last pushed; a theme change re-composes with
+	// it (the status derivation is theme-independent).
+	dot trayDotStatus
+	// iconMu serializes icon pushes and the dot/scheme bookkeeping they
+	// share (trayOnMain runs inline on Linux/Windows, so Apply's push and
+	// the watcher's re-push can interleave).
+	iconMu sync.Mutex
+	// scheme is the cached portal color-scheme; the watcher updates it,
+	// pushIcons consults it.
+	scheme uint32
+	// themeWatch manages the Linux portal watcher's lifecycle (Mount to
+	// Unmount/Destroy — specs/domains/tray.md, "Icons and the status
+	// fill"); the zero value is inert.
+	themeWatch themeWatch
+	// dispatch runs a mutation on the tray's thread: the constructor
+	// wires trayOnMain; the traySurface seam's tests run it inline (the
+	// darwin dispatch needs the Wails-pumped main loop, which a test
+	// process never has — and production Linux/Windows is inline anyway).
+	dispatch func(fn func())
 }
 
 func (c *systrayController) Alive() bool    { return true }
@@ -199,7 +252,14 @@ func (c *systrayController) Mount() error {
 	if err := trayMountProbeFn(); err != nil {
 		return fmt.Errorf("system tray host unavailable: %w", err)
 	}
-	trayOnMain(func() {
+	// The watcher starts before the reveal and its initial read completes
+	// inside Start, so the first frame carries the color-scheme variant; a
+	// re-Mount re-reads a theme that flipped while unmounted
+	// (specs/domains/tray.md, "Icons and the status fill").
+	if trayPlatform == "linux" {
+		c.themeWatch.Start(c.onColorScheme)
+	}
+	c.dispatch(func() {
 		c.tray.Show()
 		// Belt-and-braces tooltip re-assert after Show: both non-darwin
 		// backends keep the tip across a Hide→Show (Windows re-carries the
@@ -211,24 +271,25 @@ func (c *systrayController) Mount() error {
 	return nil
 }
 
-// Unmount conceals the icon (the SNI Status property flips to Passive on
-// Linux; Shell_NotifyIcon NIM_DELETE on Windows). Idempotent, and never
-// Remove() while the app is live: Hide is a plain visibility flip here —
-// keeping the teardown shutdown-only preserves the discipline the
-// darwin-library era required (its Remove sent [NSApp stop:] into the
-// live run loop — the tray spike's finding; that backend no longer runs).
+// Unmount conceals the icon and stops the Linux portal watcher (the stop
+// joins the watcher's delivery goroutine, so nothing pushes onto the
+// concealed tray; a later Mount restarts it with a fresh read). Idempotent,
+// and never Remove() while the app is live — mount/unmount semantics and
+// the shutdown-only teardown are specified in specs/domains/tray.md
+// ("Architecture").
 func (c *systrayController) Unmount() {
-	trayOnMain(func() { c.tray.Hide() })
+	c.themeWatch.Stop()
+	c.dispatch(func() { c.tray.Hide() })
 }
 
 // Apply rebuilds the whole menu (strategy C of the tray spike — the row set
-// is structural state) and re-composes the icon with the status dot. The
+// is structural state) and re-composes the icon with the status fill. The
 // gogpu API swallows per-call errors, so Apply reports none; composition
 // failures (an unknown variant — impossible with the constants) degrade to
 // keeping the previous icon with a Warn.
 func (c *systrayController) Apply(model trayMenuModel, dot trayDotStatus, hooks trayMenuHooks) error {
 	menu := buildSystrayMenu(model, hooks)
-	trayOnMain(func() {
+	c.dispatch(func() {
 		c.tray.SetMenu(menu)
 		c.pushIcons(dot)
 	})
@@ -236,48 +297,51 @@ func (c *systrayController) Apply(model trayMenuModel, dot trayDotStatus, hooks 
 }
 
 func (c *systrayController) ReconcileAfterLaunch() {
-	trayOnMain(trayResetActivationPolicy)
+	c.dispatch(trayResetActivationPolicy)
 }
 
 func (c *systrayController) Destroy() {
-	// Shutdown-only teardown, spike-verified: on Linux Remove releases the
-	// SNI bus name and closes the connection; on Windows it deletes the
-	// icon and closes the message window. (The [NSApp stop:] coupling this
-	// placement historically guarded against was the library's darwin
-	// Remove — that backend no longer runs here.)
+	// The Linux portal watcher stops first (the stop joins the delivery
+	// goroutine, so no push races Remove's connection close — see
+	// specs/domains/tray.md, "Icons and the status fill").
+	c.themeWatch.Stop()
 	c.tray.Remove()
 }
 
-// pushIcons composes and pushes the icon set for the platform. Main-thread
-// only on darwin — call from inside trayOnMain or the main-thread
-// constructor.
-//
-// The icon strategy per platform (base glyphs from desktop/tray_icon.go):
-//   - darwin: a NON-template icon (the status dot must keep its color; a
-//     template image is rendered as a monochrome mask) whose dark/light
-//     variant follows the menu bar's effective appearance, re-read on every
-//     Apply — a mid-session theme flip heals on the next refresh (≤ the
-//     60 s safety poll);
-//   - Windows: the pair with auto-switching — SetIcon carries the
-//     light-theme glyph (dark variant), SetDarkModeIcon the dark-theme one
-//     (light variant); the OS flips them on WM_SETTINGCHANGE;
-//   - Linux (SNI): best-effort single glyph — the light variant, which
-//     reads on the dark panels the mainstream environments ship.
+// pushIcons composes and pushes the icon set: the status fill over the
+// base glyph, in the ink variant the tray surface's theme calls for
+// (per-platform variant strategy: specs/domains/tray.md, "Icons and the
+// status fill"). Main-thread only on darwin — call from inside trayOnMain
+// or the main-thread constructor.
 func (c *systrayController) pushIcons(dot trayDotStatus) {
+	c.iconMu.Lock()
+	defer c.iconMu.Unlock()
+	c.dot = dot
+	c.pushIconsLocked()
+}
+
+// repushIcons re-composes from the CURRENT scheme and status under one
+// iconMu hold — the theme watcher's path; a racing Apply's newer status
+// can never be overwritten by an older one.
+func (c *systrayController) repushIcons() {
+	c.iconMu.Lock()
+	defer c.iconMu.Unlock()
+	c.pushIconsLocked()
+}
+
+// pushIconsLocked is pushIcons' body; iconMu must be held.
+func (c *systrayController) pushIconsLocked() {
 	switch trayPlatform {
 	case "darwin":
-		variant := trayVariantDark
-		if trayAppearanceDark() {
-			variant = trayVariantLight
-		}
-		if png, err := composeTrayIconPNG(variant, dot); err != nil {
+		variant := trayVariantForAppearance(trayAppearanceDarkFn(nil))
+		if png, err := composeTrayIconPNG(variant, c.dot); err != nil {
 			c.log.Warn("composing tray icon failed; keeping the previous icon", "error", err)
 		} else {
 			c.tray.SetIcon(png)
 		}
 	case "windows":
-		lightTheme, lerr := composeTrayIconPNG(trayVariantDark, dot)
-		darkTheme, derr := composeTrayIconPNG(trayVariantLight, dot)
+		lightTheme, lerr := composeTrayIconPNG(trayVariantDark, c.dot)
+		darkTheme, derr := composeTrayIconPNG(trayVariantLight, c.dot)
 		if lerr != nil {
 			c.log.Warn("composing tray icon (light theme) failed", "error", lerr)
 		} else {
@@ -289,11 +353,27 @@ func (c *systrayController) pushIcons(dot trayDotStatus) {
 			c.tray.SetDarkModeIcon(darkTheme)
 		}
 	default:
-		if png, err := composeTrayIconPNG(trayVariantLight, dot); err != nil {
+		variant := trayVariantForColorScheme(c.scheme)
+		if png, err := composeTrayIconPNG(variant, c.dot); err != nil {
 			c.log.Warn("composing tray icon failed; keeping the previous icon", "error", err)
 		} else {
 			c.tray.SetIcon(png)
 		}
+	}
+}
+
+// onColorScheme is the theme watcher's delivery: cache the scheme and,
+// on a change, re-compose the icon with the current status (a theme
+// change swaps the ink variant only) through dispatch.
+func (c *systrayController) onColorScheme(scheme uint32) {
+	c.iconMu.Lock()
+	changed := c.scheme != scheme
+	if changed {
+		c.scheme = scheme
+	}
+	c.iconMu.Unlock()
+	if changed {
+		c.dispatch(c.repushIcons)
 	}
 }
 

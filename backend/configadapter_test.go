@@ -651,12 +651,46 @@ func TestServiceModelKeysInLockstep(t *testing.T) {
 		{"judge", core.ServiceModelKeyJudge, config.ServiceModelJudge},
 		{"router", core.ServiceModelKeyRouter, config.ServiceModelRouter},
 		{"reflector", core.ServiceModelKeyReflector, config.ServiceModelReflector},
+		{"answer_present", string(core.ServiceKindAnswerPresent), config.ServiceModelAnswerPresent},
 	} {
 		if pair.core != pair.cfg {
 			t.Errorf("service-model key %s drifted: core %q != config %q — a pin under this key would silently fall back to the session model",
 				pair.name, pair.core, pair.cfg)
 		}
 	}
+}
+
+// TestAnswerPresentationEnabled pins the compound gate (ADR-154 D6): the
+// presenter generates only while experimental.enabled AND
+// answer_presentation.enabled are BOTH on — the own flag defaults off, the
+// experimental switch keeps the rollout quiet, and a nil config resolves
+// off (fail-closed), mirroring the service-models gate resolution above.
+func TestAnswerPresentationEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		experimental bool
+		own          bool
+		want         bool
+	}{
+		{"both on", true, true, true},
+		{"own on, experimental off", false, true, false},
+		{"own off, experimental on", true, false, false},
+		{"both off", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Experimental.Enabled = tc.experimental
+			cfg.AnswerPresentation.Enabled = tc.own
+			if got := AnswerPresentationEnabled(cfg); got != tc.want {
+				t.Errorf("AnswerPresentationEnabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	t.Run("nil config resolves off", func(t *testing.T) {
+		if AnswerPresentationEnabled(nil) {
+			t.Error("AnswerPresentationEnabled(nil) = true, want false")
+		}
+	})
 }
 
 // TestToBuilderConfig_E2SObservationBudget pins that the token-proportional

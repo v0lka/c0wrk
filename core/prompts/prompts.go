@@ -201,6 +201,15 @@ var PromptSuggestContinuation string
 //go:embed prompt_suggest_new_session.md
 var PromptSuggestNewSession string
 
+// Answer presentation prompt (the post-finish presenter; see
+// core/answer_present.go, specs/domains/answer-presentation.md and ADR-154).
+// One pass classifies the answer's category and — unless the category is
+// prose, the decline — emits the self-contained HTML body fragment under the
+// HTML: marker, following the fragment conventions the lint enforces.
+
+//go:embed answer_present.md
+var AnswerPresent string
+
 // Verification mandate — injected into tool-enabled system prompts
 
 //go:embed verification_mandate.md

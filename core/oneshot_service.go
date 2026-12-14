@@ -36,6 +36,10 @@ var (
 	// oneshotTempPromptSuggest — creative composition (three diverse prompts),
 	// not classification: a warmer pin buys suggestion variety.
 	oneshotTempPromptSuggest = 0.7
+	// oneshotTempAnswerPresent — creative composition again (an HTML
+	// artifact, not a classification): the category is a coarse eight-bucket
+	// sort that survives warmth, while visual composition benefits from it.
+	oneshotTempAnswerPresent = 0.7
 )
 
 // Reasoning tiers of the oneshot service policy, resolved per active model
@@ -52,6 +56,10 @@ const (
 	// oneshotTierPromptSuggest — same rationale, and the call runs async off
 	// the send path (ADR-088 D9), so latency is not user-visible anyway.
 	oneshotTierPromptSuggest = llm.ReasoningTierMinimal
+	// oneshotTierAnswerPresent — a sliver of deliberation for the pass that
+	// both classifies and composes; the call runs async off the finish path
+	// (ADR-154), so latency is not user-visible either.
+	oneshotTierAnswerPresent = llm.ReasoningTierMinimal
 )
 
 // serviceReasoningEffort resolves a service tier into the model's native wire

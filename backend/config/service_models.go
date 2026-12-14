@@ -25,6 +25,7 @@ const (
 	ServiceModelCompactionSummarize = "compaction_summarize"
 	ServiceModelGoalSuggest         = "goal_suggest"
 	ServiceModelPromptSuggest       = "prompt_suggest"
+	ServiceModelAnswerPresent       = "answer_present"
 )
 
 // serviceModelKeys is the membership set behind normalizeServiceModels; the
@@ -41,6 +42,7 @@ var (
 		ServiceModelCompactionSummarize: {},
 		ServiceModelGoalSuggest:         {},
 		ServiceModelPromptSuggest:       {},
+		ServiceModelAnswerPresent:       {},
 	}
 	serviceModelKeyList = []string{
 		ServiceModelJudge,
@@ -53,6 +55,7 @@ var (
 		ServiceModelCompactionSummarize,
 		ServiceModelGoalSuggest,
 		ServiceModelPromptSuggest,
+		ServiceModelAnswerPresent,
 	}
 )
 

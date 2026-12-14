@@ -50,6 +50,17 @@ describe('fileNameFromPath', () => {
   it('falls back to "Paper" for a bare paper prefix', () => {
     expect(fileNameFromPath('c0wrk:paper:')).toBe('Paper')
   })
+
+  it('renders "Answer" for a c0wrk:answer:<task_id> presentation tab', () => {
+    // The task id is a correlation key, not display text (the ANSWER_TAB_PREFIX
+    // virtual tab — the c0wrk:graph pattern).
+    expect(fileNameFromPath('c0wrk:answer:task-42')).toBe('Answer')
+    expect(fileNameFromPath('c0wrk:answer:a-task-with-a-long-slug')).toBe('Answer')
+  })
+
+  it('falls back to "Answer" for a bare answer prefix', () => {
+    expect(fileNameFromPath('c0wrk:answer:')).toBe('Answer')
+  })
 })
 
 describe('isBinaryContent', () => {

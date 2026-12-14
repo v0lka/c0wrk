@@ -54,8 +54,8 @@ llm:
   # default behavior — in-session consumers (judge, router, reflector,
   # compaction_summarize, goal_suggest) ride the session's current model,
   # while the app-level services (title, commit_message, optimize_extract,
-  # optimize_rewrite, prompt_suggest) run outside any session and follow
-  # the global default model (llm.default_model).
+  # optimize_rewrite, prompt_suggest, answer_present) run outside any
+  # session and follow the global default model (llm.default_model).
   # EXPERIMENTAL: the section is effective only while experimental.enabled
   # (see the experimental section below) is on; while the gate is off it
   # stays persisted but inert. Settings → LLM exposes a "Service models"
@@ -71,6 +71,7 @@ llm:
   #   compaction_summarize   — context-compaction summarizer
   #   goal_suggest           — goal suggestion
   #   prompt_suggest         — follow-up prompt suggestions
+  #   answer_present         — answer presentation (post-finish HTML artifact)
   # service_models:
   #   judge: "anthropic/claude-haiku-4-5"
   #   title: "lmstudio/gpt-4"
@@ -1570,6 +1571,33 @@ orchestration:
 #   enabled: true
 
 # ---------------------------------------------------------------------------
+# Answer Presentation
+# ---------------------------------------------------------------------------
+# The post-finish presenter (ADR-154): after a task finishes successfully
+# (full) or partially (partial), one fail-open service call classifies the
+# answer and — unless it is plain prose — reformats it into a self-contained
+# HTML artifact rendered in a sandboxed iframe beside the untouched original
+# ("Оригинал / Оформлено" toggle on the final message card). The original
+# answer stays authoritative; the artifact is a derivative, regenerable
+# layer. Fragments pass a fail-closed static lint before they are ever
+# persisted or served (byte cap ~256 KiB; no external/protocol-relative
+# URLs; no embeds/frames/objects). The manual "Оформить" action is always
+# available and is not gated by the pre-gate heuristic; the whole subsystem
+# is fail-open and can never delay, block, or break the chat path.
+#
+#   enabled   (default false) — master gate, resolved BEHIND
+#                               experimental.enabled (both must be on; a
+#                               generation is a real token cost and a new
+#                               executable-content surface).
+#   min_chars (default 400)   — the pre-gate length floor: below it (with no
+#                               structural markers) an answer is auto-skipped
+#                               with zero LLM calls (0 = use the default).
+#
+# answer_presentation:
+#   enabled: false
+#   min_chars: 400
+
+# ---------------------------------------------------------------------------
 # Sidebar Packs (Research / Specs)
 # ---------------------------------------------------------------------------
 # Gates for the sidebar's Research and Specs surfaces (Settings → General).
@@ -2124,6 +2152,9 @@ orchestration:
 #     live, without an app restart. Upgrade note: a config that turned
 #     web_access on before this gate existed keeps its section, but the
 #     sidecar no longer mounts until experimental.enabled is turned on too.
+#   - the answer presentation presenter (answer_presentation.*) — a COMPOUND
+#     gate with answer_presentation.enabled (itself default off): the
+#     post-finish HTML artifact generates only while both switches are on.
 #
 # experimental:
 #   # Master switch. Default: false (gated features off).

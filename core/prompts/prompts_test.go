@@ -31,6 +31,7 @@ func TestEmbeddedPrompts_NonEmpty(t *testing.T) {
 		{"GoalSuggest", GoalSuggest},
 		{"PromptSuggestContinuation", PromptSuggestContinuation},
 		{"PromptSuggestNewSession", PromptSuggestNewSession},
+		{"AnswerPresent", AnswerPresent},
 		{"ReflectorSystem", ReflectorSystem},
 		{"RouterSystem", RouterSystem},
 		{"VerificationMandate", VerificationMandate},
@@ -87,6 +88,7 @@ func TestEmbeddedPrompts_ContainExpectedKeywords(t *testing.T) {
 		{"GoalDerivation", GoalDerivation, []string{"verification_mode", "executable", "re_derivation", "verification_mode_bias"}},
 		{"GoalDerivationLite", GoalDerivationLite, []string{"verification_mode", "executable", "re_derivation", "verification_mode_bias"}},
 		{"GoalSuggest", GoalSuggest, []string{"verification_shape", "executable", "re_derivation"}},
+		{"AnswerPresent", AnswerPresent, []string{"category", "language", "html", "prose", "fragment", "data", "secondary", "diagram", "primary"}},
 		// GoalMode pins the remediation contract (the section exists and
 		// names the remediation iteration's task-message swap) and the
 		// no-self-verification mandate holding in EVERY verification mode,

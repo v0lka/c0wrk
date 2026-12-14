@@ -814,11 +814,28 @@ export interface ConfigResponse {
    */
   research?: ConfigSidebarPackResponse
   specs?: ConfigSidebarPackResponse
+  /**
+   * The answer-presentation OWN gate (`answer_presentation.enabled`,
+   * ADR-154) — NOT the effective gate: the conjunction with
+   * `experimental.enabled` is composed by consumers. Optional so existing
+   * typed mocks/test fixtures — which predate the field — stay compatible;
+   * a payload without the block is treated as OFF (the backend's plain-bool
+   * default = off — the conservative default for a new
+   * executable-content surface).
+   */
+  answer_presentation?: ConfigAnswerPresentationResponse
 }
 
 /** Effective prompt-suggestions gate exposed by GetConfig — mirrors the
  *  backend's PromptSuggestionsSettingsResponse (ADR-088). */
 export interface ConfigPromptSuggestionsResponse {
+  enabled: boolean
+}
+
+/** The answer-presentation OWN gate exposed by GetConfig — mirrors the
+ *  backend's AnswerPresentationSettingsResponse (ADR-154; the effective
+ *  gate is the conjunction with the experimental master switch). */
+export interface ConfigAnswerPresentationResponse {
   enabled: boolean
 }
 
