@@ -62,6 +62,8 @@ export function officePreviewErrorMessage(error: unknown): string {
       return 'This document is password-protected and cannot be previewed.'
     case 'ooxml-resource-limit':
       return 'This document is too large or complex to preview.'
+    case 'font-source-limit':
+      return 'This document references a font resource that exceeds the previewer limit.'
     case 'ooxml-decoded-image-limit':
     case 'ooxml-tiff-decode':
       return 'This document contains an image that cannot be previewed.'

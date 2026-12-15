@@ -18,7 +18,7 @@ The viewer pane's content surface: routing the active tab to the right renderer 
 - `frontend/src/components/fileViewer/OfficeFileViewer.tsx` — the @silurus/ooxml renderers for docx/xlsx/pptx (and odt/ods/odp via the add-on): lazy per-family imports, the load/destroy lifecycle, the typed error contract
 - `frontend/src/components/fileViewer/IWorkFileViewer.tsx` — the iWork embedded-preview extraction and its three terminal states
 - `frontend/src/components/fileViewer/CodeMirrorFileViewer.tsx` — the text/diff fallthrough renderer
-- `backend/frontend_api_workspace.go` — `ReadImageAsDataURL`/`ReadDocumentAsDataURL`, the `imageMimeByExt`/`documentMimeByExt` maps, the `maxDataURLSize`/`maxDocumentDataURLSize` caps, the shared `readFileAsDataURL` helper
+- `backend/frontend_api_workspace.go` — `ReadImageAsDataURL`/`ReadDocumentAsDataURL`, the `imageMimeByExt`/`documentMimeByExt` maps, the shared `readRegularFile`/`readFileAsDataURL` helpers (no byte cap — the rendering engines own their limits)
 
 ## Behavior
 
@@ -67,16 +67,16 @@ Around the branches:
 
 `ReadDocumentAsDataURL` (Go) is the document tab's byte-delivery counterpart to `ReadImageAsDataURL`, and the deliberate opposite of the markdown auto-render path:
 
-| RPC | Resolution | Trigger | Gate | Cap |
-| --- | ---------- | ------- | ---- | --- |
-| `ReadFileAsDataURL` | `resolveWorkspacePath` — **workspace-contained** | markdown auto-render (no user action) | any file, `mimeByExtension` (image map → stdlib → octet-stream) | 8 MiB |
-| `ReadImageAsDataURL` | `resolveReadablePath` — uncontained | explicit image-tab open | any file, `mimeByExtension` | 8 MiB |
-| `ReadDocumentAsDataURL` | `resolveReadablePath` — uncontained | explicit document-tab open | **fail-closed `documentMimeByExt`** — only the ten document extensions | 64 MiB raw bytes |
+| RPC | Resolution | Trigger | Gate | Size cap |
+| --- | ---------- | ------- | ---- | -------- |
+| `ReadFileAsDataURL` | `resolveWorkspacePath` — **workspace-contained** | markdown auto-render (no user action) | any file, `mimeByExtension` (image map → stdlib → octet-stream) | none |
+| `ReadImageAsDataURL` | `resolveReadablePath` — uncontained | explicit image-tab open | any file, `mimeByExtension` | none |
+| `ReadDocumentAsDataURL` | `resolveReadablePath` — uncontained | explicit document-tab open | **fail-closed `documentMimeByExt`** — only the ten document extensions | none |
 
 The uncontained resolution is the explicit-user-open rationale: the viewer must render a document the agent surfaced anywhere on disk, and the RPC never fires during automatic rendering, so it does not widen the auto-render surface. The document path adds what the image path deliberately lacks:
 
 - **Fail-closed extension gate** — the MIME is always the pinned `documentMimeByExt` value (no stdlib registry lookup, no `application/octet-stream` fallback: a sparse host `mime.types` must not make the viewer refuse to render). A non-document extension is an actionable error naming the supported set, never a generic binary path. The gate runs after resolution, so an anchored spelling (`report.pdf#L3`) classifies by its real extension.
-- **64 MiB cap** (`maxDocumentDataURLSize`, stat-before-read) — documents are the heavy payload class the webview renders natively; base64 inflates the payload 4:3 over the one-JSON-string IPC channel (~85 MiB of JSON), the price a document tab pays once, on an explicit open.
+- **No byte cap** — the backend imposes no size limit on `ReadFile` or any data-URL path. The rendering engines own their own size limits and error handling (pdf.js internal guards; iwork-preview's 80 MiB preview filter; `@silurus/ooxml`'s 128 MiB entry / 256 MiB inflated / 4 096 entries and decoded-image and XLSX worksheet budgets; mermaid's 50 000-character per-diagram `maxTextSize`), and c0wrk must not shrink them. Every read still goes through `safeio` (non-regular refusal) via `safeio.ReadFileLimited(path, math.MaxInt64)`, the explicit no-cap form that bypasses safeio's own 10 MiB `DefaultMaxFileSize`.
 
 **Extension sync contract**: `DOCUMENT_FILE_EXTENSIONS` (frontend) and `documentMimeByExt` (backend) are the same ten extensions — pdf, docx, xlsx, pptx, odt, ods, odp, pages, numbers, key — and `IMAGE_FILE_EXTENSIONS`/`imageMimeByExt` keep the identical contract for the nine image extensions. Drift fails visibly at one of the two ends, never silently: an extension the backend admits but the frontend does not list is never fetched, and one the frontend lists but the backend does not admit fails at the RPC with the supported-set error.
 
@@ -129,11 +129,11 @@ All engines run locally in the webview — bytes never leave the app, no cloud c
 
 ## Error Handling
 
-- **Loader level** — any read RPC failure lands in `files[path].error` and renders as a centered destructive message; the API wrappers validate the string result at the boundary and log through the frontend logger. The backend's over-cap and gate errors are actionable by construction (they name the cap or the supported extension set).
+- **Loader level** — any read RPC failure lands in `files[path].error` and renders as a centered destructive message; the API wrappers validate the string result at the boundary and log through the frontend logger. The backend's extension-gate errors are actionable by construction (they name the supported extension set). Size limits belong to the rendering engines, and their failures surface through each engine's own error path below.
 - **Unresolved data** — an image/document branch whose data URL is absent renders "Unsupported file format"; a document with bytes but no renderer family (kind `null`) renders "No preview available for this document format yet." — the per-kind plug-in point.
-- **PDF** — worker-init failure renders "PDF support failed to initialize" (reopening the file or restarting retries: the single-flight slot is cleared on failure); a damaged/unparseable PDF renders a notice naming the file with the parse reason.
-- **Office** — the typed-code product messages above; the loading overlay covers the import+load phase, and a failure (load rejection or a background failure through `onError`) renders the same notice as an opaque overlay over the still-mounted canvas tree — the next data-URL change (the silent tree-change refresh) re-runs the load and recovers the pane.
-- **iWork** — the no-preview guidance and the extraction-error notice above.
+- **PDF** — worker-init failure renders "PDF support failed to initialize" (reopening the file or restarting retries: the single-flight slot is cleared on failure); a damaged/unparseable PDF renders a notice naming the file with the parse reason; a page that fails to load or render (a pdf.js internal limit, e.g. an over-large image) renders a page-level notice naming the page and reason, which clears on navigation.
+- **Office** — the typed-code product messages above, including the library's limit codes (`ooxml-resource-limit`, `font-source-limit`, `ooxml-decoded-image-limit`, `ooxml-tiff-decode`); the loading overlay covers the import+load phase, and a failure (load rejection or a background failure through `onError`) renders the same notice as an opaque overlay over the still-mounted canvas tree — the next data-URL change (the silent tree-change refresh) re-runs the load and recovers the pane.
+- **iWork** — the no-preview guidance (which also notes that an embedded preview over the extractor's size limit is skipped) and the extraction-error notice above.
 - **Image** — a decode failure renders the "Could not display this image." notice.
 - **Text** — the binary verdict renders "Unsupported file format"; the hunk/diff RPC failing is non-fatal (the panel simply does not render, and the next refresh retries).
 
@@ -142,7 +142,7 @@ All engines run locally in the webview — bytes never leave the app, no cloud c
 - The dispatch order is fixed: pseudo-path → loading → error → image → document → binary → plan → text, with image and document judged before the binary verdict.
 - Untrusted document bytes render only through third-party engine renderers — the pdf.js canvas/text/annotation layers and the silurus canvases; the app never builds DOM/HTML from document bytes (no `dangerouslySetInnerHTML`, `innerHTML`, `insertAdjacentHTML`, or `eval` on the document path).
 - Image and document bytes are fetched only on an explicit user open of that tab; neither `ReadImageAsDataURL` nor `ReadDocumentAsDataURL` ever fires during markdown auto-render — that path stays on the workspace-contained `ReadFileAsDataURL`.
-- Payload caps hold: 8 MiB for image data URLs and text reads, 64 MiB of raw bytes for document data URLs; every cap is enforced stat-before-read in the backend.
+- No c0wrk byte cap applies to viewer payloads (text, image or document): the rendering engines own their size limits and errors, and the backend never shrinks them. Non-regular files are still refused by `safeio`.
 - `documentDataUrl`, `imageDataUrl`, `content`, hunks/diffs, and reading positions live in memory only; the persisted store carries tabs, geometry and icons, and `closeFile` drops the file's entry — bytes die with the tab.
 - The frontend extension sets and the backend MIME maps stay in lockstep (`DOCUMENT_FILE_EXTENSIONS` ↔ `documentMimeByExt`, `IMAGE_FILE_EXTENSIONS` ↔ `imageMimeByExt`); drift fails visibly at one of the two ends, never silently.
 - pdf.js always receives bytes as a decoded `Uint8Array` — never a URL — and `cMapUrl`/`standardFontDataUrl` are never set, so no document can make the webview issue a network request.

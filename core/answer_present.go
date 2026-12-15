@@ -7,7 +7,6 @@ import (
 	"html"
 	"log/slog"
 	"regexp"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -100,13 +99,11 @@ type AnswerPresentInput struct {
 }
 
 // Compile-time generation limits (specs/domains/answer-presentation.md —
-// the byte cap, the height clamp and the postMessage caps are code
-// constants, not config knobs).
+// the height clamp and the postMessage caps are code constants, not config
+// knobs). The fragment has no byte cap: c0wrk must not shrink the size limits
+// of the rendering side, so an oversized fragment is bounded only by the
+// generation token ceiling below.
 const (
-	// answerFragmentMaxBytes is the fail-closed byte cap on a fragment: an
-	// oversized fragment is rejected before persistence or serving (~256
-	// KiB; the prompt aims an order of magnitude lower).
-	answerFragmentMaxBytes = 256 * 1024
 	// answerPresentMaxTokens is the generation ceiling. Presentations are
 	// compact fragments; a generous ceiling only bounds a runaway answer.
 	answerPresentMaxTokens = 8192
@@ -239,18 +236,13 @@ var (
 )
 
 // lintAnswerFragment is the pure static lint over one generated HTML body
-// fragment (D3 layer 3, fail-closed): the byte cap, external http(s) URLs,
+// fragment (D3 layer 3, fail-closed): external http(s) URLs,
 // protocol-relative URLs, and embed/frame/object nesting shapes — a
 // rejection means the fragment is never persisted or served. Pure by
 // construction: no I/O, no globals mutated, deterministic; the compiled
-// regexes above are read-only. Errors are content-free (byte counts and
-// class names only) so they can ride the nudge loop and Debug logs without
-// echoing fragment text.
+// regexes above are read-only. Errors are content-free (class names only) so
+// they can ride the nudge loop and Debug logs without echoing fragment text.
 func lintAnswerFragment(fragment string) error {
-	if len(fragment) > answerFragmentMaxBytes {
-		return fmt.Errorf("answer present: fragment is %d bytes, over the %d-byte cap",
-			len(fragment), answerFragmentMaxBytes)
-	}
 	// The URL checks run over the raw text AND a single HTML-entity decode
 	// of it: the browser decodes attribute values once, so a smuggled
 	// "http&#58;//…" must be caught in exactly the same shape the browser
@@ -493,8 +485,8 @@ func answerPresentRetryHint(parseErr error) string {
 		"(omit the SECONDARY line entirely when the answer carries no secondary shapes; it is ignored on the prose decline). " +
 		"Then the HTML: line — followed by the raw body fragment, nothing else (omit the HTML: line entirely when the category is prose). " +
 		"The fragment must carry no external or protocol-relative URLs, no iframe/frame/embed/object elements, no meta refresh, and no navigation " +
-		"scripts (no location assignment, window.open, document.write, or form.submit — the frame never navigates), and must stay under " +
-		strconv.Itoa(answerFragmentMaxBytes) + " bytes. What failed: " + parseErr.Error()
+		"scripts (no location assignment, window.open, document.write, or form.submit — the frame never navigates). " +
+		"What failed: " + parseErr.Error()
 }
 
 // generateAnswerPresentationWithCaller is the production generation pass:

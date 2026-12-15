@@ -12,10 +12,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
-// Captured props of the most recent <Document> render (the mock stores them
-// here so tests can fire onLoadSuccess / onLoadError and inspect `file`).
-const { reactPdfDocumentProps, ensurePdfWorkerMock, openExternalUrlMock } = vi.hoisted(() => ({
+// Captured props of the most recent <Document> / <Page> renders (the mocks
+// store them here so tests can fire onLoadSuccess / onLoadError /
+// onRenderError and inspect `file`).
+const { reactPdfDocumentProps, reactPdfPageProps, ensurePdfWorkerMock, openExternalUrlMock } = vi.hoisted(() => ({
   reactPdfDocumentProps: {
+    current: null as Record<string, unknown> | null,
+  },
+  reactPdfPageProps: {
     current: null as Record<string, unknown> | null,
   },
   ensurePdfWorkerMock: vi.fn(),
@@ -30,9 +34,10 @@ vi.mock('react-pdf', () => ({
     reactPdfDocumentProps.current = props as unknown as Record<string, unknown>
     return <div data-testid="pdf-document" ref={props.inputRef}>{props.children}</div>
   },
-  Page: (props: { pageNumber: number; scale?: number }) => (
-    <div data-testid="pdf-page" data-page={props.pageNumber} data-scale={props.scale} />
-  ),
+  Page: (props: { pageNumber: number; scale?: number }) => {
+    reactPdfPageProps.current = props as unknown as Record<string, unknown>
+    return <div data-testid="pdf-page" data-page={props.pageNumber} data-scale={props.scale} />
+  },
 }))
 vi.mock('@/lib/pdfWorker', () => ({
   ensurePdfWorkerConfigured: ensurePdfWorkerMock,
@@ -129,6 +134,7 @@ beforeEach(() => {
   ensurePdfWorkerMock.mockResolvedValue('worker')
   openExternalUrlMock.mockReset()
   reactPdfDocumentProps.current = null
+  reactPdfPageProps.current = null
 })
 
 afterEach(() => {
@@ -139,6 +145,7 @@ afterEach(() => {
   root = null
   container = null
   reactPdfDocumentProps.current = null
+  reactPdfPageProps.current = null
 })
 
 describe('PdfFileViewer — document wiring', () => {
@@ -330,5 +337,27 @@ describe('PdfFileViewer — failure handling', () => {
     // The viewer (and its toolbar) is replaced by the notice, not left broken.
     expect(documentEl()).toBeNull()
     expect(container?.querySelector('[aria-label="Next page"]')).toBeNull()
+  })
+
+  it('shows a notice when a page fails to render (e.g. a pdf.js internal limit)', async () => {
+    await renderViewer()
+    await fireLoadSuccess(makePdf(2))
+
+    const onRenderError = reactPdfPageProps.current?.onRenderError as
+      | ((error: Error) => void)
+      | undefined
+    expect(typeof onRenderError).toBe('function')
+    await act(async () => {
+      onRenderError?.(new Error('Image exceeds the maximum supported size'))
+    })
+
+    expect(container?.querySelector('[data-testid="pdf-page"]')).toBeNull()
+    expect(text()).toContain('Could not display page 1 of report.pdf.')
+    expect(text()).toContain('Image exceeds the maximum supported size')
+
+    // Navigating to another page clears the failed-page notice and retries.
+    clickByLabel('Next page')
+    expect(container?.querySelector('[data-testid="pdf-page"]')).not.toBeNull()
+    expect(text()).not.toContain('Could not display page')
   })
 })

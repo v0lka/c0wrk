@@ -7,9 +7,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Element, Root, RootContent } from 'hast'
 import {
-  PAPER_HTML_MAX_BYTES,
   PAPER_HTML_TREE_CACHE_MAX,
-  paperHtmlByteLength,
   paperHtmlCacheStats,
   resetPaperHtmlCache,
   sanitizePaperHtml,
@@ -253,9 +251,9 @@ describe('sanitizePaperHtml: LaTeXML-shaped document', () => {
   })
 })
 
-// --- cache and size cap -----------------------------------------------------------
+// --- cache ------------------------------------------------------------------------
 
-describe('paperHtmlSanitize: cache and size accounting', () => {
+describe('paperHtmlSanitize: cache', () => {
   it('caches the sanitized tree by content', () => {
     sanitizePaperHtml(LATEXML_HTML)
     sanitizePaperHtml(LATEXML_HTML)
@@ -268,13 +266,5 @@ describe('paperHtmlSanitize: cache and size accounting', () => {
       sanitizePaperHtml(`<p>doc ${i}</p>`)
     }
     expect(paperHtmlCacheStats().size).toBeLessThanOrEqual(PAPER_HTML_TREE_CACHE_MAX)
-  })
-
-  it('counts UTF-8 bytes, not UTF-16 code units', () => {
-    expect(paperHtmlByteLength('')).toBe(0)
-    expect(paperHtmlByteLength('abc')).toBe(3)
-    expect(paperHtmlByteLength('ü')).toBe(2)
-    expect(paperHtmlByteLength('𝕏')).toBe(4)
-    expect(PAPER_HTML_MAX_BYTES).toBe(8 * 1024 * 1024)
   })
 })

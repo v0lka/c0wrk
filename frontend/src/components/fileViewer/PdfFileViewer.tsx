@@ -95,6 +95,8 @@ export function PdfFileViewer({ dataUrl, path }: PdfFileViewerProps) {
   const [fitWidth, setFitWidth] = useState(true)
   /** Parse-failure reason from `onLoadError`, rendered in the failure notice. */
   const [loadReason, setLoadReason] = useState<string | null>(null)
+  /** Page-level failure reason (e.g. a pdf.js internal render limit). */
+  const [pageError, setPageError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -123,6 +125,12 @@ export function PdfFileViewer({ dataUrl, path }: PdfFileViewerProps) {
     setScale(1)
   }, [dataUrl])
 
+  // A failed page clears on navigation (or a new document), so a page that
+  // tripped a pdf.js internal limit never sticks when the user moves on.
+  useEffect(() => {
+    setPageError(null)
+  }, [pageNumber, dataUrl])
+
   // Memoized: with `suspense={false}` react-pdf reloads the document whenever
   // the `file` object identity changes.
   const file = useMemo(() => ({ data: dataUrlToBytes(dataUrl) }), [dataUrl])
@@ -142,6 +150,10 @@ export function PdfFileViewer({ dataUrl, path }: PdfFileViewerProps) {
 
   const handleLoadError = useCallback((error: Error) => {
     setLoadReason(error.message || 'Unknown error')
+  }, [])
+
+  const handlePageError = useCallback((error: Error) => {
+    setPageError(error.message || 'Unknown error')
   }, [])
 
   // Dispatch pdf.js annotation-layer links (react-pdf's generated anchors)
@@ -307,11 +319,26 @@ export function PdfFileViewer({ dataUrl, path }: PdfFileViewerProps) {
         onLoadSuccess={handleLoadSuccess}
         onLoadError={handleLoadError}
       >
-        <div className="flex justify-center p-4">
-          <div className="shadow-md">
-            <Page pageNumber={pageNumber} scale={scale} />
+        {pageError !== null ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-muted-foreground">
+            <FileWarning className="size-8" />
+            <p className="text-center text-sm">
+              Could not display page {pageNumber} of {fileNameFromPath(path)}.
+            </p>
+            <p className="max-w-md text-center text-xs text-muted-foreground/70">{pageError}</p>
           </div>
-        </div>
+        ) : (
+          <div className="flex justify-center p-4">
+            <div className="shadow-md">
+              <Page
+                pageNumber={pageNumber}
+                scale={scale}
+                onLoadError={handlePageError}
+                onRenderError={handlePageError}
+              />
+            </div>
+          </div>
+        )}
       </Document>
     </div>
   )
