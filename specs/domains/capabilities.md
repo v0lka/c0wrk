@@ -55,7 +55,7 @@ A `disabled`-in-one-context capability stays fully active in the other: the cont
 
 - The implicit roster is **auto-only** (`filterRosterAgents` in `enrichAgentContext`): a `manual` agent is hidden from `## Available Subagents` yet resolves and delegates when mentioned; a `disabled` agent is absent and its mention is discarded.
 - Delegation is refused fail-closed for a disabled agent (`buildSubAgentTask`: "disabled by capabilities.agents and cannot be delegated to") — mirroring the MCP registry gate; a manual agent delegates normally, and an absent snapshot blocks nothing.
-- Mentioned agents pass the `mentionedAgentsForTask` filter (auto and manual pass, disabled is dropped) before `UserAgents` reaches any execution path (Conductor, E2S, Goal).
+- Mentioned agents pass the `mentionedAgentsForTask` filter (auto and manual pass, disabled is dropped) before `UserAgents` reaches any execution path (Conductor, E2S, Goal). The filtered set is persisted per task (`task_agent_mentions`, the latest request's set) and a resume re-applies it through the same filter against the fresh snapshot, so an agent disabled while the task was paused is dropped on resume.
 
 ### Skills
 
