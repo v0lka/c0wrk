@@ -1230,6 +1230,12 @@ func (o *Orchestrator) resumePausedWork(ctx context.Context, bb conductor.Blackb
 	o.logInfo("resume_task: auto-resume wave starting", "continuable_plan", continuablePlan, "relaunchable_units", relaunchable)
 
 	deps := o.buildConductorDeps(nil, nil)
+	// Context parity with runConductor for the launcher's own lookups: a
+	// relaunched profile delegation resolves its AGENT.md and validates its
+	// model pin here, and without the resolver every resumed `agent:` unit
+	// fails with "no agent resolver is configured".
+	ctx = tools.WithAgentResolver(ctx, deps.agentResolver)
+	ctx = tools.WithModelOverrideValidator(ctx, deps.validateModelOverride)
 	planState := newPlanRunState(true)
 	inlineLifecycle := newInlineStepLifecycle(deps.emitter, bb)
 	// Issue #99: restored-successful steps settle BEFORE the wave, silently —
