@@ -206,7 +206,9 @@ main.go:
   └─ wails.Run(options.App{  // no StartHidden — see the race note above
        OnStartup:  app.Startup,
        OnDomReady: app.DomReady,   → showWindow() — post-window-setup guarantee
-       OnShutdown: app.Shutdown, ...})
+       OnShutdown: app.Shutdown,
+       Mac: &mac.Options{},  // darwin: non-nil is load-bearing — a nil Mac greys
+       ...})                 // out the green zoom/fullscreen button (wails#5519)
   ↓
 Phase 0: resolve agent directory
 Phase 1: shell env + logger (<50ms)
