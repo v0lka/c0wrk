@@ -1,7 +1,6 @@
 package session
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -49,6 +48,12 @@ type PersistentBlackboard struct {
 	onChanged          func(changeType string) // optional callback for BB change notifications, nil-safe
 	persistCh          chan persistOp          // buffered channel for serializing DB writes
 	persistMu          sync.Mutex              // guards persistCh lifecycle (send vs. shutdown close)
+
+	// persistSyncMu serializes writes that run on the caller goroutine: the
+	// terminal finalizers and the post-shutdown fallback in persistSafe. The
+	// worker serialized everything else, so concurrent synchronous writes
+	// must not interleave.
+	persistSyncMu sync.Mutex
 
 	// persistDone is closed when the worker returns; Shutdown waits on it to
 	// guarantee the worker is gone, not merely asked to stop.
@@ -127,7 +132,9 @@ func (pb *PersistentBlackboard) notifyChanged(changeType string) {
 // blocks until it lands or the timeout expires; the error is returned so
 // write methods can gate change notifications on the write landing.
 // Enqueueing waits for queue space within the same budget instead of
-// dropping the write. See specs/domains/memory/blackboard.md.
+// dropping the write. A write that arrives after a terminal finalizer closed
+// the worker is persisted synchronously instead of being dropped (see
+// persistAfterShutdown). See specs/domains/memory/blackboard.md.
 func (pb *PersistentBlackboard) persistSafe(operation string, fn func() error) error {
 	done := make(chan error, 1)
 	op := persistOp{operation: operation, fn: fn, done: done}
@@ -143,9 +150,12 @@ func (pb *PersistentBlackboard) persistSafe(operation string, fn func() error) e
 		ch := pb.persistCh
 		if ch == nil {
 			pb.persistMu.Unlock()
-			err := errors.New("persistence worker already shut down")
-			pb.logWarn("persistence worker already shut down; skipping "+operation, "task_id", pb.taskID)
-			return err
+			// A terminal finalizer already stopped the worker. A late write
+			// (an async delegation or background task storing findings after
+			// the task settled) must still land — otherwise store_fact
+			// reports success for a fact that never reaches SQLite and never
+			// fires blackboard_updated.
+			return pb.persistAfterShutdown(operation, fn, timeout)
 		}
 		select {
 		case ch <- op:
@@ -165,11 +175,52 @@ func (pb *PersistentBlackboard) persistSafe(operation string, fn func() error) e
 	}
 }
 
+// persistAfterShutdown persists a write that arrives after a terminal
+// finalizer (CompleteTask/FailTask/CancelTask) closed the background worker.
+// The worker may still be draining operations enqueued before the close, so
+// wait for it to exit first — preserving write order — then run the write
+// synchronously on the caller. The error is returned so write methods gate
+// change notifications on the write landing, like every other persistSafe
+// path.
+func (pb *PersistentBlackboard) persistAfterShutdown(operation string, fn func() error, timeout time.Duration) error {
+	if pb.persistDone != nil {
+		select {
+		case <-pb.persistDone:
+		case <-time.After(timeout):
+			err := fmt.Errorf("persistence timeout after %s waiting for the shut-down worker to drain", timeout)
+			pb.reportPersistenceFailure(operation, err)
+			return err
+		}
+	}
+	return pb.persistSynchronously(operation, fn)
+}
+
+// reportPersistenceFailure logs a persistence error and surfaces it to the
+// user — shared by every persistence path so failures look identical.
+func (pb *PersistentBlackboard) reportPersistenceFailure(operation string, err error) {
+	if err == nil {
+		return
+	}
+	pb.logWarn("persistence failure: "+operation, "task_id", pb.taskID, "error", err)
+	pb.emitterMu.RLock()
+	em := pb.emitter
+	pb.emitterMu.RUnlock()
+	if em != nil {
+		em.ServiceWithMeta(
+			fmt.Sprintf("Warning: failed to persist %s (execution continues)", operation),
+			map[string]any{"phase": "persistence", "error": err.Error()},
+		)
+	}
+}
+
 // persistSynchronously runs a critical finalizing write (CompleteTask/FailTask/
-// CancelTask) on the caller goroutine — the status change must be durable
-// before the method returns — with panic recovery; the error is returned.
-// See specs/domains/memory/blackboard.md.
+// CancelTask) — or a late write after the worker shut down — on the caller
+// goroutine, with panic recovery; the error is returned. See
+// specs/domains/memory/blackboard.md.
 func (pb *PersistentBlackboard) persistSynchronously(operation string, fn func() error) error {
+	pb.persistSyncMu.Lock()
+	defer pb.persistSyncMu.Unlock()
+
 	var err error
 	func() {
 		defer func() {
@@ -180,24 +231,13 @@ func (pb *PersistentBlackboard) persistSynchronously(operation string, fn func()
 		err = fn()
 	}()
 
-	if err != nil {
-		pb.logWarn("persistence failure: "+operation, "task_id", pb.taskID, "error", err)
-		pb.emitterMu.RLock()
-		em := pb.emitter
-		pb.emitterMu.RUnlock()
-		if em != nil {
-			em.ServiceWithMeta(
-				fmt.Sprintf("Warning: failed to persist %s (execution continues)", operation),
-				map[string]any{"phase": "persistence", "error": err.Error()},
-			)
-		}
-	}
+	pb.reportPersistenceFailure(operation, err)
 	return err
 }
 
 // waitPersistenceResult waits for the operation or the timeout; logging and
-// the user-facing warning live here so every persistSafe caller surfaces
-// failures uniformly.
+// the user-facing warning live in reportPersistenceFailure so every
+// persistSafe caller surfaces failures uniformly.
 func (pb *PersistentBlackboard) waitPersistenceResult(operation string, done <-chan error) error {
 	timeout := pb.persistenceTimeout
 	if timeout == 0 {
@@ -210,18 +250,7 @@ func (pb *PersistentBlackboard) waitPersistenceResult(operation string, done <-c
 		err = fmt.Errorf("persistence timeout after %s", timeout)
 	}
 
-	if err != nil {
-		pb.logWarn("persistence failure: "+operation, "task_id", pb.taskID, "error", err)
-		pb.emitterMu.RLock()
-		em := pb.emitter
-		pb.emitterMu.RUnlock()
-		if em != nil {
-			em.ServiceWithMeta(
-				fmt.Sprintf("Warning: failed to persist %s (execution continues)", operation),
-				map[string]any{"phase": "persistence", "error": err.Error()},
-			)
-		}
-	}
+	pb.reportPersistenceFailure(operation, err)
 	return err
 }
 
