@@ -37,7 +37,7 @@ import {
   numberedLineRe,
   sectionHeadingMatches,
 } from './paperAnchors'
-import { PAPER_HTML_MAX_BYTES, paperHtmlByteLength, sanitizePaperHtml } from './paperHtmlSanitize'
+import { sanitizePaperHtml } from './paperHtmlSanitize'
 
 /** A resolved paper.html anchor: a stable handle on the target element, never
  *  a live node. `id` is the element's id when it carries one (LaTeXML ids
@@ -341,10 +341,6 @@ function resolveNeedle(index: DocumentIndex, needle: string, labelFallback: bool
  */
 export function resolveHtmlAnchor(html: string, anchor: PaperAnchor): HtmlAnchorHit | null {
   if (html.trim() === '') return null
-  // Over-cap documents are not renderable (the view refuses them), so
-  // resolving into them would be a silent dead end — refuse and let the
-  // extracted source text answer instead.
-  if (paperHtmlByteLength(html) > PAPER_HTML_MAX_BYTES) return null
   const index = collectElements(sanitizePaperHtml(html))
   if (index.entries.length === 0) return null
 

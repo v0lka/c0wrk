@@ -32,7 +32,7 @@ func TestCSPMiddleware_StampsHeader(t *testing.T) {
 		"default-src 'none'",
 		"img-src 'self' data: https: http:",
 		"connect-src 'self'",
-		"script-src 'self'",
+		"script-src 'self' 'wasm-unsafe-eval'",
 	} {
 		if !containsDirective(policy, want) {
 			t.Errorf("CSP missing %q: %s", want, policy)

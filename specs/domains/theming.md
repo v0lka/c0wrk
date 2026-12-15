@@ -9,7 +9,7 @@ c0wrk ships two built-in themes (Default Dark / One Dark, Default Light / One Li
 - `backend/theme_sanitize.go` - theme CSS sanitizer: a real CSS tokenizer (`github.com/gorilla/css/scanner`) parses the document and keeps ONLY custom-property declarations on a single `:root` rule (plus the metadata header and one `color-scheme` declaration); every other construct — at-rules, other selectors, ordinary declarations, non-allowlisted functions such as `image-set()`, non-`data:` URLs, unbalanced parens, and any kept token carrying a CSS escape (the webview decodes it after injection, so escapes fail closed) — is rejected outright. The sanitizer emits a canonical `:root{…}` document that cannot reference any resource
 - `frontend/src/index.css` - design-token single source of truth: `@theme` block (One Dark defaults) + `[data-theme="light"]` override block (One Light); all component styles cascade from these variables
 - `frontend/src/stores/themeStore.ts` - Zustand store (persisted): active `themeId`, CSS cache for the active custom theme, builtin-theme table, `applyThemeToDocument`, `selectActiveThemeType` selector
-- `frontend/index.html` + `frontend/public/prepaint-theme.js` - pre-paint anti-FOUC apply: a blocking EXTERNAL script (inline scripts are disallowed by the production CSP `script-src 'self'`) that reads the persisted v3 store from `localStorage['c0wrk-theme']` and mirrors `applyThemeToDocument` — `data-theme` from the type, `data-custom-theme` + scoped style injection for a custom id
+- `frontend/index.html` + `frontend/public/prepaint-theme.js` - pre-paint anti-FOUC apply: a blocking EXTERNAL script (inline scripts are disallowed by the production CSP's `script-src` — `'self' 'wasm-unsafe-eval'`, no inline or remote sources) that reads the persisted v3 store from `localStorage['c0wrk-theme']` and mirrors `applyThemeToDocument` — `data-theme` from the type, `data-custom-theme` + scoped style injection for a custom id
 - `frontend/src/main.tsx` - pre-paint apply: reads the persisted store synchronously (zustand-persist rehydrates from localStorage synchronously) and applies `data-theme` + injects the cached custom-theme CSS before React renders anything
 - `frontend/src/api/themes.ts` - typed RPC wrappers (`listThemes`, `pickAndImportThemes`, `deleteTheme`) over the generated Wails bindings
 - `frontend/src/components/settings/ThemeSelector.tsx` - settings UI: the theme dropdown (built-ins then installed customs), the import button, and the one-click hover-delete overlay on custom rows
@@ -117,7 +117,7 @@ public/prepaint-theme.js — MUST stay in sync: the selector shape is a
 correctness invariant, not a formatting choice.
 
 Startup: index.html loads public/prepaint-theme.js — a blocking EXTERNAL script
-              (CSP: script-src 'self'; inline scripts are not allowed) that reads
+              (CSP: `script-src 'self' 'wasm-unsafe-eval'`; inline scripts are not allowed) that reads
               localStorage['c0wrk-theme'] (v3 {themeId, themeCss, themeType} or
               v2 with the type derived) and mirrors applyThemeToDocument:
               data-theme=<type>, and for a custom id data-custom-theme=<id> plus
@@ -202,7 +202,7 @@ non-regular `*.css` entry, one over the size cap, one it cannot read, and one
 whose name slugifies to nothing or to a reserved id.
 
 A second, webview-level backstop is the strict production CSP
-(`core/csp`, stamped by `desktop/csp.go` under `!dev` builds): `default-src 'none'; script-src 'self';
+(`core/csp`, stamped by `desktop/csp.go` under `!dev` builds): `default-src 'none'; script-src 'self' 'wasm-unsafe-eval';
 style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'self';
 …` — even a hypothetical future sanitizer bypass cannot turn an injected
 stylesheet into a network request.
@@ -216,10 +216,12 @@ under `/c0wrk-artifact/` (the deterministic artifact route,
 inline script is the point and `connect-src 'none'` keeps every outbound
 channel closed (the wrapper duplicates it as a `<meta>`, so webviews where
 scheme-response headers do not reach the CSP machinery still enforce it
-in-document). The global policy itself flipped exactly one directive:
-`frame-src 'none'` → `'self'` for the presenter's sandboxed artifact frame —
-the app's only iframe; every other directive is byte-identical (pinned by
-`core/csp` tests against the pre-flip policy).
+in-document). Beyond the ADR-154 `frame-src 'none'` → `'self'` flip for the
+presenter's sandboxed artifact frame (the app's only iframe), the global
+policy differs from the pre-ADR-154 baseline only in the two narrow ADR-157
+document-viewer widenings: `script-src` gains `'wasm-unsafe-eval'` and
+`worker-src` admits `'self' blob:`; every other directive is byte-identical
+(pinned by `core/csp` tests against the pre-ADR-154 policy).
 
 The artifact wrapper inlines the **active theme's CSS variables** — the frame
 is origin-opaque and cannot read the app's stylesheet, and its CSP admits
@@ -281,7 +283,7 @@ The persisted store key is `localStorage['c0wrk-theme']` (persist version 3). Th
 
 Two pre-React passes exist and both are idempotent:
 
-1. `frontend/public/prepaint-theme.js` — a blocking EXTERNAL script referenced from `index.html`. It replaced the old inline script (which only understood the legacy v1 `{theme}` payload and had become a no-op; inline scripts are now impossible anyway because the production CSP allows `script-src 'self'` only). It reads the persisted store (v3 `themeId`/`themeCss`/`themeType`; the v2 shape is handled by deriving the type: builtin id → its type, else a `color-scheme:` literal in the cached CSS, else `dark`) and mirrors `applyThemeToDocument`: `data-theme=<type>` for built-ins; `data-theme=<type>` + `data-custom-theme=<id>` + a `<style id="c0wrk-custom-theme">` carrying the CSS re-scoped to `:root:root[data-custom-theme="<id>"]` for a custom id (same doubled-`:root` shape as `scopeThemeCSS` — keep in sync; see the Cascade contract above). Vite copies `public/` to the dist root, so the same file is served in dev and production.
+1. `frontend/public/prepaint-theme.js` — a blocking EXTERNAL script referenced from `index.html`. It replaced the old inline script (which only understood the legacy v1 `{theme}` payload and had become a no-op; inline scripts are now impossible anyway because the production CSP allows no inline scripts (`script-src 'self' 'wasm-unsafe-eval'`). It reads the persisted store (v3 `themeId`/`themeCss`/`themeType`; the v2 shape is handled by deriving the type: builtin id → its type, else a `color-scheme:` literal in the cached CSS, else `dark`) and mirrors `applyThemeToDocument`: `data-theme=<type>` for built-ins; `data-theme=<type>` + `data-custom-theme=<id>` + a `<style id="c0wrk-custom-theme">` carrying the CSS re-scoped to `:root:root[data-custom-theme="<id>"]` for a custom id (same doubled-`:root` shape as `scopeThemeCSS` — keep in sync; see the Cascade contract above). Vite copies `public/` to the dist root, so the same file is served in dev and production.
 2. `main.tsx` — `applyThemeToDocument(themeId, themeCss, selectActiveThemeType(state))` from the synchronously rehydrated store, still before React renders.
 
 Store migrations: v1 `{theme: 'light'|'dark'}` → v3 (`default-light`/`default-dark`); v2 `{themeId, themeCss}` → v3 with `themeType` derived via `deriveThemeType`.

@@ -16,7 +16,8 @@ func TestPolicy_Directives(t *testing.T) {
 		"default-src 'none'",
 		"img-src 'self' data: https: http:",
 		"connect-src 'self'",
-		"script-src 'self'",
+		"script-src 'self' 'wasm-unsafe-eval'",
+		"worker-src 'self' blob:",
 	} {
 		if !containsDirective(policy, want) {
 			t.Errorf("CSP missing %q: %s", want, policy)
@@ -24,48 +25,59 @@ func TestPolicy_Directives(t *testing.T) {
 	}
 }
 
-// TestPolicy_Exact pins the full production policy byte-for-byte. The only
-// delta from the pre-ADR-154 policy is frame-src 'none' → 'self' (the
-// presenter's sandboxed artifact frame is the app's single iframe); a
-// byte-identical pin is what keeps every OTHER directive from drifting while
-// the artifact surface evolves.
+// TestPolicy_Exact pins the full production policy byte-for-byte. Starting
+// from the pre-ADR-154 policy, ADR-154 flipped frame-src 'none' → 'self' (the
+// presenter's sandboxed artifact frame is the app's single iframe), and the
+// document viewer widened script-src ('wasm-unsafe-eval') and worker-src
+// ('self' blob:). A byte-identical pin keeps every OTHER directive from
+// drifting while those surfaces evolve.
 func TestPolicy_Exact(t *testing.T) {
-	const want = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-		"img-src 'self' data: https: http:; font-src 'self' data:; connect-src 'self'; " +
-		"worker-src 'none'; frame-src 'self'; object-src 'none'; base-uri 'none'; " +
+	const want = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; " +
+		"style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; " +
+		"font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; " +
+		"frame-src 'self'; object-src 'none'; base-uri 'none'; " +
 		"form-action 'none'; frame-ancestors 'none'"
 	if got := Policy(); got != want {
 		t.Errorf("Policy() =\n%s\nwant\n%s", got, want)
 	}
 }
 
-// TestPolicy_FrameSrcFlipIsTheOnlyDelta proves the ADR-154 invariant against
-// the archived pre-flip policy: the global policy changed ONLY its frame-src
-// directive ('none' → 'self'); every other directive is byte-identical.
-func TestPolicy_FrameSrcFlipIsTheOnlyDelta(t *testing.T) {
-	// productionCSPBeforeArtifact is the pre-ADR-154 global policy, recorded
-	// verbatim here as the diff baseline.
-	const productionCSPBeforeArtifact = "default-src 'none'; script-src 'self'; " +
+// TestPolicy_DocumentViewerWidenings proves the narrow widening invariant
+// against the ADR-154 policy: the ONLY deltas beyond frame-src 'self' are the
+// two directives the @silurus/ooxml document viewer needs — script-src gains
+// 'wasm-unsafe-eval' (WASM compilation without JS eval()) and worker-src
+// admits 'self' blob: (its Blob-URL module parser worker). Every other
+// directive stays byte-identical, so connect-src remains 'self' and
+// script-src admits no remote or inline source.
+func TestPolicy_DocumentViewerWidenings(t *testing.T) {
+	// productionCSPADR154 is the ADR-154 policy verbatim, recorded here as
+	// the diff baseline.
+	const productionCSPADR154 = "default-src 'none'; script-src 'self'; " +
 		"style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; " +
-		"font-src 'self' data:; connect-src 'self'; worker-src 'none'; frame-src 'none'; " +
+		"font-src 'self' data:; connect-src 'self'; worker-src 'none'; frame-src 'self'; " +
 		"object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-	before := splitDirectives(productionCSPBeforeArtifact)
+	before := splitDirectives(productionCSPADR154)
 	after := splitDirectives(Policy())
 	if len(before) != len(after) {
 		t.Fatalf("directive count changed: before %d, after %d (%s)", len(before), len(after), Policy())
 	}
+	allowed := map[string]string{
+		"script-src 'self'": "script-src 'self' 'wasm-unsafe-eval'",
+		"worker-src 'none'": "worker-src 'self' blob:",
+	}
 	deltas := 0
 	for i := range before {
-		if before[i] != after[i] {
-			deltas++
-			if before[i] != "frame-src 'none'" || after[i] != "frame-src 'self'" {
-				t.Errorf("directive %d changed beyond the frame-src flip: %q → %q", i, before[i], after[i])
-			}
+		if before[i] == after[i] {
+			continue
+		}
+		deltas++
+		if want, ok := allowed[before[i]]; !ok || after[i] != want {
+			t.Errorf("directive %d changed beyond the document-viewer widenings: %q → %q", i, before[i], after[i])
 		}
 	}
-	if deltas != 1 {
-		t.Errorf("expected exactly one changed directive (frame-src), got %d", deltas)
+	if deltas != len(allowed) {
+		t.Errorf("expected exactly %d changed directives, got %d", len(allowed), deltas)
 	}
 }
 

@@ -354,3 +354,44 @@ describe('FileViewerContent — document routing', () => {
     expect(document.body.textContent).toContain('Unsupported file format')
   })
 })
+
+describe('FileViewerContent — virtual tabs bypass extension routing', () => {
+  afterEach(() => {
+    act(() => {
+      root?.unmount()
+    })
+    container?.remove()
+    root = null
+    container = null
+  })
+
+  // A blackboard attachment opens as a virtual markdown tab whose pseudo-path
+  // ends with the attachment's ORIGINAL name (c0wrk:attachment/<id>/<name>):
+  // the content is supplied via setFileContent, never fetched as a data URL.
+  // The extension-keyed document/image branches must not claim it — matching
+  // `.pdf`/`.png` there left the tab with no data URL and dead-ended in the
+  // "Unsupported file format" notice.
+  it.each([
+    'c0wrk:attachment/att-1/report.pdf',
+    'c0wrk:attachment/att-2/report.docx',
+    'c0wrk:attachment/att-3/book.xlsx',
+    'c0wrk:attachment/att-4/deck.pptx',
+    'c0wrk:attachment/att-5/photo.png',
+  ])('renders the supplied text content for the virtual attachment %s', async (path) => {
+    const content = '# Report\n\nconverted markdown'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: {
+          [path]: { content, loading: false, language: 'markdown', virtual: true },
+        },
+      })
+    })
+    await renderContentAsync()
+    expect(document.body.textContent).not.toContain('Unsupported file format')
+    expect(document.querySelector('[data-testid="pdf-viewer"]')).toBeNull()
+    expect(document.querySelector('[data-testid="office-viewer"]')).toBeNull()
+    expect(document.body.textContent).toContain('converted markdown')
+  })
+})

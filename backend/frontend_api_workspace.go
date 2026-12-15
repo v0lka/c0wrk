@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"mime"
 	"os"
 	"path/filepath"
@@ -281,15 +282,17 @@ func (f *FrontendAPI) GetGitStatusLite(dirPath string) (map[string]GitStatusEntr
 
 // ReadFile returns any agent-surfaced file (uncontained, via
 // resolveReadablePath). safeio refuses non-regular files — a leftover FIFO
-// would hang this synchronous RPC forever — and the maxViewerFileSize cap
-// bounds the one-JSON-string IPC payload.
+// would hang this synchronous RPC forever — and imposes no byte cap: the file
+// viewer must not shrink the size limits of the engines that render its
+// formats (silurus, iwork-preview, pdf.js, mermaid), so this reader is
+// deliberately unbounded and those engines own their own limits and errors.
 func (f *FrontendAPI) ReadFile(filePath string) (string, error) {
 	absPath, err := f.resolveReadablePath(filePath)
 	if err != nil {
 		return "", err
 	}
 
-	content, err := readCappedFile(absPath, maxViewerFileSize)
+	content, err := readRegularFile(absPath)
 	if err != nil {
 		return "", err
 	}
@@ -301,8 +304,8 @@ func (f *FrontendAPI) ReadFile(filePath string) (string, error) {
 // resolveReadablePath semantics (uncontained, line anchor stripped — the
 // same domain the link click's viewer open reads in). It exists for the
 // distinction a ReadFile-based probe cannot offer: "missing" advances the
-// link probe to the next candidate, while "exists but unreadable" (too
-// large, a directory, permission) must WIN so the viewer surfaces the
+// link probe to the next candidate, while "exists but unreadable"
+// (a directory, permission) must WIN so the viewer surfaces the
 // actionable error instead of a silently substituted same-named file. A
 // dangling symlink is Exists=false; any other stat failure is an error.
 // Contract: specs/contracts/desktop-frontend.md (StatPath).
@@ -321,42 +324,20 @@ func (f *FrontendAPI) StatPath(filePath string) (PathStat, error) {
 	return PathStat{Exists: true, IsDir: info.IsDir()}, nil
 }
 
-// readCappedFile rejects oversized files BEFORE reading (no whole-file
-// buffer) and still reads through safeio (non-regular refusal).
-func readCappedFile(absPath string, maxSize int64) ([]byte, error) {
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to stat file: %w", err)
-	}
-	if info.Size() > maxSize {
-		return nil, fmt.Errorf("file too large (%d bytes, max %d bytes) — open it in an external editor instead", info.Size(), maxSize)
-	}
-	data, err := safeio.ReadFile(absPath)
+// readRegularFile reads a regular file with NO byte cap, through safeio so a
+// FIFO or other non-regular target is refused instead of hanging the RPC.
+//
+// safeio.ReadFile carries its own 10 MiB DefaultMaxFileSize; passing
+// math.MaxInt64 to ReadFileLimited is the explicit "no cap" form (readLimited
+// skips the LimitReader when limit == math.MaxInt64). The viewer's size
+// policy belongs to the rendering engines, never to this transport.
+func readRegularFile(absPath string) ([]byte, error) {
+	data, err := safeio.ReadFileLimited(absPath, math.MaxInt64)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
-	// The file may have grown between the stat and the read (an appended
-	// log): enforce the cap against what was actually buffered.
-	if int64(len(data)) > maxSize {
-		return nil, fmt.Errorf("file too large (%d bytes, max %d bytes) — open it in an external editor instead", len(data), maxSize)
-	}
 	return data, nil
 }
-
-// maxDataURLSize caps data-URL payloads at 8 MiB — one base64 string over
-// the IPC channel must never be unbounded.
-const maxDataURLSize = 8 << 20
-
-// maxViewerFileSize caps the ReadFile RPC at the same 8 MiB — same
-// one-JSON-string IPC constraint as the data-URL path.
-const maxViewerFileSize = maxDataURLSize
-
-// maxDocumentDataURLSize caps document data-URL payloads at 64 MiB of RAW
-// bytes: documents are the heavy payload class the webview renders natively,
-// and base64 inflates the payload 4:3 over the one-JSON-string IPC channel
-// (~85 MiB of JSON) — the price a document tab is allowed to pay once, on an
-// explicit user open, never during auto-render.
-const maxDocumentDataURLSize = 64 << 20
 
 // imageMimeByExt pins image MIMEs the OS registry may not know — the
 // octet-stream fallback would make the webview refuse to paint them.
@@ -405,21 +386,14 @@ func mimeByExtension(path string) string {
 }
 
 // readFileAsDataURL returns absPath as a data URL (RFC 2397) with the given
-// mimeType, rejecting files larger than maxSize before reading. The caller
-// owns the MIME resolution: image paths use mimeByExtension, the document
-// path passes its pinned map value.
-func readFileAsDataURL(absPath, mimeType string, maxSize int64) (string, error) {
-	info, err := os.Stat(absPath)
+// mimeType. There is deliberately no byte cap here: the rendering engine that
+// consumes the bytes owns its size policy and error reporting, and c0wrk must
+// not shrink it. The caller owns the MIME resolution: image paths use
+// mimeByExtension, the document path passes its pinned map value.
+func readFileAsDataURL(absPath, mimeType string) (string, error) {
+	data, err := readRegularFile(absPath)
 	if err != nil {
-		return "", fmt.Errorf("failed to stat file: %w", err)
-	}
-	if info.Size() > maxSize {
-		return "", fmt.Errorf("file too large (%d bytes, max %d bytes) — open it in an external editor instead", info.Size(), maxSize)
-	}
-
-	data, err := safeio.ReadFile(absPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to read file: %w", err)
+		return "", err
 	}
 
 	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
@@ -435,19 +409,19 @@ func (f *FrontendAPI) ReadFileAsDataURL(filePath string) (string, error) {
 		return "", err
 	}
 
-	return readFileAsDataURL(absPath, mimeByExtension(absPath), maxDataURLSize)
+	return readFileAsDataURL(absPath, mimeByExtension(absPath))
 }
 
 // ReadImageAsDataURL is the image tab's display counterpart with the OPPOSITE
 // containment: resolveReadablePath — uncontained, like ReadFile. Safe because
-// it fires only on an explicit user open, never during auto-render. Same
-// maxDataURLSize cap.
+// it fires only on an explicit user open, never during auto-render. Like
+// ReadFile, no byte cap is imposed.
 func (f *FrontendAPI) ReadImageAsDataURL(filePath string) (string, error) {
 	absPath, err := f.resolveReadablePath(filePath)
 	if err != nil {
 		return "", err
 	}
-	return readFileAsDataURL(absPath, mimeByExtension(absPath), maxDataURLSize)
+	return readFileAsDataURL(absPath, mimeByExtension(absPath))
 }
 
 // ReadDocumentAsDataURL is the document viewer's byte-delivery counterpart to
@@ -458,8 +432,8 @@ func (f *FrontendAPI) ReadImageAsDataURL(filePath string) (string, error) {
 // Two differences from the image path: the extension gate is fail-closed —
 // only documentMimeByExt extensions are admitted, and a non-document
 // extension is an error naming the supported set, never a generic binary
-// path; and the cap is maxDocumentDataURLSize (64 MiB), because documents are
-// the heavy payload class the webview renders natively.
+// path; and there is no byte cap — the PDF/Office/ODF/iWork rendering engines
+// own their own size limits and errors.
 func (f *FrontendAPI) ReadDocumentAsDataURL(filePath string) (string, error) {
 	absPath, err := f.resolveReadablePath(filePath)
 	if err != nil {
@@ -472,7 +446,7 @@ func (f *FrontendAPI) ReadDocumentAsDataURL(filePath string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unsupported document type %q — supported extensions: .pdf, .docx, .xlsx, .pptx, .odt, .ods, .odp, .pages, .numbers, .key", filepath.Ext(absPath))
 	}
-	return readFileAsDataURL(absPath, mimeType, maxDocumentDataURLSize)
+	return readFileAsDataURL(absPath, mimeType)
 }
 
 // GetFileDiff returns the unified diff of uncommitted changes for one file

@@ -1580,8 +1580,8 @@ orchestration:
 # the File Viewer's sandboxed iframe (never inline in the chat). Nothing runs
 # automatically. The original answer stays authoritative; the artifact is a
 # derivative, regenerable layer. Fragments pass a fail-closed static lint
-# before they are ever persisted or served (byte cap ~256 KiB; no
-# external/protocol-relative URLs; no embeds/frames/objects). The whole
+# before they are ever persisted or served (no external/protocol-relative
+# URLs; no embeds/frames/objects). The whole
 # subsystem is fail-open and can never delay, block, or break the chat path.
 #
 #   enabled   (default false) — master gate for the manual Format action,

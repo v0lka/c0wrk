@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,7 +33,7 @@ func answerPresentResp(body string) *llm.ChatResponse {
 }
 
 // TestLintAnswerFragment pins the fail-closed fragment lint (ADR-154 D3,
-// containment layer 3): the byte cap, external http(s) URLs (raw and
+// containment layer 3): external http(s) URLs (raw and
 // entity-smuggled), protocol-relative URLs (attribute, bare, CSS, encoded),
 // and the iframe/frame/frameset/embed/object nesting shapes all reject;
 // a fragment exercising every ALLOWED convention (data: images, CSS
@@ -146,13 +145,8 @@ func TestLintAnswerFragment(t *testing.T) {
 			wantErr:  true,
 		},
 		{
-			name:     "oversize rejects",
-			fragment: `<div>` + strings.Repeat("x", answerFragmentMaxBytes+1) + `</div>`,
-			wantErr:  true,
-		},
-		{
-			name:     "exactly at the cap passes",
-			fragment: strings.Repeat("x", answerFragmentMaxBytes),
+			name:     "large fragment is not byte-capped",
+			fragment: strings.Repeat("x", 256*1024+1),
 			wantErr:  false,
 		},
 
@@ -255,18 +249,6 @@ func TestLintAnswerFragment(t *testing.T) {
 				t.Errorf("lint error must be content-free, got: %v", err)
 			}
 		})
-	}
-}
-
-// TestLintAnswerFragment_OversizeErrorNamesTheCap pins the oversize
-// diagnostic: byte counts only (content-free), naming the cap.
-func TestLintAnswerFragment_OversizeErrorNamesTheCap(t *testing.T) {
-	err := lintAnswerFragment(strings.Repeat("x", answerFragmentMaxBytes+1))
-	if err == nil {
-		t.Fatal("oversize fragment must reject")
-	}
-	if !strings.Contains(err.Error(), strconv.Itoa(answerFragmentMaxBytes)) {
-		t.Errorf("oversize error should name the cap, got: %v", err)
 	}
 }
 

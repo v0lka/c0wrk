@@ -10,7 +10,9 @@
 // policy of the /c0wrk-artifact/ route's responses — and the path-aware
 // selection between the two (PolicyForPath). The global policy's frame-src
 // flipped 'none' → 'self' for exactly one iframe: the presenter's sandboxed
-// artifact frame; every other directive of the global policy is unchanged.
+// artifact frame; the only other departures from the pre-ADR-154 baseline
+// are the two narrow document-viewer widenings documented on productionCSP
+// below (script-src 'wasm-unsafe-eval', worker-src 'self' blob:).
 package csp
 
 // productionCSP is the policy applied to every response in production
@@ -20,13 +22,21 @@ package csp
 // (connect-src 'self') stays closed. frame-src is 'self' (ADR-154): the one
 // iframe it admits is the answer-presentation artifact frame, which is
 // sandboxed and served under ArtifactPolicy.
+//
+// The Office/OpenDocument document viewer (OfficeFileViewer) widened two
+// directives, both narrowly: script-src carries 'wasm-unsafe-eval' so the
+// @silurus/ooxml Rust/WASM parser may compile its module without admitting
+// JS eval(), and worker-src admits 'self' blob: because the library parses in
+// a module Web Worker spawned from a Blob URL (its self-contained worker
+// bundle). Neither grants network egress (connect-src stays 'self') or remote
+// script execution (script-src stays same-origin + wasm-unsafe-eval only).
 const productionCSP = "default-src 'none'; " +
-	"script-src 'self'; " +
+	"script-src 'self' 'wasm-unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; " +
 	"img-src 'self' data: https: http:; " +
 	"font-src 'self' data:; " +
 	"connect-src 'self'; " +
-	"worker-src 'none'; " +
+	"worker-src 'self' blob:; " +
 	"frame-src 'self'; " +
 	"object-src 'none'; " +
 	"base-uri 'none'; " +

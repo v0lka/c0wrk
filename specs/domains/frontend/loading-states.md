@@ -24,7 +24,7 @@ Defines the frontend's three data-arrival loading states — the pre-React **boo
 - `frontend/src/components/layout/VectorSearchFilters.tsx` — the search panel's inline `last_error` line and the mode-row repair action
 - `frontend/src/hooks/useVectorReindex.ts` — the repair action's state machine: busy set, `unavailable` stays enabled, optimistic latch, state-naming titles
 - `frontend/src/stores/vectorIndexStore.ts` — the replace-only status snapshot (failure reason is transient; only `mode` is persisted)
-- `core/csp` — the production CSP (`script-src 'self'`, `style-src 'self' 'unsafe-inline'`), stamped by the `desktop/csp.go` `CSPMiddleware` into both the Wails asset server and the web-access sidecar
+- `core/csp` — the production CSP (`script-src 'self' 'wasm-unsafe-eval'`, `style-src 'self' 'unsafe-inline'`), stamped by the `desktop/csp.go` `CSPMiddleware` into both the Wails asset server and the web-access sidecar
 
 ## Behavior
 
@@ -102,7 +102,7 @@ The vector index streams a status snapshot rather than resolving a promise, but 
 
 ## Invariants
 
-- **No inline scripts in `index.html`, ever.** The production CSP (`core/csp`, stamped by `desktop/csp.go` and reused by the web-access sidecar) allows `script-src 'self'` only; `style-src 'self' 'unsafe-inline'` is what makes the inline `<style>` legal. Anti-FOUC/parse-time logic lives in external scripts under `public/`.
+- **No inline scripts in `index.html`, ever.** The production CSP (`core/csp`, stamped by `desktop/csp.go` and reused by the web-access sidecar) allows no inline scripts (`script-src 'self' 'wasm-unsafe-eval'`); `style-src 'self' 'unsafe-inline'` is what makes the inline `<style>` legal. Anti-FOUC/parse-time logic lives in external scripts under `public/`.
 - **The boot loader is pure HTML+CSS** — no JS dependency for its visibility; React mount is the primary removal path and the rAF lookup is an idempotent backstop.
 - **Every loading indicator is zoom-safe**: positioned with `inset: 0` / percentages and sized with absolute lengths only — no raw viewport units or `*-screen` utilities anywhere, including `index.html` (the project-wide zoom guard scans it verbatim; see [ui-scale.md](ui-scale.md)).
 - **Exactly one writer per marker.** Only `reloadSessionHistory` writes `historyLoaded` (single try/finally); only the session-list loaders (`useSessionLoader`, the resync) write `setSessions`. No component mutates a marker directly.

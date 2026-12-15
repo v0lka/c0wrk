@@ -127,6 +127,9 @@ describe('IWorkFileViewer — no embedded preview', () => {
     expect(text()).toContain('scan.pages contains no embedded preview')
     expect(text()).toContain('Include Preview in Document')
     expect(text()).toContain('iWork ’09 or earlier never contained a preview')
+    // The library's size guard drops an oversized preview and reports null —
+    // the notice must not claim the file simply has no preview.
+    expect(text()).toContain("exceeds the extractor's size limit")
   })
 
   it('never falls back to the generic unsupported-format notice', async () => {
