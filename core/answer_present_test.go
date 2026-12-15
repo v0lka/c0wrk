@@ -33,7 +33,7 @@ func answerPresentResp(body string) *llm.ChatResponse {
 }
 
 // TestLintAnswerFragment pins the fail-closed fragment lint (ADR-154 D3,
-// containment layer 3): the byte cap, external http(s) URLs (raw and
+// containment layer 3): external http(s) URLs (raw and
 // entity-smuggled), protocol-relative URLs (attribute, bare, CSS, encoded),
 // and the iframe/frame/frameset/embed/object nesting shapes all reject;
 // a fragment exercising every ALLOWED convention (data: images, CSS

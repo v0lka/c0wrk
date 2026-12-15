@@ -10,7 +10,9 @@
 // policy of the /c0wrk-artifact/ route's responses — and the path-aware
 // selection between the two (PolicyForPath). The global policy's frame-src
 // flipped 'none' → 'self' for exactly one iframe: the presenter's sandboxed
-// artifact frame; every other directive of the global policy is unchanged.
+// artifact frame; the only other departures from the pre-ADR-154 baseline
+// are the two narrow document-viewer widenings documented on productionCSP
+// below (script-src 'wasm-unsafe-eval', worker-src 'self' blob:).
 package csp
 
 // productionCSP is the policy applied to every response in production

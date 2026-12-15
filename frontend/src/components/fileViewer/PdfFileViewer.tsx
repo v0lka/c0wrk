@@ -97,6 +97,8 @@ export function PdfFileViewer({ dataUrl, path }: PdfFileViewerProps) {
   const [loadReason, setLoadReason] = useState<string | null>(null)
   /** Page-level failure reason (e.g. a pdf.js internal render limit). */
   const [pageError, setPageError] = useState<string | null>(null)
+  /** Remount nonce for the page retry action (a fresh `<Page>` attempt). */
+  const [pageAttempt, setPageAttempt] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -125,11 +127,20 @@ export function PdfFileViewer({ dataUrl, path }: PdfFileViewerProps) {
     setScale(1)
   }, [dataUrl])
 
-  // A failed page clears on navigation (or a new document), so a page that
-  // tripped a pdf.js internal limit never sticks when the user moves on.
+  // A failed page clears on navigation, a new document, or a zoom/fit change
+  // — so a page that tripped a scale-dependent pdf.js internal limit (e.g. an
+  // image-size cap at a large zoom) retries automatically when the user zooms
+  // out, and navigation never keeps a stale failure.
   useEffect(() => {
     setPageError(null)
-  }, [pageNumber, dataUrl])
+  }, [pageNumber, dataUrl, scale, fitWidth])
+
+  // Explicit retry from the page-error notice: clears the failure and bumps
+  // the mount nonce so the same page is attempted again at the same camera.
+  const retryPage = useCallback(() => {
+    setPageError(null)
+    setPageAttempt((n) => n + 1)
+  }, [])
 
   // Memoized: with `suspense={false}` react-pdf reloads the document whenever
   // the `file` object identity changes.
@@ -326,11 +337,15 @@ export function PdfFileViewer({ dataUrl, path }: PdfFileViewerProps) {
               Could not display page {pageNumber} of {fileNameFromPath(path)}.
             </p>
             <p className="max-w-md text-center text-xs text-muted-foreground/70">{pageError}</p>
+            <Button variant="outline" size="sm" onClick={retryPage}>
+              Retry
+            </Button>
           </div>
         ) : (
           <div className="flex justify-center p-4">
             <div className="shadow-md">
               <Page
+                key={`${pageNumber}:${pageAttempt}`}
                 pageNumber={pageNumber}
                 scale={scale}
                 onLoadError={handlePageError}

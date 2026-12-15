@@ -216,10 +216,12 @@ under `/c0wrk-artifact/` (the deterministic artifact route,
 inline script is the point and `connect-src 'none'` keeps every outbound
 channel closed (the wrapper duplicates it as a `<meta>`, so webviews where
 scheme-response headers do not reach the CSP machinery still enforce it
-in-document). The global policy itself flipped exactly one directive:
-`frame-src 'none'` → `'self'` for the presenter's sandboxed artifact frame —
-the app's only iframe; every other directive is byte-identical (pinned by
-`core/csp` tests against the pre-flip policy).
+in-document). Beyond the ADR-154 `frame-src 'none'` → `'self'` flip for the
+presenter's sandboxed artifact frame (the app's only iframe), the global
+policy differs from the pre-ADR-154 baseline only in the two narrow ADR-157
+document-viewer widenings: `script-src` gains `'wasm-unsafe-eval'` and
+`worker-src` admits `'self' blob:`; every other directive is byte-identical
+(pinned by `core/csp` tests against the pre-ADR-154 policy).
 
 The artifact wrapper inlines the **active theme's CSS variables** — the frame
 is origin-opaque and cannot read the app's stylesheet, and its CSP admits

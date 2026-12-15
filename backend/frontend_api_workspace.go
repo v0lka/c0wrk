@@ -304,8 +304,8 @@ func (f *FrontendAPI) ReadFile(filePath string) (string, error) {
 // resolveReadablePath semantics (uncontained, line anchor stripped — the
 // same domain the link click's viewer open reads in). It exists for the
 // distinction a ReadFile-based probe cannot offer: "missing" advances the
-// link probe to the next candidate, while "exists but unreadable" (too
-// large, a directory, permission) must WIN so the viewer surfaces the
+// link probe to the next candidate, while "exists but unreadable"
+// (a directory, permission) must WIN so the viewer surfaces the
 // actionable error instead of a silently substituted same-named file. A
 // dangling symlink is Exists=false; any other stat failure is an error.
 // Contract: specs/contracts/desktop-frontend.md (StatPath).

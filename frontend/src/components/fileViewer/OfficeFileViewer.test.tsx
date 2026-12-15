@@ -259,6 +259,13 @@ describe('OfficeFileViewer — docx family', () => {
     // pinned to the top, and the auto margins collapse to 0 once the content
     // overflows, so a tall page still scrolls from its start.
     expect(anchor.classList.contains('my-auto')).toBe(true)
+    // Horizontal centering rides auto margins on the host's direct child,
+    // NOT `items-center` on the host: an overflowing (zoomed) canvas must
+    // start at the pane's left edge so the scroll container can reach its
+    // left part; `items-center` would center it with a negative start
+    // offset and clip everything left of the pane.
+    expect(anchor.classList.contains('items-center')).toBe(false)
+    expect(anchor.classList.contains('[&>*]:mx-auto')).toBe(true)
   })
 
   it('odt routes through the OpenDocument add-on reader as a source option', async () => {

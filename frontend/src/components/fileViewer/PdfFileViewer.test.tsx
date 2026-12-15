@@ -360,4 +360,46 @@ describe('PdfFileViewer — failure handling', () => {
     expect(container?.querySelector('[data-testid="pdf-page"]')).not.toBeNull()
     expect(text()).not.toContain('Could not display page')
   })
+
+  it('retries the same failed page from the error notice', async () => {
+    await renderViewer()
+    await fireLoadSuccess(makePdf(2))
+
+    const onRenderError = reactPdfPageProps.current?.onRenderError as
+      | ((error: Error) => void)
+      | undefined
+    await act(async () => {
+      onRenderError?.(new Error('Transient render failure'))
+    })
+    expect(container?.querySelector('[data-testid="pdf-page"]')).toBeNull()
+    const retry = Array.from(container?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+      (b) => b.textContent?.trim() === 'Retry',
+    )
+    expect(retry).toBeDefined()
+
+    act(() => {
+      retry!.click()
+    })
+    expect(container?.querySelector('[data-testid="pdf-page"]')).not.toBeNull()
+    expect(text()).not.toContain('Could not display page')
+  })
+
+  it('clears a scale-dependent page failure when the zoom changes', async () => {
+    await renderViewer()
+    await fireLoadSuccess(makePdf(2))
+
+    const onRenderError = reactPdfPageProps.current?.onRenderError as
+      | ((error: Error) => void)
+      | undefined
+    await act(async () => {
+      onRenderError?.(new Error('Image exceeds the maximum supported size'))
+    })
+    expect(container?.querySelector('[data-testid="pdf-page"]')).toBeNull()
+
+    clickByLabel('Zoom out')
+    const page = container?.querySelector('[data-testid="pdf-page"]')
+    expect(page).not.toBeNull()
+    expect(text()).not.toContain('Could not display page')
+    expect(Number(page?.getAttribute('data-scale'))).toBeCloseTo(0.8, 5)
+  })
 })

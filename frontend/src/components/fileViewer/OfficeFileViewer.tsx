@@ -520,15 +520,20 @@ export function OfficeFileViewer({ kind, dataUrl, path }: OfficeFileViewerProps)
               (the old `m-auto` wrapper) reported the canvas's CURRENT width
               as the pane width — the initial canvas is the 300px browser
               default, so documents opened tiny and fitWidth computed the
-              same scale → a no-op button. w-full + items-center keeps the
-              canvas horizontally centered while giving the viewer the real
-              pane width. Vertically, `my-auto` centers the canvas in the
-              pane when it is shorter (a fitted slide) and collapses to 0
-              when the content overflows (a tall page), so a tall page still
-              scrolls from its top with no clipped overflow. */}
+              same scale → a no-op button. w-full keeps the pane width;
+              horizontal centering rides auto margins on the direct child
+              (`[&>*]:mx-auto`), never `items-center` on the host: a flex
+              item with auto cross-axis margins centers when it fits and
+              collapses to a 0 start offset when it overflows, so a wide
+              zoomed canvas starts at the pane's left edge and scrolls right
+              instead of being clipped off the left. Vertically, `my-auto`
+              centers the canvas in the pane when it is shorter (a fitted
+              slide) and collapses to 0 when the content overflows (a tall
+              page), so a tall page still scrolls from its top with no
+              clipped overflow. */}
           <div
             ref={hostRef}
-            className="my-auto flex w-full flex-col items-center py-4"
+            className="my-auto flex w-full flex-col py-4 [&>*]:mx-auto"
           >
             <canvas ref={canvasRef} className="block" />
           </div>

@@ -160,9 +160,10 @@ func declinedAnswerPresentation(answerID, language string) AnswerPresentation {
 
 // The fragment lint (D3, containment layer 3 — pure static, fail-closed).
 // It rejects what the sandbox would contain anyway; its job is that an
-// egress-shaped or oversized fragment is never PERSISTED or SERVED. Every
-// error is content-free: byte counts and class names only, never fragment
-// text (the errors ride the nudge loop and Debug logs).
+// egress-shaped fragment is never PERSISTED or SERVED. There is no fragment
+// byte cap (ADR-157): size is bounded by the generation token ceiling, not
+// by a lint rejection. Every error is content-free: class names only, never
+// fragment text (the errors ride the nudge loop and Debug logs).
 
 var (
 	// errAnswerFragmentExternalURL — an external http(s) URL anywhere in
