@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted — amended by [ADR-158](158-plan-graph-transitive-reduction.md): the published plan is canonicalized by a publish-time transitive reduction, so a declared-but-transitively-implied `depends_on` edge is dropped before any consumer sees it (the "a spurious edge only serializes" parenthetical in Context below is superseded). The mandatory declaration, the `[]`-for-none rule, both enforcement layers, and the over-declaring bias stand unchanged.
 
 ## Context
 
