@@ -1419,6 +1419,75 @@ func TestMCPServerConfig_TimeoutRoundTrip(t *testing.T) {
 	}
 }
 
+// TestMCPConfig_PathExtensionsRoundTrip verifies that mcp.path_extensions
+// survives both YAML and JSON round-trips under the snake_case key, and is
+// omitted entirely when the list is nil or empty (so a config that predates
+// it serializes unchanged).
+func TestMCPConfig_PathExtensionsRoundTrip(t *testing.T) {
+	original := MCPConfig{PathExtensions: []string{"/opt/tools/bin", "~/.local/bin", "${HOME}/bin"}}
+
+	// YAML round-trip.
+	yamlData, err := yaml.Marshal(&original)
+	if err != nil {
+		t.Fatalf("yaml.Marshal() failed: %v", err)
+	}
+	if !strings.Contains(string(yamlData), "path_extensions:") {
+		t.Errorf("YAML output missing the path_extensions key: %q", yamlData)
+	}
+	var fromYAML MCPConfig
+	if err := yaml.Unmarshal(yamlData, &fromYAML); err != nil {
+		t.Fatalf("yaml.Unmarshal() failed: %v", err)
+	}
+	if !reflect.DeepEqual(fromYAML.PathExtensions, original.PathExtensions) {
+		t.Errorf("yaml PathExtensions = %#v, want %#v", fromYAML.PathExtensions, original.PathExtensions)
+	}
+
+	// JSON round-trip with the lowercase key the frontend reads.
+	jsonData, err := json.Marshal(original)
+	if err != nil {
+		t.Fatalf("json.Marshal() failed: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(jsonData, &got); err != nil {
+		t.Fatalf("json.Unmarshal() failed: %v", err)
+	}
+	if _, ok := got["path_extensions"]; !ok {
+		t.Errorf("JSON output missing lowercase key %q (got %s)", "path_extensions", jsonData)
+	}
+	if _, ok := got["PathExtensions"]; ok {
+		t.Errorf("JSON output leaked capitalized key %q (got %s)", "PathExtensions", jsonData)
+	}
+	var fromJSON MCPConfig
+	if err := json.Unmarshal(jsonData, &fromJSON); err != nil {
+		t.Fatalf("json.Unmarshal() round-trip failed: %v", err)
+	}
+	if !reflect.DeepEqual(fromJSON.PathExtensions, original.PathExtensions) {
+		t.Errorf("json round-trip mismatch: got %#v, want %#v", fromJSON.PathExtensions, original.PathExtensions)
+	}
+
+	// Nil and empty lists must be omitted (omitempty) so a config that does
+	// not set them serializes byte-identically to before.
+	for name, cfg := range map[string]MCPConfig{
+		"nil":   {},
+		"empty": {PathExtensions: []string{}},
+	} {
+		y, err := yaml.Marshal(&cfg)
+		if err != nil {
+			t.Fatalf("%s: yaml.Marshal() failed: %v", name, err)
+		}
+		if strings.Contains(string(y), "path_extensions") {
+			t.Errorf("%s: empty list should be omitted from YAML, got %q", name, y)
+		}
+		j, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("%s: json.Marshal() failed: %v", name, err)
+		}
+		if strings.Contains(string(j), "path_extensions") {
+			t.Errorf("%s: empty list should be omitted from JSON, got %q", name, j)
+		}
+	}
+}
+
 // TestCreateDefault_CreatesFileWithDefaults tests that CreateDefault creates a YAML file
 // with all default values applied.
 func TestCreateDefault_CreatesFileWithDefaults(t *testing.T) {
