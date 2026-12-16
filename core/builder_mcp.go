@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/v0lka/fl1nt/tools/mcp"
@@ -153,6 +155,32 @@ func (b *OrchestratorBuilder) SetMCPWorkDir(path string) {
 // live in orchestrator_mcp.go next to their consumer.
 const mcpModeDisabled = "disabled"
 
+// mcpTransportStdio mirrors fl1nt's stdio transport name; the empty transport
+// resolves to it at dial time.
+const mcpTransportStdio = "stdio"
+
+// isStdioTransport reports whether the entry spawns a local process —
+// transport "stdio", or the empty default. An HTTP entry has no process
+// environment and is never given a PATH.
+func isStdioTransport(transport string) bool {
+	return transport == "" || transport == mcpTransportStdio
+}
+
+// composeStdioPATH prepends extensions to base with the platform PATH
+// separator. No extensions yields "" (the caller then leaves Env untouched);
+// an empty base never leaves a trailing separator, which POSIX reads as the
+// current directory.
+func composeStdioPATH(extensions []string, base string) string {
+	if len(extensions) == 0 {
+		return ""
+	}
+	joined := strings.Join(extensions, string(os.PathListSeparator))
+	if base == "" {
+		return joined
+	}
+	return joined + string(os.PathListSeparator) + base
+}
+
 // mcpServerModesFromConfig projects per-server MCP capability modes into the
 // runtime map; both-empty entries are omitted (absent = auto). Dial rule and
 // canonical values: specs/domains/capabilities.md.
@@ -200,11 +228,27 @@ func configToGatewayConfig(cfg *BuilderConfig) mcp.GatewayConfig {
 		if srv.ChatMode == mcpModeDisabled && srv.CodeMode == mcpModeDisabled {
 			continue
 		}
+		env := srv.Env
+		if len(cfg.MCP.PathExtensions) > 0 && isStdioTransport(srv.Transport) {
+			// Clone so the operator's Env map is never mutated. A per-server
+			// PATH is the base exactly as the operator set it — even an
+			// explicitly empty one, which confines the server to the
+			// extensions alone; only an absent key inherits the process PATH.
+			env = maps.Clone(srv.Env)
+			if env == nil {
+				env = make(map[string]string, 1)
+			}
+			base, ok := srv.Env["PATH"]
+			if !ok {
+				base = os.Getenv("PATH")
+			}
+			env["PATH"] = composeStdioPATH(cfg.MCP.PathExtensions, base)
+		}
 		entries[name] = mcp.ServerEntry{
 			Transport:   srv.Transport,
 			Command:     srv.Command,
 			Args:        srv.Args,
-			Env:         srv.Env,
+			Env:         env,
 			URL:         srv.URL,
 			Headers:     srv.Headers,
 			WorkDir:     srv.WorkDir,

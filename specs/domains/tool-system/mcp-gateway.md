@@ -7,9 +7,10 @@ c0wrk wires fl1nt's MCP (Model Context Protocol) gateway into the orchestration 
 ## Key Files
 
 - `core/builder.go` — `NewOrchestratorBuilder` starts the gateway in `runMCPInit()` (a dedicated goroutine, gated by `mcpDone`, decoupled from `runAsyncInit`) and registers discovered tools into the core registry
-- `core/builder_mcp.go` — `ReconfigureMCP` / `StopGateway` (both guarded by `mcpStopping`), `configToGatewayConfig` (the both-contexts-`disabled` dial skip) and `mcpServerModesFromConfig` (the builder's immutable mode snapshot)
-- `backend/frontend_api_mcp.go` — `GetMCPStatus` (live per-server status; `isMCPStartupPlaceholder` suppresses the config merge behind the synthetic `_gateway` entry) / `GetMCPMentionableServers` / `UpdateMCPServers` (persist config + hot-reload, which calls `OrchestratorBuilder.ReconfigureMCP`) surface for the frontend MCP management UI
+- `core/builder_mcp.go` — `ReconfigureMCP` / `StopGateway` (both guarded by `mcpStopping`), `configToGatewayConfig` (the both-contexts-`disabled` dial skip and the stdio PATH composition) with `composeStdioPATH`, and `mcpServerModesFromConfig` (the builder's immutable mode snapshot)
+- `backend/frontend_api_mcp.go` — `GetMCPStatus` (live per-server status; `isMCPStartupPlaceholder` suppresses the config merge behind the synthetic `_gateway` entry) / `GetMCPMentionableServers` / `UpdateMCPServers` (persist config + hot-reload, which calls `OrchestratorBuilder.ReconfigureMCP`) / `GetMCPPathExtensions` / `UpdateMCPPathExtensions` (persist + hot-reload, same topology rule) surface for the frontend MCP management UI
 - `backend/config/mcp_mode.go` — the shared `auto`/`manual`/`disabled` enum, the legacy `mcp.servers.<name>.mode` fold, load normalization and the strict save gate
+- `backend/config/mcp_path.go` — the `mcp.path_extensions` gates: load normalization (fail-soft: trim, drop empty/duplicate, warn + drop separator-bearing entries) and the fail-closed Save gate (also refuses surrounding whitespace)
 - `backend/config/mcp_timeout.go` — `timeout` / `call_timeout` parsing, fallback resolution and the load-warning channel
 - `backend/config/mcp_mrtr.go` — the `mcp.mrtr` validation and resolvers: load fail-soft (warn + reset), the fail-closed Save gate, and the shared `core/mcpinput` bounds
 - `backend/config/mcp_tasks.go` — the `mcp.tasks` validation and resolver (the `mcp_mrtr.go` twin): load fail-soft, the fail-closed Save gate, the same shared bounds
@@ -271,9 +272,20 @@ mcp:
   tasks:
     enabled: true
     timeout: "30m"
+
+  # Directories prepended to the PATH of every stdio server process (see
+  # "PATH extensions" below)
+  path_extensions:
+    - "~/.nvm/versions/node/v20.11.0/bin"
 ```
 
 Env vars are expanded as `${VAR}`. Transport types (stdio/http), schema sanitization, and server connection behavior are engine concerns — see [the fl1nt mcp-gateway spec](https://github.com/v0lka/fl1nt/blob/main/specs/domains/tool-system/mcp-gateway.md).
+
+### PATH extensions (`mcp.path_extensions`)
+
+A stdio server's `command` is resolved on the PATH its child process inherits. fl1nt builds that environment from an allowlisted subset of the host's (`PATH` included) plus the entry's explicit `env` applied last — so a per-server `env.PATH` **replaces** the inherited PATH wholesale, and there is no engine-level way to *extend* it. `mcp.path_extensions` is c0wrk's: a list of directories that `configToGatewayConfig` (`core/builder_mcp.go`) **prepends** to the PATH of every stdio entry — `composeStdioPATH(list, base)`, where `base` is the entry's own `env.PATH` when the key is present and the process PATH otherwise. The entry's `Env` map is cloned first, so the config is never mutated; HTTP entries get no PATH; an empty list leaves every `Env` untouched.
+
+The motivating case is macOS: `config.LoadShellEnvironment` sources the **login** shell (`-l`), never `.zshrc`, so an nvm activation that lives there — or an `NVM_DIR` in a custom location — never reaches `npx`. A leading `~` expands at builder time (`backend/configadapter.go` `resolveMCPPathExtensions`); `${VAR}` stays verbatim and resolves through fl1nt's dial-time expansion. One directory per list item (an entry carrying the path-list separator is refused, load fail-soft / save fail-closed — `backend/config/mcp_path.go`). The list is edited from Settings → Capabilities → MCP Servers ("Executable PATH"); `UpdateMCPPathExtensions` persists and then reconfigures the gateway, because the changed child environment only reaches a stdio server through a reconnect. Full contract: [capabilities.md](../capabilities.md#path-extensions-mcppath_extensions).
 
 ### MRTR elicitation knobs (`mcp.mrtr`)
 
@@ -466,6 +478,7 @@ unchanged and still applies **on top** of the server gate.
 - One task's OVERALL lifetime is bounded by `mcp.tasks.timeout` (default 30m, bounds [1m, 24h] from `core/mcpinput`; load fail-soft, save fail-closed) — the polling loop and every task leg together, while the human `input_required` wait between legs stays `mcp.mrtr.input_timeout`'s own budget; the task budget never inherits a per-server handshake or call bound, and its expiry does not grow the unhealthy streak
 - Session pause and stop reach every in-flight task cooperatively: the executor's tool-call watchdog cancels the derived tool-call context (Stop via `session.cancel()`, Pause via the pause-signal poll's deferred dismiss), and that context is the one the engine's task loop observes to send its best-effort `tasks/cancel` — no task-specific cancellation path exists in c0wrk
 - A server is never dialed only when **both** of its context slots are `disabled`: it never appears in `mcp.GatewayConfig`, so the gateway neither spawns its process nor opens its connection — at startup and on every reconfigure alike; a single-context-disabled server stays dialed for its other context and is gated only in the disabling one
+- `mcp.path_extensions` reaches only a stdio entry's `Env.PATH`: the list is prepended in order before the entry's own `env.PATH` when that key is present (an explicitly empty one included) and before the inherited process PATH otherwise; HTTP entries and the agent's shell PATH are never touched, and an empty list passes every `Env` map through as the same map
 - An unrecognized capability mode value never prevents a server from starting: the load path resets it to `auto` with a warning (and a legacy `mcp.servers.<name>.mode` migrates into `capabilities.mcp.<name>` at load), and the save path rejects it up front
 - A task's allowed MCP set is `auto ∪ (manual ∩ mentioned)` evaluated in the session's context, carried as the **gated complement** — a server absent from the mode map (gateway-only or added mid-task) stays allowed
 - Every task entry in an existing session resolves its chat/code context once and uses one live builder mode snapshot projected through it; all catalogs and dispatch gates retain that projection throughout execution, in-flight tasks never observe a settings change, and accepted settings changes apply at the next entry even if gateway reconciliation fails

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -86,6 +87,128 @@ func TestConfigToGatewayConfig_EmptyServersMap(t *testing.T) {
 	gw := configToGatewayConfig(&BuilderConfig{})
 	if len(gw.Servers) != 0 {
 		t.Errorf("gateway servers = %v, want empty for an empty builder config", gw.Servers)
+	}
+}
+
+// TestComposeStdioPATH pins the pure PATH composition behind
+// mcp.path_extensions: no extensions yields "" (the caller then leaves Env
+// untouched), entries keep their order and join with the platform separator,
+// and an empty base never leaves a trailing separator (which POSIX reads as
+// the current directory).
+func TestComposeStdioPATH(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	cases := []struct {
+		name       string
+		extensions []string
+		base       string
+		want       string
+	}{
+		{"nil extensions", nil, "/usr/bin", ""},
+		{"empty extensions", []string{}, "/usr/bin", ""},
+		{"nil extensions, empty base", nil, "", ""},
+		{"single", []string{"/opt/node/bin"}, "/usr/bin", "/opt/node/bin" + sep + "/usr/bin"},
+		{"multiple keep order", []string{"/a", "/b"}, "/usr/bin", "/a" + sep + "/b" + sep + "/usr/bin"},
+		{"empty base, no trailing separator", []string{"/a", "/b"}, "", "/a" + sep + "/b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := composeStdioPATH(tc.extensions, tc.base); got != tc.want {
+				t.Errorf("composeStdioPATH(%q, %q) = %q, want %q", tc.extensions, tc.base, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestConfigToGatewayConfig_PathExtensions pins the mcp.path_extensions
+// projection: every stdio entry — explicit transport or the empty default —
+// gets the extensions prepended in order before the inherited PATH; a
+// per-server Env.PATH replaces the process PATH as the base (an explicitly
+// empty one confines the server to the extensions); the source Env map is
+// never mutated; an HTTP entry is untouched; and with no extensions the Env
+// map is passed through as the very same map.
+func TestConfigToGatewayConfig_PathExtensions(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
+	sep := string(os.PathListSeparator)
+	ext := []string{"/ext/first", "/ext/second"}
+	wantInherited := "/ext/first" + sep + "/ext/second" + sep + "/usr/bin" + sep + "/bin"
+
+	perServerEnv := map[string]string{"FOO": "bar", "PATH": "/custom/bin"}
+	httpEnv := map[string]string{"PATH": "/keep/bin"}
+	cfg := &BuilderConfig{
+		MCP: BuilderMCPConfig{
+			PathExtensions: ext,
+			Servers: map[string]BuilderMCPServer{
+				"explicit-stdio":  {Transport: "stdio", Command: "a"},
+				"default-stdio":   {Command: "b"},
+				"per-server-path": {Transport: "stdio", Command: "c", Env: perServerEnv},
+				"empty-path":      {Transport: "stdio", Command: "d", Env: map[string]string{"PATH": ""}},
+				"http":            {Transport: "http", URL: "https://example.com/mcp", Env: httpEnv},
+			},
+		},
+	}
+
+	gw := configToGatewayConfig(cfg)
+
+	for _, name := range []string{"explicit-stdio", "default-stdio"} {
+		if got := gw.Servers[name].Env["PATH"]; got != wantInherited {
+			t.Errorf("%s: PATH = %q, want %q (extensions prepended before the inherited PATH)", name, got, wantInherited)
+		}
+	}
+
+	// A per-server PATH is the base instead of the process PATH; the other
+	// variables survive the clone.
+	perServer := gw.Servers["per-server-path"]
+	if want := "/ext/first" + sep + "/ext/second" + sep + "/custom/bin"; perServer.Env["PATH"] != want {
+		t.Errorf("per-server-path: PATH = %q, want %q (per-server PATH as the base)", perServer.Env["PATH"], want)
+	}
+	if perServer.Env["FOO"] != "bar" {
+		t.Errorf("per-server-path: FOO = %q, want %q preserved", perServer.Env["FOO"], "bar")
+	}
+
+	// An explicitly empty per-server PATH is honored as the base: extensions
+	// only, nothing inherited.
+	if want := "/ext/first" + sep + "/ext/second"; gw.Servers["empty-path"].Env["PATH"] != want {
+		t.Errorf("empty-path: PATH = %q, want %q (explicit empty PATH confines the server)", gw.Servers["empty-path"].Env["PATH"], want)
+	}
+
+	// The operator's Env map is never mutated.
+	if perServerEnv["PATH"] != "/custom/bin" {
+		t.Errorf("source srv.Env[PATH] mutated: %q, want %q", perServerEnv["PATH"], "/custom/bin")
+	}
+
+	// An HTTP entry has no process environment: its Env is the same map,
+	// untouched.
+	httpEntry := gw.Servers["http"]
+	if httpEntry.Env["PATH"] != "/keep/bin" {
+		t.Errorf("http: PATH = %q, want %q untouched", httpEntry.Env["PATH"], "/keep/bin")
+	}
+	if reflect.ValueOf(httpEntry.Env).Pointer() != reflect.ValueOf(httpEnv).Pointer() {
+		t.Error("http: Env must be passed through as the same map, not cloned")
+	}
+
+	// Zero regression: with no extensions the stdio Env is the very same map
+	// and no PATH is injected.
+	plainEnv := map[string]string{"FOO": "bar"}
+	plain := configToGatewayConfig(&BuilderConfig{MCP: BuilderMCPConfig{
+		Servers: map[string]BuilderMCPServer{"plain": {Transport: "stdio", Command: "a", Env: plainEnv}},
+	}})
+	if _, ok := plain.Servers["plain"].Env["PATH"]; ok {
+		t.Error("no extensions must not inject PATH")
+	}
+	if reflect.ValueOf(plain.Servers["plain"].Env).Pointer() != reflect.ValueOf(plainEnv).Pointer() {
+		t.Error("no extensions must pass srv.Env through as the same map")
+	}
+
+	// A nil Env with extensions yields a non-nil map carrying only PATH.
+	nilEnv := configToGatewayConfig(&BuilderConfig{MCP: BuilderMCPConfig{
+		PathExtensions: ext,
+		Servers:        map[string]BuilderMCPServer{"nil-env": {Command: "a"}},
+	}})
+	if got := nilEnv.Servers["nil-env"].Env["PATH"]; got != wantInherited {
+		t.Errorf("nil-env: PATH = %q, want %q", got, wantInherited)
+	}
+	if len(nilEnv.Servers["nil-env"].Env) != 1 {
+		t.Errorf("nil-env: Env = %v, want exactly one entry (PATH)", nilEnv.Servers["nil-env"].Env)
 	}
 }
 

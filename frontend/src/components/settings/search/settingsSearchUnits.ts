@@ -99,6 +99,11 @@ export const APPEARANCE_TABS_UNIT: CorpusUnit = { id: 'appearance:tabs', tab: 'a
 export const ABOUT_UPDATES_UNIT: CorpusUnit = { id: 'about:updates', tab: 'about', title: 'Updates', description: '' }
 export const ABOUT_CHECK_AUTOMATICALLY_UNIT: CorpusUnit = { id: 'about:check-automatically', tab: 'about', title: 'Check automatically', description: '' }
 
+// — Capabilities —
+// The Executable PATH block inside the MCP Servers section; it renders the
+// MCPPathExtensionsEditor's own heading and one-line description verbatim.
+export const CAPABILITIES_MCP_PATH_UNIT: CorpusUnit = { id: 'capabilities:mcp-path', tab: 'capabilities', title: 'Executable PATH', description: 'Directories prepended to the PATH of every stdio MCP server process' }
+
 export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
   // — General —
   GENERAL_EXPERIMENTAL_UNIT,
@@ -190,6 +195,10 @@ export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
   // runtime data (installed agents/skills/servers), not corpus material.
   { id: 'capabilities:subagents', tab: 'capabilities', title: 'Subagents', description: '' },
   { id: 'capabilities:mcp-servers', tab: 'capabilities', title: 'MCP Servers', description: '' },
+  // Rendered inside the MCP Servers section, directly under its heading —
+  // so it follows that unit here to keep the declaration order aligned with
+  // the render.
+  CAPABILITIES_MCP_PATH_UNIT,
   { id: 'capabilities:skills', tab: 'capabilities', title: 'Skills', description: '' },
 
   // — Security —
