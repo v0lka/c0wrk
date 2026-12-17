@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -127,10 +129,15 @@ func TestComposeStdioPATH(t *testing.T) {
 // never mutated; an HTTP entry is untouched; and with no extensions the Env
 // map is passed through as the very same map.
 func TestConfigToGatewayConfig_PathExtensions(t *testing.T) {
-	t.Setenv("PATH", "/usr/bin:/bin")
 	sep := string(os.PathListSeparator)
+	// The inherited base is passed through verbatim — composeStdioPATH never
+	// re-joins the base's own components — so the process PATH the test
+	// installs must be spelled with the platform separator too (';' on
+	// Windows, where a ':'-joined base would survive verbatim and never
+	// match the expectation built with sep).
+	t.Setenv("PATH", "/usr/bin"+sep+"/bin")
 	ext := []string{"/ext/first", "/ext/second"}
-	wantInherited := "/ext/first" + sep + "/ext/second" + sep + "/usr/bin" + sep + "/bin"
+	wantInherited := strings.Join([]string{"/ext/first", "/ext/second", "/usr/bin", "/bin"}, sep)
 
 	perServerEnv := map[string]string{"FOO": "bar", "PATH": "/custom/bin"}
 	httpEnv := map[string]string{"PATH": "/keep/bin"}
@@ -209,6 +216,72 @@ func TestConfigToGatewayConfig_PathExtensions(t *testing.T) {
 	}
 	if len(nilEnv.Servers["nil-env"].Env) != 1 {
 		t.Errorf("nil-env: Env = %v, want exactly one entry (PATH)", nilEnv.Servers["nil-env"].Env)
+	}
+}
+
+// TestStdioPATHKey pins the PATH-variable lookup behind mcp.path_extensions
+// on both platform semantics: an exact "PATH" key everywhere, and — Windows
+// matches environment names case-insensitively — any case-variant spelling
+// there (`Path` is the process-typical one). On Unix a `Path` key is NOT the
+// PATH variable and must not be picked up as one.
+func TestStdioPATHKey(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		goos string
+		want string
+		ok   bool
+	}{
+		{"unix exact", map[string]string{"PATH": "/a"}, "darwin", "PATH", true},
+		{"unix Path is not PATH", map[string]string{"Path": "/a"}, "darwin", "PATH", false},
+		{"unix absent", map[string]string{"FOO": "bar"}, "linux", "PATH", false},
+		{"windows Path", map[string]string{"Path": "/a"}, "windows", "Path", true},
+		{"windows PATH", map[string]string{"PATH": "/a"}, "windows", "PATH", true},
+		{"windows lowercase", map[string]string{"path": "/a"}, "windows", "path", true},
+		{"windows absent", nil, "windows", "PATH", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			key, ok := stdioPATHKey(tc.env, tc.goos)
+			if ok != tc.ok || (ok && key != tc.want) {
+				t.Errorf("stdioPATHKey(%v, %q) = (%q, %v), want (%q, %v)", tc.env, tc.goos, key, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// TestConfigToGatewayConfig_PathExtensionsWindowsCaseVariant pins the Windows
+// spelling hazard: a per-server Env carrying the process-typical `Path` key
+// is the base, the composed value overwrites that same key in place, and no
+// second case-variant spelling is added — two of them would let exec's
+// case-insensitive environment dedup (which keeps the last occurrence)
+// resolve the child's PATH by Go's random map iteration order. CI's windows
+// leg runs this; other platforms only compile it.
+func TestConfigToGatewayConfig_PathExtensionsWindowsCaseVariant(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only: exercises the case-insensitive PATH variable spelling")
+	}
+	env := map[string]string{"FOO": "bar", "Path": `C:\tools\bin`}
+	cfg := &BuilderConfig{MCP: BuilderMCPConfig{
+		PathExtensions: []string{`C:\ext\bin`},
+		Servers:        map[string]BuilderMCPServer{"srv": {Transport: "stdio", Command: "a", Env: env}},
+	}}
+
+	gw := configToGatewayConfig(cfg)
+	srv := gw.Servers["srv"]
+	if want := `C:\ext\bin` + string(os.PathListSeparator) + `C:\tools\bin`; srv.Env["Path"] != want {
+		t.Errorf("srv.Env[Path] = %q, want %q (extensions prepended to the per-server Path, same key kept)", srv.Env["Path"], want)
+	}
+	if srv.Env["FOO"] != "bar" {
+		t.Errorf("srv.Env[FOO] = %q, want preserved", srv.Env["FOO"])
+	}
+	for k := range srv.Env {
+		if k != "Path" && k != "FOO" {
+			t.Errorf("srv.Env has stray key %q — a second case-variant PATH spelling must never be added", k)
+		}
+	}
+	if len(srv.Env) != 2 {
+		t.Errorf("srv.Env = %v, want exactly {FOO, Path}", srv.Env)
 	}
 }
 
