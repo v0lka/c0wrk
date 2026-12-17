@@ -1,5 +1,8 @@
 import type { ProjectInfo, VectorIndexStatus, PasteKind, CompactionAvailability } from '@/types/models'
 import { isObj, has, isArrayOf } from '@/types/guards'
+// Tab id + runtime guard come from the settings store — the single runtime
+// source of the tab set (no cycle: that store imports zustand only).
+import { isSettingsTab, type SettingsTab } from '@/stores/settingsStore'
 // Type-only + guard import from the answer-present API module (no import
 // cycle: that module reads types/guards and lib/logger only). The row type
 // and its boundary guard are shared by the RPC envelope and the session
@@ -1025,6 +1028,16 @@ export interface ExitRequestedData {
   readonly update_pending?: boolean
 }
 
+/** Payload of the global `app:open_settings` event. Emitted by the native
+ *  app menu's Settings item (desktop/appmenu.go openSettingsPayload — the
+ *  menu bar lives outside the webview, so this event is the only path it
+ *  has to the dialog): `tab` names the Settings tab to open (the About
+ *  entry targets the version/version-check card). Mirrors the Go payload
+ *  field-for-field. */
+export interface OpenSettingsData {
+  readonly tab: SettingsTab
+}
+
 /** Payload of the global `notification_clicked` event (system-notification
  *  activation). Mirrors desktop/notifications.go notificationClickedPayload.
  *  `session_id`/`project_id` are the routing context the sender attached to
@@ -1324,6 +1337,9 @@ export interface GlobalEventMap {
    *  confirms through the ConfirmExit RPC. Emitted by the close guard
    *  (desktop/exit_guard.go, Wails OnBeforeClose). */
   readonly 'app:exit_requested': ExitRequestedData
+  /** Settings dialog requested from the native app menu (desktop/
+   *  appmenu.go openSettingsPayload). `tab` names the tab to open. */
+  readonly 'app:open_settings': OpenSettingsData
   /** Self-update lifecycle: a newer release is available. Payload is the
    *  check result (UpdateInfo). Emitted by CheckForUpdates. */
   readonly 'update:available': UpdateInfoData
@@ -2243,6 +2259,15 @@ export function isExitRequestedData(d: unknown): d is ExitRequestedData {
       typeof s.name === 'string' &&
       (s.hung === undefined || typeof s.hung === 'boolean'),
   )
+}
+
+/** Guard for an `app:open_settings` payload (native app menu → Settings
+ *  dialog). Strict: `tab` must be a known tab id — the dialog has no
+ *  fallback view for an unknown one, so an unrecognized id (e.g. an older
+ *  backend naming a tab this frontend removed) is reported and dropped at
+ *  the boundary (useOpenSettings) instead of opening a blank tab. */
+export function isOpenSettingsData(d: unknown): d is OpenSettingsData {
+  return isObj(d) && isSettingsTab(d.tab)
 }
 
 /** Guard for a `notification_clicked` payload (system-notification
