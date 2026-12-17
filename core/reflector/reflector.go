@@ -215,7 +215,7 @@ func (r *Reflector) buildUserMessage(
 
 	if plan != nil && len(plan.Steps) > 0 {
 		sb.WriteString("## Plan\n\n")
-		for _, step := range plan.Steps {
+		for _, step := range conductor.ExpandStepDependencies(plan.Steps) {
 			fmt.Fprintf(&sb, "- %s: %s\n", step.ID, step.Description)
 			if len(step.DependsOn) > 0 {
 				fmt.Fprintf(&sb, "  Depends on: %v\n", step.DependsOn)

@@ -4,6 +4,10 @@
 
 Accepted (renumbered from 157 to 158 before landing: upstream took 157 for viewer-limits-owned-by-renderers)
 
+Amended: the model-facing plan render (the reflector's `## Plan` prompt)
+expands the published graph back to its transitive closure — redundancy lives
+only in prompts; see "Model-facing renders expand the closure" below.
+
 ## Context
 
 [ADR-047](047-plan-step-dependencies.md) priced an over-declared edge as "a
@@ -90,6 +94,43 @@ Edit sites:
   the same `depends_on` field; only its content is now reduced) and
   [plan-dag-graph.md](../domains/frontend/plan-dag-graph.md) (the layout
   normalizes contract-valid input and is agnostic to reduction).
+- `core/conductor/plan_dependencies.go` — `ExpandStepDependencies`
+  (+ `plan_dependencies_test.go`: closure, diamond, idempotency,
+  shape/no-mutation, cycle termination, empty input);
+  `core/reflector/reflector.go` — the model-facing render site that applies
+  it.
+
+## Model-facing renders expand the closure
+
+The reduced form is the human-facing contract; model-facing renders take the
+opposite shape. Weak models do not reliably infer transitive dependencies, so
+a minimal render hides constraints the model must reason about. The one live
+model-facing plan render expands the published graph to its full transitive
+closure through one deliberately isolated method,
+`conductor.ExpandStepDependencies` (`core/conductor/plan_dependencies.go`;
+the closure of the reduced graph equals the closure of the declared graph, so
+the expansion is lossless):
+
+- the reflector's `## Plan` section (`core/reflector/reflector.go`) — the
+  reflection prompt lists every implied edge explicitly in its `Depends on:`
+  lines.
+
+The context manager's `CoreContextManager.SetPlanFromPlan` formatter
+(`core/context_wrapper.go`) is deliberately left untouched: it has no caller
+today, and wiring it would add an `Execution Plan:` system message the main
+loop does not carry — a behavior decision of its own, to be made if a
+Conductor-side render is ever wanted (adopting `ExpandStepDependencies` there
+is a one-line change by design).
+
+Redundancy is the point and lives only in prompts: the persisted plan, the
+`PlanGenerated` event, the blackboard, the approve-markdown, the DAG gutter
+and the wave echo keep the reduced form, and no execution path consumes the
+expansion. Closure members render in plan declaration order, non-edge entries
+(ghosts, self-references) survive after them, nil vs explicit-empty
+`depends_on` keep their shape, and the method is idempotent — a continuation
+that lists expanded deps reduces back to the same canonical graph at publish.
+Removal is designed to be trivial: delete the method and its tests, unwrap
+the one render loop.
 
 ## Consequences
 
@@ -106,6 +147,9 @@ Edit sites:
   partition is provably invariant under the reduction).
 - No downstream change: every consumer already receives the published task
   list through `Publish`; the reduction is invisible to them by construction.
+- The model-facing plan render states every dependency constraint explicitly:
+  the reflector sees the full closure without transitive inference, which
+  weak models perform unreliably.
 
 **Negative / residual:**
 
@@ -120,6 +164,11 @@ Edit sites:
   `normalizePlanDescription`, the reducer is covered by tests pinning
   idempotency and closure preservation, and drift there is a contract break,
   not a cosmetic bug.
+- The model's prompt view of the plan differs from the published form the
+  user reviews: prompts carry implied edges the plan file drops. Both are
+  closures over the same reachability; the divergence is intentional.
+- The expanded render costs tokens proportional to the closure, not to the
+  declared (reduced) edge count.
 
 ## Alternatives Considered
 
@@ -155,3 +204,5 @@ Edit sites:
   notes.
 - `core/tools/plan_dependencies.go`, `core/tools/declare_plan.go`,
   `core/conductor.go` — the implementation and its prompt surfaces.
+- `core/conductor/plan_dependencies.go`, `core/reflector/reflector.go` — the
+  closure-expansion method and the prompt surface that applies it.
