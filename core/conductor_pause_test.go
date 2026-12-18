@@ -29,11 +29,17 @@ import (
 // return, plus optional synchronization. gate blocks the (subagent) caller
 // until the test releases it — the window in which the test arms the pause
 // signal — and started is closed when the caller reaches this entry, so the
-// test knows the run is blocked mid-plan.
+// test knows the run is blocked mid-plan. err, when set, is returned instead
+// of a response (an errored LLM call — the verification-pass error branch).
 type pauseScriptStep struct {
 	respond *llm.ChatResponse
 	started chan struct{}
 	gate    chan struct{}
+	err     error
+	// onCall, when set, runs when the caller reaches this entry — the hook a
+	// test uses to change the world mid-run (e.g. cancel the context so the
+	// run's own error is observed as a cancellation).
+	onCall func()
 }
 
 // pauseScriptLLM plays a fixed call sequence across BOTH conductor runs (the
@@ -62,6 +68,12 @@ func (s *pauseScriptLLM) Call(_ context.Context, _ llm.ChatRequest) (*llm.ChatRe
 	}
 	if step.gate != nil {
 		<-step.gate
+	}
+	if step.onCall != nil {
+		step.onCall()
+	}
+	if step.err != nil {
+		return nil, step.err
 	}
 	return step.respond, nil
 }

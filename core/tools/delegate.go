@@ -265,20 +265,27 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 	if len(runnable) > 0 {
 		results = append(results, launcher.Launch(ctx, runnable, registry)...)
 	}
-	return buildDelegateToolResult(results), nil
+	return buildDelegateToolResult(results)
 }
 
-func buildDelegateToolResult(results []DelegationResult) sdktools.ToolResult {
+// buildDelegateToolResult renders the delegate call's outcome for the model.
+// A call with any paused sub-result returns agent.ErrPaused instead of a
+// result (ADR-158 §2): the sentinel is control flow for the executor's pause
+// path and the resume wave — the interrupted call is checkpointed as a
+// pending step and its observation is substituted with the relaunched
+// delegation's real result, built from the settled outcomes — so no text
+// about the pause ever reaches the model. The completed siblings of the same
+// call are reported in that substituted result, not here.
+func buildDelegateToolResult(results []DelegationResult) (sdktools.ToolResult, error) {
 	var blocking []DelegationResult
 	var asyncIDs []string
 	var failed []string
-	var paused []string
 	for _, r := range results {
 		switch r.Status {
 		case DelegationStatusCompleted, DelegationStatusFailed:
 			blocking = append(blocking, r)
 		case DelegationStatusPaused:
-			paused = append(paused, r.ID)
+			return sdktools.ToolResult{}, agent.ErrPaused
 		case DelegationStatusRunning, DelegationStatusPending:
 			asyncIDs = append(asyncIDs, r.ID)
 		}
@@ -306,20 +313,13 @@ func buildDelegateToolResult(results []DelegationResult) sdktools.ToolResult {
 		}
 		sb.WriteString("\n")
 	}
-	if len(paused) > 0 {
-		sb.WriteString("## Delegations paused\n\n")
-		for _, id := range paused {
-			fmt.Fprintf(&sb, "- %s (paused by the user at a step boundary; its partial trajectory is checkpointed and the system resumes it automatically when the task resumes)\n", id)
-		}
-		sb.WriteString("\n")
-	}
 	if len(failed) > 0 && len(blocking) > 0 {
 		fmt.Fprintf(&sb, "Note: %d delegation(s) failed: %s. Consider calling reflect to analyze, or revise and re-delegate.\n", len(failed), strings.Join(failed, ", "))
 	}
 	if sb.Len() == 0 {
-		return sdktools.ToolResult{Content: "No delegations were launched."}
+		return sdktools.ToolResult{Content: "No delegations were launched."}, nil
 	}
-	return sdktools.ToolResult{Content: sb.String()}
+	return sdktools.ToolResult{Content: sb.String()}, nil
 }
 
 // validateDelegationTools validates the `tools` field: nil, ""/"all"/"read-only",

@@ -4,16 +4,20 @@ package core
 // specs/domains/review.md for the review-mode domain):
 //   - [1] repeated failed resumes keep the stored history in the
 //     [user:request, failed] shape dropFailedExchangeTail matches;
-//   - [2]/[4-goal] a resumed goal task with a wave summary still resolves its
-//     image content blocks from the conversation history, and the wave
-//     summary does not leak into HandleResult.Output;
-//   - [3]/[4-plan] the wave summary omits plan steps that were already
-//     successful before the wave;
+//   - [2]/[4-goal] a resumed goal task still resolves its image content
+//     blocks from the conversation history; the wave's outcome reaches the
+//     goal turn only through the SUBSTITUTED pending step (ADR-158 §2), and
+//     nothing leaks into HandleResult.Output;
+//   - [3]/[4-plan] the substituted execute_plan report lists a step that was
+//     already successful before the wave as completed by its EARLIER result —
+//     the step is not re-run and no "settled by the system" line exists;
 //   - [2-registry] the settled-delegation replay (registry.Register, no spec
-//     sink) still resolves dependencies for relaunched paused delegates.
+//     sink) still resolves dependencies for relaunched paused delegates, and
+//     the replayed unit is reported in the pending call's substituted result.
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -114,6 +118,7 @@ type goalTurnVisionRecorder struct {
 	mu       sync.Mutex
 	messages []string
 	blocks   [][]llm.ContentBlock
+	seeds    [][]agent.Step
 }
 
 func (r *goalTurnVisionRecorder) run(
@@ -129,6 +134,7 @@ func (r *goalTurnVisionRecorder) run(
 	r.mu.Lock()
 	r.messages = append(r.messages, message)
 	r.blocks = append(r.blocks, deps.contentBlocks)
+	r.seeds = append(r.seeds, deps.resumeSteps)
 	r.mu.Unlock()
 	return 0, &conductor.ExecutionResult{Status: conductor.ExecutionStatusPaused}, nil
 }
@@ -139,13 +145,20 @@ func (r *goalTurnVisionRecorder) snapshot() (messages []string, blocks [][]llm.C
 	return append([]string(nil), r.messages...), append([][]llm.ContentBlock(nil), r.blocks...)
 }
 
-// TestResumeWave_GoalLoopVisionBlocksWithWaveSummary verifies finding [4]
+func (r *goalTurnVisionRecorder) seeded() [][]agent.Step {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([][]agent.Step(nil), r.seeds...)
+}
+
+// TestResumeWave_GoalLoopVisionBlocksWithSubstitutedStep verifies finding [4]
 // (goal-loop half): a vision-bearing goal task that pauses with a paused
-// delegate resumes through the wave — which appends its factual summary to
-// the goal message — and the resumed goal turns still receive the image
-// content blocks from the conversation history, and the summary does not
-// leak into HandleResult.Output.
-func TestResumeWave_GoalLoopVisionBlocksWithWaveSummary(t *testing.T) {
+// delegate resumes through the wave — whose outcome is substituted into the
+// checkpoint's pending delegate step (ADR-158 §2) — and the resumed goal
+// turns still receive the image content blocks from the conversation history
+// (the bare original request as the message), with nothing leaking into
+// HandleResult.Output.
+func TestResumeWave_GoalLoopVisionBlocksWithSubstitutedStep(t *testing.T) {
 	caller := &pauseScriptLLM{script: []pauseScriptStep{
 		// Wave (before the goal loop's first turn): del_1 finishes.
 		{respond: executorFinishResponse("del_1 done")},
@@ -161,10 +174,17 @@ func TestResumeWave_GoalLoopVisionBlocksWithWaveSummary(t *testing.T) {
 	bb := newDelegSpecBB("task-goal-vision", recStore)
 	bb.SetOriginalRequest("reach the goal")
 	// A paused delegate checkpoint + its persisted spec: the wave settles it
-	// and appends a summary, so the goal message is request + summary.
+	// and the outcome is substituted into the pending delegate step the
+	// checkpoint carries (the image lookup must still resolve against the
+	// ORIGINAL request, never the substituted observation).
 	bb.SetStepResult("del_1", "", agent.ErrPaused, nil)
 	bb.specs = []coretools.DelegationSpec{{
 		Task: coretools.DelegationTask{ID: "del_1", Summary: "s", Task: "do work"},
+	}}
+	resumeSteps := []agent.Step{{
+		Thought: "delegating",
+		Action:  llm.ToolCall{ID: "c1", Name: "delegate", Input: json.RawMessage(`{"tasks":[{"id":"del_1","summary":"s","task":"do work"}]}`)},
+		Pending: true,
 	}}
 
 	// The restored history carries the ORIGINAL request with image content
@@ -182,7 +202,7 @@ func TestResumeWave_GoalLoopVisionBlocksWithWaveSummary(t *testing.T) {
 	plansDir := t.TempDir()
 	ctx := WithComplexity(WithDomain(context.Background(), "general"), 1)
 
-	res, err := o.Resume(ctx, bb, nil, plansDir, nil, gs, "")
+	res, err := o.Resume(ctx, bb, nil, plansDir, resumeSteps, gs, "")
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -194,15 +214,13 @@ func TestResumeWave_GoalLoopVisionBlocksWithWaveSummary(t *testing.T) {
 	if len(msgs) != 1 {
 		t.Fatalf("goal turns run = %d, want 1", len(msgs))
 	}
-	// The turn message is intentionally augmented (request + wave data)…
+	// The turn message is the bare original request (attachment-augmented only).
 	if !strings.Contains(msgs[0], "reach the goal") {
 		t.Errorf("goal turn message lacks the original request: %q", msgs[0])
 	}
-	if !strings.Contains(msgs[0], "Auto-resumed subagents") {
-		t.Errorf("goal turn message lacks the wave summary: %q", msgs[0])
-	}
-	// …but the image lookup must still resolve against the ORIGINAL request
-	// (the history's user message never carries the summary).
+	assertNoPauseText(t, "goal turn message", msgs[0])
+	// …and the image lookup must still resolve against the ORIGINAL request
+	// (the history's user message never carries the task message).
 	if len(blocks) != 1 || len(blocks[0]) == 0 {
 		t.Fatalf("resumed goal turn received no content blocks — the image lookup missed (blocks=%v)", blocks)
 	}
@@ -217,21 +235,38 @@ func TestResumeWave_GoalLoopVisionBlocksWithWaveSummary(t *testing.T) {
 	}
 
 	// The paused goal (no verdict reason) falls back to the clean original
-	// request — the wave summary must not leak into the task output.
+	// request — nothing about the wave may leak into the task output.
 	if res.Output != "reach the goal" {
-		t.Errorf("Resume output = %q, want the original request without the wave summary", res.Output)
+		t.Errorf("Resume output = %q, want the original request", res.Output)
 	}
-	if strings.Contains(res.Output, "Auto-resumed subagents") {
-		t.Errorf("Resume output leaked the wave summary: %q", res.Output)
+	assertNoPauseText(t, "Resume output", res.Output)
+
+	// The goal turn's seed carries the checkpoint with the pending delegate
+	// step SUBSTITUTED: the settled del_1 outcome, marker cleared.
+	seeds := recorder.seeded()
+	if len(seeds) != 1 || len(seeds[0]) != 1 {
+		t.Fatalf("goal turn seeds = %d (first of %d steps), want 1 turn seeded with the 1-step checkpoint", len(seeds), len(seeds[0]))
 	}
+	step := seeds[0][0]
+	if step.Pending {
+		t.Errorf("the seeded delegate step still carries the pending marker: %+v", step)
+	}
+	for _, want := range []string{"### del_1", "Status: completed", "del_1 done"} {
+		if !strings.Contains(step.Observation, want) {
+			t.Errorf("the seeded delegate observation lacks %q:\n%s", want, step.Observation)
+		}
+	}
+	assertNoPauseText(t, "goal turn seeded delegate observation", step.Observation)
 }
 
-// TestResumeWave_SummaryOmitsPreWaveSuccessfulSteps verifies finding [3]:
-// plan steps that were already successful BEFORE the wave are replayed as
-// skipped by the plan DAG engine and must not be re-listed in the wave
-// summary — each resume used to grow the task message by one factually wrong
-// "settled by the system" line per completed step.
-func TestResumeWave_SummaryOmitsPreWaveSuccessfulSteps(t *testing.T) {
+// TestResumeWave_SubstitutionReportsPreWaveSuccessfulStepsByEarlierResult
+// verifies finding [3] under the substitution protocol: a plan step that was
+// already successful BEFORE the wave is skipped by the plan DAG engine (never
+// re-run — the script has no LLM call for it) and the pending execute_plan
+// step's substituted report lists it as completed BY ITS EARLIER RESULT. The
+// task message stays the bare request: no "settled by the system" line exists
+// any more.
+func TestResumeWave_SubstitutionReportsPreWaveSuccessfulStepsByEarlierResult(t *testing.T) {
 	caller := &pauseScriptLLM{script: []pauseScriptStep{
 		// Wave: s2 runs (s1 is skipped — already successful).
 		{respond: executorFinishResponse("s2 done")},
@@ -251,13 +286,19 @@ func TestResumeWave_SummaryOmitsPreWaveSuccessfulSteps(t *testing.T) {
 		{ID: "s1", Summary: "Do the groundwork", Description: "What: groundwork\nHow: tools\nWhere: repo\nAcceptance Criteria: done"},
 		{ID: "s2", Summary: "Wrap up", Description: "What: wrap\nHow: tools\nWhere: repo\nAcceptance Criteria: done", DependsOn: []string{"s1"}},
 	}})
-	// s1 succeeded in an earlier run; s2 never ran.
+	// s1 succeeded in an earlier run; s2 never ran. The checkpoint ends with
+	// the interrupted execute_plan call as a pending step.
 	bb.SetStepResult("s1", "s1 done", nil, nil)
+	resumeSteps := []agent.Step{{
+		Thought: "running the plan",
+		Action:  llm.ToolCall{ID: "c1", Name: "execute_plan", Input: json.RawMessage(`{}`)},
+		Pending: true,
+	}}
 
 	plansDir := t.TempDir()
 	ctx := WithComplexity(WithDomain(context.Background(), "general"), 2)
 
-	res, err := o.Resume(ctx, bb, nil, plansDir, nil, nil, "")
+	res, err := o.Resume(ctx, bb, nil, plansDir, resumeSteps, nil, "")
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -273,22 +314,33 @@ func TestResumeWave_SummaryOmitsPreWaveSuccessfulSteps(t *testing.T) {
 		}
 	}
 
-	// The conductor's task message lists ONLY the step the wave actually
-	// settled (s2); the pre-wave-successful s1 is not re-listed.
+	// The conductor's task message is the bare request; the substituted
+	// execute_plan step reports BOTH steps completed — s1 by its earlier
+	// result (the arm skipped it: no LLM call was served for it), s2 by the
+	// wave's run.
 	cms := rec.snapshot()
 	if len(cms) == 0 {
 		t.Fatal("no context managers recorded")
 	}
-	task := cms[len(cms)-1].taskDefinition
-	if !strings.Contains(task, "build the widget") {
-		t.Errorf("conductor task message lacks the original request: %q", task)
+	conductorCM := cms[len(cms)-1]
+	if task := conductorCM.taskDefinition; task != "build the widget" {
+		t.Errorf("conductor task message = %q, want the bare original request", task)
 	}
-	if !strings.Contains(task, "- s2:") {
-		t.Errorf("conductor task message lacks the wave-settled s2 line: %q", task)
+	assertNoPauseText(t, "conductor task message", conductorCM.taskDefinition)
+	step := seededStep(t, conductorCM, "execute_plan")
+	if step.Pending {
+		t.Errorf("substituted execute_plan step still carries the pending marker: %+v", step)
 	}
-	if strings.Contains(task, "- s1:") {
-		t.Errorf("conductor task message re-lists the pre-wave-successful s1: %q", task)
+	for _, want := range []string{
+		"Plan execution completed — 2 step(s) succeeded.",
+		"[s1] Do the groundwork — completed", "s1 done",
+		"[s2] Wrap up — completed", "s2 done",
+	} {
+		if !strings.Contains(step.Observation, want) {
+			t.Errorf("substituted execute_plan observation lacks %q:\n%s", want, step.Observation)
+		}
 	}
+	assertNoPauseText(t, "substituted execute_plan observation", step.Observation)
 
 	if got := caller.consumed(); got != len(caller.script) {
 		t.Errorf("script consumed %d/%d — the run deviated", got, len(caller.script))
@@ -301,7 +353,9 @@ func TestResumeWave_SummaryOmitsPreWaveSuccessfulSteps(t *testing.T) {
 // feeds dependency resolution, so a relaunched paused delegate whose
 // dependency settled in the prior run launches instead of failing with
 // "dependencies could not be satisfied". Settled delegations are never
-// relaunched and never re-listed in the wave summary.
+// relaunched, and the pending call's substituted result reports each by its
+// own outcome (the replayed child by its earlier result, the relaunched
+// parent by the wave's).
 func TestResumeWave_SettledReplayResolvesDependencies(t *testing.T) {
 	caller := &pauseScriptLLM{script: []pauseScriptStep{
 		// Wave: the relaunched del_parent finishes (its dependency del_child
@@ -327,11 +381,18 @@ func TestResumeWave_SettledReplayResolvesDependencies(t *testing.T) {
 		{Task: coretools.DelegationTask{ID: "del_child", Summary: "child work", Task: "do child work"}},
 		{Task: coretools.DelegationTask{ID: "del_parent", Summary: "parent work", Task: "do parent work", DependsOn: []string{"del_child"}}},
 	}
+	// The checkpoint's pending delegate call named both units.
+	resumeSteps := []agent.Step{{
+		Thought: "delegating",
+		Action: llm.ToolCall{ID: "c1", Name: "delegate", Input: json.RawMessage(
+			`{"tasks":[{"id":"del_child","summary":"child work","task":"do child work"},{"id":"del_parent","summary":"parent work","task":"do parent work","depends_on":["del_child"]}]}`)},
+		Pending: true,
+	}}
 
 	plansDir := t.TempDir()
 	ctx := WithComplexity(WithDomain(context.Background(), "general"), 1)
 
-	res, err := o.Resume(ctx, bb, nil, plansDir, nil, nil, "")
+	res, err := o.Resume(ctx, bb, nil, plansDir, resumeSteps, nil, "")
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -352,19 +413,36 @@ func TestResumeWave_SettledReplayResolvesDependencies(t *testing.T) {
 		t.Errorf("SubAgentLaunch for del_child = %d, want 0 (settled delegations are never relaunched)", n)
 	}
 
-	// The wave summary lists the relaunched parent only — the settled child
-	// is replay data, not a settled-by-the-system outcome.
+	// The substituted delegate result reports both units by their own
+	// outcome — the replayed child by its earlier result, the relaunched
+	// parent by the wave's — in call order, exactly a live call's shape; the
+	// task message stays the bare request.
 	cms := rec.snapshot()
 	if len(cms) == 0 {
 		t.Fatal("no context managers recorded")
 	}
-	task := cms[len(cms)-1].taskDefinition
-	if !strings.Contains(task, "- del_parent:") {
-		t.Errorf("conductor task message lacks the del_parent wave line: %q", task)
+	conductorCM := cms[len(cms)-1]
+	if task := conductorCM.taskDefinition; task != "delegate the work" {
+		t.Errorf("conductor task message = %q, want the bare original request", task)
 	}
-	if strings.Contains(task, "- del_child:") {
-		t.Errorf("conductor task message re-lists the settled del_child: %q", task)
+	assertNoPauseText(t, "conductor task message", conductorCM.taskDefinition)
+	step := seededStep(t, conductorCM, "delegate")
+	if step.Pending {
+		t.Errorf("substituted delegate step still carries the pending marker: %+v", step)
 	}
+	obs := step.Observation
+	for _, want := range []string{"### del_child", "child done", "### del_parent", "parent done"} {
+		if !strings.Contains(obs, want) {
+			t.Errorf("substituted delegate observation lacks %q:\n%s", want, obs)
+		}
+	}
+	if strings.Count(obs, "Status: completed") != 2 {
+		t.Errorf("substituted delegate observation must report exactly two completed units:\n%s", obs)
+	}
+	if strings.Index(obs, "### del_child") > strings.Index(obs, "### del_parent") {
+		t.Errorf("substituted delegate observation is not in call order:\n%s", obs)
+	}
+	assertNoPauseText(t, "substituted delegate observation", obs)
 
 	if got := caller.consumed(); got != len(caller.script) {
 		t.Errorf("script consumed %d/%d — the run deviated", got, len(caller.script))

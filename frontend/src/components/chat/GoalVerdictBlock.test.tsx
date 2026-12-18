@@ -99,6 +99,31 @@ describe('GoalVerdictBlock', () => {
     expect(text).toContain('contradictory criteria')
   })
 
+  it('renders the met verdict (ADR-159 D5) with the success tone, its own glyph and the verifier\u2019s reason', () => {
+    // A confirmed claim is a verdict card too — the loop ends on met, so this
+    // card is the confirmation's only reader-facing surface (no status notice).
+    render(makeItem({
+      verdict: 'met',
+      attempt: 1,
+      reason: 'tests pass and the build is green',
+      evidence: [{ type: 'command', ref: 'go test ./...', summary: 'all pass' }],
+    }))
+    const cls = svgClasses()[0] ?? ''
+    expect(cls).toContain('lucide-shield-check')
+    expect(cls).toContain('text-success')
+    expect(cls).not.toContain('text-destructive')
+    expect(cls).not.toContain('text-warning')
+    expect(card().className).toContain('border-success/30')
+    expect(card().className).toContain('bg-success/5')
+    const text = container.textContent ?? ''
+    expect(text).toContain('Verifier verdict')
+    expect(text).toContain('Met')
+    expect(text).not.toContain('Not met')
+    expect(text).toContain('attempt 1')
+    expect(text).toContain('tests pass and the build is green')
+    expect(container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.textContent).toBe('Evidence (1)')
+  })
+
   it('keeps the full reason visible as plain text above collapsed evidence', () => {
     const reason = `The build failed.\n<em>${'long'.repeat(200)}</em>`
     render(makeItem({ reason, evidence: [{ type: 'command', ref: 'go build ./...', summary: 'fails' }] }))

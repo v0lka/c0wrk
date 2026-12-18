@@ -172,6 +172,18 @@ type ConductorConfig struct {
 	// false (default) preserves the previous behavior: compaction remains
 	// purely threshold-driven inside the Executor loop.
 	CompactOnStart bool
+
+	// FinishGuard, when non-nil, is a HOST finish predicate COMPOSED with the
+	// Conductor's own pending-async-delegations guard into the ONE guard the
+	// Executor sees (SetFinishGuard): the pending-delegations check runs first
+	// (its rejection — the pending ids and the join recipe — is unchanged),
+	// then this predicate, and the first non-nil error becomes the nudge step
+	// the Executor injects before retrying. The composition point exists so a
+	// host can add a run-specific finish precondition (the goal verifier's
+	// no-verdict gate, ADR-159) without replacing the join guard or racing a
+	// second SetFinishGuard call — the Executor holds exactly one guard. nil
+	// (default) leaves the guard exactly as before: the join check alone.
+	FinishGuard func(ctx context.Context) error
 }
 
 // Conductor runs a single Executor.Run that owns a task end-to-end.
@@ -440,15 +452,10 @@ func (c *Conductor) Run(
 	}
 
 	// Finish-join guard: reject finish when pending async delegations exist,
-	// preventing the Conductor from abandoning background work silently.
-	executor.SetFinishGuard(func(ctx context.Context) error {
-		if reg := delegationRegistryFromContext(ctx); reg != nil {
-			if pending := reg.ListPending(); len(pending) > 0 {
-				return pendingDelegationsGuardError(pending)
-			}
-		}
-		return nil
-	})
+	// preventing the Conductor from abandoning background work silently. The
+	// host's FinishGuard predicate (ConductorConfig.FinishGuard) is composed
+	// into the same guard — see composeFinishGuard.
+	executor.SetFinishGuard(composeFinishGuard(c.cfg.FinishGuard))
 
 	// Inject step output store + fact store + attachment store + final result
 	// store so tools (read_step_output, read_final_result, store_fact,
@@ -566,6 +573,28 @@ func delegationRegistryFromContext(ctx context.Context) PendingDelegations {
 // a conductor.
 func pendingDelegationsGuardError(pending []string) error {
 	return fmt.Errorf("you have %d pending async delegation(s): %s. If your toolset includes them, use wait_for_all(delegates=[...]) or wait_for_one(delegate_id) to wait for completion (they return the results inline). Otherwise use read_step_output to check for and collect completed results before calling finish. Call cancel_delegation for each if you no longer need them", len(pending), strings.Join(pending, ", "))
+}
+
+// composeFinishGuard builds the ONE finish guard the Executor sees: the
+// Conductor's pending-async-delegations predicate first, then the host's
+// predicate (ConductorConfig.FinishGuard, possibly nil). The order is
+// deliberate — while delegations are in flight the join recipe is the
+// actionable nudge; the host's precondition is consulted only once nothing
+// is pending, so a host predicate never has to know about the registry. The
+// first non-nil error is the nudge. Kept as a function so the composition is
+// unit-testable without running a conductor.
+func composeFinishGuard(host func(ctx context.Context) error) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		if reg := delegationRegistryFromContext(ctx); reg != nil {
+			if pending := reg.ListPending(); len(pending) > 0 {
+				return pendingDelegationsGuardError(pending)
+			}
+		}
+		if host != nil {
+			return host(ctx)
+		}
+		return nil
+	}
 }
 
 // setTaskOnContextManager sets the task on a ContextManager, preferring the

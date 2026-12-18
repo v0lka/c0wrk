@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { ShieldAlert, ShieldX } from 'lucide-react'
+import { ShieldAlert, ShieldCheck, ShieldX } from 'lucide-react'
 import type { DisplayItem } from '@/types/messages'
 import { cn } from '@/lib/utils'
 import { itemKeyOf } from '@/lib/chatSearch'
@@ -13,6 +13,10 @@ interface GoalVerdictBlockProps {
 }
 
 const toneClasses = {
+  // A confirmed claim: the loop terminates as met — the card is the
+  // confirmation's only reader-facing surface (the "Goal met" status notice
+  // is gone, ADR-159 D5), so it carries the success tone.
+  met: { card: 'border-success/30 bg-success/5', icon: 'text-success' },
   not_met: { card: 'border-destructive/30 bg-destructive/5', icon: 'text-destructive' },
   blocked: { card: 'border-warning/30 bg-warning/5', icon: 'text-warning' },
 } as const
@@ -20,7 +24,7 @@ const toneClasses = {
 export const GoalVerdictBlock = memo(function GoalVerdictBlock({ item }: GoalVerdictBlockProps) {
   const { verdict, attempt, reason, evidence } = item
   const tone = toneClasses[verdict]
-  const Icon = verdict === 'blocked' ? ShieldAlert : ShieldX
+  const Icon = verdict === 'blocked' ? ShieldAlert : verdict === 'met' ? ShieldCheck : ShieldX
   // A legacy row without a structured reason falls back to the row content —
   // reconstructContent prefers the metadata `text` (the full verdict
   // message), so the card still shows the finding. The corpus mirrors this

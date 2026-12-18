@@ -33,6 +33,16 @@ const goalSuggestion = (resolved = false) => ({
   message: { ...mkMsg('goal_suggestion', 'goal-shaped'), metadata: resolved ? { resolved: true, decision: 'decline' } : { resolved: false } },
   reason: 'multi-step build with a verifiable done criterion',
 }) as DisplayItem
+const goalPhase = (phase: string, turn: number, attempt?: number) => ({
+  kind: 'goal_phase',
+  message: { ...mkMsg('goal_phase', ''), metadata: { kind: 'goal_phase', phase, turn, attempt } },
+  phase, turn, attempt,
+}) as DisplayItem
+const goalVerdict = (verdict: 'met' | 'not_met' | 'blocked', attempt: number) => ({
+  kind: 'goal_verdict',
+  message: { ...mkMsg('goal_verdict', `verdict ${verdict}`), metadata: { kind: 'goal_verdict', verdict, attempt } },
+  verdict, attempt, reason: `${verdict} reason`,
+}) as DisplayItem
 const planStep = () => ({ kind: 'plan_step', id: `ps-${++seq}`, stepId: `step_${seq}`, stepNum: 1, title: 'Step', status: 'completed', children: [] }) as Extract<DisplayItem, { kind: 'plan_step' }>
 const activeChecklist = () => ({ kind: 'checklist', id: `cl-${++seq}`, stepId: null, items: [{ text: 'todo', checked: false }], active: true }) as DisplayItem
 const launcher = (id: string, name: 'execute_plan' | 'delegate' = 'execute_plan') =>
@@ -397,5 +407,85 @@ describe('splitTurnWork', () => {
       { work: idsOf([impostor]), pinned: [] },
     ])
     expect(idsOf(tail)).toEqual(idsOf([fin]))
+  })
+})
+
+describe('splitTurnWork — goal-mode timeline rows are pinned (ADR-159 D5/D6)', () => {
+  it('phase markers and the met verdict card render outside the work blocks, in stream order', () => {
+    // A complete met run: derivation → generator turn → claim → verification
+    // (the verifier's own pinned block) → the met verdict card → the answer.
+    // Every timeline row lands in a pinned slot beside the step blocks, so the
+    // goal's story reads identically whether the work blocks are collapsed.
+    const u = user('ship it')
+    const derivation = goalPhase('derivation_started', 0)
+    const th1 = thought()
+    const turnStarted = goalPhase('turn_started', 1)
+    const tl1 = tool()
+    const claim = goalPhase('claim_submitted', 1, 1)
+    const verification = goalPhase('verification_started', 1, 1)
+    const verifier = { kind: 'subagent', id: 'sub-1', stepId: 'goal_verification', title: 'Goal verification — independent verifier', status: 'completed', children: [] } as DisplayItem
+    const verdict = goalVerdict('met', 1)
+    const fin = assistant('Done — the goal is met.')
+    const { segments, tail } = splitTurnWork([u, derivation, th1, turnStarted, tl1, claim, verification, verifier, verdict, fin])
+
+    expect(segRows({ segments, tail })).toEqual([
+      { work: [], pinned: idsOf([derivation]) },
+      { work: idsOf([th1]), pinned: idsOf([turnStarted]) },
+      // Consecutive pinned rows share one segment; the verdict card sits
+      // after the verifier block it adjudicated, never inside the work.
+      { work: idsOf([tl1]), pinned: idsOf([claim, verification, verifier, verdict]) },
+    ])
+    expect(idsOf(tail)).toEqual(idsOf([fin]))
+  })
+
+  it('a not_met / blocked verdict cuts the work like a step: the remediation work opens a new block', () => {
+    const u = user('ship it')
+    const th = thought()
+    const rejected = goalVerdict('not_met', 1)
+    const th2 = thought()
+    const fin = assistant('retrying')
+    const { segments, tail } = splitTurnWork([u, th, rejected, th2, fin])
+
+    expect(segRows({ segments, tail })).toEqual([
+      { work: idsOf([th]), pinned: idsOf([rejected]) },
+      { work: idsOf([th2]), pinned: [] },
+    ])
+    expect(idsOf(tail)).toEqual(idsOf([fin]))
+
+    const blocked = goalVerdict('blocked', 2)
+    const blockedSplit = splitTurnWork([u, th, blocked, th2])
+    expect(segRows(blockedSplit)).toEqual([
+      { work: idsOf([th]), pinned: idsOf([blocked]) },
+      { work: idsOf([th2]), pinned: [] },
+    ])
+  })
+
+  it('a met verdict with no work after it stays pinned (the card survives the settled block)', () => {
+    // The turn settled right on the verdict: no answer, no later work. The
+    // card is the segment's pinned row, not a work item that the collapsed
+    // block would unmount.
+    const u = user('ship it')
+    const th = thought()
+    const verdict = goalVerdict('met', 2)
+    const { segments, tail } = splitTurnWork([u, th, verdict])
+
+    expect(segRows({ segments, tail })).toEqual([
+      { work: idsOf([th]), pinned: idsOf([verdict]) },
+    ])
+    expect(tail).toEqual([])
+  })
+
+  it('pause / resume markers pin too, and consecutive markers share one pinned group', () => {
+    const u = user('ship it')
+    const paused = goalPhase('goal_paused', 2)
+    const resumed = goalPhase('goal_resumed', 2)
+    const continued = goalPhase('turn_continued', 2)
+    const tl = tool()
+    const { segments } = splitTurnWork([u, paused, resumed, continued, tl])
+
+    expect(segRows({ segments, tail: [] })).toEqual([
+      { work: [], pinned: idsOf([paused, resumed, continued]) },
+      { work: idsOf([tl]), pinned: [] },
+    ])
   })
 })

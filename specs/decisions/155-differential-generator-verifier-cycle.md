@@ -91,3 +91,11 @@ Negative / accepted trade-offs:
 - [decisions/024-group-policies.md](./024-group-policies.md) — the group dimension the grant clamp and verifier include-set key on
 - [decisions/052-flowsh-command-analysis.md](./052-flowsh-command-analysis.md) / [decisions/057-flow-based-network-verdicts.md](./057-flow-based-network-verdicts.md) — the deterministic shell analysis the write guard reuses
 - [decisions/048-unified-recovery-ledger.md](./048-unified-recovery-ledger.md) — the verifier-pause / errored-turn recovery contracts (unchanged by the pass modes)
+
+## Historical Note
+
+2026-12-18 — Extended by [ADR-158](./158-pause-resume-continuity-execution-tree.md) and [ADR-159](./159-guaranteed-verifier-verdict-and-phase-markers.md):
+
+- The verdict-outcome set of Decision 4 (`confirmed` / `rejected` / `blocked` / `paused`): the `paused` outcome is extended by ADR-158 — a paused pass is resumed from its checkpoint; the verdict-less pass (an errored pass or one ending without a declaration, not an outcome here) is extended by ADR-159 — a typed resumable failure, never a verdict.
+- The deferred guarantee set (Consequences, negative — the directive-level confirm-only-when-findings-closed contract; Alternatives Considered — the Go-level gate left as "a possible later hardening"): ADR-159 adds a structural guarantee for the verdict's existence and explanation (`goal_verdict` for `met`, mandatory `reason`, the no-verdict finish guard); finding closure remains directive-level.
+- The `goal_verdict` verdict kinds named in the domain and event specs this record's wire format rides (`not_met` / `blocked`): ADR-159 adds `met`.

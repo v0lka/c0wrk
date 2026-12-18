@@ -532,7 +532,12 @@ func TestVerifierReDerivationExcludedToolNames_OmitsDelegateOnly(t *testing.T) {
 // the orchestrator's ContextFactory seam, so this exercises the real code path
 // rather than the prompt builder alone.
 func TestDefaultGoalVerifier_ModelProfiles_Lite_Directive(t *testing.T) {
-	o := newE2STestOrchestrator(&mockLLMCaller{}, createTestRegistry(), &mockEmitter{}, nil)
+	// The pass declares a confirmed verdict and then finishes (ADR-159: a
+	// verdict-less finish is bounced, a verdict-less pass is a typed error) —
+	// the declaring executor routes the declaration to the real tool.
+	mockLLM := newVerifierScriptLLM(nil)
+	o := newE2STestOrchestrator(mockLLM, createTestRegistry(), &mockEmitter{}, nil)
+	o.toolExec = verifierDeclaringExec{ToolExecutor: o.toolExec}
 	var captured string
 	o.contextFactory = captureContextFactory(&captured)
 

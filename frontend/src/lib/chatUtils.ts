@@ -1,6 +1,6 @@
 import type { ChatMessageUI, MessageType, DisplayItem, GroupedMessages, WorkUnitBlockStatus } from '@/types/messages'
 import type { ChatMessage, PlanGroup, PlanItem } from '@/types/models'
-import type { AgentMetricsData } from '@/types/events'
+import type { AgentMetricsData, GoalPhaseName } from '@/types/events'
 import { normalizeAgentMetricsData, isGoalStatusData } from '@/types/events'
 import type { ActiveGoal, GoalProgress } from '@/stores/goalStore'
 import { reconstructContent, buildHistoryId, collapseThoughts, dedupThoughtVsAnswer, extractMeta, normalizeThoughtContent, parsePlanSteps, parseGoalEvidenceList } from './chatUtilsHelpers'
@@ -40,6 +40,7 @@ type ChatRole = 'user' | 'assistant' | 'tool_call' | 'tool_result'
   | 'goal_status'
   | 'goal_suggestion'
   | 'goal_verdict'
+  | 'goal_phase'
 
 export const roleToType: Record<ChatRole, MessageType> = {
   user: 'user', assistant: 'assistant', tool_call: 'tool_call', tool_result: 'tool_result',
@@ -75,9 +76,12 @@ export const roleToType: Record<ChatRole, MessageType> = {
   goal_proposal: 'goal_proposal',
   goal_status: 'goal_status',
   goal_suggestion: 'goal_suggestion',
-  // The independent verifier's rejection of a "met" claim — a persistent
+  // The independent verifier's verdict on a "met" claim — a persistent
   // verdict message (persisted row + live event share the goal_verdict type).
   goal_verdict: 'goal_verdict',
+  // A goal-loop phase-entry marker (ADR-159 D6) — a persistent timeline row
+  // rendered as a compact pinned marker.
+  goal_phase: 'goal_phase',
 }
 
 /** Convert a persisted ChatMessage to ChatMessageUI, matching live event shape. */
@@ -301,8 +305,12 @@ export function groupMessages(messages: ChatMessageUI[], workUnitStatus?: Record
         // number + reason + evidence links). The live handler and the
         // persisted row share this rendering path (the same metadata shape:
         // kind/verdict/attempt/turn/condition/reason/evidence/text) so a
-        // reload shows the identical card after a restart.
-        const verdict: 'not_met' | 'blocked' = meta?.verdict === 'blocked' ? 'blocked' : 'not_met'
+        // reload shows the identical card after a restart. The verdict
+        // narrows from the metadata: `met` (confirmed) and `blocked` are
+        // recognized explicitly; anything else — including the rows that
+        // predate the met verdict — is a rejection.
+        const verdict: 'met' | 'not_met' | 'blocked' =
+          meta?.verdict === 'blocked' ? 'blocked' : meta?.verdict === 'met' ? 'met' : 'not_met'
         const attempt = typeof meta?.attempt === 'number' ? meta.attempt : 0
         const reason = typeof meta?.reason === 'string' ? meta.reason : ''
         pushItem({
@@ -312,6 +320,30 @@ export function groupMessages(messages: ChatMessageUI[], workUnitStatus?: Record
           attempt,
           reason,
           evidence: parseGoalEvidenceList(meta?.evidence),
+        }, planStepId)
+        break
+      }
+      case 'goal_phase': {
+        // A goal-loop phase-entry marker (ADR-159 D6): a compact one-line
+        // timeline row. The live handler and the persisted row share the
+        // same metadata shape (the event payload verbatim), and both derive
+        // the marker id from the identity fields (buildHistoryId mirrors
+        // handleGoalPhaseEvent's goalPhaseMarkerId), so a reload keeps the
+        // timeline's ids stable. A row without the identity fields cannot
+        // be a marker — skip it rather than render an empty label.
+        const phase = meta?.phase
+        const turn = meta?.turn
+        if (typeof phase !== 'string' || phase.length === 0 || typeof turn !== 'number') break
+        pushItem({
+          kind: 'goal_phase',
+          message: msg,
+          phase: phase as GoalPhaseName,
+          turn,
+          attempt: typeof meta?.attempt === 'number' ? meta.attempt : undefined,
+          remediation: meta?.remediation === true ? true : undefined,
+          mode: typeof meta?.mode === 'string' ? meta.mode : undefined,
+          pass_mode: typeof meta?.pass_mode === 'string' ? meta.pass_mode : undefined,
+          resumed: meta?.resumed === true ? true : undefined,
         }, planStepId)
         break
       }

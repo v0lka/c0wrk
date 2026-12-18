@@ -306,13 +306,16 @@ func TestDefaultGoalVerifier_PersistsUnitsWithVerifierParent(t *testing.T) {
 		},
 		// Subagent del_1's only LLM call: finish.
 		executorFinishResponse("clean"),
-		// Verifier turn 2: finish (no verdict — irrelevant to this test).
+		// Verifier turn 2: the verdict (ADR-159 — a pass cannot finish without
+		// one; the declaring executor routes it to the real tool), then the
+		// accepted finish.
+		verifierConfirmDeclaration("v1"),
 		executorFinishResponse("done"),
 	}}
 
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		LLM:            caller,
-		ToolExec:       createTestRegistryWithDelegate(t),
+		ToolExec:       verifierDeclaringExec{ToolExecutor: createTestRegistryWithDelegate(t)},
 		ToolRegistry:   createTestRegistryWithDelegate(t),
 		TokenCounter:   llm.NewSimpleTokenCounter(),
 		ContextFactory: testContextFactory,
@@ -373,10 +376,14 @@ func TestDefaultGoalVerifier_PersistsUnitsWithVerifierParent(t *testing.T) {
 // path: a verifier invoked on a NON-persistable blackboard (no task id) gets no
 // sink, so RunConductor keeps its previous wiring and nothing breaks.
 func TestDefaultGoalVerifier_NoSinkWithoutTaskID(t *testing.T) {
-	caller := &mockLLMCaller{responses: []*llm.ChatResponse{executorFinishResponse("done")}}
+	caller := &mockLLMCaller{responses: []*llm.ChatResponse{
+		// A pass cannot finish without a verdict (ADR-159): declare, then finish.
+		verifierConfirmDeclaration("v1"),
+		executorFinishResponse("done"),
+	}}
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		LLM:            caller,
-		ToolExec:       createTestRegistryWithDelegate(t),
+		ToolExec:       verifierDeclaringExec{ToolExecutor: createTestRegistryWithDelegate(t)},
 		ToolRegistry:   createTestRegistryWithDelegate(t),
 		TokenCounter:   llm.NewSimpleTokenCounter(),
 		ContextFactory: testContextFactory,

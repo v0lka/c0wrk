@@ -141,7 +141,11 @@ func lastAssistantDigest(steps []agent.Step) string {
 // recentToolResultLines renders one header line per tool result for the most
 // recent workStateToolResultCount steps that carry a tool action, oldest
 // first. Failed calls carry an [error] marker so the model does not mistake
-// them for completed work. The quoted observation is UNTRUSTED content from
+// them for completed work. A PENDING step (an interrupted call, ADR-158 §2)
+// is skipped: the digest is built from the raw checkpoint before
+// Orchestrator.Resume substitutes the call's real observation, so listing it
+// as "(no recorded result)" would contradict the seeded trajectory the model
+// reads right after the digest — the substituted result speaks for itself. The quoted observation is UNTRUSTED content from
 // the previous run — it rides inside an untrusted-content fence (truncate
 // first, then wrap, so the fence is never cut open); the trusted header
 // (tool name + compacted input) stays outside.
@@ -151,6 +155,9 @@ func recentToolResultLines(steps []agent.Step) []string {
 		s := steps[i]
 		if s.Action.Name == "" {
 			continue // nudge-only turn
+		}
+		if s.Pending {
+			continue // interrupted call — its real result arrives in the seeded trajectory
 		}
 		line := s.Action.Name
 		if in := compactToolInput(s.Action.Input, workStateMaxToolInputRunes); in != "" {

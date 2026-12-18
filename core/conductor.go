@@ -444,6 +444,15 @@ type conductorDeps struct {
 	// nudge: one-shot resume nudge delivered as the final user message of the
 	// next LLM call; empty on fresh tasks.
 	nudge string
+
+	// finishGuard, when non-nil, is a host finish predicate COMPOSED with the
+	// engine Conductor's pending-async guard (conductor.ConductorConfig.
+	// FinishGuard — the join check first, this one after it). The goal
+	// verifier's pass installs its no-verdict gate here (ADR-159 §1): finish
+	// is accepted only once the pass holds a declared verdict. nil = the join
+	// guard alone (every other run). Main executor only — a subagent's finish
+	// is not a verdict and never consults it.
+	finishGuard func(context.Context) error
 }
 
 // conductorLauncher implements tools.DelegationLauncher by building a fresh
@@ -1606,6 +1615,20 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	var resumeSteps []agent.Step
 	if cp, ok := l.pausedCheckpoint(t.ID); ok {
 		resumeSteps = append([]agent.Step(nil), cp.Steps...)
+		// The checkpoint's pending tail — a re-delegating parent's own
+		// interrupted delegate/wait call — gets its real observation from the
+		// children the resume wave settled before this launch (published on
+		// the wave context under this unit's id), so the relaunched parent
+		// continues PAST the call instead of re-deciding it (ADR-158 §2). An
+		// ordinary conductor relaunch carries no pending step (no-op).
+		isUntrusted := func(name string) bool {
+			return l.deps.toolRegistry != nil && l.deps.toolRegistry.IsToolUntrusted(name)
+		}
+		substituted, err := substituteCheckpointPending(ctx, t.ID, resumeSteps, isUntrusted)
+		if err != nil {
+			return subagent.SubAgentTask{}, err
+		}
+		resumeSteps = substituted
 	}
 
 	// Subagents inherit the Conductor's routing domain/complexity → compaction strategy.
@@ -2772,6 +2795,7 @@ func RunConductor(
 		ToolCallTimeoutExemptTools: deps.toolCallTimeoutExempt,
 		VerifyOnEdit:               deps.verifyOnEdit,
 		VerifyOnEditMaxOutputChars: deps.verifyOnEditMaxOutputChars,
+		FinishGuard:                deps.finishGuard,
 	}
 
 	var events agent.Events = &agent.NoopEvents{}
@@ -2800,6 +2824,17 @@ func RunConductor(
 	// Final flush: the loop has ended, so drain in-flight writes and persist
 	// the checkpoint synchronously (the last Sync is likeliest dropped).
 	trajStore.Flush()
+	// An ISOLATED run's partial trajectory is its container's resume
+	// checkpoint (ADR-158 §3). The executor returns NO result when its LLM
+	// call errors (or the context is cancelled), so the steps it completed
+	// before the failure live only in the holder — mirror them into the
+	// container here, or the goal verifier's bounded retry and a later resume
+	// would continue an errored pass from nothing (ADR-159 §1). A run that
+	// returned its steps (a verdict, a step-budget exit, a cooperative pause)
+	// is checkpointed by the pass itself and is left alone.
+	if deps.unitSink != nil && (result == nil || len(result.Steps) == 0) {
+		deps.unitSink.checkpointPass(trajHolder.Steps())
+	}
 	return result, err
 }
 

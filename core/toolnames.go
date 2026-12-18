@@ -45,6 +45,14 @@ const (
 	// ToolCancelDelegation stops a running async delegation (Conductor-only).
 	ToolCancelDelegation = "cancel_delegation"
 
+	// Orchestration tools (Conductor-only). Their pending observations on
+	// resume are substituted from the wave's settled outcomes (ADR-158 §2):
+	// delegate resolves its task ids against the settled delegations,
+	// execute_plan against the plan arm's per-step results.
+	ToolDelegate    = "delegate"
+	ToolExecutePlan = "execute_plan"
+	ToolDeclarePlan = "declare_plan"
+
 	// Web tools.
 	ToolWebSearch = "web_search"
 	ToolWebFetch  = "web_fetch"

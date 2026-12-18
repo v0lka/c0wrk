@@ -311,7 +311,7 @@ func mainImpl() int {
 				Title:   "c0wrk",
 				Message: "Built by the c0wrk team with warmth, love, and c0wrk.",
 				Icon:    appIconBytes,
-            },
+			},
 		},
 		// Single instance (issue #98, ADR-075): a LaunchServices-triggered
 		// second open must relay to THIS instance and exit, never boot a

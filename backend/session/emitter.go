@@ -1250,6 +1250,25 @@ func (e *EventEmitter) GoalProgress(data map[string]any) {
 	})
 }
 
+// GoalPhase emits the dedicated goal_phase event — the formal marker of ONE
+// phase entry of the goal loop (derivation_started, turn_started,
+// turn_continued, claim_submitted, verification_started, goal_paused,
+// goal_resumed; ADR-159 D6). Its own type, not a `service` phase, so the
+// frontend's live subscription reaches the goal store reliably; persisted by
+// the event persister (role goal_phase) so the marker survives a restart.
+// The payload carries `phase`, `turn`, the goal run's `created_at` stamp and
+// the phase-specific fields — the frontend derives its deterministic marker
+// id from them (goal-phase-{created_at}-{phase}-{turn}[-{attempt}]).
+func (e *EventEmitter) GoalPhase(data map[string]any) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.emitEvent(Event{
+		SessionID: e.sessionID,
+		Type:      "goal_phase",
+		Data:      data,
+	})
+}
+
 // GoalVerdict emits the dedicated goal_verdict event when the independent
 // verifier adjudicates a "met" claim (rejection or blocked) — the persistent
 // verdict message (persisted as a chat row by the event persister so it

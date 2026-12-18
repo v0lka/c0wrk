@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	sdktools "github.com/v0lka/fl1nt/tools"
+
+	"github.com/v0lka/fl1nt/agent"
 )
 
 const toolExecutePlanDescription = `Purpose: execute the approved roadmap — its tasks, in dependency order, with per-task verification.
@@ -82,6 +84,15 @@ func (t *ExecutePlanTool) Execute(ctx context.Context, raw json.RawMessage) (sdk
 	}
 
 	results, err := executor.Execute(ctx, input.Steps)
+	res, pausedErr := buildExecutePlanResult(results)
+	if pausedErr != nil {
+		// A paused step anywhere in the run makes the call return the pause
+		// sentinel before any other outcome is considered (ADR-158 §2): the
+		// sentinel is control flow for the executor's pause path, never an
+		// observation, so the paused run's per-step report is produced only
+		// when the call completes.
+		return res, pausedErr
+	}
 	if err != nil {
 		// An unknown step id is a malformed call the model must correct;
 		// every other executor error (a plan not declared in this run, a
@@ -92,7 +103,7 @@ func (t *ExecutePlanTool) Execute(ctx context.Context, raw json.RawMessage) (sdk
 		return sdktools.ErrorResult("execute_plan: %v", err), nil
 	}
 
-	return buildExecutePlanResult(results), nil
+	return res, nil
 }
 
 // executePlanInput is the optional input for the execute_plan tool. Steps, when
@@ -101,8 +112,15 @@ type executePlanInput struct {
 	Steps []string `json:"steps"`
 }
 
-func buildExecutePlanResult(results []PlanStepResult) sdktools.ToolResult {
-	var completed, failed, paused []string
+// buildExecutePlanResult renders the per-step report of an execute_plan run.
+// A run with any paused step returns agent.ErrPaused instead of a result
+// (ADR-158 §2): the interrupted call is checkpointed as a pending step and
+// its observation is substituted on resume with the plan arm's real result
+// over the relaunched steps (steps completed before the pause are not re-run),
+// so no text about the pause ever reaches the model. The per-step status is
+// produced only when the call completes.
+func buildExecutePlanResult(results []PlanStepResult) (sdktools.ToolResult, error) {
+	var completed, failed []string
 	summaries := make([]string, 0, len(results))
 	for _, r := range results {
 		status := r.Status
@@ -119,10 +137,10 @@ func buildExecutePlanResult(results []PlanStepResult) sdktools.ToolResult {
 		case "failed":
 			failed = append(failed, r.StepID)
 		case "paused":
-			paused = append(paused, r.StepID)
+			return sdktools.ToolResult{}, agent.ErrPaused
 		}
 		line := fmt.Sprintf("[%s] %s — %s", r.StepID, r.Summary, status)
-		if r.Error != nil && status != "paused" {
+		if r.Error != nil {
 			line += fmt.Sprintf(": %v", r.Error)
 		}
 		if r.Output != "" {
@@ -133,9 +151,6 @@ func buildExecutePlanResult(results []PlanStepResult) sdktools.ToolResult {
 
 	var b string
 	switch {
-	case len(paused) > 0:
-		b = fmt.Sprintf("Plan execution paused by the user — %d succeeded, %d failed, %d paused.\n\n%s\n\nPaused steps are checkpointed; the system continues the plan automatically when the task resumes.",
-			len(completed), len(failed), len(paused), joinResults(summaries))
 	case len(failed) > 0:
 		b = fmt.Sprintf("Plan execution completed with %d succeeded, %d failed.\n\n%s",
 			len(completed), len(failed), joinResults(summaries))
@@ -143,7 +158,7 @@ func buildExecutePlanResult(results []PlanStepResult) sdktools.ToolResult {
 		b = fmt.Sprintf("Plan execution completed — %d step(s) succeeded.\n\n%s",
 			len(completed), joinResults(summaries))
 	}
-	return sdktools.ToolResult{Content: b}
+	return sdktools.ToolResult{Content: b}, nil
 }
 
 func joinResults(lines []string) string {

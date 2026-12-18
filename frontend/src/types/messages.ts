@@ -1,7 +1,7 @@
 // All message and display item types for the chat system
 
 import { isObj } from '@/types/guards'
-import type { AskUserOption, AskUserQuestion, InvalidCallErrorKind, GoalEvidence, ToolResultImage } from '@/types/events'
+import type { AskUserOption, AskUserQuestion, InvalidCallErrorKind, GoalEvidence, GoalPhaseName, ToolResultImage } from '@/types/events'
 export type { AskUserOption, AskUserQuestion }
 
 export type MessageType =
@@ -18,6 +18,7 @@ export type MessageType =
   | 'goal_status'
   | 'goal_suggestion'
   | 'goal_verdict'
+  | 'goal_phase'
 
 export interface ChatMessageUI {
   id: string
@@ -37,6 +38,7 @@ export type DisplayItemKind =
   | 'goal_proposal'
   | 'goal_suggestion'
   | 'goal_verdict'
+  | 'goal_phase'
 
 /**
  * Lifecycle status of a subagent / plan-step chat block. `interrupted` is a
@@ -98,16 +100,39 @@ export type DisplayItem =
   | {
       kind: 'goal_verdict'
       message: ChatMessageUI
-      /** The verdict outcome: 'not_met' = the verifier rejected the "met"
+      /** The verdict outcome: 'met' = the verifier confirmed the claim (the
+       *  loop terminates as met — the card is the confirmation's only
+       *  reader-facing surface); 'not_met' = the verifier rejected the "met"
        *  claim (the loop retries); 'blocked' = the verifier judged the goal
        *  unachievable as formulated (the loop halts resumable-blocked). */
-      verdict: 'not_met' | 'blocked'
+      verdict: 'met' | 'not_met' | 'blocked'
       /** The iteration whose finish report the verdict adjudicates. */
       attempt: number
-      /** The verifier's reason (rejection finding or unachievability). */
+      /** The verifier's reason (confirmation, rejection finding or unachievability). */
       reason: string
       /** The verifier's supporting artifacts, when it reported any. */
       evidence?: readonly GoalEvidence[]
+    }
+  | {
+      /** One goal-loop phase-entry marker (ADR-159 D6) — a compact one-line
+       *  timeline row. PINNED like the verdict card: `splitTurnWork` keeps
+       *  every goal_phase / goal_verdict item outside the collapsible work
+       *  blocks, in stream order, so the goal's timeline reads the same
+       *  collapsed or expanded, live or reloaded. */
+      kind: 'goal_phase'
+      message: ChatMessageUI
+      phase: GoalPhaseName
+      /** The loop's turn counter at the entry (0 for derivation). */
+      turn: number
+      /** 1-based ordinal within the adjudication (claim number / pass attempt). */
+      attempt?: number
+      /** turn_started: the remediation iteration after a rejection. */
+      remediation?: boolean
+      /** verification_started: the pass's resolved shape (mode / pass_mode). */
+      mode?: string
+      pass_mode?: string
+      /** verification_started: the pass continues an earlier attempt. */
+      resumed?: boolean
     }
   | { kind: 'checklist'; id: string; stepId: string | null; items: Array<{ text: string; checked: boolean }>; active: boolean }
 

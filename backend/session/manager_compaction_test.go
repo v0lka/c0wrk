@@ -681,6 +681,7 @@ func (s *resumeCompactionSpyEmitter) ServiceWithMeta(_ string, _ map[string]any)
 func (s *resumeCompactionSpyEmitter) GoalStatus(_ map[string]any)                                  {}
 func (s *resumeCompactionSpyEmitter) GoalVerdict(_ map[string]any)                                 {}
 func (s *resumeCompactionSpyEmitter) GoalProgress(_ map[string]any)                                {}
+func (s *resumeCompactionSpyEmitter) GoalPhase(_ map[string]any)                                   {}
 func (s *resumeCompactionSpyEmitter) E2SState(_ map[string]any)                                    {}
 func (s *resumeCompactionSpyEmitter) ReplanFailed(_ error)                                         {}
 func (s *resumeCompactionSpyEmitter) SkillsActivated(_ []string)                                   {}

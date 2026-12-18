@@ -312,3 +312,20 @@ settlement funnel and the read snapshot.
   decision makes recoverable.
 - [ADR-026](026-smart-approve-unified-funnel.md) — the precedent for collapsing
   scattered branches into one funnel.
+
+## Historical Note
+
+2026-12-18: the verifier-pause recovery this ADR introduced (a pause inside
+the verification pass is a pause, never a rejection) is **completed with
+continuity** by [ADR-158](158-pause-resume-continuity-execution-tree.md) §3.
+The formulations above that an isolated pass *"is re-derived by the loop that
+owns it"* and that `resumeGoalLoop` *"re-runs verification"* are superseded:
+the paused pass's own trajectory is now the `goal_verification` container's
+checkpoint (`unitSink.checkpointPass` + a `paused` settle), the goal state
+persists the `PendingVerification` phase marker, and the owning loop —
+`resumeGoalVerification` — RESUMES the pass by relaunching its paused
+delegations through the same `resumeUnits` funnel, in the verifier's own
+blackboard and ledger, under the read-only arming. Every other decision above
+stands: the mainline funnel still skips isolated-namespace units (the
+isolation guarantee), `interrupted` still relaunches fresh, and one writer,
+one record and one settlement funnel remain the contract.

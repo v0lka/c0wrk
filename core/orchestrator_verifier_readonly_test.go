@@ -250,12 +250,17 @@ func verifierGuardE2ERun(t *testing.T, command string) (spy *recordingToolExecSp
 			},
 			StopReason: "tool_use",
 		},
+		// Verifier turn 2: the verdict — a pass cannot finish without one
+		// (ADR-159's no-verdict finish guard bounces a verdict-less finish), so
+		// the declaring executor routes it to the real tool and the pass's
+		// closing finish is accepted.
+		verifierConfirmDeclaration("v1"),
 		executorFinishResponse("done"),
 	}}
 	spy = &recordingToolExecSpy{inner: createTestRegistry()}
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		LLM:            caller,
-		ToolExec:       spy,
+		ToolExec:       verifierDeclaringExec{ToolExecutor: spy},
 		ToolRegistry:   createTestRegistry(),
 		TokenCounter:   llm.NewSimpleTokenCounter(),
 		ContextFactory: testContextFactory,
@@ -323,12 +328,14 @@ func TestDefaultGoalVerifier_DelegationGrantClampedEndToEnd(t *testing.T) {
 		},
 		// Subagent del_1's only LLM call: finish.
 		executorFinishResponse("clean"),
-		// Verifier turn 2: finish.
+		// Verifier turn 2: the verdict (ADR-159 — a pass cannot finish without
+		// one), then the accepted finish.
+		verifierConfirmDeclaration("v1"),
 		executorFinishResponse("done"),
 	}}
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		LLM:            caller,
-		ToolExec:       createTestRegistryWithDelegate(t),
+		ToolExec:       verifierDeclaringExec{ToolExecutor: createTestRegistryWithDelegate(t)},
 		ToolRegistry:   createTestRegistryWithDelegate(t),
 		TokenCounter:   llm.NewSimpleTokenCounter(),
 		ContextFactory: testContextFactory,

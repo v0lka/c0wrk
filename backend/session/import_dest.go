@@ -706,6 +706,7 @@ var knownMessageRoles = map[string]struct{}{
 	"eval":                  {},
 	"event_unknown":         {},
 	"goal_proposal":         {},
+	"goal_phase":            {},
 	"goal_status":           {},
 	"goal_suggestion":       {},
 	"goal_verdict":          {},

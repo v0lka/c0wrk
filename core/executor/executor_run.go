@@ -1013,6 +1013,40 @@ func (e *Executor) handleTruncationStopReason(ctx context.Context, resp *llm.Cha
 	return nil, actionContinue
 }
 
+// appendPendingStep records a tool call interrupted by a cooperative pause as
+// the checkpoint's pending tail (ADR-158 §2; see Error Handling in
+// specs/domains/orchestration/executor.md). The step carries what the
+// completed path would have recorded — the action and, when carriesResponse
+// is true (the response's first materialized step), the thought, reasoning
+// and signed thinking blocks — plus the response's token usage and group id,
+// with Pending set and no observation: the resume wave substitutes one
+// before the trajectory is seeded or persisted, so nothing about the pause
+// is written into the model's context. Appended to the result trajectory and
+// the ContextWindow like every other step.
+func (e *Executor) appendPendingStep(state *runState, cw ContextManager, resp *llm.ChatResponse, thought string, action llm.ToolCall, responseGroup int64, carriesResponse bool) {
+	var stepThought, stepReasoning string
+	var stepReasoningItems []llm.ReasoningItem
+	var stepThinkingBlocks []llm.ThinkingBlock
+	if carriesResponse {
+		stepThought = thought
+		stepReasoning = resp.Message.ReasoningContent
+		stepReasoningItems = resp.Message.ReasoningItems
+		stepThinkingBlocks = resp.Message.ThinkingBlocks
+	}
+	step := Step{
+		Thought:          stepThought,
+		ReasoningContent: stepReasoning,
+		ReasoningItems:   stepReasoningItems,
+		ThinkingBlocks:   stepThinkingBlocks,
+		Action:           action,
+		Pending:          true,
+		TokensUsed:       resp.Usage.InputTokens + resp.Usage.OutputTokens,
+		ResponseGroup:    responseGroup,
+	}
+	state.allSteps = append(state.allSteps, step)
+	cw.AddStep(step)
+}
+
 // processToolCalls processes the entire tool call loop including all circuit breakers.
 func (e *Executor) processToolCalls(ctx context.Context, resp *llm.ChatResponse, thought string, state *runState, cw ContextManager) (*ExecutorResult, loopAction, error) {
 	toolCalls := resp.Message.ToolCalls
@@ -1197,23 +1231,32 @@ func (e *Executor) processSingleToolCall(
 	if err != nil {
 		// Every arm below abandons the tool: its detached goroutine may still
 		// be running, so treat the tool's side effects as having possibly
-		// occurred even though the run does not record its step. The whole
-		// short-circuit cache is invalidated for the same reason: an abandoned
-		// execution must not leave a whitelisted observation replayable as
-		// "[unchanged]" (mirrors the non-whitelisted invalidation contract).
+		// occurred even though the run does not record its step (the pause
+		// arm is the one exception: it records the call as a pending step).
+		// The whole short-circuit cache is invalidated for the same reason:
+		// an abandoned execution must not leave a whitelisted observation
+		// replayable as "[unchanged]" (mirrors the non-whitelisted
+		// invalidation contract).
 		e.shortCircuitCache = nil
 		//
 		// Cooperative pause observed while the tool was in flight: the tool
 		// blocked long enough for the pause checker to trip at a watchdog
-		// tick. Return the same resumable, unfinished checkpoint the
-		// step-boundary pause produces (see the boundary case in Run), so a
-		// paused task can be resumed from state.allSteps. Because this arm
-		// returns a checkpoint, flush a verification still pending from an
-		// earlier successful edit in this group first — the checkpoint carries
-		// no pendingVerifyEdit, so a resumed run would otherwise never verify
-		// the edit (flushPendingVerifyOnEditAtCheckpoint).
+		// tick, or the tool itself reported the sentinel — an orchestration
+		// tool (delegate/execute_plan) whose sub-results paused returns
+		// agent.ErrPaused instead of a result (ADR-158 §2). Return the same
+		// resumable, unfinished checkpoint the step-boundary pause produces
+		// (see the boundary case in Run), so a paused task can be resumed
+		// from state.allSteps. Because this arm returns a checkpoint, flush
+		// a verification still pending from an earlier successful edit in
+		// this group first — the checkpoint carries no pendingVerifyEdit, so
+		// a resumed run would otherwise never verify the edit
+		// (flushPendingVerifyOnEditAtCheckpoint).
 		if isPauseError(err) {
 			e.flushPendingVerifyOnEditAtCheckpoint(ctx, state)
+			// ADR-158 §2: the interrupted call is part of the checkpoint —
+			// the model's decision must survive the pause. Recorded as the
+			// pending tail for the resume wave to substitute.
+			e.appendPendingStep(state, cw, resp, thought, action, responseGroup, callIdx == 0)
 			return &ExecutorResult{Steps: state.allSteps, Finished: false}, actionNone, ErrPaused
 		}
 		// A tool that exceeded its per-call ceiling: surface an error naming
@@ -2150,8 +2193,10 @@ func (e *Executor) processBatchTool(
 			// Every returning arm below abandons the sub-call's tool: its
 			// detached goroutine may still be running, so treat the tool's side
 			// effects as having possibly occurred even though the run does not
-			// record its step. The whole short-circuit cache is invalidated for
-			// the same reason (mirrors the standalone path's abandon handling).
+			// record its step (the pause arm is the one exception: it records
+			// the sub-call as a pending step). The whole short-circuit cache is
+			// invalidated for the same reason (mirrors the standalone path's
+			// abandon handling).
 			e.shortCircuitCache = nil
 			//
 			// Cooperative pause observed while the sub-call's tool was in
@@ -2164,6 +2209,9 @@ func (e *Executor) processBatchTool(
 			// (flushPendingVerifyOnEditAtCheckpoint).
 			if isPauseError(execErr) {
 				e.flushPendingVerifyOnEditAtCheckpoint(ctx, state)
+				// ADR-158 §2: the interrupted sub-call is the checkpoint's
+				// pending tail; the siblings completed above stay recorded.
+				e.appendPendingStep(state, cw, resp, thought, subCall, responseGroup, subIdx == 0 && callIdx == 0)
 				return &ExecutorResult{Steps: state.allSteps, Finished: false}, actionNone, ErrPaused
 			}
 			// Per-call ceiling exceeded: surface an error naming the tool. This
