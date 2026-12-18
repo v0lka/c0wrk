@@ -43,7 +43,7 @@ func (a *App) ExportSession(sessionID string, opts sessionexport.Options) (strin
 		options.DefaultDirectory = dir
 	}
 
-	path, err := wailsRuntime.SaveFileDialog(a.wailsCtx(), options)
+	path, err := showNativeDialog(a, wailsRuntime.SaveFileDialog, options, "")
 	if err != nil {
 		return "", fmt.Errorf("save dialog failed: %w", err)
 	}
@@ -75,10 +75,10 @@ func (a *App) PickSessionArchive() (string, error) {
 	if cfg, _ := a.configRef(); !backend.SessionTransferAllowed(cfg) {
 		return "", backend.ErrSessionTransferDisabled
 	}
-	return wailsRuntime.OpenFileDialog(a.wailsCtx(), wailsRuntime.OpenDialogOptions{
+	return showNativeDialog(a, wailsRuntime.OpenFileDialog, wailsRuntime.OpenDialogOptions{
 		Title: "Import a c0wrk session archive",
 		Filters: []wailsRuntime.FileFilter{
 			{DisplayName: "c0wrk session archive (*.zip)", Pattern: "*.zip"},
 		},
-	})
+	}, "")
 }

@@ -1,4 +1,5 @@
 import { getApp } from './runtime'
+import { runNativeDialog } from './nativeDialog'
 import { logger } from '@/lib/logger'
 
 export async function writeFile(sessionId: string, path: string, content: string): Promise<void> {
@@ -24,7 +25,7 @@ export async function writeFile(sessionId: string, path: string, content: string
 export async function saveMessageAsMarkdown(content: string): Promise<string> {
   try {
     const app = getApp()
-    const result = await app.SaveMessageAsMarkdown(content)
+    const result = await runNativeDialog(() => app.SaveMessageAsMarkdown(content))
     if (typeof result !== 'string') {
       logger.warn('saveMessageAsMarkdown: unexpected response shape, returning ""', result)
       return ''

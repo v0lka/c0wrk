@@ -49,6 +49,10 @@ type App struct {
 	// order) but use the accessors anyway.
 	stateMu sync.RWMutex
 
+	// Wails can dispatch another binding inside a Windows modal message loop.
+	// See specs/contracts/desktop-frontend.md, Native dialogs.
+	nativeDialogMu sync.Mutex
+
 	// app is the central ViewModel (owns builder, manager, persister), kept
 	// for Startup/Shutdown orchestration. Guarded by stateMu — see above.
 	app *backend.Application
@@ -506,7 +510,7 @@ func (a *App) PickDirectory() (string, error) {
 		options.DefaultDirectory = last.LastDirectory
 	}
 
-	dir, err := wailsRuntime.OpenDirectoryDialog(a.wailsCtx(), options)
+	dir, err := showNativeDialog(a, wailsRuntime.OpenDirectoryDialog, options, "")
 	if err != nil {
 		return "", err
 	}
@@ -531,7 +535,7 @@ func (a *App) PickAttachmentFiles() ([]string, error) {
 	// that corrupts the panel's whole content-type filter
 	// (specs/contracts/desktop-frontend.md). The two filters below already
 	// cover every extension the backend accepts.
-	return wailsRuntime.OpenMultipleFilesDialog(a.wailsCtx(), wailsRuntime.OpenDialogOptions{
+	return showNativeDialog(a, wailsRuntime.OpenMultipleFilesDialog, wailsRuntime.OpenDialogOptions{
 		Title: "Attach files",
 		Filters: []wailsRuntime.FileFilter{
 			{
@@ -543,7 +547,7 @@ func (a *App) PickAttachmentFiles() ([]string, error) {
 				Pattern:     "*.png;*.jpg;*.jpeg;*.gif;*.webp",
 			},
 		},
-	})
+	}, []string{})
 }
 
 // PickStudyDocument opens a native single-select file picker backing the
@@ -558,7 +562,7 @@ func (a *App) PickStudyDocument() (string, error) {
 
 	// Same filter rationale as PickAttachmentFiles (no "All files" entry —
 	// specs/contracts/desktop-frontend.md).
-	return wailsRuntime.OpenFileDialog(a.wailsCtx(), wailsRuntime.OpenDialogOptions{
+	return showNativeDialog(a, wailsRuntime.OpenFileDialog, wailsRuntime.OpenDialogOptions{
 		Title: "Study a local document",
 		Filters: []wailsRuntime.FileFilter{
 			{
@@ -566,7 +570,7 @@ func (a *App) PickStudyDocument() (string, error) {
 				Pattern:     savedialog.AttachmentFilterPattern(),
 			},
 		},
-	})
+	}, "")
 }
 
 // PickAndImportThemes opens a native multi-select CSS picker and imports
@@ -582,7 +586,7 @@ func (a *App) PickAndImportThemes() ([]backend.ThemeImportResult, error) {
 		return nil, errors.New("PickAndImportThemes: application context is not initialized")
 	}
 
-	paths, err := wailsRuntime.OpenMultipleFilesDialog(a.wailsCtx(), wailsRuntime.OpenDialogOptions{
+	paths, err := showNativeDialog(a, wailsRuntime.OpenMultipleFilesDialog, wailsRuntime.OpenDialogOptions{
 		Title: "Import Themes",
 		Filters: []wailsRuntime.FileFilter{
 			{
@@ -590,7 +594,7 @@ func (a *App) PickAndImportThemes() ([]backend.ThemeImportResult, error) {
 				Pattern:     "*.css",
 			},
 		},
-	})
+	}, []string{})
 	if err != nil {
 		return nil, err
 	}

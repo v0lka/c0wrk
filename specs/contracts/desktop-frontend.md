@@ -389,6 +389,18 @@ Every git RPC in this table resolves its repository root through the **Git-panel
 
 ### Desktop (`desktop/app.go` — methods on `*App`, not promoted from `FrontendAPI`)
 
+**Native dialogs.** One file or directory dialog may be open per desktop window.
+The frontend API guards all picker and save RPCs, including theme import and
+session transfer, from dispatch until the promise settles. Create Project also
+disables its directory button while picking. Independently, `desktop.App`
+guards the native Wails calls against re-entry from concurrent bindings.
+An overlapping request returns immediately with its own cancellation result
+(`""` for a path, an empty array for attachments, `null` for theme import).
+Only the original caller receives the selection. No request queues a second
+dialog or reuses consent to write or import. Selection, cancellation and
+failure all release the guard. The mandatory startup error dialog shares the
+desktop lock and waits for an active picker to close.
+
 | Method           | Parameters | Returns       | Description |
 | ---------------- | ---------- | ------------- | ----------- |
 | `GetPendingActions` | sessionID  | (*PendingActionsResponse, error) | Unresolved pending actions for a session (tool confirmations, ask-user forms, MCP elicitation questions (`mcp_input` — one entry per pending server question: `request_id`, `server`, `message`, `schema`), step-limit/resume prompts, goal proposals, goal-suggestion offers). Lives in `desktop/pending_actions.go`. The `mcp_input` sweep is the card's only reload resurfacing path (the prompt event is transient, like `tool_confirm`): the frontend renders each entry as an **MCPInputPanel** pending-action card ([ADR-151](../decisions/151-mrtr-elicitation-hitl.md), visual contract in [rendering.md](../domains/frontend/rendering.md)) — an untrusted-styled card (destructive accent + "Untrusted" badge, deliberately distinct from `ask_user`'s info chrome) with the server attribution header, `message` as inert plain text (engine-capped 8KiB), and a schema-driven answer form: typed fields (string/number/boolean/enum, ≤32 properties) when the schema is a plain object of those, else a raw-JSON textarea with local parse validation (the parse is UX only — the SERVER validates the answer authoritatively; a failed local parse or an answer over the 64KiB wire cap — `hitlwire.MaxAnswerContentBytes`, mirrored client-side in `lib/mcpInputSchema.ts` so the click is not optimistically settled on a response the backend drops — never emits, keeping the pending card alive). The three explicit actions (a spec MUST) emit `mcp_input_response` with `action` `accept` (carrying the JSON `content`), `decline` and `cancel` (no content); the answering surface settles its card with the recorded action, and the `hitl_resolved` broadcast (kind `mcp_input`, decision = the effective action) retires the card on every other surface |

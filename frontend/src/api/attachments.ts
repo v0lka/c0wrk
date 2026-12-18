@@ -7,6 +7,7 @@
 // TS field names.
 
 import { getApp } from './runtime'
+import { runNativeDialog } from './nativeDialog'
 import { logger } from '@/lib/logger'
 import { isArrayOf } from '@/types/guards'
 import { isAttachmentInfoRaw, isPasteResultRaw } from '@/types/events'
@@ -138,7 +139,7 @@ export async function attachFileContent(sessionId: string, file: AttachmentFileI
 export async function pickAttachmentFiles(): Promise<string[]> {
   try {
     const app = getApp()
-    const result = await app.PickAttachmentFiles()
+    const result = await runNativeDialog(() => app.PickAttachmentFiles(), [])
     if (!Array.isArray(result)) {
       throw new Error('pickAttachmentFiles: backend returned non-array data')
     }
