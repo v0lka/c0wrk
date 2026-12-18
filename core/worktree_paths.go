@@ -18,13 +18,21 @@ const WorktreeRepositoryMarker = ".c0wrk-worktree-repository"
 // marked container belonging to repoRoot, independently of current config
 // (specs/domains/session-worktrees.md). Callers still validate portable names
 // and live git membership before lifecycle operations.
+//
+// Both the legacy-container and the marker comparison go through
+// pathutil.SamePath: the repository root may arrive in git's on-disk
+// spelling ("…/flawgate", from a worktree listing) while the container or
+// the marker recorded the project's registered spelling ("…/Flawgate") —
+// one repository, two spellings on a case-insensitive filesystem. An exact
+// string compare classified such a tree as external and the vector routing
+// then refused it as "not a managed worktree".
 func IsManagedWorktreePath(repoRoot, target string) bool {
 	if !filepath.IsAbs(target) || filepath.Clean(target) != target {
 		return false
 	}
 	container := filepath.Dir(target)
 	legacy := filepath.Join(repoRoot, WorktreesRelativePath)
-	if pathutil.ResolveExistingPrefix(container) != pathutil.ResolveExistingPrefix(legacy) {
+	if !pathutil.SamePath(container, legacy) {
 		if pathutil.ResolveExistingPrefix(container) != container {
 			return false
 		}
@@ -34,7 +42,7 @@ func IsManagedWorktreePath(repoRoot, target string) bool {
 			return false
 		}
 		data, err := safeio.ReadFile(marker)
-		if err != nil || strings.TrimSpace(string(data)) != pathutil.ResolveExistingPrefix(repoRoot) {
+		if err != nil || !pathutil.SamePath(strings.TrimSpace(string(data)), repoRoot) {
 			return false
 		}
 	}
@@ -103,8 +111,13 @@ func MarkWorktreeContainer(repoRoot, container string) error {
 	if pathutil.ResolveExistingPrefix(container) != container {
 		return errors.New("worktree container has a symlinked ancestor")
 	}
+	// The marker records the repository root in its canonical spelling
+	// (symlink-resolved, on-disk letter case) so a later reader comparing
+	// either spelling against it agrees; a legacy marker in another
+	// spelling of the same repository is honored (SamePath) and never
+	// rewritten, while a marker naming a DIFFERENT repository is refused.
 	marker := filepath.Join(container, WorktreeRepositoryMarker)
-	want := pathutil.ResolveExistingPrefix(repoRoot)
+	want := pathutil.CanonicalPath(repoRoot)
 	if fi, err := os.Lstat(marker); err == nil && !fi.Mode().IsRegular() {
 		return errors.New("worktree repository marker must be a regular file")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -112,7 +125,7 @@ func MarkWorktreeContainer(repoRoot, container string) error {
 	}
 	data, err := safeio.ReadFile(marker)
 	if err == nil {
-		if strings.TrimSpace(string(data)) != want {
+		if !pathutil.SamePath(strings.TrimSpace(string(data)), want) {
 			return errors.New("worktree container belongs to another repository")
 		}
 		return nil
