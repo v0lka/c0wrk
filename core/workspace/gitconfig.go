@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/v0lka/fl1nt/pathutil"
 	"github.com/v0lka/fl1nt/safeio"
 )
 
@@ -1770,19 +1771,6 @@ func ResolveGitTrustRoot(path string) string {
 	return mainRoot
 }
 
-// canonicalizePathBestEffort returns the symlink-resolved spelling of path,
-// or path itself when unresolvable — trust comparisons need both spellings
-// (user-facing paths stay lexical; worktree chains carry canonical git paths).
-func canonicalizePathBestEffort(path string) string {
-	if path == "" {
-		return ""
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
-	}
-	return path
-}
-
 // TrustProbePaths returns every path form a trust decision for path may be
 // stored or checked under: the cleaned path, its canonical spelling, both
 // resolved roots (trust root, work-tree root) and their canonical spellings
@@ -1791,6 +1779,15 @@ func canonicalizePathBestEffort(path string) string {
 // any one form is honored under every other; every candidate is the same
 // repository's root or the probed path itself, so no prefix/subtree matching
 // ever crosses a repository boundary.
+//
+// The canonical spelling is pathutil.CanonicalPath — symlink-resolved AND
+// re-spelled in the on-disk letter case — which is what makes a decision
+// recorded under the user's casing ("…/Flawgate") and a probe arriving in
+// git's casing ("…/flawgate", from a worktree listing or a .git pointer)
+// meet on one form on a case-insensitive filesystem. The lexical form is
+// kept beside it so a path whose canonical form cannot be derived (a
+// vanished root, an unreadable ancestor) still matches a stored lexical
+// entry exactly as before.
 // See specs/domains/workspace.md (trust path probing).
 func TrustProbePaths(path string) []string {
 	cleaned := filepath.Clean(path)
@@ -1807,11 +1804,11 @@ func TrustProbePaths(path string) []string {
 		out = append(out, p)
 	}
 	add(cleaned)
-	add(canonicalizePathBestEffort(cleaned))
+	add(pathutil.CanonicalPath(cleaned))
 	for _, resolve := range []func(string) string{ResolveGitTrustRoot, ResolveWorkTreeRoot} {
 		if root := resolve(cleaned); root != "" {
 			add(root)
-			add(canonicalizePathBestEffort(root))
+			add(pathutil.CanonicalPath(root))
 		}
 	}
 	return out
