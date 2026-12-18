@@ -31,9 +31,6 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
-//go:embed build/appicon.png
-var appIconBytes []byte
-
 // activeCapture holds the process-wide crash capture installed by mainImpl.
 // Package-level because main() must reach it after mainImpl returns to log
 // the exit code; nil-tolerant methods make the zero state safe.
@@ -306,13 +303,14 @@ func mainImpl() int {
 		// reachable only through Window → Full Screen and leaving it needs
 		// the menu or Mission Control (wails#5519). An empty block changes
 		// nothing else: every other Mac setting keeps its zero-value default.
-		Mac: &mac.Options{
-			About: &mac.AboutInfo{
-				Title:   "c0wrk",
-				Message: "Built by the c0wrk team with warmth, love, and c0wrk.",
-				Icon:    appIconBytes,
-            },
-		},
+		Mac: &mac.Options{},
+		// macOS-only application menu (desktop/appmenu_darwin.go): replaces
+		// the Wails default App-menu role so "About c0wrk" emits
+		// app:open_settings to the frontend instead of Wails' hardcoded
+		// NSAlert popup (which mac.Options.About used to feed — that data
+		// is gone). ApplicationMenu returns nil on other platforms, leaving
+		// options.Menu unset so Wails keeps building its default menu.
+		Menu: desktop.ApplicationMenu(app),
 		// Single instance (issue #98, ADR-075): a LaunchServices-triggered
 		// second open must relay to THIS instance and exit, never boot a
 		// full second app over the same SQLite DB, embedded-LLM supervisor

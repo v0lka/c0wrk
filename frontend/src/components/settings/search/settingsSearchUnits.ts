@@ -16,18 +16,12 @@
 // documents the join.
 
 import type { SettingsSearchUnit } from '@/lib/settingsSearch'
+import { SETTINGS_TABS } from '@/stores/settingsStore'
 
-/** The settings modal's tab ids (`TabsTrigger` values), in nav order. */
-export const SETTINGS_SEARCH_TAB_IDS = [
-  'general',
-  'appearance',
-  'llm',
-  'model-profiles',
-  'search',
-  'capabilities',
-  'security',
-  'about',
-] as const
+/** The settings modal's tab ids (`TabsTrigger` values), in nav order — an
+ *  alias of the store's SETTINGS_TABS (the single runtime source of the tab
+ *  set), kept under its corpus-local name for the search units. */
+export const SETTINGS_SEARCH_TAB_IDS = SETTINGS_TABS
 
 export type SettingsSearchTabId = (typeof SETTINGS_SEARCH_TAB_IDS)[number]
 

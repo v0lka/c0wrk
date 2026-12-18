@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isAgentMetricsData, isMCPServersActivatedData, normalizeAgentMetricsData, isTaskCompleteData, isCompactionFinishedData, isPlanStepCompleteData, isPlanStepPausedData, isSubAgentPausedData, isSubAgentCompleteData, isGitConfigRiskData, isE2SStateData, isE2SSigma, isTaskFailedResumableData, isEmbeddedLLMInstallProgressData, isEmbeddedLLMStateData, isSessionTokensData, isMessageReceivedData } from './events'
+import { isAgentMetricsData, isMCPServersActivatedData, normalizeAgentMetricsData, isTaskCompleteData, isCompactionFinishedData, isPlanStepCompleteData, isPlanStepPausedData, isSubAgentPausedData, isSubAgentCompleteData, isGitConfigRiskData, isE2SStateData, isE2SSigma, isTaskFailedResumableData, isEmbeddedLLMInstallProgressData, isEmbeddedLLMStateData, isSessionTokensData, isMessageReceivedData, isOpenSettingsData } from './events'
 
 describe('isTaskFailedResumableData', () => {
     it('accepts a payload without auto_retry_at (timer not armed)', () => {
@@ -761,5 +761,26 @@ describe('isSessionTokensData', () => {
         expect(isSessionTokensData({ session_output_tokens: 340 })).toBe(false)
         expect(isSessionTokensData(null)).toBe(false)
         expect(isSessionTokensData('session_tokens')).toBe(false)
+    })
+})
+
+describe('isOpenSettingsData', () => {
+    it('accepts a payload naming a known tab', () => {
+        expect(isOpenSettingsData({ tab: 'about' })).toBe(true)
+        expect(isOpenSettingsData({ tab: 'general' })).toBe(true)
+        expect(isOpenSettingsData({ tab: 'capabilities' })).toBe(true)
+    })
+
+    it('rejects an unknown tab id — the dialog has no fallback view for one', () => {
+        expect(isOpenSettingsData({ tab: 'plugins' })).toBe(false)
+        expect(isOpenSettingsData({ tab: 'mcp' })).toBe(false)
+    })
+
+    it('rejects missing, mistyped and non-object payloads', () => {
+        expect(isOpenSettingsData({})).toBe(false)
+        expect(isOpenSettingsData({ tab: 42 })).toBe(false)
+        expect(isOpenSettingsData({ tab: null })).toBe(false)
+        expect(isOpenSettingsData(null)).toBe(false)
+        expect(isOpenSettingsData('about')).toBe(false)
     })
 })
