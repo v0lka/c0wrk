@@ -6,7 +6,7 @@ import "strings"
 // DependsOn is replaced by the full transitive closure of its dependency
 // edges, so model-facing plan renders state every constraint explicitly
 // instead of requiring the model to infer implied edges
-// (specs/decisions/158-plan-graph-transitive-reduction.md). The published
+// (specs/decisions/159-plan-graph-transitive-reduction.md). The published
 // plan itself stays transitively reduced; the expansion applies only at
 // model-facing prompt renders — the reflector's ## Plan section is the
 // only live call site today — so removing it cannot change execution

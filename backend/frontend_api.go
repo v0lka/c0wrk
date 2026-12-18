@@ -759,6 +759,11 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 	// See specs/decisions/070-git-semantic-trust.md (spawn-path recheck).
 	gittrust.SetDriftHandler(f.onGitTrustDrift)
 
+	// Collapse differently-spelled duplicate trust records (ADR-158) BEFORE
+	// the first mirror, so the registry and every later recheck see one
+	// record per repository. Fail-soft.
+	f.dedupeTrustedGitRepos()
+
 	// Mirror the trusted-repo list into the process-wide git trust registry
 	// (core/gittrust) — fail-closed when config is nil or the list is empty.
 	f.syncGitTrustRegistry()

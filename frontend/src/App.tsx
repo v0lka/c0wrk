@@ -18,6 +18,7 @@ import { ExitConfirmDialog } from '@/components/ExitConfirmDialog'
 import { ScaleHud } from '@/components/uiScale/ScaleHud'
 import { useUpdateChecker } from '@/hooks/useUpdateChecker'
 import { useExitGuard } from '@/hooks/useExitGuard'
+import { useOpenSettings } from '@/hooks/useOpenSettings'
 import { useSystemFonts } from '@/hooks/useSystemFonts'
 import { useGitFocusRefresh } from '@/hooks/useGitFocusRefresh'
 import { useGitFocusSync } from '@/hooks/useGitFocusSync'
@@ -148,6 +149,10 @@ function App() {
   // transitions never create an event gap; ExitConfirmDialog (rendered in
   // every phase branch) is a pure view over the store this hook writes.
   useExitGuard()
+  // Native app menu "Settings…" — one root-level subscription like the
+  // close guard: the Settings dialog is conditionally rendered per app
+  // phase and must not own the event.
+  useOpenSettings()
   // System font discovery (gsettings → fontStore.setDetectedFonts): feeds the
   // session's font candidates. Mounted unconditionally — it retries on
   // backend:ready, and detection never touches <html>; only the persisted

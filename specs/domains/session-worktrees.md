@@ -345,7 +345,18 @@ frontend (useGitFocusSync, mounted at the App root)  backend
 - `SetGitPanelFocus("")` resets to the default; a non-empty path is validated
   against the live `git worktree list` of the active project (checkout,
   managed tree, or external linked tree — foreign paths fail with
-  `ErrWorktreeNotLinked`) and stores the canonical entry path.
+  `ErrWorktreeNotLinked`; the lookup compares locations, not spellings —
+  `FindWorktree` → `pathutil.SamePath`, so a target in the project's
+  registered casing or through a symlinked parent matches git's on-disk
+  listing entry) and stores the canonical entry path — EXCEPT that the main
+  checkout stores the project's REGISTERED checkout path: the session
+  bindings and the frontend's event keying carry that form, so the
+  session-default re-apply round-trips instead of missing by exact compare
+  and leaving the panel on a focus no active session owned. `GetGitPanelFocus`
+  reports that same registered path for the main checkout (whatever legacy
+  spelling a pre-fix stored focus carries), and the listing's `IsFocus` flag
+  compares against it as a LOCATION (`pathutil.SamePath`: canonical-form
+  equality, read-only — no case fold, no probe file).
 - The follow sync's third trigger — the send-time-bind re-apply: the hook
   also subscribes to the session list and re-applies the session default
   when the ACTIVE session's `workspace_binding` TRANSITIONS (in practice
@@ -674,7 +685,13 @@ At provisioning, existing operator/system prefixes of the base are resolved.
 Project/container/tree descendants remain real directories, and the concrete
 container is outside (and does not contain) the repository checkout. Each new
 container carries an owner-only `.c0wrk-worktree-repository` regular-file
-marker identifying its canonical repository. Classification of arbitrary
+marker identifying its canonical repository (written in `pathutil.CanonicalPath`
+form — symlink-resolved, on-disk letter case). Both the marker comparison and
+the legacy-container comparison use `pathutil.SamePath`, so a repository root
+arriving in either letter-case spelling of a case-insensitive filesystem (the
+project's registered casing vs git's on-disk one) recognizes its marked and
+legacy containers; a marker naming a different repository is still refused.
+Classification of arbitrary
 git-listed trees uses that marker (with the legacy container), not current
 config, so orphan adoption, focus pinning, and vector routing still recognize
 old containers after config changes. Markers survive tree deletion to permit

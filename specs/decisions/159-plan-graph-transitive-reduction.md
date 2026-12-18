@@ -1,8 +1,8 @@
-# ADR-158: Plan graph canonicalization — declare_plan publishes the transitively reduced dependency DAG
+# ADR-159: Plan graph canonicalization — declare_plan publishes the transitively reduced dependency DAG
 
 ## Status
 
-Accepted (renumbered from 157 to 158 before landing: upstream took 157 for viewer-limits-owned-by-renderers)
+Accepted (renumbered twice before landing: upstream took 157 for viewer-limits-owned-by-renderers, then took 158 for canonical-path-identity-on-disk-case; this ADR lands as 159)
 
 Amended: the model-facing plan render (the reflector's `## Plan` prompt)
 expands the published graph back to its transitive closure — redundancy lives
