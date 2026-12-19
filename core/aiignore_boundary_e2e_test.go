@@ -274,10 +274,13 @@ func TestAIIgnoreBoundary_EndToEnd(t *testing.T) {
 	// Semantic search: nothing from secrets/ is served, while the clean file
 	// sharing the phrase is — the query-time gate, not an empty index.
 	res = exec("semantic_search", map[string]any{"query": "rendezvous quaternion", "top_k": 10})
-	if strings.Contains(res.Content, "secrets/") {
+	// The tool reports OS-native paths, so a forward-slash literal would be
+	// vacuous on Windows: both assertions compare the slash-normalised output.
+	served := strings.ReplaceAll(res.Content, "\\", "/")
+	if strings.Contains(served, "secrets/") {
 		t.Errorf("semantic_search served a path under secrets/, got: %q", res.Content)
 	}
-	if !strings.Contains(res.Content, "src/main.go") {
+	if !strings.Contains(served, "src/main.go") {
 		t.Errorf("semantic_search must still serve the non-excluded match (positive control), got: %q", res.Content)
 	}
 
