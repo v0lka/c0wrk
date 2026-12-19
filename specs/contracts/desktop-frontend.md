@@ -53,7 +53,7 @@ Sidecar control RPCs (`GetWebAccessInfo` and the `SetWebAccess*` / `RegenerateWe
 
 All methods on `*desktop.App` (promoted from `*backend.FrontendAPI`) are callable from frontend via `window.go.desktop.App.<MethodName>()`.
 
-**Convention**: Methods that can fail return `(T, error)` in Go. Read-only getters that cannot fail return `T` only (e.g., `GetConfig`, `GetSecuritySettings`, `GetMCPStatus`, `GetMCPServers`, `GetToolList`, `GetVectorIndexStatus`, `GetCapabilityModes`, `GetNotificationBannerTimeout`, `ListSkills`, `GetSessionTokens`, `HasDefaultModel`). The "Returns" column shows the actual signature; Wails surfaces `error` as a rejected Promise in TypeScript.
+**Convention**: Methods that can fail return `(T, error)` in Go. Read-only getters that cannot fail return `T` only (e.g., `GetConfig`, `GetSecuritySettings`, `GetMCPStatus`, `GetMCPServers`, `GetToolList`, `GetVectorIndexStatus`, `GetCapabilityModes`, `GetMCPPathExtensions`, `GetNotificationBannerTimeout`, `ListSkills`, `GetSessionTokens`, `HasDefaultModel`). The "Returns" column shows the actual signature; Wails surfaces `error` as a rejected Promise in TypeScript.
 
 ### Session (`backend/frontend_api_session.go`, `backend/frontend_api_session_promote.go`)
 
@@ -518,7 +518,7 @@ Code-review authoring surface (human-in-the-loop review of agent changes). Revie
 | `ListAgents` | — | []AgentDescriptorDTO | List available Subagent Profiles (name+description+meta) |
 | `RefreshAgents` | — | []AgentDescriptorDTO | Manual re-discovery behind the Capabilities tab's `Reload subagents` button: bumps the catalog cache generation and re-scans the Subagent Profile directories, then returns the fresh hidden-excluded descriptors in the `ListAgents` shape. Plain `ListAgents` is cache-served, and the directory watchers never see directories created after startup, so this is the only manual catch-up path |
 
-### Capabilities (`backend/frontend_api_capabilities.go`)
+### Capabilities (`backend/frontend_api_capabilities.go`; the `mcp.path_extensions` rows are served from `backend/frontend_api_mcp.go`)
 
 The Capabilities tab's per-context activation modes over the three capability catalogs (see [../domains/capabilities.md](../domains/capabilities.md)). One `CapabilityModesInfo` per entry — `{chat_mode, code_mode}` — whose values reuse the MCP server mode enum rather than one of their own; a section map is never nil, so the frontend receives empty objects instead of nulls, and a name absent from a section reads `auto`.
 
@@ -526,6 +526,8 @@ The Capabilities tab's per-context activation modes over the three capability ca
 | ------ | ---------- | ------- | ----------- |
 | `GetCapabilityModes` | — | CapabilitiesInfo | The normalized per-context modes of all three sections — `skills`, `agents`, `mcp` — taken as one coherent snapshot under a single `configMu` read lock, every value canonicalized by `config.NormalizeMCPServerMode`. The `mcp` section additionally drops names that are no longer configured MCP servers. Read-only getter (no error return); a nil config yields three empty maps rather than nulls |
 | `UpdateCapabilityModes` | kind, modes | error | Replace ONE capabilities section wholesale — never a merge, so a name absent from the payload falls back to `auto`. `kind` is `"skills"`, `"agents"` or `"mcp"` (`CapabilitySectionSkills`/`CapabilitySectionAgents`/`CapabilitySectionMCP`); an unknown kind is refused with an error naming the three. Validation is the strict SAVE-path gate (`config.ValidateCapabilities`) and the structural cleanup mirrors the load normalization; an accepted edit is persisted and republished to the live builder — never a gateway reconfigure, because mode edits are policy, not topology |
+| `GetMCPPathExtensions` | — | []string | The stored `mcp.path_extensions` list — directories prepended to the PATH of every stdio MCP server process ([../domains/capabilities.md](../domains/capabilities.md) § PATH extensions) — copied out of the config lock. Always an array, never nil, on a nil config too. Read-only getter (no error return) |
+| `UpdateMCPPathExtensions` | paths | error | Replace `mcp.path_extensions` wholesale and hot-reload the gateway. The strict gate (`config.ValidateMCPPathExtensions`: non-empty, trimmed, unique, no path-list separator) runs first — an invalid list mutates nothing and never reaches the gateway; an empty payload clears the setting (stored nil, omitted from YAML). An accepted edit is persisted, then `ReconfigureMCP` runs OUTSIDE `configMu` under `mcpReconfigureTimeout` — a PATH change is topology (the child environment changes), so every stdio server reconnects; the locking contract mirrors `UpdateMCPServers`. A reconfigure failure is returned wrapped, after the edit was persisted |
 
 ### Research (`backend/frontend_api_research.go`)
 

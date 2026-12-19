@@ -552,6 +552,17 @@ type BuilderMCPConfig struct {
 	Servers        map[string]BuilderMCPServer
 	DefaultWorkDir string
 
+	// PathExtensions are directories prepended to the PATH of every stdio
+	// server process (mcp.path_extensions), in order, so a managed runtime
+	// (nvm's node) wins over the inherited system binary. A bare `command`
+	// (no path separator) is additionally resolved against the list at
+	// config time — exec's LookPath would search the parent's PATH, not the
+	// composed child PATH. An entry may carry ${VAR}: fl1nt expands Env
+	// values at dial time, while the command-resolution walk expands the
+	// directory early through ExpandEnvVars. Empty leaves every server's Env
+	// and Command untouched.
+	PathExtensions []string
+
 	// MRTR configures the multi round-trip elicitation channel
 	// (mcp.mrtr, SEP-2322): Enabled gates the elicitation seam the
 	// ElicitationFunc carrier (the builder field) installs on the gateway;

@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/v0lka/fl1nt/tools/mcp"
@@ -153,6 +157,197 @@ func (b *OrchestratorBuilder) SetMCPWorkDir(path string) {
 // live in orchestrator_mcp.go next to their consumer.
 const mcpModeDisabled = "disabled"
 
+// mcpTransportStdio mirrors fl1nt's stdio transport name; the empty transport
+// resolves to it at dial time.
+const mcpTransportStdio = "stdio"
+
+// isStdioTransport reports whether the entry spawns a local process —
+// transport "stdio", or the empty default. An HTTP entry has no process
+// environment and is never given a PATH.
+func isStdioTransport(transport string) bool {
+	return transport == "" || transport == mcpTransportStdio
+}
+
+// composeStdioPATH prepends extensions to base with the platform PATH
+// separator. No extensions yields "" (the caller then leaves Env untouched);
+// an empty base never leaves a trailing separator, which POSIX reads as the
+// current directory.
+func composeStdioPATH(extensions []string, base string) string {
+	if len(extensions) == 0 {
+		return ""
+	}
+	joined := strings.Join(extensions, string(os.PathListSeparator))
+	if base == "" {
+		return joined
+	}
+	return joined + string(os.PathListSeparator) + base
+}
+
+// stdioPATHKey returns the key of env's PATH variable — the exact "PATH"
+// spelling everywhere, plus case-variant matches on Windows, which matches
+// environment names case-insensitively (`Path` is the process-typical
+// spelling there; on Unix a `Path` variable is NOT the PATH and must never
+// be picked up as one). With several spellings present on Windows the
+// returned one is unspecified. ok=false means no PATH variable is set in
+// env.
+func stdioPATHKey(env map[string]string, goos string) (key string, ok bool) {
+	if goos != "windows" {
+		_, ok := env["PATH"]
+		return "PATH", ok
+	}
+	for k := range env {
+		if strings.EqualFold(k, "PATH") {
+			return k, true
+		}
+	}
+	return "PATH", false
+}
+
+// setStdioPATH writes value as env's PATH variable under key. On Windows —
+// which matches environment names case-insensitively — every other
+// case-variant spelling of key is dropped first: leaving two (`PATH` and the
+// process-typical `Path`) would let exec's case-insensitive environment
+// dedup, which keeps the last occurrence, resolve the child's PATH by Go's
+// random map iteration order. When env carried several spellings to begin
+// with, which one becomes the survivor is unspecified — exactly one does.
+func setStdioPATH(env map[string]string, goos, key, value string) {
+	if goos == "windows" {
+		for k := range env {
+			if k != key && strings.EqualFold(k, key) {
+				delete(env, k)
+			}
+		}
+	}
+	env[key] = value
+}
+
+// isBareCommand reports whether command would go through exec's PATH search
+// on goos: a name carrying no path separator — and no drive on Windows,
+// whose lookPathExts routes anything with ":" / "\" / "/" to the direct path
+// (os/exec lp_windows.go). A path-bearing command is handed to the OS as-is,
+// so both the PATH composition and the extension walk below leave it alone.
+func isBareCommand(command, goos string) bool {
+	if goos == "windows" {
+		return !strings.ContainsAny(command, `:\/`)
+	}
+	return !strings.Contains(command, "/")
+}
+
+// hasWindowsExt mirrors exec's hasExt (os/exec lp_windows.go): a dot after
+// the last separator — "npx.cmd" carries one, "dir.name/npx" does not.
+func hasWindowsExt(file string) bool {
+	i := strings.LastIndex(file, ".")
+	if i < 0 {
+		return false
+	}
+	return strings.LastIndexAny(file, `:\/`) < i
+}
+
+// windowsPathExts mirrors exec's PATHEXT rule (pathExt, os/exec
+// lp_windows.go): the variable when set — lowercased, ";"-split, empty
+// elements skipped, a leading dot ensured — else .com/.exe/.bat/.cmd.
+// Windows resolves executables by extension, so the walk must try the same
+// suffixes LookPath would.
+func windowsPathExts() []string {
+	var exts []string
+	if x := os.Getenv("PATHEXT"); x != "" {
+		for _, e := range strings.Split(strings.ToLower(x), ";") {
+			if e == "" {
+				continue
+			}
+			if e[0] != '.' {
+				e = "." + e
+			}
+			exts = append(exts, e)
+		}
+		return exts
+	}
+	return []string{".com", ".exe", ".bat", ".cmd"}
+}
+
+// commandCandidates lists the file names to try for a bare command in one
+// directory, in exec's order (findExecutable, os/exec lp_windows.go): the
+// name itself first when it already carries an extension, then the name
+// with each PATHEXT suffix appended — so "npx" resolves "npx.cmd" and the
+// weird "foo.bat.exe" spelling still resolves. Unix tries the bare name
+// only; it has no executable-extension rule.
+func commandCandidates(command, goos string, exts []string) []string {
+	if goos != "windows" {
+		return []string{command}
+	}
+	candidates := make([]string, 0, len(exts)+1)
+	if hasWindowsExt(command) {
+		candidates = append(candidates, command)
+	}
+	for _, e := range exts {
+		candidates = append(candidates, command+e)
+	}
+	return candidates
+}
+
+// isExecutableFile reports whether path is an executable regular file under
+// goos's rule: Windows needs existence and not-a-directory (exec's chkStat —
+// it never consults execute bits), Unix additionally requires an execute bit
+// (mode&0111, the mode-bit fallback of exec's findExecutable — its Eaccess
+// fast path is not exported).
+func isExecutableFile(path, goos string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if goos == "windows" {
+		return true
+	}
+	return info.Mode()&0o111 != 0
+}
+
+// resolveStdioCommand resolves a bare command (isBareCommand) against the
+// extension directories, mirroring exec's per-platform match rules so the
+// file that would win a PATH search over these directories wins here:
+// directories are walked in list order — the same precedence the composed
+// child PATH gives them — `${VAR}` is expanded through expandEnv because the
+// walk runs at config time, before fl1nt's dial-time env expansion, and the
+// winner is returned as an absolute path (exec bypasses its PATH search for
+// separator-bearing commands, which is what carries the rewrite to the
+// spawn). The command is returned unchanged when it is empty, is not bare,
+// or nothing executable matches: the spawn then behaves exactly as before
+// this list existed — LookPath against the app's own PATH, its error text
+// included — so a miss never turns a working server into a broken one.
+//
+// An entry that expands to the empty string is skipped, never searched: an
+// empty PATH element means the current directory on POSIX (os/exec
+// lp_unix.go), and a stdio server's WorkDir can be a model-writable
+// workspace.
+func resolveStdioCommand(command string, extensions []string, expandEnv func(string) string, goos string) string {
+	if command == "" || !isBareCommand(command, goos) {
+		return command
+	}
+	var exts []string
+	if goos == "windows" {
+		exts = windowsPathExts()
+	}
+	for _, rawDir := range extensions {
+		dir := rawDir
+		if expandEnv != nil {
+			dir = expandEnv(rawDir)
+		}
+		if dir == "" {
+			continue
+		}
+		for _, candidate := range commandCandidates(command, goos, exts) {
+			path := filepath.Join(dir, candidate)
+			if !isExecutableFile(path, goos) {
+				continue
+			}
+			if abs, err := filepath.Abs(path); err == nil {
+				return abs
+			}
+			return path
+		}
+	}
+	return command
+}
+
 // mcpServerModesFromConfig projects per-server MCP capability modes into the
 // runtime map; both-empty entries are omitted (absent = auto). Dial rule and
 // canonical values: specs/domains/capabilities.md.
@@ -200,11 +395,44 @@ func configToGatewayConfig(cfg *BuilderConfig) mcp.GatewayConfig {
 		if srv.ChatMode == mcpModeDisabled && srv.CodeMode == mcpModeDisabled {
 			continue
 		}
+		env := srv.Env
+		command := srv.Command
+		if len(cfg.MCP.PathExtensions) > 0 && isStdioTransport(srv.Transport) {
+			// Clone so the operator's Env map is never mutated. A per-server
+			// PATH is the base exactly as the operator set it — even an
+			// explicitly empty one, which confines the server to the
+			// extensions alone; only an absent key inherits the process PATH.
+			env = maps.Clone(srv.Env)
+			if env == nil {
+				env = make(map[string]string, 1)
+			}
+			goos := runtime.GOOS
+			pathKey, hasBase := stdioPATHKey(srv.Env, goos)
+			var base string
+			if hasBase {
+				base = srv.Env[pathKey]
+			} else {
+				// os.Getenv matches variable names case-insensitively on
+				// Windows, so this finds the process `Path` there too.
+				base = os.Getenv("PATH")
+				pathKey = "PATH" // canonical spelling for a fresh key
+			}
+			setStdioPATH(env, goos, pathKey, composeStdioPATH(cfg.MCP.PathExtensions, base))
+			// Bare commands need explicit resolution: exec looks a name
+			// without a path separator up via exec.LookPath, which reads the
+			// PARENT's PATH — cmd.Env shapes only the child — so the composed
+			// PATH above cannot make `command: "npx"` resolvable. Resolve it
+			// here against the same list, in the same precedence order, and
+			// hand fl1nt the absolute path (exec skips its PATH search for
+			// separator-bearing commands). A miss leaves the command as it
+			// was, so the spawn keeps today's behavior and error text.
+			command = resolveStdioCommand(srv.Command, cfg.MCP.PathExtensions, cfg.ExpandEnvVars, goos)
+		}
 		entries[name] = mcp.ServerEntry{
 			Transport:   srv.Transport,
-			Command:     srv.Command,
+			Command:     command,
 			Args:        srv.Args,
-			Env:         srv.Env,
+			Env:         env,
 			URL:         srv.URL,
 			Headers:     srv.Headers,
 			WorkDir:     srv.WorkDir,
