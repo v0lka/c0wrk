@@ -138,6 +138,10 @@ vi.mock('@/api/skills', () => ({
 vi.mock('@/api/capabilities', () => ({
   getCapabilityModes: capMocks.getCapabilityModes,
   updateCapabilityModes: vi.fn(async () => undefined),
+  // MCPSettings also loads/saves the mcp.path_extensions list for the
+  // Executable PATH block; an empty list keeps that block inert here.
+  getMCPPathExtensions: vi.fn(async () => []),
+  updateMCPPathExtensions: vi.fn(async () => undefined),
 }))
 vi.mock('@/api/mcp', () => ({
   getMCPStatus: capMocks.getMCPStatus,

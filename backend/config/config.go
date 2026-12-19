@@ -1591,6 +1591,14 @@ type MCPConfig struct {
 	// against the core/mcpinput limits: load fails soft (warn + reset),
 	// save fails closed. See specs/decisions/152-mcp-tasks.md.
 	Tasks TasksConfig `yaml:"tasks,omitempty" json:"tasks,omitempty"`
+
+	// PathExtensions lists extra directories joined onto the PATH of every
+	// launched MCP server. One directory per list item: an entry carrying
+	// the OS path-list separator is rejected rather than silently splitting
+	// the list. `~` and `${VAR}` are accepted as-is and resolved at launch.
+	// Load fails soft (normalizeMCPPathExtensions: warn + drop the entry,
+	// trim, dedupe); save fails closed (ValidateMCPPathExtensions).
+	PathExtensions []string `yaml:"path_extensions,omitempty" json:"path_extensions,omitempty"`
 }
 
 // TasksConfig is the mcp.tasks section.
@@ -2964,6 +2972,12 @@ func LoadWithResult(path string) (*LoadResult, error) {
 	// mcp_tasks.go / ADR-152.
 	tasksWarnings := normalizeTasks(&cfg)
 
+	// Normalize the mcp.path_extensions list (fail-soft: empty entries
+	// dropped, separator/NUL/newline-bearing entries warned + dropped,
+	// trimmed and deduped). Same pipeline position/surfacing as
+	// normalizeTasks; see mcp_path.go.
+	pathExtWarnings := normalizeMCPPathExtensions(&cfg)
+
 	// Fold the legacy per-server MCP activation key into capabilities.mcp and
 	// erase it (dead state after load; the next save drops the key). Fail-soft
 	// to "auto"; same pipeline position/surfacing as normalizeMCPTimeouts.
@@ -2996,6 +3010,7 @@ func LoadWithResult(path string) (*LoadResult, error) {
 	warnings = append(warnings, mcpWarnings...)
 	warnings = append(warnings, mrtrWarnings...)
 	warnings = append(warnings, tasksWarnings...)
+	warnings = append(warnings, pathExtWarnings...)
 	warnings = append(warnings, mcpModeWarnings...)
 	warnings = append(warnings, capWarnings...)
 	warnings = append(warnings, artifactWarnings...)
@@ -3035,6 +3050,11 @@ func Save(cfg *Config, path string) error {
 	// Fail-closed mcp.tasks gate: refuse to persist a task-budget knob the
 	// load path would have to heal — same doctrine. See mcp_tasks.go / ADR-152.
 	if err := validateTasksForSave(cfg); err != nil {
+		return fmt.Errorf("refusing to save config: %w", err)
+	}
+	// Fail-closed mcp.path_extensions gate: refuse to persist a list the
+	// load path would have to heal — same doctrine. See mcp_path.go.
+	if err := ValidateMCPPathExtensions(cfg.MCP.PathExtensions); err != nil {
 		return fmt.Errorf("refusing to save config: %w", err)
 	}
 	data, err := yaml.Marshal(cfg)

@@ -217,6 +217,8 @@ export function GetLogLevel():Promise<string>;
 
 export function GetMCPMentionableServers():Promise<Array<backend.MCPMentionableServer>>;
 
+export function GetMCPPathExtensions():Promise<Array<string>>;
+
 export function GetMCPServers():Promise<Record<string, config.MCPServerConfig>>;
 
 export function GetMCPStatus():Promise<Array<backend.MCPServerStatusInfo>>;
@@ -582,6 +584,8 @@ export function UpdateHypothesis(arg1:string,arg2:string,arg3:string,arg4:backen
 export function UpdateIndexingSettings(arg1:backend.IndexingSettingsRequest):Promise<void>;
 
 export function UpdateLLMConfig(arg1:backend.LLMFullConfigRequest):Promise<void>;
+
+export function UpdateMCPPathExtensions(arg1:Array<string>):Promise<void>;
 
 export function UpdateMCPServers(arg1:Record<string, config.MCPServerConfig>):Promise<void>;
 
