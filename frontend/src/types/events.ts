@@ -609,9 +609,13 @@ export interface GoalStatusData {
    *  Evidence). Present whenever a verdict is declared; absent otherwise. */
   readonly evidence?: readonly GoalEvidence[]
   /** Outcome of the independent verifier on the most recent "met" attempt:
-   *  "confirmed", "rejected", "blocked", or "off" (blocked = the verifier
-   *  judged the goal unachievable as formulated; the loop halts
-   *  resumable-blocked). Absent when no verification ran. */
+   *  "confirmed", "rejected", "blocked", "off", or "no_verifier" (blocked =
+   *  the verifier judged the goal unachievable as formulated; the loop halts
+   *  resumable-blocked. "off" = `goal_loop.verification: off`; "no_verifier" =
+   *  the defensive nil-seam path — met on the report's word like "off", never
+   *  a confirmation that did not happen. Neither verifier-less marker has a
+   *  verdict card, so the "Goal met" status notice stays for them, ADR-161
+   *  D5). Absent when no verification ran. */
   readonly verification?: string
   /** The independent verifier's reason for confirming the goal (present only
    *  when verification === 'confirmed'). */
@@ -643,12 +647,14 @@ export interface GoalStatusData {
  *  message (its own dedicated session event; the persister stores it as a
  *  chat row with role goal_verdict so it survives a restart). The `text`
  *  field carries the same message the goal loop injects into the next
- *  iteration's conversation context. verdict "not_met" = a rejection (the
- *  loop retries); "blocked" = the verifier judged the goal unachievable as
- *  formulated (the loop halts resumable-blocked). */
+ *  iteration's conversation context (for `met`, the confirmation message,
+ *  which is not injected — the loop ends on met). verdict "met" = confirmed
+ *  (the loop terminates as met); "not_met" = a rejection (the loop retries);
+ *  "blocked" = the verifier judged the goal unachievable as formulated (the
+ *  loop halts resumable-blocked). */
 export interface GoalVerdictData {
   readonly kind: 'goal_verdict'
-  readonly verdict: 'not_met' | 'blocked'
+  readonly verdict: 'met' | 'not_met' | 'blocked'
   /** The iteration whose finish report the verdict adjudicates. */
   readonly attempt: number
   /** The goal's turn count at the verdict. */
@@ -667,6 +673,56 @@ export interface GoalVerdictData {
   readonly evidence?: readonly GoalEvidence[]
   /** The full verdict message (reason + evidence references) — chat content. */
   readonly text: string
+}
+
+/** The `phase` values of the `goal_phase` event — one marker per phase ENTRY
+ *  of the goal loop, emitted by the backend at the loop's own transition
+ *  points (ADR-161 D6) and never synthesized by the frontend. */
+export type GoalPhaseName =
+  | 'derivation_started'
+  | 'turn_started'
+  | 'turn_continued'
+  | 'claim_submitted'
+  | 'verification_started'
+  | 'goal_paused'
+  | 'goal_resumed'
+
+/** Payload of the `goal_phase` session event — a dedicated event type (NOT a
+ *  `service` phase) marking ONE phase entry of the goal loop: exactly one
+ *  event per entry. Mirrors core/orchestrator_goal.go emitGoalPhase. The
+ *  identity keys (`kind`/`phase`/`turn`/`created_at`/`condition`) are written
+ *  last by the backend and are never overridden by the phase-specific fields.
+ *  Persisted as a chat row with role `goal_phase` (content = this JSON, like
+ *  `goal_status`) so the timeline survives a restart. */
+export interface GoalPhaseData {
+  readonly kind: 'goal_phase'
+  readonly phase: GoalPhaseName
+  /** The loop's turn counter at the entry (0 for derivation, before any turn). */
+  readonly turn: number
+  /** The goal run's Unix-millisecond identity stamp (GoalState.CreatedAt —
+   *  minted WITH the derivation marker, so every marker of the run shares it
+   *  and the approved goal state carries the same one). */
+  readonly created_at?: number
+  /** Ties the marker to its run; empty on the derivation marker (no goal
+   *  state exists yet). */
+  readonly condition?: string
+  /** `turn_started` only: the iteration is the remediation iteration after a
+   *  rejection (it threads the fix directive). */
+  readonly remediation?: boolean
+  /** 1-based ordinal of the entry within its adjudication: `claim_submitted`
+   *  = the claim's number in the run; `verification_started` = the pass's
+   *  attempt within THIS adjudication (fresh = 1, +1 per retry and resume).
+   *  Together with `phase`/`turn`/`created_at` it is a deterministic marker-id
+   *  input (goalPhaseMarkerId), so a live marker merges with its persisted
+   *  twin on reload instead of duplicating. */
+  readonly attempt?: number
+  /** `verification_started` only: the pass's resolved verification mode. */
+  readonly mode?: string
+  /** `verification_started` only: the pass's resolved shape. */
+  readonly pass_mode?: string
+  /** `verification_started` only: whether the pass continues an earlier
+   *  attempt (a retry from its checkpoint or a resumed pass). */
+  readonly resumed?: boolean
 }
 
 /**
@@ -954,10 +1010,15 @@ export interface SessionEventMap {
   readonly goal_proposal: GoalProposalData
   readonly goal_status: GoalStatusData
   readonly goal_progress: GoalProgressData
-  /** The independent verifier rejected a "met" claim: a persistent verdict
-   *  message (persisted as role goal_verdict) carrying the full feedback the
-   *  next goal iteration also receives as conversation context. */
+  /** The independent verifier's verdict on a "met" claim: a persistent
+   *  verdict message (persisted as role goal_verdict) — `met` (confirmed),
+   *  `not_met` (rejected, the loop retries) or `blocked` — carrying the full
+   *  feedback the next goal iteration also receives as conversation context. */
   readonly goal_verdict: GoalVerdictData
+  /** Goal-loop phase entry marker (derivation / turn / claim / verification /
+   *  pause / resume): a persistent timeline row (role goal_phase) rendered as
+   *  a compact pinned marker outside the collapsible work blocks. */
+  readonly goal_phase: GoalPhaseData
   /** Goal-mode suggestion offer: the post-routing gate judged the fresh task
    *  obviously goal-suited and blocks until the user answers. */
   readonly goal_suggestion: GoalSuggestionData
@@ -2077,6 +2138,32 @@ export function isGoalVerdictData(d: unknown): d is GoalVerdictData {
   const arr: unknown = d.evidence
   // null (Go nil slice) behaves like absent — "no evidence".
   if (arr !== undefined && arr !== null && !isArrayOf(arr, isGoalEvidence)) return false
+  return true
+}
+
+/**
+ * Guard for a goal_phase payload — one goal-loop phase-entry marker, emitted
+ * as its own dedicated session event and persisted as a chat row (role
+ * goal_phase). `phase` and `turn` are the required identity inputs of the
+ * deterministic marker id (goalPhaseMarkerId); the optional phase-specific
+ * fields validate when present (a malformed one rejects the payload rather
+ * than degrading the marker id), and an unknown `phase` string is accepted —
+ * the marker renders a readable fallback label, never a dropped timeline
+ * entry, when a newer backend adds a phase this build predates.
+ */
+export function isGoalPhaseData(d: unknown): d is GoalPhaseData {
+  if (!isObj(d)) return false
+  if (typeof d.phase !== 'string' || d.phase.length === 0) return false
+  if (typeof d.turn !== 'number') return false
+  if (d.kind !== undefined && d.kind !== 'goal_phase') return false
+  if (d.created_at !== undefined && typeof d.created_at !== 'number') return false
+  if (d.condition !== undefined && typeof d.condition !== 'string') return false
+  if (d.remediation !== undefined && typeof d.remediation !== 'boolean') return false
+  if (d.attempt !== undefined && typeof d.attempt !== 'number') return false
+  for (const key of ['mode', 'pass_mode'] as const) {
+    if (d[key] !== undefined && typeof d[key] !== 'string') return false
+  }
+  if (d.resumed !== undefined && typeof d.resumed !== 'boolean') return false
   return true
 }
 

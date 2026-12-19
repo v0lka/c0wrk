@@ -32,21 +32,29 @@ func zeroProgressSteps(n int) []agent.Step {
 	return steps
 }
 
+// zeroProgressWarnMessage is the diagnostic markZeroProgressResume logs when
+// it rewrites a zero-progress resume (manager_execution.go); pinned here so a
+// production wording change must update the expectation with it.
+const zeroProgressWarnMessage = "resumed run executed no new steps — reporting honestly instead of an empty completion"
+
 // TestMarkZeroProgressResume pins the honest-report guard: only a DEGRADED
 // plain-task resume seeded with a checkpoint that executed zero new steps gets
 // its Output rewritten to the truthful notice (which also suppresses the
-// event persister's "[Task completed]" placeholder). Every other shape — a
-// goal-loop resume, an unseeded run, real progress, a success — passes
-// through untouched, and a nil result is a safe no-op.
+// event persister's "[Task completed]" placeholder) and logs the honest-report
+// WARN. Every other shape — a goal-loop resume, an unseeded run, real
+// progress, a success — passes through untouched and logs nothing at Warn+,
+// and a nil result is a safe no-op. Each case's diagnostics are intercepted
+// at their source through the manager's logger seam and asserted per case.
 func TestMarkZeroProgressResume(t *testing.T) {
-	manager, _, _ := testManager(t)
-
 	tests := []struct {
 		name        string
 		goalResumed bool
 		resumeSteps []agent.Step
 		result      *core.HandleResult
 		wantOutput  string
+		// wantWarn is the payload of the ONE Warn record the case must log;
+		// nil means the case must log no Warn+ record at all.
+		wantWarn map[string]string
 	}{
 		{
 			name:        "goal-loop resume untouched (NewSteps unset there)",
@@ -89,6 +97,7 @@ func TestMarkZeroProgressResume(t *testing.T) {
 			resumeSteps: zeroProgressSteps(4),
 			result:      &core.HandleResult{Status: conductor.ExecutionStatusPartial, Output: ""},
 			wantOutput:  zeroProgressResumeNotice,
+			wantWarn:    map[string]string{"session": "sess-1", "status": "partial", "seeded_steps": "4"},
 		},
 		{
 			name:        "zero-progress failed resume rewritten honestly",
@@ -96,6 +105,7 @@ func TestMarkZeroProgressResume(t *testing.T) {
 			resumeSteps: zeroProgressSteps(1),
 			result:      &core.HandleResult{Status: conductor.ExecutionStatusFailed, Output: ""},
 			wantOutput:  zeroProgressResumeNotice,
+			wantWarn:    map[string]string{"session": "sess-1", "status": "failed", "seeded_steps": "1"},
 		},
 		{
 			// The E2S resume path reports its applied patches as NewSteps
@@ -124,6 +134,17 @@ func TestMarkZeroProgressResume(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// A manager per case, so each case's diagnostics are asserted on
+			// their own (wantWarn); the discard sink installed first receives
+			// the routine sub-Warn teardown records.
+			manager, _, _ := testManager(t)
+			silenceManagerLogs(manager)
+			if tt.wantWarn != nil {
+				captureManagerDiagnostics(t, manager, warningDiagnostic(zeroProgressWarnMessage, tt.wantWarn))
+			} else {
+				captureManagerDiagnostics(t, manager)
+			}
+
 			manager.markZeroProgressResume("sess-1", tt.goalResumed, tt.resumeSteps, tt.result)
 			if tt.result == nil {
 				return

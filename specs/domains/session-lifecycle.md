@@ -758,7 +758,7 @@ pause (`agent.ErrPaused`) is a clean checkpoint: the task persists as paused
 
 #### Task trajectory persistence
 
-`RunConductor` (`core/conductor.go`) wraps the in-memory `trajectoryHolder` in `compositeTrajectoryStore`: the holder serves the reflect tool synchronously, and every `Sync` additionally persists a full-snapshot upsert of the trajectory to the task DB — best-effort and non-blocking (at most one write outstanding; a `Sync` landing while a write is in flight is dropped, the next completed `Sync` carries a fresher snapshot; a final synchronous `Flush` after the ReAct loop stops persists the last state even when the final `Sync` was dropped).
+`RunConductor` (`core/conductor.go`) wraps the in-memory `trajectoryHolder` in `compositeTrajectoryStore`: the holder serves the reflect tool synchronously, and every `Sync` additionally persists a full-snapshot upsert of the trajectory to the task DB — best-effort and non-blocking (at most one write outstanding; a `Sync` landing while a write is in flight is dropped, the next completed `Sync` carries a fresher snapshot; a final synchronous `Flush` after the ReAct loop stops persists the last state even when the final `Sync` was dropped). A **paused** run's result carries the executor's pending tail — appended after the executor's last loop-top `Sync` (ADR-160 §2) — so before that flush `RunConductor` syncs the paused result's steps into the holder (only when the result is longer than the holder; the holder stays length-monotonic): the persisted checkpoint a production `Resume` reloads ends with the pending step, never one step before the model's interrupted decision.
 
 The holder's sync guard is **length-monotonic**: any sync shorter than what is already held is ignored. Subagent executors get their own holders (`subagentCtx` detaches the parent's — see [delegation.md](orchestration/delegation.md#subagent-context-narrowing)), so under normal wiring only the parent conductor syncs here; the guard is defense in depth against a mis-wired foreign executor (a resumed seed narrower than the held trajectory) erasing the task checkpoint — guarding empty syncs alone would not suffice, since a first non-empty single-step foreign sync would still shrink it.
 
@@ -872,9 +872,10 @@ On resume paths (goal `resumeGoalLoop` and plain `Resume`) image blocks are
 re-derived EVERY turn from the ORIGINAL request (`imageBlocksForRequest`,
 `core/orchestrator_goal.go` / `core/orchestrator.go`): the helper matches by
 exact content against the recorded history, and the history holds only the
-original user message (the wave summary / fallback note never enter stored
-history) — the key must be the original request (`bb.GetOriginalRequest`),
-otherwise a resumed image-bearing task loses its images.
+original user message (nothing the resume adds to the task message — the
+user's own nudge, never a system note — enters stored history) — the key must
+be the original request (`bb.GetOriginalRequest`), otherwise a resumed
+image-bearing task loses its images.
 
 #### Unified recovery ledger
 
@@ -896,11 +897,60 @@ verifier's units survive a restart. The same ledger is surfaced to the UI as the
 
 The wave is the system-driven half of the pause invariant: everything paused
 settles formally before the resumed task's first LLM call, with no model
-decision involved. Its outcome contract (see `resumePausedWork`): a pause
-signal re-tripped mid-wave checkpoints cleanly (`pausedAgain=true`, no LLM
-call); wave wiring failures return as errors and the caller falls through;
-subagent failures surface in their results — the wave summary is factual data
-for the resumed task, never instructions.
+decision involved, and its outcomes are returned **by id** for the pending
+step's substitution ([ADR-160](../decisions/160-pause-resume-continuity-execution-tree.md) §1–§2,
+`core/orchestrator_pending.go`). Its outcome contract (see
+`resumePausedWork` / `resumeUnits`):
+
+- **Pending-step substitution.** The checkpoint's pending step — the
+  interrupted `delegate`/`execute_plan`/wait call the executor's pause arm
+  recorded with no observation — receives the settled outcome as its real
+  observation BEFORE the ContextManager is seeded and before the trajectory is
+  persisted, so the model, the stored history and every later reader see the
+  same substituted step: `delegate` → the same `buildDelegateToolResult` over
+  the settled delegations (call order; `Status: completed` / `Status: failed`),
+  `execute_plan` → the plan arm's per-step report (`buildExecutePlanResult`),
+  `wait_for_one` / `wait_for_all` → re-executed against a registry seeded
+  with the settled delegations (pure waits over registry state — nothing to
+  substitute), the plain wall-clock `wait` → the neutral interrupted result
+  like any other tool (its timer is never re-run inside Resume — that would
+  re-pay up to the 600 s clamp before the first LLM call, unobservable to
+  the pause), any other tool → the neutral *interrupted before completion,
+  side effects possible* fact about the tool. The resumed Conductor's own
+  delegation registry is seeded with the wave's settled units too
+  (`tools.SeedSettledDelegations` from `RunConductor`), so a `wait_for_*` on
+  a pre-pause async id resolves even when no pending call named it. A
+  re-delegating parent's own checkpoint gets
+  the same treatment: the children the deeper wave groups settled — and the
+  ones already terminal before the pause, replayed into the by-parent view
+  (`childrenByParent` over the terminal-seeded outcomes) — are
+  substituted into ITS pending `delegate`/wait step before it relaunches
+  (`substituteCheckpointPending`), never appended to its task text. The
+  parent's next prompt therefore contains `delegate` + `Status: completed`
+  exactly as if the call had returned, and **no text about the pause or the
+  resume exists in the model's context**: no `## Auto-resumed …` summaries, no
+  fallback note, no resume reference in the nudge heading. The substituted
+  observation keeps the tool's untrusted stamp (ASI07).
+- **Pause re-tripped mid-wave** (`pausedAgain=true`): a clean checkpoint, no
+  LLM call, the in-flight units re-checkpointed and the pending step
+  preserved untouched for the next resume (no substitution runs).
+- **Failures.** A subagent failure surfaces as the substituted `Status: failed`
+  result of the pending step — never as a wave error, never as a system note.
+  Wave wiring failures for a task with nothing to reconstruct stay
+  best-effort (logged, the caller falls through). A **reconstruction that is
+  impossible** — a task id with no settled unit, an unparseable call, a plan
+  arm that produced nothing — is an **explicit resumable error**
+  (`tools.ErrPendingReconstruction`, which the session manager surfaces as
+  `task_failed_resumable` with the cause), and the persisted checkpoint is
+  left untouched — never a silent placeholder or a fallback to a summary.
+- **Legacy checkpoints** (written before the pending marker existed) carry no
+  pending step: a completed `delegate`/`execute_plan` step whose observation
+  is the retired pause prose is converted in place (pending, no observation,
+  the model's thought and action kept), and a checkpoint without the step at
+  all has it **synthesized from the ledger specs** — the `delegate` arguments
+  are rebuildable from the relaunchable top-level units' `Spec`, and a paused
+  plan-step unit means an `execute_plan` call was in flight — so a pre-ADR
+  paused task resumes with the same continuity.
 
 `recordResumeOutcome` appends **only the assistant side** of the resumed
 execution to the in-memory conversation history — no user/assistant pair is
@@ -940,13 +990,15 @@ events were already emitted and persisted, and re-announcing them would
 duplicate completed plan-step blocks with retry badges (the emitter's
 per-session dedupe sets start empty after an app relaunch, which is why a
 same-process resume masked the bug while a post-restart resume exposed it).
-Consistently, the wave summary omits pre-wave successful steps:
-`resumePausedWork` snapshots `preWaveSuccess` before `launcher.Execute` and
-skips those steps when writing summary lines, so a resume does not grow the
-task message with one factually wrong "settled by the system" line per
-completed step. A genuinely FAILED step's re-run still opens a legitimate
-retry block, and a forced re-run via `execute_plan` with explicit `step_ids`
-still shows as retry — only durable successes are silenced.
+Consistently, a pre-wave successful step is never re-run or re-announced by
+the substitution either: when the checkpoint's pending `execute_plan` step is
+completed with the plan arm's report, the arm's skip branch lists that step as
+`completed` BY ITS EARLIER RESULT (no LLM call is served for it) — exactly the
+live report's shape — and there is no summary layer that could grow the task
+message with one factually wrong "settled by the system" line per completed
+step. A genuinely FAILED step's re-run still opens a legitimate retry block,
+and a forced re-run via `execute_plan` with explicit `step_ids` still shows as
+retry — only durable successes are silenced.
 
 #### Continuing an interrupted task with a new message
 
@@ -1170,7 +1222,7 @@ User clicks "Resume" (optionally with model/reasoning-effort overrides)
           └─ orchestrator.Resume → resumeGoalLoop (goal task) or plain Conductor
 ```
 
-`ResumeSession(sessionID, modelOverride, reasoningEffort, nudge)` delegates to `ResumeTask`. The optional `nudge` is injected as a trailing user message into the first resumed turn (one-shot). An empty nudge resumes silently from the checkpoint. On the Conductor path the nudge rides on the reconstructed task message — under the "User follow-up on resume" heading, ahead of the auto-resume wave summary — and threads into every subagent the wave relaunches BEFORE wave work (the Conductor itself sees it only at its first LLM call, after the wave). On the goal-loop path it lands as the final user message next to the pending tool result (`PendingUserInterjection`). `session_resumed` clears the UI's paused state (complementary to `session_paused`).
+`ResumeSession(sessionID, modelOverride, reasoningEffort, nudge)` delegates to `ResumeTask`. The optional `nudge` is injected as a trailing user message into the first resumed turn (one-shot). An empty nudge resumes silently from the checkpoint. On the Conductor path the nudge rides on the reconstructed task message — under the neutral `## User follow-up` heading (the user's own words, never a system note about the resume; the wave's outcomes reach the model only through the substituted pending step, never ahead of the nudge) — and threads into every subagent the wave relaunches BEFORE wave work under the same heading (the Conductor itself sees it only at its first LLM call, after the wave). On the goal-loop path it lands as the final user message next to the pending tool result (`PendingUserInterjection`). `session_resumed` clears the UI's paused state (complementary to `session_paused`).
 
 **Nudge-resume (sending a message into a paused session):**
 
@@ -1937,6 +1989,7 @@ operator intent (the boundary is the fully resolved root).
 - Picker and native-drop paths share `useStageAttachments`; native `files:dropped` supplies filesystem paths while HTML5 drag/drop is limited to overlay state and navigation suppression.
 - One PTY is active per session ID; session/project switches preserve it, `StartTerminal` reattaches, and only explicit stop/restart or application shutdown terminates it.
 - A `plan_review_ready` event (emitted by `declare_plan` await_approval) is persisted to `session_messages` (role `plan_review`) so it reappears in history after a restart; the pending plan approval is also surfaced via `GetPendingActions` (`desktop/pending_actions.go` `PlanApprovals`)
+- Goal-mode rows are content rows: every event→role mapping in `backend/session/event_persister.go` lands a row the frontend's history load re-renders — the proposal and suggestion pending cards (roles `goal_proposal` / `goal_suggestion`, patched resolved by the desktop resolvers), the goal-state snapshots (role `goal_status`), the verdict cards (role `goal_verdict` — `met`, `not_met` and `blocked` alike, ADR-161 D5) and the phase-marker timeline (role `goal_phase` — `derivation_started` … `goal_resumed`, ADR-161 D6); only `goal_progress` stays transient. The import's known-role vocabulary (`backend/session/import_dest.go` `knownMessageRoles`) names every one of them, so an archive carrying them imports verbatim with no unknown-role warning, and a role the persister does not map falls through to `event_unknown` with a logged schema-drift warning rather than a silent drop.
 - Plan files live at `~/.c0wrk/projects/<pid>/<sid>/plans/` (written by `declare_plan`); previous plan files are not deleted when the Conductor revises (request_changes) or abandons
 - `DeleteSession` closes all per-step dump files via `Orchestrator.Cleanup()` before closing the session-level log and dump files
 - An existing session artifact (session log, session dump, per-step dump) always continues its own codec: opens probe the candidate extensions, sniff the first existing file's magic and append in kind — a config flip never rewrites history, and every acknowledged record is a decodable prefix on disk ([ADR-121](../decisions/121-session-artifact-compression.md))

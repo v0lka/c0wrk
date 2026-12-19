@@ -28,6 +28,7 @@ import type { DisplayItem } from '@/types/messages'
 import { getAskUserResolution, getMCPInputResolution, isResolved, parseAskUserQuestions } from '@/types/messages'
 import { isAutonomyDecisionData } from '@/types/events'
 import { autonomyDecisionVerdictLine } from '@/lib/autonomyDecision'
+import { goalPhaseLabel } from '@/lib/goalTransition'
 import { capUntrustedText } from '@/lib/mcpInputSchema'
 import { COMPACT_NO_BODY_TOOLS } from '@/lib/compactToolCards'
 import { NO_ARGS_TEXT_TOOLS } from '@/lib/noArgsTextTools'
@@ -109,6 +110,7 @@ export function categoryOf(kind: DisplayItem['kind']): SearchCategory {
     case 'plan_review':
     case 'goal_proposal':
     case 'goal_verdict':
+    case 'goal_phase':
     case 'goal_suggestion':
       return 'system'
   }
@@ -454,6 +456,11 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // applies) — never both, so a counted field is always the shown field.
       if (item.reason.length > 0) return collect([['reason', item.reason]])
       return collect([['content', item.message.content]])
+    case 'goal_phase':
+      // The marker renders exactly goalPhaseLabel's output through
+      // SearchMarkText (field id 'label') — the message content is the
+      // persister's payload JSON on the reload path and never renders.
+      return collect([['label', goalPhaseLabel(item)]])
     case 'thought':
       // Field order = render order (ThoughtBlock): the Reasoning collapsible
       // renders ABOVE the content markdown, so in-row next/prev navigation

@@ -2053,12 +2053,35 @@ describe('groupMessages — goal_status', () => {
     }
   }
 
-  it('renders a terminal snapshot as a service transition notice', () => {
-    const result = groupMessages([makeUI()])
+  it('renders NO service notice for a CONFIRMED met snapshot — the pinned verdict card is the surface', () => {
+    // ADR-161 D5: the former "Goal met (turn N/M)" status notice is gone; the
+    // confirmation is the `goal_verdict` (met) card beside this snapshot.
+    const result = groupMessages([makeUI({ metadata: { status: 'met', turn: 2, condition: 'ship it', max_turns: 5, verification: 'confirmed' } })])
+    expect(result.items.filter(i => i.kind === 'service')).toHaveLength(0)
+  })
+
+  it('renders the "Goal met" notice for a verifier-less met snapshot — no verdict card exists for it', () => {
+    // `goal_loop.verification: off` / the no-verifier seam emit no
+    // goal_verdict card, so the status notice is the completion's only line.
+    for (const verification of ['off', 'no_verifier']) {
+      const result = groupMessages([makeUI({ metadata: { status: 'met', turn: 2, condition: 'ship it', max_turns: 5, verification } })])
+      const notices = result.items.filter(i => i.kind === 'service')
+      expect(notices).toHaveLength(1)
+      expect(notices[0]!.content).toContain('Goal met (turn 2/5)')
+    }
+  })
+
+  it('renders a terminal exhausted snapshot as a service transition notice', () => {
+    const result = groupMessages([
+      makeUI({
+        id: 'gs-exhausted',
+        metadata: { status: 'exhausted', turn: 5, condition: 'ship it', max_turns: 5 },
+      }),
+    ])
     const services = result.items.filter(i => i.kind === 'service')
     expect(services).toHaveLength(1)
     if (services[0]!.kind === 'service') {
-      expect(services[0]!.content).toBe('Goal met (turn 2/5)')
+      expect(services[0]!.content).toBe('Goal not reached — turn budget exhausted (turn 5/5)')
     }
   })
 
@@ -2070,6 +2093,146 @@ describe('groupMessages — goal_status', () => {
       }),
     ])
     expect(result.items.filter(i => i.kind === 'service')).toHaveLength(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// groupMessages — goal_phase markers + the met verdict (ADR-161 D5/D6)
+// ---------------------------------------------------------------------------
+
+describe('groupMessages — goal_phase / goal_verdict (met)', () => {
+  function makeUI(overrides: Partial<ChatMessageUI> = {}): ChatMessageUI {
+    return {
+      id: 'gp-1',
+      sessionId: 'sess-1',
+      type: 'goal_phase',
+      content: '',
+      metadata: {},
+      timestamp: Date.now(),
+      ...overrides,
+    }
+  }
+
+  /** A persisted goal_phase row exactly as the persister writes it: role
+   *  goal_phase, content = the payload JSON, metadata = the same payload. */
+  function persistedPhase(payload: Record<string, unknown>, dbId = 1): ChatMessageUI {
+    const raw = JSON.stringify(payload)
+    return chatMessageToUI(makeMsg({ id: dbId, role: 'goal_phase', content: raw, metadata: raw }))
+  }
+
+  it('a persisted marker row gets the live handler\u2019s deterministic id and an empty content', () => {
+    // goal-phase-{created_at}-{phase}-{turn}[-{attempt}] on BOTH paths, so a
+    // marker landing during the history RPC dedupes against its reloaded twin
+    // and the timeline keeps its ids across rebuilds.
+    const row = persistedPhase({
+      kind: 'goal_phase', phase: 'verification_started', turn: 1, created_at: 1724073600000,
+      condition: 'ship it', attempt: 2, mode: 'executable', pass_mode: 're_derivation', resumed: true,
+    })
+    expect(row.id).toBe('goal-phase-1724073600000-verification_started-1-2')
+    expect(row.type).toBe('goal_phase')
+    // Raw payload JSON must never surface as content.
+    expect(row.content).toBe('')
+  })
+
+  it('a marker without the stamp falls back to the legacy run segment (still matching the live id)', () => {
+    const row = persistedPhase({ kind: 'goal_phase', phase: 'derivation_started', turn: 0 })
+    expect(row.id).toBe('goal-phase-legacy-derivation_started-0')
+  })
+
+  it('builds a goal_phase DisplayItem carrying the phase fields the label derives from', () => {
+    const row = persistedPhase({
+      kind: 'goal_phase', phase: 'turn_started', turn: 3, created_at: 1724073600000, remediation: true,
+    })
+    const items = groupMessages([row]).items
+    expect(items).toHaveLength(1)
+    const it = items[0]!
+    expect(it.kind).toBe('goal_phase')
+    if (it.kind !== 'goal_phase') return
+    expect(it.phase).toBe('turn_started')
+    expect(it.turn).toBe(3)
+    expect(it.remediation).toBe(true)
+    expect(it.attempt).toBeUndefined()
+    expect(it.message.id).toBe('goal-phase-1724073600000-turn_started-3')
+  })
+
+  it('narrowing: only true booleans / strings / numbers reach the item; a row without phase/turn is skipped', () => {
+    const malformed = persistedPhase({ kind: 'goal_phase', turn: 1 })
+    expect(groupMessages([malformed]).items).toHaveLength(0)
+
+    const loose = persistedPhase({ kind: 'goal_phase', phase: 'verification_started', turn: '1', created_at: 1, attempt: 1 })
+    expect(groupMessages([loose]).items).toHaveLength(0)
+
+    const typed = persistedPhase({ kind: 'goal_phase', phase: 'verification_started', turn: 1, attempt: 1, remediation: 'yes', resumed: true })
+    const item = groupMessages([typed]).items[0]!
+    expect(item.kind).toBe('goal_phase')
+    if (item.kind !== 'goal_phase') return
+    expect(item.remediation).toBeUndefined()
+    expect(item.resumed).toBe(true)
+  })
+
+  it('a met verdict row narrows to verdict "met" (legacy rows without it stay not_met)', () => {
+    const met = chatMessageToUI(makeMsg({
+      id: 7, role: 'goal_verdict', content: 'confirmed',
+      metadata: JSON.stringify({ kind: 'goal_verdict', verdict: 'met', attempt: 1, turn: 2, created_at: 1724073600000, reason: 'green', text: 'confirmed' }),
+    }))
+    const metItem = groupMessages([met]).items[0]!
+    expect(metItem.kind).toBe('goal_verdict')
+    if (metItem.kind !== 'goal_verdict') return
+    expect(metItem.verdict).toBe('met')
+    expect(metItem.attempt).toBe(1)
+    expect(metItem.reason).toBe('green')
+
+    const legacy = chatMessageToUI(makeMsg({
+      id: 8, role: 'goal_verdict', content: 'rejected',
+      metadata: JSON.stringify({ kind: 'goal_verdict', attempt: 1, turn: 1, reason: 'red', text: 'rejected' }),
+    }))
+    const legacyItem = groupMessages([legacy]).items[0]!
+    if (legacyItem.kind !== 'goal_verdict') throw new Error('expected a verdict item')
+    expect(legacyItem.verdict).toBe('not_met')
+  })
+
+  it('the verifier block: scoped steps nest under the goal_verification block, the met verdict stays at root', () => {
+    // The verification pass is framed by a synthetic subagent_launch /
+    // subagent_complete pair for the unit `goal_verification`; its conductor
+    // events carry plan_step_id = goal_verification, so they nest INSIDE the
+    // block. The verdict is emitted after the block closes on the root
+    // emitter — it must land at root level (where splitTurnWork pins it),
+    // never inside the verifier's children.
+    const launch = makeUI({
+      id: 'subagent-goal_verification-launch', type: 'subagent_launch',
+      content: 'Goal verification — independent verifier',
+      metadata: { step_id: 'goal_verification', description: 'Goal verification — independent verifier' },
+    })
+    const scopedThought = makeUI({
+      id: 'th-1', type: 'thought', content: 'checking the build',
+      metadata: { step_num: 1, plan_step_id: 'goal_verification' },
+    })
+    const scopedTool = makeUI({
+      id: 'tool-1', type: 'tool_call', content: 'go test ./...',
+      metadata: { tool: 'bash_exec', args: 'go test ./...', plan_step_id: 'goal_verification' },
+    })
+    const complete = makeUI({
+      id: 'subagent-goal_verification-complete', type: 'subagent_complete',
+      metadata: { step_id: 'goal_verification', success: true, duration: 1200 },
+    })
+    const verdict = chatMessageToUI(makeMsg({
+      id: 9, role: 'goal_verdict', content: 'confirmed',
+      metadata: JSON.stringify({ kind: 'goal_verdict', verdict: 'met', attempt: 1, turn: 1, created_at: 1724073600000, reason: 'green', text: 'confirmed' }),
+    }))
+    const items = groupMessages([launch, scopedThought, scopedTool, complete, verdict]).items
+
+    expect(items.map(i => i.kind)).toEqual(['subagent', 'goal_verdict'])
+    const block = items[0]!
+    if (block.kind !== 'subagent') throw new Error('expected the verifier block')
+    expect(block.stepId).toBe('goal_verification')
+    expect(block.title).toBe('Goal verification — independent verifier')
+    expect(block.status).toBe('completed')
+    expect(block.duration).toBe(1200)
+    // The pass's steps render inside the block.
+    expect(block.children.map(c => c.kind)).toEqual(['thought', 'tool'])
+    // The verdict is a sibling at root, not a child of the block.
+    expect(block.children.some(c => c.kind === 'goal_verdict')).toBe(false)
+    expect(items[1]!.kind).toBe('goal_verdict')
   })
 })
 

@@ -10,8 +10,8 @@ import { useGoalStore } from '@/stores/goalStore'
 import { useChatStore } from '@/stores/chatStore'
 import { assertTaskActiveFromPrompt } from './hitlHandlers'
 import type { GoalProgress } from '@/stores/goalStore'
-import type { GoalProposalData, GoalStatusData, GoalProgressData, GoalVerdictData, GoalSuggestionData } from '@/types/events'
-import { buildGoalTransitionNotice, goalStatusToActiveGoal } from '@/lib/goalTransition'
+import type { GoalProposalData, GoalStatusData, GoalProgressData, GoalVerdictData, GoalSuggestionData, GoalPhaseData } from '@/types/events'
+import { buildGoalTransitionNotice, goalStatusToActiveGoal, goalPhaseMarkerId } from '@/lib/goalTransition'
 
 /** Record a pending goal proposal for a session (active or background).
  *
@@ -56,8 +56,8 @@ export function handleGoalStatusEvent(sessionId: string, data: GoalStatusData): 
   // loop advanced to a new turn — the previous service-piggybacked emission was
   // lost in transit and nothing rendered regardless. Rendered as a `status`
   // message → ServiceMessage (the same compact one-liner used for routing
-  // notices). The id is deterministic per (run, turn, status) so a re-emission
-  // of the same snapshot is idempotent without colliding across runs.
+  // notices). A terminal `met` renders NO notice: its confirmation is the
+  // pinned `goal_verdict` (met) card (buildGoalTransitionNotice returns null).
   const notice = buildGoalTransitionNotice(data)
   if (notice) {
     // id is deterministic per (run, turn, status): run identity (created_at)
@@ -122,12 +122,41 @@ export function handleGoalVerdictEvent(sessionId: string, data: GoalVerdictData)
   })
   // A blocked verdict HALTS the loop (resumable-blocked) — "retrying" would
   // misreport it; the paired goal_status snapshot lands the follow-up notice.
+  // A `met` verdict ENDS the loop: the confirmation is the card itself (no
+  // status notice follows it), so the activity line names the outcome.
   useChatStore.getState().setActivityStatus(
     sessionId,
     data.verdict === 'blocked'
       ? 'Verifier blocked the goal — unachievable as formulated'
-      : 'Verifier rejected the attempt — retrying…',
+      : data.verdict === 'met'
+        ? 'Verifier confirmed the goal — met'
+        : 'Verifier rejected the attempt — retrying…',
   )
+}
+
+/** Render a goal-loop phase-entry marker in the chat stream (ADR-161 D6).
+ *
+ *  The marker is a persistent timeline row (the persister stores it with role
+ *  `goal_phase`), not store state: `derivation_started` → `turn_started` →
+ *  `claim_submitted` → `verification_started` → the verdict card, plus the
+ *  pause/resume entries, read the same collapsed or expanded because
+ *  `splitTurnWork` pins every goal_phase item outside the collapsible work
+ *  blocks. The message id is the backend's documented deterministic marker id
+ *  (`goal-phase-{created_at}-{phase}-{turn}[-{attempt}]`, shared with the
+ *  reloaded row through buildHistoryId) so a live marker merges with its
+ *  persisted twin on reload and a re-emission never stacks a duplicate. The
+ *  content stays empty on both paths — the label is derived from the
+ *  structured fields (goalPhaseLabel), never from the row content (which the
+ *  persister fills with the payload JSON). */
+export function handleGoalPhaseEvent(sessionId: string, data: GoalPhaseData): void {
+  useChatStore.getState().addMessage(sessionId, {
+    id: goalPhaseMarkerId(data),
+    sessionId,
+    type: 'goal_phase',
+    content: '',
+    metadata: { ...data } as Record<string, unknown>,
+    timestamp: Date.now(),
+  })
 }
 
 /** Record a pending goal-mode suggestion for a session (active or background).

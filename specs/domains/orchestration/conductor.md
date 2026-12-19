@@ -76,7 +76,8 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     single Executor.Run (cfg carries MaxSteps, the tool executor + registry,
 │     the context factory, ToolCache / PerToolTruncation, the circuit breaker,
 │     HITL, NonCacheableTools, ConversationHistory, ResumeSteps, PauseChecker,
-│     ToolCallTimeout(+Exempt) and VerifyOnEdit)
+│     ToolCallTimeout(+Exempt), VerifyOnEdit and the host FinishGuard — the
+│     c0wrk goal verifier's no-verdict predicate, ADR-161)
 │     │
 │     │  The Conductor thinks and acts in a loop:
 │     │
@@ -92,12 +93,17 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     │
 │     └─ Returns ExecutorResult { Output, Steps, Finished, AbortReason, Summary }
 │
-├─ 6. On finish: the executor's finish guard (Executor.SetFinishGuard, set
-│     by the engine Conductor) rejects finish while async delegations are
-│     pending; the executor injects a nudge and retries — finish is accepted
-│     only once each pending delegation completes or is cancelled via
-│     cancel_delegation (no implicit join: the model waits explicitly via
-│     wait_for_one / wait_for_all, ADR-136, or polls read_step_output)
+├─ 6. On finish: the executor's finish guard (Executor.SetFinishGuard — ONE
+│     guard, COMPOSED by the engine Conductor: the pending-async-delegations
+│     check first, then the host's ConductorConfig.FinishGuard predicate)
+│     rejects finish while async delegations are pending (the join recipe)
+│     or while the host's precondition is unmet (the goal verifier's
+│     no-verdict gate, ADR-161 — "declare a verdict before finishing"); the
+│     executor injects a nudge and retries — finish is accepted only once
+│     each pending delegation completes or is cancelled via cancel_delegation
+│     AND the host predicate passes (no implicit join: the model waits
+│     explicitly via wait_for_one / wait_for_all, ADR-136, or polls
+│     read_step_output; the host predicate never joins or declares anything)
 │
 └─ 7. Return conductor.ExecutionResult { Output, Summary, Steps, Plan,
       Blackboard, AttemptCount, Reflections, Status, FailedSteps }
@@ -158,9 +164,15 @@ carries the task state (plan, step results, facts).
 On top of the history, `Resume` seeds the persisted ReAct
 **trajectory** (`resumeSteps`) into the ContextManager via its optional
 `StepSeedable.SeedSteps` capability and into the Executor via the
-`WithResumeSteps` option. The seeded steps render as assistant+tool messages in
-the prompt, the step counter continues from `len(resumeSteps)+1`, and the full
-trajectory (seeded + new steps) syncs to the TrajectoryStore on every step. A
+`WithResumeSteps` option. Before either seeding — and before any persistence —
+the checkpoint's **pending step** (the interrupted `delegate`/`execute_plan`/wait
+call the pause arm recorded, `memory.Step.Pending`) receives the resume wave's
+settled outcome as its real observation ([ADR-160](../../decisions/160-pause-resume-continuity-execution-tree.md) §2; `core/orchestrator_pending.go`),
+so the seeded trajectory never renders an empty observation or a system note
+about the pause: the model reads the call as returned. The seeded steps render
+as assistant+tool messages in the prompt, the step counter continues from
+`len(resumeSteps)+1`, and the full trajectory (seeded + new steps) syncs to the
+TrajectoryStore on every step — carrying the substituted step. A
 routing decision and a plan are **optional** — routing is reused if persisted
 (otherwise the `general` domain), and a plan-less task runs the standalone
 checklist.
@@ -250,7 +262,7 @@ The guard is consulted in `UpdateChecklistTool.Execute` after parsing succeeds a
 - The Model Profiles Lite swap only replaces the core directive; the injection-defense section is injected separately and UNCHANGED in both modes (strict constraint). The swap is gated on the Model Profiles master toggle (`model_profiles.enabled`) AND the active profile's `system_prompt.lite`, and never applies to specialized runs (e.g. goal derivation). See [../model-profiles.md](../model-profiles.md).
 - The Conductor context is isolated from subagent contexts: subagents carry their own `ContextManager`, and only their summaries return to the Conductor as tool results.
 - The Delegation Registry is scoped to a single Conductor run; it is injected into the context at launch and does not outlive the run.
-- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, set by the engine Conductor) errors while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once each pending delegation completes or is cancelled via `cancel_delegation`; there is no implicit join — waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
+- `finish` with pending async delegations is rejected: the executor's finish guard (`Executor.SetFinishGuard`, set by the engine Conductor as the composition of the pending-async check and the optional host `ConductorConfig.FinishGuard` — `composeFinishGuard`) errors while async delegations are pending, and the executor injects a nudge and retries rather than accepting finish. Finish is accepted only once each pending delegation completes or is cancelled via `cancel_delegation`; there is no implicit join — waiting is the model's own explicit call (`wait_for_one` / `wait_for_all`, [ADR-136](../../decisions/136-wait-tools.md)) or a `read_step_output` poll.
 - The Conductor never receives a fully-specified plan step as a task message (unlike the prior executor). Its task message is the user's original message plus routing context; decomposition is the Conductor's own decision via `delegate`.
 
 ## Related Specs
