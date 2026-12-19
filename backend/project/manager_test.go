@@ -12,6 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/v0lka/c0wrk/backend/config"
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 // setupTestManager creates a Manager backed by an in-memory SQLite store and a temp agent dir.
@@ -182,6 +183,48 @@ func TestManager_CreateProject_ExternalPathNotExist(t *testing.T) {
 	_, err := mgr.CreateProject("Bad External", "/non/existent/path/that/does/not/exist")
 	if err == nil {
 		t.Fatal("expected error for non-existent external path")
+	}
+}
+
+// TestManager_CreateProject_ExternalStoresOnDiskCase pins the letter-case
+// half of registration canonicalization: on a case-insensitive filesystem
+// the user may pick "…/flawgate" while the directory was created as
+// "…/Flawgate" — git reports the on-disk spelling in worktree listings and
+// .git pointers, so the stored root must be that spelling or every exact
+// comparison against git's output silently fails (the reported vector-index
+// "not a registered project checkout" and the worktree trust miss).
+func TestManager_CreateProject_ExternalStoresOnDiskCase(t *testing.T) {
+	if !pathutil.DetectCaseInsensitive(t.TempDir()) {
+		t.Skip("filesystem is case-sensitive: a differently-cased spelling denotes a different directory here")
+	}
+	mgr, _ := setupTestManager(t)
+	// CanonicalPath also resolves the temp root's symlink prefix (macOS
+	// /var → /private/var), so state the expectation in the resolved form.
+	resolvedTemp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	onDisk := filepath.Join(resolvedTemp, "Flawgate")
+	if err := os.MkdirAll(onDisk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	aliased := filepath.Join(filepath.Dir(onDisk), "fLAWGATE")
+
+	proj, err := mgr.CreateProject("Case Alias", aliased)
+	if err != nil {
+		t.Fatalf("CreateProject(case-aliased path): %v", err)
+	}
+	if proj.WorkspacePath != onDisk {
+		t.Errorf("WorkspacePath = %q, want the on-disk spelling %q", proj.WorkspacePath, onDisk)
+	}
+	// A second registration through the other spelling lands on the same
+	// stored root (no case-forked project rows).
+	twin, err := mgr.CreateProject("Case Twin", onDisk)
+	if err != nil {
+		t.Fatalf("CreateProject(on-disk path): %v", err)
+	}
+	if twin.WorkspacePath != proj.WorkspacePath {
+		t.Errorf("second registration = %q, want the same stored root %q", twin.WorkspacePath, proj.WorkspacePath)
 	}
 }
 

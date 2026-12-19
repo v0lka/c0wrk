@@ -19,6 +19,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core/vectorindex"
+	"github.com/v0lka/fl1nt/pathutil"
 	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/fl1nt/tools/builtins"
 )
@@ -86,12 +87,13 @@ type VectorRoots struct {
 
 	statusEmitMu sync.Mutex // orders focus changes and event handoff; acquired before mu
 	mu           sync.Mutex
-	roots        map[string]*vectorRootEntry // key: canonical (filepath.Clean) root
-	// closing tracks in-flight LRU evictions: root → channel closed when the
-	// evicted manager's Shutdown has RETURNED. ManagerForRoot waits (bounded)
-	// on it before building a fresh manager, so single-flight-per-root holds
-	// across the eviction window — a reopen during the drain would otherwise
-	// build a second manager over the same chromem storage.
+	roots        map[string]*vectorRootEntry // key: canonicalRoot(root) — pathutil.CanonicalPath (cleaned, symlink-resolved, on-disk letter case)
+	// closing tracks in-flight LRU evictions: canonical root (the same
+	// canonicalRoot key as roots) → channel closed when the evicted manager's
+	// Shutdown has RETURNED. ManagerForRoot waits (bounded) on it before
+	// building a fresh manager, so single-flight-per-root holds across the
+	// eviction window — a reopen during the drain would otherwise build a
+	// second manager over the same chromem storage.
 	closing map[string]chan struct{}
 	// evictWait overrides vectorRootsEvictWait when positive. Tests only:
 	// the production bound sits above the manager's own grace periods and can
@@ -223,25 +225,34 @@ func (vr *VectorRoots) readySettledLocked() bool {
 	}
 }
 
-// canonicalRoot normalizes a workspace root into the registry key. Clean keeps
-// trailing separators and dot segments from forking the map, and a
-// best-effort symlink resolution folds an aliased spelling of an EXISTING
-// root onto its physical form: a project opened through a symlinked (or
-// moved-behind-an-alias) parent must land on the same key as its real path —
-// otherwise the registry builds a second manager over the same storage and
-// the project lookup misses, surfacing as the "Index unavailable" state.
-// A root that does not exist yet keeps its lexical form (EvalSymlinks cannot
-// resolve it), which is exactly the pre-existing behavior the watcher and
-// pre-provision probes rely on.
+// canonicalRoot normalizes a workspace root into the registry key:
+// pathutil.CanonicalPath — lexically cleaned, symlink-resolved, and
+// re-spelled in the on-disk letter case. Each half closes one aliasing
+// family that would otherwise fork the registry:
+//
+//   - symlinks: a project opened through a symlinked (or
+//     moved-behind-an-alias) parent must land on the same key as its real
+//     path — otherwise the registry builds a second manager over the same
+//     storage and the project lookup misses, surfacing as the "Index
+//     unavailable" state.
+//   - letter case: on a case-insensitive filesystem (APFS, NTFS)
+//     EvalSymlinks preserves the caller's spelling, so a project row the
+//     user registered as "…/Flawgate" and the "…/flawgate" git reports
+//     (worktree listings, .git pointers) are the same directory spelled two
+//     ways. Without the re-spelling the two fork separate keys and the
+//     focus handed over by the Git panel's own listing fails the project
+//     lookup with "not a registered project checkout".
+//
+// A root that does not exist yet keeps its lexical tail (no on-disk case to
+// recover), which is exactly the pre-existing behavior the watcher and
+// pre-provision probes rely on. On a case-sensitive filesystem the
+// re-spelling is a no-op and the result is the symlink-resolved form as
+// before.
 func canonicalRoot(root string) string {
 	if root == "" {
 		return ""
 	}
-	clean := filepath.Clean(root)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return clean
+	return pathutil.CanonicalPath(root)
 }
 
 // ---------------------------------------------------------------------------
@@ -373,9 +384,19 @@ func (f *FrontendAPI) resolveRootPlan(ctx context.Context, root string) (project
 //
 // BOTH sides are compared in their resolved form (canonicalRoot), so a
 // project row spelling its checkout through a symlinked or aliased parent
-// still matches the physical root the app was handed, and its managed
-// worktrees stay recognizable (config.ManagedWorktreeNameFromPath receives
-// the resolved checkout and the resolved tree).
+// still matches the physical root the app was handed, its managed worktrees
+// stay recognizable (config.ManagedWorktreeNameFromPath receives the
+// resolved checkout and the resolved tree), and a row the user registered
+// as "…/Flawgate" matches the "…/flawgate" the Git panel's own listing
+// hands over on a case-insensitive filesystem — canonicalRoot re-spells
+// every existing component in its on-disk case, so the two spellings land
+// on one form. There is NO letter-case fold on top of that: a root whose
+// canonical form could not be derived (a vanished checkout, an unreadable
+// ancestor) has no on-disk case to recover and must NOT match a row by
+// spelling alone — fail-closed — and folding here would mean probing the
+// filesystem's case-sensitivity per routing decision (DetectCaseInsensitive
+// creates a file; resolveRootPlan runs from ManagerForRoot, ApplyFocus,
+// Release and the prune path).
 //
 // Several records can claim one root (a legacy alias row beside the
 // canonical one, or a duplicate registration). The pick is deterministic and

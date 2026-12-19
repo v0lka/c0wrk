@@ -19,6 +19,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/worktrees"
 	"github.com/v0lka/c0wrk/core"
 	"github.com/v0lka/c0wrk/core/workspace"
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 // managedProvisionTimeout bounds one provisioning git operation (worktree add
@@ -26,15 +27,20 @@ import (
 // never hang.
 const managedProvisionTimeout = 10 * time.Minute
 
-// canonicalWorktreeRoot returns the symlink-resolved form of a repository root
-// (fail-soft to the given form). Every seam feeding the git-facing worktree
-// primitives must present this canonical form; stored paths, event payloads,
-// and frontend keying stay verbatim.
+// canonicalWorktreeRoot returns the canonical form of a repository root:
+// symlink-resolved AND re-spelled in the on-disk letter case
+// (pathutil.CanonicalPath; fail-soft to the given form). Every seam feeding
+// the git-facing worktree primitives must present this canonical form —
+// git's listings and .git pointers carry the on-disk spelling, and on a
+// case-insensitive filesystem a project registered as "…/Flawgate" would
+// otherwise fail to match its own "…/flawgate" listing entry by string
+// comparison; stored paths, event payloads, and frontend keying stay
+// verbatim.
 func canonicalWorktreeRoot(path string) string {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
+	if path == "" {
+		return ""
 	}
-	return path
+	return pathutil.CanonicalPath(path)
 }
 
 // SessionDeleteOptions carries the user's explicit deletion decisions for a

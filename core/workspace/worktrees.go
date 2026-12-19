@@ -74,12 +74,21 @@ func BranchHolders(trees []WorktreeInfo) map[string]string {
 	return holders
 }
 
-// FindWorktree returns the entry whose path equals target (clean absolute
-// paths), or nil when target is not a worktree of this repository.
+// FindWorktree returns the entry whose path denotes the same location as
+// target (pathutil.SamePath: both brought into canonical form —
+// symlink-resolved, every existing component in its on-disk letter case —
+// and compared; read-only, no probe file), or nil when target is not a
+// worktree of this repository. The listing carries git's spelling of each
+// tree — the on-disk letter case, symlink-free — while target may arrive in
+// the project's registered spelling ("…/Flawgate", the session's workspace
+// binding, the Git-panel focus) or through a symlinked parent; both name
+// the same directory and must match. The comparison decides membership
+// only: the returned entry keeps the listing's own path, which is what the
+// git primitives and the ownership metadata key on.
 func FindWorktree(trees []WorktreeInfo, target string) *WorktreeInfo {
 	clean := filepath.Clean(target)
 	for i := range trees {
-		if trees[i].Path == clean {
+		if pathutil.SamePath(trees[i].Path, clean) {
 			return &trees[i]
 		}
 	}
@@ -619,6 +628,15 @@ type RemoveWorktreeOptions struct {
 // RemoveWorktree removes the linked worktree at target, serialized per repo:
 // main/foreign paths are refused, locked trees need Unlock, dirty trees need
 // Force. The branch the tree was on is NEVER deleted — it may hold unmerged work.
+//
+// Membership is decided by LOCATION (FindWorktree: target may arrive in any
+// spelling of the tree's directory — the project's registered letter case, a
+// symlinked parent), but every git primitive is then handed the LISTING's own
+// path — the spelling git registered, which is what the git primitives and
+// the ownership metadata key on (FindWorktree's contract). Whether git would
+// re-resolve a differently-spelled operand is its own lookup detail, not a
+// contract this service leans on. The caller's spelling stays in the error
+// messages, as the path the user recognizes.
 func RemoveWorktree(ctx context.Context, repoRoot, target string, opts RemoveWorktreeOptions) error {
 	root, err := cleanRepoRoot(repoRoot)
 	if err != nil {
@@ -639,18 +657,19 @@ func RemoveWorktree(ctx context.Context, repoRoot, target string, opts RemoveWor
 	if entry.Kind == WorktreeMain {
 		return fmt.Errorf("%w: %s", ErrWorktreeMain, target)
 	}
+	tree := entry.Path // git's operand: the listing's spelling
 
 	scan := newGitScanMemo(root)
 	if entry.Locked {
 		if !opts.Unlock {
 			return &StateError{Sentinel: ErrWorktreeLocked, Reason: entry.LockedReason}
 		}
-		if _, err := runWorktreeGit(ctx, scan, "worktree", "unlock", "--", target); err != nil {
+		if _, err := runWorktreeGit(ctx, scan, "worktree", "unlock", "--", tree); err != nil {
 			return fmt.Errorf("unlocking worktree %s: %w", target, err)
 		}
 	}
 	if !opts.Force && !entry.Prunable {
-		dirty, derr := worktreeDirty(ctx, target)
+		dirty, derr := worktreeDirty(ctx, tree)
 		if derr != nil {
 			return derr
 		}
@@ -666,7 +685,7 @@ func RemoveWorktree(ctx context.Context, repoRoot, target string, opts RemoveWor
 	if opts.Force {
 		args = append(args, "--force")
 	}
-	args = append(args, "--", target)
+	args = append(args, "--", tree)
 	if _, runErr := runWorktreeGit(ctx, scan, args...); runErr != nil {
 		return classifyRemoveFailure(runErr, target)
 	}
