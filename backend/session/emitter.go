@@ -1253,7 +1253,7 @@ func (e *EventEmitter) GoalProgress(data map[string]any) {
 // GoalPhase emits the dedicated goal_phase event — the formal marker of ONE
 // phase entry of the goal loop (derivation_started, turn_started,
 // turn_continued, claim_submitted, verification_started, goal_paused,
-// goal_resumed; ADR-159 D6). Its own type, not a `service` phase, so the
+// goal_resumed; ADR-161 D6). Its own type, not a `service` phase, so the
 // frontend's live subscription reaches the goal store reliably; persisted by
 // the event persister (role goal_phase) so the marker survives a restart.
 // The payload carries `phase`, `turn`, the goal run's `created_at` stamp and

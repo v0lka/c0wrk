@@ -167,7 +167,7 @@ type GoalTurnScopeCarry struct {
 // already exists (GoalState.LastVerdict), and the independent verifier's
 // isolated pass was interrupted before declaring a verdict. Persisted with
 // the goal state, it routes a resumed loop into the VERIFIER continuation
-// instead of the generator (ADR-158 §3): the pass is rebuilt in its isolated
+// instead of the generator (ADR-160 §3): the pass is rebuilt in its isolated
 // scope from the goal_verification container's checkpoint — no new generator
 // turn, no budget re-charge. The verifier's own trajectory lives on that
 // container unit (core/unit_sink.go), not here; this record names WHICH pass
@@ -272,7 +272,7 @@ type GoalState struct {
 	// PendingVerification, when non-nil, is the phase marker that the loop
 	// paused INSIDE a verification pass (see GoalPendingVerification): the
 	// resumed loop continues the VERIFIER pass from its checkpoint instead of
-	// re-entering the generator (ADR-158 §3). Installed by the verifier-pause
+	// re-entering the generator (ADR-160 §3). Installed by the verifier-pause
 	// exit, re-installed when the resumed pass pauses again, cleared when the
 	// pass settles (confirmed / rejected / blocked). Additive and
 	// omitted-when-nil, so persisted states from before the field existed
@@ -281,7 +281,7 @@ type GoalState struct {
 	// PauseCount counts the cooperative pauses of this goal run (every
 	// `goal_paused` phase marker); ResumeCount counts its re-activations
 	// (every `goal_resumed` marker). Both are the markers' `attempt`
-	// discriminator (ADR-159 D6): the id family keys on the turn, and a
+	// discriminator (ADR-161 D6): the id family keys on the turn, and a
 	// second pause/resume cycle at the SAME turn would otherwise collide with
 	// the first and collapse into one row. Persisted so the ordinals keep
 	// counting across an app restart; additive and omitted-when-zero, so

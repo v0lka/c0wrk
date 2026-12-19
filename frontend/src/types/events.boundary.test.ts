@@ -625,7 +625,7 @@ describe('isGoalVerdictData (ADR-139 persistent verdict message)', () => {
   })
 })
 
-describe('isGoalPhaseData (ADR-159 D6 goal-loop phase marker)', () => {
+describe('isGoalPhaseData (ADR-161 D6 goal-loop phase marker)', () => {
   const base = {
     kind: 'goal_phase',
     phase: 'verification_started',

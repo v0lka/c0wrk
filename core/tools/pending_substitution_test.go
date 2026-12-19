@@ -10,7 +10,7 @@ import (
 	"github.com/v0lka/fl1nt/llm"
 )
 
-// This file pins the substitution seams (ADR-158 §2): the per-tool rendering
+// This file pins the substitution seams (ADR-160 §2): the per-tool rendering
 // of a pending call's observation from the resume wave's settled outcomes —
 // the live builders' shape, the explicit reconstruction failure, the
 // re-executed wait over a seeded registry and the neutral interrupted result.
@@ -28,7 +28,7 @@ func TestPendingSeams_Classification(t *testing.T) {
 	}
 	// The plain wall-clock wait is NOT a registry wait: its timer must never
 	// be re-run inside Resume, so it resolves to the neutral result like any
-	// other tool (ADR-158 §2).
+	// other tool (ADR-160 §2).
 	for _, name := range []string{"wait", "bash_exec"} {
 		if IsSubstitutedCall(name) || IsWaitCall(name) {
 			t.Errorf("%s: substituted=%v wait=%v, want false/false (it gets the neutral result)", name, IsSubstitutedCall(name), IsWaitCall(name))

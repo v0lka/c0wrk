@@ -1,4 +1,4 @@
-// One goal-loop phase-entry marker (ADR-159 D6): a compact one-line timeline
+// One goal-loop phase-entry marker (ADR-161 D6): a compact one-line timeline
 // row pinned OUTSIDE the collapsible turn-work blocks (splitTurnWork treats
 // goal_phase / goal_verdict like step blocks), so the goal's timeline —
 // derivation → turn → claim → verification → verdict, plus the pause/resume

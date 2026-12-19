@@ -1,7 +1,7 @@
 package core
 
-// Pending-step substitution on resume — the restoration half of ADR-158
-// (specs/decisions/158-pause-resume-continuity-execution-tree.md, §1–§2).
+// Pending-step substitution on resume — the restoration half of ADR-160
+// (specs/decisions/160-pause-resume-continuity-execution-tree.md, §1–§2).
 //
 // A cooperative pause that trips while a tool call is in flight checkpoints
 // the call as a PENDING step: the model's thought, reasoning and action are
@@ -60,9 +60,9 @@ type pendingCall struct {
 	synthesized bool
 }
 
-// legacyPauseProse names the retired pause formulations a pre-ADR-158
+// legacyPauseProse names the retired pause formulations a pre-ADR-160
 // checkpoint wrote into a completed delegate/execute_plan step's
-// observation (ADR-158 §1, context point 2). A completed orchestration step
+// observation (ADR-160 §1, context point 2). A completed orchestration step
 // carrying one of them is the legacy form of a pending step: the call was
 // recorded, its observation described the mechanism instead of the result.
 var legacyPauseProse = []string{
@@ -82,7 +82,7 @@ var legacyPauseProse = []string{
 func (o *Orchestrator) preparePendingSteps(resumeSteps []agent.Step, unitsToSettle []resumeUnit, bb conductor.Blackboard) ([]agent.Step, pendingCall, bool) {
 	steps := resumeSteps
 
-	// 1. The typed marker (ADR-158 §2): the pause arm's pending tail.
+	// 1. The typed marker (ADR-160 §2): the pause arm's pending tail.
 	for i := len(steps) - 1; i >= 0; i-- {
 		if steps[i].Pending {
 			return steps, pendingCall{call: steps[i].Action, index: i}, true
@@ -112,7 +112,7 @@ func (o *Orchestrator) preparePendingSteps(resumeSteps []agent.Step, unitsToSett
 
 	// 3. Legacy without any recorded orchestration step: synthesize the
 	// interrupted call from the ledger specs — the delegate tasks are
-	// rebuildable from the unit Spec (ADR-158 §1), and a paused plan-step
+	// rebuildable from the unit Spec (ADR-160 §1), and a paused plan-step
 	// unit means an execute_plan call was in flight.
 	if tasks := synthesizedDelegateTasks(unitsToSettle); len(tasks) > 0 {
 		raw, err := json.Marshal(struct {
@@ -139,7 +139,7 @@ func (o *Orchestrator) preparePendingSteps(resumeSteps []agent.Step, unitsToSett
 }
 
 // substitutePendingSteps gives every pending step in the trajectory its real
-// observation from the wave's outcomes (ADR-158 §2) and clears the marker.
+// observation from the wave's outcomes (ADR-160 §2) and clears the marker.
 // An impossible reconstruction returns an error wrapping
 // tools.ErrPendingReconstruction; the caller surfaces it as an explicit
 // resumable failure and leaves the persisted checkpoint untouched.
@@ -166,7 +166,7 @@ func (o *Orchestrator) substitutePendingSteps(ctx context.Context, steps []agent
 }
 
 // pendingObservation renders one pending call's observation per tool
-// (ADR-158 §2 table): delegate and execute_plan from the wave's settled
+// (ADR-160 §2 table): delegate and execute_plan from the wave's settled
 // outcomes, the registry waits re-executed against the seeded registry, every
 // other call — the plain wall-clock `wait` included — resolved to the neutral
 // interrupted fact (its timer is not re-run inside Resume).
@@ -298,7 +298,7 @@ func childrenByParent(unitsToSettle []resumeUnit, settled tools.SettledByID) map
 // delegate call from the ledger specs: every relaunchable TOP-LEVEL unit
 // (parentID ""), in ledger order, with its full registered task — the
 // delegate/execute_plan arguments are rebuildable from the unit Spec
-// (ADR-158 §1). Children are not listed: a sub-delegation belongs to its
+// (ADR-160 §1). Children are not listed: a sub-delegation belongs to its
 // parent's own call, not to the conductor's.
 func synthesizedDelegateTasks(unitsToSettle []resumeUnit) []tools.DelegationTask {
 	var tasks []tools.DelegationTask

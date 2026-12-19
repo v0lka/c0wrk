@@ -1,6 +1,6 @@
 package core
 
-// Verifier-pass resume continuity (ADR-158 §3): a pause inside the goal
+// Verifier-pass resume continuity (ADR-160 §3): a pause inside the goal
 // loop's independent verification pass suspends the request with the phase
 // marker on the goal state, and the resume CONTINUES the verifier pass — the
 // paused delegations relaunch in the isolated scope from their checkpoints,
@@ -170,7 +170,7 @@ func decodeUnitSteps(t *testing.T, rec units.UnitRecord) []agent.Step {
 }
 
 // TestResumeGoalLoop_VerifierPhase_ContinuesPassFromCheckpoint is the
-// headline acceptance test (ADR-158 §3): a goal paused inside its
+// headline acceptance test (ADR-160 §3): a goal paused inside its
 // verification pass resumes by CONTINUING the pass —
 //
 //   - the paused verifier delegation relaunches from its checkpoint under the
@@ -234,7 +234,7 @@ func TestResumeGoalLoop_VerifierPhase_ContinuesPassFromCheckpoint(t *testing.T) 
 		t.Errorf("del_v's seeded checkpoint observation = %q, want %q", got, "ok")
 	}
 	// The container is never relaunchable work — the ONLY launch under its id
-	// is the resumed verifier pass's SYNTHETIC block open (ADR-159 D6: the
+	// is the resumed verifier pass's SYNTHETIC block open (ADR-161 D6: the
 	// block continues under the unit id), never a relaunch by a funnel. The
 	// block closes with a successful completion (the pass declared a verdict).
 	if n := emitter.launchCountExcept(verifierUnitID, goalVerifierBlockDescription); n != 0 {
@@ -381,7 +381,7 @@ func TestResumeGoalLoop_VerifierPhase_PausedAgainRecheckpoints(t *testing.T) {
 		t.Errorf("the live task blackboard received the verifier delegate's step result = %+v (isolation leak)", sr)
 	}
 
-	// The phase timeline (ADR-159 D6): the re-activation, the resumed pass's
+	// The phase timeline (ADR-161 D6): the re-activation, the resumed pass's
 	// verification_started entry, then exactly one goal_paused — the marker
 	// this branch used to omit, leaving the resumed pass looking as if it ran
 	// straight through a resume it never had — and nothing after it (no
@@ -545,7 +545,7 @@ func TestResumeGoalLoop_VerifierPhase_RejectionHandsOverToRemediation(t *testing
 }
 
 // TestResumeGoalLoop_NoPhaseContinuesGeneratorTurn pins the legacy path: a
-// goal state WITHOUT the phase marker (paused before ADR-158 §3, or paused
+// goal state WITHOUT the phase marker (paused before ADR-160 §3, or paused
 // in the generator) re-enters the generator — the first iteration CONTINUES
 // the interrupted turn (same turn number, no re-charge), and the verifier
 // seam is consulted only after that turn finishes, exactly as before.

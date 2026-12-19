@@ -410,7 +410,7 @@ describe('splitTurnWork', () => {
   })
 })
 
-describe('splitTurnWork — goal-mode timeline rows are pinned (ADR-159 D5/D6)', () => {
+describe('splitTurnWork — goal-mode timeline rows are pinned (ADR-161 D5/D6)', () => {
   it('phase markers and the met verdict card render outside the work blocks, in stream order', () => {
     // A complete met run: derivation → generator turn → claim → verification
     // (the verifier's own pinned block) → the met verdict card → the answer.

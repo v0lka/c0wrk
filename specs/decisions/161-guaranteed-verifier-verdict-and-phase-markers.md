@@ -1,8 +1,8 @@
-# ADR-159: Guaranteed Verifier Verdict and Formal Phase Markers
+# ADR-161: Guaranteed Verifier Verdict and Formal Phase Markers
 
 ## Status
 
-Accepted — extends [ADR-155](./155-differential-generator-verifier-cycle.md): the differential cycle, the verdict authority, the pass-mode matrix and the structural read-only mandate are unchanged; the hard guarantee ADR-155 left as *"a possible later hardening"* is delivered for a different property — every adjudication ends in a **declared, explained verdict** (finding closure stays directive-level, by ADR-155's own reasoning). Completes [ADR-048](./048-unified-recovery-ledger.md)'s second defect for the non-pause case: a verification pass that **errors** or **ends without a verdict** is a typed resumable failure, never a rejection. [ADR-139](./139-goal-generator-verifier-cycle.md)'s verdict authority stands. Pairs with [ADR-158](./158-pause-resume-continuity-execution-tree.md) (the pause case of the same pass).
+Accepted — extends [ADR-155](./155-differential-generator-verifier-cycle.md): the differential cycle, the verdict authority, the pass-mode matrix and the structural read-only mandate are unchanged; the hard guarantee ADR-155 left as *"a possible later hardening"* is delivered for a different property — every adjudication ends in a **declared, explained verdict** (finding closure stays directive-level, by ADR-155's own reasoning). Completes [ADR-048](./048-unified-recovery-ledger.md)'s second defect for the non-pause case: a verification pass that **errors** or **ends without a verdict** is a typed resumable failure, never a rejection. [ADR-139](./139-goal-generator-verifier-cycle.md)'s verdict authority stands. Pairs with [ADR-160](./160-pause-resume-continuity-execution-tree.md) (the pause case of the same pass).
 
 ## Context
 
@@ -25,7 +25,7 @@ Forces:
 - ADR-155 rejected a Go-level gate on **finding closure** because "closed" is the verifier's own judgment and a structural gate would second-guess the verdict authority. The verdict's **existence** is a different property: it does not inspect the verdict's content, only that one was declared — so a structural gate on it does not touch the authority.
 - The executor already has the seam: `SetFinishGuard` (`core/conductor/conductor.go`) installs the pending-async guard the Conductor uses to refuse a `finish` while delegations are in flight (delegation.md, *Finish Guard Semantics*). The guard is a composition point.
 - `runGoalTurns` already has the error shape for **generator** turns: bounded retries (`goalTurnMaxErrorRetries`), then a resumable failure with the cause on `GoalState.LastError`, the goal left `active`, no anti-spin misclassification. The verifier pass has no equivalent.
-- ADR-158 makes the pass resumable from a checkpoint, which is what makes "retry the pass" cheap and exact rather than a re-run.
+- ADR-160 makes the pass resumable from a checkpoint, which is what makes "retry the pass" cheap and exact rather than a re-run.
 
 ## Decision
 
@@ -37,16 +37,16 @@ Forces:
 
 - `ErrVerificationNoVerdict` when the pass ended without a recorded verdict (step budget exhausted, model stopped, guard nudges exhausted);
 - the pass's error, wrapped with `%w`, when the pass errored (LLM/transport/budget/context);
-- the pause sentinel `agent.ErrPaused` with a nil outcome when the pass was paused (unchanged — ADR-048; the pass is resumed per ADR-158);
+- the pause sentinel `agent.ErrPaused` with a nil outcome when the pass was paused (unchanged — ADR-048; the pass is resumed per ADR-160);
 - an outcome only when the verifier **declared** one.
 
 It never returns a synthesized rejection. `GoalState.LastVerdict` therefore never holds a verdict-less `not_met`; `GoalState.LastVerdict.Reason` is always the verifier's own words.
 
 **The error branch in `runGoalTurns`.** A verifier error takes a branch that mirrors the generator-turn error branch, one level up:
 
-1. **Bounded retry of the pass** — the verification pass is retried from its checkpoint (ADR-158 §3) at most twice (a new `goalVerificationMaxErrorRetries` cap, mirroring `goalTurnMaxErrorRetries`), each retry resuming the same pass shape (attempt, mode, pass mode, escalated flag) with the same claim, never a new generator turn and never a budget re-charge.
+1. **Bounded retry of the pass** — the verification pass is retried from its checkpoint (ADR-160 §3) at most twice (a new `goalVerificationMaxErrorRetries` cap, mirroring `goalTurnMaxErrorRetries`), each retry resuming the same pass shape (attempt, mode, pass mode, escalated flag) with the same claim, never a new generator turn and never a budget re-charge.
 2. **Resumable failure** when the retries are exhausted — `ExecutionStatusFailed` carrying the typed cause on `GoalState.LastError` / `HandleResult.Err`, `task_failed_resumable`, the goal **active**. There is **no `goal_verdict`, no `not_met`, no journal entry, no verdict message in the trajectory, no remediation directive**; the auto-retry classifier sees the wrapped provider/transport chain exactly as it does for a generator-turn error.
-3. **Resume** re-enters the verification pass through the `PendingVerification` phase (ADR-158), not the generator.
+3. **Resume** re-enters the verification pass through the `PendingVerification` phase (ADR-160), not the generator.
 
 A `cancel` or shutdown during the pass keeps its current semantics: no verdict, no retry, no failure row.
 
@@ -68,15 +68,15 @@ A new persisted session event **`goal_phase`** (role `goal_phase`) marks every p
 | ----- | ------------ | ------- |
 | `derivation_started` | `deriveGoal` begins | `{}` |
 | `turn_started` | a generator turn begins (fresh or after a rejection) | `{turn, remediation: bool}` |
-| `turn_continued` | a resumed generator turn continues the interrupted one (ADR-158) | `{turn}` |
+| `turn_continued` | a resumed generator turn continues the interrupted one (ADR-160) | `{turn}` |
 | `claim_submitted` | a finished iteration's `finish` report becomes the claim | `{turn, attempt}` |
-| `verification_started` | a verification pass begins — fresh, retried (D4), or resumed (ADR-158) | `{turn, attempt, mode, pass_mode, resumed: bool}` |
+| `verification_started` | a verification pass begins — fresh, retried (D4), or resumed (ADR-160) | `{turn, attempt, mode, pass_mode, resumed: bool}` |
 | `goal_paused` | the loop pauses (cooperative pause, any phase — mid-turn, inside the gate's pass, or inside a resumed pass; every pause branch emits it) | `{turn, attempt}` — `attempt` = the run's 1-based pause-cycle ordinal (`GoalState.PauseCount`, persisted) |
 | `goal_resumed` | the loop resumes | `{turn, attempt}` — `attempt` = the run's resume-cycle ordinal (`GoalState.ResumeCount`, persisted) |
 
 Exactly one event per phase entry; **deterministic ids** (`goal-phase-{created_at}-{phase}-{turn}[-{attempt}]`) so a reload merges the live row with its persisted twin; the payload is additive. `attempt` is the 1-based ordinal of the entry within its kind — the claim's number, the pass's attempt, or (for `goal_paused`/`goal_resumed`) the pause/resume cycle ordinal: the turn counter does not move across a pause → resume → pause at the same turn, so without the cycle ordinal the second cycle's markers would carry the first cycle's ids and the id-upsert would collapse them — the id exists to merge a live marker with its own persisted twin, never two distinct entries. The cycle counters live on the persisted `GoalState`, so the ordinals keep counting across an app restart. The event is its own dedicated type (`Emitter.GoalPhase`), not a `service` phase, and is persisted through the session persister's role mapping (`backend/session/event_persister.go`) and admitted by the import whitelist (`backend/session/import_dest.go`).
 
-**Verifier turns are scoped.** The verifier pass's conductor events are emitted under `plan_step_id = goal_verification` (the unit id) with a synthetic `subagent_launch`/`subagent_complete` pair for the unit, so the frontend renders the pass as one `SubAgentBlock`-shaped **pinned block** — the verifier's steps inside it, its final text as the block's body rather than a top-level `assistant` answer. The block's id is the unit id, so a resumed pass (ADR-158) continues the same block.
+**Verifier turns are scoped.** The verifier pass's conductor events are emitted under `plan_step_id = goal_verification` (the unit id) with a synthetic `subagent_launch`/`subagent_complete` pair for the unit, so the frontend renders the pass as one `SubAgentBlock`-shaped **pinned block** — the verifier's steps inside it, its final text as the block's body rather than a top-level `assistant` answer. The block's id is the unit id, so a resumed pass (ADR-160) continues the same block.
 
 ### Spec formulations replaced by this decision
 
@@ -103,7 +103,7 @@ Exactly one event per phase entry; **deterministic ids** (`goal-phase-{created_a
 Positive:
 
 - A rejection is always the verifier's judgment; an infrastructure failure is always visible as a failure (`LastError`, `task_failed_resumable`) and never costs the user a remediation turn or a journal entry.
-- The pass retry is cheap and exact because it resumes from the checkpoint (ADR-158) — the retry does not re-derive the pass or re-delegate differently.
+- The pass retry is cheap and exact because it resumes from the checkpoint (ADR-160) — the retry does not re-derive the pass or re-delegate differently.
 - The model cannot end a verification pass silently: `finish` without a verdict is bounced with an actionable nudge, so the no-verdict path shrinks to the cases the guard cannot cover (step budget, crash).
 - A goal session reads as a timeline: pinned verdict cards (`met` included) and one-line phase markers survive collapsed work blocks and reloads; the verifier's voice is a scoped block, not an assistant answer.
 - Every verdict is explained — `met` carries the verifier's reason, which `goal_status.verification_reason` already surfaces.
@@ -130,7 +130,7 @@ Negative / accepted trade-offs:
 - [ADR-155](./155-differential-generator-verifier-cycle.md) — the differential cycle this ADR extends (its deferred hard guarantee, for the verdict's existence)
 - [ADR-139](./139-goal-generator-verifier-cycle.md) — the verdict authority and the `blocked` contract
 - [ADR-048](./048-unified-recovery-ledger.md) — the pause case of the same hole, closed there
-- [ADR-158](./158-pause-resume-continuity-execution-tree.md) — the resumable verification pass this ADR's retry and resume branches rely on
+- [ADR-160](./160-pause-resume-continuity-execution-tree.md) — the resumable verification pass this ADR's retry and resume branches rely on
 - [ADR-136](./136-wait-tools.md) — the finish guard as a gate, not a join (preserved by the composition)
 - [goal-mode.md](../domains/goal-mode.md), [delegation.md](../domains/orchestration/delegation.md), [conductor-tools.md](../contracts/conductor-tools.md), [event-catalog.md](../contracts/event-catalog.md), [rendering.md](../domains/frontend/rendering.md) — the specs whose formulations this decision replaces
 - [session-lifecycle.md](../domains/session-lifecycle.md) — the persisted-row roles (`goal_phase` joins the content roles)

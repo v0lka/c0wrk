@@ -1,4 +1,4 @@
-# ADR-158: Pause→Resume Continuity for the Execution Tree
+# ADR-160: Pause→Resume Continuity for the Execution Tree
 
 ## Status
 
@@ -14,7 +14,7 @@ Today a pause **unwinds** the execution tree and a resume **relaunches** it, the
 2. **When the step is recorded, its observation describes the mechanism.** `buildDelegateToolResult` (`core/tools/delegate.go`) renders a paused delegation as *"(paused by the user at a step boundary; its partial trajectory is checkpointed and the system resumes it automatically when the task resumes)"*; `buildExecutePlanResult` (`core/tools/execute_plan.go`) renders *"Plan execution paused by the user — … Paused steps are checkpointed; the system continues the plan automatically when the task resumes."* The mainline resume wave (`resumePausedWork` / `resumeUnits`, `core/orchestrator.go`) then appends *"## Auto-resumed subagents — … have been settled by the system"* (and the sub-delegation counterpart) to the reconstructed task message. Every one of these is a system text about pause/resume placed in front of the model.
 3. **The verification pass is not a resumable unit.** A pause inside the goal verifier checkpoints its in-flight delegates in the ledger correctly (ADR-048), but the `goal_verification` container is left `running` with an empty trajectory — the verifier's own steps are not saved — and `resumeGoalLoop` re-enters the generator: the interrupted turn runs again, a new claim is produced and a **new** verification pass starts, which may delegate different work and ignore the paused delegates. This is the behaviour the domain spec prescribes, not an accident: [goal-mode.md](../domains/goal-mode.md#independent-verification) (*"it never resumes from a checkpoint"*), the flow diagram's *"Resume re-runs verification"*, and [delegation.md](../domains/orchestration/delegation.md#durable-unit-ledger-and-resume-relaunch) (*"an isolated pass is re-derived by the loop that owns it"*).
 
-The observed failure that motivated this ADR is the third point compounding with the second: a goal task paused during its verification pass, resumed after an app restart, re-ran the generator turn, started a fresh pass whose model chose different delegations than the paused ones, and the pass's LLM call then expired under the adaptive request budget — the loop synthesized a rejection and a remediation turn that nobody had asked for (the verdict side is [ADR-159](./159-guaranteed-verifier-verdict-and-phase-markers.md)).
+The observed failure that motivated this ADR is the third point compounding with the second: a goal task paused during its verification pass, resumed after an app restart, re-ran the generator turn, started a fresh pass whose model chose different delegations than the paused ones, and the pass's LLM call then expired under the adaptive request budget — the loop synthesized a rejection and a remediation turn that nobody had asked for (the verdict side is [ADR-161](./161-guaranteed-verifier-verdict-and-phase-markers.md)).
 
 Forces at play:
 
@@ -34,7 +34,7 @@ A cooperative pause records **the whole execution tree** — every in-flight uni
 - A pause re-tripped during the wave re-checkpoints the wave (`pausedAgain`) without an LLM call; the pending step is preserved for the next resume.
 - **Reconstruction that is impossible is an explicit resumable error** (`task_failed_resumable` with the cause), never a silent fallback to the summary protocol. Legacy checkpoints written before this ADR carry no pending step; for those the wave **synthesizes** the orchestration step from the ledger specs (the `delegate`/`execute_plan` arguments are rebuildable from the unit `Spec`), so a pre-ADR paused task resumes with the same continuity.
 
-**No model-visible text about pause or resume.** The following are removed from every trajectory and every reconstructed prompt: the `## Auto-resumed subagents` and `## Auto-resumed sub-delegations` summaries, the per-run fallback note, the paused-result prose of `buildDelegateToolResult`/`buildExecutePlanResult` (§2), and the resume reference in the nudge headings (`## User follow-up on resume`, `## User follow-up provided on resume` — a user nudge remains the user's own message under a neutral heading; it is the user's words, not a system note, and stays). `session_paused`/`session_resumed` remain **UI** events; pause/resume is a control-plane fact and belongs to the control plane, the chat transcript and the phase markers of [ADR-159](./159-guaranteed-verifier-verdict-and-phase-markers.md), never to the model's context.
+**No model-visible text about pause or resume.** The following are removed from every trajectory and every reconstructed prompt: the `## Auto-resumed subagents` and `## Auto-resumed sub-delegations` summaries, the per-run fallback note, the paused-result prose of `buildDelegateToolResult`/`buildExecutePlanResult` (§2), and the resume reference in the nudge headings (`## User follow-up on resume`, `## User follow-up provided on resume` — a user nudge remains the user's own message under a neutral heading; it is the user's words, not a system note, and stays). `session_paused`/`session_resumed` remain **UI** events; pause/resume is a control-plane fact and belongs to the control plane, the chat transcript and the phase markers of [ADR-161](./161-guaranteed-verifier-verdict-and-phase-markers.md), never to the model's context.
 
 ### 2. The pending step (D2) and its encoding (D7)
 
@@ -103,7 +103,7 @@ Negative / accepted trade-offs:
 - Substitution is per-tool by construction: a tool outside the orchestration/wait set cannot be given a real result, so its pending step resolves to the neutral "interrupted, side effects possible" result — correct, but less informative than a real observation.
 - `delegate`/`execute_plan` returning `agent.ErrPaused` changes their error contract for callers that inspect results (`batch` sub-calls, the waiting tools, the finish guard); each caller must treat the sentinel as control flow, which the implementation tasks verify by test.
 - The frontend may render a relaunched delegation's `SubAgentBlock` under the same id as the pre-pause block; the implementation must keep the dedupe by id so a resume does not duplicate the card.
-- The wave summary's one genuine benefit — a human-readable note in the transcript that work was relaunched — moves out of the model's context; the UI keeps it through `work_units`/`session_resumed` and the phase markers of ADR-159.
+- The wave summary's one genuine benefit — a human-readable note in the transcript that work was relaunched — moves out of the model's context; the UI keeps it through `work_units`/`session_resumed` and the phase markers of ADR-161.
 
 ## Alternatives Considered
 
@@ -115,7 +115,7 @@ Negative / accepted trade-offs:
 ## Related
 
 - [ADR-048](./048-unified-recovery-ledger.md) — the ledger, the one-directional lifecycle and the settlement funnel this ADR extends
-- [ADR-139](./139-goal-generator-verifier-cycle.md) / [ADR-155](./155-differential-generator-verifier-cycle.md) — the verifier pass whose pause this ADR makes resumable; the verdict guarantee is [ADR-159](./159-guaranteed-verifier-verdict-and-phase-markers.md)
+- [ADR-139](./139-goal-generator-verifier-cycle.md) / [ADR-155](./155-differential-generator-verifier-cycle.md) — the verifier pass whose pause this ADR makes resumable; the verdict guarantee is [ADR-161](./161-guaranteed-verifier-verdict-and-phase-markers.md)
 - [ADR-030](./030-session-context-restore.md) — session context restore on resume (unchanged)
 - [delegation.md](../domains/orchestration/delegation.md), [session-lifecycle.md](../domains/session-lifecycle.md), [goal-mode.md](../domains/goal-mode.md), [executor.md](../domains/orchestration/executor.md) — the domain specs whose formulations this decision replaces
 - [conductor-tools.md](../contracts/conductor-tools.md), [core-fl1nt.md](../contracts/core-fl1nt.md) — the tool and engine boundaries the pending step and the `ErrPaused` sentinel cross

@@ -1,6 +1,6 @@
 package core
 
-// Goal-loop phase markers (ADR-159 D6) and the verifier's scoped block.
+// Goal-loop phase markers (ADR-161 D6) and the verifier's scoped block.
 
 import (
 	"context"
@@ -208,7 +208,7 @@ func TestRunGoalTurns_PhaseMarkers_MidTurnPause(t *testing.T) {
 // TestRunGoalTurns_PhaseMarkers_VerifierPause covers the pause marker for a
 // cooperative pause inside the verification pass: the claim and the pass
 // start are marked, then one goal_paused — and the phase marker on the goal
-// state records the interrupted pass for the resume (ADR-158 §3).
+// state records the interrupted pass for the resume (ADR-160 §3).
 func TestRunGoalTurns_PhaseMarkers_VerifierPause(t *testing.T) {
 	o := newVerificationTestOrchestrator()
 	emitter := &mockEmitter{}
@@ -244,7 +244,7 @@ func TestRunGoalTurns_PhaseMarkers_VerifierPause(t *testing.T) {
 }
 
 // TestRunGoalTurns_PhaseMarkers_VerifierErrorRetriesAreResumedPasses pins the
-// pass marker under the bounded error retry (ADR-159 §1): one
+// pass marker under the bounded error retry (ADR-161 §1): one
 // verification_started per attempt, the first fresh (resumed=false) and every
 // retry a resumed continuation of the same pass (resumed=true, attempt
 // advancing) — and no pause marker, since a failure is not a pause.
@@ -285,7 +285,7 @@ func TestRunGoalTurns_PhaseMarkers_VerifierErrorRetriesAreResumedPasses(t *testi
 // TestResumeGoalLoop_PhaseMarkers_GeneratorContinuation pins the resume
 // entry of a GENERATOR-phase resume: one goal_resumed at the re-activation
 // (the interrupted turn's number), then turn_continued for the first
-// iteration that continues the interrupted turn (ADR-158) — never a
+// iteration that continues the interrupted turn (ADR-160) — never a
 // turn_started for that first iteration.
 func TestResumeGoalLoop_PhaseMarkers_GeneratorContinuation(t *testing.T) {
 	o := newGoalTestOrchestrator()
@@ -315,7 +315,7 @@ func TestResumeGoalLoop_PhaseMarkers_GeneratorContinuation(t *testing.T) {
 }
 
 // TestResumeGoalLoop_PhaseMarkers_VerifierPhaseContinuation pins the resume
-// entry of a VERIFIER-phase resume (ADR-158 §3): goal_resumed, then one
+// entry of a VERIFIER-phase resume (ADR-160 §3): goal_resumed, then one
 // verification_started for the continued pass — resumed=true, carrying the
 // interrupted pass's shape (mode/pass_mode from the phase marker) and an
 // attempt ordinal past the gate's (Resumes+1), so it never collides with the
@@ -420,7 +420,7 @@ func TestDeriveGoal_PhaseMarker_EmittedBeforeAFastFailure(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// The verifier's scoped block (ADR-159 D6)
+// The verifier's scoped block (ADR-161 D6)
 // ---------------------------------------------------------------------------
 
 // scopedEvent is one lifecycle event with the plan-step scope its emitting
@@ -485,7 +485,7 @@ func (s *scopeRecordingEmitter) AssistantDone(content string, _, _ int) {
 }
 
 // TestRunGoalVerifierPass_EventsScopedUnderVerifierBlock runs the production
-// verifier pass end to end (ADR-159 D6): its conductor events — the tool
+// verifier pass end to end (ADR-161 D6): its conductor events — the tool
 // calls it makes, its own text — are emitted under
 // plan_step_id = goal_verification, opened and closed by exactly one
 // synthetic subagent_launch / subagent_complete pair for the unit on the ROOT

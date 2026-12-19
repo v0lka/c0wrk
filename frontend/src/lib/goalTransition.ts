@@ -69,7 +69,7 @@ export function buildGoalTransitionNotice(data: GoalStatusData): string | null {
   switch (data.status) {
     case 'met':
       // A CONFIRMED claim renders as the pinned `goal_verdict` (met) card —
-      // the verifier's own reason and evidence (ADR-159 D5). The former
+      // the verifier's own reason and evidence (ADR-161 D5). The former
       // "Goal met" status notice was a work marker by kind: it folded into
       // the collapsible turn-work block whenever the turn had later work, so
       // the outcome vanished on collapse; a second one-line notice beside
@@ -144,7 +144,7 @@ export interface GoalPhaseMarkerFields {
 
 /** The deterministic chat id of a goal-loop phase marker:
  *  `goal-phase-{created_at}-{phase}-{turn}[-{attempt}]` (the backend's
- *  documented id family, ADR-159 D6). Keyed on the goal run's identity stamp
+ *  documented id family, ADR-161 D6). Keyed on the goal run's identity stamp
  *  (turn counters and attempt ordinals both reset per run, so a second run's
  *  markers never collide with the first run's), the phase, the turn, and the
  *  optional attempt ordinal (a retried verification pass at the same turn is
@@ -154,7 +154,7 @@ export interface GoalPhaseMarkerFields {
  *  one (derivation, plain turn entries) carry no suffix; `claim_submitted`
  *  and `verification_started` carry their adjudication ordinals, and
  *  `goal_paused` / `goal_resumed` carry the goal run's pause / resume cycle
- *  ordinal (ADR-159 D6): the turn counter does not change across a
+ *  ordinal (ADR-161 D6): the turn counter does not change across a
  *  pause → resume → pause at the same turn, so without the ordinal the second
  *  cycle's rows would collide with the first's and the upsert would collapse
  *  them — the id merges a live marker with its persisted twin, never two

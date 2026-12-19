@@ -258,7 +258,7 @@ func (p *EventPersister) Persist(evt Event) {
 			}
 		}
 	case "goal_phase":
-		// A formal goal-loop phase marker (ADR-159 D6): a compact one-line
+		// A formal goal-loop phase marker (ADR-161 D6): a compact one-line
 		// timeline row (derivation_started / turn_started / turn_continued /
 		// claim_submitted / verification_started / goal_paused /
 		// goal_resumed) that must survive a restart, like goal_status. The

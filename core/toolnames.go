@@ -46,7 +46,7 @@ const (
 	ToolCancelDelegation = "cancel_delegation"
 
 	// Orchestration tools (Conductor-only). Their pending observations on
-	// resume are substituted from the wave's settled outcomes (ADR-158 §2):
+	// resume are substituted from the wave's settled outcomes (ADR-160 §2):
 	// delegate resolves its task ids against the settled delegations,
 	// execute_plan against the plan arm's per-step results.
 	ToolDelegate    = "delegate"

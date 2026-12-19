@@ -14,8 +14,8 @@ import (
 	"github.com/v0lka/fl1nt/tools"
 )
 
-// This file pins the executor side of ADR-158 §2
-// (specs/decisions/158-pause-resume-continuity-execution-tree.md): when the
+// This file pins the executor side of ADR-160 §2
+// (specs/decisions/160-pause-resume-continuity-execution-tree.md): when the
 // cooperative pause trips while a tool call is in flight — observed by the
 // watchdog tick, or reported by the tool itself as agent.ErrPaused — the
 // checkpoint's last step is the interrupted call itself, marked Pending, so
@@ -101,7 +101,7 @@ func TestExecutor_Run_PauseMidToolCall_RecordsPendingStep(t *testing.T) {
 
 // TestExecutor_Run_ToolReportedPause_RecordsPendingStep: a tool that itself
 // returns agent.ErrPaused (an orchestration tool whose sub-results paused —
-// delegate/execute_plan, ADR-158 §2) takes the same pause path with no pause
+// delegate/execute_plan, ADR-160 §2) takes the same pause path with no pause
 // checker installed: the call is checkpointed as a pending step and the run
 // ends with ErrPaused, never with the sentinel rendered as a result.
 func TestExecutor_Run_ToolReportedPause_RecordsPendingStep(t *testing.T) {

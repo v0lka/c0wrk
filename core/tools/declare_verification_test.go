@@ -39,7 +39,7 @@ func TestDeclareVerification_NameAndSchema(t *testing.T) {
 			t.Errorf("schema missing %q", want)
 		}
 	}
-	// The reason mandate is stated for EVERY verdict kind (ADR-159), both in
+	// The reason mandate is stated for EVERY verdict kind (ADR-161), both in
 	// the schema and in the tool description the verifier reads.
 	if !strings.Contains(s, "REQUIRED for every verdict kind") {
 		t.Errorf("schema must state the every-kind reason mandate, got %s", s)
@@ -175,7 +175,7 @@ func TestDeclareVerification_BlockedWithoutReasonRejected(t *testing.T) {
 	}
 }
 
-// TestDeclareVerification_ReasonRequiredForEveryVerdictKind pins ADR-159's
+// TestDeclareVerification_ReasonRequiredForEveryVerdictKind pins ADR-161's
 // reason mandate for the two kinds that could previously go unexplained — a
 // confirmed verdict and a plain rejection: an empty or whitespace reason is an
 // invalid_call for both (findings or evidence beside it change nothing), the

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — supersedes Decision 1 of [ADR-019](./019-goal-mode.md) (the self-agent + evidence-mandate primary verdict; ADR-019's Decisions 2–6 survive) and amends the calibration of [ADR-086](./086-goal-mode-suggestion.md); superseded in part by [ADR-155](./155-differential-generator-verifier-cycle.md) (the repeat-verification method and the rejection feedback channel; the verdict-authority, finish-terminal, isolation, and read-only invariants survive, strengthened); extended by [ADR-159](./159-guaranteed-verifier-verdict-and-phase-markers.md) (every adjudication ends in a declared, explained verdict — a pass that errors or ends without one is a typed resumable failure, never a rejection)
+Accepted — supersedes Decision 1 of [ADR-019](./019-goal-mode.md) (the self-agent + evidence-mandate primary verdict; ADR-019's Decisions 2–6 survive) and amends the calibration of [ADR-086](./086-goal-mode-suggestion.md); superseded in part by [ADR-155](./155-differential-generator-verifier-cycle.md) (the repeat-verification method and the rejection feedback channel; the verdict-authority, finish-terminal, isolation, and read-only invariants survive, strengthened); extended by [ADR-161](./161-guaranteed-verifier-verdict-and-phase-markers.md) (every adjudication ends in a declared, explained verdict — a pass that errors or ends without one is a typed resumable failure, never a rejection)
 
 ## Context
 
@@ -93,7 +93,7 @@ Negative / accepted trade-offs:
 
 ## Historical Note
 
-2026-12-18 — Extended by [ADR-159](./159-guaranteed-verifier-verdict-and-phase-markers.md):
+2026-12-18 — Extended by [ADR-161](./161-guaranteed-verifier-verdict-and-phase-markers.md):
 
-- Decision 5's `declare_verification` validation (`blocked` requires a non-empty reason; evidence entries must be complete): ADR-159 makes `reason` mandatory for EVERY verdict kind — a confirmed (`met`) verdict is explained too.
+- Decision 5's `declare_verification` validation (`blocked` requires a non-empty reason; evidence entries must be complete): ADR-161 makes `reason` mandatory for EVERY verdict kind — a confirmed (`met`) verdict is explained too.
 - Decision 5's verdict set gains no new verdict: a verification pass that **errors** or **ends without a declaration** is a typed resumable failure (`ErrVerificationNoVerdict` / the wrapped pass error), retried from its checkpoint (≤ 2) by the gate and never converted into a `not_met` — the authority of Decision 1's "single verdict authority" is thereby closed: `not_met` means exactly one thing, the verifier judged the claim and rejected it. A no-verdict `finish` inside the pass is bounced by a finish guard composed with the Conductor's pending-async join guard (`ConductorConfig.FinishGuard`).

@@ -180,7 +180,7 @@ type ConductorConfig struct {
 	// then this predicate, and the first non-nil error becomes the nudge step
 	// the Executor injects before retrying. The composition point exists so a
 	// host can add a run-specific finish precondition (the goal verifier's
-	// no-verdict gate, ADR-159) without replacing the join guard or racing a
+	// no-verdict gate, ADR-161) without replacing the join guard or racing a
 	// second SetFinishGuard call — the Executor holds exactly one guard. nil
 	// (default) leaves the guard exactly as before: the join check alone.
 	FinishGuard func(ctx context.Context) error

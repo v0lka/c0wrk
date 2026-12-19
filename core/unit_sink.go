@@ -120,7 +120,7 @@ func (s *unitSink) begin(parentID string, spec tools.DelegationSpec) {
 }
 
 // checkpointPass writes the verification pass's OWN trajectory as the
-// goal_verification container's resume checkpoint (ADR-158 §3): the partial
+// goal_verification container's resume checkpoint (ADR-160 §3): the partial
 // ReAct steps of the paused verifier run, read back by the resumed pass to
 // seed its Conductor. Best-effort like every sink write.
 func (s *unitSink) checkpointPass(steps []agent.Step) {
@@ -137,11 +137,11 @@ func (s *unitSink) checkpointPass(steps []agent.Step) {
 // cooperative pause, an errored pass, or one that ended without a declaration
 // (the phase marker on the goal state names the pass; this row makes the
 // interruption durable in the ledger, and the gate's bounded retry or a later
-// resume continues it — ADR-158 §3, ADR-159 §1) — and `completed` only when
+// resume continues it — ADR-160 §3, ADR-161 §1) — and `completed` only when
 // the pass ended with a DECLARED verdict. The container is a grouping record —
 // never relaunched by any funnel — so the status is the ledger's account of
 // the pass, not work to resume. See
-// specs/decisions/158-pause-resume-continuity-execution-tree.md.
+// specs/decisions/160-pause-resume-continuity-execution-tree.md.
 func (s *unitSink) settlePass(status units.UnitStatus) {
 	if s == nil {
 		return

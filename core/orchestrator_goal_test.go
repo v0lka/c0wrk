@@ -702,7 +702,7 @@ func TestRunGoalTurns_RejectionFindingsThreadThrough(t *testing.T) {
 
 	// (3) The goal_verdict payload carries the findings array and the
 	// checklist text — and the adjudication is journaled for EVERY verdict
-	// (ADR-159 D5): the rejection first, then the `met` card for the
+	// (ADR-161 D5): the rejection first, then the `met` card for the
 	// confirmed second claim (same payload shape, same deterministic id
 	// family — the pinned "met" card replaces the former status notice).
 	if len(emitter.verdicts) != 2 {

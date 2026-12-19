@@ -262,7 +262,7 @@ describe('ChatMessageRenderer sticky user turns', () => {
     expect(block.contains(panel!)).toBe(false)
   })
 
-  it('pins the goal timeline outside the work blocks — the met verdict card survives the collapsed block (ADR-159 D5/D6)', () => {
+  it('pins the goal timeline outside the work blocks — the met verdict card survives the collapsed block (ADR-161 D5/D6)', () => {
     // A complete met run: derivation marker → generator work → claim /
     // verification markers → the verifier's own block → the met verdict card
     // → the answer. The turn is settled, so both work blocks are collapsed:
@@ -304,7 +304,7 @@ describe('ChatMessageRenderer sticky user turns', () => {
     // …while the whole timeline reads OUTSIDE the blocks, in stream order.
     // (The verifier block keeps the standard SubAgentBlock header —
     // "Delegated: goal_verification", its launch description as the tooltip —
-    // the ADR-159 contract is the pinned block SHAPE, not a custom header.)
+    // the ADR-161 contract is the pinned block SHAPE, not a custom header.)
     const text = turn.textContent ?? ''
     let cursor = -1
     for (const needle of [

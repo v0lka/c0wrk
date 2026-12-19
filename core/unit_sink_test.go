@@ -306,7 +306,7 @@ func TestDefaultGoalVerifier_PersistsUnitsWithVerifierParent(t *testing.T) {
 		},
 		// Subagent del_1's only LLM call: finish.
 		executorFinishResponse("clean"),
-		// Verifier turn 2: the verdict (ADR-159 — a pass cannot finish without
+		// Verifier turn 2: the verdict (ADR-161 — a pass cannot finish without
 		// one; the declaring executor routes it to the real tool), then the
 		// accepted finish.
 		verifierConfirmDeclaration("v1"),
@@ -377,7 +377,7 @@ func TestDefaultGoalVerifier_PersistsUnitsWithVerifierParent(t *testing.T) {
 // sink, so RunConductor keeps its previous wiring and nothing breaks.
 func TestDefaultGoalVerifier_NoSinkWithoutTaskID(t *testing.T) {
 	caller := &mockLLMCaller{responses: []*llm.ChatResponse{
-		// A pass cannot finish without a verdict (ADR-159): declare, then finish.
+		// A pass cannot finish without a verdict (ADR-161): declare, then finish.
 		verifierConfirmDeclaration("v1"),
 		executorFinishResponse("done"),
 	}}

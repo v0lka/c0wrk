@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — superseded in part by [ADR-158](158-pause-resume-continuity-execution-tree.md)
+Accepted — superseded in part by [ADR-160](160-pause-resume-continuity-execution-tree.md)
 §3 (the verifier-pause recovery of "One settlement funnel on Resume": an
 isolated pass is no longer *"re-derived by the loop that owns it"* and
 `resumeGoalLoop` no longer *"re-runs verification"* — the paused pass is
@@ -322,7 +322,7 @@ settlement funnel and the read snapshot.
 
 2026-12-18: the verifier-pause recovery this ADR introduced (a pause inside
 the verification pass is a pause, never a rejection) moved to
-[ADR-158](158-pause-resume-continuity-execution-tree.md) §3 — the successor
+[ADR-160](160-pause-resume-continuity-execution-tree.md) §3 — the successor
 location of the behavior the Status line names as superseded. Its
 identifiers: the paused pass's trajectory is the `goal_verification`
 container's checkpoint (`unitSink.checkpointPass` + a `paused` settle), the

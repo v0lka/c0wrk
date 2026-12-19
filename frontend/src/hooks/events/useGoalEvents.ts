@@ -11,7 +11,7 @@
 //    dedicated routing is what makes the live subscription reliably reach the
 //    goal store — the previous `service`-piggybacking lost turn telemetry in
 //    transit, leaving the turn badge stuck at the seeded value.
-//  - goal_phase (ADR-159 D6) is the loop's transition log: one persistent
+//  - goal_phase (ADR-161 D6) is the loop's transition log: one persistent
 //    marker row per phase entry, rendered pinned outside the work blocks.
 //
 // Six subscriptions => six cleanups:

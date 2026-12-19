@@ -134,7 +134,7 @@ export function handleGoalVerdictEvent(sessionId: string, data: GoalVerdictData)
   )
 }
 
-/** Render a goal-loop phase-entry marker in the chat stream (ADR-159 D6).
+/** Render a goal-loop phase-entry marker in the chat stream (ADR-161 D6).
  *
  *  The marker is a persistent timeline row (the persister stores it with role
  *  `goal_phase`), not store state: `derivation_started` → `turn_started` →

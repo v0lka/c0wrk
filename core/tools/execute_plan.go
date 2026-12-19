@@ -87,7 +87,7 @@ func (t *ExecutePlanTool) Execute(ctx context.Context, raw json.RawMessage) (sdk
 	res, pausedErr := buildExecutePlanResult(results)
 	if pausedErr != nil {
 		// A paused step anywhere in the run makes the call return the pause
-		// sentinel before any other outcome is considered (ADR-158 §2): the
+		// sentinel before any other outcome is considered (ADR-160 §2): the
 		// sentinel is control flow for the executor's pause path, never an
 		// observation, so the paused run's per-step report is produced only
 		// when the call completes.
@@ -114,7 +114,7 @@ type executePlanInput struct {
 
 // buildExecutePlanResult renders the per-step report of an execute_plan run.
 // A run with any paused step returns agent.ErrPaused instead of a result
-// (ADR-158 §2): the interrupted call is checkpointed as a pending step and
+// (ADR-160 §2): the interrupted call is checkpointed as a pending step and
 // its observation is substituted on resume with the plan arm's real result
 // over the relaunched steps (steps completed before the pause are not re-run),
 // so no text about the pause ever reaches the model. The per-step status is

@@ -114,7 +114,7 @@ export type DisplayItem =
       evidence?: readonly GoalEvidence[]
     }
   | {
-      /** One goal-loop phase-entry marker (ADR-159 D6) — a compact one-line
+      /** One goal-loop phase-entry marker (ADR-161 D6) — a compact one-line
        *  timeline row. PINNED like the verdict card: `splitTurnWork` keeps
        *  every goal_phase / goal_verdict item outside the collapsible work
        *  blocks, in stream order, so the goal's timeline reads the same

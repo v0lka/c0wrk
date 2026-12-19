@@ -388,7 +388,7 @@ type conductorDeps struct {
 	resumeSteps []agent.Step
 
 	// resumeSettled: the resume wave's by-id view of the units it settled or
-	// replayed (ADR-158 §2), seeded into this run's delegation registry as
+	// replayed (ADR-160 §2), seeded into this run's delegation registry as
 	// already-terminal entries (tools.SeedSettledDelegations) so a wait on a
 	// pre-pause delegation id resolves instead of "unknown delegation id".
 	// nil/empty = nothing to seed (fresh start).
@@ -455,7 +455,7 @@ type conductorDeps struct {
 	// finishGuard, when non-nil, is a host finish predicate COMPOSED with the
 	// engine Conductor's pending-async guard (conductor.ConductorConfig.
 	// FinishGuard — the join check first, this one after it). The goal
-	// verifier's pass installs its no-verdict gate here (ADR-159 §1): finish
+	// verifier's pass installs its no-verdict gate here (ADR-161 §1): finish
 	// is accepted only once the pass holds a declared verdict. nil = the join
 	// guard alone (every other run). Main executor only — a subagent's finish
 	// is not a verdict and never consults it.
@@ -1626,7 +1626,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 		// interrupted delegate/wait call — gets its real observation from the
 		// children the resume wave settled before this launch (published on
 		// the wave context under this unit's id), so the relaunched parent
-		// continues PAST the call instead of re-deciding it (ADR-158 §2). An
+		// continues PAST the call instead of re-deciding it (ADR-160 §2). An
 		// ordinary conductor relaunch carries no pending step (no-op).
 		isUntrusted := func(name string) bool {
 			return l.deps.toolRegistry != nil && l.deps.toolRegistry.IsToolUntrusted(name)
@@ -2663,7 +2663,7 @@ func RunConductor(
 
 	registry := tools.NewDelegationRegistry()
 	// Seed the resume wave's settled units (conductorDeps.resumeSettled,
-	// ADR-158 §2); a re-delegation of such an id is still refused by the
+	// ADR-160 §2); a re-delegation of such an id is still refused by the
 	// delegate duplicate guard (validateDelegationTasks lets replayable ids
 	// reach it).
 	tools.SeedSettledDelegations(registry, deps.resumeSettled)
@@ -2836,7 +2836,7 @@ func RunConductor(
 	// A paused result carries the executor's PENDING tail, appended after
 	// its last loop-top Sync — so the holder (and the flush below) would
 	// persist a trajectory without it and a production Resume would reload a
-	// checkpoint missing the model's interrupted decision (ADR-158 §2). Sync
+	// checkpoint missing the model's interrupted decision (ADR-160 §2). Sync
 	// it at this single funnel (both executor arms); length-guarded because
 	// the holder is length-monotonic. See session-lifecycle.md ("Task
 	// Resumption", composite store).
@@ -2847,11 +2847,11 @@ func RunConductor(
 	// the checkpoint synchronously (the last Sync is likeliest dropped).
 	trajStore.Flush()
 	// An ISOLATED run's partial trajectory is its container's resume
-	// checkpoint (ADR-158 §3). The executor returns NO result when its LLM
+	// checkpoint (ADR-160 §3). The executor returns NO result when its LLM
 	// call errors (or the context is cancelled), so the steps it completed
 	// before the failure live only in the holder — mirror them into the
 	// container here, or the goal verifier's bounded retry and a later resume
-	// would continue an errored pass from nothing (ADR-159 §1). A run that
+	// would continue an errored pass from nothing (ADR-161 §1). A run that
 	// returned its steps (a verdict, a step-budget exit, a cooperative pause)
 	// is checkpointed by the pass itself and is left alone.
 	if deps.unitSink != nil && (result == nil || len(result.Steps) == 0) {

@@ -6,7 +6,7 @@ package core
 //     [user:request, failed] shape dropFailedExchangeTail matches;
 //   - [2]/[4-goal] a resumed goal task still resolves its image content
 //     blocks from the conversation history; the wave's outcome reaches the
-//     goal turn only through the SUBSTITUTED pending step (ADR-158 §2), and
+//     goal turn only through the SUBSTITUTED pending step (ADR-160 §2), and
 //     nothing leaks into HandleResult.Output;
 //   - [3]/[4-plan] the substituted execute_plan report lists a step that was
 //     already successful before the wave as completed by its EARLIER result —
@@ -154,7 +154,7 @@ func (r *goalTurnVisionRecorder) seeded() [][]agent.Step {
 // TestResumeWave_GoalLoopVisionBlocksWithSubstitutedStep verifies finding [4]
 // (goal-loop half): a vision-bearing goal task that pauses with a paused
 // delegate resumes through the wave — whose outcome is substituted into the
-// checkpoint's pending delegate step (ADR-158 §2) — and the resumed goal
+// checkpoint's pending delegate step (ADR-160 §2) — and the resumed goal
 // turns still receive the image content blocks from the conversation history
 // (the bare original request as the message), with nothing leaking into
 // HandleResult.Output.

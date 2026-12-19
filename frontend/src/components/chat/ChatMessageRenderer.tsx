@@ -273,7 +273,7 @@ export function ChatMessageRenderer({
                    * rows (goal_phase markers, goal_verdict cards) — render
                    * OUTSIDE the work block: their status chips and verdict
                    * outcomes must survive a collapse of the work block (the
-                   * plan-panel contract; ADR-159 D5/D6). */}
+                   * plan-panel contract; ADR-161 D5/D6). */}
                   {seg.pinned.map((item) => renderItem(item, false, bookmarkable))}
                   {/* An empty LAST segment (steps ran with no observable
                    * work after them) keeps the stream/tail flat — no empty

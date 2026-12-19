@@ -1,8 +1,8 @@
 package core
 
 // Verifier-pass resume continuity — the pause case of the goal loop's
-// verification gate (ADR-158 §3,
-// specs/decisions/158-pause-resume-continuity-execution-tree.md).
+// verification gate (ADR-160 §3,
+// specs/decisions/160-pause-resume-continuity-execution-tree.md).
 //
 // A cooperative pause that trips inside the independent verifier's isolated
 // pass leaves the generator turn FINISHED (its claim exists on the goal
@@ -55,7 +55,7 @@ import (
 )
 
 // resumeGoalVerification continues an interrupted verification pass on resume
-// (ADR-158 §3), under the same bounded error retry as the gate (ADR-159 §1):
+// (ADR-160 §3), under the same bounded error retry as the gate (ADR-161 §1):
 // an attempt that errors — or ends without a verdict — is retried from the
 // checkpoint it wrote, at most goalVerificationMaxErrorRetries times. It
 // returns the settled HandleResult when the pass reached a verdict, paused
@@ -101,7 +101,7 @@ func (o *Orchestrator) resumeGoalVerification(
 			phase.Resumes++
 		}
 		attempt++
-		// Phase marker (ADR-159 D6): one per pass entry of the resumed
+		// Phase marker (ADR-161 D6): one per pass entry of the resumed
 		// adjudication — the continued pass and each bounded retry of it,
 		// resumed=true. The pass attempt ordinal is Resumes+1: the gate's
 		// fresh pass and its retries already took 1..Resumes before the
@@ -118,7 +118,7 @@ func (o *Orchestrator) resumeGoalVerification(
 		// Paused again inside the resumed pass: a fresh container checkpoint
 		// (written by the pass), the phase retained with the incremented
 		// Resumes, no verdict, no generator turn — and the goal_paused phase
-		// marker (ADR-159 D6: exactly one per phase entry; the resumed pass
+		// marker (ADR-161 D6: exactly one per phase entry; the resumed pass
 		// emitted its verification_started marker, so this is the entry that
 		// follows it), through the shared emission site like every other pause.
 		o.logInfo("goal_loop: resumed verification pass paused again (goal stays active)", "turn", phase.Turn, "resumes", phase.Resumes)
@@ -140,7 +140,7 @@ func (o *Orchestrator) resumeGoalVerification(
 		// Retries exhausted (or an impossible reconstruction of the
 		// interrupted tree, which the same bounded ladder surfaces): the
 		// resumable failure — ExecutionStatusFailed carrying the typed cause
-		// on gs.LastError / HandleResult.Err, the goal active (ADR-159 §1).
+		// on gs.LastError / HandleResult.Err, the goal active (ADR-161 §1).
 		gs.LastError = verr.Error()
 		gs.LastErrorTyped = verr
 		o.logWarn("goal_loop: resuming the verification pass failed past its bounded retry — leaving the goal resumable",
@@ -192,7 +192,7 @@ func (o *Orchestrator) resumeGoalVerification(
 // Conductor must be seeded with plus the isolated wave's by-id view of its
 // settled units (seeded into that Conductor's registry, see
 // conductorDeps.resumeSettled — a wait on a pre-pause verifier delegation id
-// resolves the same way as on the mainline) (ADR-158 §3):
+// resolves the same way as on the mainline) (ADR-160 §3):
 //
 //   - the goal_verification container's checkpoint is the pass's own
 //     trajectory (verifierPassCheckpoint);

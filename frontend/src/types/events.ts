@@ -614,7 +614,7 @@ export interface GoalStatusData {
    *  resumable-blocked. "off" = `goal_loop.verification: off`; "no_verifier" =
    *  the defensive nil-seam path — met on the report's word like "off", never
    *  a confirmation that did not happen. Neither verifier-less marker has a
-   *  verdict card, so the "Goal met" status notice stays for them, ADR-159
+   *  verdict card, so the "Goal met" status notice stays for them, ADR-161
    *  D5). Absent when no verification ran. */
   readonly verification?: string
   /** The independent verifier's reason for confirming the goal (present only
@@ -677,7 +677,7 @@ export interface GoalVerdictData {
 
 /** The `phase` values of the `goal_phase` event — one marker per phase ENTRY
  *  of the goal loop, emitted by the backend at the loop's own transition
- *  points (ADR-159 D6) and never synthesized by the frontend. */
+ *  points (ADR-161 D6) and never synthesized by the frontend. */
 export type GoalPhaseName =
   | 'derivation_started'
   | 'turn_started'

@@ -99,7 +99,7 @@ describe('GoalVerdictBlock', () => {
     expect(text).toContain('contradictory criteria')
   })
 
-  it('renders the met verdict (ADR-159 D5) with the success tone, its own glyph and the verifier\u2019s reason', () => {
+  it('renders the met verdict (ADR-161 D5) with the success tone, its own glyph and the verifier\u2019s reason', () => {
     // A confirmed claim is a verdict card too — the loop ends on met, so this
     // card is the confirmation's only reader-facing surface (no status notice).
     render(makeItem({

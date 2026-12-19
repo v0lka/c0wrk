@@ -12,8 +12,8 @@ import (
 	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
-// Pending-step substitution (ADR-158 §2, specs/decisions/
-// 158-pause-resume-continuity-execution-tree.md). A cooperative pause that
+// Pending-step substitution (ADR-160 §2, specs/decisions/
+// 160-pause-resume-continuity-execution-tree.md). A cooperative pause that
 // trips while a tool call is in flight checkpoints the call as a pending step
 // (memory.Step.Pending — thought, reasoning and action preserved, no
 // observation). On resume the system-driven wave settles the interrupted
@@ -54,7 +54,7 @@ type SettledByID map[string]SettledDelegation
 // observation cannot be rebuilt from the settled outcomes — the call names
 // an id that has no settled unit, its input is unparseable, or the plan arm
 // produced nothing to report. The host surfaces it as an explicit resumable
-// failure (ADR-158 §1: "reconstruction that is impossible is an explicit
+// failure (ADR-160 §1: "reconstruction that is impossible is an explicit
 // resumable error"), never as a silent fallback to a placeholder or a
 // summary.
 var ErrPendingReconstruction = errors.New("pending step reconstruction failed")
@@ -71,11 +71,11 @@ func IsSubstitutedCall(name string) bool {
 // IsWaitCall reports whether a pending call is a pure wait over live
 // registry state — `wait_for_one` / `wait_for_all`, re-executed on resume
 // against a registry seeded with the settled delegations, never substituted
-// (ADR-158 §2). The plain wall-clock `wait` is NOT a wait call: a timer is
+// (ADR-160 §2). The plain wall-clock `wait` is NOT a wait call: a timer is
 // no function of registry state, and re-running it would re-pay its full
 // duration (≤ 600 s) inside Resume, before the first LLM call and
 // unobservable to the pause — it resolves to the neutral interrupted result
-// like any other tool (ADR-158 §2 table, `wait` row).
+// like any other tool (ADR-160 §2 table, `wait` row).
 func IsWaitCall(name string) bool {
 	switch name {
 	case "wait_for_one", "wait_for_all":
@@ -195,7 +195,7 @@ func SubstituteWaitCall(ctx context.Context, name string, input json.RawMessage,
 // host that seeds a registry from a resume wave's by-id view calls it (the
 // pending wait call's re-execution, a resumed Conductor's own registry):
 // a pre-pause async delegation the model later waits on is never an
-// "unknown delegation id" (ADR-158 §2; delegation.md, "Waiting for async
+// "unknown delegation id" (ADR-160 §2; delegation.md, "Waiting for async
 // delegations"). Register, never RegisterTask: the spec sink must not fire —
 // the durable ledger already holds these units. A failed unit without an
 // error value keeps the status "failed" through errSettledWithoutError; a

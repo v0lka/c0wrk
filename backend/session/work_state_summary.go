@@ -141,7 +141,7 @@ func lastAssistantDigest(steps []agent.Step) string {
 // recentToolResultLines renders one header line per tool result for the most
 // recent workStateToolResultCount steps that carry a tool action, oldest
 // first. Failed calls carry an [error] marker so the model does not mistake
-// them for completed work. A PENDING step (an interrupted call, ADR-158 §2)
+// them for completed work. A PENDING step (an interrupted call, ADR-160 §2)
 // is skipped: the digest is built from the raw checkpoint before
 // Orchestrator.Resume substitutes the call's real observation, so listing it
 // as "(no recorded result)" would contradict the seeded trajectory the model

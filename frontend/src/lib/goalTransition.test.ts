@@ -69,7 +69,7 @@ describe('buildGoalTransitionNotice', () => {
   })
 
   it('returns null for a CONFIRMED met snapshot — the pinned verdict card replaces the "Goal met" notice', () => {
-    // ADR-159 D5: the confirmation is the goal_verdict (met) card; a status
+    // ADR-161 D5: the confirmation is the goal_verdict (met) card; a status
     // notice beside it would only duplicate the outcome (and, as a work
     // marker by kind, used to vanish inside the collapsed turn block).
     expect(buildGoalTransitionNotice(status({ verification: 'confirmed' }))).toBeNull()
@@ -158,7 +158,7 @@ describe('goalStatusToActiveGoal', () => {
   })
 })
 
-describe('goalPhaseMarkerId / goalPhaseLabel (goal_phase markers, ADR-159 D6)', () => {
+describe('goalPhaseMarkerId / goalPhaseLabel (goal_phase markers, ADR-161 D6)', () => {
   it('builds the backend-documented id family: goal-phase-{created_at}-{phase}-{turn}[-{attempt}]', () => {
     expect(goalPhaseMarkerId({ phase: 'derivation_started', turn: 0, created_at: 1724073600000 }))
       .toBe('goal-phase-1724073600000-derivation_started-0')
@@ -175,7 +175,7 @@ describe('goalPhaseMarkerId / goalPhaseLabel (goal_phase markers, ADR-159 D6)', 
     expect(goalPhaseMarkerId({ phase: 'goal_paused', turn: 3, attempt: -1, created_at: 1724073600000 }))
       .toBe('goal-phase-1724073600000-goal_paused-3')
     expect(goalPhaseMarkerId({ phase: 'goal_resumed', turn: 3 })).toBe('goal-phase-legacy-goal_resumed-3')
-    // ADR-159 D6: pause / resume carry their cycle ordinal as `attempt`, so
+    // ADR-161 D6: pause / resume carry their cycle ordinal as `attempt`, so
     // a second pause → resume cycle at the SAME turn is a distinct entry —
     // the backend's counters (GoalState.PauseCount / ResumeCount) keep
     // counting across an app restart, so the ids never collide with the

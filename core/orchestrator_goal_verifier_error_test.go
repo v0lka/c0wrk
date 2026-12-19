@@ -1,6 +1,6 @@
 package core
 
-// The verification gate's error branch (ADR-159 §1): a verification pass
+// The verification gate's error branch (ADR-161 §1): a verification pass
 // that ERRORS or ends WITHOUT a verdict judged nothing, so the gate retries
 // the pass (bounded, from its checkpoint) and then halts as a resumable
 // failure — never a not_met, never a journal entry, never a remediation
@@ -31,7 +31,7 @@ type verdictCountingEmitter struct {
 
 func (m *verdictCountingEmitter) GoalVerdict(_ map[string]any) { m.verdicts++ }
 
-// verifierErrorCases are the two typed shapes a failed pass reports (ADR-159
+// verifierErrorCases are the two typed shapes a failed pass reports (ADR-161
 // §1): its own error wrapped, and the no-verdict sentinel (the step budget ran
 // out or the guard bounced every finish).
 var verifierErrorCases = []struct {
@@ -371,7 +371,7 @@ func TestResumeGoalLoop_VerifierPhase_PassError_RetryRecovers(t *testing.T) {
 // the next attempt — the same defaultGoalVerifier, now with the phase marker
 // on the goal state — is the SAME pass continued from that checkpoint (its
 // Conductor is seeded with the interrupted trajectory, exactly as a resumed
-// pass is, ADR-158 §3), never a fresh re-derivation.
+// pass is, ADR-160 §3), never a fresh re-derivation.
 func TestDefaultGoalVerifier_RetryResumesTheErroredPassFromItsCheckpoint(t *testing.T) {
 	const taskID = "task-goal-verifier-retry-checkpoint"
 	cause := errors.New("adaptive budget expired")

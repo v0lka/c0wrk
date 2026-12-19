@@ -24,7 +24,7 @@ Anti-example: not for mid-task checks (run them directly); never confirm without
 // verdict (a plain reject carries both false) and Reason is non-empty for
 // EVERY kind — the tool enforces both before an outcome ever reaches the
 // sink. An outcome is therefore always an explained judgment: a pass that
-// produced none is a typed error (ADR-159), never a verdict.
+// produced none is a typed error (ADR-161), never a verdict.
 type VerificationOutcome struct {
 	Confirmed  bool                `json:"confirmed"`
 	Blocked    bool                `json:"blocked"`
@@ -136,7 +136,7 @@ func (t *DeclareVerificationTool) Execute(ctx context.Context, input json.RawMes
 		return sdktools.InvalidCallResult("validation error: confirmed and blocked are mutually exclusive — confirmed=true asserts the condition holds, blocked=true asserts the goal is unachievable as formulated. Pick exactly one verdict and call declare_verification again."), nil
 	}
 
-	// Reason mandate (specs/domains/goal-mode.md, ADR-159): EVERY verdict kind
+	// Reason mandate (specs/domains/goal-mode.md, ADR-161): EVERY verdict kind
 	// requires a non-empty reason — a confirmed verdict names what was verified
 	// and why it holds, a plain rejection what failed or remains unconfirmed, a
 	// blocked verdict what makes the goal unachievable (and what would unblock

@@ -1,7 +1,7 @@
 package core
 
-// Pending-step substitution tests (ADR-158 §1–§2,
-// specs/decisions/158-pause-resume-continuity-execution-tree.md): the resume
+// Pending-step substitution tests (ADR-160 §1–§2,
+// specs/decisions/160-pause-resume-continuity-execution-tree.md): the resume
 // wave settles the paused work before the first LLM call and the checkpoint's
 // pending step receives that outcome as its real observation — before the
 // trajectory is seeded into the context manager and before it is persisted.
@@ -94,7 +94,7 @@ func TestResumePending_LegacyCompletedStepConvertedInPlace(t *testing.T) {
 	o, _, rec, store := newFunnelOrchestrator(t, caller)
 	bb := pausedDelegateBB(t, "task-legacy-inplace", store)
 
-	// The pre-ADR-158 delegate result for a paused unit: a normal (non-error)
+	// The pre-ADR-160 delegate result for a paused unit: a normal (non-error)
 	// result whose only content described the mechanism.
 	legacyProse := "## Delegations paused\n\n- del_1 (paused by the user at a step boundary; its partial trajectory is checkpointed and the system resumes it automatically when the task resumes)\n\n"
 	resumeSteps := []agent.Step{{

@@ -1006,7 +1006,7 @@ func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, rout
 	// AUTO-RESUME WAVE (system-driven, no LLM — see resumePausedWork): settles
 	// everything paused before the first LLM call and returns the outcomes by
 	// id; the checkpoint's pending step receives them as its real observation
-	// (ADR-158 §1–§2, orchestrator_pending.go).
+	// (ADR-160 §1–§2, orchestrator_pending.go).
 	unitsToSettle := o.resumeUnitsForBlackboard(bb)
 	resumeSteps, pending, hasPending := o.preparePendingSteps(resumeSteps, unitsToSettle, bb)
 	pendingTool := ""
@@ -1019,7 +1019,7 @@ func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, rout
 		// task that has nothing to reconstruct — subagent failures surface in
 		// their results. A pending step whose units the wave could not settle is
 		// the explicit case: substitution below fails with a resumable error
-		// instead of degrading to a placeholder (ADR-158 §1).
+		// instead of degrading to a placeholder (ADR-160 §1).
 		o.logWarn("resume_task: auto-resume wave failed", "error", err)
 	}
 	if wave.pausedAgain {
@@ -1065,7 +1065,7 @@ func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, rout
 	if goalState != nil && !goalState.Status.IsTerminal() {
 		o.logInfo("resume_task: resuming goal loop", "status", goalState.Status, "turn", goalState.TurnCount)
 		// The wave's outcomes ride in the SUBSTITUTED pending step (seeded
-		// below), never as a message annotation (ADR-158 §1); its settled
+		// below), never as a message annotation (ADR-160 §1); its settled
 		// units also seed the resumed turns' registries.
 		goalMessage := bb.GetOriginalRequest()
 		return o.resumeGoalLoop(ctx, goalMessage, bb, availableTools, plansDir, routing, goalState, resumeSteps, nudge, forceCompactionStrategy, withResumeSettled(wave.settled))
@@ -1113,7 +1113,7 @@ func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, rout
 
 	// Task message: the original request plus, when present, the user's own
 	// nudge under a neutral heading — the user's words, never a system note
-	// about the resume (ADR-158 §1). Stored history keeps the clean original
+	// about the resume (ADR-160 §1). Stored history keeps the clean original
 	// (assistant side only); the wave's outcomes live in the substituted
 	// pending step (see substitutePendingSteps), not here.
 	taskMessage := bb.GetOriginalRequest()
@@ -1215,7 +1215,7 @@ func (o *Orchestrator) rerouteResumedTask(ctx context.Context, bb conductor.Blac
 // report); pausedAgain = the pause signal re-tripped mid-wave, which
 // re-checkpoints the in-flight units and preserves the pending step for the
 // next resume. No summary text: the outcomes reach the model only through the
-// substituted pending step (ADR-158 §1–§2).
+// substituted pending step (ADR-160 §1–§2).
 type resumeWaveOutcome struct {
 	settled     tools.SettledByID
 	planSteps   []tools.PlanStepResult
@@ -1227,7 +1227,7 @@ type resumeWaveOutcome struct {
 // decision involved — and the outcomes are returned by id for the pending
 // step's substitution (orchestrator_pending.go). Outcome contract:
 // specs/domains/session-lifecycle.md (unified recovery ledger) +
-// specs/decisions/048-unified-recovery-ledger.md + ADR-158.
+// specs/decisions/048-unified-recovery-ledger.md + ADR-160.
 //
 // pendingTool names the checkpoint's pending call ("" when none): a pending
 // execute_plan continues through the plan arm even when every plan step
@@ -1391,7 +1391,7 @@ func resumeUnitsFromLedger(ledger units.Ledger, bb conductor.Blackboard) ([]resu
 // resumeUnitsFromLedger: the mainline funnel passes "" (isolated-context
 // units are skipped there — the owning loop resumes them), while the goal
 // loop's verifier continuation passes the verifier's namespace to enumerate
-// the delegations its paused pass left behind (ADR-158 §3). The same
+// the delegations its paused pass left behind (ADR-160 §3). The same
 // classification applies in both: only relaunchable kinds with a rebuild
 // spec, reconciled with the given blackboard's step results (the isolated
 // pass's own blackboard for the verifier), a checkpoint under a non-terminal
@@ -1522,7 +1522,7 @@ func legacyResumeUnits(specs []tools.DelegationSpec, bb conductor.Blackboard, se
 // original depth, so a pause/resume cycle never grants extra redelegation levels —
 // specs/domains/orchestration/delegation.md ("One funnel on Resume"). Returns the
 // wave's by-id view — the relaunches' outcomes BY ID for the pending step's
-// substitution (ADR-158 §2), seeded with the units that were already terminal
+// substitution (ADR-160 §2), seeded with the units that were already terminal
 // before the pause so a relaunching parent's pending call resolves every child
 // it names — and whether any relaunch paused again. Nothing here is written for
 // the model: the relaunched parent's own interrupted call is completed through
@@ -1554,7 +1554,7 @@ func (o *Orchestrator) resumeUnits(
 	// relaunching parent's pending delegate/wait call names children this
 	// wave never relaunched, and without the replay its reconstruction fails
 	// ("has no settled outcome") — the parent settles failed for a
-	// delegation that succeeded (ADR-158 §2; delegation.md, "One funnel on
+	// delegation that succeeded (ADR-160 §2; delegation.md, "One funnel on
 	// Resume"). Idempotent with the caller's merge of the same entries.
 	maps.Copy(outcomes, settledReplay(unitsToSettle))
 	if len(groups) == 0 {
@@ -1628,7 +1628,7 @@ func (o *Orchestrator) resumeUnits(
 		// A re-delegating parent's checkpoint ends with its own interrupted
 		// delegate/wait call; the children settled by the deeper groups (and
 		// the units terminal before the pause) are that call's outcome —
-		// published here for buildSubAgentTask's substitution (ADR-158 §2).
+		// published here for buildSubAgentTask's substitution (ADR-160 §2).
 		ctx := withWaveChildren(ctx, childrenByParent(unitsToSettle, outcomes))
 		results := launcher.Launch(ctx, tasks, registry)
 		for _, r := range results {

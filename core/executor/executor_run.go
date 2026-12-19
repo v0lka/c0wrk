@@ -1014,7 +1014,7 @@ func (e *Executor) handleTruncationStopReason(ctx context.Context, resp *llm.Cha
 }
 
 // appendPendingStep records a tool call interrupted by a cooperative pause as
-// the checkpoint's pending tail (ADR-158 §2; see Error Handling in
+// the checkpoint's pending tail (ADR-160 §2; see Error Handling in
 // specs/domains/orchestration/executor.md). The step carries what the
 // completed path would have recorded — the action and, when carriesResponse
 // is true (the response's first materialized step), the thought, reasoning
@@ -1243,7 +1243,7 @@ func (e *Executor) processSingleToolCall(
 		// blocked long enough for the pause checker to trip at a watchdog
 		// tick, or the tool itself reported the sentinel — an orchestration
 		// tool (delegate/execute_plan) whose sub-results paused returns
-		// agent.ErrPaused instead of a result (ADR-158 §2). Return the same
+		// agent.ErrPaused instead of a result (ADR-160 §2). Return the same
 		// resumable, unfinished checkpoint the step-boundary pause produces
 		// (see the boundary case in Run), so a paused task can be resumed
 		// from state.allSteps. Because this arm returns a checkpoint, flush
@@ -1253,7 +1253,7 @@ func (e *Executor) processSingleToolCall(
 		// (flushPendingVerifyOnEditAtCheckpoint).
 		if isPauseError(err) {
 			e.flushPendingVerifyOnEditAtCheckpoint(ctx, state)
-			// ADR-158 §2: the interrupted call is part of the checkpoint —
+			// ADR-160 §2: the interrupted call is part of the checkpoint —
 			// the model's decision must survive the pause. Recorded as the
 			// pending tail for the resume wave to substitute.
 			e.appendPendingStep(state, cw, resp, thought, action, responseGroup, callIdx == 0)
@@ -2209,7 +2209,7 @@ func (e *Executor) processBatchTool(
 			// (flushPendingVerifyOnEditAtCheckpoint).
 			if isPauseError(execErr) {
 				e.flushPendingVerifyOnEditAtCheckpoint(ctx, state)
-				// ADR-158 §2: the interrupted sub-call is the checkpoint's
+				// ADR-160 §2: the interrupted sub-call is the checkpoint's
 				// pending tail; the siblings completed above stay recorded.
 				e.appendPendingStep(state, cw, resp, thought, subCall, responseGroup, subIdx == 0 && callIdx == 0)
 				return &ExecutorResult{Steps: state.allSteps, Finished: false}, actionNone, ErrPaused

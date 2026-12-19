@@ -229,7 +229,7 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 	// BEFORE any launch, so it carries the invalid_call class (ADR-137). An id
 	// the launcher replays from the blackboard is exempt from the
 	// registry-collision rejection: a resumed run's registry already holds the
-	// wave's settled units (ADR-158 §2), and the duplicate guard below owns
+	// wave's settled units (ADR-160 §2), and the duplicate guard below owns
 	// that refusal — with the blackboard-aware message, never a bare
 	// "already exists in this Conductor run".
 	if err := validateDelegationTasks(params.Tasks, registry, agentResolver, modelValidator,
@@ -279,7 +279,7 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 
 // buildDelegateToolResult renders the delegate call's outcome for the model.
 // A call with any paused sub-result returns agent.ErrPaused instead of a
-// result (ADR-158 §2): the sentinel is control flow for the executor's pause
+// result (ADR-160 §2): the sentinel is control flow for the executor's pause
 // path and the resume wave — the interrupted call is checkpointed as a
 // pending step and its observation is substituted with the relaunched
 // delegation's real result, built from the settled outcomes — so no text
@@ -399,7 +399,7 @@ type delegationValidationConfig struct {
 	// replays through the delegate duplicate guard (DelegationLauncher.
 	// CompletedStep). Such an id may already sit in the registry — a resumed
 	// Conductor's registry is seeded with the wave's settled units
-	// (SeedSettledDelegations, ADR-158 §2) — so the "already exists in this
+	// (SeedSettledDelegations, ADR-160 §2) — so the "already exists in this
 	// Conductor run" rejection must not pre-empt the guard's refusal+replay.
 	// nil = no exemption (every pre-registered id is a collision).
 	settledOnBlackboard func(id string) bool
@@ -445,7 +445,7 @@ func validateDelegationTasks(tasks []DelegationTask, registry *DelegationRegistr
 		// An id the registry already holds is fresh work colliding with a
 		// live or settled entry of THIS run — except an id whose earlier
 		// settlement the launcher replays (CompletedStep): a resumed run's
-		// registry is seeded with the wave's settled units (ADR-158 §2), and
+		// registry is seeded with the wave's settled units (ADR-160 §2), and
 		// that id must reach the duplicate guard below, which refuses it with
 		// the blackboard-aware message and replays the entry for dependents.
 		replayable := settled != nil && settled(task.ID)

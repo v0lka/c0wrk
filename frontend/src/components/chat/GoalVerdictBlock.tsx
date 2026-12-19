@@ -15,7 +15,7 @@ interface GoalVerdictBlockProps {
 const toneClasses = {
   // A confirmed claim: the loop terminates as met — the card is the
   // confirmation's only reader-facing surface (the "Goal met" status notice
-  // is gone, ADR-159 D5), so it carries the success tone.
+  // is gone, ADR-161 D5), so it carries the success tone.
   met: { card: 'border-success/30 bg-success/5', icon: 'text-success' },
   not_met: { card: 'border-destructive/30 bg-destructive/5', icon: 'text-destructive' },
   blocked: { card: 'border-warning/30 bg-warning/5', icon: 'text-warning' },

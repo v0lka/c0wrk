@@ -99,7 +99,7 @@ describe('handleGoalStatusEvent — chat turn-transition notification', () => {
     expect(statusMsg!.content).toContain('turn 1/5')
   })
 
-  it('adds NO status notice when the goal is met — the pinned verdict card is the surface (ADR-159 D5)', () => {
+  it('adds NO status notice when the goal is met — the pinned verdict card is the surface (ADR-161 D5)', () => {
     // The former "Goal met (turn N/M)" service notice is gone: a confirmed
     // claim renders as the `goal_verdict` (met) card, which stays pinned
     // outside the collapsible work block. A second one-line notice here would
@@ -273,7 +273,7 @@ describe('handleGoalVerdictEvent — persistent verdict message', () => {
   })
 
   it('adds a met verdict card (the same id family) and reports the outcome, not a retry', () => {
-    // A confirmed claim is a `goal_verdict` too (ADR-159 D5): the card is the
+    // A confirmed claim is a `goal_verdict` too (ADR-161 D5): the card is the
     // confirmation's only reader-facing surface — the loop ends on met, so
     // the text is never injected into a next iteration's context.
     const data: GoalVerdictData = {
@@ -303,7 +303,7 @@ describe('handleGoalVerdictEvent — persistent verdict message', () => {
   })
 })
 
-describe('handleGoalPhaseEvent — goal-loop phase markers (ADR-159 D6)', () => {
+describe('handleGoalPhaseEvent — goal-loop phase markers (ADR-161 D6)', () => {
   beforeEach(() => {
     useChatStore.getState().setMessages(SESSION, [])
   })
@@ -385,10 +385,10 @@ describe('handleGoalPhaseEvent — goal-loop phase markers (ADR-159 D6)', () => 
   })
 
   it('two pause/resume cycles at the same turn stay distinct rows in stream order (the cycle ordinal rides in the id)', () => {
-    // ADR-158's headline flow — pause inside verification → resume → pause
+    // ADR-160's headline flow — pause inside verification → resume → pause
     // again → resume → verdict — pauses and resumes twice at the SAME turn.
     // The backend carries the pause / resume cycle ordinal as `attempt`
-    // (ADR-159 D6); without it the second pair had identical ids and the
+    // (ADR-161 D6); without it the second pair had identical ids and the
     // id-upsert collapsed them into the first rows, so the second cycle
     // vanished from the timeline and two consecutive "resumed" verifications
     // appeared with nothing between them.

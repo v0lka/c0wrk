@@ -77,7 +77,7 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     the context factory, ToolCache / PerToolTruncation, the circuit breaker,
 │     HITL, NonCacheableTools, ConversationHistory, ResumeSteps, PauseChecker,
 │     ToolCallTimeout(+Exempt), VerifyOnEdit and the host FinishGuard — the
-│     c0wrk goal verifier's no-verdict predicate, ADR-159)
+│     c0wrk goal verifier's no-verdict predicate, ADR-161)
 │     │
 │     │  The Conductor thinks and acts in a loop:
 │     │
@@ -98,7 +98,7 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     check first, then the host's ConductorConfig.FinishGuard predicate)
 │     rejects finish while async delegations are pending (the join recipe)
 │     or while the host's precondition is unmet (the goal verifier's
-│     no-verdict gate, ADR-159 — "declare a verdict before finishing"); the
+│     no-verdict gate, ADR-161 — "declare a verdict before finishing"); the
 │     executor injects a nudge and retries — finish is accepted only once
 │     each pending delegation completes or is cancelled via cancel_delegation
 │     AND the host predicate passes (no implicit join: the model waits
@@ -167,7 +167,7 @@ On top of the history, `Resume` seeds the persisted ReAct
 `WithResumeSteps` option. Before either seeding — and before any persistence —
 the checkpoint's **pending step** (the interrupted `delegate`/`execute_plan`/wait
 call the pause arm recorded, `memory.Step.Pending`) receives the resume wave's
-settled outcome as its real observation ([ADR-158](../../decisions/158-pause-resume-continuity-execution-tree.md) §2; `core/orchestrator_pending.go`),
+settled outcome as its real observation ([ADR-160](../../decisions/160-pause-resume-continuity-execution-tree.md) §2; `core/orchestrator_pending.go`),
 so the seeded trajectory never renders an empty observation or a system note
 about the pause: the model reads the call as returned. The seeded steps render
 as assistant+tool messages in the prompt, the step counter continues from

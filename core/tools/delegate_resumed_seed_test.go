@@ -11,7 +11,7 @@ import (
 
 // This file pins the delegate duplicate guard on a RESUMED Conductor run:
 // the run's registry is seeded with the resume wave's settled units
-// (SeedSettledDelegations, ADR-158 §2), so a re-delegation of a wave-settled
+// (SeedSettledDelegations, ADR-160 §2), so a re-delegation of a wave-settled
 // id meets TWO guards. The blackboard-aware duplicate guard must win — the
 // id is refused with the "already completed earlier in this task … its
 // output is on the blackboard (read_step_output)" message and replayed for

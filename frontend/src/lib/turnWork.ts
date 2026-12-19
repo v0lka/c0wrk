@@ -94,7 +94,7 @@ function isPinnedItem(it: DisplayItem): boolean {
 /**
  * A goal-mode timeline row — a `goal_phase` marker or a `goal_verdict` card
  * — is PINNED like a step block: it cuts the work stream and renders outside
- * every collapsible, in stream order (ADR-159 D5/D6). The goal's timeline
+ * every collapsible, in stream order (ADR-161 D5/D6). The goal's timeline
  * (derivation → turn → claim → verification → verdict) must read the same
  * collapsed or expanded: a "Goal met" card buried inside the block it cut
  * would vanish exactly when the turn settles and the block collapses, and a

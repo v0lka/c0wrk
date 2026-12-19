@@ -31,7 +31,7 @@ var (
 // so they assert on the ACTUAL Conductor run (fresh blackboard, seeded work
 // product, directive selection) rather than a mocked seam.
 //
-// Verdict harness (ADR-159): a verification pass cannot end without a verdict
+// Verdict harness (ADR-161): a verification pass cannot end without a verdict
 // anymore — its finish guard bounces a verdict-less finish, and a pass that
 // still ends without one is a typed failure (ErrVerificationNoVerdict), never
 // a reject. So the scripted passes here CLOSE with a declaration:
@@ -223,7 +223,7 @@ type finalResultStoreProbe interface {
 	GetFinalResult() (string, bool)
 }
 
-// TestDefaultGoalVerifier_NoVerdictFinish_ReturnsTypedError pins ADR-159's
+// TestDefaultGoalVerifier_NoVerdictFinish_ReturnsTypedError pins ADR-161's
 // guarantee on the production pass: a verifier that only ever calls finish
 // never gets its finish accepted — the no-verdict guard bounces each attempt
 // with a nudge naming declare_verification — and the pass ends at its step

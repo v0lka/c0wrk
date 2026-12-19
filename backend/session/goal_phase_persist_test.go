@@ -101,7 +101,7 @@ func TestEventEmitter_GoalPhase(t *testing.T) {
 }
 
 // TestEventPersister_GoalPhasePersisted_SurvivesReload_NoUnknownRoleWarning
-// pins the persistence half of the goal_phase contract (ADR-159 D6): the
+// pins the persistence half of the goal_phase contract (ADR-161 D6): the
 // marker lands as a content row with role goal_phase and its structured
 // payload in the metadata, the `met` goal_verdict lands with the confirmation
 // text as its content, both come back from the store after a "reload" (a

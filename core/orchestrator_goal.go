@@ -58,7 +58,7 @@ func (o *Orchestrator) deriveGoal(
 	deps conductorDeps,
 ) (*goal.GoalState, error) {
 	// The goal run's identity stamp is minted HERE, before the derivation
-	// conductor runs, so the derivation_started phase marker (ADR-159 D6)
+	// conductor runs, so the derivation_started phase marker (ADR-161 D6)
 	// carries the same `created_at` the approved goal state will — the
 	// frontend's deterministic marker id keys on that stamp, and a second
 	// goal run in the same session must not collide with the first run's
@@ -460,7 +460,7 @@ func (o *Orchestrator) resumeGoalLoop(
 		gs.CreatedAt = time.Now()
 	}
 	o.logInfo("goal_loop: resuming", "condition", gs.Condition, "verify", gs.VerifyClause, "turn", gs.TurnCount, "budget", gs.Budget, "nudge", nudge != "")
-	// Phase marker (ADR-159 D6): the loop resumed — emitted once at the
+	// Phase marker (ADR-161 D6): the loop resumed — emitted once at the
 	// re-activation, before the phase split decides between the verifier
 	// continuation and the generator (the turn counter is the interrupted
 	// iteration's, so the marker sits at the pause's position in the run).
@@ -508,7 +508,7 @@ func (o *Orchestrator) resumeGoalLoop(
 	forceCompacted := false
 	wrapped := func(ctx context.Context, turn int, msg string, b conductor.Blackboard, tl []sdktools.ToolDescriptor, pd string, hist []llm.Message, deps conductorDeps) (int, *conductor.ExecutionResult, error) {
 		// Seed every resumed turn's fresh registry with the wave's settled
-		// units (conductorDeps.resumeSettled, ADR-158 §2).
+		// units (conductorDeps.resumeSettled, ADR-160 §2).
 		deps.resumeSettled = rcfg.resumeSettled
 		if !seeded && len(seed) > 0 {
 			deps.resumeSteps = seed
@@ -533,7 +533,7 @@ func (o *Orchestrator) resumeGoalLoop(
 		return turnRunner(ctx, turn, msg, b, tl, pd, hist, deps)
 	}
 
-	// Phase split (ADR-158 §3): a pause INSIDE the verification pass left the
+	// Phase split (ADR-160 §3): a pause INSIDE the verification pass left the
 	// generator turn finished and its claim adjudication pending — the resume
 	// CONTINUES the verifier pass from its checkpoint (resumeGoalVerification),
 	// never the generator. A legacy state without the phase marker, or one
@@ -608,15 +608,15 @@ const goalTurnMaxErrorRetries = 2
 // goalVerificationMaxErrorRetries bounds the retries of ONE adjudication's
 // verification pass after it errors (an LLM/transport/budget failure, or a
 // pass that ended without a verdict) before the loop halts as a resumable
-// failure — the verifier-side mirror of goalTurnMaxErrorRetries (ADR-159 §1).
-// Each retry resumes the SAME pass from its checkpoint (ADR-158 §3): never a
+// failure — the verifier-side mirror of goalTurnMaxErrorRetries (ADR-161 §1).
+// Each retry resumes the SAME pass from its checkpoint (ADR-160 §3): never a
 // new generator turn, never a budget re-charge. A pass error is never a
 // verdict, so the retries never journal a rejection.
 const goalVerificationMaxErrorRetries = 2
 
 // ErrVerificationNoVerdict is the typed failure of a verification pass that
 // ended WITHOUT a recorded verdict — the step budget ran out, the model
-// stopped, or every finish was bounced by the no-verdict guard (ADR-159 §1).
+// stopped, or every finish was bounced by the no-verdict guard (ADR-161 §1).
 // The condition was neither confirmed nor refuted, so the gate retries the
 // pass from its checkpoint and, once the retries are exhausted, halts as a
 // resumable failure — never a synthesized rejection. Reported wrapped, with
@@ -624,7 +624,7 @@ const goalVerificationMaxErrorRetries = 2
 var ErrVerificationNoVerdict = errors.New("verification pass ended without a verdict")
 
 // errVerificationFinishWithoutVerdict is the verifier pass's no-verdict finish
-// guard (ConductorConfig.FinishGuard, ADR-159 §1): a finish attempted before
+// guard (ConductorConfig.FinishGuard, ADR-161 §1): a finish attempted before
 // the pass recorded a verdict is bounced with this nudge, so the model cannot
 // end a verification silently — it declares, or the pass ends in the typed
 // no-verdict failure instead of a verdict nobody issued.
@@ -634,7 +634,7 @@ var errVerificationFinishWithoutVerdict = errors.New("no verdict has been declar
 // verifier's LLM call failed, the transport broke, a budget expired) so the
 // gate, the task output and the manager's auto-retry classifier can tell a
 // verification failure from a generator-turn failure while errors.Is/As still
-// reach the cause through Unwrap (ADR-159 §1). A pass that errors judged
+// reach the cause through Unwrap (ADR-161 §1). A pass that errors judged
 // nothing: the error is never converted into a rejection.
 type verificationPassError struct {
 	cause error
@@ -647,7 +647,7 @@ func (e *verificationPassError) Error() string {
 func (e *verificationPassError) Unwrap() error { return e.cause }
 
 // isVerificationFailure reports whether err is a verifier-pass failure of the
-// typed ADR-159 §1 family — the no-verdict sentinel or a wrapped pass error —
+// typed ADR-161 §1 family — the no-verdict sentinel or a wrapped pass error —
 // as opposed to a generator-turn error. Nil is not a failure.
 func isVerificationFailure(err error) bool {
 	if err == nil {
@@ -674,7 +674,7 @@ type goalResumeOption func(*goalResumeConfig)
 // goalResumeConfig is the resolved resumeGoalLoop option set.
 type goalResumeConfig struct {
 	// resumeSettled is the resume wave's by-id view of the units it settled
-	// or replayed (ADR-158 §2), seeded into every resumed turn's delegation
+	// or replayed (ADR-160 §2), seeded into every resumed turn's delegation
 	// registry (see conductorDeps.resumeSettled). nil = nothing to seed.
 	resumeSettled tools.SettledByID
 }
@@ -769,8 +769,8 @@ func (o *Orchestrator) runGoalTurns(
 		// errored turn charges again: the increment is at the top of the loop.
 		gs.TurnCount = turn
 		o.logInfo("goal_loop: starting turn", "turn", turn, "remediation", gs.Remediation != nil)
-		// Phase marker (ADR-159 D6): a resumed loop's FIRST iteration
-		// CONTINUES the interrupted turn (turn_continued, ADR-158); every
+		// Phase marker (ADR-161 D6): a resumed loop's FIRST iteration
+		// CONTINUES the interrupted turn (turn_continued, ADR-160); every
 		// other iteration is a turn entry — fresh, after a rejection (the
 		// remediation flag says whether this iteration threads the fix
 		// directive), or a retried errored turn re-entering the loop top.
@@ -965,7 +965,7 @@ func (o *Orchestrator) runGoalTurns(
 				DeclaredAt: time.Now(),
 			}
 			gs.LastVerdict = v
-			// Phase marker (ADR-159 D6): the finish report became the claim —
+			// Phase marker (ADR-161 D6): the finish report became the claim —
 			// emitted once per adjudication, before the gate resolves the
 			// verifier. `attempt` is the claim's 1-based ordinal in the chain
 			// (1 = the first claim of the run, +1 per journaled rejection).
@@ -1001,7 +1001,7 @@ func (o *Orchestrator) runGoalTurns(
 				// as met on the report's word (same as "off") — but marked
 				// "no_verifier", never "confirmed": no verifier ran, so no
 				// verdict card exists, and the frontend keeps the "Goal met"
-				// status notice for this path exactly as for "off" (ADR-159
+				// status notice for this path exactly as for "off" (ADR-161
 				// D5: the card replaces the notice only where a card is).
 				gs.Status = goal.StatusMet
 				o.logInfo("goal_loop: goal met (no verifier configured)", "turn", turn)
@@ -1027,7 +1027,7 @@ func (o *Orchestrator) runGoalTurns(
 				"incomplete", turnScope.Incomplete,
 				"carried", carriedScope != nil)
 			// The adjudication's verification pass, under its bounded error
-			// retry (ADR-159 §1). A phase from an earlier adjudication cannot
+			// retry (ADR-161 §1). A phase from an earlier adjudication cannot
 			// exist here (a resumed pass clears it before handing over, a
 			// pause keeps the loop suspended), but the fresh adjudication is
 			// explicit about it: the FIRST attempt is a fresh pass.
@@ -1045,7 +1045,7 @@ func (o *Orchestrator) runGoalTurns(
 				// phase marker. A retry RESUMES the errored attempt: the phase
 				// marker carries the pass shape (the production seam reads it
 				// and seeds the Conductor from the checkpoint the errored pass
-				// wrote — ADR-158 §3) so the retry is the SAME pass continued,
+				// wrote — ADR-160 §3) so the retry is the SAME pass continued,
 				// never a fresh re-derivation, a new generator turn or a budget
 				// re-charge.
 				phase := pendingVerificationFor(scopedCtx, gs, turn, passStartedAt)
@@ -1053,7 +1053,7 @@ func (o *Orchestrator) runGoalTurns(
 					phase.Resumes = attempt - 1
 					gs.PendingVerification = phase
 				}
-				// Phase marker (ADR-159 D6): one per pass entry — the fresh
+				// Phase marker (ADR-161 D6): one per pass entry — the fresh
 				// pass (attempt 1) and each bounded retry (resumed=true, the
 				// same pass continued from its checkpoint). `attempt` is the
 				// pass's 1-based attempt ordinal, the id's discriminator.
@@ -1068,7 +1068,7 @@ func (o *Orchestrator) runGoalTurns(
 			// A pause inside the verification pass INTERRUPTED it — the
 			// condition was neither confirmed nor refuted. Suspend the
 			// request (goal stays ACTIVE; Resume CONTINUES the verifier pass
-			// from its checkpoint — resumeGoalVerification, ADR-158 §3);
+			// from its checkpoint — resumeGoalVerification, ADR-160 §3);
 			// never synthesize not_met from an interrupted pass. Checked
 			// before the verdict/error branches for exactly that reason.
 			// The gate's ALREADY-COMPUTED scope carries (the resumed pass's
@@ -1091,7 +1091,7 @@ func (o *Orchestrator) runGoalTurns(
 				paused = true
 				break
 			}
-			// Verifier error (ADR-159 §1): the pass errored (LLM/transport/
+			// Verifier error (ADR-161 §1): the pass errored (LLM/transport/
 			// budget) or ended without a verdict, and the bounded retry above
 			// is exhausted (or cancelled) — the verifier JUDGED NOTHING, so
 			// this is never a verdict: no goal_verdict, no not_met, no journal
@@ -1099,7 +1099,7 @@ func (o *Orchestrator) runGoalTurns(
 			if verr != nil && outcome == nil {
 				// The pass checkpointed its own trajectory; the phase marker
 				// keeps the adjudication pending so a later Resume re-enters
-				// THIS pass (ADR-158 §3), not the finished generator turn, and
+				// THIS pass (ADR-160 §3), not the finished generator turn, and
 				// the gate's already-computed scope carries to it.
 				gs.TurnScopeCarry = scopeToCarry(turnScope)
 				if gs.PendingVerification == nil {
@@ -1196,7 +1196,7 @@ func (o *Orchestrator) runGoalTurns(
 }
 
 // pendingVerificationFor builds the phase marker a verifier pause installs on
-// the goal state (ADR-158 §3): WHICH pass was interrupted (the charged turn
+// the goal state (ADR-160 §3): WHICH pass was interrupted (the charged turn
 // and the adjudication counter) and how it was shaped — the per-turn
 // verification mode (after the incomplete-scope escalation) and the pass
 // mode, resolved exactly as the pass resolved them, over the gate's
@@ -1216,7 +1216,7 @@ func pendingVerificationFor(scopedCtx context.Context, gs *goal.GoalState, turn 
 }
 
 // verifyWithRetry runs ONE adjudication's verification pass under the bounded
-// error retry of ADR-159 §1. A pass that reports an error — a wrapped
+// error retry of ADR-161 §1. A pass that reports an error — a wrapped
 // verificationPassError, ErrVerificationNoVerdict, or a seam that returns
 // neither an outcome nor an error (no verdict by construction) — is retried
 // at most goalVerificationMaxErrorRetries times through pass(), which owns
@@ -1267,7 +1267,7 @@ func (o *Orchestrator) verifyWithRetry(ctx context.Context, pass func() (*tools.
 //
 // A pause never reaches this body (the caller suspends first), and neither
 // does a verifier error: a pass that errored or ended without a verdict is
-// retried and then halts as a resumable failure (ADR-159 §1), so a rejection
+// retried and then halts as a resumable failure (ADR-161 §1), so a rejection
 // settled here always carries the verifier's own words — never a verdict
 // nobody issued. (A nil outcome is still settled as a rejection with the
 // default reason: a defensive shape for an injected seam, unreachable from
@@ -1282,7 +1282,7 @@ func (o *Orchestrator) settleGoalVerification(ctx context.Context, gs *goal.Goal
 	if outcome != nil && outcome.Confirmed {
 		gs.Status = goal.StatusMet
 		o.logInfo("goal_loop: goal met (verification confirmed)", "turn", turn)
-		// goal_verdict is emitted for `met` too (ADR-159 D5): the same
+		// goal_verdict is emitted for `met` too (ADR-161 D5): the same
 		// dedicated event, payload shape and deterministic card id as a
 		// rejection — the pinned "met" card replaces the former "Goal met"
 		// status notice, so the single most important line of a goal session
@@ -1525,7 +1525,7 @@ func goalBlockedVerdictMessageText(r goal.GoalRejection) string {
 }
 
 // goalMetVerdictMessageText renders the CONFIRMED verdict's message — the
-// text of the pinned "met" verdict card (ADR-159 D5): the verifier's own
+// text of the pinned "met" verdict card (ADR-161 D5): the verifier's own
 // reason for confirming the claim, with the artifacts it inspected. Unlike
 // a rejection or a blocked verdict it is NOT injected into the accumulated
 // trajectory — the loop terminates on met, so there is no next iteration to
@@ -1644,7 +1644,7 @@ func (o *Orchestrator) goalLoopResult(output string, bb conductor.Blackboard, ro
 			execResult.Status = conductor.ExecutionStatusPaused
 		case turnErr != nil:
 			// Halted on a turn error — or on a verification-pass error past
-			// its bounded retry (ADR-159 §1, isVerificationFailure): resumable
+			// its bounded retry (ADR-161 §1, isVerificationFailure): resumable
 			// failure with the concrete cause as the output (mirroring E2S's
 			// explicit-output convention); the goal stays active for Resume to
 			// retry (the turn from its checkpoint, the pass from its own).
@@ -1739,7 +1739,7 @@ func (o *Orchestrator) emitGoalStatus(_ context.Context, gs *goal.GoalState, ver
 // session event: the payload carries the full verdict message text (mirroring
 // what the accumulated trajectory injects into the next iteration's context)
 // plus the structured verdict entry. The verdict argument is the payload's
-// outcome value — "met" for a confirmed claim (ADR-159 D5), "not_met" for a
+// outcome value — "met" for a confirmed claim (ADR-161 D5), "not_met" for a
 // rejection, "blocked" for an unachievability verdict (the loop halts
 // resumable-blocked on it); the text follows the kind — the confirmation
 // message (`goalMetVerdictMessageText`), the rejection's verdict message, or
@@ -1792,7 +1792,7 @@ func (o *Orchestrator) emitGoalProgress(_ context.Context, gs *goal.GoalState) {
 }
 
 // ----------------------------------------------------------------------------
-// Goal-loop phase markers (ADR-159 D6)
+// Goal-loop phase markers (ADR-161 D6)
 // ----------------------------------------------------------------------------
 
 // The `phase` values of the dedicated goal_phase event — one marker per phase
@@ -1809,13 +1809,13 @@ const (
 	// directive), or a retried errored turn re-entering the loop top.
 	goalPhaseTurnStarted = "turn_started"
 	// goalPhaseTurnContinued — a resumed generator turn CONTINUES the
-	// interrupted one (ADR-158): the loop's first resumed iteration.
+	// interrupted one (ADR-160): the loop's first resumed iteration.
 	goalPhaseTurnContinued = "turn_continued"
 	// goalPhaseClaimSubmitted — a finished iteration's finish report became
 	// the claim the verification gate is about to adjudicate.
 	goalPhaseClaimSubmitted = "claim_submitted"
 	// goalPhaseVerificationStarted — a verification pass begins: fresh,
-	// retried from its checkpoint (ADR-159 §1) or resumed (ADR-158 §3).
+	// retried from its checkpoint (ADR-161 §1) or resumed (ADR-160 §3).
 	goalPhaseVerificationStarted = "verification_started"
 	// goalPhasePaused — the loop pauses on a cooperative pause signal (any
 	// phase: mid-turn or inside the verification pass). A cancel/shutdown is
@@ -1827,7 +1827,7 @@ const (
 )
 
 // emitGoalPhase emits the dedicated goal_phase event for ONE phase entry of
-// the goal loop (ADR-159 D6). `kind`/`phase` name the marker; `turn` is the
+// the goal loop (ADR-161 D6). `kind`/`phase` name the marker; `turn` is the
 // loop's turn counter at the entry (0 for derivation, before any turn); and
 // `created_at` is the goal run's identity stamp (GoalState.CreatedAt — the
 // derivation marker mints it, so every marker of the run shares it). With
@@ -1859,7 +1859,7 @@ func (o *Orchestrator) emitGoalPhase(gs *goal.GoalState, turn int, phase string,
 	o.emitter.GoalPhase(data)
 }
 
-// emitGoalPaused marks ONE cooperative pause of the goal loop (ADR-159 D6)
+// emitGoalPaused marks ONE cooperative pause of the goal loop (ADR-161 D6)
 // — the single emission site every pause branch shares (the mid-turn break,
 // the gate's pass and the resumed pass), so they cannot drift apart. The
 // pause cycle ordinal rides as `attempt`: a second pause at the SAME turn
@@ -1872,7 +1872,7 @@ func (o *Orchestrator) emitGoalPaused(gs *goal.GoalState, turn int) {
 	o.emitGoalPhase(gs, turn, goalPhasePaused, map[string]any{"attempt": gs.PauseCount})
 }
 
-// emitGoalResumed marks the loop's re-activation (ADR-159 D6), the single
+// emitGoalResumed marks the loop's re-activation (ADR-161 D6), the single
 // emission site for the phase; the resume ordinal rides as `attempt` for the
 // same reason as emitGoalPaused — every re-activation is a distinct entry,
 // whether or not a cooperative pause (a cancel/shutdown emits no
@@ -2194,9 +2194,9 @@ func renderGoalTurnScope(scope *goalTurnScope) string {
 // defaultGoalVerifier is the production independent verifier — the pass the
 // verification gate launches. Its FIRST attempt of an adjudication is a fresh
 // pass (no resumed shape, no checkpoint); while the gate retries an errored
-// attempt (ADR-159 §1) it keeps a PendingVerification phase on the goal
+// attempt (ADR-161 §1) it keeps a PendingVerification phase on the goal
 // state, and this seam reads it so each retry is the SAME pass continued from
-// its checkpoint (ADR-158 §3) — never a fresh re-derivation. See
+// its checkpoint (ADR-160 §3) — never a fresh re-derivation. See
 // runGoalVerifierPass for the pass contract.
 func (o *Orchestrator) defaultGoalVerifier(
 	ctx context.Context,
@@ -2243,11 +2243,11 @@ type verifierPassShape struct {
 // pause; a pass that errors returns its error wrapped in verificationPassError
 // (nil outcome); a pass that ends without a declaration returns
 // ErrVerificationNoVerdict (nil outcome) — never a synthesized rejection
-// (ADR-159 §1). A no-verdict finish is bounced by the pass's finish guard
+// (ADR-161 §1). A no-verdict finish is bounced by the pass's finish guard
 // (errVerificationFinishWithoutVerdict) before it can end the pass silently.
 // See specs/domains/goal-mode.md.
 //
-// A RESUMED pass (ADR-158 §3 — resumed != nil) is the same pass continued,
+// A RESUMED pass (ADR-160 §3 — resumed != nil) is the same pass continued,
 // not a new one: before its Conductor runs, the paused pass's delegations are
 // relaunched in the isolated scope from their checkpoints (relaunchVerifierPass
 // — the read-only grant clamp and the shell guard stay armed), the pending
@@ -2286,9 +2286,9 @@ func (o *Orchestrator) runGoalVerifierPass(
 	deps.unitSink = o.verifierUnitSink(bb, gs, deps)
 
 	// The verifier's voice is a scoped block, not an assistant answer
-	// (ADR-159 D6): the pass's conductor events are emitted under
+	// (ADR-161 D6): the pass's conductor events are emitted under
 	// plan_step_id = goal_verification (the unit id — the same id a resumed
-	// pass continues, ADR-158), opened and closed by a SYNTHETIC
+	// pass continues, ADR-160), opened and closed by a SYNTHETIC
 	// subagent_launch/subagent_complete pair for the unit so the frontend
 	// renders the pass as one pinned block — its steps inside, its final text
 	// as the block's body. The pair is emitted on the ROOT emitter like a real
@@ -2345,7 +2345,7 @@ func (o *Orchestrator) runGoalVerifierPass(
 	}
 	o.armVerifierToolExec(&deps, verifierTools)
 
-	// A resumed pass first restores its interrupted tree (ADR-158 §3): the
+	// A resumed pass first restores its interrupted tree (ADR-160 §3): the
 	// paused delegations relaunch in the isolated scope from their
 	// checkpoints, the pending delegate step takes their real results, and the
 	// Conductor is seeded with the container's checkpoint. A pause re-tripped
@@ -2365,7 +2365,7 @@ func (o *Orchestrator) runGoalVerifierPass(
 		}
 		deps.resumeSteps = checkpoint
 		// The isolated wave's settled units seed this pass's registry too (the
-		// same resume guarantee as the mainline, ADR-158 §2): a wait on a
+		// same resume guarantee as the mainline, ADR-160 §2): a wait on a
 		// pre-pause verifier delegation id resolves to its settled result.
 		deps.resumeSettled = settled
 	}
@@ -2394,7 +2394,7 @@ func (o *Orchestrator) runGoalVerifierPass(
 	}
 
 	// Inject a fresh sink so this pass's outcome is captured in isolation, and
-	// arm the pass's NO-VERDICT finish guard over it (ADR-159 §1): composed
+	// arm the pass's NO-VERDICT finish guard over it (ADR-161 §1): composed
 	// with the Conductor's pending-async join guard through
 	// ConductorConfig.FinishGuard (the join check runs first — while
 	// delegations are in flight its recipe is the actionable nudge), the guard
@@ -2426,7 +2426,7 @@ func (o *Orchestrator) runGoalVerifierPass(
 	// runGoalTurns suspends instead of synthesizing a rejection. Checked
 	// BEFORE the declared-verdict check so a paused pass can never surface as
 	// a verdict.
-	// ADR-158 §3: the pass's OWN partial trajectory becomes the
+	// ADR-160 §3: the pass's OWN partial trajectory becomes the
 	// goal_verification container's checkpoint and the container settles
 	// `paused` — the next resume continues THIS pass from here (the paused
 	// delegations underneath it were checkpointed by the launcher already).
@@ -2450,10 +2450,10 @@ func (o *Orchestrator) runGoalVerifierPass(
 	}
 
 	// No verdict was recorded — the pass JUDGED NOTHING, so nothing below is a
-	// verdict (ADR-159 §1): never a synthesized rejection. Both exit shapes
+	// verdict (ADR-161 §1): never a synthesized rejection. Both exit shapes
 	// checkpoint the pass's own partial trajectory and settle the container
 	// `paused`, exactly like the pause above, so the gate's bounded retry and
-	// a later Resume continue THIS pass from its checkpoint (ADR-158 §3)
+	// a later Resume continue THIS pass from its checkpoint (ADR-160 §3)
 	// rather than re-deriving it.
 	if runResult != nil {
 		deps.unitSink.checkpointPass(runResult.Steps)
@@ -2481,7 +2481,7 @@ func (o *Orchestrator) runGoalVerifierPass(
 }
 
 // goalVerifierBlockDescription is the synthetic launch's description for the
-// goal_verification block (ADR-159 D6) — a fixed backend-authored label, not
+// goal_verification block (ADR-161 D6) — a fixed backend-authored label, not
 // model prose: the block names what ran, the way a delegated subagent's block
 // carries the task description.
 const goalVerifierBlockDescription = "Goal verification — independent verifier"
@@ -2492,7 +2492,7 @@ const goalVerifierBlockDescription = "Goal verification — independent verifier
 // emitter unchanged otherwise (the core test mocks, a noop emitter): the
 // verifier pass's conductor events then nest under the unit's pinned block in
 // the frontend instead of rendering as top-level work of the generator's
-// turn (ADR-159 D6). Scoped copies are shallow — token, activity and metrics
+// turn (ADR-161 D6). Scoped copies are shallow — token, activity and metrics
 // state stay shared with the root, and the copy is not the session root, so
 // the verifier's context fill never clobbers the status bar's.
 func scopeVerifierEvents(emitter Emitter) Emitter {
@@ -2506,7 +2506,7 @@ func scopeVerifierEvents(emitter Emitter) Emitter {
 // subagent_launch for the unit, on the ROOT emitter like a real delegation's
 // launch (its payload is the launch shape — step_id + description — with no
 // model pin: the verifier runs on the session's active model, no badge). The
-// block's id is the unit id, so a resumed pass (ADR-158) continues the same
+// block's id is the unit id, so a resumed pass (ADR-160) continues the same
 // block. Nil-safe: a run without an emitter (tests) opens nothing.
 func emitVerifierBlockLaunch(emitter Emitter) {
 	if emitter == nil {
@@ -2552,7 +2552,7 @@ func verifierBlockErrorText(err error) string {
 // decorators on a deps set's tool executor — the SAME arming for the pass
 // itself (runGoalVerifierPass) and for the launcher that relaunches a paused
 // pass's delegations on resume (resumeGoalVerification), so a resumed verifier
-// is exactly as read-only as a fresh one (ADR-158 §3):
+// is exactly as read-only as a fresh one (ADR-160 §3):
 //
 //   - the catalog decorator pins dispatch to the advertised verifier toolset:
 //     verifierTools is a filtered subset of the session registry, and

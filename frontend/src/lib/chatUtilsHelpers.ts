@@ -410,7 +410,7 @@ export function buildHistoryId(
     case 'goal_phase': {
       // The live handler (handleGoalPhaseEvent) and the persisted row share
       // the backend's documented marker-id family
-      // (`goal-phase-{created_at}-{phase}-{turn}[-{attempt}]`, ADR-159 D6):
+      // (`goal-phase-{created_at}-{phase}-{turn}[-{attempt}]`, ADR-161 D6):
       // a marker landing during the history RPC dedupes against its reloaded
       // twin instead of rendering twice, and the timeline keeps the same ids
       // across rebuilds. A row without the identity fields (phase/turn) falls

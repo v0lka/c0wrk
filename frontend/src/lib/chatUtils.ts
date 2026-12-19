@@ -79,7 +79,7 @@ export const roleToType: Record<ChatRole, MessageType> = {
   // The independent verifier's verdict on a "met" claim — a persistent
   // verdict message (persisted row + live event share the goal_verdict type).
   goal_verdict: 'goal_verdict',
-  // A goal-loop phase-entry marker (ADR-159 D6) — a persistent timeline row
+  // A goal-loop phase-entry marker (ADR-161 D6) — a persistent timeline row
   // rendered as a compact pinned marker.
   goal_phase: 'goal_phase',
 }
@@ -324,7 +324,7 @@ export function groupMessages(messages: ChatMessageUI[], workUnitStatus?: Record
         break
       }
       case 'goal_phase': {
-        // A goal-loop phase-entry marker (ADR-159 D6): a compact one-line
+        // A goal-loop phase-entry marker (ADR-161 D6): a compact one-line
         // timeline row. The live handler and the persisted row share the
         // same metadata shape (the event payload verbatim), and both derive
         // the marker id from the identity fields (buildHistoryId mirrors

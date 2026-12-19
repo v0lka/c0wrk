@@ -10,8 +10,8 @@ import (
 	"github.com/v0lka/fl1nt/agent"
 )
 
-// This file pins the orchestration-tool side of ADR-158 §2
-// (specs/decisions/158-pause-resume-continuity-execution-tree.md): while a
+// This file pins the orchestration-tool side of ADR-160 §2
+// (specs/decisions/160-pause-resume-continuity-execution-tree.md): while a
 // delegate or execute_plan call has paused sub-results, the tool returns
 // agent.ErrPaused as a Go error instead of a result whose content describes
 // the pause. The sentinel is control flow for the executor's pause path and

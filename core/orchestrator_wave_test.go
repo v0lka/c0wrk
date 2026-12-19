@@ -33,7 +33,7 @@ type launchRecorder struct {
 	mu sync.Mutex
 	// launches records every SubAgentLaunch id; descriptions is the parallel
 	// per-launch description so a test can tell the goal verifier's SYNTHETIC
-	// block open (goalVerifierBlockDescription, ADR-159 D6) from a real
+	// block open (goalVerifierBlockDescription, ADR-161 D6) from a real
 	// relaunch of the same unit id.
 	launches     []string
 	descriptions []string
@@ -178,7 +178,7 @@ func newWaveOrchestrator(t *testing.T, caller agent.LLMCaller, emitter Emitter, 
 }
 
 // assertNoPauseText fails when a model-visible text (a task message, a seeded
-// step's observation, a result) carries any pause/resume formulation ADR-158
+// step's observation, a result) carries any pause/resume formulation ADR-160
 // removed from the model's context — the summary protocol, the retired
 // paused-result prose and the resume reference in the nudge heading.
 func assertNoPauseText(t *testing.T, what, text string) {
@@ -214,7 +214,7 @@ func seededStep(t *testing.T, cm *seedableRecordingCM, tool string) agent.Step {
 // checkpoint, s2/s3 fresh) and the resumed conductor's ONLY LLM call is its
 // finish — the model is never asked to continue the plan. The checkpoint's
 // pending execute_plan step is seeded with the plan arm's real per-step
-// report in place of its empty observation (ADR-158 §2): no summary, no
+// report in place of its empty observation (ADR-160 §2): no summary, no
 // pause text, the completed steps are not repeated.
 func TestResumeWave_PlanSettledBeforeFirstLLMCall(t *testing.T) {
 	caller := &pauseScriptLLM{script: []pauseScriptStep{
@@ -488,7 +488,7 @@ func TestResumeWave_DelegateSameIdSeeded(t *testing.T) {
 	// the relaunched delegation's real result in place of the empty
 	// observation — `delegate` + `Status: completed`, exactly a live call's
 	// shape — and the bare original request as the task message. Nothing
-	// about the pause or the resume reaches the model (ADR-158 §1–§2).
+	// about the pause or the resume reaches the model (ADR-160 §1–§2).
 	if len(cms) == 0 {
 		t.Fatal("no context managers recorded")
 	}
@@ -522,7 +522,7 @@ func TestResumeWave_DelegateSameIdSeeded(t *testing.T) {
 // TestResumeWave_RepauseMidWaveZeroLLMCalls: the pause re-trips inside the
 // wave's resumed subagent. Resume returns paused, the checkpoint is rewritten,
 // the conductor makes ZERO LLM calls, and the parent's PENDING step is
-// preserved untouched for the next resume (no substitution ran — ADR-158 §1).
+// preserved untouched for the next resume (no substitution ran — ADR-160 §1).
 func TestResumeWave_RepauseMidWaveZeroLLMCalls(t *testing.T) {
 	caller := &pauseScriptLLM{script: []pauseScriptStep{
 		// Run 1: delegate del_1; its subagent is gated and pauses.
@@ -744,7 +744,7 @@ func TestResumeWave_NestedChildSettlesBeforeParent(t *testing.T) {
 	// 4) was consumed before the parent's (entry 5). pauseScriptLLM serves
 	// strictly in order, and the parent's CM carries the child's outcome —
 	// SUBSTITUTED into the parent's own pending delegate step (the p1 call it
-	// made before pausing), never as a task-text summary (ADR-158 §2).
+	// made before pausing), never as a task-text summary (ADR-160 §2).
 	var parentCM *seedableRecordingCM
 	for _, cm := range rec.snapshot() {
 		for _, s := range cm.SeededSteps() {
@@ -999,7 +999,7 @@ func (r *goalTurnMessageRecorder) run(
 // paused delegate resumes through the goal branch — the wave settles the
 // delegate BEFORE the first goal turn, and the turn is seeded with the
 // checkpoint whose pending delegate step carries the settled outcome (the
-// bare original request as the message, no summary — ADR-158 §1–§2).
+// bare original request as the message, no summary — ADR-160 §1–§2).
 func TestResumeWave_GoalLoopPathSettlesDelegateFirst(t *testing.T) {
 	caller := &pauseScriptLLM{script: []pauseScriptStep{
 		// Run 1: delegate del_1; its subagent is gated and pauses.
@@ -1282,7 +1282,7 @@ func TestResumeWave_AsyncDelegateSettlesInWave(t *testing.T) {
 // it, and the resumed Conductor's registry is seeded with the settled unit —
 // so when the model, still holding the original "wait for it via
 // wait_for_one" launch listing in its context, waits on the pre-pause id,
-// the wait returns the settled result inline (ADR-158 §2) instead of the
+// the wait returns the settled result inline (ADR-160 §2) instead of the
 // fresh registry's "unknown delegation id", which before the seed left the
 // model with no model-facing record that the unit had finished.
 func TestResumeWave_AsyncDelegateResolvableByWaitAfterResume(t *testing.T) {
@@ -1418,7 +1418,7 @@ func TestResumeWave_AsyncDelegateResolvableByWaitAfterResume(t *testing.T) {
 // tool returns ErrPaused, so the executor's tool-in-flight arm records the
 // call as the pending tail) and RunConductor flushes the trajectory through
 // the composite store. The persisted snapshot — what a later Resume reloads
-// from the DB — must end with that PENDING step (ADR-158 §2): the pending
+// from the DB — must end with that PENDING step (ADR-160 §2): the pending
 // tail is appended after the executor's last loop-top Sync, so without the
 // funnel-level sync the flush would persist the pre-call trajectory and the
 // model's decision would not survive the pause. The reloaded snapshot then
