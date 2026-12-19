@@ -2,6 +2,14 @@
 
 All notable changes to **c0wrk**. Dates follow the tag date.
 
+## Unreleased
+
+### Fixed
+- **A trusted repository keeps its trust under every spelling of its path** — the semantic fingerprint the git trust lifecycle keys on embedded the absolute path of every scanned config file in the hashed snapshot's section headers, so on a case-insensitive filesystem (macOS, Windows) a repository trusted under the user's letter case (`…/Flawgate`) and reached in git's on-disk casing (`…/flawgate` — a worktree listing, `rev-parse`, a linked worktree's `.git` pointer) was found in the trust list and then revoked by its own recheck: the first git operation from the other spelling ran hardened, and the recheck re-warned "its command-bearing git configuration changed since you trusted it" for a configuration whose meaning had not changed. The identity is now the SHA-256 of a path-free projection of the same DANGEROUS records; the path-bearing semantic snapshot is kept only so a drift diff attributes each change to its file, and a path that is itself a config value (`core.hooksPath`, `include.path`, `core.attributesFile`) still counts as drift. Trust records hashed by the earlier scheme are rewritten once at startup from their stored snapshot — never a fresh scan — before the first registry mirror, so the upgrade itself does not revoke them; an unrecoverable record keeps the existing fail-closed eviction. See [ADR-070](./specs/decisions/070-git-semantic-trust.md) (amendment of 2026-12-20).
+
+### Internal
+- **Specs and docs** — ADR-070 amended (path-free semantic identity, the startup migration of path-bearing records); the trust bullets in [workspace.md](./specs/domains/workspace.md) and the `project:git_config_risk` entry in [event-catalog.md](./specs/contracts/event-catalog.md) follow.
+
 ## v0.20.0 — 2026-12-14
 
 ### Added

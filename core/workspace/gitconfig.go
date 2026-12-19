@@ -488,51 +488,102 @@ func classifyGitConfigRecord(r gitConfigRecord) gitConfigRecordClass {
 // DANGEROUS subset, in Snapshot()'s source-header format: one canonical
 // line per DANGEROUS record for config layers, verbatim bytes for sources
 // dangerous as a whole (attribute routing, include targets — not
-// key-scanned). Every layer keeps its header; record lines are escaped, so
-// a hostile value cannot span or forge lines; deterministic
+// key-scanned). Every layer keeps its header — WITH its absolute path, so
+// a drift diff attributes the change to the file; record lines are
+// escaped, so a hostile value cannot span or forge lines; deterministic
 // (specs/decisions/070-git-semantic-trust.md). Nil info → nil.
 func (info *GitConfigInfo) SemanticSnapshot() []byte {
 	if info == nil {
 		return nil
 	}
 	var b strings.Builder
-	if len(info.rawSources) == 0 {
-		// A pure-parse result (no source attachment): serialize the
-		// dangerous records under a synthetic header for a stable identity;
-		// no records, no header — there is no source to name.
-		if lines := semanticRecordLines(info.records, 0); len(lines) > 0 {
-			writeSnapshotSource(&b, gitConfigSource{kind: "config", data: []byte(strings.Join(lines, "\n") + "\n")})
-		}
-		return []byte(b.String())
-	}
-	for i, src := range info.rawSources {
-		if isAttributeRoutingSourceKind(src.kind) {
-			// Dangerous as a whole: the raw bytes stay in the identity.
-			writeSnapshotSource(&b, src)
-			continue
-		}
-		// A config layer: the header always appears (stable diff
-		// attribution), carrying only its DANGEROUS records.
-		writeSnapshotSource(&b, gitConfigSource{
-			kind: src.kind,
-			path: src.path,
-			data: []byte(strings.Join(semanticRecordLines(info.records, i), "\n") + "\n"),
-		})
-	}
-	for _, src := range info.includeSources {
-		// Include targets are deliberately not key-scanned (ADR-033): the
-		// raw bytes stay in the identity.
+	for _, src := range info.semanticSources() {
 		writeSnapshotSource(&b, src)
 	}
 	return []byte(b.String())
 }
 
-// SemanticFingerprint returns the SHA-256 hex digest of SemanticSnapshot():
-// the identity the trust lifecycle keys on — semantic drift evicts, inert
-// churn refreshes (specs/decisions/070-git-semantic-trust.md).
+// semanticSources returns the ordered per-source sections of the semantic
+// content — the single traversal both semantic serializations render:
+// attribute-routing sources and include targets verbatim (dangerous as a
+// whole, not key-scanned), every config layer as its DANGEROUS canonical
+// record lines under its own header (the header always appears, for stable
+// diff attribution). Nil info → nil.
+func (info *GitConfigInfo) semanticSources() []gitConfigSource {
+	if info == nil {
+		return nil
+	}
+	if len(info.rawSources) == 0 {
+		// A pure-parse result (no source attachment): the dangerous records
+		// under a synthetic header for a stable identity; no records, no
+		// header — there is no source to name.
+		if lines := semanticRecordLines(info.records, 0); len(lines) > 0 {
+			return []gitConfigSource{{kind: "config", data: []byte(strings.Join(lines, "\n") + "\n")}}
+		}
+		return nil
+	}
+	srcs := make([]gitConfigSource, 0, len(info.rawSources)+len(info.includeSources))
+	for i, src := range info.rawSources {
+		if isAttributeRoutingSourceKind(src.kind) {
+			// Dangerous as a whole: the raw bytes stay in the identity.
+			srcs = append(srcs, src)
+			continue
+		}
+		// A config layer: only its DANGEROUS records, each under its own
+		// header.
+		srcs = append(srcs, gitConfigSource{
+			kind: src.kind,
+			path: src.path,
+			data: []byte(strings.Join(semanticRecordLines(info.records, i), "\n") + "\n"),
+		})
+	}
+	// Include targets are deliberately not key-scanned (ADR-033): the raw
+	// bytes stay in the identity.
+	srcs = append(srcs, info.includeSources...)
+	return srcs
+}
+
+// semanticProjection returns the PATH-FREE projection of the semantic
+// content: exactly semanticSources(), rendered with the absolute path
+// dropped from every header ("===== kind =====" — see writeProjectionSource).
+// The path is location, not meaning: the same configuration under two
+// repository roots (a clone, a move, a different spelling) projects to the
+// same bytes, so SemanticFingerprint keys the trust identity on what the
+// configuration MEANS wherever the repository lives. Only SemanticSnapshot
+// (diff attribution) and Snapshot (the byte archive) keep the path.
+func (info *GitConfigInfo) semanticProjection() []byte {
+	if info == nil {
+		return nil
+	}
+	var b strings.Builder
+	for _, src := range info.semanticSources() {
+		writeProjectionSource(&b, src)
+	}
+	return []byte(b.String())
+}
+
+// SemanticFingerprint returns the SHA-256 hex digest of the path-free
+// projection of SemanticSnapshot() (semanticProjection): the identity the
+// trust lifecycle keys on — semantic drift evicts, while inert churn AND
+// a relocated or differently-spelled repository do not
+// (specs/decisions/070-git-semantic-trust.md).
 func (info *GitConfigInfo) SemanticFingerprint() string {
-	sum := sha256.Sum256(info.SemanticSnapshot())
+	sum := sha256.Sum256(info.semanticProjection())
 	return hex.EncodeToString(sum[:])
+}
+
+// writeProjectionSource serializes one source under a PATH-FREE
+// "===== kind =====" header for the semantic fingerprint's projection —
+// the same body framing as writeSnapshotSource (data verbatim,
+// newline-terminated) minus the absolute path. The header deliberately
+// does NOT parse as a snapshot header (no " (path)" part), so a projection
+// can never be mistaken for a stored snapshot.
+func writeProjectionSource(b *strings.Builder, src gitConfigSource) {
+	fmt.Fprintf(b, "===== %s =====\n", src.kind)
+	b.Write(src.data)
+	if len(src.data) == 0 || src.data[len(src.data)-1] != '\n' {
+		b.WriteByte('\n')
+	}
 }
 
 // semanticRecordLines renders the canonical lines of the given layer's
@@ -694,12 +745,14 @@ func splitSnapshotSections(snapshot []byte) ([]snapshotSection, error) {
 	return sections, nil
 }
 
-// semanticSnapshotFromSnapshot reconstructs the semantic snapshot of a
-// stored RAW snapshot: config layers re-parse and re-serialize as DANGEROUS
-// canonical lines, attribute routing and includes stay verbatim —
-// byte-identical to SemanticSnapshot() for scanner-produced snapshots
+// semanticSourcesFromSnapshot reconstructs the per-source semantic sections
+// of a stored RAW snapshot: config layers re-parse and re-serialize as
+// DANGEROUS canonical lines, attribute routing and includes stay verbatim —
+// the same sections the originating scan's semanticSources() produced, so
+// the path-free projection AND the path-bearing semantic snapshot rendered
+// from them are byte-identical to the scan's for scanner-produced snapshots
 // (specs/decisions/070-git-semantic-trust.md).
-func semanticSnapshotFromSnapshot(raw []byte, loggers ...*slog.Logger) ([]byte, error) {
+func semanticSourcesFromSnapshot(raw []byte, loggers ...*slog.Logger) ([]gitConfigSource, error) {
 	logger := slog.Default()
 	if len(loggers) > 0 && loggers[0] != nil {
 		logger = loggers[0]
@@ -708,34 +761,44 @@ func semanticSnapshotFromSnapshot(raw []byte, loggers ...*slog.Logger) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	var b strings.Builder
+	srcs := make([]gitConfigSource, 0, len(sections))
 	for _, sec := range sections {
 		if !isConfigLayerSourceKind(sec.kind) {
 			// Dangerous as a whole: verbatim, like SemanticSnapshot().
-			writeSnapshotSource(&b, gitConfigSource(sec))
+			srcs = append(srcs, gitConfigSource(sec))
 			continue
 		}
 		parsed := parseGitConfigData(string(sec.data), logger)
-		writeSnapshotSource(&b, gitConfigSource{
+		srcs = append(srcs, gitConfigSource{
 			kind: sec.kind,
 			path: sec.path,
 			data: []byte(strings.Join(semanticRecordLines(parsed.records, 0), "\n") + "\n"),
 		})
 	}
-	return []byte(b.String()), nil
+	return srcs, nil
 }
 
 // SemanticFingerprintFromSnapshot recovers the semantic fingerprint of a
-// stored RAW snapshot (the v1→v2 migration path), returning fingerprint +
-// bytes. An error means fail closed and evict — never carry an
-// unverifiable trust over (specs/decisions/070-git-semantic-trust.md).
+// stored RAW snapshot (the v1→v2 migration path). The fingerprint is the
+// SHA-256 of the PATH-FREE projection — the same identity
+// SemanticFingerprint() computes live, so a migrated record matches a
+// relocated repository exactly as a fresh trust would — while the returned
+// bytes are the path-bearing SemanticSnapshot, the form the drift diff
+// reads; both render from one reconstructed section list. An error means
+// fail closed and evict — never carry an unverifiable trust over
+// (specs/decisions/070-git-semantic-trust.md).
 func SemanticFingerprintFromSnapshot(raw []byte, loggers ...*slog.Logger) (fingerprint string, semantic []byte, err error) {
-	semantic, err = semanticSnapshotFromSnapshot(raw, loggers...)
+	srcs, err := semanticSourcesFromSnapshot(raw, loggers...)
 	if err != nil {
 		return "", nil, err
 	}
-	sum := sha256.Sum256(semantic)
-	return hex.EncodeToString(sum[:]), semantic, nil
+	var snapshot, projection strings.Builder
+	for _, src := range srcs {
+		writeSnapshotSource(&snapshot, src)
+		writeProjectionSource(&projection, src)
+	}
+	sum := sha256.Sum256([]byte(projection.String()))
+	return hex.EncodeToString(sum[:]), []byte(snapshot.String()), nil
 }
 
 // ResolveIncludes follows the config's include/includeIf directives for

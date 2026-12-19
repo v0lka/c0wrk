@@ -272,6 +272,74 @@ func (f *FrontendAPI) dedupeTrustedGitRepos() {
 	}
 }
 
+// migratePathBearingSemanticFingerprints rewrites trusted_git_repos records
+// whose semantic fingerprint was computed by the pre-path-free scheme — the
+// SHA-256 of the PATH-BEARING SemanticSnapshot — into the path-free identity
+// SemanticFingerprint() computes now. Run once at startup, after
+// dedupeTrustedGitRepos and BEFORE the first registry mirror: a record left
+// in the old format registers an identity no live scan can reproduce, so the
+// first raw-eligible spawn would evict the trust and the recheck would warn
+// with an EMPTY diff — a wave of false "trust revoked" on upgrade. The
+// identity is recovered from the STORED semantic snapshot, never by
+// re-scanning (the trust stays bound to the bytes the user reviewed): the
+// snapshot re-renders into the path-free projection, and when that hashes
+// differently from the recorded fingerprint, the semantic snapshot is stored
+// under the new name and the record updated. A missing or corrupted snapshot
+// is left untouched — the existing fail-closed path (recheckTrustedGitRepo's
+// "(trust unverifiable)" / drift branches) owns it at the next open. An
+// already path-free record (a re-run, or one written by this build) hashes
+// back to its own fingerprint and changes nothing; a v1 record (empty
+// identity) stays with migrateTrustedGitRepoRecord. The list is persisted
+// once, under configMu, only when something moved.
+func (f *FrontendAPI) migratePathBearingSemanticFingerprints() {
+	f.configMu.Lock()
+	defer f.configMu.Unlock()
+	if f.config == nil {
+		return
+	}
+	migrated := 0
+	for i := range f.config.Security.TrustedGitRepos {
+		entry := &f.config.Security.TrustedGitRepos[i]
+		if entry.SemanticFingerprint == "" {
+			continue
+		}
+		stored, err := f.readGitConfigSnapshot(entry.SemanticFingerprint)
+		if err != nil {
+			continue
+		}
+		fingerprint, semantic, err := workspace.SemanticFingerprintFromSnapshot(stored, f.log())
+		if err != nil {
+			continue
+		}
+		if fingerprint == entry.SemanticFingerprint {
+			continue
+		}
+		// Old-scheme content address: the pre-path-free fingerprint WAS the
+		// SHA-256 of the stored semantic bytes, so a file that no longer
+		// hashes to its name is corrupted (or was never an old-format
+		// snapshot) — its content must not be carried into a new identity.
+		if sum := sha256.Sum256(stored); hex.EncodeToString(sum[:]) != entry.SemanticFingerprint {
+			continue
+		}
+		if err := f.writeGitConfigSnapshot(fingerprint, semantic); err != nil {
+			f.log().Warn("failed to store the path-free git-config semantic snapshot", "path", entry.Path, "error", err)
+			continue
+		}
+		entry.SemanticFingerprint = fingerprint
+		migrated++
+	}
+	if migrated == 0 {
+		return
+	}
+	// Persisted UNDER configMu (review [103]): config.Save's yaml.Marshal
+	// ranges the live config maps — marshalling outside the lock races a
+	// concurrent Settings save into a fatal concurrent map access.
+	if err := f.persistConfig(); err != nil {
+		f.log().Warn("failed to persist the trusted git repositories migrated to the path-free identity", "error", err)
+	}
+	f.log().Info("trusted git repositories: migrated semantic fingerprints to the path-free identity", "migrated", migrated)
+}
+
 // GetTrustedGitRepos returns the trusted repository roots as a defensive
 // copy, never nil (JSON []).
 func (f *FrontendAPI) GetTrustedGitRepos() []string {

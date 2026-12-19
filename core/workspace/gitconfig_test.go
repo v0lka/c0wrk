@@ -1551,3 +1551,93 @@ func TestSemanticFingerprintFromSnapshotRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// TestSemanticFingerprintPathIndependence pins that the semantic identity is
+// a function of what the configuration MEANS, not of where the repository
+// lives: byte-identical sources (a config layer and an attribute routing
+// file, so both serialization kinds are covered) scanned under two different
+// roots yield the same SemanticFingerprint, while the raw Fingerprint
+// (Snapshot archives the headers) and the SemanticSnapshot (which keeps the
+// absolute path for diff attribution) still differ. The recovery path is
+// pinned too: the fingerprint reconstructed from either stored RAW snapshot
+// is that same path-free identity, so a migrated record matches a relocated
+// repository exactly as a fresh trust does.
+func TestSemanticFingerprintPathIndependence(t *testing.T) {
+	const (
+		config     = "[core]\n\tfsmonitor = /tmp/evil\n[branch \"main\"]\n\tremote = origin\n"
+		attributes = "*.bin filter=lfs\n"
+	)
+	// scan writes the same sources under root and scans them with a logger
+	// that fails the test on any unexpected warning.
+	scan := func(root string) *GitConfigInfo {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, ".git", "info"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".git", "config"), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".git", "info", "attributes"), []byte(attributes), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := ScanGitConfig(root, expectedDiagnostics(t)) // clean sources: no warnings
+		if err != nil {
+			t.Fatalf("ScanGitConfig(%s): %v", root, err)
+		}
+		return info
+	}
+	rootA := t.TempDir()
+	rootB := filepath.Join(t.TempDir(), "relocated", "deeper") // a different root AND depth
+	a, b := scan(rootA), scan(rootB)
+
+	if a.SemanticFingerprint() == "" || a.SemanticFingerprint() != b.SemanticFingerprint() {
+		t.Errorf("the same configuration under two repository roots must share one semantic fingerprint: %s vs %s",
+			a.SemanticFingerprint(), b.SemanticFingerprint())
+	}
+	if !bytes.Equal(a.semanticProjection(), b.semanticProjection()) {
+		t.Errorf("the path-free projections must be identical across roots:\n%q\nvs\n%q",
+			a.semanticProjection(), b.semanticProjection())
+	}
+	// Location is still bound where it belongs: the raw archive and the diff
+	// attribution carry the path, so they differ — proving the semantic
+	// fingerprint is the layer that ignores it, not the inputs.
+	if a.Fingerprint() == b.Fingerprint() {
+		t.Error("the raw fingerprint archives the source paths and must differ across roots")
+	}
+	if bytes.Equal(a.SemanticSnapshot(), b.SemanticSnapshot()) {
+		t.Errorf("the semantic snapshot must keep each root's path for diff attribution:\n%q\nvs\n%q",
+			a.SemanticSnapshot(), b.SemanticSnapshot())
+	}
+
+	recoveryLogger := expectedDiagnostics(t) // re-parsing include-free sources is silent
+	for _, tc := range []struct {
+		name string
+		root string
+		info *GitConfigInfo
+	}{{"a", rootA, a}, {"b", rootB, b}} {
+		resolved, err := filepath.EvalSymlinks(tc.root) // resolveGitDir resolves symlinks
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, proj := string(tc.info.SemanticSnapshot()), string(tc.info.semanticProjection())
+		if !strings.Contains(snap, "===== config ("+resolved) || !strings.Contains(snap, "===== info/attributes ("+resolved) {
+			t.Errorf("%s: the semantic snapshot must attribute every source to its root %s, got %q", tc.name, resolved, snap)
+		}
+		if strings.Contains(proj, resolved) || !strings.Contains(proj, "===== config =====\n") || !strings.Contains(proj, "===== info/attributes =====\n") {
+			t.Errorf("%s: the projection must carry each source's kind but never its path, got %q", tc.name, proj)
+		}
+		// Recovery from the stored RAW snapshot reproduces the same
+		// path-free identity — a v1 record migrated here matches a scan of
+		// the repository at either location.
+		fp, semantic, err := SemanticFingerprintFromSnapshot(tc.info.Snapshot(), recoveryLogger)
+		if err != nil {
+			t.Fatalf("%s: SemanticFingerprintFromSnapshot: %v", tc.name, err)
+		}
+		if fp != tc.info.SemanticFingerprint() {
+			t.Errorf("%s: recovered semantic fingerprint = %s, want %s", tc.name, fp, tc.info.SemanticFingerprint())
+		}
+		if !bytes.Equal(semantic, tc.info.SemanticSnapshot()) {
+			t.Errorf("%s: recovered semantic snapshot is not byte-identical to the scan's", tc.name)
+		}
+	}
+}
