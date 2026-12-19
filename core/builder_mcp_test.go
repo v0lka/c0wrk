@@ -355,16 +355,24 @@ func TestResolveStdioCommand(t *testing.T) {
 		{"windows backslash path unchanged", "windows", `C:\tools\npx.cmd`, []string{wext}, nil, `C:\tools\npx.cmd`},
 		{"windows slash path unchanged", "windows", "sub/probe.bat", []string{wext}, nil, "sub/probe.bat"},
 		{"directory skipped", "darwin", "dirprobe", []string{bin1}, nil, "dirprobe"},
-		{"expanded dir is walked", "darwin", "probe", []string{"${ROOT}/bin1"},
-			func(s string) string { return strings.ReplaceAll(s, "${ROOT}", root) }, filepath.Join(bin1, "probe")},
 		{"nil expander keeps the literal dir", "darwin", "probe", []string{"${ROOT}/bin1"}, nil, "probe"},
-		{"directory expanding empty is skipped", "darwin", "probe", []string{"${EMPTY}", bin1},
+		// Windows-semantics twins of the gated ${VAR} cases below: the
+		// expansion walk itself is platform-independent, and existence
+		// checks observe the same fixtures on every host, so the Windows
+		// CI leg still pins the env logic (the unix twins cannot run there
+		// — their hit expectations need the execute bit). The command is
+		// extension-less, so it resolves through a PATHEXT suffix: Windows
+		// never tries a bare extension-less name (findExecutable, os/exec
+		// lp_windows.go).
+		{"windows expanded dir is walked", "windows", "npx", []string{"${ROOT}/wext"},
+			func(s string) string { return strings.ReplaceAll(s, "${ROOT}", root) }, filepath.Join(wext, "npx.cmd")},
+		{"windows directory expanding empty is skipped", "windows", "npx", []string{"${EMPTY}", wext},
 			func(s string) string {
 				if s == "${EMPTY}" {
 					return ""
 				}
 				return s
-			}, filepath.Join(bin1, "probe")},
+			}, filepath.Join(wext, "npx.cmd")},
 		{"windows PATHEXT suffix order", "windows", "npx", []string{wext}, nil, filepath.Join(wext, "npx.cmd")},
 		{"windows own extension first", "windows", "probe.bat", []string{wext}, nil, filepath.Join(wext, "probe.bat")},
 		{"windows appended extension for extensionful names", "windows", "ghost.bat", []string{wext}, nil, filepath.Join(wext, "ghost.bat.exe")},
@@ -380,21 +388,34 @@ func TestResolveStdioCommand(t *testing.T) {
 	}
 
 	// The Unix walk — first match wins, list order preserved, the execute
-	// bit required — runs only where mode bits are observable.
+	// bit required — runs only where mode bits are observable. The ${VAR}
+	// cases live here (not in the table above) because their hit
+	// expectations need that bit; the goos=windows twins in the table keep
+	// the expansion logic covered on hosts stuck here.
 	if runtime.GOOS != "windows" {
 		unix := []struct {
 			name       string
 			command    string
 			extensions []string
+			expandEnv  func(string) string
 			want       string
 		}{
-			{"first match wins", "probe", []string{bin1, bin2}, filepath.Join(bin1, "probe")},
-			{"list order preserved", "second", []string{bin1, bin2}, filepath.Join(bin2, "second")},
-			{"non-executable skipped", "notexec", []string{bin1}, "notexec"},
+			{"first match wins", "probe", []string{bin1, bin2}, nil, filepath.Join(bin1, "probe")},
+			{"list order preserved", "second", []string{bin1, bin2}, nil, filepath.Join(bin2, "second")},
+			{"non-executable skipped", "notexec", []string{bin1}, nil, "notexec"},
+			{"expanded dir is walked", "probe", []string{"${ROOT}/bin1"},
+				func(s string) string { return strings.ReplaceAll(s, "${ROOT}", root) }, filepath.Join(bin1, "probe")},
+			{"directory expanding empty is skipped", "probe", []string{"${EMPTY}", bin1},
+				func(s string) string {
+					if s == "${EMPTY}" {
+						return ""
+					}
+					return s
+				}, filepath.Join(bin1, "probe")},
 		}
 		for _, tc := range unix {
 			t.Run("unix "+tc.name, func(t *testing.T) {
-				got := resolveStdioCommand(tc.command, tc.extensions, nil, "darwin")
+				got := resolveStdioCommand(tc.command, tc.extensions, tc.expandEnv, "darwin")
 				if got != tc.want {
 					t.Errorf("resolveStdioCommand(%q, …, darwin) = %q, want %q", tc.command, got, tc.want)
 				}
