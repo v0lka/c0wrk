@@ -49,12 +49,14 @@ export function goalStatusToActiveGoal(data: GoalStatusData, prev?: GoalCarryOve
 
 /** buildGoalTransitionNotice returns a human-readable, one-line summary of a
  *  goal_status snapshot's turn transition, or null when the snapshot carries no
- *  user-relevant transition (e.g. a bare mid-loop active status without a
- *  verdict or verification outcome). */
+ *  user-relevant transition (a bare mid-loop active status without a verdict
+ *  or verification outcome — store state, not chat content — or a CONFIRMED
+ *  terminal `met`, whose confirmation renders as the pinned `goal_verdict`
+ *  card; a verifier-less `met` keeps its "Goal met" notice, see the case). */
 export function buildGoalTransitionNotice(data: GoalStatusData): string | null {
   // max_turns <= 0 (or unset) means an unlimited turn budget (see
-  // goal.GoalBudget.MaxTurns contract: 0 = unlimited). Render the ∞ glyph so a
-  // met goal reads "turn 1/∞" rather than the misleading "turn 1/0". Mirrors
+  // goal.GoalBudget.MaxTurns contract: 0 = unlimited). Render the ∞ glyph so an
+  // exhausted goal reads "turn 1/∞" rather than the misleading "turn 1/0". Mirrors
   // GoalStatusIndicator.tsx and BudgetCombobox.tsx.
   const budgetLabel = data.max_turns > 0 ? String(data.max_turns) : '∞'
   const turnLabel = `turn ${data.turn}/${budgetLabel}`
@@ -66,7 +68,20 @@ export function buildGoalTransitionNotice(data: GoalStatusData): string | null {
   // already ended would misreport the outcome.
   switch (data.status) {
     case 'met':
-      return `Goal met (${turnLabel})`
+      // A CONFIRMED claim renders as the pinned `goal_verdict` (met) card —
+      // the verifier's own reason and evidence (ADR-161 D5). The former
+      // "Goal met" status notice was a work marker by kind: it folded into
+      // the collapsible turn-work block whenever the turn had later work, so
+      // the outcome vanished on collapse; a second one-line notice beside
+      // the card would only duplicate it. The verifier-less met paths —
+      // `goal_loop.verification: off` (`verification: "off"`) and the
+      // defensive no-verifier seam (`"no_verifier"`) — emit NO card, so for
+      // them the notice is the only line marking the goal met in the
+      // transcript (and after a reload): the card replaces the notice only
+      // where a card exists. (A confirmed-met snapshot recorded before the
+      // met card existed renders neither — the pre-existing legacy shape.)
+      if (data.verification !== 'confirmed') return `Goal met (${turnLabel})`
+      return null
     case 'exhausted':
       return `Goal not reached — turn budget exhausted (${turnLabel})`
     case 'blocked_idle':
@@ -109,4 +124,72 @@ function truncate(s: string, max: number): string {
   const trimmed = s.trim().replace(/\s+/g, ' ')
   if (trimmed.length <= max) return trimmed
   return trimmed.slice(0, max - 1).trimEnd() + '…'
+}
+
+// -- Goal-loop phase markers (goal_phase) ---------------------------------
+
+/** The identity inputs of a goal_phase marker — the subset of the payload the
+ *  deterministic marker id and the rendered label derive from. Both the live
+ *  handler (a validated GoalPhaseData) and the history-rebuild path (raw
+ *  persisted metadata) pass the same shape, so a live marker and its
+ *  reloaded twin always agree. */
+export interface GoalPhaseMarkerFields {
+  phase: string
+  turn: number
+  attempt?: number
+  created_at?: number
+  remediation?: boolean
+  resumed?: boolean
+}
+
+/** The deterministic chat id of a goal-loop phase marker:
+ *  `goal-phase-{created_at}-{phase}-{turn}[-{attempt}]` (the backend's
+ *  documented id family, ADR-161 D6). Keyed on the goal run's identity stamp
+ *  (turn counters and attempt ordinals both reset per run, so a second run's
+ *  markers never collide with the first run's), the phase, the turn, and the
+ *  optional attempt ordinal (a retried verification pass at the same turn is
+ *  a distinct entry). The live handler and buildHistoryId (persisted row)
+ *  both call this, so a live marker merges with its reloaded twin instead of
+ *  duplicating. The attempt is appended only when positive — phases without
+ *  one (derivation, plain turn entries) carry no suffix; `claim_submitted`
+ *  and `verification_started` carry their adjudication ordinals, and
+ *  `goal_paused` / `goal_resumed` carry the goal run's pause / resume cycle
+ *  ordinal (ADR-161 D6): the turn counter does not change across a
+ *  pause → resume → pause at the same turn, so without the ordinal the second
+ *  cycle's rows would collide with the first's and the upsert would collapse
+ *  them — the id merges a live marker with its persisted twin, never two
+ *  distinct entries. */
+export function goalPhaseMarkerId(fields: GoalPhaseMarkerFields): string {
+  const run = fields.created_at !== undefined ? String(fields.created_at) : 'legacy'
+  const attempt = fields.attempt !== undefined && fields.attempt > 0 ? `-${fields.attempt}` : ''
+  return `goal-phase-${run}-${fields.phase}-${fields.turn}${attempt}`
+}
+
+/** The one-line label a goal_phase marker renders — the marker's ONLY visible
+ *  text (and therefore its whole search corpus, see extractFields). Shared by
+ *  the marker component, the chat-search corpus and the bookmark title so the
+ *  three can never drift. An unknown phase (a newer backend) renders a
+ *  readable fallback instead of dropping the timeline entry. */
+export function goalPhaseLabel(fields: GoalPhaseMarkerFields): string {
+  const attempt = fields.attempt !== undefined && fields.attempt > 0 ? ` — attempt ${fields.attempt}` : ''
+  switch (fields.phase) {
+    case 'derivation_started':
+      return 'Deriving the goal'
+    case 'turn_started':
+      return `Turn ${fields.turn} started${fields.remediation ? ' — remediation' : ''}`
+    case 'turn_continued':
+      return `Turn ${fields.turn} continued`
+    case 'claim_submitted':
+      return `Claim submitted${attempt}`
+    case 'verification_started':
+      return `Verification started${attempt}${fields.resumed ? ' (resumed)' : ''}`
+    case 'goal_paused':
+      return 'Goal paused'
+    case 'goal_resumed':
+      return 'Goal resumed'
+    default: {
+      const readable = fields.phase.replace(/_/g, ' ')
+      return readable.charAt(0).toUpperCase() + readable.slice(1)
+    }
+  }
 }

@@ -272,6 +272,12 @@ type App struct {
 	// Production wiring keeps it nil.
 	quitFn func(ctx context.Context)
 
+	// hideAppFn, when non-nil, replaces wailsRuntime.Hide in
+	// hideApplication (the app-menu Hide item, desktop/appmenu.go). Lets
+	// tests observe the hide without a live Wails runtime. Production
+	// wiring keeps it nil.
+	hideAppFn func()
+
 	// shutdownHardDeadline is the hard budget for the WHOLE Shutdown
 	// teardown, set from config (shutdown.hardDeadline) during Startup; zero
 	// falls back to the core/shutdown default hard deadline. Enforced by the

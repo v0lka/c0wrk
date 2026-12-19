@@ -162,6 +162,44 @@ type GoalTurnScopeCarry struct {
 	GitUsable bool `json:"git_usable,omitempty"`
 }
 
+// GoalPendingVerification is the phase marker for a goal loop that paused
+// INSIDE a verification pass: the generator turn already finished, its claim
+// already exists (GoalState.LastVerdict), and the independent verifier's
+// isolated pass was interrupted before declaring a verdict. Persisted with
+// the goal state, it routes a resumed loop into the VERIFIER continuation
+// instead of the generator (ADR-160 §3): the pass is rebuilt in its isolated
+// scope from the goal_verification container's checkpoint — no new generator
+// turn, no budget re-charge. The verifier's own trajectory lives on that
+// container unit (core/unit_sink.go), not here; this record names WHICH pass
+// was interrupted and how it was shaped, so the resumed pass re-renders the
+// same directive instead of re-deriving the shape from a context that no
+// longer carries the finished turn's scope. A legacy state without the field
+// keeps the pre-ADR path (the generator re-enters). Additive and
+// omitted-when-nil: persisted states from before the field existed decode
+// unchanged.
+type GoalPendingVerification struct {
+	// Turn is the charged iteration whose finish report is being adjudicated.
+	Turn int `json:"turn"`
+	// Attempt is the adjudication counter at the time of the pause — the
+	// number of rejected met claims before this one (len(Rejections)).
+	Attempt int `json:"attempt"`
+	// VerificationMode is the interrupted pass's mode (VerificationModeExecutable
+	// or VerificationModeReDerivation) AFTER the incomplete-scope escalation.
+	VerificationMode string `json:"verification_mode"`
+	// PassMode is the interrupted pass's pass kind (VerificationPassFull or
+	// VerificationPassDelta).
+	PassMode string `json:"pass_mode"`
+	// Escalated reports whether the finished turn's incomplete change scope
+	// forced the re_derivation escalation for this pass.
+	Escalated bool `json:"escalated,omitempty"`
+	// StartedAt is when the (first) pass began.
+	StartedAt time.Time `json:"started_at"`
+	// Resumes counts how many times this pass has been resumed from its
+	// checkpoint — incremented on every resume entry, so a pause that trips
+	// again inside the resumed pass persists the incremented count.
+	Resumes int `json:"resumes,omitempty"`
+}
+
 // GoalRejection is one entry of the goal's rejection journal: the independent
 // verifier's rejection of a "met" claim. The journal is cumulative (entries
 // are appended, never removed), persisted with the goal state, and restored
@@ -231,7 +269,26 @@ type GoalState struct {
 	// interruption. Additive and omitted-when-nil, so persisted states from
 	// before the field existed decode unchanged.
 	TurnScopeCarry *GoalTurnScopeCarry `json:"turn_scope_carry,omitempty"`
-	CreatedAt      time.Time           `json:"created_at"` // when the goal was created
+	// PendingVerification, when non-nil, is the phase marker that the loop
+	// paused INSIDE a verification pass (see GoalPendingVerification): the
+	// resumed loop continues the VERIFIER pass from its checkpoint instead of
+	// re-entering the generator (ADR-160 §3). Installed by the verifier-pause
+	// exit, re-installed when the resumed pass pauses again, cleared when the
+	// pass settles (confirmed / rejected / blocked). Additive and
+	// omitted-when-nil, so persisted states from before the field existed
+	// decode unchanged and keep the pre-ADR generator re-entry.
+	PendingVerification *GoalPendingVerification `json:"pending_verification,omitempty"`
+	// PauseCount counts the cooperative pauses of this goal run (every
+	// `goal_paused` phase marker); ResumeCount counts its re-activations
+	// (every `goal_resumed` marker). Both are the markers' `attempt`
+	// discriminator (ADR-161 D6): the id family keys on the turn, and a
+	// second pause/resume cycle at the SAME turn would otherwise collide with
+	// the first and collapse into one row. Persisted so the ordinals keep
+	// counting across an app restart; additive and omitted-when-zero, so
+	// persisted states from before the fields existed decode unchanged.
+	PauseCount  int       `json:"pause_count,omitempty"`
+	ResumeCount int       `json:"resume_count,omitempty"`
+	CreatedAt   time.Time `json:"created_at"` // when the goal was created
 }
 
 // RejectedInPriorIteration reports whether the most recent journal entry

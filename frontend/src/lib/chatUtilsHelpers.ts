@@ -7,6 +7,7 @@ import type { GoalEvidence, PlanStepData } from '@/types/events'
 import { isArrayOf } from '@/types/guards'
 import { isPlanStepData, normalizeAgentMetricsData, isAutonomyDecisionData, isGoalEvidence } from '@/types/events'
 import { autonomyDecisionContent } from './autonomyDecision'
+import { goalPhaseMarkerId } from './goalTransition'
 
 /** Build a composite tool key for correlating tool_call ↔ tool_result. */
 export function makeToolKey(
@@ -293,13 +294,19 @@ export function reconstructContent(role: string, rawContent: string, meta: Recor
       // so keep content empty here — raw JSON must never surface.
       return ''
     case 'goal_verdict': {
-      // The verifier's rejection message: the persister writes the payload's
-      // `text` field as the row content, but prefer the metadata's copy so an
-      // older row whose content fell back to raw JSON still renders the
-      // message instead of the serialized payload.
+      // The verifier's verdict message (rejection, blocked or met): the
+      // persister writes the payload's `text` field as the row content, but
+      // prefer the metadata's copy so an older row whose content fell back to
+      // raw JSON still renders the message instead of the serialized payload.
       const fromMeta = meta.text
       return typeof fromMeta === 'string' && fromMeta ? fromMeta : rawContent
     }
+    case 'goal_phase':
+      // A phase marker's persisted row carries the payload JSON as content
+      // (like goal_status). The marker renders its label from the structured
+      // fields (goalPhaseLabel), so keep content empty — raw JSON must never
+      // surface.
+      return ''
     case 'task_failed_resumable':
       return (meta.message as string) || 'Plan execution failed. You can resume to retry from where it left off.'
     case 'step_limit': {
@@ -399,6 +406,28 @@ export function buildHistoryId(
       const createdAt = meta.created_at as number | undefined
       if (attempt === undefined) return `history-${dbId}`
       return createdAt !== undefined ? `goal-verdict-${createdAt}-${attempt}` : `goal-verdict-${attempt}`
+    }
+    case 'goal_phase': {
+      // The live handler (handleGoalPhaseEvent) and the persisted row share
+      // the backend's documented marker-id family
+      // (`goal-phase-{created_at}-{phase}-{turn}[-{attempt}]`, ADR-161 D6):
+      // a marker landing during the history RPC dedupes against its reloaded
+      // twin instead of rendering twice, and the timeline keeps the same ids
+      // across rebuilds. A row without the identity fields (phase/turn) falls
+      // back to the db id — it cannot be matched to a live marker anyway.
+      const phase = meta.phase
+      const turn = meta.turn
+      if (typeof phase !== 'string' || phase.length === 0 || typeof turn !== 'number') {
+        return `history-${dbId}`
+      }
+      const createdAt = meta.created_at
+      const attempt = meta.attempt
+      return goalPhaseMarkerId({
+        phase,
+        turn,
+        created_at: typeof createdAt === 'number' ? createdAt : undefined,
+        attempt: typeof attempt === 'number' ? attempt : undefined,
+      })
     }
     case 'task_resumed':
       return `task-resumed-${timestamp}`

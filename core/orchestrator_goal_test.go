@@ -701,16 +701,32 @@ func TestRunGoalTurns_RejectionFindingsThreadThrough(t *testing.T) {
 	}
 
 	// (3) The goal_verdict payload carries the findings array and the
-	// checklist text.
-	if len(emitter.verdicts) != 1 {
-		t.Fatalf("GoalVerdict emissions = %d, want 1", len(emitter.verdicts))
+	// checklist text — and the adjudication is journaled for EVERY verdict
+	// (ADR-161 D5): the rejection first, then the `met` card for the
+	// confirmed second claim (same payload shape, same deterministic id
+	// family — the pinned "met" card replaces the former status notice).
+	if len(emitter.verdicts) != 2 {
+		t.Fatalf("GoalVerdict emissions = %d, want 2 (not_met, then met)", len(emitter.verdicts))
 	}
 	v := emitter.verdicts[0]
+	if got := v["verdict"]; got != "not_met" {
+		t.Errorf("first goal_verdict verdict = %v, want not_met", got)
+	}
 	if got, ok := v["findings"].([]goal.GoalFinding); !ok || len(got) != 2 || got[0].ID != "F1" {
 		t.Errorf("goal_verdict findings = %v (%T), want two findings starting F1", v["findings"], v["findings"])
 	}
 	if text, _ := v["text"].(string); !strings.Contains(text, "1. [F1]") {
 		t.Errorf("goal_verdict text missing the checklist: %q", text)
+	}
+	met := emitter.verdicts[1]
+	if got := met["verdict"]; got != "met" {
+		t.Errorf("second goal_verdict verdict = %v, want met (a confirmed claim is adjudicated too)", got)
+	}
+	if got := met["attempt"]; got != 2 {
+		t.Errorf("met goal_verdict attempt = %v, want 2 (the adjudicated turn)", got)
+	}
+	if text, _ := met["text"].(string); !strings.Contains(text, "confirmed attempt 2") || !strings.Contains(text, "green") {
+		t.Errorf("met goal_verdict text = %q, want the confirmation message carrying the verifier's reason", text)
 	}
 
 	// And every goal_status snapshot's journal entry carries them (the final
@@ -2079,6 +2095,47 @@ func TestEmitGoalStatus_VerificationConfirmed(t *testing.T) {
 	}
 	if len(gotEvidence) != 1 || gotEvidence[0].Ref != "go test ./..." {
 		t.Errorf("meta[verification_evidence] = %+v, want one entry ref=go test ./...", gotEvidence)
+	}
+}
+
+// TestEmitGoalStatus_VerifierlessMarkers: the two met paths that bypass the
+// verifier carry their own honest markers — "off" for
+// `goal_loop.verification: off`, "no_verifier" for the defensive nil-seam
+// branch (never "confirmed": no verifier ran, so no verdict card exists and
+// the frontend keeps the "Goal met" status notice). Neither carries a
+// verification_reason/evidence, and an unknown marker is not serialized.
+func TestEmitGoalStatus_VerifierlessMarkers(t *testing.T) {
+	gs := &goal.GoalState{
+		Status:      goal.StatusMet,
+		TurnCount:   2,
+		Condition:   "ship it",
+		Budget:      goal.GoalBudget{MaxTurns: 10},
+		LastVerdict: &goal.Verdict{Status: "met", Reason: "done"},
+	}
+	for _, tc := range []struct {
+		marker string
+		want   any
+	}{
+		{marker: "off", want: "off"},
+		{marker: "no_verifier", want: "no_verifier"},
+		{marker: "something_new", want: nil},
+	} {
+		emitter := &spyEmitter{}
+		o := &Orchestrator{emitter: emitter}
+		o.emitGoalStatus(context.Background(), gs, &goalVerification{marker: tc.marker})
+		if len(emitter.calls) != 1 {
+			t.Fatalf("%s: expected 1 emission, got %d", tc.marker, len(emitter.calls))
+		}
+		meta, ok := emitter.calls[0].args[0].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: emission args[0] is %T, want map[string]any", tc.marker, emitter.calls[0].args[0])
+		}
+		if got := meta["verification"]; got != tc.want {
+			t.Errorf("%s: meta[verification] = %v, want %v", tc.marker, got, tc.want)
+		}
+		if _, has := meta["verification_reason"]; has {
+			t.Errorf("%s: a verifier-less marker must not carry verification_reason", tc.marker)
+		}
 	}
 }
 

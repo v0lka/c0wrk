@@ -25,6 +25,7 @@ import { PlanApprovalPanel } from './PlanApprovalPanel'
 import { GoalProposalPanel } from './GoalProposalPanel'
 import { GoalSuggestionPanel } from './GoalSuggestionPanel'
 import { GoalVerdictBlock } from './GoalVerdictBlock'
+import { GoalPhaseMarker } from './GoalPhaseMarker'
 import { ThoughtGroupBlock } from './ThoughtGroupBlock'
 import { ChecklistCard } from './ChecklistCard'
 import { BookmarkStar } from './BookmarkStar'
@@ -93,6 +94,7 @@ const renderers: Record<DisplayItemKind, ItemRenderer> = {
   goal_proposal: GoalProposalPanel as ItemRenderer,
   goal_suggestion: GoalSuggestionPanel as ItemRenderer,
   goal_verdict: GoalVerdictBlock as ItemRenderer,
+  goal_phase: GoalPhaseMarker as ItemRenderer,
   checklist: ChecklistCard as ItemRenderer,
 }
 
@@ -267,9 +269,11 @@ export function ChatMessageRenderer({
                       tailSlot={isLastSegment ? slot : undefined}
                     />
                   )}
-                  {/* Pinned plan/subagent steps render OUTSIDE the work
-                   * block — their status chips must survive a collapse of the
-                   * work block (the plan-panel contract). */}
+                  {/* Pinned plan/subagent steps — and the goal-mode timeline
+                   * rows (goal_phase markers, goal_verdict cards) — render
+                   * OUTSIDE the work block: their status chips and verdict
+                   * outcomes must survive a collapse of the work block (the
+                   * plan-panel contract; ADR-161 D5/D6). */}
                   {seg.pinned.map((item) => renderItem(item, false, bookmarkable))}
                   {/* An empty LAST segment (steps ran with no observable
                    * work after them) keeps the stream/tail flat — no empty

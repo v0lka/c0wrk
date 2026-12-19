@@ -11,11 +11,11 @@ import (
 )
 
 const toolDeclarePlanDescription = `Purpose: publish the task roadmap — ordered steps with acceptance criteria — for user sign-off.
-Use when: the user asked to plan first or the task is multi-step; call once before acting. EVERY task MUST declare depends_on: prerequisite ids, or [] for none — omitting it is a validation error; a spurious edge only serializes, a missing edge runs the steps in parallel. Approved plans are append-only: never edit or delete.
-Inputs: mode ("present" | "await_approval"); tasks: array of {id, summary (label), description, depends_on (REQUIRED; [] = none), agent (Subagent name)}. description: review-ready markdown; labels **What**, **How**, **Where**, **Acceptance Criteria**, one per line; AC: plain unordered list, no checkboxes; no #-headers inside.
+Use when: the user asked to plan first or the task is multi-step; call once before acting. EVERY task MUST declare depends_on: prerequisite ids, or [] for none — omission is a validation error; a spurious (transitively implied) edge is dropped at publish, a missing edge runs the steps in parallel. Approved plans are append-only: never edit/delete.
+Inputs: mode ("present" | "await_approval"); tasks: array of {id, summary (label), description, depends_on (REQUIRED; [] = none), agent (Subagent name)}. description: review-ready markdown; labels **What**/**How**/**Where**/**Acceptance Criteria**, one per line; AC: plain unordered list, no checkboxes; no #-headers inside.
 Outputs: "present" displays the plan and continues; "await_approval" blocks for approval.
-Example: step 1 "write failing tests", step 2 "implement" with depends_on ["step_1"]; a genuinely independent step 3 declares depends_on [].
-Anti-example: step 2 "implement" omits depends_on though it consumes step 1's tests — declare ["step_1"] or the steps run CONCURRENTLY. Also: never implement before approval; single-step tasks need no plan.`
+Example: step 1 "write failing tests", step 2 "implement" with depends_on ["step_1"]; an independent step 3 declares depends_on [].
+Anti-example: step 2 "implement" omits depends_on though it consumes step 1's tests — declare ["step_1"]. Never implement before approval; single-step tasks need no plan.`
 
 // PlanPublisher serializes a plan, persists it to the session plans directory,
 // emits the PlanGenerated event, and sets the plan on the blackboard.
@@ -88,7 +88,7 @@ func NewDeclarePlanTool(approvalFunc ApprovalFunc) *DeclarePlanTool {
 					"id": {"type": "string", "description": "Unique task identifier (e.g. step_1)"},
 					"summary": {"type": "string", "description": "5-7 word label for UI display"},
 					"description": {"type": "string", "description": "Review-ready markdown; labels **What**, **How**, **Where**, **Acceptance Criteria**, one per line; AC: plain unordered list, no checkboxes; no #-headers inside."},
-					"depends_on": {"type": "array", "items": {"type": "string"}, "description": "REQUIRED. IDs of tasks that must complete before this one; declare [] (empty array) for a task with no dependencies — omitting the field is a validation error. Declare the dependency whenever this task consumes another task's output, artifacts, or decisions (a spurious edge only serializes; a missing edge runs the steps in parallel)."},
+					"depends_on": {"type": "array", "items": {"type": "string"}, "description": "REQUIRED. IDs of tasks that must complete before this one; declare [] (empty array) for a task with no dependencies — omitting the field is a validation error. Declare the dependency whenever this task consumes another task's output, artifacts, or decisions (a spurious (transitively implied) edge is dropped at publish; a missing edge runs the steps in parallel)."},
 					"agent": {"type": "string", "description": "Optional Subagent Profile name to execute this step with (e.g. \"code-reviewer\"). When set, the step runs with that profile's system prompt, tools, max-steps, and model instead of the orchestrator defaults. Omit for a generic step."}
 				},
 				"required": ["id", "summary", "description", "depends_on"]
@@ -340,6 +340,13 @@ func (t *DeclarePlanTool) Execute(ctx context.Context, input json.RawMessage) (s
 			return sdktools.ToolResult{Content: "A plan has already been declared and approved for this resumed task — do not re-declare it. Call execute_plan to continue the remaining steps (already-completed steps are skipped automatically)."}, nil
 		}
 	}
+
+	// Canonicalize after validation (the reducer assumes a validated DAG)
+	// and after the continuation guard (a rejected re-declaration must not
+	// touch anything), but before every consumer: the plan file, the
+	// PlanGenerated event, the blackboard, the approval markdown and the
+	// wave echo below all see the transitively reduced dependency list.
+	params.Tasks = canonicalizePlanDependencies(params.Tasks)
 
 	planPath, err := publisher.Publish(ctx, params.Tasks)
 	if err != nil {
