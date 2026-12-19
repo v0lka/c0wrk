@@ -383,4 +383,40 @@ describe('handleGoalPhaseEvent — goal-loop phase markers (ADR-159 D6)', () => 
       'goal-phase-1724073700000-turn_started-1',
     ])
   })
+
+  it('two pause/resume cycles at the same turn stay distinct rows in stream order (the cycle ordinal rides in the id)', () => {
+    // ADR-158's headline flow — pause inside verification → resume → pause
+    // again → resume → verdict — pauses and resumes twice at the SAME turn.
+    // The backend carries the pause / resume cycle ordinal as `attempt`
+    // (ADR-159 D6); without it the second pair had identical ids and the
+    // id-upsert collapsed them into the first rows, so the second cycle
+    // vanished from the timeline and two consecutive "resumed" verifications
+    // appeared with nothing between them.
+    const flow: Array<Partial<GoalPhaseData>> = [
+      { phase: 'verification_started', turn: 1, attempt: 1, resumed: false },
+      { phase: 'goal_paused', turn: 1, attempt: 1 },
+      { phase: 'goal_resumed', turn: 1, attempt: 1 },
+      { phase: 'verification_started', turn: 1, attempt: 2, resumed: true },
+      { phase: 'goal_paused', turn: 1, attempt: 2 },
+      { phase: 'goal_resumed', turn: 1, attempt: 2 },
+      { phase: 'verification_started', turn: 1, attempt: 3, resumed: true },
+    ]
+    for (const over of flow) handleGoalPhaseEvent(SESSION, marker(over))
+
+    const rows = Object.values(useChatStore.getState().messages[SESSION] ?? {})
+      .filter(m => m.type === 'goal_phase')
+    expect(rows.map(m => m.id)).toEqual([
+      'goal-phase-1724073600000-verification_started-1-1',
+      'goal-phase-1724073600000-goal_paused-1-1',
+      'goal-phase-1724073600000-goal_resumed-1-1',
+      'goal-phase-1724073600000-verification_started-1-2',
+      'goal-phase-1724073600000-goal_paused-1-2',
+      'goal-phase-1724073600000-goal_resumed-1-2',
+      'goal-phase-1724073600000-verification_started-1-3',
+    ])
+    // The persisted twin of a live marker (the same cycle, reloaded) still
+    // merges — the ordinal separates cycles, never a row from its own twin.
+    handleGoalPhaseEvent(SESSION, marker({ phase: 'goal_paused', turn: 1, attempt: 2 }))
+    expect(Object.values(useChatStore.getState().messages[SESSION] ?? {}).filter(m => m.type === 'goal_phase')).toHaveLength(7)
+  })
 })

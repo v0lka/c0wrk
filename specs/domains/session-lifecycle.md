@@ -758,7 +758,7 @@ pause (`agent.ErrPaused`) is a clean checkpoint: the task persists as paused
 
 #### Task trajectory persistence
 
-`RunConductor` (`core/conductor.go`) wraps the in-memory `trajectoryHolder` in `compositeTrajectoryStore`: the holder serves the reflect tool synchronously, and every `Sync` additionally persists a full-snapshot upsert of the trajectory to the task DB — best-effort and non-blocking (at most one write outstanding; a `Sync` landing while a write is in flight is dropped, the next completed `Sync` carries a fresher snapshot; a final synchronous `Flush` after the ReAct loop stops persists the last state even when the final `Sync` was dropped).
+`RunConductor` (`core/conductor.go`) wraps the in-memory `trajectoryHolder` in `compositeTrajectoryStore`: the holder serves the reflect tool synchronously, and every `Sync` additionally persists a full-snapshot upsert of the trajectory to the task DB — best-effort and non-blocking (at most one write outstanding; a `Sync` landing while a write is in flight is dropped, the next completed `Sync` carries a fresher snapshot; a final synchronous `Flush` after the ReAct loop stops persists the last state even when the final `Sync` was dropped). A **paused** run's result carries the executor's pending tail — appended after the executor's last loop-top `Sync` (ADR-158 §2) — so before that flush `RunConductor` syncs the paused result's steps into the holder (only when the result is longer than the holder; the holder stays length-monotonic): the persisted checkpoint a production `Resume` reloads ends with the pending step, never one step before the model's interrupted decision.
 
 The holder's sync guard is **length-monotonic**: any sync shorter than what is already held is ignored. Subagent executors get their own holders (`subagentCtx` detaches the parent's — see [delegation.md](orchestration/delegation.md#subagent-context-narrowing)), so under normal wiring only the parent conductor syncs here; the guard is defense in depth against a mis-wired foreign executor (a resumed seed narrower than the held trajectory) erasing the task checkpoint — guarding empty syncs alone would not suffice, since a first non-empty single-step foreign sync would still shrink it.
 
@@ -910,12 +910,21 @@ step's substitution ([ADR-158](../decisions/158-pause-resume-continuity-executio
   same substituted step: `delegate` → the same `buildDelegateToolResult` over
   the settled delegations (call order; `Status: completed` / `Status: failed`),
   `execute_plan` → the plan arm's per-step report (`buildExecutePlanResult`),
-  `wait` / `wait_for_one` / `wait_for_all` → re-executed against a registry
-  seeded with the settled delegations (pure waits — nothing to substitute),
-  any other tool → the neutral *interrupted before completion, side effects
-  possible* fact about the tool. A re-delegating parent's own checkpoint gets
-  the same treatment: the children the deeper wave groups settled are
-  substituted into ITS pending `delegate` step before it relaunches
+  `wait_for_one` / `wait_for_all` → re-executed against a registry seeded
+  with the settled delegations (pure waits over registry state — nothing to
+  substitute), the plain wall-clock `wait` → the neutral interrupted result
+  like any other tool (its timer is never re-run inside Resume — that would
+  re-pay up to the 600 s clamp before the first LLM call, unobservable to
+  the pause), any other tool → the neutral *interrupted before completion,
+  side effects possible* fact about the tool. The resumed Conductor's own
+  delegation registry is seeded with the wave's settled units too
+  (`tools.SeedSettledDelegations` from `RunConductor`), so a `wait_for_*` on
+  a pre-pause async id resolves even when no pending call named it. A
+  re-delegating parent's own checkpoint gets
+  the same treatment: the children the deeper wave groups settled — and the
+  ones already terminal before the pause, replayed into the by-parent view
+  (`childrenByParent` over the terminal-seeded outcomes) — are
+  substituted into ITS pending `delegate`/wait step before it relaunches
   (`substituteCheckpointPending`), never appended to its task text. The
   parent's next prompt therefore contains `delegate` + `Status: completed`
   exactly as if the call had returned, and **no text about the pause or the

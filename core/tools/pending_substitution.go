@@ -62,18 +62,23 @@ var ErrPendingReconstruction = errors.New("pending step reconstruction failed")
 // IsSubstitutedCall reports whether a tool call's pending observation is the
 // settled outcome of the work it launched — delegate (its delegations) and
 // execute_plan (the plan arm's per-step results). Every other call is either
-// re-executed (the wait family) or resolved to the neutral interrupted
+// re-executed (the registry waits) or resolved to the neutral interrupted
 // result.
 func IsSubstitutedCall(name string) bool {
 	return name == "delegate" || name == "execute_plan"
 }
 
 // IsWaitCall reports whether a pending call is a pure wait over live
-// registry state — re-executed on resume against a registry seeded with the
-// settled delegations, never substituted (ADR-158 §2).
+// registry state — `wait_for_one` / `wait_for_all`, re-executed on resume
+// against a registry seeded with the settled delegations, never substituted
+// (ADR-158 §2). The plain wall-clock `wait` is NOT a wait call: a timer is
+// no function of registry state, and re-running it would re-pay its full
+// duration (≤ 600 s) inside Resume, before the first LLM call and
+// unobservable to the pause — it resolves to the neutral interrupted result
+// like any other tool (ADR-158 §2 table, `wait` row).
 func IsWaitCall(name string) bool {
 	switch name {
-	case "wait", "wait_for_one", "wait_for_all":
+	case "wait_for_one", "wait_for_all":
 		return true
 	}
 	return false
@@ -157,11 +162,48 @@ func SubstituteExecutePlanCall(results []PlanStepResult) (sdktools.ToolResult, e
 // returns exactly what a live wait over that state returns: the "### <id>"
 // Status/Output block of an already-settled delegation (the wave settles
 // before the model's first call, so the wait never parks), or the live
-// tool's own error for an id the registry does not know. The three wait
-// tools are pure functions of registry state (ADR-136) — there is nothing to
-// substitute, only to run again.
+// tool's own error for an id the registry does not know. The registry waits
+// (wait_for_one / wait_for_all) are pure functions of registry state
+// (ADR-136) — there is nothing to substitute, only to run again. The plain
+// wall-clock `wait` is NOT a registry wait and never reaches this seam: the
+// host resolves it to the neutral interrupted result like any other tool
+// (re-running it would re-pay its wall-clock cost inside Resume, before the
+// first LLM call and unobservable to the pause).
 func SubstituteWaitCall(ctx context.Context, name string, input json.RawMessage, settled SettledByID) (sdktools.ToolResult, error) {
 	registry := NewDelegationRegistry()
+	SeedSettledDelegations(registry, settled)
+	ctx = WithDelegationRegistry(ctx, registry)
+
+	var waitTool interface {
+		Execute(context.Context, json.RawMessage) (sdktools.ToolResult, error)
+	}
+	switch name {
+	case "wait_for_one":
+		waitTool = NewWaitForOneTool()
+	case "wait_for_all":
+		waitTool = NewWaitForAllTool()
+	default:
+		return sdktools.ToolResult{}, fmt.Errorf("%w: %q is not a registry wait tool", ErrPendingReconstruction, name)
+	}
+	return waitTool.Execute(ctx, input)
+}
+
+// SeedSettledDelegations registers every settled delegation in registry as
+// an ALREADY-TERMINAL entry (completed / failed / cancelled / paused), in
+// deterministic id order, so wait_for_one / wait_for_all resolve those ids
+// and return the settled result inline exactly as a live wait would. Every
+// host that seeds a registry from a resume wave's by-id view calls it (the
+// pending wait call's re-execution, a resumed Conductor's own registry):
+// a pre-pause async delegation the model later waits on is never an
+// "unknown delegation id" (ADR-158 §2; delegation.md, "Waiting for async
+// delegations"). Register, never RegisterTask: the spec sink must not fire —
+// the durable ledger already holds these units. A failed unit without an
+// error value keeps the status "failed" through errSettledWithoutError; a
+// duplicate id keeps its first entry.
+func SeedSettledDelegations(registry *DelegationRegistry, settled SettledByID) {
+	if registry == nil {
+		return
+	}
 	ids := make([]string, 0, len(settled))
 	for id := range settled {
 		ids = append(ids, id)
@@ -173,32 +215,29 @@ func SubstituteWaitCall(ctx context.Context, name string, input json.RawMessage,
 		if mode == "" {
 			mode = "blocking"
 		}
-		if err := registry.Register(s.ID, s.Summary, nil, mode); err != nil {
+		if err := registry.Register(id, s.Summary, nil, mode); err != nil {
 			continue // a duplicate id cannot happen in the by-id view; never fatal here
 		}
 		switch s.Status {
 		case DelegationStatusPaused:
-			registry.CompletePaused(s.ID, s.Output, s.Steps)
+			registry.CompletePaused(id, s.Output, s.Steps)
 		case DelegationStatusCancelled:
-			registry.Cancel(s.ID)
+			registry.Cancel(id)
+		case DelegationStatusFailed:
+			err := s.Error
+			if err == nil {
+				err = errSettledWithoutError
+			}
+			registry.Complete(id, s.Output, err, s.Steps)
 		default:
-			registry.Complete(s.ID, s.Output, s.Error, s.Steps)
+			registry.Complete(id, s.Output, s.Error, s.Steps)
 		}
 	}
-	ctx = WithDelegationRegistry(ctx, registry)
-
-	var waitTool interface {
-		Execute(context.Context, json.RawMessage) (sdktools.ToolResult, error)
-	}
-	switch name {
-	case "wait":
-		waitTool = NewWaitTool()
-	case "wait_for_one":
-		waitTool = NewWaitForOneTool()
-	case "wait_for_all":
-		waitTool = NewWaitForAllTool()
-	default:
-		return sdktools.ToolResult{}, fmt.Errorf("%w: %q is not a wait tool", ErrPendingReconstruction, name)
-	}
-	return waitTool.Execute(ctx, input)
 }
+
+// errSettledWithoutError is the error value a FAILED settled unit carries
+// into a seeded registry when its record holds no error — the wait tools
+// render a failed delegation's error text, and the status must stay
+// "failed" (the same "(no error recorded)" placeholder they print for a
+// nil-error failed entry).
+var errSettledWithoutError = errors.New("(no error recorded)")

@@ -20,8 +20,9 @@ package core
 //   ──────────────   ─────────────────────
 //   delegate         buildDelegateToolResult over the settled delegations (call order)
 //   execute_plan     buildExecutePlanResult over the plan arm's per-step results
-//   wait*            re-executed against a registry seeded with the settled delegations
+//   wait_for_one/all re-executed against a registry seeded with the settled delegations
 //   anything else    the neutral "interrupted, side effects possible" fact about the tool
+//                    (the plain wall-clock `wait` included — its timer is never re-run)
 //
 // A checkpoint written before the pending marker existed (legacy) carries no
 // pending step; the interrupted orchestration call is recovered from the
@@ -166,8 +167,9 @@ func (o *Orchestrator) substitutePendingSteps(ctx context.Context, steps []agent
 
 // pendingObservation renders one pending call's observation per tool
 // (ADR-158 §2 table): delegate and execute_plan from the wave's settled
-// outcomes, the wait family re-executed against the seeded registry, every
-// other call resolved to the neutral interrupted fact.
+// outcomes, the registry waits re-executed against the seeded registry, every
+// other call — the plain wall-clock `wait` included — resolved to the neutral
+// interrupted fact (its timer is not re-run inside Resume).
 func (o *Orchestrator) pendingObservation(ctx context.Context, call llm.ToolCall, wave resumeWaveOutcome) (sdktools.ToolResult, error) {
 	switch name := call.Name; {
 	case name == ToolDelegate:

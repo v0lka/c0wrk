@@ -380,6 +380,94 @@ func TestResumeGoalLoop_VerifierPhase_PausedAgainRecheckpoints(t *testing.T) {
 	if sr, ok := bb.GetStepResult(verifierResumeDelegateID); ok {
 		t.Errorf("the live task blackboard received the verifier delegate's step result = %+v (isolation leak)", sr)
 	}
+
+	// The phase timeline (ADR-159 D6): the re-activation, the resumed pass's
+	// verification_started entry, then exactly one goal_paused — the marker
+	// this branch used to omit, leaving the resumed pass looking as if it ran
+	// straight through a resume it never had — and nothing after it (no
+	// goal_resumed, no verdict). The pause cycle is counted on the goal state
+	// and rides as the marker's attempt ordinal.
+	want := []string{
+		"goal_resumed|1|attempt=1",
+		"verification_started|1|attempt=2|mode=re_derivation|pass_mode=full|resumed=true",
+		"goal_paused|1|attempt=1",
+	}
+	if got := strings.Join(phaseSeq(emitter.goalPhases), "\n"); got != strings.Join(want, "\n") {
+		t.Errorf("phase sequence =\n%s\nwant\n%s", got, strings.Join(want, "\n"))
+	}
+	if gs.PauseCount != 1 || gs.ResumeCount != 1 {
+		t.Errorf("PauseCount/ResumeCount = %d/%d, want 1/1", gs.PauseCount, gs.ResumeCount)
+	}
+	assertPhaseMarkerIdentity(t, emitter.goalPhases, gs)
+}
+
+// TestResumeGoalLoop_VerifierPhase_RejectionWithSpentBudgetExhausts: the
+// resumed pass rejects the claim on a budget boundary — the adjudicated turn
+// already spent MaxTurns. The remediation iteration would be a NEW charged
+// turn the budget never granted, so the outcome is the one the identical
+// rejection without a pause produces at the bottom of the loop: exhausted,
+// NO generator call, the goal_status snapshot saying exhausted with the
+// rejected marker (never a "retrying" line), the rejection still journaled.
+func TestResumeGoalLoop_VerifierPhase_RejectionWithSpentBudgetExhausts(t *testing.T) {
+	const taskID = "task-goal-verifier-reject-budget"
+	caller := &pauseScriptLLM{script: []pauseScriptStep{
+		// Wave: del_v continues and reports the failure.
+		{respond: executorFinishResponse("the tests still fail")},
+		// The resumed verifier rejects with a structured finding, then finishes.
+		{respond: assistantToolCall("v3", "declare_verification",
+			`{"confirmed":false,"reason":"F1 is still open","findings":[{"id":"F1","ref":"widget_test.go","summary":"the test fails","expected":"it passes"}]}`)},
+		{respond: executorFinishResponse("rejected")},
+	}}
+	o, _, _, bb, _ := newVerifierResumeHarness(t, caller, taskID)
+	statuses := &goalStatusCaptureEmitter{}
+	o.emitter = statuses
+	seedPausedVerifierPass(t, bb, pausedVerifierPassSteps(), pausedVerifierDelegateCheckpoint())
+	forbidGeneratorRunner(t, o)
+	gs := pausedGoalState()
+	gs.Budget.MaxTurns = 1 // turn 1 — the adjudicated turn — is the whole budget
+
+	ctx := WithComplexity(WithDomain(context.Background(), "general"), 1)
+	res, err := o.Resume(ctx, bb, nil, t.TempDir(), nil, gs, "")
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if res.Status != conductor.ExecutionStatusFailed {
+		t.Errorf("Resume status = %q, want %q (exhausted)", res.Status, conductor.ExecutionStatusFailed)
+	}
+	if gs.Status != goal.StatusExhausted {
+		t.Fatalf("goal status = %q, want %q (no remediation turn past the budget)", gs.Status, goal.StatusExhausted)
+	}
+	if gs.TurnCount != 1 {
+		t.Errorf("TurnCount = %d, want 1 (no remediation turn charged)", gs.TurnCount)
+	}
+	if gs.PendingVerification != nil || gs.TurnScopeCarry != nil {
+		t.Errorf("phase/carry after the settled pass = %+v / %+v, want nil / nil", gs.PendingVerification, gs.TurnScopeCarry)
+	}
+	if len(gs.Rejections) != 1 || gs.Rejections[0].Attempt != 1 || len(gs.Rejections[0].Findings) != 1 {
+		t.Errorf("Rejections = %+v, want one entry for attempt 1 carrying F1", gs.Rejections)
+	}
+	if gs.Remediation == nil {
+		t.Errorf("Remediation = nil, want the directive installed by the shared rejection body (a later resume can act on it)")
+	}
+	// The LLM script: del_v, the verdict, the finish — no generator LLM call.
+	if n := caller.consumed(); n != 3 {
+		t.Errorf("LLM calls = %d, want 3", n)
+	}
+	// Exactly one goal_status snapshot from the settle, and it is the
+	// terminal one: exhausted + the rejected adjudication marker — never an
+	// active "retrying" snapshot the budget contradicts.
+	var settleSnapshots []map[string]any
+	for _, s := range statuses.statuses {
+		if s["verification"] == "rejected" {
+			settleSnapshots = append(settleSnapshots, s)
+		}
+	}
+	if len(settleSnapshots) != 1 {
+		t.Fatalf("goal_status snapshots carrying the rejected marker = %d, want exactly 1: %+v", len(settleSnapshots), statuses.statuses)
+	}
+	if got := settleSnapshots[0]["status"]; got != string(goal.StatusExhausted) {
+		t.Errorf("the rejection snapshot's status = %v, want %q", got, goal.StatusExhausted)
+	}
 }
 
 // TestResumeGoalLoop_VerifierPhase_RejectionHandsOverToRemediation covers the

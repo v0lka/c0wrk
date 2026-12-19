@@ -2053,11 +2053,22 @@ describe('groupMessages — goal_status', () => {
     }
   }
 
-  it('renders NO service notice for a met snapshot — the pinned verdict card is the surface', () => {
+  it('renders NO service notice for a CONFIRMED met snapshot — the pinned verdict card is the surface', () => {
     // ADR-159 D5: the former "Goal met (turn N/M)" status notice is gone; the
     // confirmation is the `goal_verdict` (met) card beside this snapshot.
-    const result = groupMessages([makeUI()])
+    const result = groupMessages([makeUI({ metadata: { status: 'met', turn: 2, condition: 'ship it', max_turns: 5, verification: 'confirmed' } })])
     expect(result.items.filter(i => i.kind === 'service')).toHaveLength(0)
+  })
+
+  it('renders the "Goal met" notice for a verifier-less met snapshot — no verdict card exists for it', () => {
+    // `goal_loop.verification: off` / the no-verifier seam emit no
+    // goal_verdict card, so the status notice is the completion's only line.
+    for (const verification of ['off', 'no_verifier']) {
+      const result = groupMessages([makeUI({ metadata: { status: 'met', turn: 2, condition: 'ship it', max_turns: 5, verification } })])
+      const notices = result.items.filter(i => i.kind === 'service')
+      expect(notices).toHaveLength(1)
+      expect(notices[0].content).toContain('Goal met (turn 2/5)')
+    }
   })
 
   it('renders a terminal exhausted snapshot as a service transition notice', () => {

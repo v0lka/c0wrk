@@ -62,9 +62,11 @@ import (
 // again, was cancelled, or failed past its retries (a resumable failure
 // carrying the typed cause: the goal stays active, the phase stays on the
 // goal state and the checkpoint is left untouched, so the next Resume
-// continues the pass); handover=true when the pass REJECTED the claim and the
-// loop must continue with the remediation iteration (the caller hands over to
-// runGoalTurns).
+// continues the pass); handover=true when the pass REJECTED the claim with
+// budget headroom for the remediation turn and the loop must continue with
+// it (the caller hands over to runGoalTurns); a rejection with the budget
+// already spent settles here as exhausted (handover=false) — no remediation
+// turn the budget never granted.
 func (o *Orchestrator) resumeGoalVerification(
 	ctx context.Context,
 	goalMessage string,
@@ -115,8 +117,12 @@ func (o *Orchestrator) resumeGoalVerification(
 	if isPaused(verr) {
 		// Paused again inside the resumed pass: a fresh container checkpoint
 		// (written by the pass), the phase retained with the incremented
-		// Resumes, no verdict, no generator turn.
+		// Resumes, no verdict, no generator turn — and the goal_paused phase
+		// marker (ADR-159 D6: exactly one per phase entry; the resumed pass
+		// emitted its verification_started marker, so this is the entry that
+		// follows it), through the shared emission site like every other pause.
 		o.logInfo("goal_loop: resumed verification pass paused again (goal stays active)", "turn", phase.Turn, "resumes", phase.Resumes)
+		o.emitGoalPaused(gs, phase.Turn)
 		o.persistGoalStateBestEffort(bb, gs)
 		return o.goalLoopResult(goalTaskOutput(bb, gs), bb, routing, gs.Status, gs.Condition, true, nil), false
 	}
@@ -160,13 +166,33 @@ func (o *Orchestrator) resumeGoalVerification(
 	// are installed by the shared body; the goal_status snapshot carries the
 	// "rejected" adjudication marker at this beat, then the loop hands over to
 	// the generator for the remediation iteration (a NEW charged turn).
+	//
+	// Budget guard first — the same rule the loop's tail check and the
+	// turn-error retry honour ("a retry must not push past MaxTurns"): the
+	// remediation iteration is a NEW charged turn, and when the adjudicated
+	// turn already spent the budget there is no turn to run. The outcome is
+	// the one an unpaused rejection produces at the bottom of the loop —
+	// exhausted, no generator call — and the snapshot says so directly
+	// (exhausted + the rejected marker) instead of a "retrying" line the
+	// budget never granted.
+	if goalTurnBudgetSpent(gs) {
+		gs.Status = goal.StatusExhausted
+		o.logInfo("goal_loop: resumed pass rejected the claim with the turn budget spent (exhausted, no remediation turn)",
+			"turn", gs.TurnCount, "max", gs.Budget.MaxTurns)
+		o.emitGoalStatus(ctx, gs, adjudication)
+		o.persistGoalStateBestEffort(bb, gs)
+		return o.goalLoopResult(goalTaskOutput(bb, gs), bb, routing, gs.Status, gs.Condition, false, nil), false
+	}
 	o.emitGoalStatus(ctx, gs, adjudication)
 	return nil, true
 }
 
 // relaunchVerifierPass restores an interrupted verification pass's
 // delegation tree in its ISOLATED scope and returns the trajectory its
-// Conductor must be seeded with (ADR-158 §3):
+// Conductor must be seeded with plus the isolated wave's by-id view of its
+// settled units (seeded into that Conductor's registry, see
+// conductorDeps.resumeSettled — a wait on a pre-pause verifier delegation id
+// resolves the same way as on the mainline) (ADR-158 §3):
 //
 //   - the goal_verification container's checkpoint is the pass's own
 //     trajectory (verifierPassCheckpoint);
@@ -192,16 +218,16 @@ func (o *Orchestrator) relaunchVerifierPass(
 	gs *goal.GoalState,
 	sink *unitSink,
 	verifierTools []sdktools.ToolDescriptor,
-) (checkpoint []agent.Step, pausedAgain bool, err error) {
+) (checkpoint []agent.Step, settled tools.SettledByID, pausedAgain bool, err error) {
 	if sink == nil {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	// The container's checkpoint — the interrupted pass's own trajectory.
 	checkpoint = verifierPassCheckpoint(sink.ledger)
 	// The paused pass's delegations, enumerated in the isolated namespace.
 	unitsToSettle, err := resumeUnitsInNamespace(sink.ledger, verifierBB, verifierUnitNamespace)
 	if err != nil {
-		return nil, false, fmt.Errorf("resume: enumerate the verification pass's delegations: %w", err)
+		return nil, nil, false, fmt.Errorf("resume: enumerate the verification pass's delegations: %w", err)
 	}
 	steps, pending, hasPending := o.preparePendingSteps(checkpoint, unitsToSettle, verifierBB)
 	wave := resumeWaveOutcome{settled: settledReplay(unitsToSettle)}
@@ -212,7 +238,7 @@ func (o *Orchestrator) relaunchVerifierPass(
 		}
 	}
 	if !hasPending && relaunchable == 0 {
-		return checkpoint, false, nil
+		return checkpoint, wave.settled, false, nil
 	}
 	o.logInfo("goal verification: resuming the interrupted pass's delegations",
 		"turn", gs.TurnCount, "relaunchable_units", relaunchable, "pending_tool", pending.call.Name,
@@ -241,22 +267,22 @@ func (o *Orchestrator) relaunchVerifierPass(
 	waveCtx = agent.WithAttachmentStore(waveCtx, conductor.NewAttachmentStore(verifierBB))
 	waveCtx = agent.WithFinalResultStore(waveCtx, conductor.NewFinalResultStore(verifierBB))
 
-	settled, pausedAgain, err := o.resumeUnits(waveCtx, verifierBB, launcher, unitsToSettle, "")
+	relaunched, pausedAgain, err := o.resumeUnits(waveCtx, verifierBB, launcher, unitsToSettle, "")
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	maps.Copy(wave.settled, settled)
+	maps.Copy(wave.settled, relaunched)
 	if pausedAgain {
-		return nil, true, nil
+		return nil, nil, true, nil
 	}
 	if !hasPending {
-		return checkpoint, false, nil
+		return checkpoint, wave.settled, false, nil
 	}
 	substituted, err := o.substitutePendingSteps(ctx, steps, wave)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	return substituted, false, nil
+	return substituted, wave.settled, false, nil
 }
 
 // verifierPassCheckpoint reads the goal_verification container's checkpoint —

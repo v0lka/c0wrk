@@ -606,9 +606,13 @@ export interface GoalStatusData {
    *  Evidence). Present whenever a verdict is declared; absent otherwise. */
   readonly evidence?: readonly GoalEvidence[]
   /** Outcome of the independent verifier on the most recent "met" attempt:
-   *  "confirmed", "rejected", "blocked", or "off" (blocked = the verifier
-   *  judged the goal unachievable as formulated; the loop halts
-   *  resumable-blocked). Absent when no verification ran. */
+   *  "confirmed", "rejected", "blocked", "off", or "no_verifier" (blocked =
+   *  the verifier judged the goal unachievable as formulated; the loop halts
+   *  resumable-blocked. "off" = `goal_loop.verification: off`; "no_verifier" =
+   *  the defensive nil-seam path — met on the report's word like "off", never
+   *  a confirmation that did not happen. Neither verifier-less marker has a
+   *  verdict card, so the "Goal met" status notice stays for them, ADR-159
+   *  D5). Absent when no verification ran. */
   readonly verification?: string
   /** The independent verifier's reason for confirming the goal (present only
    *  when verification === 'confirmed'). */

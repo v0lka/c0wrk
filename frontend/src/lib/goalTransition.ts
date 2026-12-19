@@ -50,8 +50,9 @@ export function goalStatusToActiveGoal(data: GoalStatusData, prev?: GoalCarryOve
 /** buildGoalTransitionNotice returns a human-readable, one-line summary of a
  *  goal_status snapshot's turn transition, or null when the snapshot carries no
  *  user-relevant transition (a bare mid-loop active status without a verdict
- *  or verification outcome — store state, not chat content — or a terminal
- *  `met`, whose confirmation renders as the pinned `goal_verdict` card). */
+ *  or verification outcome — store state, not chat content — or a CONFIRMED
+ *  terminal `met`, whose confirmation renders as the pinned `goal_verdict`
+ *  card; a verifier-less `met` keeps its "Goal met" notice, see the case). */
 export function buildGoalTransitionNotice(data: GoalStatusData): string | null {
   // max_turns <= 0 (or unset) means an unlimited turn budget (see
   // goal.GoalBudget.MaxTurns contract: 0 = unlimited). Render the ∞ glyph so an
@@ -67,12 +68,19 @@ export function buildGoalTransitionNotice(data: GoalStatusData): string | null {
   // already ended would misreport the outcome.
   switch (data.status) {
     case 'met':
-      // A confirmed claim renders as the pinned `goal_verdict` (met) card —
+      // A CONFIRMED claim renders as the pinned `goal_verdict` (met) card —
       // the verifier's own reason and evidence (ADR-159 D5). The former
       // "Goal met" status notice was a work marker by kind: it folded into
       // the collapsible turn-work block whenever the turn had later work, so
       // the outcome vanished on collapse; a second one-line notice beside
-      // the card would only duplicate it.
+      // the card would only duplicate it. The verifier-less met paths —
+      // `goal_loop.verification: off` (`verification: "off"`) and the
+      // defensive no-verifier seam (`"no_verifier"`) — emit NO card, so for
+      // them the notice is the only line marking the goal met in the
+      // transcript (and after a reload): the card replaces the notice only
+      // where a card exists. (A confirmed-met snapshot recorded before the
+      // met card existed renders neither — the pre-existing legacy shape.)
+      if (data.verification !== 'confirmed') return `Goal met (${turnLabel})`
       return null
     case 'exhausted':
       return `Goal not reached — turn budget exhausted (${turnLabel})`
@@ -143,7 +151,14 @@ export interface GoalPhaseMarkerFields {
  *  a distinct entry). The live handler and buildHistoryId (persisted row)
  *  both call this, so a live marker merges with its reloaded twin instead of
  *  duplicating. The attempt is appended only when positive — phases without
- *  one (derivation, pause, resume, plain turn entries) carry no suffix. */
+ *  one (derivation, plain turn entries) carry no suffix; `claim_submitted`
+ *  and `verification_started` carry their adjudication ordinals, and
+ *  `goal_paused` / `goal_resumed` carry the goal run's pause / resume cycle
+ *  ordinal (ADR-159 D6): the turn counter does not change across a
+ *  pause → resume → pause at the same turn, so without the ordinal the second
+ *  cycle's rows would collide with the first's and the upsert would collapse
+ *  them — the id merges a live marker with its persisted twin, never two
+ *  distinct entries. */
 export function goalPhaseMarkerId(fields: GoalPhaseMarkerFields): string {
   const run = fields.created_at !== undefined ? String(fields.created_at) : 'legacy'
   const attempt = fields.attempt !== undefined && fields.attempt > 0 ? `-${fields.attempt}` : ''

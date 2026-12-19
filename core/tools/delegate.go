@@ -226,8 +226,17 @@ func (t *DelegateTool) Execute(ctx context.Context, input json.RawMessage) (sdkt
 		}
 	}
 	// Every validation failure here is an argument-contract violation reported
-	// BEFORE any launch, so it carries the invalid_call class (ADR-137).
-	if err := validateDelegationTasks(params.Tasks, registry, agentResolver, modelValidator); err != nil {
+	// BEFORE any launch, so it carries the invalid_call class (ADR-137). An id
+	// the launcher replays from the blackboard is exempt from the
+	// registry-collision rejection: a resumed run's registry already holds the
+	// wave's settled units (ADR-158 §2), and the duplicate guard below owns
+	// that refusal — with the blackboard-aware message, never a bare
+	// "already exists in this Conductor run".
+	if err := validateDelegationTasks(params.Tasks, registry, agentResolver, modelValidator,
+		withSettledOnBlackboard(func(id string) bool {
+			_, ok := launcher.CompletedStep(id)
+			return ok
+		})); err != nil {
 		return sdktools.InvalidCallResult("delegate validation failed: %v", err), nil
 	}
 
@@ -380,6 +389,28 @@ func validateDelegationGroupToken(s string) error {
 	return nil
 }
 
+// delegationValidationOption configures validateDelegationTasks (variadic so
+// the existing callers and tests need no change).
+type delegationValidationOption func(*delegationValidationConfig)
+
+// delegationValidationConfig is the resolved validateDelegationTasks option set.
+type delegationValidationConfig struct {
+	// settledOnBlackboard reports an id whose earlier settlement the launcher
+	// replays through the delegate duplicate guard (DelegationLauncher.
+	// CompletedStep). Such an id may already sit in the registry — a resumed
+	// Conductor's registry is seeded with the wave's settled units
+	// (SeedSettledDelegations, ADR-158 §2) — so the "already exists in this
+	// Conductor run" rejection must not pre-empt the guard's refusal+replay.
+	// nil = no exemption (every pre-registered id is a collision).
+	settledOnBlackboard func(id string) bool
+}
+
+// withSettledOnBlackboard exempts the launcher-replayable ids from the
+// registry-collision rejection (see delegationValidationConfig).
+func withSettledOnBlackboard(lookup func(id string) bool) delegationValidationOption {
+	return func(c *delegationValidationConfig) { c.settledOnBlackboard = lookup }
+}
+
 // validateDelegationTasks enforces the delegate contract — unique ids,
 // resolvable depends_on, acyclic combined graph, valid modes, resolvable
 // agent profiles. See specs/domains/orchestration/delegation.md. modelValidator
@@ -388,7 +419,12 @@ func validateDelegationGroupToken(s string) error {
 // owns the acceptance rule — the production implementation (core/builder.go
 // modelOverrideValidator, ADR-122) rejects bare names and empty bare parts
 // outright, a test stub may accept anything.
-func validateDelegationTasks(tasks []DelegationTask, registry *DelegationRegistry, agentResolver AgentResolver, modelValidator ModelOverrideValidator) error {
+func validateDelegationTasks(tasks []DelegationTask, registry *DelegationRegistry, agentResolver AgentResolver, modelValidator ModelOverrideValidator, opts ...delegationValidationOption) error {
+	var cfg delegationValidationConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	settled := cfg.settledOnBlackboard
 	if len(tasks) > maxDelegationBatchSize {
 		return fmt.Errorf("too many tasks: %d (max %d per delegate call) — split the work across multiple delegate calls", len(tasks), maxDelegationBatchSize)
 	}
@@ -406,7 +442,14 @@ func validateDelegationTasks(tasks []DelegationTask, registry *DelegationRegistr
 		if _, exists := ids[task.ID]; exists {
 			return fmt.Errorf("duplicate task id %q within delegate call", task.ID)
 		}
-		if registry.Has(task.ID) {
+		// An id the registry already holds is fresh work colliding with a
+		// live or settled entry of THIS run — except an id whose earlier
+		// settlement the launcher replays (CompletedStep): a resumed run's
+		// registry is seeded with the wave's settled units (ADR-158 §2), and
+		// that id must reach the duplicate guard below, which refuses it with
+		// the blackboard-aware message and replays the entry for dependents.
+		replayable := settled != nil && settled(task.ID)
+		if registry.Has(task.ID) && !replayable {
 			return fmt.Errorf("task id %q already exists in this Conductor run", task.ID)
 		}
 		ids[task.ID] = i

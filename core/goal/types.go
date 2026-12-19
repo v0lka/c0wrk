@@ -278,7 +278,17 @@ type GoalState struct {
 	// omitted-when-nil, so persisted states from before the field existed
 	// decode unchanged and keep the pre-ADR generator re-entry.
 	PendingVerification *GoalPendingVerification `json:"pending_verification,omitempty"`
-	CreatedAt           time.Time                `json:"created_at"` // when the goal was created
+	// PauseCount counts the cooperative pauses of this goal run (every
+	// `goal_paused` phase marker); ResumeCount counts its re-activations
+	// (every `goal_resumed` marker). Both are the markers' `attempt`
+	// discriminator (ADR-159 D6): the id family keys on the turn, and a
+	// second pause/resume cycle at the SAME turn would otherwise collide with
+	// the first and collapse into one row. Persisted so the ordinals keep
+	// counting across an app restart; additive and omitted-when-zero, so
+	// persisted states from before the fields existed decode unchanged.
+	PauseCount  int       `json:"pause_count,omitempty"`
+	ResumeCount int       `json:"resume_count,omitempty"`
+	CreatedAt   time.Time `json:"created_at"` // when the goal was created
 }
 
 // RejectedInPriorIteration reports whether the most recent journal entry

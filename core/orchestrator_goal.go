@@ -432,7 +432,12 @@ func (o *Orchestrator) resumeGoalLoop(
 	resumeSteps []agent.Step,
 	nudge string,
 	forceCompactionStrategy string,
+	opts ...goalResumeOption,
 ) (*HandleResult, error) {
+	var rcfg goalResumeConfig
+	for _, opt := range opts {
+		opt(&rcfg)
+	}
 	// Defense-in-depth (see ErrGoalBlockedByModelProfiles): direct callers hit
 	// the same wall the session API and Orchestrator.Resume already enforce —
 	// before any side effect.
@@ -459,7 +464,7 @@ func (o *Orchestrator) resumeGoalLoop(
 	// re-activation, before the phase split decides between the verifier
 	// continuation and the generator (the turn counter is the interrupted
 	// iteration's, so the marker sits at the pause's position in the run).
-	o.emitGoalPhase(gs, gs.TurnCount, goalPhaseResumed, nil)
+	o.emitGoalResumed(gs, gs.TurnCount)
 
 	conversationHistory := truncateHistory(o.historySnapshot(), o.config.ConductorHistoryWindow)
 
@@ -502,6 +507,9 @@ func (o *Orchestrator) resumeGoalLoop(
 	nudged := false
 	forceCompacted := false
 	wrapped := func(ctx context.Context, turn int, msg string, b conductor.Blackboard, tl []sdktools.ToolDescriptor, pd string, hist []llm.Message, deps conductorDeps) (int, *conductor.ExecutionResult, error) {
+		// Seed every resumed turn's fresh registry with the wave's settled
+		// units (conductorDeps.resumeSettled, ADR-158 §2).
+		deps.resumeSettled = rcfg.resumeSettled
 		if !seeded && len(seed) > 0 {
 			deps.resumeSteps = seed
 			seeded = true
@@ -657,6 +665,24 @@ func isVerificationFailure(err error) bool {
 // must not push past MaxTurns). MaxTurns == 0 is never spent.
 func goalTurnBudgetSpent(gs *goal.GoalState) bool {
 	return gs.Budget.MaxTurns > 0 && gs.TurnCount >= gs.Budget.MaxTurns
+}
+
+// goalResumeOption configures a resumeGoalLoop invocation (variadic so the
+// existing callers and tests need no change).
+type goalResumeOption func(*goalResumeConfig)
+
+// goalResumeConfig is the resolved resumeGoalLoop option set.
+type goalResumeConfig struct {
+	// resumeSettled is the resume wave's by-id view of the units it settled
+	// or replayed (ADR-158 §2), seeded into every resumed turn's delegation
+	// registry (see conductorDeps.resumeSettled). nil = nothing to seed.
+	resumeSettled tools.SettledByID
+}
+
+// withResumeSettled threads the resume wave's settled view into the resumed
+// goal loop's turns (see goalResumeConfig.resumeSettled).
+func withResumeSettled(settled tools.SettledByID) goalResumeOption {
+	return func(c *goalResumeConfig) { c.resumeSettled = settled }
 }
 
 // goalTurnOption configures a runGoalTurns invocation (variadic so existing
@@ -833,7 +859,7 @@ func (o *Orchestrator) runGoalTurns(
 		if execResult != nil && execResult.Status == conductor.ExecutionStatusPaused {
 			o.logInfo("goal_loop: paused by signal mid-turn (goal stays active)", "turn", gs.TurnCount)
 			o.carryInterruptedGoalTurnScope(ctx, gs, baseline, counter, carriedScope)
-			o.emitGoalPhase(gs, turn, goalPhasePaused, nil)
+			o.emitGoalPaused(gs, turn)
 			paused = true
 			break
 		}
@@ -971,11 +997,15 @@ func (o *Orchestrator) runGoalTurns(
 			}
 			verifier := o.resolveGoalVerifier()
 			if verifier == nil {
-				// Defensive: a nil seam with verification enabled counts
-				// as confirmed (same as "off").
+				// Defensive: a nil seam with verification enabled terminates
+				// as met on the report's word (same as "off") — but marked
+				// "no_verifier", never "confirmed": no verifier ran, so no
+				// verdict card exists, and the frontend keeps the "Goal met"
+				// status notice for this path exactly as for "off" (ADR-159
+				// D5: the card replaces the notice only where a card is).
 				gs.Status = goal.StatusMet
 				o.logInfo("goal_loop: goal met (no verifier configured)", "turn", turn)
-				o.emitGoalStatus(ctx, gs, &goalVerification{marker: "confirmed"})
+				o.emitGoalStatus(ctx, gs, &goalVerification{marker: "no_verifier"})
 				break
 			}
 			// The turn's change scope — git diff ∪ mutation trace — computed
@@ -1057,7 +1087,7 @@ func (o *Orchestrator) runGoalTurns(
 					phase.Resumes = prior.Resumes
 				}
 				gs.PendingVerification = phase
-				o.emitGoalPhase(gs, turn, goalPhasePaused, nil)
+				o.emitGoalPaused(gs, turn)
 				paused = true
 				break
 			}
@@ -1694,7 +1724,7 @@ func (o *Orchestrator) emitGoalStatus(_ context.Context, gs *goal.GoalState, ver
 	}
 	if verification != nil {
 		switch verification.marker {
-		case "confirmed", "rejected", "off", "blocked":
+		case "confirmed", "rejected", "off", "blocked", "no_verifier":
 			data["verification"] = verification.marker
 		}
 		if verification.marker == "confirmed" {
@@ -1801,9 +1831,11 @@ const (
 // loop's turn counter at the entry (0 for derivation, before any turn); and
 // `created_at` is the goal run's identity stamp (GoalState.CreatedAt — the
 // derivation marker mints it, so every marker of the run shares it). With
-// `phase` and the optional phase-specific `attempt` (a 1-based ordinal of the
-// entry within its adjudication: the claim's number, or the pass's attempt)
-// these are the frontend's deterministic marker-id inputs
+// `phase` and the optional phase-specific `attempt` (a 1-based ordinal of
+// the entry within its kind: the claim's number, the pass's attempt, or —
+// for `goal_paused`/`goal_resumed` — the pause / resume cycle ordinal, so
+// repeated cycles at the same turn stay distinct entries) these are the
+// frontend's deterministic marker-id inputs
 // (`goal-phase-{created_at}-{phase}-{turn}[-{attempt}]`), so a live marker
 // merges with its persisted twin on reload instead of duplicating.
 // `condition` ties the marker to its run. fields carries the phase-specific
@@ -1825,6 +1857,29 @@ func (o *Orchestrator) emitGoalPhase(gs *goal.GoalState, turn int, phase string,
 	data["created_at"] = gs.CreatedAt.UnixMilli()
 	data["condition"] = gs.Condition
 	o.emitter.GoalPhase(data)
+}
+
+// emitGoalPaused marks ONE cooperative pause of the goal loop (ADR-159 D6)
+// — the single emission site every pause branch shares (the mid-turn break,
+// the gate's pass and the resumed pass), so they cannot drift apart. The
+// pause cycle ordinal rides as `attempt`: a second pause at the SAME turn
+// (pause → resume → pause) is a distinct phase entry, and without the
+// ordinal the marker id (`goal-phase-{created_at}-goal_paused-{turn}`) would
+// collide with the first pause's and the upsert would collapse the two rows.
+// The frontend renders no attempt text for this phase.
+func (o *Orchestrator) emitGoalPaused(gs *goal.GoalState, turn int) {
+	gs.PauseCount++
+	o.emitGoalPhase(gs, turn, goalPhasePaused, map[string]any{"attempt": gs.PauseCount})
+}
+
+// emitGoalResumed marks the loop's re-activation (ADR-159 D6), the single
+// emission site for the phase; the resume ordinal rides as `attempt` for the
+// same reason as emitGoalPaused — every re-activation is a distinct entry,
+// whether or not a cooperative pause (a cancel/shutdown emits no
+// goal_paused) preceded it.
+func (o *Orchestrator) emitGoalResumed(gs *goal.GoalState, turn int) {
+	gs.ResumeCount++
+	o.emitGoalPhase(gs, turn, goalPhaseResumed, map[string]any{"attempt": gs.ResumeCount})
 }
 
 // ----------------------------------------------------------------------------
@@ -2300,7 +2355,7 @@ func (o *Orchestrator) runGoalVerifierPass(
 	// is (never a verdict: the caller surfaces it and leaves the checkpoint
 	// untouched).
 	if resumed != nil {
-		checkpoint, pausedAgain, rerr := o.relaunchVerifierPass(ctx, verifierBB, gs, deps.unitSink, verifierTools)
+		checkpoint, settled, pausedAgain, rerr := o.relaunchVerifierPass(ctx, verifierBB, gs, deps.unitSink, verifierTools)
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -2309,6 +2364,10 @@ func (o *Orchestrator) runGoalVerifierPass(
 			return nil, agent.ErrPaused
 		}
 		deps.resumeSteps = checkpoint
+		// The isolated wave's settled units seed this pass's registry too (the
+		// same resume guarantee as the mainline, ADR-158 §2): a wait on a
+		// pre-pause verifier delegation id resolves to its settled result.
+		deps.resumeSettled = settled
 	}
 	// Single (mode × pass)→directive mapping in the prompts layer — the
 	// verbose and Lite branches cannot drift apart. The directive carries

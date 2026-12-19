@@ -5,10 +5,11 @@ package core
 // wave settles the paused work before the first LLM call and the checkpoint's
 // pending step receives that outcome as its real observation — before the
 // trajectory is seeded into the context manager and before it is persisted.
-// Covers the legacy checkpoint forms (no pending marker), the wait family
-// (re-executed), the neutral result for every other tool, the explicit
-// resumable error when reconstruction is impossible, the neutral nudge
-// heading and the persisted trajectory.
+// Covers the legacy checkpoint forms (no pending marker), the registry waits
+// (re-executed) and the plain wait (neutral — its timer is never re-run),
+// the neutral result for every other tool, the explicit resumable error when
+// reconstruction is impossible, the neutral nudge heading and the persisted
+// trajectory.
 
 import (
 	"context"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/v0lka/c0wrk/core/conductor"
 	coretools "github.com/v0lka/c0wrk/core/tools"
@@ -306,8 +308,9 @@ func TestResumePending_LegacyExecutePlanSynthesizedFromPausedPlanStep(t *testing
 // TestResumePending_WaitReExecuted: a pending wait_for_one is re-executed
 // against a registry seeded with the wave's settled delegations and returns
 // the live wait's settled block (Status + Output), untrusted-stamped like the
-// tool; a pending plain wait re-runs its wall-clock pause and returns the
-// live confirmation.
+// tool; a pending plain wait is NOT re-run — its wall-clock timer would park
+// Resume for up to the 600 s clamp before the first LLM call — and resolves
+// to the neutral interrupted fact (the wait never returned).
 func TestResumePending_WaitReExecuted(t *testing.T) {
 	caller := &pauseScriptLLM{script: []pauseScriptStep{
 		{respond: executorFinishResponse("del_1 done")}, // wave: del_1 settles
@@ -322,9 +325,16 @@ func TestResumePending_WaitReExecuted(t *testing.T) {
 	resumeSteps := []agent.Step{
 		{Thought: "launching", Action: llm.ToolCall{ID: "c1", Name: "delegate", Input: json.RawMessage(`{"tasks":[{"id":"del_1","summary":"s","task":"do work","mode":"async"}]}`)}, Observation: "## Async delegations launched\n\n- del_1 (running in background)"},
 		{Thought: "waiting", Action: llm.ToolCall{ID: "c2", Name: "wait_for_one", Input: json.RawMessage(`{"delegate_id":"del_1"}`)}, Pending: true},
-		{Thought: "pausing", Action: llm.ToolCall{ID: "c3", Name: "wait", Input: json.RawMessage(`{"seconds":0.01}`)}, Pending: true},
+		// A long plain wait: re-running it would stall the resume for the
+		// full request. The run is bounded by a 5 s deadline instead of a
+		// post-hoc elapsed check — a regression that re-runs the timer fails
+		// fast here (the wait tool returns ctx.Err() and Resume surfaces it),
+		// never after parking for the 600 s clamp.
+		{Thought: "pausing", Action: llm.ToolCall{ID: "c3", Name: "wait", Input: json.RawMessage(`{"seconds":600}`)}, Pending: true},
 	}
-	if _, err := o.Resume(context.Background(), bb, nil, t.TempDir(), resumeSteps, nil, ""); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := o.Resume(ctx, bb, nil, t.TempDir(), resumeSteps, nil, ""); err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
 	cms := rec.snapshot()
@@ -347,9 +357,16 @@ func TestResumePending_WaitReExecuted(t *testing.T) {
 	assertNoPauseText(t, "re-executed wait_for_one observation", waitOne.Observation)
 
 	wait := seeded[2]
-	if wait.Pending || wait.Observation != "Waited 0.01s." {
-		t.Errorf("re-executed wait step = %+v, want the live confirmation", wait)
+	if wait.Pending || wait.IsError || wait.Observation != coretools.InterruptedCallObservation {
+		t.Errorf("plain wait step = %+v, want the neutral interrupted result (its timer is never re-run)", wait)
 	}
+	if wait.Observation == "Waited 600s." {
+		t.Errorf("plain wait re-ran its wall-clock timer inside Resume")
+	}
+	if want := o.toolRegistry.IsToolUntrusted("wait"); wait.IsUntrusted != want {
+		t.Errorf("plain wait untrusted stamp = %v, want the tool's %v", wait.IsUntrusted, want)
+	}
+	assertNoPauseText(t, "neutral wait observation", wait.Observation)
 	if got := caller.consumed(); got != len(caller.script) {
 		t.Errorf("script consumed %d/%d — the run deviated", got, len(caller.script))
 	}

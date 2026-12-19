@@ -2,7 +2,12 @@
 
 ## Status
 
-Accepted
+Accepted — superseded in part by [ADR-158](158-pause-resume-continuity-execution-tree.md)
+§3 (the verifier-pause recovery of "One settlement funnel on Resume": an
+isolated pass is no longer *"re-derived by the loop that owns it"* and
+`resumeGoalLoop` no longer *"re-runs verification"* — the paused pass is
+RESUMED from its own checkpoint; see the Historical Note). Every other
+decision stands.
 
 ## Context
 
@@ -316,16 +321,14 @@ settlement funnel and the read snapshot.
 ## Historical Note
 
 2026-12-18: the verifier-pause recovery this ADR introduced (a pause inside
-the verification pass is a pause, never a rejection) is **completed with
-continuity** by [ADR-158](158-pause-resume-continuity-execution-tree.md) §3.
-The formulations above that an isolated pass *"is re-derived by the loop that
-owns it"* and that `resumeGoalLoop` *"re-runs verification"* are superseded:
-the paused pass's own trajectory is now the `goal_verification` container's
-checkpoint (`unitSink.checkpointPass` + a `paused` settle), the goal state
-persists the `PendingVerification` phase marker, and the owning loop —
-`resumeGoalVerification` — RESUMES the pass by relaunching its paused
-delegations through the same `resumeUnits` funnel, in the verifier's own
-blackboard and ledger, under the read-only arming. Every other decision above
-stands: the mainline funnel still skips isolated-namespace units (the
-isolation guarantee), `interrupted` still relaunches fresh, and one writer,
-one record and one settlement funnel remain the contract.
+the verification pass is a pause, never a rejection) moved to
+[ADR-158](158-pause-resume-continuity-execution-tree.md) §3 — the successor
+location of the behavior the Status line names as superseded. Its
+identifiers: the paused pass's trajectory is the `goal_verification`
+container's checkpoint (`unitSink.checkpointPass` + a `paused` settle), the
+goal state persists the `PendingVerification` phase marker, and
+`resumeGoalVerification` (not `resumeGoalLoop`'s generator re-entry) owns the
+resumed pass, relaunching its paused delegations through the same
+`resumeUnits` funnel. The mainline funnel's isolation guarantee (isolated-
+namespace units are skipped), the fresh relaunch of `interrupted` units, and
+one writer / one record / one settlement funnel are unchanged.

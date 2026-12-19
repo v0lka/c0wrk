@@ -75,7 +75,11 @@ delegate.Execute(ctx, input)
 │
 ├─ 2. Validate (validateDelegationTasks):
 │     ├─ batch size <= 16; id / summary / task present
-│     ├─ IDs unique within the call AND unregistered in this Conductor run
+│     ├─ IDs unique within the call AND unregistered in this Conductor run —
+│     │   EXCEPT an id the launcher replays from the blackboard (CompletedStep):
+│     │   a resumed run's registry is seeded with the wave's settled units
+│     │   (SeedSettledDelegations, ADR-158 §2), and such an id must reach the
+│     │   duplicate guard (step 3), not fail here as a bare collision
 │     ├─ mode is "blocking" | "async"
 │     ├─ the tools field parses ("all" / "read-only" / group-token array;
 │     │   an empty array or an unknown token fails the whole call)
@@ -96,7 +100,10 @@ delegate.Execute(ctx, input)
 ├─ 3. Duplicate guard, then register: an id already settled on the blackboard
 │     (an auto-resume wave or a prior leg) is replayed through Register — which
 │     fires no spec sink — plus Complete so dependents still resolve, and is
-│     refused as fresh work ("already completed earlier in this task"); every
+│     refused as fresh work ("already completed earlier in this task" — also the
+│     path a re-delegation of a wave-settled id takes on a resumed run, whose
+│     registry was seeded with that id; the seeded entry is kept, never
+│     re-registered); every
 │     other task registers as "pending" via RegisterTask, which fires the
 │     durable unit-ledger spec sink.
 │
@@ -261,7 +268,7 @@ Every subagent Executor created by `conductorLauncher.configureExecutor` receive
 When the same ID is built again after session resume:
 
 1. `pausedCheckpoint(id)` accepts only a prior `StepResult` whose error is `agent.ErrPaused`; failed and never-started steps start fresh.
-2. The checkpoint's own pending tail — a re-delegating parent's interrupted `delegate`/wait call — is substituted first with the children the wave settled (`substituteCheckpointPending`, ADR-158 §2; a step without the marker is left untouched, and an id with no settled child fails the build explicitly); then a defensive copy of `StepResult.Steps` is seeded into the isolated ContextManager via `conductor.StepSeedable.SeedSteps` so prior assistant/tool turns reappear in the prompt.
+2. The checkpoint's own pending tail — a re-delegating parent's interrupted `delegate`/wait call — is substituted first with the children the wave settled (`substituteCheckpointPending`, ADR-158 §2; a step without the marker is left untouched, and an id with no settled child fails the build explicitly). The by-parent view the substitution reads is seeded from the terminal replay, so it holds EVERY child the call names — the ones this wave relaunched and the ones already terminal before the pause; without the seed a parent whose `delegate([A, B])` had A completed and B paused failed its reconstruction ("A has no settled outcome") and settled `failed` for a delegation that succeeded; then a defensive copy of `StepResult.Steps` is seeded into the isolated ContextManager via `conductor.StepSeedable.SeedSteps` so prior assistant/tool turns reappear in the prompt.
 3. The same steps are passed to the Executor via `agent.WithResumeSteps`, so execution continues at `len(checkpoint)+1` and the returned trajectory contains both checkpoint and new steps.
 4. If the ContextManager does not implement `StepSeedable`, task construction fails before dispatch. The launcher never silently discards a cooperative-pause checkpoint.
 
@@ -441,7 +448,7 @@ Every dispatch path — the plan wave, the blocking fan-out (`runSubAgentsParall
 
 The Conductor's sanctioned way to obtain an async delegation's result is a **blocking wait**, not a poll: `wait_for_one(delegate_id)` parks on the registry's wake-up broadcast until that delegation is terminal and returns its `### id` block (`Status:` + `Output:`/`Error:`); `wait_for_all(delegates)` does the same for every listed id and returns once the LAST one settles. Both are Conductor-only system tools (re-added on the redelegating path together with `delegate`), share a default timeout of 120 s (cap 600 s), and treat a timeout as a **non-error** `Still running after Ns: id (status), …` listing with the hint to call again or `cancel_delegation` — so a long-running delegation costs the Conductor one cheap re-wait, never a failure. Unknown ids are an error that names every one of them before any waiting. Both waits carry `Untrusted: true` exactly like the blocking `delegate` result (ASI07): the settled output is a subagent's verbatim text and gets the same `<untrusted-content>` wrapping, so moving the async lifecycle from `delegate` to `wait_for_*` opened no injection gap. A settle transition that races the timeout reports the settled listing — never an empty `Still running after Ns: .` line naming nothing.
 
-What this replaces: `bash_exec("sleep N")` followed by `read_step_output` in a loop — a shell call per probe, blind to the actual settle time, and a cached/partial read when the probe lands early. `read_step_output` remains the *pull* path for a delegation the Conductor already knows has settled (a resumed task, an auto-resume wave) and is what the `delegate` result names as the alternative. A `wait(seconds)` is the wall-clock pause for processes outside the delegation registry (a dev server warming up) and must never be used to wait for a delegation — the delegation may settle early or late, and only `wait_for_*` observes the settle. Bounds, status semantics and error classes: [builtins.md](../tool-system/builtins.md#waiting-tools-wait-wait_for_one-wait_for_all).
+What this replaces: `bash_exec("sleep N")` followed by `read_step_output` in a loop — a shell call per probe, blind to the actual settle time, and a cached/partial read when the probe lands early. `read_step_output` remains the *pull* path for a delegation the Conductor already knows has settled — and on a RESUMED run the Conductor's fresh registry is seeded with the wave's settled units as already-terminal entries (`tools.SeedSettledDelegations`, called from `RunConductor` with `conductorDeps.resumeSettled`), so a `wait_for_one`/`wait_for_all` on a pre-pause async id the checkpoint's launch listing still points at resolves to its settled block instead of the fresh registry's "unknown delegation id" (ADR-158 §2) (a resumed task, an auto-resume wave) and is what the `delegate` result names as the alternative. A `wait(seconds)` is the wall-clock pause for processes outside the delegation registry (a dev server warming up) and must never be used to wait for a delegation — the delegation may settle early or late, and only `wait_for_*` observes the settle. Bounds, status semantics and error classes: [builtins.md](../tool-system/builtins.md#waiting-tools-wait-wait_for_one-wait_for_all).
 
 ### Dependency Context Injection
 

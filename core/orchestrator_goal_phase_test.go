@@ -198,7 +198,7 @@ func TestRunGoalTurns_PhaseMarkers_MidTurnPause(t *testing.T) {
 	if !paused {
 		t.Fatal("paused = false, want true")
 	}
-	want := []string{"turn_started|1|remediation=false", "goal_paused|1"}
+	want := []string{"turn_started|1|remediation=false", "goal_paused|1|attempt=1"}
 	if got := phaseSeq(emitter.goalPhases); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("phase sequence = %v, want %v", got, want)
 	}
@@ -235,7 +235,7 @@ func TestRunGoalTurns_PhaseMarkers_VerifierPause(t *testing.T) {
 		"turn_started|1|remediation=false",
 		"claim_submitted|1|attempt=1",
 		"verification_started|1|attempt=1|mode=executable|pass_mode=full|resumed=false",
-		"goal_paused|1",
+		"goal_paused|1|attempt=1",
 	}
 	if got := phaseSeq(emitter.goalPhases); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("phase sequence =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -307,7 +307,7 @@ func TestResumeGoalLoop_PhaseMarkers_GeneratorContinuation(t *testing.T) {
 	// The continued turn finishes → its claim is submitted too (attempt 1 —
 	// the run's first adjudication); with verification off no pass marker
 	// follows (the loop terminates as met on the agent's word).
-	want := []string{"goal_resumed|2", "turn_continued|2", "claim_submitted|2|attempt=1"}
+	want := []string{"goal_resumed|2|attempt=1", "turn_continued|2", "claim_submitted|2|attempt=1"}
 	if got := phaseSeq(emitter.goalPhases); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("phase sequence = %v, want %v", got, want)
 	}
@@ -344,7 +344,7 @@ func TestResumeGoalLoop_PhaseMarkers_VerifierPhaseContinuation(t *testing.T) {
 		t.Fatalf("goal status = %q, want met", gs.Status)
 	}
 	want := []string{
-		"goal_resumed|1",
+		"goal_resumed|1|attempt=1",
 		"verification_started|1|attempt=2|mode=re_derivation|pass_mode=full|resumed=true",
 	}
 	if got := phaseSeq(emitter.goalPhases); strings.Join(got, "\n") != strings.Join(want, "\n") {

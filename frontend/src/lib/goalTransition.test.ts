@@ -68,12 +68,24 @@ describe('buildGoalTransitionNotice', () => {
     expect(buildGoalTransitionNotice(status({ status: 'active' }))).toBeNull()
   })
 
-  it('returns null for a met snapshot — the pinned verdict card replaces the "Goal met" notice', () => {
+  it('returns null for a CONFIRMED met snapshot — the pinned verdict card replaces the "Goal met" notice', () => {
     // ADR-159 D5: the confirmation is the goal_verdict (met) card; a status
     // notice beside it would only duplicate the outcome (and, as a work
     // marker by kind, used to vanish inside the collapsed turn block).
-    expect(buildGoalTransitionNotice(status())).toBeNull()
-    expect(buildGoalTransitionNotice(status({ turn: 1, max_turns: 0 }))).toBeNull()
+    expect(buildGoalTransitionNotice(status({ verification: 'confirmed' }))).toBeNull()
+    expect(buildGoalTransitionNotice(status({ verification: 'confirmed', turn: 1, max_turns: 0 }))).toBeNull()
+  })
+
+  it('keeps the "Goal met" notice for a verifier-less met snapshot — no verdict card exists for it', () => {
+    // `goal_loop.verification: off` and the defensive no-verifier seam emit a
+    // met snapshot with no goal_verdict card; without the notice the
+    // completion would be invisible in the chat and after a reload.
+    expect(buildGoalTransitionNotice(status({ verification: 'off' }))).toBe('Goal met (turn 2/5)')
+    expect(buildGoalTransitionNotice(status({ verification: 'no_verifier' }))).toBe('Goal met (turn 2/5)')
+    // A met snapshot carrying no verification marker at all (an older
+    // backend) is likewise not a confirmed card.
+    expect(buildGoalTransitionNotice(status())).toBe('Goal met (turn 2/5)')
+    expect(buildGoalTransitionNotice(status({ verification: 'off', turn: 3, max_turns: 0 }))).toBe('Goal met (turn 3/∞)')
   })
 
   it('renders a verifier-blocked halt distinctly from an anti-spin idle halt', () => {
@@ -163,6 +175,17 @@ describe('goalPhaseMarkerId / goalPhaseLabel (goal_phase markers, ADR-159 D6)', 
     expect(goalPhaseMarkerId({ phase: 'goal_paused', turn: 3, attempt: -1, created_at: 1724073600000 }))
       .toBe('goal-phase-1724073600000-goal_paused-3')
     expect(goalPhaseMarkerId({ phase: 'goal_resumed', turn: 3 })).toBe('goal-phase-legacy-goal_resumed-3')
+    // ADR-159 D6: pause / resume carry their cycle ordinal as `attempt`, so
+    // a second pause → resume cycle at the SAME turn is a distinct entry —
+    // the backend's counters (GoalState.PauseCount / ResumeCount) keep
+    // counting across an app restart, so the ids never collide with the
+    // first cycle's persisted rows.
+    expect(goalPhaseMarkerId({ phase: 'goal_paused', turn: 1, attempt: 1, created_at: 1724073600000 }))
+      .toBe('goal-phase-1724073600000-goal_paused-1-1')
+    expect(goalPhaseMarkerId({ phase: 'goal_paused', turn: 1, attempt: 2, created_at: 1724073600000 }))
+      .toBe('goal-phase-1724073600000-goal_paused-1-2')
+    expect(goalPhaseMarkerId({ phase: 'goal_resumed', turn: 1, attempt: 2, created_at: 1724073600000 }))
+      .toBe('goal-phase-1724073600000-goal_resumed-1-2')
   })
 
   it('labels every phase, carrying the attempt / remediation / resumed qualifiers', () => {
@@ -178,6 +201,10 @@ describe('goalPhaseMarkerId / goalPhaseLabel (goal_phase markers, ADR-159 D6)', 
       .toBe('Verification started — attempt 2 (resumed)')
     expect(goalPhaseLabel({ phase: 'goal_paused', turn: 3 })).toBe('Goal paused')
     expect(goalPhaseLabel({ phase: 'goal_resumed', turn: 3 })).toBe('Goal resumed')
+    // The pause / resume cycle ordinal is an id discriminator only — the
+    // label never reads "Goal paused — attempt 2" (a pause is not an attempt).
+    expect(goalPhaseLabel({ phase: 'goal_paused', turn: 3, attempt: 2 })).toBe('Goal paused')
+    expect(goalPhaseLabel({ phase: 'goal_resumed', turn: 3, attempt: 2 })).toBe('Goal resumed')
   })
 
   it('renders a readable fallback for a phase this build predates (never a dropped entry)', () => {

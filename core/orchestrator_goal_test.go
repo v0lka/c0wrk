@@ -2098,6 +2098,47 @@ func TestEmitGoalStatus_VerificationConfirmed(t *testing.T) {
 	}
 }
 
+// TestEmitGoalStatus_VerifierlessMarkers: the two met paths that bypass the
+// verifier carry their own honest markers — "off" for
+// `goal_loop.verification: off`, "no_verifier" for the defensive nil-seam
+// branch (never "confirmed": no verifier ran, so no verdict card exists and
+// the frontend keeps the "Goal met" status notice). Neither carries a
+// verification_reason/evidence, and an unknown marker is not serialized.
+func TestEmitGoalStatus_VerifierlessMarkers(t *testing.T) {
+	gs := &goal.GoalState{
+		Status:      goal.StatusMet,
+		TurnCount:   2,
+		Condition:   "ship it",
+		Budget:      goal.GoalBudget{MaxTurns: 10},
+		LastVerdict: &goal.Verdict{Status: "met", Reason: "done"},
+	}
+	for _, tc := range []struct {
+		marker string
+		want   any
+	}{
+		{marker: "off", want: "off"},
+		{marker: "no_verifier", want: "no_verifier"},
+		{marker: "something_new", want: nil},
+	} {
+		emitter := &spyEmitter{}
+		o := &Orchestrator{emitter: emitter}
+		o.emitGoalStatus(context.Background(), gs, &goalVerification{marker: tc.marker})
+		if len(emitter.calls) != 1 {
+			t.Fatalf("%s: expected 1 emission, got %d", tc.marker, len(emitter.calls))
+		}
+		meta, ok := emitter.calls[0].args[0].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: emission args[0] is %T, want map[string]any", tc.marker, emitter.calls[0].args[0])
+		}
+		if got := meta["verification"]; got != tc.want {
+			t.Errorf("%s: meta[verification] = %v, want %v", tc.marker, got, tc.want)
+		}
+		if _, has := meta["verification_reason"]; has {
+			t.Errorf("%s: a verifier-less marker must not carry verification_reason", tc.marker)
+		}
+	}
+}
+
 // TestEmitGoalStatus_VerificationEvidenceJSONShape guards the wire contract
 // between the Go emitter and the TypeScript frontend. The unit test above
 // (TestEmitGoalStatus_VerificationConfirmed) asserts the raw Go value in the

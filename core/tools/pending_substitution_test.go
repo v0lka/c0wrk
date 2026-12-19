@@ -21,13 +21,18 @@ func TestPendingSeams_Classification(t *testing.T) {
 			t.Errorf("%s: substituted=%v wait=%v, want true/false", name, IsSubstitutedCall(name), IsWaitCall(name))
 		}
 	}
-	for _, name := range []string{"wait", "wait_for_one", "wait_for_all"} {
+	for _, name := range []string{"wait_for_one", "wait_for_all"} {
 		if IsSubstitutedCall(name) || !IsWaitCall(name) {
 			t.Errorf("%s: substituted=%v wait=%v, want false/true", name, IsSubstitutedCall(name), IsWaitCall(name))
 		}
 	}
-	if IsSubstitutedCall("bash_exec") || IsWaitCall("bash_exec") {
-		t.Error("bash_exec must be neither substituted nor a wait (it gets the neutral result)")
+	// The plain wall-clock wait is NOT a registry wait: its timer must never
+	// be re-run inside Resume, so it resolves to the neutral result like any
+	// other tool (ADR-158 §2).
+	for _, name := range []string{"wait", "bash_exec"} {
+		if IsSubstitutedCall(name) || IsWaitCall(name) {
+			t.Errorf("%s: substituted=%v wait=%v, want false/false (it gets the neutral result)", name, IsSubstitutedCall(name), IsWaitCall(name))
+		}
 	}
 	if InterruptedCallObservation == "" || strings.Contains(InterruptedCallObservation, "paus") {
 		t.Errorf("InterruptedCallObservation must be a non-empty fact about the tool, never about the pause: %q", InterruptedCallObservation)
@@ -138,17 +143,71 @@ func TestSubstituteWaitCall_SeededRegistry(t *testing.T) {
 	if !res.IsError || !strings.Contains(res.Content, "unknown delegation id(s): del_x") {
 		t.Errorf("unknown id must surface the live error, got %+v", res)
 	}
-	// The plain wait re-runs its wall-clock pause.
-	res, err = SubstituteWaitCall(context.Background(), "wait", json.RawMessage(`{"seconds":0.001}`), settled)
-	if err != nil {
-		t.Fatalf("wait: %v", err)
+	// The plain wall-clock wait is not a registry wait: the seam refuses it
+	// (the host routes it to the neutral interrupted result — re-running the
+	// timer would re-pay its duration inside Resume). The refusal is the
+	// deterministic pin: the seam returns before any timer exists, so no
+	// elapsed-time assertion is needed (and none would be robust under -race).
+	res, err = SubstituteWaitCall(context.Background(), "wait", json.RawMessage(`{"seconds":0.05}`), settled)
+	if !errors.Is(err, ErrPendingReconstruction) {
+		t.Errorf("plain wait through the registry-wait seam: err = %v, want ErrPendingReconstruction", err)
 	}
-	if res.Content != "Waited 0.001s." {
-		t.Errorf("plain wait = %q, want the live confirmation", res.Content)
+	if res.Content != "" {
+		t.Errorf("plain wait through the registry-wait seam produced content %q, want none (no placeholder)", res.Content)
 	}
 	// Not a wait tool: an explicit reconstruction failure, no silent default.
 	if _, err := SubstituteWaitCall(context.Background(), "bash_exec", nil, settled); !errors.Is(err, ErrPendingReconstruction) {
 		t.Errorf("non-wait tool: err = %v, want ErrPendingReconstruction", err)
+	}
+}
+
+func TestSeedSettledDelegations_StatusesAndDuplicates(t *testing.T) {
+	settled := SettledByID{
+		"del_ok":   {ID: "del_ok", Summary: "ok", Mode: "async", Status: DelegationStatusCompleted, Output: "ok out"},
+		"del_err":  {ID: "del_err", Summary: "err", Status: DelegationStatusFailed, Error: errors.New("boom")},
+		"del_fail": {ID: "del_fail", Summary: "fail", Status: DelegationStatusFailed},
+		"del_cxl":  {ID: "del_cxl", Summary: "cxl", Status: DelegationStatusCancelled},
+	}
+	registry := NewDelegationRegistry()
+	SeedSettledDelegations(registry, settled)
+	// Re-seeding the same view (or seeding a registry that already holds an
+	// id) keeps the first entry — never a second registration.
+	SeedSettledDelegations(registry, SettledByID{"del_ok": {ID: "del_ok", Status: DelegationStatusCompleted, Output: "late"}})
+
+	cases := map[string]DelegationStatus{
+		"del_ok":   DelegationStatusCompleted,
+		"del_err":  DelegationStatusFailed,
+		"del_fail": DelegationStatusFailed,
+		"del_cxl":  DelegationStatusCancelled,
+	}
+	for id, want := range cases {
+		d := registry.Get(id)
+		if d == nil || d.Status != want {
+			t.Errorf("%s after seeding = %+v, want status %q", id, d, want)
+		}
+	}
+	if d := registry.Get("del_ok"); d.Output != "ok out" {
+		t.Errorf("a re-seed replaced the first entry's output: %+v", d)
+	}
+	if d := registry.Get("del_fail"); d.Error == nil || d.Error.Error() != "(no error recorded)" {
+		t.Errorf("a failed unit without an error value must still render failed: %+v", d)
+	}
+	// A seeded entry is terminal: the finish join check never sees it as
+	// pending async work.
+	if pending := registry.ListPending(); len(pending) != 0 {
+		t.Errorf("seeded entries reported pending: %v", pending)
+	}
+	// The registry the wait tools read renders the seeded units exactly like
+	// a live wait over settled delegations.
+	ctx := WithDelegationRegistry(context.Background(), registry)
+	res, err := NewWaitForAllTool().Execute(ctx, json.RawMessage(`{"delegates":["del_ok","del_err","del_fail","del_cxl"]}`))
+	if err != nil {
+		t.Fatalf("wait_for_all over the seeded registry: %v", err)
+	}
+	for _, want := range []string{"### del_ok\nStatus: completed\nOutput:\nok out", "### del_err\nStatus: failed\nError: boom", "### del_fail\nStatus: failed\nError: (no error recorded)", "### del_cxl\nStatus: cancelled"} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("seeded wait_for_all content lacks %q:\n%s", want, res.Content)
+		}
 	}
 }
 

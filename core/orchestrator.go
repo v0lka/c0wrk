@@ -1065,9 +1065,10 @@ func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, rout
 	if goalState != nil && !goalState.Status.IsTerminal() {
 		o.logInfo("resume_task: resuming goal loop", "status", goalState.Status, "turn", goalState.TurnCount)
 		// The wave's outcomes ride in the SUBSTITUTED pending step (seeded
-		// below), never as a message annotation (ADR-158 §1).
+		// below), never as a message annotation (ADR-158 §1); its settled
+		// units also seed the resumed turns' registries.
 		goalMessage := bb.GetOriginalRequest()
-		return o.resumeGoalLoop(ctx, goalMessage, bb, availableTools, plansDir, routing, goalState, resumeSteps, nudge, forceCompactionStrategy)
+		return o.resumeGoalLoop(ctx, goalMessage, bb, availableTools, plansDir, routing, goalState, resumeSteps, nudge, forceCompactionStrategy, withResumeSettled(wave.settled))
 	}
 
 	// E2S resume: a paused/interrupted E2S task re-enters the E2S loop with its
@@ -1138,7 +1139,7 @@ func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, rout
 	// the trailing failed exchange of the original request (see its doc).
 	conversationHistory := truncateHistory(dropFailedExchangeTail(o.historySnapshot(), bb.GetOriginalRequest()), o.config.ConductorHistoryWindow)
 
-	execResult, err := o.runConductor(ctx, conductorMessage, bb, availableTools, plansDir, conversationHistory, resumeSteps, resumeContentBlocks, "", forceCompactionStrategy, resumedWithPlan)
+	execResult, err := o.runConductor(ctx, conductorMessage, bb, availableTools, plansDir, conversationHistory, resumeSteps, wave.settled, resumeContentBlocks, "", forceCompactionStrategy, resumedWithPlan)
 	// Cooperative pause: a clean checkpoint — surface, persist resumable, return
 	// nil error (specs/domains/session-lifecycle.md, "Task Resumption").
 	if errors.Is(err, agent.ErrPaused) {
@@ -1520,10 +1521,12 @@ func legacyResumeUnits(specs []tools.DelegationSpec, bb conductor.Blackboard, se
 // (child before parent); each group relaunches into its own registry at the unit's
 // original depth, so a pause/resume cycle never grants extra redelegation levels —
 // specs/domains/orchestration/delegation.md ("One funnel on Resume"). Returns the
-// relaunches' outcomes BY ID for the pending step's substitution (ADR-158 §2)
-// and whether any relaunch paused again. Nothing here is written for the model:
-// the relaunched parent's own interrupted call is completed through the
-// substitution seam (substituteCheckpointPending), its children's outcomes
+// wave's by-id view — the relaunches' outcomes BY ID for the pending step's
+// substitution (ADR-158 §2), seeded with the units that were already terminal
+// before the pause so a relaunching parent's pending call resolves every child
+// it names — and whether any relaunch paused again. Nothing here is written for
+// the model: the relaunched parent's own interrupted call is completed through
+// the substitution seam (substituteCheckpointPending), its children's outcomes
 // published under its id before its group launches.
 func (o *Orchestrator) resumeUnits(
 	ctx context.Context,
@@ -1547,6 +1550,13 @@ func (o *Orchestrator) resumeUnits(
 		groups[k] = append(groups[k], u)
 	}
 	outcomes := make(tools.SettledByID)
+	// Seed the by-id view with the units terminal BEFORE the pause: a
+	// relaunching parent's pending delegate/wait call names children this
+	// wave never relaunched, and without the replay its reconstruction fails
+	// ("has no settled outcome") — the parent settles failed for a
+	// delegation that succeeded (ADR-158 §2; delegation.md, "One funnel on
+	// Resume"). Idempotent with the caller's merge of the same entries.
+	maps.Copy(outcomes, settledReplay(unitsToSettle))
 	if len(groups) == 0 {
 		return outcomes, false, nil
 	}
@@ -2660,7 +2670,7 @@ func (o *Orchestrator) HandleMessage(ctx context.Context, message, sessionID str
 	conductorHistory := truncateHistory(dropFailedExchangeTail(o.historySnapshot(), message), o.config.ConductorHistoryWindow)
 
 	plansDir := opts.SessionPlansDir
-	execResult, err := o.runConductor(ctx, conductorMessage, bb, availableTools, plansDir, conductorHistory, nil, contentBlocks, "", "", false)
+	execResult, err := o.runConductor(ctx, conductorMessage, bb, availableTools, plansDir, conductorHistory, nil, nil, contentBlocks, "", "", false)
 	// Cooperative pause is a checkpoint, not a failure: return the paused result with
 	// a nil error so the backend surfaces a Resume action.
 	if errors.Is(err, agent.ErrPaused) {

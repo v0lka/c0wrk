@@ -387,6 +387,13 @@ type conductorDeps struct {
 	// (WithResumeSteps) on resume; nil = fresh start (conductor.md).
 	resumeSteps []agent.Step
 
+	// resumeSettled: the resume wave's by-id view of the units it settled or
+	// replayed (ADR-158 §2), seeded into this run's delegation registry as
+	// already-terminal entries (tools.SeedSettledDelegations) so a wait on a
+	// pre-pause delegation id resolves instead of "unknown delegation id".
+	// nil/empty = nothing to seed (fresh start).
+	resumeSettled tools.SettledByID
+
 	// resumedWithPlan seeds continuable: resume of a task whose approved plan
 	// has unreached steps — no re-declare (conductor.md).
 	resumedWithPlan bool
@@ -2655,6 +2662,11 @@ func RunConductor(
 	deps.lifecycle = inlineLifecycle
 
 	registry := tools.NewDelegationRegistry()
+	// Seed the resume wave's settled units (conductorDeps.resumeSettled,
+	// ADR-158 §2); a re-delegation of such an id is still refused by the
+	// delegate duplicate guard (validateDelegationTasks lets replayable ids
+	// reach it).
+	tools.SeedSettledDelegations(registry, deps.resumeSettled)
 	// verify-on-edit is suppressed for specialized passes (verify-on-edit.md).
 	// MUST precede the launcher: deps are held by VALUE, so a later suppression
 	// would leave subagent executors armed.
@@ -2821,6 +2833,16 @@ func RunConductor(
 		inlineLifecycle.completeAll(success, errMsg)
 	}
 
+	// A paused result carries the executor's PENDING tail, appended after
+	// its last loop-top Sync — so the holder (and the flush below) would
+	// persist a trajectory without it and a production Resume would reload a
+	// checkpoint missing the model's interrupted decision (ADR-158 §2). Sync
+	// it at this single funnel (both executor arms); length-guarded because
+	// the holder is length-monotonic. See session-lifecycle.md ("Task
+	// Resumption", composite store).
+	if result != nil && pausedRun(err, result) && len(result.Steps) > len(trajHolder.Steps()) {
+		trajStore.Sync(result.Steps)
+	}
 	// Final flush: the loop has ended, so drain in-flight writes and persist
 	// the checkpoint synchronously (the last Sync is likeliest dropped).
 	trajStore.Flush()
@@ -2863,9 +2885,12 @@ func adaptContextFactory(cf ContextManagerFactory) conductor.ContextManagerFacto
 // runConductor assembles conductorDeps from the orchestrator's fields and
 // delegates to RunConductor (HandleMessage + Resume). conversationHistory is
 // the prior dialogue (nil on Resume); forceCompactionStrategy and
-// resumedWithPlan thread the one-shot resume requests (see their deps docs).
-func (o *Orchestrator) runConductor(ctx context.Context, message string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, resumeSteps []agent.Step, contentBlocks []llm.ContentBlock, nudge, forceCompactionStrategy string, resumedWithPlan bool) (*conductor.ExecutionResult, error) {
+// resumedWithPlan thread the one-shot resume requests (see their deps docs);
+// resumeSettled is the resume wave's by-id view seeded into the run's
+// delegation registry (nil on a fresh task — see conductorDeps.resumeSettled).
+func (o *Orchestrator) runConductor(ctx context.Context, message string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, resumeSteps []agent.Step, resumeSettled tools.SettledByID, contentBlocks []llm.ContentBlock, nudge, forceCompactionStrategy string, resumedWithPlan bool) (*conductor.ExecutionResult, error) {
 	deps := o.buildConductorDeps(conversationHistory, resumeSteps)
+	deps.resumeSettled = resumeSettled
 	deps.contentBlocks = contentBlocks
 	deps.nudge = nudge
 	deps.forceCompactionStrategy = forceCompactionStrategy
