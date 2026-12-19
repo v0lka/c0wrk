@@ -164,7 +164,7 @@ export async function saveProjectActiveSession(projectId: string, sessionId: str
 export async function pickDirectory(): Promise<string> {
   try {
     const app = getApp()
-    const result = await runNativeDialog(() => app.PickDirectory())
+    const result = await runNativeDialog<string>(() => app.PickDirectory(), '')
     if (typeof result !== 'string') {
       throw new Error('pickDirectory: backend returned non-string data')
     }

@@ -85,7 +85,7 @@ export async function listThemes(): Promise<ThemeInfo[]> {
 export async function pickAndImportThemes(): Promise<ThemeImportOutcome[] | null> {
   try {
     const app = getApp()
-    const result = await runNativeDialog(() => app.PickAndImportThemes(), null)
+    const result = await runNativeDialog<ThemeImportOutcome[] | null>(() => app.PickAndImportThemes(), null)
     if (result === null || result === undefined) {
       return null
     }

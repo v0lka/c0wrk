@@ -7,6 +7,7 @@ func showNativeDialog[Options, Result any](
 	a *App, show func(context.Context, Options) (Result, error), options Options, cancelled Result,
 ) (Result, error) {
 	if !a.nativeDialogMu.TryLock() {
+		a.log().Debug("native dialog request ignored while another dialog is open")
 		return cancelled, nil
 	}
 	defer a.nativeDialogMu.Unlock()

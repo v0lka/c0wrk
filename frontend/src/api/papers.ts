@@ -365,7 +365,7 @@ export async function setPaperPinned(
 export async function pickStudyDocument(): Promise<string | null> {
   try {
     const app = getApp()
-    const result = await runNativeDialog(() => app.PickStudyDocument())
+    const result = await runNativeDialog<string>(() => app.PickStudyDocument(), '')
     if (typeof result !== 'string') {
       throw new Error('pickStudyDocument: backend returned a non-string path')
     }

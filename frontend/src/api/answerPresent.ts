@@ -230,7 +230,7 @@ export async function saveAnswerArtifactHTML(
 ): Promise<string | null> {
   try {
     const app = getApp()
-    const result = await runNativeDialog(() => app.SaveAnswerArtifactHTML(answerId, themeId))
+    const result = await runNativeDialog<string>(() => app.SaveAnswerArtifactHTML(answerId, themeId), '')
     if (typeof result !== 'string') {
       throw new Error('saveAnswerArtifactHTML: backend returned a non-string path')
     }
@@ -252,7 +252,7 @@ export async function saveAnswerArtifactExport(
 ): Promise<string | null> {
   try {
     const app = getApp()
-    const result = await runNativeDialog(() => app.SaveAnswerArtifactExport(format, payload))
+    const result = await runNativeDialog<string>(() => app.SaveAnswerArtifactExport(format, payload), '')
     if (typeof result !== 'string') {
       throw new Error('saveAnswerArtifactExport: backend returned a non-string path')
     }

@@ -139,7 +139,7 @@ export async function attachFileContent(sessionId: string, file: AttachmentFileI
 export async function pickAttachmentFiles(): Promise<string[]> {
   try {
     const app = getApp()
-    const result = await runNativeDialog(() => app.PickAttachmentFiles(), [])
+    const result = await runNativeDialog<string[]>(() => app.PickAttachmentFiles(), [])
     if (!Array.isArray(result)) {
       throw new Error('pickAttachmentFiles: backend returned non-array data')
     }

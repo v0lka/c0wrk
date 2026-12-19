@@ -12,6 +12,7 @@
 // duplicate the listeners.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { runNativeDialog } from '@/api/nativeDialog'
 import { StrictMode, act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
@@ -255,6 +256,35 @@ describe('App — audio unlock wiring', () => {
 
     await unmount()
   })
+})
+
+it('shows one notice for repeated file requests and clears it when the original operation finishes', async () => {
+  __resetSoundModule()
+  runtimeEvents.reset()
+  const unmount = await mountApp(null)
+  let finish!: (path: string) => void
+  const pending = new Promise<string>((resolve) => { finish = resolve })
+  const first = runNativeDialog(() => pending, '')
+  const notice = () => document.querySelectorAll('[role="status"]')
+  try {
+    await act(async () => { runtimeEvents.emit('backend:ready') })
+    expect(notice()).toHaveLength(0)
+    await act(async () => {
+      await runNativeDialog(async () => 'unexpected', '')
+      await runNativeDialog(async () => 'unexpected', '')
+    })
+    expect(notice()).toHaveLength(1)
+    expect(notice()[0]?.textContent).toContain('Another file operation is in progress')
+  } finally {
+    await act(async () => {
+      finish('/work/file')
+      await first
+    })
+    const remaining = notice().length
+    await unmount()
+    __resetSoundModule()
+    expect(remaining).toBe(0)
+  }
 })
 
 describe('App — tool-install splash recovery (GetToolInstallStatus snapshot)', () => {

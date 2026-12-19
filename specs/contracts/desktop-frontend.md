@@ -397,9 +397,13 @@ guards the native Wails calls against re-entry from concurrent bindings.
 An overlapping request returns immediately with its own cancellation result
 (`""` for a path, an empty array for attachments, `null` for theme import).
 Only the original caller receives the selection. No request queues a second
-dialog or reuses consent to write or import. Selection, cancellation and
-failure all release the guard. The mandatory startup error dialog shares the
-desktop lock and waits for an active picker to close.
+dialog or reuses consent to write or import. Both guards log rejected requests
+at debug level without arguments or paths. If a second request arrives while
+the frontend is waiting (including a write or import after the picker closes),
+it shows one status notice until the active RPC settles. The desktop lock
+covers only the native call. Selection, cancellation and failure all release
+the guards. The mandatory startup error dialog shares the desktop lock and
+waits for an active picker to close.
 
 | Method           | Parameters | Returns       | Description |
 | ---------------- | ---------- | ------------- | ----------- |

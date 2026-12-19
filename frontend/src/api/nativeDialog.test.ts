@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { logger } from '@/lib/logger'
+import { useNativeDialogBusy } from './nativeDialog'
 import { pickDirectory } from './projects'
 import { pickStudyDocument } from './papers'
 import { pickAttachmentFiles } from './attachments'
@@ -50,6 +52,27 @@ describe('native dialog RPCs', () => {
     }
     app.SaveMessageAsMarkdown.mockResolvedValueOnce('/work/message.md')
     await expect(saveMessageAsMarkdown('message')).resolves.toBe('/work/message.md')
+  })
+
+  it('explains a blocked picker until the active export settles, even on failure', async () => {
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+    onTestFinished(() => debug.mockRestore())
+    let fail!: (reason: Error) => void
+    app.ExportSession.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    const exporting = exportSession('private-id', defaultExportOptions)
+    try {
+      expect(useNativeDialogBusy.getState()).toBe(false)
+      await expect(pickAttachmentFiles()).resolves.toEqual([])
+      expect(app.PickAttachmentFiles).not.toHaveBeenCalled()
+      expect(useNativeDialogBusy.getState()).toBe(true)
+      expect(debug.mock.calls).toEqual([['Native dialog request ignored while another operation is pending']])
+    } finally {
+      fail(new Error('export failed'))
+      await expect(exporting).rejects.toThrow('export failed')
+    }
+    expect(useNativeDialogBusy.getState()).toBe(false)
+    app.PickAttachmentFiles.mockResolvedValueOnce(['/work/file'])
+    await expect(pickAttachmentFiles()).resolves.toEqual(['/work/file'])
   })
 
   it('releases the guard on rejection, synchronous throw and cancellation', async () => {
