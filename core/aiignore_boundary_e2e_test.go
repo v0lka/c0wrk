@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -267,9 +268,14 @@ func TestAIIgnoreBoundary_EndToEnd(t *testing.T) {
 	}
 
 	// Shell: a concrete read of the excluded target is the same Deny (C11),
-	// refused under the `allow` policy with no confirmation.
-	assertRefused("bash_exec cat secrets/token",
-		exec("bash_exec", map[string]any{"command": "cat secrets/token"}), "ai_ignored_path")
+	// refused under the `allow` policy with no confirmation. The command is
+	// written in the platform shell's dialect (bash_exec / posh_exec).
+	shellCommand := "cat secrets/token"
+	if runtime.GOOS == "windows" {
+		shellCommand = "Get-Content secrets/token"
+	}
+	assertRefused(tools.ShellExecToolName()+" "+shellCommand,
+		exec(tools.ShellExecToolName(), map[string]any{"command": shellCommand}), "ai_ignored_path")
 
 	// Semantic search: nothing from secrets/ is served, while the clean file
 	// sharing the phrase is — the query-time gate, not an empty index.
