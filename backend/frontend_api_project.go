@@ -727,12 +727,12 @@ func (f *FrontendAPI) reScopeCodeWatcherLocked(watchRoot, checkoutResearchRoot s
 			})
 		}
 
-		// An ignore-rule file change anywhere under a watched root makes the
-		// cached ignore resolver stale; evict the affected roots so the next
-		// task rebuilds them (async, lazy) — else ignore edits are invisible
-		// until restart.
+		// An ignore-rule file change under a watched root is forwarded to the
+		// cached resolvers containing it, so the next query reloads that
+		// directory's rules immediately — else the edit stays invisible until
+		// the resolver's TTL revalidates the directory.
 		if f.app != nil && f.app.Manager() != nil {
-			f.app.Manager().InvalidateIgnoreCache(changedPaths)
+			f.app.Manager().InvalidateIgnoreDir(changedPaths)
 		}
 
 		// Git status/ignore caches are keyed by repository root: route the
@@ -762,9 +762,6 @@ func (f *FrontendAPI) reScopeCodeWatcherLocked(watchRoot, checkoutResearchRoot s
 	}
 	f.watcher = watcher
 	f.watchResearchTreesLocked(watcher, watchRoot, checkoutResearchRoot)
-	// After the watcher is live: later edits are caught by it, earlier ones
-	// by the rebuild this eviction forces.
-	f.invalidateIgnoreResolversOverlapping(watchRoot)
 	return nil
 }
 
@@ -884,17 +881,15 @@ func (f *FrontendAPI) reScopeNoProjectWatcherLocked(root string) error {
 		f.invalidateSkillCache()
 		f.invalidateAgentCache()
 		f.invalidateCommandCache()
-		// Same ignore-cache invalidation as CODE mode.
+		// Same ignore-rule forwarding as CODE mode.
 		if f.app != nil && f.app.Manager() != nil {
-			f.app.Manager().InvalidateIgnoreCache(changedPaths)
+			f.app.Manager().InvalidateIgnoreDir(changedPaths)
 		}
 	})
 	if err != nil {
 		return fmt.Errorf("failed to start workspace file watcher: %w", err)
 	}
 	f.watcher = watcher
-	// Evicts the enclosing No Project root's resolver too (it contains root).
-	f.invalidateIgnoreResolversOverlapping(root)
 	return nil
 }
 

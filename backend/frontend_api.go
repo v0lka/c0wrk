@@ -100,17 +100,15 @@ type FrontendAPI struct {
 	gitStatusCache       *gitSnapshotCache[map[string]GitStatusEntry, GitStatusEntry]
 	gitStatusLiteCache   *gitSnapshotCache[map[string]GitStatusEntry, GitStatusEntry]
 	gitIgnoredFlagsCache *gitSnapshotCache[map[string]bool, bool]
-	// gitBgWG tracks the detached background git refreshes and ignore-ready
-	// deliveries; backend.JoinGitBackground drains it during teardown while
-	// gitBgStopped stops admitting new ones. gitBgMu pairs the stopped check
-	// with WaitGroup.Add so an admission can never race the shutdown Wait
-	// (Add after Wait returned would leak the goroutine past the join).
+	// gitBgWG tracks the detached background git refreshes behind
+	// GetGitStatus / GetGitStatusLite / ListDirectory; backend.JoinGitBackground
+	// drains it during teardown while gitBgStopped stops admitting new ones.
+	// gitBgMu pairs the stopped check with WaitGroup.Add so an admission can
+	// never race the shutdown Wait (Add after Wait returned would leak the
+	// goroutine past the join).
 	gitBgMu      sync.Mutex
 	gitBgWG      sync.WaitGroup
 	gitBgStopped atomic.Bool
-	// ignoreDeliveryPending dedupes the per-root workspace:ignore_ready
-	// deliveries (one waiting goroutine per root at a time).
-	ignoreDeliveryPending sync.Map
 	// gitStatusFn / gitStatusLiteFn / gitIgnoredFlagsFn are test seams
 	// overriding the workspace git helpers; nil in production, where the real
 	// workspace functions run.

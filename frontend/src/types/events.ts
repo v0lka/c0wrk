@@ -1323,11 +1323,6 @@ export interface GlobalEventMap {
     readonly research_scoped?: boolean
     readonly paths?: readonly string[]
   }
-  /** A workspace root's ignore resolver build landed after a listing shipped
-   *  without .aiignore flags (the bounded resolver join gave up on a
-   *  still-running walk). Payload: the workspace root the flags are ready
-   *  for — consumers reload only when it matches their active root. */
-  readonly 'workspace:ignore_ready': string
   /** RESEARCH mutation for a project: the active R-NNN switched
    *  (`SetActiveResearch`), a research project was deleted (`DeleteResearch`),
    *  or a pre-rename `<workspace>/.research` root was migrated to the

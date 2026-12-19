@@ -2067,7 +2067,10 @@ orchestration:
 #
 #   respect_aiignore: true   # Whether .aiignore rules exclude files from the
 #                            # index walk (default true — the historical
-#                            # behaviour). See ADR-016 for .aiignore's role.
+#                            # behaviour). Indexing only: search results are
+#                            # filtered by .aiignore regardless of this
+#                            # toggle. See ADR-016 / ADR-162 for .aiignore's
+#                            # role.
 #
 # vector_index:
 #   enabled: true

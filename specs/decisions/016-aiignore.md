@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted — superseded in part by [ADR-162](./162-aiignore-access-boundary-and-lazy-ignore-resolution.md): the walk-once eager resolver construction (Decision, "Added (shared engine primitive)") and the "`read_file` intentionally unrestricted" access rule (Decision) — `.aiignore` is now a hard access boundary and resolution is lazy, with no root walk; the ignore-files-as-source-of-truth decision stands.
 
 > **Drift note (2026-08-25, vibespec-check):**
 > - The documented ripgrep limitation ("nested .aiignore not honoured by rg; root-level only via --ignore-file") has since been lifted — ripgrep results are now post-filtered per entry through the ignore checker (sp4rk/tools/builtins/ripgrep.go), honouring root AND nested .aiignore uniformly; no --ignore-file flag is passed.

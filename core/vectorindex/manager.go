@@ -1103,7 +1103,18 @@ func (m *Manager) NotifyFileChange() {
 	m.mu.RLock()
 	idx := m.indexer
 	ws := m.workspacePath
+	svc := m.service
 	m.mu.RUnlock()
+
+	// The query-time .aiignore gate caches its resolver per root
+	// (vectorindex/aiignore.go); a file change may have edited or added an
+	// .aiignore, so the next search rebuilds the gate against the current
+	// files. This runs before the breaker check below: the gate's freshness
+	// is a search-correctness concern, independent of whether indexing is
+	// suspended.
+	if svc != nil {
+		svc.InvalidateAIIgnore()
+	}
 
 	if idx == nil || ws == "" {
 		return

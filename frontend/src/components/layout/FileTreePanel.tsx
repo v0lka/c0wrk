@@ -190,9 +190,7 @@ export function describeListError(err: unknown): string {
 /**
  * Reload the root directory and every expanded subdirectory from the current
  * store state. Shared by `workspace:tree_changed` (via reloadWorkspaceTree),
- * `workspace:ignore_ready` (flags arrived without a tree change — listings
- * only, no git status), the error-state Retry action and the manual Refresh
- * button. A root listing failure is surfaced via `rootLoadError` (with the
+ * the error-state Retry action and the manual Refresh button. A root listing failure is surfaced via `rootLoadError` (with the
  * message) instead of being cached as an empty entry list — the old behavior
  * rendered a silently "empty" workspace that never recovered, because a
  * static workspace emits no tree_changed events.
@@ -619,20 +617,6 @@ export function FileTreePanel() {
   useEffect(() => {
     const unsub = subscribe('workspace:tree_changed', () => {
       void reloadWorkspaceTree()
-    })
-    return unsub
-  }, [])
-
-  // Ignore flags may arrive AFTER the listing that needs them: a not-yet-built
-  // ignore resolver ships .aiignore flags empty and the backend delivers this
-  // event once the walk lands. Reload the listings (no git status — the flags
-  // are the only delta), but only for the root the event names: a stale event
-  // from a previous project must not refetch the current tree.
-  useEffect(() => {
-    const unsub = subscribe('workspace:ignore_ready', (root: unknown) => {
-      const state = useFileTreeStore.getState()
-      if (typeof root === 'string' && state.rootPath && !state.rootPath.startsWith(root)) return
-      void reloadExpandedDirs()
     })
     return unsub
   }, [])

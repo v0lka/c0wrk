@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/epilande/go-devicons"
 	"github.com/v0lka/fl1nt/ignore"
@@ -521,11 +520,11 @@ func (f *FrontendAPI) GetFileDiff(filePath string) (string, error) {
 // .git excluded), flags .gitignore/.aiignore hits for subdued rendering, and
 // attaches icons (specs/domains/workspace.md). Both flag signals are bounded:
 // git's verdict is one batched check-ignore over the listed entries, and the
-// resolver join gives up after ignoreResolverJoinTimeout — a not-yet-ready
-// walk ships the listing without .aiignore flags and workspace:ignore_ready
-// delivers them when it lands. A git failure degrades to flag-less entries —
-// only containment violations and an unreadable directory are fatal, so a
-// broken repo never blanks the tree.
+// .aiignore verdict comes from the session Manager's lazy per-root resolver
+// (O(1) construction — no tree walk on the listing path). A failure of
+// either signal degrades to flag-less entries — only containment violations
+// and an unreadable directory are fatal, so a broken repo never blanks the
+// tree.
 func (f *FrontendAPI) ListDirectory(dirPath string, recursive bool) ([]FileNode, error) {
 	f.activeProjectMu.RLock()
 	projectPath := f.activeProjectPath
@@ -600,16 +599,6 @@ func listScope(recursive bool) string {
 	return ignoreScopeFlat
 }
 
-// ignoreResolverJoinTimeout bounds ListDirectory's wait on a not-yet-built
-// ignore resolver: fast trees build within it (flags on the first listing),
-// huge trees return unflagged and pick the flags up via workspace:ignore_ready.
-const ignoreResolverJoinTimeout = 300 * time.Millisecond
-
-// ignoreDeliveryTimeout bounds the background goroutine that waits for a
-// resolver build to land before emitting workspace:ignore_ready — generous on
-// purpose (huge-root walks run minutes), finite so the goroutine always exits.
-const ignoreDeliveryTimeout = 5 * time.Minute
-
 // applyIgnoreFlags flags the listed nodes per git and .aiignore. Git's verdict
 // is one batched check-ignore over the listed paths (O(entries), no walk),
 // cached per (root, dir, scope) and revalidated synchronously when stale.
@@ -654,16 +643,12 @@ func (f *FrontendAPI) applyIgnoreFlags(nodes []FileNode, absRoot, absDir, scope 
 }
 
 // applyResolverFlags layers the .aiignore rules (and, outside a git repo, the
-// full ignore verdict) from the session Manager's per-root resolver — the
-// cache one walk per root shares with the agent path (injectIgnoreChecker).
-// The join is bounded: a not-ready walk returns ready=false and schedules the
-// workspace:ignore_ready delivery instead of holding the listing open for a
-// minutes-long tree walk.
+// full ignore verdict) from the session Manager's lazy per-root resolver — the
+// same resolver the agent path shares (injectIgnoreChecker). Construction is
+// O(1) (no root walk), so the listing itself carries the flags; a resolver
+// the manager cannot build only drops this signal.
 func (f *FrontendAPI) applyResolverFlags(nodes []FileNode, absRoot string, isRepo bool) {
-	r, ready := f.ignoreResolverWithin(absRoot)
-	if !ready {
-		f.scheduleIgnoreDelivery(absRoot)
-	}
+	r := f.workspaceIgnoreResolver(absRoot)
 	if r == nil {
 		return
 	}
@@ -682,74 +667,27 @@ func (f *FrontendAPI) applyResolverFlags(nodes []FileNode, absRoot string, isRep
 	}
 }
 
-// ignoreResolverWithin joins the workspace root's cached resolver for at most
-// ignoreResolverJoinTimeout. With the session manager wired the build runs in
-// its tracked background goroutine (a miss starts one and waits briefly); the
-// direct-build fallback keeps tests without a manager on the old behavior.
-func (f *FrontendAPI) ignoreResolverWithin(root string) (*ignore.Resolver, bool) {
+// workspaceIgnoreResolver returns the workspace root's ignore resolver from
+// the session Manager (built on first use, kept for the manager lifetime,
+// shared with the agent path); without a manager it builds one directly for
+// the listing. nil when no resolver can be built — the caller ships the
+// listing without resolver-derived flags.
+func (f *FrontendAPI) workspaceIgnoreResolver(root string) *ignore.Resolver {
 	if f.app != nil {
 		if mgr := f.app.Manager(); mgr != nil {
-			return mgr.IgnoreResolverWithin(root, ignoreResolverJoinTimeout)
+			r, err := mgr.IgnoreResolver(root)
+			if err != nil {
+				f.log().Debug("failed to build workspace ignore resolver; listing without .aiignore flags", "root", root, "error", err)
+				return nil
+			}
+			return r
 		}
 	}
 	r, err := ignore.NewResolverContext(f.ctx(), root)
-	return r, err == nil
-}
-
-// scheduleIgnoreDelivery emits workspace:ignore_ready once root's resolver
-// build lands, so the tree refetches with .aiignore flags applied. One
-// delivery per root at a time (the pending map CAS); the goroutine joins the
-// same build every other surface waits on and is bounded by both
-// ignoreDeliveryTimeout and the tracked WaitGroup.
-func (f *FrontendAPI) scheduleIgnoreDelivery(root string) {
-	if root == "" || f.app == nil || f.app.Manager() == nil {
-		return
+	if err != nil {
+		return nil
 	}
-	if _, loaded := f.ignoreDeliveryPending.LoadOrStore(root, struct{}{}); loaded {
-		return
-	}
-	// trackGitBg pairs the stopped check with WaitGroup.Add under the
-	// admission mutex — a bare check-then-Add here could race
-	// JoinGitBackground's Wait and leak the delivery past the shutdown join.
-	if !f.trackGitBg(func() {
-		defer f.ignoreDeliveryPending.Delete(root)
-		ctx, cancel := context.WithTimeout(context.Background(), ignoreDeliveryTimeout)
-		defer cancel()
-		r, err := f.app.Manager().IgnoreResolverFor(ctx, root)
-		if err != nil || r == nil {
-			// Build failed or teardown won: the next expand schedules anew.
-			return
-		}
-		if f.emitEvent != nil {
-			f.emitEvent(EventWorkspaceIgnoreReady, root)
-		}
-	}) {
-		f.ignoreDeliveryPending.Delete(root)
-	}
-}
-
-// prewarmIgnoreResolver starts the manager's tracked background resolver
-// build for root, so the first file-tree expand joins an in-flight build
-// instead of paying the full-tree walk synchronously.
-func (f *FrontendAPI) prewarmIgnoreResolver(root string) {
-	if f.app == nil {
-		return
-	}
-	if mgr := f.app.Manager(); mgr != nil {
-		mgr.PrewarmIgnoreResolver(root)
-	}
-}
-
-// invalidateIgnoreResolversOverlapping drops cached ignore resolvers that
-// overlap root, the tree a freshly created watcher now covers: edits made
-// while it was unwatched never reached InvalidateIgnoreCache.
-func (f *FrontendAPI) invalidateIgnoreResolversOverlapping(root string) {
-	if f.app == nil {
-		return
-	}
-	if mgr := f.app.Manager(); mgr != nil {
-		mgr.InvalidateIgnoreCacheOverlapping(root)
-	}
+	return r
 }
 
 // WatchDirectory re-scopes the watcher to the requested workspace root (the
@@ -782,9 +720,6 @@ func (f *FrontendAPI) WatchDirectory(dirPath string) error {
 		if err := f.reScopeNoProjectWatcher(absDir); err != nil {
 			return err
 		}
-		// ListDirectory resolves ignore rules against the project root, so
-		// prewarm that root, not the session workspace subtree.
-		f.prewarmIgnoreResolver(absRoot)
 		return nil
 	}
 	// CODE mode: renderer-supplied path must belong to this project (active
@@ -871,14 +806,6 @@ func (f *FrontendAPI) WatchDirectory(dirPath string) error {
 		f.activeProjectMu.Unlock()
 	}
 
-	// Prewarm the ignore-resolver cache for the root the file tree lists
-	// against, so the first expand joins an in-flight build instead of paying
-	// the full-tree walk synchronously.
-	prewarmRoot := absRoot
-	if managed {
-		prewarmRoot = managedRoot
-	}
-	f.prewarmIgnoreResolver(prewarmRoot)
 	return nil
 }
 
