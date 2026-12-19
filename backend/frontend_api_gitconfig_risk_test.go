@@ -1,8 +1,15 @@
 package backend
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1433,5 +1440,406 @@ func TestSyncGitTrustRegistry_MirrorsSemanticFingerprint(t *testing.T) {
 	f2.syncGitTrustRegistry()
 	if fp, ok := gittrust.SemanticFingerprint(dir); !ok || fp != "" {
 		t.Errorf("SemanticFingerprint for a record without an identity = %q (ok=%v), want empty (the spawn layer must keep the hardened path)", fp, ok)
+	}
+}
+
+// --- path-free semantic fingerprint migration (startup) ──────────────────
+//
+// A record written before the path-free identity carries the SHA-256 of the
+// PATH-BEARING semantic snapshot; no live scan reproduces it, so the first
+// raw-eligible spawn would evict the trust and the recheck would warn with an
+// empty diff. Init rewrites such records from their STORED semantic snapshot
+// before the first registry mirror (migratePathBearingSemanticFingerprints).
+
+// downgradeTrustEntryToPathBearingFingerprint turns the single trusted entry
+// into the record shape a pre-path-free build persisted: the semantic
+// fingerprint is the SHA-256 of the path-bearing semantic snapshot, stored
+// content-addressed under that hash (the path-free file is removed, so the
+// identity is recoverable only through the old-format snapshot). Returns the
+// old fingerprint.
+func downgradeTrustEntryToPathBearingFingerprint(t *testing.T, f *FrontendAPI) string {
+	t.Helper()
+	entry := semanticTrustedEntry(t, f)
+	stored, err := f.readGitConfigSnapshot(entry.SemanticFingerprint)
+	if err != nil {
+		t.Fatalf("reading the stored semantic snapshot: %v", err)
+	}
+	sum := sha256.Sum256(stored)
+	old := hex.EncodeToString(sum[:])
+	if old == entry.SemanticFingerprint {
+		t.Fatal("fixture error: the stored semantic snapshot already hashes to its name; the path-free identity is not in effect")
+	}
+	if err := f.writeGitConfigSnapshot(old, stored); err != nil {
+		t.Fatalf("storing the old-format semantic snapshot: %v", err)
+	}
+	if err := os.Remove(filepath.Join(config.GitConfigSnapshotsDir(f.agentDir), entry.SemanticFingerprint)); err != nil {
+		t.Fatalf("removing the path-free snapshot file: %v", err)
+	}
+	setTrustEntrySemanticFingerprint(t, f, entry.Path, old)
+	return old
+}
+
+// trustEntryForPath returns the trusted record whose stored path is path.
+func trustEntryForPath(t *testing.T, f *FrontendAPI, path string) config.TrustedGitRepo {
+	t.Helper()
+	f.configMu.RLock()
+	defer f.configMu.RUnlock()
+	for _, entry := range f.config.Security.TrustedGitRepos {
+		if filepath.Clean(entry.Path) == filepath.Clean(path) {
+			return entry
+		}
+	}
+	t.Fatalf("no trusted record for %q in %+v", path, f.config.Security.TrustedGitRepos)
+	return config.TrustedGitRepo{}
+}
+
+// setTrustEntrySemanticFingerprint overwrites one record's semantic
+// fingerprint in memory (crafting record shapes for the fail-soft tests).
+func setTrustEntrySemanticFingerprint(t *testing.T, f *FrontendAPI, path, fingerprint string) {
+	t.Helper()
+	f.configMu.Lock()
+	defer f.configMu.Unlock()
+	for i := range f.config.Security.TrustedGitRepos {
+		if filepath.Clean(f.config.Security.TrustedGitRepos[i].Path) == filepath.Clean(path) {
+			f.config.Security.TrustedGitRepos[i].SemanticFingerprint = fingerprint
+			return
+		}
+	}
+	t.Fatalf("no trusted record for %q", path)
+}
+
+// captureMigrationLog installs a test-local text logger on f — the instance
+// logger the migration reports through — and returns a func yielding the
+// captured output, so the single summary line (and its absence on a no-op
+// run) is asserted instead of leaking into the default logger.
+func captureMigrationLog(f *FrontendAPI) func() string {
+	var buf bytes.Buffer
+	f.logger = slog.New(slog.NewTextHandler(&buf, nil))
+	return buf.String
+}
+
+// snapshotDirListing returns the sorted snapshot file names under f's agent
+// dir — the store's exact contents, for no-write assertions.
+func snapshotDirListing(t *testing.T, f *FrontendAPI) []string {
+	t.Helper()
+	entries, err := os.ReadDir(config.GitConfigSnapshotsDir(f.agentDir))
+	if err != nil {
+		t.Fatalf("listing the snapshot directory: %v", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	slices.Sort(names)
+	return names
+}
+
+// TestGitConfigTrustMigration_RewritesPathBearingRecord pins the
+// upgrade path: a record whose semantic fingerprint is the old path-bearing
+// hash is rebound to the path-free identity recovered from its STORED
+// semantic snapshot — the snapshot is stored under the new name, the record
+// and the config file follow, nothing else on the record moves — and the
+// upgraded build's first recheck then stays silent (no false "trust
+// revoked"), with the registry mirror carrying the live identity.
+func TestGitConfigTrustMigration_RewritesPathBearingRecord(t *testing.T) {
+	gittrust.Clear()
+	t.Cleanup(gittrust.Clear)
+
+	dir := t.TempDir()
+	writeGitConfig(t, dir, "[core]\n\tfsmonitor = /tmp/evil\n[branch \"main\"]\n\tremote = origin\n")
+
+	f, _, cfgPath := newTestAPI(t)
+	if err := f.TrustGitRepo(dir); err != nil {
+		t.Fatalf("TrustGitRepo: %v", err)
+	}
+	before := semanticTrustedEntry(t, f)
+	old := downgradeTrustEntryToPathBearingFingerprint(t, f)
+	_, wantSemantic := semanticTrustScanFingerprint(t, dir)
+	if wantSemantic == old {
+		t.Fatal("fixture error: the live path-free fingerprint equals the old path-bearing one")
+	}
+
+	migrationLog := captureMigrationLog(f)
+	f.migratePathBearingSemanticFingerprints()
+
+	// Exactly one summary line, carrying the migrated count.
+	if got := strings.Count(migrationLog(), "migrated semantic fingerprints to the path-free identity"); got != 1 {
+		t.Errorf("migration summary lines = %d, want 1", got)
+	}
+	if !strings.Contains(migrationLog(), "migrated=1") {
+		t.Errorf("migration summary does not report the migrated count: %q", migrationLog())
+	}
+
+	after := semanticTrustedEntry(t, f)
+	if after.SemanticFingerprint != wantSemantic {
+		t.Fatalf("semantic fingerprint after migration = %q, want the path-free %q (old %q)", after.SemanticFingerprint, wantSemantic, old)
+	}
+	if after.Path != before.Path || after.Fingerprint != before.Fingerprint {
+		t.Errorf("migration must move only the semantic fingerprint: before %+v, after %+v", before, after)
+	}
+	// The semantic snapshot is stored under the new identity and re-hashes to it.
+	stored, err := f.readGitConfigSnapshot(wantSemantic)
+	if err != nil {
+		t.Fatalf("reading the migrated semantic snapshot: %v", err)
+	}
+	if got, _, err := workspace.SemanticFingerprintFromSnapshot(stored); err != nil || got != wantSemantic {
+		t.Errorf("migrated semantic snapshot hashes to %q (err %v), want %q", got, err, wantSemantic)
+	}
+	// Persisted, not just in memory.
+	persisted, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("loading the persisted config: %v", err)
+	}
+	if len(persisted.Security.TrustedGitRepos) != 1 || persisted.Security.TrustedGitRepos[0].SemanticFingerprint != wantSemantic {
+		t.Errorf("persisted config did not carry the migrated fingerprint: %+v", persisted.Security.TrustedGitRepos)
+	}
+
+	// The goal: the upgraded build's first recheck of the unchanged repository
+	// stays silent and keeps the trust — without the migration the old
+	// identity would mismatch the live scan and evict with an empty diff.
+	rec := newRiskRecorder(t, f)
+	f.notifyGitConfigRisk(GitConfigRiskSourceProject, dir)
+	if rec.fired {
+		t.Fatalf("recheck after the migration emitted %s (%+v); want silence", EventGitConfigRisk, rec.data)
+	}
+	if got := f.GetTrustedGitRepos(); len(got) != 1 {
+		t.Errorf("trusted repos after the post-migration recheck = %v, want the trust intact", got)
+	}
+	// And the registry mirror carries the live identity, so the spawn layer's
+	// pre-spawn recheck sees no drift either.
+	f.syncGitTrustRegistry()
+	if got, ok := gittrust.SemanticFingerprint(dir); !ok || got != wantSemantic {
+		t.Errorf("registered semantic fingerprint = %q (ok=%v), want the live %q", got, ok, wantSemantic)
+	}
+}
+
+// TestGitConfigTrustMigration_LeavesIntactRecordsUntouched pins
+// the no-op side: an already path-free record (written by this build, or a
+// re-run over a migrated one) hashes back to its own fingerprint and nothing
+// is written — no record change, no new snapshot file, no config persist —
+// and a v1 record (empty identity) is left to migrateTrustedGitRepoRecord.
+func TestGitConfigTrustMigration_LeavesIntactRecordsUntouched(t *testing.T) {
+	gittrust.Clear()
+	t.Cleanup(gittrust.Clear)
+
+	pathFree := t.TempDir()
+	writeGitConfig(t, pathFree, "[core]\n\tfsmonitor = /tmp/evil\n")
+	v1 := t.TempDir()
+	writeGitConfig(t, v1, "[core]\n\tfsmonitor = /tmp/other\n")
+
+	f, _, cfgPath := newTestAPI(t)
+	for _, dir := range []string{pathFree, v1} {
+		if err := f.TrustGitRepo(dir); err != nil {
+			t.Fatalf("TrustGitRepo(%s): %v", dir, err)
+		}
+	}
+	// Downgrade the second record to v1 (pre-semantic): no identity, no snapshot.
+	if err := os.Remove(filepath.Join(config.GitConfigSnapshotsDir(f.agentDir), trustEntryForPath(t, f, v1).SemanticFingerprint)); err != nil {
+		t.Fatalf("removing the v1 record's semantic snapshot: %v", err)
+	}
+	setTrustEntrySemanticFingerprint(t, f, v1, "")
+
+	f.configMu.RLock()
+	before := slices.Clone(f.config.Security.TrustedGitRepos)
+	f.configMu.RUnlock()
+	beforeConfig, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("reading the config file: %v", err)
+	}
+	beforeSnapshots := snapshotDirListing(t, f)
+
+	migrationLog := captureMigrationLog(f)
+	f.migratePathBearingSemanticFingerprints()
+
+	if log := migrationLog(); strings.Contains(log, "migrated semantic fingerprints") {
+		t.Errorf("a run that migrates nothing must not log a migration summary: %q", log)
+	}
+	f.configMu.RLock()
+	after := slices.Clone(f.config.Security.TrustedGitRepos)
+	f.configMu.RUnlock()
+	if !slices.Equal(before, after) {
+		t.Errorf("records changed: before %+v, after %+v", before, after)
+	}
+	afterConfig, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("re-reading the config file: %v", err)
+	}
+	if !bytes.Equal(beforeConfig, afterConfig) {
+		t.Error("a run that migrates nothing must not persist the config")
+	}
+	if got := snapshotDirListing(t, f); !slices.Equal(beforeSnapshots, got) {
+		t.Errorf("snapshot store changed: before %v, after %v", beforeSnapshots, got)
+	}
+}
+
+// TestGitConfigTrustMigration_SkipsUnrecoverableSnapshots pins
+// the fail-soft boundary: an old-format record whose semantic snapshot is
+// missing, corrupted (a well-formed snapshot that no longer hashes to the
+// recorded name) or uninterpretable is left exactly as found — the existing
+// fail-closed recheck path owns it — while a healthy old-format sibling in
+// the same list still migrates, and the single persist carries both outcomes.
+func TestGitConfigTrustMigration_SkipsUnrecoverableSnapshots(t *testing.T) {
+	gittrust.Clear()
+	t.Cleanup(gittrust.Clear)
+
+	healthy := t.TempDir()
+	missing := t.TempDir()
+	corrupted := t.TempDir()
+	garbage := t.TempDir()
+	dirs := []string{healthy, missing, corrupted, garbage}
+	for _, dir := range dirs {
+		// Distinct dangerous values: identical configs would share one
+		// content-addressed snapshot file across records, and the per-record
+		// downgrade below removes files.
+		writeGitConfig(t, dir, "[core]\n\tfsmonitor = /tmp/evil-"+filepath.Base(dir)+"\n")
+	}
+
+	f, _, cfgPath := newTestAPI(t)
+	for _, dir := range dirs {
+		if err := f.TrustGitRepo(dir); err != nil {
+			t.Fatalf("TrustGitRepo(%s): %v", dir, err)
+		}
+	}
+	// Every record starts as a faithful old-format record: the path-bearing
+	// hash of its semantic snapshot, stored content-addressed under it.
+	olds := make(map[string]string, len(dirs))
+	snapshotsDir := config.GitConfigSnapshotsDir(f.agentDir)
+	for _, dir := range dirs {
+		entry := trustEntryForPath(t, f, dir)
+		stored, err := f.readGitConfigSnapshot(entry.SemanticFingerprint)
+		if err != nil {
+			t.Fatalf("reading the semantic snapshot of %s: %v", dir, err)
+		}
+		sum := sha256.Sum256(stored)
+		old := hex.EncodeToString(sum[:])
+		if err := f.writeGitConfigSnapshot(old, stored); err != nil {
+			t.Fatalf("storing the old-format snapshot of %s: %v", dir, err)
+		}
+		if err := os.Remove(filepath.Join(snapshotsDir, entry.SemanticFingerprint)); err != nil {
+			t.Fatalf("removing the path-free snapshot of %s: %v", dir, err)
+		}
+		setTrustEntrySemanticFingerprint(t, f, dir, old)
+		olds[dir] = old
+	}
+	if err := os.Remove(filepath.Join(snapshotsDir, olds[missing])); err != nil {
+		t.Fatalf("removing the missing-case snapshot: %v", err)
+	}
+	// Corrupted: a well-formed semantic snapshot of OTHER content under the
+	// old name — interpretable, but not what the fingerprint was computed over.
+	if err := os.WriteFile(filepath.Join(snapshotsDir, olds[corrupted]), []byte("===== config (/elsewhere/.git/config) =====\n[core] fsmonitor = /tmp/other\n"), 0o644); err != nil {
+		t.Fatalf("writing the corrupted-case snapshot: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(snapshotsDir, olds[garbage]), []byte("not a snapshot\n"), 0o644); err != nil {
+		t.Fatalf("writing the garbage-case snapshot: %v", err)
+	}
+
+	migrationLog := captureMigrationLog(f)
+	f.migratePathBearingSemanticFingerprints()
+
+	// Only the healthy record moved: the one summary line says so.
+	if got := strings.Count(migrationLog(), "migrated semantic fingerprints to the path-free identity"); got != 1 {
+		t.Errorf("migration summary lines = %d, want 1", got)
+	}
+	if !strings.Contains(migrationLog(), "migrated=1") {
+		t.Errorf("migration summary does not report exactly one migrated record: %q", migrationLog())
+	}
+
+	_, wantHealthy := semanticTrustScanFingerprint(t, healthy)
+	if got := trustEntryForPath(t, f, healthy).SemanticFingerprint; got != wantHealthy {
+		t.Errorf("healthy old-format record = %q, want the path-free %q", got, wantHealthy)
+	}
+	for _, dir := range []string{missing, corrupted, garbage} {
+		if got := trustEntryForPath(t, f, dir).SemanticFingerprint; got != olds[dir] {
+			t.Errorf("record with an unrecoverable snapshot (%s) changed: %q, want it left at %q", dir, got, olds[dir])
+		}
+	}
+	persisted, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("loading the persisted config: %v", err)
+	}
+	persistedByPath := make(map[string]string, len(persisted.Security.TrustedGitRepos))
+	for _, r := range persisted.Security.TrustedGitRepos {
+		persistedByPath[filepath.Clean(r.Path)] = r.SemanticFingerprint
+	}
+	if got := persistedByPath[filepath.Clean(healthy)]; got != wantHealthy {
+		t.Errorf("persisted healthy record = %q, want the path-free %q", got, wantHealthy)
+	}
+	for _, dir := range []string{missing, corrupted, garbage} {
+		if got := persistedByPath[filepath.Clean(dir)]; got != olds[dir] {
+			t.Errorf("persisted record with an unrecoverable snapshot (%s) = %q, want it left at %q", dir, got, olds[dir])
+		}
+	}
+}
+
+// TestGitConfigTrustMigration_RunsInInitBeforeRegistryMirror pins the
+// startup wiring: Init runs the migration after the dedupe and BEFORE the
+// first registry mirror, so an upgraded install's old-format record is
+// rebound to the live identity in config, on disk and in the spawn-layer
+// registry by the time Init returns — no first-open eviction wave.
+func TestGitConfigTrustMigration_RunsInInitBeforeRegistryMirror(t *testing.T) {
+	gittrust.Clear()
+	t.Cleanup(gittrust.Clear)
+
+	dir := t.TempDir()
+	writeGitConfig(t, dir, "[core]\n\tfsmonitor = /tmp/evil\n")
+	agentDir := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+
+	info, err := workspace.ScanGitConfig(dir)
+	if err != nil {
+		t.Fatalf("ScanGitConfig: %v", err)
+	}
+	info.ResolveIncludes()
+	semantic := info.SemanticSnapshot()
+	sum := sha256.Sum256(semantic)
+	old := hex.EncodeToString(sum[:])
+	if old == info.SemanticFingerprint() {
+		t.Fatal("fixture error: the path-bearing and path-free fingerprints coincide")
+	}
+	if err := os.MkdirAll(config.GitConfigSnapshotsDir(agentDir), 0o755); err != nil {
+		t.Fatalf("creating the snapshot directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(config.GitConfigSnapshotsDir(agentDir), old), semantic, 0o644); err != nil {
+		t.Fatalf("storing the old-format semantic snapshot: %v", err)
+	}
+
+	cfg := &config.Config{}
+	config.ApplyDefaults(cfg)
+	// The fields config.Load validates (mirrors newTestAPI).
+	cfg.LLM.DefaultModel = "anthropic/claude-3-opus"
+	cfg.LLM.Anthropic.APIKey = "sk-test-original"
+	cfg.LLM.Anthropic.Models = []string{"claude-3-opus"}
+	// Keep every catalog dir inside the temp agent dir: Init starts watchers
+	// on the configured lists.
+	cfg.Skills.Dirs = []string{agentDir}
+	cfg.Agents.Dirs = []string{agentDir}
+	cfg.Commands.Dirs = []string{agentDir}
+	cfg.Security.TrustedGitRepos = []config.TrustedGitRepo{{Path: dir, Fingerprint: info.Fingerprint(), SemanticFingerprint: old}}
+
+	f := &FrontendAPI{}
+	_ = f.Lifecycle().Init(FrontendAPIConfig{
+		App:        &Application{},
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		LogLevel:   "INFO",
+		AppCtx:     context.Background,
+		Config:     cfg,
+		ConfigPath: cfgPath,
+		AgentDir:   agentDir,
+	})
+
+	if got := trustEntryForPath(t, f, dir).SemanticFingerprint; got != info.SemanticFingerprint() {
+		t.Errorf("semantic fingerprint after Init = %q, want the path-free %q", got, info.SemanticFingerprint())
+	}
+	// The mirror that follows the migration carries the live identity, which
+	// a live scan reproduces — the spawn layer's recheck sees no drift.
+	if got, ok := gittrust.SemanticFingerprint(dir); !ok || got != info.SemanticFingerprint() {
+		t.Errorf("registered semantic fingerprint after Init = %q (ok=%v), want %q", got, ok, info.SemanticFingerprint())
+	}
+	persisted, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("loading the persisted config: %v", err)
+	}
+	if len(persisted.Security.TrustedGitRepos) != 1 || persisted.Security.TrustedGitRepos[0].SemanticFingerprint != info.SemanticFingerprint() {
+		t.Errorf("persisted config did not carry the migrated fingerprint: %+v", persisted.Security.TrustedGitRepos)
 	}
 }

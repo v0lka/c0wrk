@@ -989,8 +989,19 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 				// On shutdown leave the task in_progress (resumable after
 				// restart); only user-initiated cancels persist as cancelled —
 				// goal/E2S runs are abandoned only on a user cancel.
+				if m.shuttingDown.Load() {
+					return
+				}
+				// Close the processing window BEFORE the terminal event (see
+				// deactivateSessionTask): the deferred epilogue would otherwise
+				// leave a window in which a send reacting to task_cancelled is
+				// queued into the run that just ended — and then discarded
+				// with it. Passing Discard here is safe for a forced
+				// termination too: the flag it set makes deactivateSessionTask
+				// keep a message queued after the cancel was reported.
+				m.deactivateSessionTask(session, liveActionDiscard)
+				finished = true
 				if m.emitTaskCancelledUnlessShuttingDown(id) {
-					action = liveActionDiscard
 					m.abandonGoalIfUnfinished(id)
 					m.abandonE2SIfUnfinished(id)
 					m.persistCancellationIfUnfinished(id)
@@ -998,6 +1009,13 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 				return
 			}
 
+			// Close the processing window BEFORE the terminal events: the
+			// frontend treats error/agent_metrics/task_failed_resumable as the
+			// session being free, and the queue stays (liveActionNone) for the
+			// resume to drain — a send landing here must start the resume, not
+			// become a live interjection of the run that just failed.
+			m.deactivateSessionTask(session, liveActionNone)
+			finished = true
 			m.emitFunc(Event{
 				SessionID: id,
 				Type:      "error",
@@ -1021,8 +1039,12 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 		// Safety net: context cancelled but no error returned — still treat as
 		// cancellation; never emit partial results as final.
 		if ctx.Err() == context.Canceled {
+			if m.shuttingDown.Load() {
+				return
+			}
+			m.deactivateSessionTask(session, liveActionDiscard)
+			finished = true
 			if m.emitTaskCancelledUnlessShuttingDown(id) {
-				action = liveActionDiscard
 				m.abandonGoalIfUnfinished(id)
 				m.abandonE2SIfUnfinished(id)
 				m.persistCancellationIfUnfinished(id)
@@ -1227,16 +1249,24 @@ func (m *Manager) tryContinueInterruptedTask(
 
 	if err != nil {
 		if ctx.Err() == context.Canceled {
+			if m.shuttingDown.Load() {
+				m.deactivateSessionTask(session, liveActionNone)
+				return true
+			}
+			// Close the processing window BEFORE the terminal event (see the
+			// sendMessage epilogue): a forced termination's flag makes the
+			// Discard keep a message queued after the cancel was reported.
+			m.deactivateSessionTask(session, liveActionDiscard)
 			if m.emitTaskCancelledUnlessShuttingDown(id) {
 				m.abandonGoalIfUnfinished(id)
 				m.abandonE2SIfUnfinished(id)
 				bb.CancelTask()
-				m.deactivateSessionTask(session, liveActionDiscard)
-				return true
 			}
-			m.deactivateSessionTask(session, liveActionNone)
 			return true
 		}
+		// Close the processing window BEFORE the terminal events (see
+		// deactivateSessionTask); the queue stays for the next resume.
+		m.deactivateSessionTask(session, liveActionNone)
 		m.emitFunc(Event{
 			SessionID: id,
 			Type:      "error",
@@ -1247,7 +1277,6 @@ func (m *Manager) tryContinueInterruptedTask(
 		})
 		m.emitAgentMetrics(id, "failed")
 		m.emitResumableIfUnfinished(id, resumableReasonFromError(err), err)
-		m.deactivateSessionTask(session, liveActionNone)
 		return true
 	}
 
@@ -1583,8 +1612,16 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 				// be resumed after restart; only user-initiated cancels mark
 				// the task as cancelled (goal/E2S abandoned only on a user
 				// cancel).
+				if m.shuttingDown.Load() {
+					return
+				}
+				// Close the processing window BEFORE the terminal event (see
+				// the sendMessage epilogue): a forced termination's flag makes
+				// the Discard keep a message queued after the cancel was
+				// reported.
+				m.deactivateSessionTask(session, liveActionDiscard)
+				finished = true
 				if m.emitTaskCancelledUnlessShuttingDown(id) {
-					action = liveActionDiscard
 					m.abandonGoalIfUnfinished(id)
 					m.abandonE2SIfUnfinished(id)
 					bb.CancelTask()
@@ -1592,6 +1629,12 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 				return
 			}
 
+			// Close the processing window BEFORE the terminal events (see
+			// deactivateSessionTask): a Resume click reacting to the failure
+			// must not find the session still "processing". The queue stays
+			// (liveActionNone) for the next resume to drain.
+			m.deactivateSessionTask(session, liveActionNone)
+			finished = true
 			m.emitFunc(Event{
 				SessionID: id,
 				Type:      "error",
@@ -1608,8 +1651,12 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 		// Safety net: context cancelled but Resume returned no error (the
 		// goal-loop path returns nil on cancel) — still treat as cancellation.
 		if taskCtx.Err() == context.Canceled {
+			if m.shuttingDown.Load() {
+				return
+			}
+			m.deactivateSessionTask(session, liveActionDiscard)
+			finished = true
 			if m.emitTaskCancelledUnlessShuttingDown(id) {
-				action = liveActionDiscard
 				m.abandonGoalIfUnfinished(id)
 				m.abandonE2SIfUnfinished(id)
 				bb.CancelTask()

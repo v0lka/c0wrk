@@ -762,6 +762,12 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 	// record per repository. Fail-soft.
 	f.dedupeTrustedGitRepos()
 
+	// Rewrite records whose semantic fingerprint predates the path-free
+	// identity (the SHA-256 of the path-bearing snapshot) BEFORE the first
+	// mirror: that old identity is one no live scan can reproduce, so the
+	// first raw-eligible spawn would evict every such trust at once. Fail-soft.
+	f.migratePathBearingSemanticFingerprints()
+
 	// Mirror the trusted-repo list into the process-wide git trust registry
 	// (core/gittrust) — fail-closed when config is nil or the list is empty.
 	f.syncGitTrustRegistry()
