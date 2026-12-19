@@ -462,6 +462,12 @@ type Service struct {
 	// is held while taking it (ADR-104 §4 lock ordering).
 	corpusAdoptionsMu sync.Mutex
 	corpusAdoptions   map[string]string
+
+	// aiIgnore caches the query-time .aiignore gate's resolver for the bound
+	// workspace root — one per root, built lazily by the first search under
+	// it and dropped by InvalidateAIIgnore (the watcher hint). Its own leaf
+	// mutex guards it; never held while s.mu is taken. See aiignore.go.
+	aiIgnore aiIgnoreResolverCache
 }
 
 // NewService creates a new vector index Service.
@@ -1044,6 +1050,17 @@ func (s *Service) browseWithFilter(ctx context.Context, topK int, fileFilter str
 	// against the tree that is asking, not the tree that indexed the chunk.
 	root := s.current.workspaceRoot
 
+	// The query-time .aiignore gate (aiignore.go) covers the browse
+	// enumeration exactly as it covers search: a chunk whose source path is
+	// .aiignored under the requesting root is never served, whatever the
+	// index walk admitted. A resolver that cannot be built fails the browse
+	// rather than enumerate unfiltered.
+	gate, gateErr := s.aiIgnoreGateFor(ctx, root)
+	if gateErr != nil {
+		s.mu.RUnlock()
+		return nil, gateErr
+	}
+
 	// Embedding-free enumeration (see unitQueryVector): dim == 0 keeps the
 	// embedding-bearing path; the fileFilter below still narrows the set.
 	// The overlay leg serves up to topK of the root's OWN documents; the
@@ -1099,6 +1116,9 @@ func (s *Service) browseWithFilter(ctx context.Context, topK int, fileFilter str
 		}
 		seen[r.ID] = struct{}{}
 		sr := resultToSearchResult(r, root)
+		if gate.ignored(sr.FilePath) {
+			continue
+		}
 
 		if fileFilter != "" {
 			if !matchFilePathPattern(fileFilter, sr.FilePath) {

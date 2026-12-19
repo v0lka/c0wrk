@@ -78,6 +78,8 @@ The command ALWAYS originates from user configuration, never from model output �
 
 For shell tools the deterministic flowsh analysis is computed once per call and attached for the tool's Judge exactly as in `Execute` (ADR-052).
 
+**The `.aiignore` access boundary does not gate the verify command.** The command is user configuration, never model output, and the boundary exists to constrain the model's read surfaces ([ADR-162](../decisions/162-aiignore-access-boundary-and-lazy-ignore-resolution.md)). The runner therefore replaces the task context's ignore checker with a no-op (`core/verify_on_edit.go` `operatorAuthoredIgnore`) before the unattended dispatch: `ExecuteUnattended` honours a judge `Deny` like every dispatch path, and that floor never fires for the verify command. Every other hard gate above — blocklist, canonical flowsh criteria, symlink/worktree traversal — applies to it unchanged. Pinned by `core/verify_on_edit_aiignore_test.go` (`TestEditVerifyRunner_UngatedByAIIgnore`, `TestExecuteUnattended_HonoursJudgeDeny`).
+
 Deliberately skipped (input is fixed config, not model output): pre/post-execute hooks, advisory judging of soft reasons, HITL confirmation. `ExecuteUnattended` must never be wired into a model-facing tool-execution path.
 
 ## Invariants
@@ -91,10 +93,13 @@ Deliberately skipped (input is fixed config, not model output): pre/post-execute
 - A positive exit is reported as `VERIFICATION FAILED`; a timeout and a negative (blocked-or-killed) exit are reported as `NOT verified` — never as a pass.
 - The effective timeout is `min(executor.verify_on_edit.timeout, timeouts.bashMaxTimeout)`; a clamp logs a warning and `EditVerifyResult.Timeout` carries the effective limit into the timeout note, so the model is never advised to raise a knob that cannot take effect. A pause-checkpoint flush additionally bounds that same run by the SDK's 5s checkpoint budget.
 - Fail-surface mapping is exact: infrastructure failures (input marshaling, registry execution errors) surface as the `Err` note ("could not run verification command"); policy/blocklist/canonical-criterion denials and signal kills carry no `exit status N`, so they parse to a negative exit code and surface as the `ExitCode < 0` note ("verification command did not complete (blocked or killed — no exit code). The edit was NOT verified"). Either way the edit is never reported as verified — never as a silent pass.
+- The verify command is ungated by the `.aiignore` access boundary: the runner replaces the task context's ignore checker with a no-op, so the unattended path's judge-Deny floor never fires for it, while every other hard gate applies unchanged.
 
 ## Related Specs
 
 - [tool-system/README.md](tool-system/README.md) — the registry pipeline and the gate order `ExecuteUnattended` keeps
 - [../decisions/052-flowsh-command-analysis.md](../decisions/052-flowsh-command-analysis.md) — the deterministic shell analysis and the canonical / non-canonical hard-reason split
 - [../decisions/058-shell-execution-override.md](../decisions/058-shell-execution-override.md) — the `shell_exec` launch shape and declared dialect the verify command inherits
+- [../decisions/162-aiignore-access-boundary-and-lazy-ignore-resolution.md](../decisions/162-aiignore-access-boundary-and-lazy-ignore-resolution.md) — the `.aiignore` access boundary the verify command is deliberately exempt from
+- [../architecture/security-model.md](../architecture/security-model.md) — the policy-independent judge-Deny floor `ExecuteUnattended` honours
 - [e2s.md](e2s.md) — the E2S loop's per-action arming of the same runner

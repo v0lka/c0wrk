@@ -70,6 +70,15 @@ func buildEditVerifyRunner(
 	return func(ctx context.Context) sdkagent.EditVerifyResult {
 		// Attach the session workspace: cwd validation behaves as for model calls.
 		ctx = sdktools.WithWorkspacePathNoProbe(ctx, workspace)
+		// The command is OPERATOR configuration, never model output, so the
+		// .aiignore access boundary — a control over the model's read surfaces
+		// (ADR-162) — does not apply to it: the task's ignore checker is
+		// replaced with a no-op, so ExecuteUnattended's judge-Deny floor
+		// (honoured as a mechanism on every dispatch path) never fires for
+		// the verify command. Every other hard gate stays intact — blocklist,
+		// canonical flowsh criteria, symlink/worktree traversal (see
+		// specs/domains/verify-on-edit.md).
+		ctx = sdktools.WithIgnoreChecker(ctx, operatorAuthoredIgnore{})
 
 		input, err := json.Marshal(map[string]string{
 			"command":           command,
@@ -107,6 +116,16 @@ func buildEditVerifyRunner(
 		return sdkagent.EditVerifyResult{Output: res.Content, ExitCode: 0, Timeout: timeout}
 	}
 }
+
+// operatorAuthoredIgnore is the no-op ignore checker the verify-on-edit
+// runner attaches in place of the task's checker: the verify command is user
+// configuration, not model output, so the .aiignore access boundary (a
+// control against the model) is not consulted for it. Both queries answer
+// false — nothing is discovery-ignored and nothing is access-denied.
+type operatorAuthoredIgnore struct{}
+
+func (operatorAuthoredIgnore) Ignored(string, bool) bool           { return false }
+func (operatorAuthoredIgnore) IgnoredByAIIgnore(string, bool) bool { return false }
 
 // parseVerifyOnEditDurationLogged warns when the configured value is invalid
 // and the default is applied.
