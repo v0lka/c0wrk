@@ -2,10 +2,14 @@ package core
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -282,6 +286,274 @@ func TestConfigToGatewayConfig_PathExtensionsWindowsCaseVariant(t *testing.T) {
 	}
 	if len(srv.Env) != 2 {
 		t.Errorf("srv.Env = %v, want exactly {FOO, Path}", srv.Env)
+	}
+}
+
+// mustWriteFile and mustMkdirAll build the filesystem fixtures the
+// path-extension resolution tests stat. Mode bits only matter on Unix hosts
+// — Windows cannot observe them — which is exactly what the gated cases
+// below document.
+func mustWriteFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatalf("write fixture %s: %v", path, err)
+	}
+}
+
+func mustMkdirAll(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatalf("mkdir fixture %s: %v", path, err)
+	}
+}
+
+// TestResolveStdioCommand pins the bare-command resolution behind
+// mcp.path_extensions: exec resolves a name without a path separator via
+// exec.LookPath against the PARENT's PATH, so the extensions have to be
+// walked at config time for the command to spawn at all. The table runs
+// both platform semantics on every host — the resolver takes goos, and the
+// Windows checks are existence-based, observable anywhere — except the
+// Unix-execute-bit cases, which a Windows host cannot represent (Go's
+// Windows Stat reports no mode bits) and which the dedicated
+// configToGatewayConfig test covers natively there instead.
+func TestResolveStdioCommand(t *testing.T) {
+	root := t.TempDir()
+	bin1 := filepath.Join(root, "bin1")
+	bin2 := filepath.Join(root, "bin2")
+	wext := filepath.Join(root, "wext")
+	for _, d := range []string{bin1, bin2, wext} {
+		mustMkdirAll(t, d)
+	}
+	mustWriteFile(t, filepath.Join(bin1, "probe"), "#!/bin/sh\n", 0o755)
+	mustWriteFile(t, filepath.Join(bin1, "notexec"), "x", 0o644)
+	mustMkdirAll(t, filepath.Join(bin1, "dirprobe"))
+	mustWriteFile(t, filepath.Join(bin2, "second"), "#!/bin/sh\n", 0o755)
+	mustWriteFile(t, filepath.Join(wext, "probe.bat"), "x", 0o644)
+	mustWriteFile(t, filepath.Join(wext, "probe.bat.exe"), "x", 0o644)
+	mustWriteFile(t, filepath.Join(wext, "npx.cmd"), "x", 0o644)
+	mustWriteFile(t, filepath.Join(wext, "ghost.bat.exe"), "x", 0o644)
+	mustWriteFile(t, filepath.Join(wext, "winprobe.exe"), "x", 0o644)
+
+	// Deterministic PATHEXT order for the goos=windows cases — the resolver
+	// reads the same variable exec's pathExt does.
+	t.Setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+
+	cases := []struct {
+		name       string
+		goos       string
+		command    string
+		extensions []string
+		expandEnv  func(string) string
+		want       string
+	}{
+		{"miss unchanged", "darwin", "missing", []string{bin1}, nil, "missing"},
+		{"windows miss unchanged", "windows", "missing", []string{wext}, nil, "missing"},
+		{"empty command unchanged", "darwin", "", []string{bin1}, nil, ""},
+		{"unix absolute path unchanged", "darwin", filepath.Join(bin1, "probe"), []string{bin1}, nil, filepath.Join(bin1, "probe")},
+		{"unix relative path unchanged", "darwin", "sub/probe", []string{bin1}, nil, "sub/probe"},
+		{"windows drive-bearing unchanged", "windows", "C:tool", []string{wext}, nil, "C:tool"},
+		{"windows backslash path unchanged", "windows", `C:\tools\npx.cmd`, []string{wext}, nil, `C:\tools\npx.cmd`},
+		{"windows slash path unchanged", "windows", "sub/probe.bat", []string{wext}, nil, "sub/probe.bat"},
+		{"directory skipped", "darwin", "dirprobe", []string{bin1}, nil, "dirprobe"},
+		{"expanded dir is walked", "darwin", "probe", []string{"${ROOT}/bin1"},
+			func(s string) string { return strings.ReplaceAll(s, "${ROOT}", root) }, filepath.Join(bin1, "probe")},
+		{"nil expander keeps the literal dir", "darwin", "probe", []string{"${ROOT}/bin1"}, nil, "probe"},
+		{"directory expanding empty is skipped", "darwin", "probe", []string{"${EMPTY}", bin1},
+			func(s string) string {
+				if s == "${EMPTY}" {
+					return ""
+				}
+				return s
+			}, filepath.Join(bin1, "probe")},
+		{"windows PATHEXT suffix order", "windows", "npx", []string{wext}, nil, filepath.Join(wext, "npx.cmd")},
+		{"windows own extension first", "windows", "probe.bat", []string{wext}, nil, filepath.Join(wext, "probe.bat")},
+		{"windows appended extension for extensionful names", "windows", "ghost.bat", []string{wext}, nil, filepath.Join(wext, "ghost.bat.exe")},
+		{"windows existence without an execute bit", "windows", "winprobe", []string{wext}, nil, filepath.Join(wext, "winprobe.exe")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveStdioCommand(tc.command, tc.extensions, tc.expandEnv, tc.goos)
+			if got != tc.want {
+				t.Errorf("resolveStdioCommand(%q, …, %q) = %q, want %q", tc.command, tc.goos, got, tc.want)
+			}
+		})
+	}
+
+	// The Unix walk — first match wins, list order preserved, the execute
+	// bit required — runs only where mode bits are observable.
+	if runtime.GOOS != "windows" {
+		unix := []struct {
+			name       string
+			command    string
+			extensions []string
+			want       string
+		}{
+			{"first match wins", "probe", []string{bin1, bin2}, filepath.Join(bin1, "probe")},
+			{"list order preserved", "second", []string{bin1, bin2}, filepath.Join(bin2, "second")},
+			{"non-executable skipped", "notexec", []string{bin1}, "notexec"},
+		}
+		for _, tc := range unix {
+			t.Run("unix "+tc.name, func(t *testing.T) {
+				got := resolveStdioCommand(tc.command, tc.extensions, nil, "darwin")
+				if got != tc.want {
+					t.Errorf("resolveStdioCommand(%q, …, darwin) = %q, want %q", tc.command, got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// TestConfigToGatewayConfig_ResolvesBareCommandThroughExtensions pins the
+// config-time wiring: a bare stdio command is rewritten to the first
+// executable found under the extension directories (the same precedence the
+// composed PATH gives them), with ${VAR} expanded for the walk through the
+// builder's ExpandEnvVars seam, while a path-bearing command, a miss, an
+// HTTP entry, and every no-extension config keep the command exactly as
+// configured.
+func TestConfigToGatewayConfig_ResolvesBareCommandThroughExtensions(t *testing.T) {
+	dir := t.TempDir()
+	// The fixture must be findable under the HOST platform's match rules —
+	// the execute bit on Unix, a PATHEXT suffix on Windows.
+	bare := "gitlab-mcp"
+	resolved := filepath.Join(dir, bare)
+	if runtime.GOOS == "windows" {
+		resolved = filepath.Join(dir, "gitlab-mcp.cmd")
+		mustWriteFile(t, resolved, "", 0o644)
+	} else {
+		mustWriteFile(t, resolved, "#!/bin/sh\n", 0o755)
+	}
+
+	cfg := &BuilderConfig{MCP: BuilderMCPConfig{
+		PathExtensions: []string{dir},
+		Servers: map[string]BuilderMCPServer{
+			"bare-resolved":  {Transport: "stdio", Command: bare},
+			"miss-unchanged": {Transport: "stdio", Command: "absent-mcp"},
+			"path-unchanged": {Transport: "stdio", Command: filepath.Join(dir, bare)},
+			"http-untouched": {Transport: "http", URL: "https://example.com/mcp", Command: bare},
+		},
+	}}
+
+	gw := configToGatewayConfig(cfg)
+	if got := gw.Servers["bare-resolved"].Command; got != resolved {
+		t.Errorf("bare-resolved: Command = %q, want the resolved %q", got, resolved)
+	}
+	if got := gw.Servers["miss-unchanged"].Command; got != "absent-mcp" {
+		t.Errorf("miss-unchanged: Command = %q, want it unchanged (fallback to the app's own PATH)", got)
+	}
+	if got := gw.Servers["path-unchanged"].Command; got != filepath.Join(dir, bare) {
+		t.Errorf("path-unchanged: Command = %q, want it unchanged (no PATH search for separator-bearing commands)", got)
+	}
+	if got := gw.Servers["http-untouched"].Command; got != bare {
+		t.Errorf("http-untouched: Command = %q, want it unchanged (no process, no resolution)", got)
+	}
+
+	// ${VAR} in an extension directory is expanded for the walk through the
+	// builder's ExpandEnvVars seam — config time precedes fl1nt's dial-time
+	// env expansion, and the command is not a value fl1nt expands at all.
+	expanded := configToGatewayConfig(&BuilderConfig{
+		ExpandEnvVars: func(s string) string { return strings.ReplaceAll(s, "${EXT}", dir) },
+		MCP: BuilderMCPConfig{
+			PathExtensions: []string{"${EXT}"},
+			Servers:        map[string]BuilderMCPServer{"srv": {Command: bare}},
+		},
+	})
+	if got := expanded.Servers["srv"].Command; got != resolved {
+		t.Errorf("expanded: Command = %q, want %q (${VAR} expanded for the walk)", got, resolved)
+	}
+
+	// The resolution rides the same gate as the PATH composition: with no
+	// extensions the bare command is never rewritten.
+	plain := configToGatewayConfig(&BuilderConfig{MCP: BuilderMCPConfig{
+		Servers: map[string]BuilderMCPServer{"plain": {Command: bare}},
+	}})
+	if got := plain.Servers["plain"].Command; got != bare {
+		t.Errorf("plain: Command = %q, want %q with no extensions configured", got, bare)
+	}
+}
+
+// TestStdioPATHSpawnHelper is not a test: it is the helper process the
+// spawn proof below copies into an extension directory and runs. The env
+// gate keeps a normal suite run a no-op, mirroring os/exec's own
+// TestHelperProcess pattern.
+func TestStdioPATHSpawnHelper(t *testing.T) {
+	if os.Getenv("C0WRK_STDIO_PROBE") != "1" {
+		return
+	}
+	if _, err := fmt.Fprintln(os.Stdout, "spawn-ok"); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// TestConfigToGatewayConfig_PathExtensionsSpawnThroughComposedPATH is the
+// end-to-end proof the review asked for: a real process spawn in which the
+// executable's directory is reachable ONLY through mcp.path_extensions. It
+// first pins the diagnosis — a bare command cannot be spawned from a PATH
+// that exists only in cmd.Env, because exec's LookPath searches the
+// parent's PATH — and then the fix: the gateway entry's rewritten command
+// spawns under exactly the entry's composed environment, fl1nt's command
+// factory in miniature.
+func TestConfigToGatewayConfig_PathExtensionsSpawnThroughComposedPATH(t *testing.T) {
+	dir := t.TempDir()
+	// A directory that exists but holds no probe: the parent PATH points
+	// here, so the extension directory is the only place the probe lives.
+	emptyBin := filepath.Join(t.TempDir(), "empty-bin")
+	mustMkdirAll(t, emptyBin)
+	t.Setenv("PATH", emptyBin)
+
+	bare := "c0wrk-probe"
+	probePath := filepath.Join(dir, bare)
+	if runtime.GOOS == "windows" {
+		probePath += ".exe"
+	}
+	// The test binary itself becomes the probe — spawnable on every host,
+	// and it answers "spawn-ok" through TestStdioPATHSpawnHelper. Byte-copy
+	// preserves the host signature, and the exec bit is set explicitly for
+	// Unix (WriteFile alone would leave 0666 under a umask).
+	self, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatalf("read test binary %s: %v", os.Args[0], err)
+	}
+	if err := os.WriteFile(probePath, self, 0o755); err != nil {
+		t.Fatalf("copy test binary to %s: %v", probePath, err)
+	}
+
+	cfg := &BuilderConfig{MCP: BuilderMCPConfig{
+		PathExtensions: []string{dir},
+		Servers:        map[string]BuilderMCPServer{"probe": {Transport: "stdio", Command: bare}},
+	}}
+	entry := configToGatewayConfig(cfg).Servers["probe"]
+	if entry.Command == bare {
+		t.Fatalf("command %q was not resolved through the extensions — the spawn below cannot work", bare)
+	}
+
+	childEnv := []string{"C0WRK_STDIO_PROBE=1", "PATH=" + entry.Env["PATH"]}
+	// A bounded watchdog for both spawns below: a wedged helper must fail
+	// the test, not hang it.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// The diagnosis, pinned: the extension directory IS in cmd.Env, yet the
+	// bare command does not resolve — LookPath searches the parent's PATH,
+	// which points at the empty directory.
+	diag := exec.CommandContext(ctx, bare, "-test.run=TestStdioPATHSpawnHelper", "--")
+	diag.Env = childEnv
+	if _, diagErr := diag.Output(); !errors.Is(diagErr, exec.ErrNotFound) {
+		t.Fatalf("bare command resolved from cmd.Env alone (err = %v) — exec must search the parent's PATH", diagErr)
+	}
+
+	// The fix, pinned: the rewritten absolute command spawns with the
+	// composed environment — the essence of fl1nt's stdio command factory
+	// (exec.CommandContext + cmd.Env) — even though the directory is on
+	// neither the app's nor the test's PATH.
+	cmd := exec.CommandContext(ctx, entry.Command, "-test.run=TestStdioPATHSpawnHelper", "--")
+	cmd.Env = childEnv
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("spawn of the resolved command %q failed: %v", entry.Command, err)
+	}
+	if !strings.Contains(string(out), "spawn-ok") {
+		t.Fatalf("probe output = %q, want the spawn-ok marker", out)
 	}
 }
 

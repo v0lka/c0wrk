@@ -31,7 +31,9 @@ export function pathListSeparator(): string {
  * backend rule: one directory per entry — non-empty, no surrounding
  * whitespace, no path-list separator (it would silently split the entry once
  * joined onto PATH), no control characters, no duplicate. `~` and `${VAR}`
- * are accepted as-is: the backend resolves them at launch.
+ * are accepted as-is: the backend resolves them at launch, from the app's
+ * environment (on macOS, login-shell files only — the editor hints at this
+ * when an entry starts with `${`).
  */
 export function validateMCPPathExtension(raw: string, existing: readonly string[]): string | null {
   const entry = raw.trim()

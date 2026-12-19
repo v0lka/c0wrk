@@ -330,4 +330,54 @@ describe('MCPPathExtensionsEditor', () => {
     expect(chips()).toEqual(['/opt/nvm/bin'])
     expect(onSave).not.toHaveBeenCalled()
   })
+
+  // The `${VAR}` expansion source is the one recipe that silently breaks for
+  // the feature's motivating user: nvm exports NVM_DIR in .zshrc, which the
+  // app never sources, so a `${NVM_DIR}/...` entry resolves to a missing
+  // directory with no error anywhere. The hint is a note, not a rejection —
+  // the entry itself is valid.
+  describe('${VAR} pre-flight hint', () => {
+    function varHint(): HTMLElement | null {
+      return container.querySelector<HTMLElement>('[data-testid="mcp-path-extensions-var-hint"]')
+    }
+
+    it('explains where a ${VAR}-prefixed entry expands from while it is typed', async () => {
+      await mount()
+      typeInto('${NVM_DIR}/versions/node/v22/bin')
+
+      expect(varHint()).not.toBeNull()
+      expect(varHint()?.textContent).toContain('login shell')
+      expect(varHint()?.textContent).toContain('.zshrc')
+      expect(varHint()?.textContent).toContain('NVM_DIR')
+      // It is a note, not an alert: nothing is rejected.
+      expect(alerts()).toEqual([])
+    })
+
+    it('appears only while the input starts with ${ — literal entries and a cleared input show nothing', async () => {
+      await mount()
+      typeInto('~/.nvm/versions/node/v22/bin')
+      expect(varHint()).toBeNull()
+
+      typeInto('${NVM_DIR}/bin')
+      expect(varHint()).not.toBeNull()
+
+      typeInto('')
+      expect(varHint()).toBeNull()
+    })
+
+    it('yields to a validation error and never blocks adding the entry', async () => {
+      await mount()
+      // An error in the input slot wins over the note. Validation runs on
+      // Add — the failed add leaves the input in place with its error.
+      await addViaButton('${EXT_A}:${EXT_B}')
+      expect(varHint()).toBeNull()
+      expect(alerts()[0]).toContain('One directory per entry')
+
+      // A well-formed ${VAR} entry is valid: it joins the list, and the
+      // hint clears together with the input.
+      await addViaButton('${NVM_DIR}/versions/node/v22/bin')
+      expect(chips()).toEqual(['/opt/nvm/bin', '${NVM_DIR}/versions/node/v22/bin'])
+      expect(varHint()).toBeNull()
+    })
+  })
 })

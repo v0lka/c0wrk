@@ -36,7 +36,12 @@ interface MCPPathExtensionsEditorProps {
  * the backend's rule (one directory per entry: no path-list separator, no
  * whitespace, no duplicate) so a typo surfaces at the input; the backend gate
  * remains authoritative and a rejected save renders its message inline with
- * the draft intact.
+ * the draft intact. While the input starts with `${VAR}`, a note — not a
+ * rejection — points at where that expansion comes from (the app's launch
+ * environment, login-shell files only on macOS): nvm's installer exports
+ * NVM_DIR in `.zshrc`, which the app never sources, so the common
+ * `${NVM_DIR}/...` recipe silently points at a missing directory on a
+ * default nvm install.
  */
 export function MCPPathExtensionsEditor({ paths, draft, onDraftChange, onSave, disabled }: MCPPathExtensionsEditorProps) {
   const [input, setInput] = useState('')
@@ -110,7 +115,7 @@ export function MCPPathExtensionsEditor({ paths, draft, onDraftChange, onSave, d
       </div>
       <p className="text-xs text-muted-foreground">
         <HighlightedText text={CAPABILITIES_MCP_PATH_UNIT.description} />
-        <SettingHint text={'Directories joined onto the FRONT of the PATH that stdio MCP servers inherit — so a runtime the app cannot find on its own (an nvm-managed Node under a custom NVM_DIR, a Homebrew prefix the login shell does not export) resolves for `command: "npx"`. One directory per entry, in precedence order; a leading `~` and `${VAR}` references are expanded at launch. Saving reconnects every stdio server so the new PATH takes effect.'} />
+        <SettingHint text={'Directories joined onto the FRONT of the PATH that stdio MCP servers inherit — and searched FIRST when a bare `command` like "npx" is resolved, because Go looks a bare name up on the app\'s own PATH, never the child\'s — so a runtime the app cannot find on its own (an nvm-managed Node under a custom NVM_DIR, a Homebrew prefix the login shell does not export) resolves for the spawn and the child alike. One directory per entry, in precedence order; a leading `~` and `${VAR}` references are expanded at launch from the app\'s environment — on macOS the login shell (`.zprofile` / `.zshenv`), never `.zshrc`. Saving reconnects every stdio server so the new PATH takes effect.'} />
       </p>
 
       {draft.length > 0 && (
@@ -162,6 +167,15 @@ export function MCPPathExtensionsEditor({ paths, draft, onDraftChange, onSave, d
         </Button>
       </div>
       {inputError && <p role="alert" className="text-xs text-destructive">{inputError}</p>}
+      {input.trim().startsWith('${') && !inputError && (
+        <p className="text-xs text-muted-foreground" data-testid="mcp-path-extensions-var-hint">
+          {'${VAR}'} expands from the app&rsquo;s launch environment — on macOS that is the login shell
+          (`.zprofile` / `.zshenv`), never `.zshrc`, where nvm&rsquo;s installer puts its NVM_DIR export: a
+          default nvm install would leave this entry pointing at a missing directory. Prefer the literal
+          ~/.nvm/versions/node/&lt;version&gt;/bin spelling unless the variable is exported from a
+          login-shell file.
+        </p>
+      )}
       {saveError && <p role="alert" className="text-xs text-destructive" data-testid="mcp-path-extensions-error">{saveError}</p>}
       {!loaded && <p className="text-xs text-muted-foreground">Unavailable — the PATH extensions list could not be loaded.</p>}
     </div>
