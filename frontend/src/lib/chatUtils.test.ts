@@ -2054,7 +2054,7 @@ describe('groupMessages — goal_status', () => {
   }
 
   it('renders NO service notice for a CONFIRMED met snapshot — the pinned verdict card is the surface', () => {
-    // ADR-159 D5: the former "Goal met (turn N/M)" status notice is gone; the
+    // ADR-161 D5: the former "Goal met (turn N/M)" status notice is gone; the
     // confirmation is the `goal_verdict` (met) card beside this snapshot.
     const result = groupMessages([makeUI({ metadata: { status: 'met', turn: 2, condition: 'ship it', max_turns: 5, verification: 'confirmed' } })])
     expect(result.items.filter(i => i.kind === 'service')).toHaveLength(0)
@@ -2067,7 +2067,7 @@ describe('groupMessages — goal_status', () => {
       const result = groupMessages([makeUI({ metadata: { status: 'met', turn: 2, condition: 'ship it', max_turns: 5, verification } })])
       const notices = result.items.filter(i => i.kind === 'service')
       expect(notices).toHaveLength(1)
-      expect(notices[0].content).toContain('Goal met (turn 2/5)')
+      expect(notices[0]!.content).toContain('Goal met (turn 2/5)')
     }
   })
 
@@ -2097,7 +2097,7 @@ describe('groupMessages — goal_status', () => {
 })
 
 // ---------------------------------------------------------------------------
-// groupMessages — goal_phase markers + the met verdict (ADR-159 D5/D6)
+// groupMessages — goal_phase markers + the met verdict (ADR-161 D5/D6)
 // ---------------------------------------------------------------------------
 
 describe('groupMessages — goal_phase / goal_verdict (met)', () => {
