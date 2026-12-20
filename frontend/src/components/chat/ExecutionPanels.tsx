@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ChevronDown, ListChecks, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { orderPlanItems } from '@/lib/dagLayout'
 import { usePlanStore, usePlanCompleted, usePlanFailed, usePlanTotal } from '@/stores/planStore'
 import type { AgentMetricsCounters } from '@/types/events'
+import type { PlanItem } from '@/types/models'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
@@ -52,6 +54,26 @@ function SessionStatsRow({ sessionId }: { sessionId: string }) {
           model-profiles: {m.model_profiles.variants.length > 0 ? m.model_profiles.variants.join(', ') : 'on'}
         </span>
       )}
+    </div>
+  )
+}
+
+/**
+ * One plan group's gutter + step rows. The group's items are reordered into
+ * the scheduler-agreeing display order (`orderPlanItems` — the wave order the
+ * tool result echoes) and BOTH consumers receive that single array, so the
+ * gutter's node rows stay aligned with the step rows and every declared
+ * depends_on edge points down at layout time. Issue #338: the store keeps the
+ * declared order — the display order is a view concern derived here.
+ */
+function PlanDagGroup({ items }: { items: PlanItem[] }) {
+  const orderedItems = useMemo(() => orderPlanItems(items), [items])
+  return (
+    <div className="flex items-start">
+      <DAGGraph items={orderedItems} />
+      <div className="flex-1 min-w-0">
+        <PlanView items={orderedItems} />
+      </div>
     </div>
   )
 }
@@ -113,12 +135,7 @@ export function ExecutionPanels() {
           {planOpen && (
             <div className="max-h-48 overflow-y-auto px-3 pb-2 custom-scrollbar">
               {planGroups.map((group) => (
-                <div key={group.id} className="flex items-start">
-                  <DAGGraph items={group.items} />
-                  <div className="flex-1 min-w-0">
-                    <PlanView />
-                  </div>
-                </div>
+                <PlanDagGroup key={group.id} items={group.items} />
               ))}
             </div>
           )}

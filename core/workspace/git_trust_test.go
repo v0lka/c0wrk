@@ -729,6 +729,174 @@ func TestGitCmdInRepoTrustedIncludeTargetDriftEvicts(t *testing.T) {
 	}
 }
 
+// requireRawTrustedSpawn runs one GitCmdInRepo spawn from spawnPath and
+// asserts the complete raw-spawn contract a trusted repository enjoys: argv
+// is exactly [git, <args...>] (no baseline -c overrides, no neutralizing
+// argv), cmd.Dir is the path as given, cmd.Env is the parent environment
+// plus only the GIT_OPTIONAL_LOCKS=0 pin (no hardened GIT_EDITOR pin), and
+// the command actually runs. The caller's ctx logger (expectedDiagnostics)
+// turns any scan diagnostic into a failure: a spelling change is not drift
+// and has nothing to report.
+func requireRawTrustedSpawn(ctx context.Context, t *testing.T, spawnPath string, args ...string) {
+	t.Helper()
+	cmd, err := GitCmdInRepo(ctx, spawnPath, args...)
+	if err != nil {
+		t.Fatalf("GitCmdInRepo (trusted, spawn under %s): %v", spawnPath, err)
+	}
+	want := append([]string{"git"}, args...)
+	if !slices.Equal(cmd.Args, want) {
+		t.Errorf("argv for a spawn under %q = %q, want raw %q (no -c overrides)", spawnPath, cmd.Args, want)
+	}
+	if cmd.Dir != spawnPath {
+		t.Errorf("cmd.Dir = %q, want the spawn path %q", cmd.Dir, spawnPath)
+	}
+	if cmd.Env == nil {
+		t.Fatal("trusted cmd.Env must carry the GIT_OPTIONAL_LOCKS pin, got nil")
+	}
+	if want := pinGitEnv(os.Environ(), "GIT_OPTIONAL_LOCKS", "0"); !slices.Equal(cmd.Env, want) {
+		t.Errorf("trusted cmd.Env must be the parent environment plus the pin only:\n got %q\nwant %q", cmd.Env, want)
+	}
+	if slices.Contains(cmd.Env, "GIT_EDITOR=true") {
+		t.Error("trusted cmd.Env must not carry the hardened GIT_EDITOR pin")
+	}
+	// The raw spawn must still be functional.
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("trusted raw git %s under %s: %v", strings.Join(args, " "), spawnPath, err)
+	}
+	if strings.TrimSpace(out.String()) != "" {
+		t.Errorf("trusted raw git %s under %s unexpected output: %q", strings.Join(args, " "), spawnPath, out.String())
+	}
+}
+
+// TestGitCmdInRepoTrustedUnderAnotherPathSpellingStaysRaw pins the report's
+// end-to-end property: a trust decision recorded under ONE spelling of the
+// repository root is NOT revoked by a git operation arriving under ANOTHER
+// spelling of the same repository. The spawn layer finds the registry entry
+// from either spelling (the key is canonical), but its identity recheck
+// rescans in the ARRIVING spelling — and a scan's sources carry that
+// spelling's paths. A path-bearing identity therefore read the user's
+// "…/Flawgate" against git's "…/flawgate" as drift on the very first
+// operation: EvictDrifted fired, the trust was revoked, and every later
+// spawn ran hardened (the report). The semantic fingerprint is path-free,
+// so the spawn stays raw and the trust survives under BOTH spellings. Every
+// aliasing family TrustProbePaths covers is exercised — letter case on a
+// case-insensitive filesystem (both directions, and from a subdirectory)
+// and a symlinked path — while the real-drift tests above keep proving that
+// a CHANGED dangerous key still evicts.
+func TestGitCmdInRepoTrustedUnderAnotherPathSpellingStaysRaw(t *testing.T) {
+	gittest.RequirePOSIXShell(t)
+	gittrust.Clear()
+	t.Cleanup(func() {
+		gittrust.SetDriftHandler(nil)
+		gittrust.Clear()
+	})
+
+	f := newCanaryFixture(t, "hello\n")
+	f.repo.AppendConfig(t, "[filter \"lfs\"]\n\tprocess = /tmp/evil-filter.sh\n\tclean = /tmp/evil-clean.sh\n\tsmudge = /tmp/evil-smudge.sh\n")
+	f.requireFinding(GitConfigFindingFilter) // armed: a hardened spawn would show in argv
+	sub := filepath.Join(f.repo.Root, "nested", "deeper")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatalf("mkdir subdir: %v", err)
+	}
+
+	// Every scan below (trust registrations and spawns) runs under a logger
+	// that fails the test on any diagnostic.
+	logger := expectedDiagnostics(t)
+	ctx := gitDiagnosticContext(f.ctx, logger)
+
+	var drifted []string
+	gittrust.SetDriftHandler(func(root string) { drifted = append(drifted, root) })
+
+	// trustAndSpawn registers the trust under trustedPath — the backend's
+	// TrustGitRepo convention: bound to the semantic fingerprint of a scan
+	// in THAT spelling — then spawns from every spawnPath, asserting the raw
+	// contract, that the registry entry survives under every spelling, and
+	// that the drift handler never fired.
+	trustAndSpawn := func(t *testing.T, trustedPath string, spawnPaths, spellings []string) {
+		t.Helper()
+		gittrust.Clear()
+		trustFingerprinted(t, trustedPath, logger)
+		for _, spawnPath := range spawnPaths {
+			drifted = nil
+			requireRawTrustedSpawn(ctx, t, spawnPath, "status", "--porcelain")
+			for _, spelling := range spellings {
+				if !gittrust.IsTrusted(spelling) {
+					t.Errorf("the spawn under %q revoked the trust recorded under %q (looked up as %q)", spawnPath, trustedPath, spelling)
+				}
+			}
+			if len(drifted) != 0 {
+				t.Errorf("the spawn under %q reported drift %q — a path spelling is not a configuration change", spawnPath, drifted)
+			}
+		}
+	}
+
+	t.Run("letter case", func(t *testing.T) {
+		skipUnlessCaseInsensitiveFS(t)
+		onDisk := f.repo.Root
+		userSpelled := swapCasePath(t, onDisk)
+
+		// The scenario's precondition is checked, not assumed: the two
+		// spellings reach the identity inputs differently — the path-bearing
+		// SemanticSnapshot, which keeps each source's path for diff
+		// attribution, differs, so a path-bearing fingerprint would have read
+		// drift here — while the path-free semantic fingerprints agree.
+		scan := func(root string) *GitConfigInfo {
+			t.Helper()
+			info, err := ScanGitConfig(root, logger)
+			if err != nil {
+				t.Fatalf("ScanGitConfig(%q): %v", root, err)
+			}
+			info.ResolveIncludes(logger)
+			return info
+		}
+		userScan, gitScan := scan(userSpelled), scan(onDisk)
+		if bytes.Equal(userScan.SemanticSnapshot(), gitScan.SemanticSnapshot()) {
+			t.Skipf("path resolution re-spells letter case on this platform: %q and %q produce identical path-bearing snapshots, so the scenario cannot exercise a spelling difference", userSpelled, onDisk)
+		}
+		if userScan.SemanticFingerprint() == "" || userScan.SemanticFingerprint() != gitScan.SemanticFingerprint() {
+			t.Errorf("the same configuration scanned as %q and %q must share one semantic fingerprint: %s vs %s",
+				userSpelled, onDisk, userScan.SemanticFingerprint(), gitScan.SemanticFingerprint())
+		}
+
+		for _, tc := range []struct {
+			name       string
+			trusted    string
+			spawnPaths []string
+		}{
+			{"user casing trusted, git casing spawns", userSpelled, []string{onDisk}},
+			{"git casing trusted, user casing spawns", onDisk, []string{userSpelled}},
+			{"user casing trusted, subdirectory under git casing spawns", userSpelled, []string{sub}},
+			{"user casing trusted, subdirectory under the user casing spawns", userSpelled, []string{filepath.Join(userSpelled, "nested", "deeper")}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				trustAndSpawn(t, tc.trusted, tc.spawnPaths, []string{userSpelled, onDisk})
+			})
+		}
+	})
+
+	t.Run("symlinked path", func(t *testing.T) {
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(f.repo.Root, alias); err != nil {
+			t.Fatalf("create symlink alias: %v", err)
+		}
+		for _, tc := range []struct {
+			name       string
+			trusted    string
+			spawnPaths []string
+		}{
+			{"symlink trusted, real path spawns", alias, []string{f.repo.Root}},
+			{"real path trusted, symlink spawns", f.repo.Root, []string{alias}},
+			{"real path trusted, subdirectory under the symlink spawns", f.repo.Root, []string{filepath.Join(alias, "nested", "deeper")}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				trustAndSpawn(t, tc.trusted, tc.spawnPaths, []string{alias, f.repo.Root})
+			})
+		}
+	})
+}
+
 // TestGitCmdInRepoTrustedUnscannableConfigRefuses pins the fail-closed scan
 // error on the trusted plain-checkout path: a config that stops being
 // readable never upgrades to raw git — the spawn refuses with the scan error,

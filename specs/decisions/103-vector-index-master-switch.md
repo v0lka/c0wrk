@@ -4,6 +4,8 @@
 
 Accepted
 
+> **Amended by [ADR-162](./162-aiignore-access-boundary-and-lazy-ignore-resolution.md):** `respect_aiignore` governs indexing only; query-time filtering is unconditional (`core/vectorindex/aiignore.go` — every search and browse leg drops `.aiignore`d results regardless of the toggle).
+
 > **Historical scope (2026-12-06):** The embedded registry’s former attribution in Decision point 2 is provenance. The registry primitive is now in `fl1nt/tools`, with c0wrk’s host policy wrapper; live tool withdrawal remains part of the decision.
 
 ## Context

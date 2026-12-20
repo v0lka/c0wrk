@@ -280,14 +280,25 @@ func (s *Service) hybridSearch(ctx context.Context, opts SearchOptions, wait boo
 	// path cache shared by both retrieval sides.
 	resolver := newContentResolver(s.maxFileSize, s.maxChunkSize)
 
+	// The query-time .aiignore gate (aiignore.go) is unconditional — it does
+	// not read vector_index.respect_aiignore — and filters BEFORE every
+	// fusion and trim, like the other per-side filters, so an access-denied
+	// hit never consumes a top-K slot. A resolver that cannot be built fails
+	// the search rather than serve unfiltered: the gate is fail-closed, like
+	// the resolver it wraps.
+	gate, err := s.aiIgnoreGateFor(ctx, s.current.workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+
 	// Dispatch to the appropriate path.
 	switch effectiveMode {
 	case ModeVector:
-		return s.vectorOnlySearch(ctx, col, baseQuery, topK, opts.FilePattern, mustMatch, resolver)
+		return s.vectorOnlySearch(ctx, col, baseQuery, topK, opts.FilePattern, mustMatch, resolver, gate)
 	case ModeLexical:
-		return s.lexicalOnlySearch(ctx, col, lex, corpusLexReady, baseQuery, topK, opts.FilePattern, mustMatch, resolver)
+		return s.lexicalOnlySearch(ctx, col, lex, corpusLexReady, baseQuery, topK, opts.FilePattern, mustMatch, resolver, gate)
 	case ModeHybrid:
-		return s.hybridSearchRRF(ctx, col, lex, corpusLexReady, baseQuery, topK, opts.FilePattern, mustMatch, resolver)
+		return s.hybridSearchRRF(ctx, col, lex, corpusLexReady, baseQuery, topK, opts.FilePattern, mustMatch, resolver, gate)
 	default:
 		return nil, fmt.Errorf("unknown search mode %q", mode)
 	}
@@ -310,6 +321,7 @@ func (s *Service) vectorOnlySearch(
 	filePattern string,
 	mustMatch []string,
 	resolver *contentResolver,
+	gate *aiIgnoreGate,
 ) ([]SearchResult, error) {
 	fanout := hybridFanout(topK, s.hybridConfig)
 	count := col.Count()
@@ -323,7 +335,7 @@ func (s *Service) vectorOnlySearch(
 	var corpusResults []chromem.Result
 	if cErr := s.guardLeg("corpus-vector", func() error {
 		var err error
-		corpusResults, err = s.corpusVectorCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
+		corpusResults, err = s.corpusVectorCandidates(ctx, query, fanout, filePattern, mustMatch, resolver, gate)
 		return err
 	}); cErr != nil {
 		return nil, cErr
@@ -362,7 +374,7 @@ func (s *Service) vectorOnlySearch(
 				return fmt.Errorf("vector search: %w", qErr)
 			}
 			for _, r := range results {
-				if !passesFilters(r, filePattern, mustMatch, s.current.workspaceRoot, resolver, s.logger) {
+				if !passesFilters(r, filePattern, mustMatch, gate, s.current.workspaceRoot, resolver, s.logger) {
 					continue
 				}
 				if _, dup := seen[r.ID]; dup {
@@ -416,6 +428,7 @@ func (s *Service) lexicalOnlySearch(
 	filePattern string,
 	mustMatch []string,
 	resolver *contentResolver,
+	gate *aiIgnoreGate,
 ) ([]SearchResult, error) {
 	fanout := hybridFanout(topK, s.hybridConfig)
 
@@ -429,7 +442,7 @@ func (s *Service) lexicalOnlySearch(
 	if corpusReady {
 		cErr = s.guardLeg("corpus-lexical", func() error {
 			var err error
-			corpusHits, err = s.corpusLexicalCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
+			corpusHits, err = s.corpusLexicalCandidates(ctx, query, fanout, filePattern, mustMatch, resolver, gate)
 			return err
 		})
 	}
@@ -466,7 +479,7 @@ func (s *Service) lexicalOnlySearch(
 					continue
 				}
 				r := chromem.Result{ID: doc.ID, Metadata: doc.Metadata, Content: doc.Content}
-				if !passesFilters(r, filePattern, mustMatch, s.current.workspaceRoot, resolver, s.logger) {
+				if !passesFilters(r, filePattern, mustMatch, gate, s.current.workspaceRoot, resolver, s.logger) {
 					continue
 				}
 				if _, dup := seen[doc.ID]; dup {
@@ -700,6 +713,7 @@ func (s *Service) hybridSearchRRF(
 	filePattern string,
 	mustMatch []string,
 	resolver *contentResolver,
+	gate *aiIgnoreGate,
 ) ([]SearchResult, error) {
 	fanout := hybridFanout(topK, s.hybridConfig)
 
@@ -751,7 +765,7 @@ func (s *Service) hybridSearchRRF(
 			defer wg.Done()
 			cVecErr = s.guardLeg("corpus-vector", func() error {
 				var err error
-				corpusVec, err = s.corpusVectorCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
+				corpusVec, err = s.corpusVectorCandidates(ctx, query, fanout, filePattern, mustMatch, resolver, gate)
 				return err
 			})
 		}()
@@ -762,7 +776,7 @@ func (s *Service) hybridSearchRRF(
 			defer wg.Done()
 			cLexErr = s.guardLeg("corpus-lexical", func() error {
 				var err error
-				corpusLex, err = s.corpusLexicalCandidates(ctx, query, fanout, filePattern, mustMatch, resolver)
+				corpusLex, err = s.corpusLexicalCandidates(ctx, query, fanout, filePattern, mustMatch, resolver, gate)
 				return err
 			})
 		}()
@@ -808,8 +822,8 @@ func (s *Service) hybridSearchRRF(
 
 		agg := make(map[string]*fusedEntry, len(vecAll)+len(lexHits)+len(corpusLex))
 
-		aggregateVectorHits(agg, vecAll, filePattern, mustMatch, s.current.workspaceRoot, s.hybridConfig, s.logger, resolver)
-		aggregateLexicalHits(ctx, col, agg, lexHits, filePattern, mustMatch, s.current.workspaceRoot, s.hybridConfig, s.logger, resolver)
+		aggregateVectorHits(agg, vecAll, filePattern, mustMatch, s.current.workspaceRoot, s.hybridConfig, s.logger, resolver, gate)
+		aggregateLexicalHits(ctx, col, agg, lexHits, filePattern, mustMatch, s.current.workspaceRoot, s.hybridConfig, s.logger, resolver, gate)
 		aggregateCorpusLexicalHits(agg, corpusLex, s.hybridConfig)
 
 		out = make([]SearchResult, 0, len(agg))
@@ -852,12 +866,13 @@ func aggregateVectorHits(
 	hc HybridConfig,
 	logger *slog.Logger,
 	resolver *contentResolver,
+	gate *aiIgnoreGate,
 ) {
 	// First pass: path/mustmatch filter, collect survivors + top sim.
 	survivors := make([]chromem.Result, 0, len(vecResults))
 	var maxSim float32
 	for _, r := range vecResults {
-		if !passesFilters(r, filePattern, mustMatch, root, resolver, logger) {
+		if !passesFilters(r, filePattern, mustMatch, gate, root, resolver, logger) {
 			continue
 		}
 		survivors = append(survivors, r)
@@ -901,6 +916,7 @@ func aggregateLexicalHits(
 	hc HybridConfig,
 	logger *slog.Logger,
 	resolver *contentResolver,
+	gate *aiIgnoreGate,
 ) {
 	type survivor struct {
 		h       lexical.Hit
@@ -919,7 +935,7 @@ func aggregateLexicalHits(
 				continue
 			}
 			r := chromem.Result{ID: doc.ID, Metadata: doc.Metadata, Content: doc.Content}
-			if !passesFilters(r, filePattern, mustMatch, root, resolver, logger) {
+			if !passesFilters(r, filePattern, mustMatch, gate, root, resolver, logger) {
 				continue
 			}
 			entry = &fusedEntry{result: r}
@@ -1034,19 +1050,25 @@ func matchFilePathPattern(pattern, filePath string) bool {
 	return false
 }
 
-// passesFilters returns true if the chromem result satisfies the file-path
-// glob filter (if any) and all must-match tokens. Must-match checks stored
-// content first; content-less documents (see strippedForCommit) are
-// reconstructed via resolver — lazily, with the per-call path cache keeping
-// multi-token checks at one file read, resolving the occurrence coordinate
-// against root (per-request hydration, ADR-104 L4). A file that cannot be
-// reconstructed is a filter MISS — never matched against the diagnostic
-// placeholder, whose embedded path and words would otherwise admit a
-// substring token — so must_match excludes deleted files from filtered
-// results (ADR-049). The glob filter matches the root-relative coordinate
-// first (users type relative patterns like "src/**") and falls back to the
-// stored absolute path.
-func passesFilters(r chromem.Result, filePattern string, mustMatch []string, root string, resolver *contentResolver, logger *slog.Logger) bool {
+// passesFilters returns true if the chromem result satisfies the query-time
+// .aiignore gate, the file-path glob filter (if any) and all must-match
+// tokens. The gate goes first (aiignore.go): it is the cheapest and the most
+// decisive filter — a memoized path resolution — so an access-denied chunk
+// never pays a pattern match or a file read, and a nil gate drops nothing.
+// Must-match checks stored content first; content-less documents (see
+// strippedForCommit) are reconstructed via resolver — lazily, with the
+// per-call path cache keeping multi-token checks at one file read, resolving
+// the occurrence coordinate against root (per-request hydration, ADR-104 L4).
+// A file that cannot be reconstructed is a filter MISS — never matched
+// against the diagnostic placeholder, whose embedded path and words would
+// otherwise admit a substring token — so must_match excludes deleted files
+// from filtered results (ADR-049). The glob filter matches the root-relative
+// coordinate first (users type relative patterns like "src/**") and falls
+// back to the stored absolute path.
+func passesFilters(r chromem.Result, filePattern string, mustMatch []string, gate *aiIgnoreGate, root string, resolver *contentResolver, logger *slog.Logger) bool {
+	if gate.ignored(sourcePath(r.Metadata, root)) {
+		return false
+	}
 	if filePattern != "" {
 		if !matchFilePathPattern(filePattern, r.Metadata[relPathMetaKey]) &&
 			!matchFilePathPattern(filePattern, r.Metadata["file_path"]) {

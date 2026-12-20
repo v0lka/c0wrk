@@ -41,12 +41,12 @@ var docExts = map[string]struct{}{
 // docFileDescription augments the fl1nt/tools/builtins read_file description with explicit
 // mention of supported document and image formats (kept within the
 // description guard limit — see descriptions_guard_test.go).
-const docFileDescription = `Purpose: read a file's contents by path, optionally a line range; document formats (pdf, docx, pptx, xlsx, odt, html, htm) are transparently converted to markdown; image files (png, jpg, jpeg, gif, webp) return a vision image block (normalized JPEG, stored in the session image store) for vision-capable models.
-Use when: you know the exact path — discover paths first with list_directory, glob or ripgrep.
-Inputs: path (absolute or workspace-relative); optional start_line / end_line (1-based, inclusive) to read a portion of a large file; ignored for images — returned whole.
-Outputs: content with a metadata header (file name, returned range, total line count); a continuation hint names the next start_line when content remains; an over-long line is truncated with a hash marker (recover via tool_result_read line=N); an image read adds a caption (source, dimensions, media type, stored path).
+const docFileDescription = `Purpose: read a file's contents by path, optionally a line range; document formats (pdf, docx, pptx, xlsx, odt, html, htm) convert to markdown; image files (png, jpg, jpeg, gif, webp) return a vision image block (normalized JPEG, session image store) for vision-capable models.
+Use when: you know the exact path — discover it with list_directory, glob or ripgrep.
+Inputs: path (absolute or workspace-relative); optional start_line / end_line (1-based, inclusive) to read part of a large file; ignored for images — returned whole.
+Outputs: content with a metadata header (file, range, total lines); a continuation hint names the next start_line when content remains; an over-long line is truncated with a hash marker (recover via tool_result_read line=N); an image read adds a caption (source, dimensions, stored path); a path excluded by an .aiignore rule is REFUSED — ask the user (ask_user), never work around it.
 Example: start_line 100, end_line 250 reads the second chunk of a long file.
-Anti-example: not for pattern search (ripgrep), meaning search (semantic_search) or name search (glob); there is no limit or count parameter — paginate with start_line/end_line instead; do not read huge files whole.`
+Anti-example: not for pattern search (ripgrep), meaning search (semantic_search) or name search (glob); no limit/count parameter — paginate with start_line/end_line; do not read huge files whole.`
 
 // isDocExt reports whether the file at path has a document/binary extension
 // that should be converted to markdown via markitdown.

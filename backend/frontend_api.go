@@ -100,17 +100,15 @@ type FrontendAPI struct {
 	gitStatusCache       *gitSnapshotCache[map[string]GitStatusEntry, GitStatusEntry]
 	gitStatusLiteCache   *gitSnapshotCache[map[string]GitStatusEntry, GitStatusEntry]
 	gitIgnoredFlagsCache *gitSnapshotCache[map[string]bool, bool]
-	// gitBgWG tracks the detached background git refreshes and ignore-ready
-	// deliveries; backend.JoinGitBackground drains it during teardown while
-	// gitBgStopped stops admitting new ones. gitBgMu pairs the stopped check
-	// with WaitGroup.Add so an admission can never race the shutdown Wait
-	// (Add after Wait returned would leak the goroutine past the join).
+	// gitBgWG tracks the detached background git refreshes behind
+	// GetGitStatus / GetGitStatusLite / ListDirectory; backend.JoinGitBackground
+	// drains it during teardown while gitBgStopped stops admitting new ones.
+	// gitBgMu pairs the stopped check with WaitGroup.Add so an admission can
+	// never race the shutdown Wait (Add after Wait returned would leak the
+	// goroutine past the join).
 	gitBgMu      sync.Mutex
 	gitBgWG      sync.WaitGroup
 	gitBgStopped atomic.Bool
-	// ignoreDeliveryPending dedupes the per-root workspace:ignore_ready
-	// deliveries (one waiting goroutine per root at a time).
-	ignoreDeliveryPending sync.Map
 	// gitStatusFn / gitStatusLiteFn / gitIgnoredFlagsFn are test seams
 	// overriding the workspace git helpers; nil in production, where the real
 	// workspace functions run.
@@ -763,6 +761,12 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 	// the first mirror, so the registry and every later recheck see one
 	// record per repository. Fail-soft.
 	f.dedupeTrustedGitRepos()
+
+	// Rewrite records whose semantic fingerprint predates the path-free
+	// identity (the SHA-256 of the path-bearing snapshot) BEFORE the first
+	// mirror: that old identity is one no live scan can reproduce, so the
+	// first raw-eligible spawn would evict every such trust at once. Fail-soft.
+	f.migratePathBearingSemanticFingerprints()
 
 	// Mirror the trusted-repo list into the process-wide git trust registry
 	// (core/gittrust) — fail-closed when config is nil or the list is empty.

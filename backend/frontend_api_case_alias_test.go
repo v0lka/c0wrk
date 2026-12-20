@@ -149,7 +149,11 @@ func TestVectorRoots_CaseAliasedLegacyRowRoutesToProject(t *testing.T) {
 // listing carry the OTHER spelling — the backend trust list (commit gate)
 // and the spawn registry both — re-trusting from the worktree adds no
 // duplicate record, and a drift eviction arriving in the second spelling
-// removes the entry the first one registered (no zombie key).
+// removes the entry the first one registered (no zombie key). Lookup is not
+// the whole story: the semantic fingerprint recorded in the user's casing
+// is the one a scan in git's casing reproduces, and real git operations
+// arriving in the second spelling (the checkout and the worktree) spawn
+// RAW with the production drift handler wired — no eviction, no risk event.
 func TestTrustGitRepo_CaseAliasedRootCoversWorktreeWithoutDuplicate(t *testing.T) {
 	skipUnlessCaseInsensitiveFS(t)
 	gittrust.Clear()
@@ -197,6 +201,60 @@ func TestTrustGitRepo_CaseAliasedRootCoversWorktreeWithoutDuplicate(t *testing.T
 	if got := f.GetTrustedGitRepos(); len(got) != 1 {
 		t.Fatalf("trusted repos after re-trusting from the worktree = %v, want still exactly one record", got)
 	}
+
+	// The identity comparison behind the lookup, not the lookup alone: the
+	// registry finds the entry from either spelling because its key is
+	// canonical, but the spawn layer's recheck rescans in the ARRIVING
+	// spelling, so the fingerprint recorded under the user's casing must be
+	// the one a scan in git's casing reproduces. The path-free semantic
+	// fingerprint is what makes that hold; a path-bearing identity read the
+	// spelling difference as drift on the first cross-spelling operation
+	// (the report: trust granted, then revoked by the next git operation).
+	stored, ok := gittrust.SemanticFingerprint(aliased)
+	if !ok || stored == "" {
+		t.Fatalf("the registry entry registered under %q carries no semantic fingerprint", aliased)
+	}
+	for _, spelling := range []string{aliased, repo.Root} {
+		info, err := workspace.ScanGitConfig(spelling)
+		if err != nil {
+			t.Fatalf("ScanGitConfig(%q): %v", spelling, err)
+		}
+		info.ResolveIncludes()
+		if got := info.SemanticFingerprint(); got != stored {
+			t.Errorf("the semantic fingerprint scanned under %q = %s, want the recorded %s — the spawn recheck would read this as drift", spelling, got, stored)
+		}
+	}
+
+	// The end-to-end half, with the production drift handler wired: git
+	// operations arriving in git's spelling — the main checkout and the
+	// linked worktree — run RAW under the trust recorded in the user's
+	// casing, the registry entry and the config record survive, and no
+	// spawn-drift risk event fires.
+	gittrust.SetDriftHandler(f.onGitTrustDrift)
+	rec := newRiskRecorder(t, f)
+	for _, spawn := range []string{repo.Root, wt} {
+		cmd, err := workspace.GitCmdInRepo(context.Background(), spawn, "status", "--porcelain")
+		if err != nil {
+			t.Fatalf("GitCmdInRepo(spawn under %q): %v", spawn, err)
+		}
+		if want := []string{"git", "status", "--porcelain"}; !slices.Equal(cmd.Args, want) {
+			t.Errorf("argv for a spawn under %q = %q, want raw %q — the other spelling's trust must not read as drift", spawn, cmd.Args, want)
+		}
+		if slices.Contains(cmd.Env, "GIT_EDITOR=true") {
+			t.Errorf("the spawn under %q carries the hardened GIT_EDITOR pin: %q", spawn, cmd.Env)
+		}
+	}
+	if rec.fired {
+		t.Errorf("a spawn under the other spelling emitted %s (source %q, reason %q) — a path spelling must not revoke the trust as drift", EventGitConfigRisk, rec.data.Source, rec.data.Reason)
+	}
+	if !gittrust.IsTrusted(aliased) || !gittrust.IsTrusted(repo.Root) {
+		t.Error("the spawns under the other spelling evicted the registry entry")
+	}
+	if got := f.GetTrustedGitRepos(); len(got) != 1 {
+		t.Errorf("trusted repos after the cross-spelling spawns = %v, want still exactly one record", got)
+	}
+	// The eviction stage below exercises the registry alone, as before.
+	gittrust.SetDriftHandler(nil)
 
 	// A drift eviction arriving in the OTHER spelling removes the decision.
 	if !gittrust.EvictDrifted(repo.Root) {

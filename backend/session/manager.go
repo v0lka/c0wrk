@@ -221,16 +221,21 @@ type Manager struct {
 	converterMu      sync.Mutex            // guards lazy converter initialization
 	modelProfiles    ModelProfilesMetaInfo // Model Profiles profile annotating agent_metrics events (guarded by mu)
 
-	// ignoreCache caches one ignore resolver build per symlink-resolved root
-	// (in-flight and finished entries alike), so the directory tree is walked
-	// once per root and shared by every consumer — the agent path
-	// (injectIgnoreChecker) and the file tree's ListDirectory
-	// (IgnoreResolverFor). Entry protocol at ignoreResolverEntry.
-	ignoreCache sync.Map // string (resolved root) → *ignoreResolverEntry
+	// ignoreResolvers holds one lazy ignore.Resolver per symlink-resolved
+	// root for the manager lifetime, shared by every consumer — the agent
+	// path (injectIgnoreChecker) and the file tree's ListDirectory
+	// (IgnoreResolver). Construction is O(1) in tree size (the resolver
+	// loads ignore files per directory on demand), so a resolver is built
+	// on first use and never evicted: an ignore-file edit is forwarded to
+	// the containing resolvers (InvalidateIgnoreDir), which drop the
+	// affected per-directory rule entries and reload them on the next query.
+	// See specs/domains/workspace.md (lazy per-root ignore resolvers) and
+	// specs/decisions/162-aiignore-access-boundary-and-lazy-ignore-resolution.md.
+	ignoreResolvers sync.Map // string (resolved root) → *ignore.Resolver
 
-	// ignoreResolverBuild defaults to ignore.NewResolverContext; overridable in
-	// tests. Callers must go through startIgnoreBuild.
-	ignoreResolverBuild func(ctx context.Context, root string) (*ignore.Resolver, error)
+	// ignoreResolverBuild defaults to ignore.NewResolver; overridable in
+	// tests. Callers must go through IgnoreResolver.
+	ignoreResolverBuild func(root string) (*ignore.Resolver, error)
 
 	// caseInsensitiveCache caches the per-root case-sensitivity probe for the
 	// manager lifetime, sharing one in-flight probe among concurrent callers
@@ -345,7 +350,7 @@ func NewManager(factory OrchestratorFactory, emitFunc func(Event), agentDir stri
 	m.shutdownCtx, m.shutdownCancel = context.WithCancel(context.Background())
 	m.fileTracker = NewFileCoherenceTracker(m.resolveSessionName)
 	m.detectCaseInsensitiveFn = defaultDetectCaseInsensitive
-	m.ignoreResolverBuild = ignore.NewResolverContext
+	m.ignoreResolverBuild = ignore.NewResolver
 	return m
 }
 

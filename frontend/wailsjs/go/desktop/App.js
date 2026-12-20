@@ -414,6 +414,10 @@ export function GetMCPMentionableServers() {
   return window['go']['desktop']['App']['GetMCPMentionableServers']();
 }
 
+export function GetMCPPathExtensions() {
+  return window['go']['desktop']['App']['GetMCPPathExtensions']();
+}
+
 export function GetMCPServers() {
   return window['go']['desktop']['App']['GetMCPServers']();
 }
@@ -1144,6 +1148,10 @@ export function UpdateIndexingSettings(arg1) {
 
 export function UpdateLLMConfig(arg1) {
   return window['go']['desktop']['App']['UpdateLLMConfig'](arg1);
+}
+
+export function UpdateMCPPathExtensions(arg1) {
+  return window['go']['desktop']['App']['UpdateMCPPathExtensions'](arg1);
 }
 
 export function UpdateMCPServers(arg1) {

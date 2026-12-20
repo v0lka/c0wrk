@@ -788,6 +788,35 @@ mcp:
     # Default: 30m; must be within [1m, 24h]. An invalid value fails soft at
     # load (warned, default applied) and is refused at save.
     timeout: "30m"
+  # Extra directories PREPENDED to the PATH of every stdio MCP server
+  # process, and — because Go resolves a bare `command` (a name without a
+  # path separator) against the APP's PATH, never the child's — also
+  # searched FIRST when resolving such a bare `command` to spawn. HTTP
+  # servers spawn nothing and are unaffected. Use it when a server's
+  # `command` resolves only under a runtime the app cannot find on its own:
+  # on macOS the app loads the LOGIN shell's environment (`.zprofile` /
+  # `.zshenv`), never `.zshrc`, so an nvm/asdf activation that lives in
+  # `.zshrc` — or an NVM_DIR in a custom location — never reaches `npx`.
+  # One directory per list item, in precedence order (first executable
+  # match wins; a bare command not found in the list falls back to the
+  # app's own PATH exactly as before, and a path-bearing `command` is
+  # never rewritten). A leading `~` expands against the home directory at
+  # launch; `${VAR}` expands from the app's launch environment, which on
+  # macOS is login-shell files only — so `${NVM_DIR}` works only when
+  # nvm's export lives in `.zprofile`/`.zshenv` (its default installer
+  # writes `.zshrc`, which the app never sources, and the entry then
+  # silently expands to a nonexistent path). For a default nvm install
+  # prefer the literal `~/.nvm/versions/node/<version>/bin` spelling.
+  # Saving from Settings → Capabilities → MCP Servers reconnects the stdio
+  # servers so the new PATH takes effect. A per-server `env.PATH`, when
+  # set, is the base this list is prepended to instead of the inherited
+  # PATH. At load an entry carrying the OS path-list separator is warned
+  # about and dropped, while empty and duplicate entries are dropped
+  # silently and surrounding whitespace is trimmed; at save every one of
+  # these is refused. The list never reaches the agent's own shell PATH.
+  path_extensions: []
+  #   - "~/.nvm/versions/node/v20.11.0/bin"
+  #   - "${HOME}/.local/share/mise/shims"
 
 # ---------------------------------------------------------------------------
 # Capability Activation Modes (skills / subagents / MCP servers)
@@ -2067,7 +2096,10 @@ orchestration:
 #
 #   respect_aiignore: true   # Whether .aiignore rules exclude files from the
 #                            # index walk (default true — the historical
-#                            # behaviour). See ADR-016 for .aiignore's role.
+#                            # behaviour). Indexing only: search results are
+#                            # filtered by .aiignore regardless of this
+#                            # toggle. See ADR-016 / ADR-162 for .aiignore's
+#                            # role.
 #
 # vector_index:
 #   enabled: true

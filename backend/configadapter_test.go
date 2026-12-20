@@ -394,6 +394,48 @@ func TestToBuilderConfig_MCPCapabilityModes(t *testing.T) {
 	}
 }
 
+// TestToBuilderConfig_MCPPathExtensions verifies mcp.path_extensions is
+// carried into BuilderMCPConfig.PathExtensions with a leading `~` expanded
+// to the user's home directory, `${VAR}` references left verbatim for fl1nt's
+// dial-time Env expansion, order preserved, an empty list mapping to nil (so
+// core's zero-regression path holds), and the result never aliasing the
+// config's slice.
+func TestToBuilderConfig_MCPPathExtensions(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	cfg := &config.Config{}
+	cfg.MCP.PathExtensions = []string{
+		"~/.nvm/versions/node/v20/bin",
+		"/opt/tools/bin",
+		"${NVM_DIR}/versions/node/v22/bin",
+	}
+	bc := ToBuilderConfig(cfg, config.PredefinedModelProfiles())
+	want := []string{
+		filepath.Join(tmpHome, ".nvm", "versions", "node", "v20", "bin"),
+		"/opt/tools/bin",
+		"${NVM_DIR}/versions/node/v22/bin", // resolved by fl1nt at dial time, not here
+	}
+	if !slices.Equal(bc.MCP.PathExtensions, want) {
+		t.Errorf("PathExtensions = %q, want %q", bc.MCP.PathExtensions, want)
+	}
+	// The builder list is a copy: mutating it must not leak into the config.
+	bc.MCP.PathExtensions[1] = "/mutated"
+	if cfg.MCP.PathExtensions[1] != "/opt/tools/bin" {
+		t.Errorf("config list aliased the builder list: cfg entry = %q", cfg.MCP.PathExtensions[1])
+	}
+
+	cfg.MCP.PathExtensions = []string{}
+	if got := ToBuilderConfig(cfg, config.PredefinedModelProfiles()).MCP.PathExtensions; got != nil {
+		t.Errorf("empty list mapped to %q, want nil", got)
+	}
+	cfg.MCP.PathExtensions = nil
+	if got := ToBuilderConfig(cfg, config.PredefinedModelProfiles()).MCP.PathExtensions; got != nil {
+		t.Errorf("nil list mapped to %q, want nil", got)
+	}
+}
+
 // TestToBuilderConfig_SkillAgentCapabilities verifies the config→builder
 // mapping for capabilities.skills / capabilities.agents: entries are carried
 // value-for-value into the core mirror type, and an absent section maps to

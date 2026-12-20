@@ -13,7 +13,7 @@ vi.mock('@/lib/logger', () => ({
   logger: { error: vi.fn(), warn: vi.fn() },
 }))
 
-import { getCapabilityModes, updateCapabilityModes } from '@/api/capabilities'
+import { getCapabilityModes, getMCPPathExtensions, updateCapabilityModes, updateMCPPathExtensions } from '@/api/capabilities'
 import type { CapabilityModes } from '@/types/models'
 
 const fullPayload = {
@@ -83,5 +83,57 @@ describe('updateCapabilityModes', () => {
     // authoritative one, so the invalid payload is a deliberate cast.
     const bogus = { x: { chat_mode: 'bogus', code_mode: 'auto' } } as unknown as Record<string, CapabilityModes>
     await expect(updateCapabilityModes('mcp', bogus)).rejects.toThrow('invalid capability modes')
+  })
+})
+
+describe('getMCPPathExtensions', () => {
+  beforeEach(() => {
+    delete mockApp.GetMCPPathExtensions
+  })
+
+  it('returns the string list verbatim', async () => {
+    const paths = ['~/.nvm/versions/node/v20/bin', '/opt/tools/bin']
+    mockApp.GetMCPPathExtensions = vi.fn(() => Promise.resolve(paths))
+
+    await expect(getMCPPathExtensions()).resolves.toEqual(paths)
+  })
+
+  it('returns an empty list (never null) on an unexpected shape', async () => {
+    mockApp.GetMCPPathExtensions = vi.fn(() => Promise.resolve(null))
+    await expect(getMCPPathExtensions()).resolves.toEqual([])
+
+    mockApp.GetMCPPathExtensions = vi.fn(() => Promise.resolve(['/ok', 42]))
+    await expect(getMCPPathExtensions()).resolves.toEqual([])
+
+    mockApp.GetMCPPathExtensions = vi.fn(() => Promise.resolve({ paths: ['/ok'] }))
+    await expect(getMCPPathExtensions()).resolves.toEqual([])
+  })
+
+  it('rethrows when the RPC fails (callers surface a load error)', async () => {
+    mockApp.GetMCPPathExtensions = vi.fn(() => Promise.reject(new Error('rpc down')))
+
+    await expect(getMCPPathExtensions()).rejects.toThrow('rpc down')
+  })
+})
+
+describe('updateMCPPathExtensions', () => {
+  beforeEach(() => {
+    delete mockApp.UpdateMCPPathExtensions
+  })
+
+  it('forwards the full list verbatim (one save = one gateway reconfigure)', async () => {
+    const paths = ['~/.nvm/versions/node/v20/bin', '/opt/tools/bin']
+    mockApp.UpdateMCPPathExtensions = vi.fn(() => Promise.resolve(undefined))
+
+    await updateMCPPathExtensions(paths)
+
+    expect(mockApp.UpdateMCPPathExtensions).toHaveBeenCalledTimes(1)
+    expect(mockApp.UpdateMCPPathExtensions).toHaveBeenCalledWith(paths)
+  })
+
+  it('propagates backend validation errors (separator inside an entry)', async () => {
+    mockApp.UpdateMCPPathExtensions = vi.fn(() => Promise.reject(new Error('invalid MCP PATH extensions')))
+
+    await expect(updateMCPPathExtensions(['/a:/b'])).rejects.toThrow('invalid MCP PATH extensions')
   })
 })

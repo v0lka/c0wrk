@@ -260,6 +260,19 @@ describe('CapabilitiesSettings settings search', () => {
     expect(sectionTitles()).toEqual(['MCP Servers'])
   })
 
+  it('a query reaching only the Executable PATH unit still mounts the MCP Servers section that hosts it', async () => {
+    // "executable" matches capabilities:mcp-path (title) and nothing else —
+    // notably not capabilities:mcp-servers ("MCP Servers", empty description).
+    // The section must survive on the PATH unit alone, or the search would
+    // surface a tab that hides the very block the query found.
+    expect(SETTINGS_SEARCH_UNITS.filter((u) => u.id.startsWith('capabilities:') && (u.title.toLowerCase().includes('executable') || u.description.toLowerCase().includes('executable'))).map((u) => u.id))
+      .toEqual(['capabilities:mcp-path'])
+
+    await renderInSearch('executable')
+
+    expect(sectionTitles()).toEqual(['MCP Servers'])
+  })
+
   it('an empty query renders the original three sections', async () => {
     await renderInSearch('')
 

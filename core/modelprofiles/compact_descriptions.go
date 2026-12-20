@@ -10,10 +10,10 @@ import (
 // MCP) keep their full description. See specs/domains/model-profiles.md.
 var compactDescriptions = map[string]string{
 	// fl1nt built-ins — files
-	"read_file":        "Read a file by path (paginated; pdf/docx/html convert to markdown). Use once the exact path is known — find paths with glob/list_directory first.",
+	"read_file":        "Read a file by path (paginated; pdf/docx/html convert to markdown). .aiignore-excluded paths are refused — ask_user instead. Find paths with glob/list_directory first.",
 	"write_file":       "Create a file or replace its full content (parents auto-created). For partial changes to an existing file use edit_file.",
 	"edit_file":        "Replace exactly one occurrence of a substring in an existing file. Fails on zero/multiple matches. For whole-file rewrites use write_file.",
-	"list_directory":   "List one directory's immediate entries (name, type, size), non-recursive. For recursive name patterns use glob; for content use ripgrep.",
+	"list_directory":   "List one directory's immediate entries (name, type, size), non-recursive; [ai-ignored] entries cannot be opened — ask_user. For recursive names use glob; content use ripgrep.",
 	"create_directory": "Create a directory with parents (mkdir -p), idempotent. Usually unnecessary before write_file, which auto-creates parents.",
 	"delete_file":      "Delete a single regular file (fails on directories). Destructive — verify the path first.",
 	"delete_directory": "Delete a directory; recursive=true removes all contents (rm -rf). Default requires empty — escalate to recursive only after verifying contents.",
