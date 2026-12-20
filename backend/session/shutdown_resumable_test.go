@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -471,5 +472,159 @@ func TestManager_Shutdown_TaskGoroutineWaitsShareOneBudget(t *testing.T) {
 	}
 	if !strings.Contains(logs, "slow_waits=4") {
 		t.Errorf("final wait summary should account for all 4 waits (1 burned + 3 skipped):\n%s", logs)
+	}
+}
+
+// TestDeactivateSessionTask_KeepsDoneUntilGoroutineExits pins the join
+// handle's lifetime. deactivateSessionTask flips the session idle while the
+// task goroutine is STILL running its completion epilogue (agent metrics, the
+// completion-persistence check and the stale-task sweep — store lookups that
+// must not race the stores closing), so session.done — the channel Shutdown
+// joins on — must survive the flip and die only with the goroutine. Clearing
+// it at deactivation let Shutdown return with the tail in flight: the tail's
+// two lookups then hit "sql: database is closed" (the linux/amd64 CI flake in
+// backend.TestSendMessage_GoalPrefixPersistsGoalMetadata). The exit hook must
+// also never clobber a follow-up task's freshly installed handle.
+func TestDeactivateSessionTask_KeepsDoneUntilGoroutineExits(t *testing.T) {
+	m := NewManager(nil, func(Event) {}, runtimeTempDir(t))
+	t.Cleanup(m.Shutdown)
+
+	doneCh := make(chan struct{})
+	sess := &Session{ID: "s-done-lifetime", active: true, done: doneCh}
+
+	m.deactivateSessionTask(sess, liveActionNone)
+
+	sess.mu.Lock()
+	active, gotDone := sess.active, sess.done
+	sess.mu.Unlock()
+	if active {
+		t.Error("deactivateSessionTask left the session active")
+	}
+	if gotDone != doneCh {
+		t.Fatalf("deactivateSessionTask: session.done = %v after the flip, want the live goroutine's channel (Shutdown joins on it)", gotDone)
+	}
+
+	// The goroutine exits: the handle goes with it and the channel closes.
+	releaseTaskGoroutine(sess, doneCh)
+	select {
+	case <-doneCh:
+	default:
+		t.Fatal("releaseTaskGoroutine did not close the exiting goroutine's done channel")
+	}
+	sess.mu.Lock()
+	gotDone = sess.done
+	sess.mu.Unlock()
+	if gotDone != nil {
+		t.Fatalf("releaseTaskGoroutine: session.done = %v after the goroutine exited, want nil", gotDone)
+	}
+
+	// Superseded: the epilogue's follow-up task installed its own handle
+	// before the previous goroutine's exit hook ran — the hook closes its own
+	// channel and leaves the newer handle alone.
+	oldCh := make(chan struct{})
+	newCh := make(chan struct{})
+	sess.mu.Lock()
+	sess.done = newCh
+	sess.mu.Unlock()
+	releaseTaskGoroutine(sess, oldCh)
+	select {
+	case <-oldCh:
+	default:
+		t.Fatal("releaseTaskGoroutine did not close the superseded goroutine's own channel")
+	}
+	sess.mu.Lock()
+	gotDone = sess.done
+	sess.mu.Unlock()
+	if gotDone != newCh {
+		t.Fatalf("releaseTaskGoroutine: session.done = %v after a superseded exit, want the follow-up task's channel", gotDone)
+	}
+}
+
+// TestManager_Shutdown_JoinsDeactivatedTaskGoroutine pins Shutdown's join
+// contract on the production completion shape: the session has already
+// flipped idle (deactivateSessionTask runs BEFORE task_complete) while its
+// goroutine is still parked in the epilogue tail. Shutdown must wait for that
+// goroutine — the stores close right after it returns — so releasing the tail
+// is what lets Shutdown finish, and the goroutine's channel is closed by the
+// time Shutdown returns. The non-blocking check below is deterministic toward
+// the fixed side (a parked Shutdown cannot have returned) and only
+// scheduling-sensitive toward the broken side; the lifetime invariant above
+// is the deterministic guard.
+func TestManager_Shutdown_JoinsDeactivatedTaskGoroutine(t *testing.T) {
+	m := NewManager(nil, func(Event) {}, runtimeTempDir(t))
+	m.stopTimeout = 5 * time.Second
+
+	doneCh := make(chan struct{})
+	sess := &Session{ID: "s-deactivated-epilogue"}
+	m.mu.Lock()
+	m.sessions[sess.ID] = sess
+	m.mu.Unlock()
+
+	// Gates: runRelease ends the orchestrator run, tailRelease ends the
+	// epilogue tail. Idempotent so the cleanup can open both after a failure.
+	var runOnce, tailOnce, shutdownOnce sync.Once
+	runRelease := make(chan struct{})
+	tailRelease := make(chan struct{})
+	releaseRun := func() { runOnce.Do(func() { close(runRelease) }) }
+	releaseTail := func() { tailOnce.Do(func() { close(tailRelease) }) }
+	t.Cleanup(func() {
+		releaseRun()
+		releaseTail()
+		shutdownOnce.Do(m.Shutdown)
+	})
+
+	entered := make(chan struct{})
+	deactivated := make(chan struct{})
+	go func() {
+		defer func() { releaseTaskGoroutine(sess, doneCh) }()
+		sess.mu.Lock()
+		sess.active = true
+		sess.done = doneCh
+		sess.mu.Unlock()
+		close(entered)
+		<-runRelease
+		// The contract: deactivate BEFORE the terminal events; the epilogue
+		// tail (store lookups, sweep) follows while the session reads idle.
+		m.deactivateSessionTask(sess, liveActionNone)
+		close(deactivated)
+		<-tailRelease
+	}()
+
+	<-entered
+	releaseRun()
+	<-deactivated
+
+	// Precondition — the exact shape Shutdown must still join.
+	sess.mu.Lock()
+	active, gotDone := sess.active, sess.done
+	sess.mu.Unlock()
+	if active || gotDone != doneCh {
+		t.Fatalf("precondition: session = active %v done %v, want inactive with the live goroutine's channel", active, gotDone)
+	}
+
+	shutdownReturned := make(chan struct{})
+	go func() {
+		shutdownOnce.Do(m.Shutdown)
+		close(shutdownReturned)
+	}()
+	// Shutdown's first acts are the flag and shutdownCancel; both orderings
+	// (join / skip) reach this barrier before any wait.
+	<-m.shutdownCtx.Done()
+	select {
+	case <-shutdownReturned:
+		t.Fatal("Shutdown returned while a deactivated session's task goroutine was still running its epilogue")
+	default:
+	}
+
+	releaseTail()
+	select {
+	case <-shutdownReturned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Shutdown did not return after the task goroutine was released")
+	}
+	select {
+	case <-doneCh:
+	default:
+		t.Fatal("Shutdown returned before the task goroutine exited")
 	}
 }
