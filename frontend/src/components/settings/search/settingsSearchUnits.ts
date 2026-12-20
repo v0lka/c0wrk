@@ -134,10 +134,8 @@ export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
 
   // — LLM —
   { id: 'llm:default-model', tab: 'llm', title: 'Default Model', description: 'Used for every request without a per-message model override' },
-  // Mirrors LLMSettings' `{experimentalEnabled && <EmbeddedLLMSettings />}` render guard.
-  { id: 'llm:embedded-llm', tab: 'llm', title: 'Embedded LLM', description: 'Run the pinned Bonsai 2 27B model locally as the "embedded" provider', gates: { experimentalEnabled: true } },
   // Mirrors LLMSettings' `{experimentalEnabled && <ServiceModelsSettings />}` render guard —
-  // the same gate as the embedded block, not a general-availability surface.
+  // an experimental surface, not a general-availability one.
   { id: 'llm:service-models', tab: 'llm', title: 'Service models', description: 'Route individual one-shot service calls to a dedicated model', gates: { experimentalEnabled: true } },
   // The fixed-provider accordions and the two compatible-provider group
   // headings; each renders only its label, so all five are description-less.

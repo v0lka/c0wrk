@@ -2989,9 +2989,7 @@ type BlackboardState struct {
 // tracked background goroutine derived from the manager's shutdown context
 // (it writes through the session dump file, so Shutdown must be able to abort
 // it and join before closing that handle). Only a session still carrying its
-// generated placeholder name is renamed, never a presented relaunch. The
-// readiness gate runs BEFORE the service timeout is armed. See
-// specs/domains/embedded-llm.md.
+// generated placeholder name is renamed, never a presented relaunch.
 func (m *Manager) maybeSpawnTitleGeneration(session *Session, id, text string, presented bool, activeSkills []string) {
 	session.mu.Lock()
 	sessionName := session.Name
@@ -3000,7 +2998,6 @@ func (m *Manager) maybeSpawnTitleGeneration(session *Session, id, text string, p
 	titleGen := m.titleGen
 	store := m.sessionStore
 	serviceLLMTimeout := m.serviceLLMTimeout
-	serviceLLMGate := m.serviceLLMGate
 	m.mu.RUnlock()
 	if presented || sessionName != "Session "+safeSessionPrefix(id) || titleGen == nil {
 		return
@@ -3011,19 +3008,6 @@ func (m *Manager) maybeSpawnTitleGeneration(session *Session, id, text string, p
 	// this goroutine before reaching it.
 	dumpFile := session.DumpWriter()
 	m.spawnBackgroundNamed("session-title-generation session="+id, func() {
-		// Readiness BEFORE the budget: the embedded model's cold load is longer
-		// than the service timeout, so arming the timeout first would spend it
-		// on the load and lose the title. BY DESIGN the gate sits outside the
-		// serviceLLMTimeout envelope (ADR-066 D13); nothing user-facing blocks —
-		// the only observable effect is a late (or skipped) auto-name. See
-		// specs/domains/embedded-llm.md.
-		if serviceLLMGate != nil {
-			if err := serviceLLMGate(m.shutdownCtx, string(core.ServiceKindTitle)); err != nil {
-				m.log().Warn("skipping session title generation: the model is not ready",
-					"session", id, "error", err)
-				return
-			}
-		}
 		ctx, cancel := context.WithTimeout(m.shutdownCtx, serviceLLMTimeout)
 		defer cancel()
 		if dumpFile != nil {

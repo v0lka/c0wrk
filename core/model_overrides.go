@@ -262,21 +262,6 @@ func (b *OrchestratorBuilder) applyServiceModelOverride(kind ServiceKind, model 
 	return applyServiceModelOverride(set, kind, model, caller)
 }
 
-// ServiceModelPin resolves the builder-level llm.service_models pin for one
-// service key against the cached router — the SAME resolveServiceModelOverrides
-// resolution the call itself performs (same set, same fail-soft fallback: an
-// unconfigured section, an unknown-provider key or a pre-build builder all
-// answer ok=false, i.e. "the default model serves"). Exposed so the backend's
-// embedded service gates can key the advisory warm on the EFFECTIVE call
-// target (the pin when it resolves, the default otherwise) instead of
-// re-implementing the resolution config-side and risking divergence.
-func (b *OrchestratorBuilder) ServiceModelPin(kind string) (ServiceModelOverride, bool) {
-	b.mu.RLock()
-	set := b.serviceModels
-	b.mu.RUnlock()
-	return set.Lookup(kind)
-}
-
 // resolveServiceModels resolves cfg's llm.service_models section against
 // llmRouter with builder-level Warn dedup: a resolution whose fingerprint
 // (serviceModelResolutionFingerprint) matches the last LOGGED one resolves

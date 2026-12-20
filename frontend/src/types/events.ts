@@ -1182,95 +1182,6 @@ export interface GitConfigRiskData {
   readonly diff?: string
 }
 
-// --- Embedded local-model event payloads ---
-//
-// Mirror the backend DTOs in backend/frontend_api_embedded.go (snake_case JSON
-// keys). Both events are GLOBAL (bare names, not session-scoped): the embedded
-// model belongs to the machine, not to a conversation. See
-// specs/contracts/event-catalog.md and specs/domains/embedded-llm.md.
-
-/** The artifact one `embedded_llm:install_progress` update belongs to. `cudart`
- *  is the paired Windows CUDA DLL archive; `mmproj` is the vision projector.
- *  The mtplx engine reports its own vocabulary instead: `python` (managed
- *  CPython), `wheels` (the closed wheel set) and `pack` (the MLX weight pack,
- *  vision tower and MTP head included). */
-export type EmbeddedLLMComponent =
-  | 'runtime'
-  | 'cudart'
-  | 'model'
-  | 'mmproj'
-  | 'python'
-  | 'wheels'
-  | 'pack'
-
-/** The stage of one component during an install. A component walks
- *  downloading → verifying → (extracting → signing for runtime archives) →
- *  done, with exactly one `done`. */
-export type EmbeddedLLMStage = 'downloading' | 'verifying' | 'extracting' | 'signing' | 'done'
-
-/** Payload of the global `embedded_llm:install_progress` event: one component's
- *  one stage. `bytes_done`/`bytes_total` describe that component's own transfer
- *  and are both 0 for the non-transfer stages (verifying, extracting, signing,
- *  done), where a byte count would be a lie. Mirrors backend
- *  EmbeddedLLMProgressData. */
-export interface EmbeddedLLMInstallProgressData {
-  readonly component: EmbeddedLLMComponent
-  readonly stage: EmbeddedLLMStage
-  readonly bytes_done: number
-  readonly bytes_total: number
-}
-
-/** Payload of the global `embedded_llm:state` event: the supervision state of
- *  the local model plus the install record a status indicator shows. Fires on
- *  every observable transition, once at startup after the manifest restore, and
- *  after an install, a removal or an auto-unload policy change.
- *
- *  `installed` means "the runtime and the weights are on disk and verified" —
- *  it does NOT imply resident; `loaded` does. `packing` is the ternary
- *  quantization on disk ("PQ2_0" | "PTQ1_0"), `backend` the accelerator the
- *  runtime was provisioned for ("metal", "cuda-12.4", "cuda-12.8", "cuda-13.3",
- *  "rocm", "vulkan", "cpu"); both are empty when nothing is installed.
- *  `context_size` is the RAM-tiered context frozen in the manifest. The two
- *  error fields are split by surface: `error` is the supervisor's own message
- *  and only while the state is `error` — the status-bar indicator renders it,
- *  so install failures never land there; `install_error` is the operator-
- *  friendly cause of the last failed install run, a Settings-only surface (a
- *  resumable transfer failure never reaches it — the backend retries those
- *  silently). Mirrors backend EmbeddedLLMStateData. */
-export interface EmbeddedLLMStateData {
-  readonly installed: boolean
-  readonly loading: boolean
-  readonly loaded: boolean
-  readonly packing: string
-  readonly backend: string
-  readonly port: number
-  readonly context_size: number
-  readonly auto_unload_minutes: number
-  readonly error: string
-  readonly install_error: string
-}
-
-/** Payload of the global `embedded_llm:notice` event: one non-terminal
- *  supervisor finding — a warning about the launch the embedded LLM is
- *  making, NOT a state transition (the state machine's own verdict still
- *  travels through `embedded_llm:state`). Current producer: the load-time
- *  pre-flight that compares freshly measured free accelerator memory with the
- *  launch's projected device footprint — a shortfall is reported, the plan is
- *  unchanged (budgets price total capacity). Mirrors backend
- *  EmbeddedLLMNoticeData. */
-export interface EmbeddedLLMNoticeData {
-  /** The closed finding vocabulary from core ("low_free_device_memory"), so
-   *  rendering keys on it instead of parsing Message. */
-  readonly kind: string
-  /** The complete, renderable human sentence — the same text the supervisor
-   *  logged at Warn. */
-  readonly message: string
-  /** The free accelerator memory measured over exactly the pool the plan
-   *  prices (MiB). */
-  readonly free_device_mib: number
-  /** The plan's projected device footprint (MiB). */
-  readonly expected_device_mib: number
-}
 
 /** One secret-free subscription-auth flow transition. */
 export interface SubscriptionAuthEventData {
@@ -1369,18 +1280,6 @@ export interface GlobalEventMap {
    *  builder's WaitMCPStartup) so the settings dialog can refresh its
    *  transient "Starting…" placeholder without polling. No payload. */
   readonly 'mcp:ready': void
-  /** Embedded local-model install progress: one component's one stage
-   *  (runtime, cudart, model, mmproj × downloading, verifying, extracting,
-   *  signing, done). Emitted by the background install run started by
-   *  InstallEmbeddedLLM (backend/frontend_api_embedded.go). */
-  readonly 'embedded_llm:install_progress': EmbeddedLLMInstallProgressData
-  /** Embedded local-model supervision state. Emitted on every observable
-   *  transition, once at startup after the manifest restore, and after an
-   *  install, a removal or an auto-unload policy change. */
-  readonly 'embedded_llm:state': EmbeddedLLMStateData
-  /** Embedded local-model non-terminal supervisor finding (a launch warning,
-   *  not a transition). Emitted by the load-time free-memory pre-flight. */
-  readonly 'embedded_llm:notice': EmbeddedLLMNoticeData
   /** ChatGPT subscription sign-in flow transition (pending → success |
    *  error | cancelled). Emitted by the background flow started with
    *  StartChatGPTSignIn; sign-out emits nothing. */
@@ -2438,57 +2337,6 @@ export function isToolManagerProgressData(d: unknown): d is ToolManagerProgressD
     (d.tools_total === undefined || typeof d.tools_total === 'number')
 }
 
-
-// --- Embedded local-model event type guards ---
-
-const VALID_EMBEDDED_LLM_COMPONENTS: ReadonlySet<string> = new Set([
-  'runtime', 'cudart', 'model', 'mmproj', 'python', 'wheels', 'pack',
-])
-const VALID_EMBEDDED_LLM_STAGES: ReadonlySet<string> = new Set([
-  'downloading', 'verifying', 'extracting', 'signing', 'done',
-])
-
-/** Guard for an `embedded_llm:install_progress` payload. The component and the
- *  stage are closed vocabularies owned by core/embeddedllm — an unknown value
- *  is dropped rather than rendered as a mystery row. `packing`/`backend` of the
- *  state payload are deliberately NOT enumerated here: they are informational
- *  display strings, and a newly pinned backend must not make the state event
- *  fail validation. */
-export function isEmbeddedLLMInstallProgressData(d: unknown): d is EmbeddedLLMInstallProgressData {
-  if (!isObj(d)) return false
-  if (typeof d.component !== 'string' || !VALID_EMBEDDED_LLM_COMPONENTS.has(d.component)) return false
-  if (typeof d.stage !== 'string' || !VALID_EMBEDDED_LLM_STAGES.has(d.stage)) return false
-  return typeof d.bytes_done === 'number' && typeof d.bytes_total === 'number'
-}
-
-/** Guard for an `embedded_llm:state` payload. Every field is always present in
- *  the backend DTO (no omitempty), so a payload missing one of them is not a
- *  state event this UI knows how to render. */
-export function isEmbeddedLLMStateData(d: unknown): d is EmbeddedLLMStateData {
-  if (!isObj(d)) return false
-  if (typeof d.installed !== 'boolean') return false
-  if (typeof d.loading !== 'boolean') return false
-  if (typeof d.loaded !== 'boolean') return false
-  if (typeof d.packing !== 'string') return false
-  if (typeof d.backend !== 'string') return false
-  if (typeof d.port !== 'number') return false
-  if (typeof d.context_size !== 'number') return false
-  if (typeof d.auto_unload_minutes !== 'number') return false
-  if (typeof d.error !== 'string') return false
-  return typeof d.install_error === 'string'
-}
-
-/** Guard for an `embedded_llm:notice` payload. `kind` is deliberately NOT
- *  enumerated: it is core's closed finding vocabulary, but a new finding kind
- *  must not make the event fail validation before the vocabulary reaches this
- *  file — the message renders fine on its own. */
-export function isEmbeddedLLMNoticeData(d: unknown): d is EmbeddedLLMNoticeData {
-  if (!isObj(d)) return false
-  if (typeof d.kind !== 'string') return false
-  if (typeof d.message !== 'string') return false
-  if (typeof d.free_device_mib !== 'number') return false
-  return typeof d.expected_device_mib === 'number'
-}
 
 /** The four shared subscription-auth payload states. */
 const SUBSCRIPTION_AUTH_EVENT_STATES: ReadonlySet<string> = new Set([

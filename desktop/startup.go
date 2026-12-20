@@ -447,9 +447,6 @@ func (a *App) Startup(ctx context.Context) {
 	})
 	a.frontendAPI().Lifecycle().SetVectorIndexEnabledHook(vectorLauncher.ApplyEnabledChange)
 
-	// ── Embedded local model: restore only (see backend initEmbeddedLLM) ──
-	backend.InitEmbeddedLLM(a.frontendAPI(), log)
-
 	// ── Subscription auth: keychain restore only, no network I/O ──
 	backend.InitChatGPTAuth(a.frontendAPI(), log)
 	backend.InitKimiAuth(a.frontendAPI(), log)
@@ -574,11 +571,6 @@ func (a *App) Shutdown(ctx context.Context) {
 	// Linux and clobber the correct persisted geometry.
 	a.persistWindowBoundsAtShutdown(a.log())
 	shutdownStep("saveWindowBounds")
-
-	// Release the model's RAM/VRAM early, while the rest of the teardown is
-	// still working (see stopEmbeddedLLM).
-	a.stopEmbeddedLLM(ctx)
-	shutdownStep("stopEmbeddedLLM")
 
 	// Close the sidecar before the judge drain/store close so connected tabs
 	// see their stream end cleanly (see stopWebAccess).

@@ -45,8 +45,8 @@ import { WorktreePreparingIndicator } from './WorktreePreparingIndicator'
  *
  * The whole picker/display is a first-class surface: it renders regardless
  * of the master experimental switch (`experimental.enabled` — which gates
- * the E2S execution mode, the embedded model's frontend surfaces, and the
- * Session Statistics settings block, none of them this control). Only the
+ * the E2S execution mode, the web-access sidecar and the Session Statistics
+ * settings block, none of them this control). Only the
  * ordinary visibility conditions below apply.
  *
  * Hidden entirely in CHAT (No Project) mode and while no project is active.

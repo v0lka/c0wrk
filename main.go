@@ -313,9 +313,9 @@ func mainImpl() int {
 		Menu: desktop.ApplicationMenu(app),
 		// Single instance (issue #98, ADR-075): a LaunchServices-triggered
 		// second open must relay to THIS instance and exit, never boot a
-		// full second app over the same SQLite DB, embedded-LLM supervisor
-		// and watchers. The relay focuses the existing window; the
-		// notification's session routing is not recoverable on this path.
+		// full second app over the same SQLite DB and watchers. The relay
+		// focuses the existing window; the notification's session routing is
+		// not recoverable on this path.
 		SingleInstanceLock: desktop.SingleInstanceOptions(app),
 		OnStartup:          app.Startup,
 		OnDomReady:         app.DomReady,

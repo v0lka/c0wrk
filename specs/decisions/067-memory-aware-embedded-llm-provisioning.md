@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — supersedes **D6** (the hard 16 GiB RAM floor) and **D10** (the RAM-tiered context, "never `-c 0`") of [ADR-066](./066-embedded-llm-runtime.md), and the *"and whenever memory is short"* clause of its **D2** (backend-driven packing). ADR-066 itself stays `Accepted`: every other recorded decision in it — D1 (Metal not MLX), D3 (artifacts outside `tools/`), D4 (hybrid provider representation), D5 (unload = stop the process), D7 (no reasoning-effort knob of its own), D8 (profile hint only), D9 (the full Windows backend matrix), D11 (the pinned fork, no auto-update), D12 (the Web UI off) and D13 (the unconditional readiness guarantee) — stands unchanged. Per [META.md](../META.md) an accepted ADR is immutable, so the superseded decisions are named here rather than edited in place, and D2's backend→packing table remains in force with only its memory clause replaced.
+Superseded by [163](./163-embedded-llm-removed.md)
 
 ## Context
 

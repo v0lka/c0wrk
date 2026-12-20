@@ -67,13 +67,11 @@ func (f *FrontendAPI) GetAnswerPresentation(sessionID string) AnswerPresentation
 // one synchronous generation pass for the addressed final answer (its
 // persisted answer row), atomically replacing the answer's row and emitting
 // the session-scoped "answer_presentation" event. It obeys the effective
-// feature gate and the embedded-model readiness discipline (the gate runs
-// BEFORE the request budget, ADR-066 D13 — a cold load is never charged to
-// the call).
+// feature gate (experimental.enabled ∧ answer_presentation.enabled,
+// ADR-154 D6), checked fail-fast before any store read or generation call.
 func (f *FrontendAPI) GenerateAnswerPresentation(sessionID, answerID string) (*AnswerPresentationResponse, error) {
-	// Fail fast on the disabled feature BEFORE the embedded warm-up: the
-	// interactive gate may spend minutes on a cold load, and a disabled
-	// refusal after that wait is the worst possible ordering.
+	// Fail fast on the disabled feature before any work: a disabled refusal
+	// must cost neither an answer lookup nor a generation call.
 	f.configMu.RLock()
 	gate := AnswerPresentationEnabled(f.config)
 	f.configMu.RUnlock()
@@ -83,12 +81,6 @@ func (f *FrontendAPI) GenerateAnswerPresentation(sessionID, answerID string) (*A
 
 	if f.app == nil || f.app.Manager() == nil {
 		return nil, errors.New("session manager not initialized")
-	}
-
-	// The embedded model must be resident BEFORE this request's budget
-	// starts (the OptimizePrompt discipline); no-op for other providers.
-	if err := f.serviceEmbeddedGateInteractive(f.ctx(), config.ServiceModelAnswerPresent); err != nil {
-		return nil, err
 	}
 
 	rec, err := f.app.Manager().GenerateAnswerPresentationForAnswer(f.ctx(), sessionID, answerID)

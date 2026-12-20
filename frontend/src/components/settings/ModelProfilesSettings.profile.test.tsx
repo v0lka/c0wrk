@@ -5,8 +5,8 @@ import { createRoot, type Root } from 'react-dom/client'
 
 // Mock the API layer: the component must not touch real Wails bindings.
 // updateExperimentalFeatures toggles the experimental-features switch, whose
-// gated features are the E2S execution mode, the embedded model's frontend
-// surfaces and the Session Statistics block — Model Profiles graduated out
+// gated features are the E2S execution mode, the web-access sidecar and the
+// Session Statistics block — Model Profiles graduated out
 // of that gate (ADR-044), so the profile UI must never call it (UX invariant:
 // neither switching a profile nor the master profile toggle touches the gate).
 const getModelProfilesMock = vi.fn()

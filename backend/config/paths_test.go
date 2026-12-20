@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/v0lka/c0wrk/core/embeddedllm"
 	"github.com/v0lka/c0wrk/internal/sysproc"
 )
 
@@ -441,82 +440,6 @@ func TestValidateWithinSessionWorkspace(t *testing.T) {
 func TestDefaultAgentDirMirrorsSysproc(t *testing.T) {
 	if sysproc.DefaultAgentDirName != DefaultAgentDir {
 		t.Errorf("sysproc.DefaultAgentDirName = %q, want DefaultAgentDir %q", sysproc.DefaultAgentDirName, DefaultAgentDir)
-	}
-}
-
-// TestEmbeddedLLMDirs pins the embedded-LLM storage roots to the documented
-// shape (~/.c0wrk/runtimes, ~/.c0wrk/models/bonsai-2-27b and the mtplx pack
-// root ~/.c0wrk/models/bonsai-2-27b-mlx) and, more importantly, to the
-// agent-isolation invariant: none of the roots may live under ToolsBinDir,
-// which Manager.PrependToPATH() exposes to the agent's bash_exec (ADR-066 D3,
-// ASI05). Both engine families' runtimes share the RuntimesDir root (their
-// per-engine subdirectories live under it), and the weights of either family
-// must stay inside a dedicated subdirectory of ModelsDir so removing them can
-// never touch the flat embedding-model files.
-func TestEmbeddedLLMDirs(t *testing.T) {
-	agentDir := t.TempDir()
-	if got, want := RuntimesDir(agentDir), filepath.Join(agentDir, "runtimes"); got != want {
-		t.Errorf("RuntimesDir: got %q, want %q", got, want)
-	}
-	if got, want := EmbeddedModelDir(agentDir),
-		filepath.Join(agentDir, "models", "bonsai-2-27b"); got != want {
-		t.Errorf("EmbeddedModelDir: got %q, want %q", got, want)
-	}
-	if got, want := EmbeddedMLXModelDir(agentDir),
-		filepath.Join(agentDir, "models", "bonsai-2-27b-mlx"); got != want {
-		t.Errorf("EmbeddedMLXModelDir: got %q, want %q", got, want)
-	}
-
-	toolsBin := ToolsBinDir(agentDir)
-	for name, dir := range map[string]string{
-		"RuntimesDir":         RuntimesDir(agentDir),
-		"EmbeddedModelDir":    EmbeddedModelDir(agentDir),
-		"EmbeddedMLXModelDir": EmbeddedMLXModelDir(agentDir),
-	} {
-		if within, err := IsWithinPath(toolsBin, dir); err != nil {
-			t.Errorf("%s: containment check against the agent PATH failed: %v", name, err)
-		} else if within {
-			t.Errorf("%s = %q is inside the agent PATH %q — the inference runtime "+
-				"would become agent-invokable", name, dir, toolsBin)
-		}
-		if within, err := IsWithinPath(ToolsDir(agentDir), dir); err != nil {
-			t.Errorf("%s: containment check against the tools dir failed: %v", name, err)
-		} else if within {
-			t.Errorf("%s = %q is inside the managed-tools tree %q", name, dir, ToolsDir(agentDir))
-		}
-	}
-
-	// The weights live in a dedicated subdirectory of the models root, never at
-	// its top level — for BOTH engine families, so a scoped removal can never
-	// touch the flat embedding-model files sharing the models root.
-	for name, dir := range map[string]string{
-		"EmbeddedModelDir":    EmbeddedModelDir(agentDir),
-		"EmbeddedMLXModelDir": EmbeddedMLXModelDir(agentDir),
-	} {
-		if within, err := IsWithinPath(ModelsDir(agentDir), dir); err != nil {
-			t.Errorf("%s containment: %v", name, err)
-		} else if !within {
-			t.Errorf("%s = %q is not inside ModelsDir %q", name, dir, ModelsDir(agentDir))
-		}
-		if dir == ModelsDir(agentDir) {
-			t.Errorf("%s equals ModelsDir; removing the embedded model would delete the embedding model", name)
-		}
-	}
-}
-
-// TestEmbeddedAutoUnloadDefaultMirrorsCore pins the auto-unload default that
-// core/embeddedllm hands to the config sink on install. core cannot import
-// this package (backend/config sits above core and already imports core
-// packages, so an import back would cycle), so the value is declared on both
-// sides of the boundary — the same situation TestDefaultAgentDirMirrorsSysproc
-// covers for internal/sysproc.
-func TestEmbeddedAutoUnloadDefaultMirrorsCore(t *testing.T) {
-	if embeddedllm.DefaultAutoUnloadMinutes != EmbeddedLLMDefaultAutoUnloadMinutes {
-		t.Errorf("embeddedllm.DefaultAutoUnloadMinutes = %d, want EmbeddedLLMDefaultAutoUnloadMinutes %d",
-			embeddedllm.DefaultAutoUnloadMinutes, EmbeddedLLMDefaultAutoUnloadMinutes)
-	}
-	if !embeddedllm.DefaultAutoUnloadEnabled {
-		t.Error("embeddedllm.DefaultAutoUnloadEnabled = false, want the documented default true")
 	}
 }
 

@@ -101,7 +101,6 @@ Also owns domain services:
 - `core/version/` — build-time metadata (Version, GitCommit) injected via linker flags
 - `core/cli/` — command-line argument parsing (raw argv → a `Request`); fail-closed and pure (standard library + `core/version` only)
 - `core/prompts/` — the embedded (`go:embed`) markdown prompt templates the prose above refers to
-- `core/embeddedllm/` — embedded local-model provisioning and supervision: pinned runtime and weights, hardware-aware launch planning, loopback OpenAI-compatible server
 - `fl1nt/llmbudget` (descended from `core/llmbudget` — the [ADR-141](../decisions/141-fl1nt-extraction.md) descend set) — adaptive per-model LLM request budgets learned from live traffic
 - `fl1nt/llmtls` (descended from `core/llmtls` — the same set) — per-provider TLS verification overrides (certificate pinning) for self-signed LLM endpoints ([../domains/networking.md](../domains/networking.md))
 - `core/gittrust/` — the process-wide registry of user-trusted git repository roots the hardened spawn layer consults

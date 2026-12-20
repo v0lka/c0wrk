@@ -106,7 +106,6 @@ Resolver choice is load-bearing (`llm-providers.md` owns the full table): `Route
 | Update check | `NewCheckerWithProxy` → `securehttp.SecureHTTPClient` | yes | — | yes |
 | Update download | `proxy.BuildClient` → `NewDownloader` → `securehttp` | yes | — | yes |
 | Tool-manager archive downloads | `NewManager` default 5-minute client → `securehttp.SecureHTTPClient` | not routed | — | yes |
-| Embedded-LLM artifact downloads | default transfer client | not routed | — | — |
 
 ## Invariants
 

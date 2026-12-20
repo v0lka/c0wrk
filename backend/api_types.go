@@ -57,8 +57,9 @@ type SidebarPackSettingsResponse struct {
 }
 
 // ExperimentalSettingsResponse exposes the all-or-nothing experimental master
-// switch (ADR-068); Model Profiles carries its own toggle
-// (model_profiles.enabled) and is not gated by it.
+// switch — E2S, the web-access sidecar and the General-tab Session Statistics
+// block (ADR-163); Model Profiles carries its own toggle
+// (model_profiles.enabled) and is not gated by it (ADR-044).
 type ExperimentalSettingsResponse struct {
 	Enabled bool `json:"enabled"`
 }

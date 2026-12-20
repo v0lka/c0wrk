@@ -407,7 +407,7 @@ func TestWaitForGpuRelaunchHandover(t *testing.T) {
 // nonsense value resolves to the built-in cumulative default. The
 // GPU-relaunch handover waits exactly this long (plus margin) for the
 // predecessor — sized against anything shorter, a legitimate slow teardown
-// (the ~46 s embedded-LLM stop) would outlast the wait and lose the
+// (tens of seconds) would outlast the wait and lose the
 // replacement window (review finding #155.1). The deadline mapping itself is
 // pinned in core/shutdown; here only the handover-budget wiring over the
 // shutdown deadline is verified.

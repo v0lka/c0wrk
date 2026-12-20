@@ -156,10 +156,9 @@ func TestModelRequestTimeout_OmitEmpty(t *testing.T) {
 }
 
 // The per-provider timeout_class override accepts exactly the enum —
-// "local" | "remote" | unset. The reserved "embedded" class is deliberately
-// NOT configurable (that provider's envelope is fixed by its backend-owned
-// identity), and an unknown value must be rejected rather than silently
-// inferred.
+// "local" | "remote" | unset. The retired "embedded" class left the SDK with
+// the local-model subsystem (ADR-163) and is rejected like any unknown value
+// rather than silently inferred.
 func TestProviderTimeoutClass_Validation(t *testing.T) {
 	for _, tt := range []struct {
 		value   string
@@ -243,12 +242,10 @@ func TestProviderTimeoutClass_RoundTrip(t *testing.T) {
 	}
 }
 
-// The reserved `embedded` provider is backend-owned: its timeout class is fixed
-// by its identity, so validate() rejects a hand-written timeout_class on it —
-// Classify would otherwise honor the override and cap the local model at the
-// remote 600 s ceiling. The generated record carries no class, so normal
-// operation is unaffected.
-func TestProviderTimeoutClass_EmbeddedIsNotConfigurable(t *testing.T) {
+// timeout_class is a closed enum on EVERY provider: the retired
+// fixed-by-identity `embedded` class is no more a legal override than a typo,
+// so validate() rejects it wherever it is written.
+func TestProviderTimeoutClass_ClosedEnum(t *testing.T) {
 	if !ValidTimeoutClass("") || !ValidTimeoutClass("local") || !ValidTimeoutClass("remote") {
 		t.Fatal("ValidTimeoutClass rejected a legal value")
 	}
@@ -257,24 +254,18 @@ func TestProviderTimeoutClass_EmbeddedIsNotConfigurable(t *testing.T) {
 	}
 
 	cfg := minimalValidConfig()
-	cfg.EmbeddedLLM = installedEmbeddedState()
-	cfg.SyncEmbeddedLLMProvider(0) // generate the backend-owned record
-
-	entry, ok := cfg.LLM.OpenAICompatible[EmbeddedLLMProviderName]
-	if !ok {
-		t.Fatal("the embedded provider record was not generated")
-	}
-	if entry.TimeoutClass != "" {
-		t.Fatalf("generated embedded timeout_class = %q, want empty", entry.TimeoutClass)
+	cfg.LLM.OpenAICompatible = map[string]OpenAICompatibleConfig{
+		"selfhosted": {BaseURL: "http://127.0.0.1:1234/v1", APIKey: "k", Models: []string{"qwen3"}},
 	}
 	if err := validate(cfg); err != nil {
-		t.Fatalf("validate rejected the generated config: %v", err)
+		t.Fatalf("validate rejected the baseline config: %v", err)
 	}
 
-	// A hand-written class on the backend-owned provider must be rejected.
-	entry.TimeoutClass = "remote"
-	cfg.LLM.OpenAICompatible[EmbeddedLLMProviderName] = entry
+	// A class outside the enum must be rejected on an ordinary provider.
+	entry := cfg.LLM.OpenAICompatible["selfhosted"]
+	entry.TimeoutClass = "embedded"
+	cfg.LLM.OpenAICompatible["selfhosted"] = entry
 	if err := validate(cfg); err == nil {
-		t.Fatal("validate accepted a timeout_class on the backend-owned embedded provider")
+		t.Fatal("validate accepted timeout_class \"embedded\" on an ordinary provider")
 	}
 }

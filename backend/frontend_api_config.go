@@ -402,14 +402,6 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		candidate.ServiceModels = cleaned
 	}
 
-	// The `embedded` provider record is BACKEND-OWNED: a request carrying
-	// openai_compatible REPLACES the whole map, so a draft that never saw the
-	// generated entry would silently delete the local model — re-inject it
-	// (or drop it after uninstall) after the candidate is built, before
-	// validation (specs/domains/embedded-llm.md). contextWindow is 0: no
-	// probe/network here, so any llm.models override stays as install wrote it.
-	candidate.SyncEmbeddedProvider(f.config.EmbeddedLLM, 0)
-
 	// A first-run config has no default until setup finishes; once one
 	// exists, every candidate must still resolve. Validate before committing
 	// so a dangling replacement cannot change any state.
@@ -457,7 +449,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 				name, config.MaxAutoRetrySeconds(), oc.AutoRetrySeconds)
 		}
 		// The shared validator applies the full timeout_class rule (enum plus
-		// the reserved-name guard on `embedded`) — the one gate Load and this
+		// its provider-name constraints) — the one gate Load and this
 		// boundary share, since Save does not run validate
 		// (specs/decisions/071-adaptive-llm-request-budgets.md D3).
 		if err := config.ValidateProviderTimeoutClass(name, oc.TimeoutClass); err != nil {
@@ -1404,14 +1396,12 @@ func normalizeModelProfilesModelToken(s string) string {
 }
 
 // modelProfilesSuggestAliasIDs maps a model whose shipping name shares no
-// token with its architecture to the predefined profile slug that fits it:
-// the embedded "Bonsai 2 27B" (a Qwen3.8-27B rebrand) → "bonsai.2-27b",
-// keyed off config.EmbeddedLLMModelName so a rename moves the key; identity
-// outranks containment. A HINT only — nothing is auto-applied.
-// See specs/domains/model-profiles.md.
-var modelProfilesSuggestAliasIDs = map[string]string{
-	normalizeModelProfilesModelToken(config.EmbeddedLLMModelName): "bonsai.2-27b",
-}
+// token with its architecture to the predefined profile slug that fits it,
+// keyed by the normalized shipping name so a rename moves the key; identity
+// outranks containment. Entries are added when a rebranded model needs one
+// (the extension point in specs/domains/model-profiles.md). A HINT only —
+// nothing is auto-applied.
+var modelProfilesSuggestAliasIDs = map[string]string{}
 
 // suggestModelProfileID returns the predefined profile whose slug best
 // matches the default model name (containment on normalized tokens, longest

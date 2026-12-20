@@ -12,7 +12,6 @@ import { ContextFillStatus } from "./ContextFillStatus";
 import { CompactContextButton } from "./CompactContextButton";
 import { GoalStatusIndicator } from "./GoalStatusIndicator";
 import { ProcessMemoryStatus } from "./ProcessMemoryStatus";
-import { EmbeddedModelStatus } from "./EmbeddedModelStatus";
 import { useIndexingSettings } from "@/hooks/useIndexingSettings";
 
 function Sep() {
@@ -90,12 +89,6 @@ export function StatusBar() {
           <IndexingStatus />
         </>
       )}
-
-      {/* Embedded local model (download progress / weight load / residency).
-          Process-wide like the memory indicator, so it is NOT gated on
-          isNoProject. The component owns its leading separator and renders
-          nothing at all — separator included — unless it has something to say. */}
-      <EmbeddedModelStatus />
 
       {/* Live process memory (RSS) — always visible including
           No Project mode (memory usage is process-wide, not per-project).

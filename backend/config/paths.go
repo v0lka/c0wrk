@@ -359,27 +359,6 @@ func ModelsDir(agentDir string) string {
 	return filepath.Join(agentDir, "models")
 }
 
-// RuntimesDir returns the embedded-LLM inference-runtime root; deliberately
-// a sibling of ToolsDir, never a child — <toolsDir>/bin goes on the agent's
-// PATH and the inference runtime must not become agent-invokable (ADR-066
-// D3, ASI05).
-func RuntimesDir(agentDir string) string {
-	return filepath.Join(agentDir, core.EmbeddedRuntimesRelativePath)
-}
-
-// EmbeddedModelDir returns the embedded-LLM GGUF weights dir, a dedicated
-// subdirectory of ModelsDir so removing the embedded model never touches the
-// flat embedding-model files resolved by desktop/startup.go.
-func EmbeddedModelDir(agentDir string) string {
-	return filepath.Join(agentDir, core.EmbeddedModelRelativePath)
-}
-
-// EmbeddedMLXModelDir returns the mtplx engine's pinned MLX weight-pack
-// root, separate from the llama GGUF root so scoped removals stay scoped.
-func EmbeddedMLXModelDir(agentDir string) string {
-	return filepath.Join(agentDir, core.EmbeddedMLXModelRelativePath)
-}
-
 // ToolsDir returns the managed external tools directory (~/.c0wrk/tools/).
 func ToolsDir(agentDir string) string {
 	return filepath.Join(agentDir, "tools")

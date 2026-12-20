@@ -413,43 +413,21 @@ func PreloadProjectsAndSessions(projectMgr *project.Manager, sessStore *session.
 	return preloadProjectsAndSessions(projectMgr, sessStore, log, emit)
 }
 
-// initEmbeddedLLM restores the embedded local-model state: a manifest.json
-// read plus one embedded_llm:state event — no download, no network, no probe,
-// no model load (startup stays offline-first and never blocks on weights; see
-// specs/domains/embedded-llm.md). One stat + one small JSON read, far below
-// the phase budget — hence inline in Phase 5, complete before the first
-// GetEmbeddedLLMStatus.
-func initEmbeddedLLM(f *FrontendAPI, log *slog.Logger) {
-	if f == nil {
-		return
-	}
-	startTime := time.Now()
-	f.Lifecycle().InitEmbeddedLLM()
-	log.Info("startup phase complete", "phase", "embedded_llm",
-		"elapsed_ms", time.Since(startTime).Milliseconds())
-}
-
-// InitEmbeddedLLM forwards to initEmbeddedLLM for the desktop startup
-// adapter.
-func InitEmbeddedLLM(f *FrontendAPI, log *slog.Logger) {
-	initEmbeddedLLM(f, log)
-}
-
 // initChatGPTAuth constructs the ChatGPT subscription-auth token manager and
 // restores keychain credentials (see specs/domains/llm-providers.md, ChatGPT
-// Subscription Auth). Mirrors initEmbeddedLLM in doing no network I/O and no
-// browser flow — a failed construction records the actionable error and
-// leaves the app usable on api_key auth.
+// Subscription Auth). It does no network I/O and no browser flow — a failed
+// construction records the actionable error and leaves the app usable on
+// api_key auth.
 //
-// UNLIKE initEmbeddedLLM, the restore runs on a BACKGROUND goroutine: the OS
-// keychain read is not provably bounded (a locked Linux login collection
-// unlocks with an interactive prompt, no timeout), so a synchronous restore
-// could hold backend readiness hostage for an api_key-only user. The auth
-// surface tolerates the gap by design (status RPC answers the signed-out
-// zero state; mutating RPCs refuse transiently; the late restore publishes
-// itself like an interactive sign-in). Nothing can cancel a native keyring
-// call, so on shutdown the context checks inside InitChatGPTAuth DISCARD the
-// result — a late restore never races the teardown.
+// The restore runs on a BACKGROUND goroutine: the OS keychain read is not
+// provably bounded (a locked Linux login collection unlocks with an
+// interactive prompt, no timeout), so a synchronous restore could hold
+// backend readiness hostage for an api_key-only user. The auth surface
+// tolerates the gap by design (status RPC answers the signed-out zero
+// state; mutating RPCs refuse transiently; the late restore publishes itself
+// like an interactive sign-in). Nothing can cancel a native keyring call, so
+// on shutdown the context checks inside InitChatGPTAuth DISCARD the result —
+// a late restore never races the teardown.
 func initChatGPTAuth(f *FrontendAPI, log *slog.Logger) {
 	if f == nil {
 		return

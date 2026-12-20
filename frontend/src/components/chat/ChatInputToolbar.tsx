@@ -60,12 +60,10 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
 
   // Budget selector is only meaningful when goal mode is enabled.
   const goalEnabled = useInputModeStore((s) => s.goalEnabled)
-  // The optimize call has no client-side timeout — the pending tooltip explains
-  // a long wait only when it really is a cold embedded-model load. `null` is the
-  // honest argument: OptimizePrompt takes no model, so the RPC runs on the
-  // CONFIGURED DEFAULT, never on the per-message `selectedModel` override the
-  // toolbar's model combobox picks (see useServiceCallTitle).
-  const serviceCallTitle = useServiceCallTitle(null)
+  // The optimize call has no client-side timeout; the pending tooltip says so.
+  // The title rule itself is shared with the commit-message button
+  // (see useServiceCallTitle).
+  const serviceCallTitle = useServiceCallTitle()
 
   // Goal mode is unavailable while the Model Profiles profile's essential-tools
   // variant is active: the narrowing is applied only to the non-goal Conductor
