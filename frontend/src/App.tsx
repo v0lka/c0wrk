@@ -460,10 +460,13 @@ function App() {
 
 function NativeDialogNotice() {
   const busy = useNativeDialogBusy()
-  if (!busy) return null
   return (
-    <div role="status" className="pointer-events-none fixed top-4 left-1/2 z-[100] -translate-x-1/2 rounded-md border bg-popover px-4 py-2 text-sm text-popover-foreground shadow-md">
-      Another file operation is in progress. Try again when it finishes.
+    <div role="status" aria-live="polite">
+      {busy && (
+        <div className="pointer-events-none fixed top-4 left-1/2 z-[100] -translate-x-1/2 rounded-md border bg-popover px-4 py-2 text-sm text-popover-foreground shadow-md">
+          Another file operation is in progress. Try again when it finishes.
+        </div>
+      )}
     </div>
   )
 }
