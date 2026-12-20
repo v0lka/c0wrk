@@ -639,10 +639,9 @@ func TestE2SConfigExperimentalGate(t *testing.T) {
 // TestToBuilderConfig_ServiceModelsExperimentalGate pins the fail-closed gate
 // for the experimental llm.service_models section (ADR-131): with the gate off
 // the adapter maps it to nil — every pin consumer (session router overrides,
-// the judge/router/reflector overrides, the embedded readiness gates'
-// ServiceModelPin advisory) resolves nothing and every one-shot call falls
-// back to the session default — while the persisted section itself stays
-// untouched, so flipping the switch back restores the pins at the next
+// the judge/router/reflector overrides) resolves nothing and every one-shot
+// call falls back to the session default — while the persisted section itself
+// stays untouched, so flipping the switch back restores the pins at the next
 // config rebuild.
 func TestToBuilderConfig_ServiceModelsExperimentalGate(t *testing.T) {
 	cfg := &config.Config{}
@@ -959,30 +958,31 @@ func TestToBuilderConfig_ShellExecOverride(t *testing.T) {
 	}
 }
 
-// TestActiveModelProfile_RetiredPredefinedID verifies the metrics-identity
-// path tracks the value path: the retired dashed bonsai id (selected against
-// intermediate development builds before the dotted rename) resolves to the
-// renamed predefined entry — not to the generic fallback — while a custom
-// profile that owns the retired id keeps it (see
-// TestResolveModelProfilesConfig_RetiredPredefinedID for the value path).
-func TestActiveModelProfile_RetiredPredefinedID(t *testing.T) {
+// TestActiveModelProfile_UnownedStoredIDSoftFallback verifies the
+// metrics-identity path tracks the value path: a stored id no catalog entry
+// owns — a retired predefined spelling (the catalog carries no legacy alias
+// table) or any other unknown id — soft-falls back to the generic profile,
+// never to a fabricated or empty identity, while a custom profile that owns
+// the id keeps it (see TestResolveModelProfilesConfig_UnownedIDSoftFallback
+// for the value path).
+func TestActiveModelProfile_UnownedStoredIDSoftFallback(t *testing.T) {
 	catalog := config.PredefinedModelProfiles()
 
-	p := activeModelProfile(config.ModelProfilesPersistConfig{ActiveProfile: "bonsai-2-27b"}, catalog)
-	if p.ID != "bonsai.2-27b" || p.Kind != config.ModelProfileKindPredefined {
-		t.Errorf("retired id resolved to %q (%s), want the predefined bonsai.2-27b entry", p.ID, p.Kind)
+	p := activeModelProfile(config.ModelProfilesPersistConfig{ActiveProfile: "retired-profile-id"}, catalog)
+	if p.ID != config.ModelProfilesGenericProfileID || p.Kind != config.ModelProfileKindPredefined {
+		t.Errorf("unowned id resolved to %q (%s), want the predefined generic entry", p.ID, p.Kind)
 	}
 
 	customCfg := config.ModelProfileConfig{}
-	custom, err := config.NewModelProfile("bonsai-2-27b", "Bonsai 2 27B", config.ModelProfileKindCustom, customCfg)
+	custom, err := config.NewModelProfile("retired-profile-id", "Retired", config.ModelProfileKindCustom, customCfg)
 	if err != nil {
 		t.Fatalf("NewModelProfile: %v", err)
 	}
 	p = activeModelProfile(
-		config.ModelProfilesPersistConfig{ActiveProfile: "bonsai-2-27b"},
+		config.ModelProfilesPersistConfig{ActiveProfile: "retired-profile-id"},
 		append(config.PredefinedModelProfiles(), custom))
-	if p.ID != "bonsai-2-27b" || p.Kind != config.ModelProfileKindCustom {
-		t.Errorf("retired id resolved to %q (%s), want the custom profile that owns the id", p.ID, p.Kind)
+	if p.ID != "retired-profile-id" || p.Kind != config.ModelProfileKindCustom {
+		t.Errorf("unowned id resolved to %q (%s), want the custom profile that owns the id", p.ID, p.Kind)
 	}
 }
 
@@ -1013,7 +1013,7 @@ func TestToBuilderConfig_E2SToolsMapping(t *testing.T) {
 // TestToBuilderConfig_MRTR pins the mcp.mrtr mapping: the master switch
 // resolves the nil-as-true default polarity, and the max_round_trips knob
 // resolves through the shared core/mcpinput figures — both layers must
-// agree by construction (the embeddedllm limits doctrine; see
+// agree by construction (shared constants, never duplicated figures; see
 // specs/decisions/151-mrtr-elicitation-hitl.md). input_timeout is NOT
 // mapped: the desktop host bridge resolves it once at startup (ADR-151
 // decision 3), so a set value in the config is valid but builder-invisible.
@@ -1047,7 +1047,7 @@ func TestToBuilderConfig_MRTR(t *testing.T) {
 // TestToBuilderConfig_Tasks pins the mcp.tasks mapping: the master switch
 // resolves the nil-as-true default polarity, and the timeout resolves
 // through the shared core/mcpinput figures — both layers must agree by
-// construction (the embeddedllm limits doctrine; see
+// construction (shared constants, never duplicated figures; see
 // specs/decisions/152-mcp-tasks.md).
 func TestToBuilderConfig_Tasks(t *testing.T) {
 	// Absent section: enabled (the default posture), resolver default.

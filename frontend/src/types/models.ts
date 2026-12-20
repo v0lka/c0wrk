@@ -849,9 +849,8 @@ export interface ConfigSidebarPackResponse {
 }
 
 /** Experimental-features switch (all-or-nothing). Its gated surfaces are the
- *  E2S execution mode, the embedded local model's frontend surfaces and the
- *  Session Statistics block in Settings; Model Profiles is NOT gated by this
- *  switch. */
+ *  E2S execution mode and the Session Statistics block in Settings; Model
+ *  Profiles is NOT gated by this switch. */
 export interface ConfigExperimentalResponse {
   enabled: boolean
 }

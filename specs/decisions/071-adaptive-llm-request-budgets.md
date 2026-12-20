@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — amended 2026-12-03 by the ADR-141 descend wave (release window №2): the package `core/llmbudget` now lives in fl1nt as `fl1nt/llmbudget` — D12's location clause is superseded, while the wiring, the config keys and the kill-switch stay c0wrk-side; the decision body below keeps its historical paths.
+Accepted — superseded in part by [163](./163-embedded-llm-removed.md) (D3's `embedded` timeout class and D8's `embedded` class constants are void; the `remote` and `local` classes, the learning model, the formula and the kill-switch stand unchanged) — amended 2026-12-03 by the ADR-141 descend wave (release window №2): the package `core/llmbudget` now lives in fl1nt as `fl1nt/llmbudget` — D12's location clause is superseded, while the wiring, the config keys and the kill-switch stay c0wrk-side; the decision body below keeps its historical paths.
 
 > **Historical scope (2026-12-06):** The former SDK attribution in Context, D1, D9, D12, D13′, Consequences, Alternatives and Related is not current ownership or release guidance. Timed usage and error classification are fl1nt primitives, in-flight retries are host routing, and the estimator and transport follow the descend-wave amendment above. Live-traffic-only learning, bounded escalation and the deferral of phase-aware budgets are unchanged by this relocation.
 

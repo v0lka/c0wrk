@@ -13,10 +13,6 @@ import "time"
 // runs sequentially, so the worst case is the SUM of the bounded steps, not
 // the largest one:
 //
-//   - embeddedLLMStopCeiling: stopEmbeddedLLM is bounded at ~46 s when a quit
-//     races an in-flight cold load holding the supervisor gate — a 30 s wait
-//     for the single-instance gate plus the stop's own 15/16 s force budget
-//     (core/embeddedllm) — after which the child is terminated.
 //   - sessionManagerStopBudget: a.app.Shutdown joins the manager's background
 //     goroutines and drains both blackboards under ONE shared budget
 //     (backend/session/manager.go).
@@ -25,20 +21,21 @@ import "time"
 //     cleanup, db/sessionLogger close); the slack covers their sum on slow
 //     storage.
 const (
-	embeddedLLMStopCeiling   = 30*time.Second + 16*time.Second
 	sessionManagerStopBudget = 10 * time.Second
 	teardownSlack            = 10 * time.Second
 )
 
+// cumulativeTeardownCeiling is the cumulative worst case of the sequential
+// bounded teardown steps (above): the session-manager stop budget plus the
+// slack for the remaining fast steps.
+const cumulativeTeardownCeiling = sessionManagerStopBudget + teardownSlack
+
 // defaultShutdownHardDeadline bounds the whole Shutdown teardown when
-// shutdown.hardDeadline is unset (0): the cumulative worst case of the
-// sequential teardown steps (above), with the historical 60 s as a floor —
+// shutdown.hardDeadline is unset (0): at least the cumulative worst case of
+// the sequential teardown steps (above), resting on the historical 60 s floor —
 // normal teardown completes in well under a second, so the deadline only
 // fires on a genuinely wedged cancellation path. Sizing it below the
-// cumulative worst case would force-exit a legitimate quit mid-stop, leaving
-// the detached inference server running — exactly what the deadline prevents.
-const cumulativeTeardownCeiling = embeddedLLMStopCeiling + sessionManagerStopBudget + teardownSlack
-
+// cumulative worst case would force-exit a legitimate quit mid-stop.
 var defaultShutdownHardDeadline = max(cumulativeTeardownCeiling, 60*time.Second)
 
 // EffectiveShutdownDeadline maps the configured shutdown.hardDeadline

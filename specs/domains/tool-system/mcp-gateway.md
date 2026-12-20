@@ -14,7 +14,7 @@ c0wrk wires fl1nt's MCP (Model Context Protocol) gateway into the orchestration 
 - `backend/config/mcp_timeout.go` — `timeout` / `call_timeout` parsing, fallback resolution and the load-warning channel
 - `backend/config/mcp_mrtr.go` — the `mcp.mrtr` validation and resolvers: load fail-soft (warn + reset), the fail-closed Save gate, and the shared `core/mcpinput` bounds
 - `backend/config/mcp_tasks.go` — the `mcp.tasks` validation and resolver (the `mcp_mrtr.go` twin): load fail-soft, the fail-closed Save gate, the same shared bounds
-- `core/mcpinput/limits.go` — the numeric bounds shared across the layer boundary (the embeddedllm limits doctrine): MRTR elicitation (15m / 3 round-trips, [1s, 24h] / [1, 10] — the 10 mirroring fl1nt's clamp) and the task channel (30m default, [1m, 24h])
+- `core/mcpinput/limits.go` — the numeric bounds shared across the layer boundary (the shared-ceiling doctrine): MRTR elicitation (15m / 3 round-trips, [1s, 24h] / [1, 10] — the 10 mirroring fl1nt's clamp) and the task channel (30m default, [1m, 24h])
 - `desktop/startup_phases.go` — `buildMCPInputCallback`: the mcp_input bridge (the ask-user callback shape, host-bound `input_timeout`)
 - `desktop/event_handlers.go` — `handleMCPInputResponse`: the answer path (delete-before-deliver, hitlwire validation, `hitl_resolved` convergence)
 - `core/orchestrator_mcp_prepare.go` — synchronous durable intent preparation before send/resume execution

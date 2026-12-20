@@ -146,7 +146,7 @@ func TestOpenCodeGoProviderEntryScope(t *testing.T) {
 		{ProviderType: "anthropic", BaseURL: openCodeGoTestURL},
 		{ProviderType: "openai", BaseURL: "http://opencode.ai" + openCodeGoBasePath},
 	} {
-		entry := providerEntryFromConfig("opencode-go", pc, shared, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{}, llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
+		entry := providerEntryFromConfig("opencode-go", pc, shared, nil, proxy.BypassMatcher{}, llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 		configureOpenCodeGoEntry(&entry, shared, pc.SubscriptionAuth, "session")
 		if entry.HTTPClient != nil {
 			t.Errorf("provider %q at %q should use the existing shared client", pc.ProviderType, pc.BaseURL)
@@ -157,7 +157,7 @@ func TestOpenCodeGoProviderEntryScope(t *testing.T) {
 func TestOpenCodeGoClientPreservesTLSPin(t *testing.T) {
 	shared := buildLLMHTTPClient(nil, 5)
 	pc := BuilderProviderConfig{ProviderType: "openai", BaseURL: openCodeGoTestURL, TLSFingerprint: pinFixture}
-	entry := providerEntryFromConfig("custom", pc, shared, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{}, llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
+	entry := providerEntryFromConfig("custom", pc, shared, nil, proxy.BypassMatcher{}, llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 	configureOpenCodeGoEntry(&entry, shared, pc.SubscriptionAuth, "session")
 	if entry.HTTPClient == nil || entry.HTTPClient.Timeout != shared.Timeout {
 		t.Fatal("Go client lost the existing HTTP timeout")

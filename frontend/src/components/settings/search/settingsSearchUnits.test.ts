@@ -107,8 +107,8 @@ describe('corpus gates through searchUnits', () => {
   })
 
   it('hides every experimental-gated unit while the master switch is off', () => {
-    // Session Statistics, Web Access, Embedded LLM and Service models ride
-    // the experimental gate in the modal; the search must not offer them.
+    // Session Statistics, Web Access and Service models ride the experimental
+    // gate in the modal; the search must not offer them.
     const matched = searchUnits('', SETTINGS_SEARCH_UNITS, EXPERIMENTAL_OFF)
     expect(matched.size).toBe(SETTINGS_SEARCH_UNITS.length - gated.length)
     for (const unit of gated) {

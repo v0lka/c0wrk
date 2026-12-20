@@ -107,13 +107,19 @@ func (m *Manager) requeueLiveMessages(session *Session, joined string) bool {
 // the drained leftovers; nil for any other action). Terminal events MUST be
 // emitted AFTER this call: consumers reacting to task_complete/session_paused
 // treat the session as free, so they must already observe active == false.
+//
+// It does NOT release the goroutine's join handle: the task goroutine is
+// still running its completion epilogue (agent metrics, prompt suggestions,
+// the completion-persistence check and the stale-task sweep — all store
+// lookups) when the session flips idle, and Shutdown joins that tail through
+// session.done before the stores may close. The handle dies with the
+// goroutine (releaseTaskGoroutine), not with the flip.
 func (m *Manager) deactivateSessionTask(session *Session, action liveAction) []string {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 
 	session.active = false
 	session.cancel = nil
-	session.done = nil
 	session.pausing = false
 	session.stopRequestedAt = time.Time{}
 	forceTerminated := session.forceTerminated
@@ -135,6 +141,23 @@ func (m *Manager) deactivateSessionTask(session *Session, action liveAction) []s
 		session.orchestrator.DiscardLiveUserMessages()
 	}
 	return nil
+}
+
+// releaseTaskGoroutine is the task goroutine's exit hook (its LAST defer): it
+// closes doneCh — the signal Shutdown, CancelTask, DeleteSession and
+// ArchiveSession join on — and clears session.done, but only while that field
+// still points at THIS goroutine's channel: a follow-up task the epilogue
+// launched (finishLiveLeftover) has already installed its own handle, which
+// must survive. Paired with deactivateSessionTask, which deliberately leaves
+// the handle in place: done means "a task goroutine is live", not "the
+// session is active".
+func releaseTaskGoroutine(session *Session, doneCh chan struct{}) {
+	session.mu.Lock()
+	if session.done == doneCh {
+		session.done = nil
+	}
+	session.mu.Unlock()
+	close(doneCh)
 }
 
 // loadWorkDirectories fetches project-scoped then session-scoped auxiliary work
@@ -847,7 +870,7 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 		// resumable (the next resume delivers them).
 		action := liveActionNone
 		finished := false
-		defer close(doneCh)
+		defer func() { releaseTaskGoroutine(session, doneCh) }()
 		defer func() {
 			if finished {
 				return
@@ -1588,7 +1611,7 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 	go func() {
 		action := liveActionNone
 		finished := false
-		defer close(resumeDoneCh)
+		defer func() { releaseTaskGoroutine(session, resumeDoneCh) }()
 		defer func() {
 			if finished {
 				return
@@ -2989,9 +3012,7 @@ type BlackboardState struct {
 // tracked background goroutine derived from the manager's shutdown context
 // (it writes through the session dump file, so Shutdown must be able to abort
 // it and join before closing that handle). Only a session still carrying its
-// generated placeholder name is renamed, never a presented relaunch. The
-// readiness gate runs BEFORE the service timeout is armed. See
-// specs/domains/embedded-llm.md.
+// generated placeholder name is renamed, never a presented relaunch.
 func (m *Manager) maybeSpawnTitleGeneration(session *Session, id, text string, presented bool, activeSkills []string) {
 	session.mu.Lock()
 	sessionName := session.Name
@@ -3000,7 +3021,6 @@ func (m *Manager) maybeSpawnTitleGeneration(session *Session, id, text string, p
 	titleGen := m.titleGen
 	store := m.sessionStore
 	serviceLLMTimeout := m.serviceLLMTimeout
-	serviceLLMGate := m.serviceLLMGate
 	m.mu.RUnlock()
 	if presented || sessionName != "Session "+safeSessionPrefix(id) || titleGen == nil {
 		return
@@ -3011,19 +3031,6 @@ func (m *Manager) maybeSpawnTitleGeneration(session *Session, id, text string, p
 	// this goroutine before reaching it.
 	dumpFile := session.DumpWriter()
 	m.spawnBackgroundNamed("session-title-generation session="+id, func() {
-		// Readiness BEFORE the budget: the embedded model's cold load is longer
-		// than the service timeout, so arming the timeout first would spend it
-		// on the load and lose the title. BY DESIGN the gate sits outside the
-		// serviceLLMTimeout envelope (ADR-066 D13); nothing user-facing blocks —
-		// the only observable effect is a late (or skipped) auto-name. See
-		// specs/domains/embedded-llm.md.
-		if serviceLLMGate != nil {
-			if err := serviceLLMGate(m.shutdownCtx, string(core.ServiceKindTitle)); err != nil {
-				m.log().Warn("skipping session title generation: the model is not ready",
-					"session", id, "error", err)
-				return
-			}
-		}
 		ctx, cancel := context.WithTimeout(m.shutdownCtx, serviceLLMTimeout)
 		defer cancel()
 		if dumpFile != nil {

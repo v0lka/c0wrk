@@ -92,8 +92,7 @@ func activeModelProfile(persist config.ModelProfilesPersistConfig, catalog []con
 // section when experimental.enabled is on, and nil otherwise. The adapter is
 // the single conversion point, so gating here covers every pin consumer at
 // once: session builds and per-config router rebuilds resolve no overrides
-// (each one-shot call falls back to the session default), and the embedded
-// readiness gates' ServiceModelPin advisory resolves nothing either. The
+// (each one-shot call falls back to the session default). The
 // section itself stays persisted untouched, so flipping the switch back
 // restores the pins on the next config rebuild (UpdateLLMConfig and the
 // experimental toggle both rebuild the session router). See ADR-131.
@@ -494,6 +493,14 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 		},
 		ExpandEnvVars: config.ExpandEnvVars,
 	}
+}
+
+// toBuilderConfigLocked converts the live config for a FrontendAPI path.
+// Callers MUST hold configMu (Lock or RLock); use this instead of calling
+// ToBuilderConfig directly on a FrontendAPI path so the conversion always
+// reads the config under the lock with the fresh model-profile catalog.
+func (f *FrontendAPI) toBuilderConfigLocked() *core.BuilderConfig {
+	return ToBuilderConfig(f.config, f.modelProfilesCatalog())
 }
 
 // capabilityModesToCore converts a config-layer per-capability mode map into

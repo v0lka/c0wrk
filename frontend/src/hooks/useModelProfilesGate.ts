@@ -10,7 +10,7 @@ import { useModelProfilesGateStore } from '@/stores/modelProfilesGateStore'
  * `essential_tools_enabled` sub-toggle) from the shared store and keeps it in sync
  * with the backend's resolved config. This gate is independent of the
  * experimental-features switch, which gates the E2S execution mode, the
- * embedded local model's frontend surfaces and the Session Statistics block.
+ * web-access sidecar and the Session Statistics block.
  * Unlike `useExperimentalFeatures` — whose Settings
  * writes the store directly — this store has NO direct writer, so the backend
  * events are the only way a runtime config change reaches it.

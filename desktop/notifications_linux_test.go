@@ -1103,9 +1103,9 @@ func (b *blockingMatchConn) AddMatchSignal(options ...dbus.MatchOption) error {
 // dial (and the match registration inside it) runs WITHOUT s.mu, so the
 // shutdown path's teardown must complete while a deadline-less dial is parked
 // — the old code held the mutex across the dial and wedged teardown behind
-// it (skipping the embedded-LLM stop). It also pins the companion guarantee:
-// a send whose dial raced the teardown must not publish a post-shutdown
-// connection.
+// it (stalling every shutdown step that follows). It also pins the companion
+// guarantee: a send whose dial raced the teardown must not publish a
+// post-shutdown connection.
 func TestTeardownDuringDialDoesNotWedgeAndDoesNotPublish(t *testing.T) {
 	st := &platformNotificationState{}
 	blk := &blockingMatchConn{

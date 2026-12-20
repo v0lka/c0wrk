@@ -411,12 +411,6 @@ type FrontendAPI struct {
 	lastCheckResult       *updater.Result
 	downloadedArchivePath string
 
-	// Embedded local-model subsystem state: storage layout, the
-	// core/embeddedllm supervisor and installer, the cached manifest
-	// snapshot, the in-flight-install flag. Value field with its own two
-	// mutexes, lazily constructed — see frontend_api_embedded.go.
-	embedded embeddedLLMState
-
 	// Independent subscription-auth states restored by the shared lifecycle.
 	chatgptAuth chatgptAuthState
 	kimiAuth    providerAuthState
@@ -470,33 +464,6 @@ type FrontendAPI struct {
 	// accessor. Test-only seam substituting a fake appBuilder so config/MCP
 	// mutations are verifiable without the real router or gateway.
 	builderOverride appBuilder
-
-	// Embedded-context refresh state. The /props context read-back lands the
-	// corrected llm.models window while Server.Load is on the request path,
-	// where a SYNCHRONOUS router rebuild is forbidden (see
-	// specs/domains/embedded-llm.md); the persist instead schedules
-	// rebuildAfterEmbeddedConfigChange on its own goroutine.
-	// embeddedRefreshScheduled owns the single-flight window and
-	// embeddedRefreshDirty records a change that landed mid-refresh, so the
-	// loop reruns once more and no correction is lost between loads. Both
-	// guarded by embeddedRefreshMu.
-	embeddedRefreshMu        sync.Mutex
-	embeddedRefreshScheduled bool
-	embeddedRefreshDirty     bool
-	embeddedRefreshDispatch  func(func())
-
-	// displayWindowPush, when non-nil (tests), replaces the default
-	// session-manager fan-out of the corrected display context window (the
-	// pushDisplayContextWindow path — see specs/domains/embedded-llm.md).
-	// Production leaves it nil.
-	displayWindowPush func(model string, window int)
-
-	// activeSessionCount reports how many sessions carry live background work
-	// — the agent-idle seam the embedded service gate waits on (see
-	// specs/domains/embedded-llm.md, wired by installServiceLLMGate). Nil
-	// (tests, headless embedding) reads as "no agent is running", keeping the
-	// gate inert.
-	activeSessionCount func() int
 }
 
 // TerminalManager is the interface for the terminal subsystem.
@@ -572,23 +539,6 @@ type FrontendAPIConfig struct {
 // NewFrontendAPI creates a new FrontendAPI with the given configuration.
 func NewFrontendAPI(cfg FrontendAPIConfig) *FrontendAPI {
 	return (&FrontendAPI{}).Lifecycle().Init(cfg)
-}
-
-// installServiceLLMGate routes the session manager's one-shot service LLM
-// requests (session title generation, follow-up prompt suggestions — each
-// threading its own service-model kind) through the embedded readiness gate.
-// Installed unconditionally — the gate costs one config read for providers
-// that are always listening; it is a method because the manager is built
-// inside NewApplication before any FrontendAPI exists, and an unobservable
-// wiring line silently goes missing. See specs/domains/embedded-llm.md.
-func (f *FrontendAPI) installServiceLLMGate() {
-	if f.appCell() == nil {
-		return
-	}
-	if m := f.app.Manager(); m != nil {
-		f.activeSessionCount = func() int { return len(m.ActiveSessions()) }
-		m.SetServiceLLMGate(f.serviceEmbeddedGateBackground)
-	}
 }
 
 // warnIfSeedDirUndiscovered warns at startup when the compiled-in global
@@ -715,8 +665,7 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 	// lock-respecting conversion: the factory runs on Wails call goroutines,
 	// concurrently with Settings saves that mutate f.config's maps IN PLACE
 	// under configMu, so it must convert under the same lock instead of
-	// ranging the live maps unlocked. toBuilderConfigLocked also attaches the
-	// embedded loader seam (inert while nothing is installed).
+	// ranging the live maps unlocked.
 	//
 	// The wiring MUST happen inside this critical section, BEFORE the
 	// seedPublished store below: an early CreateSession between the store and
@@ -821,8 +770,6 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 	} else {
 		f.setCommandBaseDirs(nil)
 	}
-
-	f.installServiceLLMGate()
 
 	// Wire the managed-worktree lifecycle owner into the session manager's
 	// lazy restore: managed sessions fail closed (never fall back to the

@@ -21,7 +21,6 @@ import (
 	"github.com/openai/openai-go/option"
 
 	"github.com/v0lka/c0wrk/core/conductor"
-	"github.com/v0lka/c0wrk/core/embeddedllm"
 	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	coreprompts "github.com/v0lka/c0wrk/core/prompts"
 	"github.com/v0lka/c0wrk/core/reflector"
@@ -119,12 +118,7 @@ type OrchestratorBuilder struct {
 	// because one reads the operator DSL and the other does not.
 	sddCatalog func(workspacePath string) []sdd.Framework
 
-	// embeddedLLM is the builder-level embedded-model seam: the default applied to every
-	// router built without a per-build Loader — the per-session factory has no path to the
-	// supervisor (SetEmbeddedLLM, specs/domains/embedded-llm.md). Guarded by b.mu.
-	embeddedLLM BuilderEmbeddedLLMConfig
-
-	// subscriptionAuth: builder-level subscription-auth seam, same pattern as embeddedLLM
+	// subscriptionAuth: builder-level subscription-auth seam
 	// (SetSubscriptionTokenSource); without it cached routers run signed-out. Guarded by b.mu.
 	subscriptionAuth BuilderSubscriptionAuthConfig
 
@@ -1453,29 +1447,6 @@ func dedupeModelNames(names []string) []string {
 	return result
 }
 
-// SetEmbeddedLLM installs (or, with a zero value, withdraws) the builder-level
-// embedded-model seam applied to every router built without a per-build Loader — the
-// net for per-session routers built where the supervisor is out of scope
-// (specs/domains/embedded-llm.md). It rebuilds nothing: follow with RebuildRouter;
-// per-session routers pick it up at their next build.
-func (b *OrchestratorBuilder) SetEmbeddedLLM(cfg BuilderEmbeddedLLMConfig) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.embeddedLLM = cfg
-}
-
-// embeddedSeam resolves the effective embedded seam for one router build — an
-// explicit per-build Loader wins, else the builder-level default
-// (specs/domains/embedded-llm.md). buildRouter is the single construction point.
-func (b *OrchestratorBuilder) embeddedSeam(cfg *BuilderConfig) BuilderEmbeddedLLMConfig {
-	if cfg.EmbeddedLLM.Loader != nil && cfg.EmbeddedLLM.ProviderName != "" {
-		return cfg.EmbeddedLLM
-	}
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	return b.embeddedLLM
-}
-
 // SetSubscriptionTokenSource installs or withdraws one provider's builder-level
 // subscription source. The historical zero value withdraws ChatGPT, the only
 // provider that existed when that form was introduced. TokenSources replaces
@@ -1941,10 +1912,9 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 
 	// Build provider entries in a deterministic order (matching backend/config
 	// allProviderEntries) so the first provider is predictable.
-	embedded := b.embeddedSeam(cfg)
 	subscription := b.subscriptionAuthSeam(cfg)
 	// Adaptive request budget (specs/decisions/071-adaptive-llm-request-budgets.md):
-	// budget RoundTripper on top of the pin, beneath the ensure-loaded gate.
+	// budget RoundTripper on top of the TLS pin.
 	budget := budgetWiringFromConfig(cfg, budgetTable)
 	providers := make([]llm.ProviderEntry, 0, len(cfg.LLM.ProviderConfigs))
 	// Non-nil exactly when the proxy is effective (proxy.BuildClient rule); the bypass
@@ -1952,7 +1922,7 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	bypass := proxy.NewBypassMatcher(cfg.Proxy.BypassList)
 	goSessionID := openCodeGoSessionFromContext(ctx)
 	makeEntry := func(name string, pc BuilderProviderConfig) llm.ProviderEntry {
-		entry := providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, embedded, budget, subscription, cfg.ExpandEnvVars, b.log(), b)
+		entry := providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, budget, subscription, cfg.ExpandEnvVars, b.log(), b)
 		configureOpenCodeGoEntry(&entry, llmClient, pc.SubscriptionAuth, goSessionID)
 		return entry
 	}
@@ -2320,8 +2290,7 @@ func budgetWire(pc BuilderProviderConfig, overrides map[string]BuilderModelOverr
 }
 
 // attachBudgetClient wraps one entry's dial client with the adaptive budget RoundTripper
-// — on TOP of the TLS pin, UNDER the embedded ensure-loaded gate, so the armed deadline
-// never covers the cold-load wait (specs/decisions/071-adaptive-llm-request-budgets.md).
+// — on TOP of the TLS pin (specs/decisions/071-adaptive-llm-request-budgets.md).
 // Kill-switch off → untouched; enabled → an EXPLICIT client cloned from the pin path or
 // the shared client (a plain nil would fall back to a transport-less
 // RouterConfig.HTTPClient), with Client.Timeout = 0 — the transport's always-arm is the
@@ -2344,7 +2313,7 @@ func (w llmBudgetWiring) attachBudgetClient(
 		// entry on the router-level fallback — the pre-adaptive posture.
 		return client
 	}
-	class := llmbudget.Classify(name, baseURL, timeoutClass)
+	class := llmbudget.Classify(baseURL, timeoutClass)
 	clone := *base
 	clone.Timeout = 0
 	clone.Transport = llmbudget.NewTransport(base.Transport, llmbudget.TransportOptions{
@@ -2363,20 +2332,15 @@ func (w llmBudgetWiring) attachBudgetClient(
 // providerEntryFromConfig builds one llm.ProviderEntry from a provider's BuilderConfig
 // slice. Client resolution order is fixed: TLS pin (a nil is load-bearing — the SDK then
 // falls back to RouterConfig.HTTPClient with the proxy transport and the long LLM
-// timeout, specs/decisions/054-per-provider-tls-pinning.md), then the adaptive budget,
-// then the embedded ensure-loaded decoration (embedding first would hand llmtls a
-// wrapper transport that cannot hold a tls.Config).
-//
-// The embedded guard is the ONLY writer of ReasoningWire/OmitReasoningHistory
-// (specs/domains/embedded-llm.md); subscription auth resolves through the subscription
-// seam (specs/domains/llm-providers.md).
+// timeout, specs/decisions/054-per-provider-tls-pinning.md), then the adaptive budget.
+// Subscription auth resolves through the subscription seam
+// (specs/domains/llm-providers.md).
 func providerEntryFromConfig(
 	name string,
 	pc BuilderProviderConfig,
 	sharedClient *http.Client,
 	proxyClient *http.Client,
 	bypass proxy.BypassMatcher,
-	embedded BuilderEmbeddedLLMConfig,
 	budget llmBudgetWiring,
 	subscription BuilderSubscriptionAuthConfig,
 	expand func(string) string,
@@ -2390,20 +2354,6 @@ func providerEntryFromConfig(
 	// from the operator override and the resolved loopback shape of base_url.
 	client = budget.attachBudgetClient(client, sharedClient, name, resolvedBase,
 		pc.TimeoutClass, budgetWire(pc, budget.overrides), logger)
-	reasoningWire := llm.ReasoningWireVendorDefault
-	omitReasoningHistory := false
-	if embedded.guards(name) {
-		// The cold-model entry's client starts the server before the request; the clone
-		// keeps the long LLM timeout, and under the budget wiring Timeout is already 0 —
-		// no fixed post-readiness cap is added (specs/domains/embedded-llm.md).
-		client = embeddedllm.EnsureLoadedClient(client, sharedClient, embedded.Loader, embedded.LoadWaitTimeout, logger)
-		// The embedded server reads enable_thinking ONLY from chat_template_kwargs; a
-		// top-level field is silently ignored.
-		reasoningWire = llm.ReasoningWireChatTemplateKwargs
-		// The same template rejects the reasoning_content history echo —
-		// a template that doesn't know the variable fails the whole request.
-		omitReasoningHistory = true
-	}
 	tokenSource, requireStreaming := subscriptionAuthEntry(name, pc, subscription, builder)
 	return llm.ProviderEntry{
 		Name:         name,
@@ -2412,10 +2362,6 @@ func providerEntryFromConfig(
 		BaseURL:      resolvedBase,
 		Models:       pc.Models,
 		HTTPClient:   client,
-		// Zero value for non-embedded providers: the vendor-default top-level
-		// spelling stays right for LM Studio/vLLM/Ollama on the same loopback.
-		ReasoningWire:        reasoningWire,
-		OmitReasoningHistory: omitReasoningHistory,
 		// Subscription auth: the token source's per-request credentials override the
 		// static APIKey, so a lingering config key can never act as a silent fallback.
 		// RequireStreaming marks streaming-only entries.
@@ -2789,7 +2735,7 @@ func (b *OrchestratorBuilder) unregisterSessionModelRegistry(reg *llm.ModelRegis
 
 // UpdateModelOverrides pushes config-derived tier-1 model metadata into every live
 // per-session model registry — the model-registry counterpart of the security push
-// (specs/domains/embedded-llm.md). Applies as an upsert; the builder-cached pair is
+// (specs/domains/llm-providers.md). Applies as an upsert; the builder-cached pair is
 // untouched (RebuildRouter replaces it — the backend pairs the two calls).
 func (b *OrchestratorBuilder) UpdateModelOverrides(cfg *BuilderConfig) {
 	overrides := modelOverridesFromConfig(cfg)

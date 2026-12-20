@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/session"
 )
 
@@ -20,19 +19,6 @@ func (f *FrontendAPI) OptimizePrompt(prompt, sessionID string) (*OptimizePromptR
 	trimmed := strings.TrimSpace(prompt)
 	if trimmed == "" {
 		return nil, errors.New("prompt is empty")
-	}
-
-	// The embedded model must be resident BEFORE this request's budget starts
-	// (ADR-066 D13): a cold load is never charged to the request's own
-	// timeout, so the worst case is serviceLLMTimeout + the gate's load wait
-	// (derived on the constant itself). No-op for other providers; the
-	// frontend keeps a spinner and no client-side timeout aborts it. The gate
-	// is advised by the RPC's two service keys: when both pins route their
-	// calls away from the local model, nothing is warmed or deferred. See
-	// specs/domains/embedded-llm.md.
-	if err := f.serviceEmbeddedGateInteractive(f.ctx(),
-		config.ServiceModelOptimizeExtract, config.ServiceModelOptimizeRewrite); err != nil {
-		return nil, err
 	}
 
 	ctx, cancel := context.WithTimeout(f.ctx(), f.serviceLLMTimeout())

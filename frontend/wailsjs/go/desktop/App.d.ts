@@ -35,8 +35,6 @@ export function AttachFiles(arg1:string,arg2:Array<string>):Promise<Array<sessio
 
 export function CancelChatGPTSignIn():Promise<void>;
 
-export function CancelEmbeddedLLMInstall():Promise<void>;
-
 export function CancelGoal(arg1:string,arg2:string):Promise<backend.GoalDecisionResult>;
 
 export function CancelKimiSignIn():Promise<void>;
@@ -183,10 +181,6 @@ export function GetDiffStat(arg1:string):Promise<workspace.DiffStat>;
 
 export function GetDiffStats():Promise<Record<string, workspace.DiffStat>>;
 
-export function GetEmbeddedLLMStatus():Promise<backend.EmbeddedLLMStatus>;
-
-export function GetEmbeddedLLMTuning():Promise<backend.EmbeddedLLMTuningDTO>;
-
 export function GetFileDiff(arg1:string):Promise<string>;
 
 export function GetFileDiffHunks(arg1:string):Promise<Array<workspace.HunkDiffInfo>>;
@@ -307,8 +301,6 @@ export function InitTrayHost():Promise<void>;
 
 export function InspectSessionArchive(arg1:string):Promise<backend.SessionArchiveInspect>;
 
-export function InstallEmbeddedLLM():Promise<void>;
-
 export function Lifecycle():Promise<backend.FrontendAPILifecycle>;
 
 export function ListAgents():Promise<Array<backend.AgentDescriptorDTO>>;
@@ -341,8 +333,6 @@ export function ListThemes():Promise<Array<backend.ThemeDTO>>;
 
 export function ListVectorIndexGPUs():Promise<Array<backend.GPUDeviceResponse>>;
 
-export function LoadEmbeddedLLM():Promise<void>;
-
 export function Merge(arg1:string):Promise<void>;
 
 export function MigrateResearchRoots(arg1:string):Promise<backend.ResearchStatusDTO>;
@@ -366,8 +356,6 @@ export function PickSessionArchive():Promise<string>;
 export function PickStudyDocument():Promise<string>;
 
 export function PinSession(arg1:string):Promise<void>;
-
-export function ProbeEmbeddedLLMDevices():Promise<backend.EmbeddedLLMDevicesDTO>;
 
 export function PromoteSessionToProject(arg1:string,arg2:string):Promise<project.ProjectInfo>;
 
@@ -400,8 +388,6 @@ export function RegenerateWebAccessToken():Promise<void>;
 export function ReindexVectorIndex():Promise<void>;
 
 export function RemoveAttachment(arg1:string,arg2:string):Promise<void>;
-
-export function RemoveEmbeddedLLM(arg1:string):Promise<void>;
 
 export function RemoveHardenGitRepo(arg1:string):Promise<void>;
 
@@ -472,10 +458,6 @@ export function SetActiveResearch(arg1:string,arg2:string):Promise<backend.Resea
 export function SetActiveSDD(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SetAnswerPresentationEnabled(arg1:boolean):Promise<void>;
-
-export function SetEmbeddedLLMAutoUnload(arg1:boolean,arg2:number):Promise<void>;
-
-export function SetEmbeddedLLMTuning(arg1:backend.EmbeddedLLMTuningRequest):Promise<void>;
 
 export function SetGitPanelFocus(arg1:string):Promise<void>;
 
@@ -566,8 +548,6 @@ export function TerminalInput(arg1:string,arg2:string):Promise<void>;
 export function TerminalResize(arg1:string,arg2:number,arg3:number):Promise<void>;
 
 export function TrustGitRepo(arg1:string):Promise<void>;
-
-export function UnloadEmbeddedLLM():Promise<void>;
 
 export function UnstageAll():Promise<void>;
 

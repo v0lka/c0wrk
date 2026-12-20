@@ -6,18 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/v0lka/c0wrk/core"
-	"github.com/v0lka/c0wrk/core/embeddedllm"
 	"github.com/v0lka/c0wrk/core/vectorindex"
 	"github.com/v0lka/c0wrk/core/workspace"
 	"github.com/v0lka/fl1nt/llm"
@@ -37,10 +33,10 @@ type Config struct {
 	LogLevel string    `yaml:"log_level"`
 	LLM      LLMConfig `yaml:"llm"`
 
-	// EmbeddedLLM is the optional in-app local model: mostly app-written
-	// install state; llm.openai_compatible.embedded is GENERATED from it
-	// (SyncEmbeddedLLMProvider). See specs/domains/embedded-llm.md, ADR-066.
-	EmbeddedLLM EmbeddedLLMConfig `yaml:"embedded_llm"`
+	// LegacyEmbeddedLLM is the load-time mirror of the retired `embedded_llm:`
+	// section (the embedded local model left the app): yaml-decode only,
+	// dropped with a warning by migrateLegacyEmbeddedLLM — never persisted.
+	LegacyEmbeddedLLM *LegacyEmbeddedLLMConfig `yaml:"embedded_llm,omitempty" json:"-"`
 
 	MCP MCPConfig `yaml:"mcp"`
 
@@ -108,10 +104,9 @@ type Config struct {
 	// experimental.enabled. See specs/domains/e2s.md.
 	E2S E2SConfig `yaml:"e2s"`
 
-	// Experimental is the all-or-nothing gate for E2S, the embedded model's
-	// frontend surfaces and the web-access sidecar (a compound gate with
-	// web_access.enabled); Model Profiles is NOT gated. See ADR-068,
-	// specs/domains/web-access.md.
+	// Experimental is the all-or-nothing gate for E2S and the web-access
+	// sidecar (a compound gate with web_access.enabled); Model Profiles is
+	// NOT gated (ADR-044). See ADR-163, specs/domains/web-access.md.
 	Experimental ExperimentalConfig `yaml:"experimental"`
 
 	// Updates configures the background update checks; their state persists
@@ -627,8 +622,7 @@ func MaxAutoRetrySeconds() int {
 }
 
 // ValidTimeoutClass reports whether s is a legal per-provider timeout_class
-// override (ADR-071 D3): unset (""), "local", or "remote" — never the
-// fixed-by-identity `embedded` class.
+// override (ADR-071 D3): unset (""), "local", or "remote".
 func ValidTimeoutClass(s string) bool {
 	switch s {
 	case "", string(llmbudget.ClassLocal), string(llmbudget.ClassRemote):
@@ -647,12 +641,6 @@ func ValidateProviderTimeoutClass(name, class string) error {
 		return fmt.Errorf(
 			"llm provider %q timeout_class %q is not valid; must be %q, %q, or unset",
 			name, class, llmbudget.ClassLocal, llmbudget.ClassRemote,
-		)
-	}
-	if name == EmbeddedLLMProviderName && class != "" {
-		return fmt.Errorf(
-			"llm provider %q is backend-owned and its timeout class is fixed; timeout_class must be unset",
-			name,
 		)
 	}
 	return nil
@@ -748,8 +736,8 @@ type KimiConfig struct {
 
 // MaxModelContextWindow is the sanity ceiling for a llm.models.<name>
 // .context_window override — a TIER-1 value that shadows the lazy probe and
-// silently disables compaction when absurd; both writers (hand-edited YAML,
-// the embedded /props readback) bound here. See specs/domains/llm-providers.md.
+// silently disables compaction when absurd; hand-edited YAML is bounded
+// here. See specs/domains/llm-providers.md.
 const MaxModelContextWindow = 1 << 24
 
 // ModelOverride allows overriding built-in model metadata; omitempty keeps
@@ -775,798 +763,6 @@ type LLMRetryConfig struct {
 	MaxRetries     int    `yaml:"max_retries"`     // max retry attempts (0 = no retries)
 	InitialBackoff string `yaml:"initial_backoff"` // initial backoff duration (e.g. "1s")
 	MaxBackoff     string `yaml:"max_backoff"`     // maximum backoff duration (e.g. "30s")
-}
-
-// Embedded LLM identity and limits; `embedded_llm:` is the authoritative
-// state and the provider record is GENERATED from it, so a whole-map
-// provider replacement can never delete the local model.
-// See specs/domains/embedded-llm.md, ADR-066.
-const (
-	EmbeddedLLMProviderName = "embedded"     // openai_compatible key of the generated provider
-	EmbeddedLLMModelName    = "Bonsai 2 27B" // the single exposed model; also the llm.models override key (bare name)
-	EmbeddedLLMHost         = "127.0.0.1"    // loopback only by design — never network-reachable
-
-	EmbeddedLLMDefaultAutoUnloadMinutes = 60 // default idle budget before the server is stopped
-
-	// EmbeddedLLMMinPort/MaxPort bound the persisted loopback port; 0 is the
-	// "not allocated yet" sentinel, legal only while Installed is false.
-	EmbeddedLLMMinPort = 1024
-	EmbeddedLLMMaxPort = 65535
-
-	// EmbeddedLLMOutputLimit is the seeded generation ceiling: the registry's
-	// 32768 fallback assumes datacenter decode rates (here: 17-36 minutes of
-	// worst-case generation); a user-authored output_limit still wins.
-	EmbeddedLLMOutputLimit = 8192
-)
-
-// EmbeddedLLMConfig is the persisted state of the embedded local model:
-// mostly app-written records so a restart can re-supervise without probing;
-// Engine/AutoUnload/Tuning are the operator-owned settings preserved
-// verbatim by Install/Remove.
-type EmbeddedLLMConfig struct {
-	// Engine is the runtime family ("auto" resolves per platform at install;
-	// an explicit family is honored or refused per platform). See
-	// specs/domains/embedded-llm.md.
-	Engine string `yaml:"engine,omitempty"`
-	// Installed reports the runtime and weights are on disk and
-	// SHA256-verified; gates the generated provider entry.
-	Installed bool `yaml:"installed"`
-	// Packing is the quantization resolved for this machine. Informational.
-	Packing string `yaml:"packing"`
-	// Backend is the probed accelerator, recorded — not user-selectable (the
-	// ADR-073 cuda-13.3 substitution runs where safe; recording and
-	// selectability are different predicates).
-	Backend string `yaml:"backend"`
-	// Port is the persisted loopback port; 0 = allocate at install time.
-	// The provider base URL is always derived from it.
-	Port int `yaml:"port"`
-	// ModelFile is the absolute path of the installed GGUF weights.
-	ModelFile string `yaml:"model_file"`
-	// RuntimeVersion is the pinned runtime release the install came from;
-	// a pin change forces a runtime re-download, weights are kept.
-	RuntimeVersion string `yaml:"runtime_version"`
-	// PythonVersion is the managed CPython of the mtplx provisioning
-	// (informational, empty on the llama family).
-	PythonVersion string `yaml:"python_version,omitempty"`
-	// PackRevision is the pinned HF revision of the mtplx weight pack
-	// (informational; the llama weights pin travels via the checksums).
-	PackRevision string `yaml:"pack_revision,omitempty"`
-	// InstalledAt is the RFC 3339 timestamp of the install.
-	InstalledAt string `yaml:"installed_at"`
-	// AutoUnload is the idle budget after which the server is stopped.
-	AutoUnload AutoUnloadConfig `yaml:"auto_unload"`
-	// Tuning is the operator override surface for the memory plan; Install
-	// and Remove preserve it verbatim (see TuningConfig).
-	Tuning TuningConfig `yaml:"tuning,omitempty"`
-}
-
-// AutoUnloadConfig is the embedded server's idle-unload budget; pointer
-// fields keep an explicit YAML value distinguishable from "unset" (which
-// resolves to the documented default).
-type AutoUnloadConfig struct {
-	Enabled *bool `yaml:"enabled"` // idle-timer master switch; default true
-	// Minutes is the idle budget before unload (default 60; within
-	// 1..embeddedllm.MaxAutoUnloadMinutes).
-	Minutes *int `yaml:"minutes"`
-}
-
-// IsEnabled resolves the idle-timer master switch (nil → true).
-func (a AutoUnloadConfig) IsEnabled() bool {
-	return a.Enabled == nil || *a.Enabled
-}
-
-// IdleMinutes resolves the idle budget (nil → default); validate() bounds
-// explicit values so the minutes→duration conversion stays representable.
-func (a AutoUnloadConfig) IdleMinutes() int {
-	if a.Minutes == nil {
-		return EmbeddedLLMDefaultAutoUnloadMinutes
-	}
-	return *a.Minutes
-}
-
-// YAML spellings of the memory-plan override modes: `embeddedllm.Tuning` is
-// the authority on meaning, ToTuning the single translation; declared here
-// because it is a serialization concern. See specs/domains/embedded-llm.md.
-const (
-	// EmbeddedLLMTuningAuto ("auto"; empty string accepted as a synonym so
-	// `kv_cache_type: ""` cannot be a silent typo) resolves like an absent
-	// key but is a DIFFERENT value: absent means the operator chose nothing,
-	// which Install/Remove preservation and the round-trip contract key off.
-	EmbeddedLLMTuningAuto = "auto"
-
-	EmbeddedLLMContextExact = "exact" // pins -c to context.tokens
-
-	EmbeddedLLMOffloadAll    = "all"    // -ngl 99: every offloadable layer on the device
-	EmbeddedLLMOffloadCPU    = "cpu"    // -ngl 0: nothing offloaded
-	EmbeddedLLMOffloadLayers = "layers" // explicit -ngl <offload.layers>
-)
-
-// EmbeddedLLMMinContextTokens is the smallest legal explicit context: a plan
-// that cannot reach a positive `-c` is a refusal, not a configuration.
-const EmbeddedLLMMinContextTokens = 1
-
-// embeddedLLMContextModes/embeddedLLMOffloadModes are the closed sets behind
-// the two composite knobs, in config.example.yaml order; `auto` is not listed
-// (the EmbeddedLLMTuningAuto sentinel, handled by tuningChoice first).
-var (
-	embeddedLLMContextModes = []string{EmbeddedLLMContextExact}
-	embeddedLLMOffloadModes = []string{
-		EmbeddedLLMOffloadAll, EmbeddedLLMOffloadCPU, EmbeddedLLMOffloadLayers,
-	}
-)
-
-// embeddedLLMMaxContext resolves the explicit-context ceiling from the pinned
-// model's OWN training context (core's memory profile — never transcribed, so
-// a pin bump cannot leave a stale ceiling). It fails closed: an unreadable
-// profile is an error, never a permissive bound.
-var embeddedLLMMaxContext = sync.OnceValues(func() (int, error) {
-	profile, err := embeddedllm.PinnedMemoryProfile()
-	if err != nil {
-		return 0, fmt.Errorf("the pinned memory profile is unavailable: %w", err)
-	}
-	if profile.MaxContext <= 0 {
-		return 0, errors.New("the pinned memory profile reports no training context")
-	}
-	return profile.MaxContext, nil
-})
-
-// EmbeddedLLMMaxContextTokens exposes the resolved context ceiling for
-// diagnostics and tests (fail-closed).
-func EmbeddedLLMMaxContextTokens() (int, error) { return embeddedLLMMaxContext() }
-
-// TuningConfig is the persisted operator override surface for the embedded
-// model's memory plan, one-to-one onto `embeddedllm.Tuning` (ToTuning is the
-// only translation). Pointers make an explicit value — "auto" or 0 included
-// — distinguishable from "never written", which is load-bearing; the zero
-// value IS the documented all-Auto default (nothing seeded), and
-// Install/Remove carry the section verbatim. Devices/SplitMode pin the
-// offload: a name is checked as a separator-free token HERE and verified
-// against the machine's measured inventory by the planner at plan time. The
-// surface is typed-only and cannot inject argv (pointers or closed-set
-// spellings only). See specs/domains/embedded-llm.md, ADR-067.
-type TuningConfig struct {
-	// Context overrides `-c`; absent (or mode auto) lets the planner size it
-	// (fit floor under fit, otherwise the RAM ladder).
-	Context EmbeddedLLMContextConfig `yaml:"context,omitempty"`
-	// KVCacheType overrides BOTH `-ctk` and `-ctv`; absent/"auto" = adaptive,
-	// other spellings must be measured precisions (q5_0 excluded, ~8x
-	// long-context decode slowdown). See specs/domains/embedded-llm.md.
-	KVCacheType *string `yaml:"kv_cache_type,omitempty"`
-	// Offload overrides `-ngl`; absent (or mode auto) leaves the layer count
-	// to the runtime's fit pass when nothing else pins it.
-	Offload EmbeddedLLMOffloadConfig `yaml:"offload,omitempty"`
-	// Fit overrides `-fit`: absent lets the exclusivity rule decide, false
-	// forces `-fit off` (planner sizes context), and true next to an explicit
-	// offload loses to the exclusivity rule (recorded in the plan notes).
-	Fit *bool `yaml:"fit,omitempty"`
-	// FitTargetMiB overrides `-fitt` (fit's per-device free margin; explicit
-	// 0 also omits the flag). 0..embeddedllm.MaxTuningMiB; emitted under fit.
-	FitTargetMiB *int `yaml:"fit_target_mib,omitempty"`
-	// FitMinContext overrides `-fitc`; absent = c0wrk's 65536 floor,
-	// deliberately NOT the runtime's 4096 (small enough to truncate
-	// answers). 1..max context; emitted under fit.
-	FitMinContext *int `yaml:"fit_min_context,omitempty"`
-	// KVOffload is `-kvo`/`-nkvo`: false moves the KV cache from the device
-	// to system RAM (device memory traded for host memory and attention
-	// bandwidth); absent/true keep it with the layers.
-	KVOffload *bool `yaml:"kv_offload,omitempty"`
-	// MMProjOffload is `--mmproj-offload`/`--no-mmproj-offload`: false moves
-	// the vision projector's reserve to system RAM.
-	MMProjOffload *bool `yaml:"mmproj_offload,omitempty"`
-	// Packing overrides the weights quantization; other spellings must be
-	// registry-pinned AND measured in the memory model, or the plan is
-	// refused. See specs/domains/embedded-llm.md.
-	Packing *string `yaml:"packing,omitempty"`
-	// Parallel overrides `-np` (slot count); absent = 1. `-np 4` measured:
-	// fit's projection inflated ~3x while SPLITTING the context across
-	// slots. 1..embeddedllm.MaxTuningParallel.
-	Parallel *int `yaml:"parallel,omitempty"`
-	// CacheRAMMiB overrides `-cram`, the prompt-cache ceiling; absent leaves
-	// it to the planner (raised to measured spare memory only when per-slot
-	// checkpoints are off), explicit 0 disables the cache.
-	// 0..embeddedllm.MaxTuningMiB.
-	CacheRAMMiB *int `yaml:"cache_ram_mib,omitempty"`
-	// CtxCheckpoints overrides `--ctx-checkpoints`, the per-slot KV snapshot
-	// count; rendered explicitly so an inherited LLAMA_ARG_CTX_CHECKPOINTS
-	// env value cannot decide it. Absent = embeddedllm.DefaultCtxCheckpoints
-	// (32); an explicit 0 disables the snapshots.
-	// 0..MaxTuningCtxCheckpoints.
-	CtxCheckpoints *int `yaml:"ctx_checkpoints,omitempty"`
-	// CacheIdleSlots is `--cache-idle-slots`/`--no-cache-idle-slots`: false
-	// stops saving idle slots to the prompt cache on a new task.
-	CacheIdleSlots *bool `yaml:"cache_idle_slots,omitempty"`
-	// HostReserveGiB REPLACES (never stacks on) the derived system-RAM
-	// reserve (the pinned fork has no --host-reserve flag); absent keeps the
-	// topology derivation. FINITE within 0..MaxTuningHostReserveGiB — the
-	// planner's float→int conversion must stay representable (see ToTuning).
-	HostReserveGiB *float64 `yaml:"host_reserve_gib,omitempty"`
-	// Devices pins `-dev`, the offload target list, to the accelerators the
-	// operator names — the exact names `llama-server --list-devices` prints
-	// ("CUDA0", "Vulkan0", "MTL0", ...). Naming a device pins the offload,
-	// which forces `-fit off`: the planner then sizes the context and the
-	// layer count itself, and it prices the plan against ONLY the named
-	// devices' measured pool, so pinning the larger of two cards gives a
-	// truthful, single-card budget rather than a sum the launch cannot draw.
-	// Each entry must be one separator-free, dash-free token (the same rule
-	// LaunchSpec.Validate applies to argv) and the list at most
-	// embeddedllm.MaxTuningDevices long, without duplicates. The planner
-	// verifies every name against the runtime's own inventory before it plans:
-	// an unknown or stale name refuses the load with the typed
-	// UnknownDeviceError naming the device, the measured inventory and the
-	// probe stamp — fail-closed, because a launch built on a device this
-	// machine does not report budgets one pool and allocates in another.
-	Devices []string `yaml:"devices,omitempty"`
-	// SplitMode pins `-sm`, how a multi-device split divides the model:
-	// "none" (one device only), "layer" (the runtime default), "row" or
-	// "tensor". Absent or "auto" omits the flag and leaves the split to the
-	// runtime. Like Devices it pins the offload — any explicit spelling forces
-	// `-fit off` — but it does NOT narrow the device pool: every card still
-	// participates in the split, so the budgets stay the full measured pool.
-	// The spelling is validated even while the key is inert (the same rule
-	// every knob here follows); it is refused outright under the mtplx engine,
-	// which has no multi-device split.
-	SplitMode *string `yaml:"split_mode,omitempty"`
-}
-
-// EmbeddedLLMContextConfig is the `tuning.context` knob: a mode plus, for
-// `mode: exact` only, the token count. Mirrors `embeddedllm.ContextTuning`.
-type EmbeddedLLMContextConfig struct {
-	Mode *string `yaml:"mode,omitempty"` // "auto" (absent is a synonym) or "exact"
-	// Tokens is the pinned `-c`, validated even while Mode is auto — switching
-	// to exact can never activate an out-of-range context.
-	Tokens *int `yaml:"tokens,omitempty"`
-}
-
-// EmbeddedLLMOffloadConfig is the `tuning.offload` knob: a mode plus, for
-// `mode: layers` only, the layer count. Mirrors `embeddedllm.Offload`.
-type EmbeddedLLMOffloadConfig struct {
-	Mode *string `yaml:"mode,omitempty"` // "auto" (absent is a synonym), "all", "cpu" or "layers"
-	// Layers is the explicit `-ngl` count, validated even while Mode is not
-	// "layers" (same rule as Tokens). 0..embeddedllm.MaxTuningLayers.
-	Layers *int `yaml:"layers,omitempty"`
-}
-
-// tuningChoice resolves one string knob against a closed set, reporting the
-// CANONICAL spelling and whether the operator picked non-Auto (matching is
-// case-insensitive/trimmed; errors name the key and every legal spelling).
-func tuningChoice(key string, value *string, allowed []string) (canonical string, explicit bool, err error) {
-	if value == nil {
-		return "", false, nil
-	}
-	trimmed := strings.TrimSpace(*value)
-	if trimmed == "" || strings.EqualFold(trimmed, EmbeddedLLMTuningAuto) {
-		return "", false, nil
-	}
-	for _, candidate := range allowed {
-		if strings.EqualFold(trimmed, candidate) {
-			return candidate, true, nil
-		}
-	}
-	list := make([]string, 0, len(allowed)+1)
-	list = append(list, EmbeddedLLMTuningAuto)
-	list = append(list, allowed...)
-	return "", false, fmt.Errorf(
-		"%s %q is not valid; must be one of %s",
-		key, *value, strings.Join(list, ", "),
-	)
-}
-
-// tuningKVChoices and tuningPackingChoices read the two closed sets from core
-// instead of transcribing them, so a precision/packing core adds or retires
-// changes what config.yaml may say with no edit here.
-func tuningKVChoices() []string {
-	kv := embeddedllm.KVTypes()
-	out := make([]string, 0, len(kv))
-	for _, t := range kv {
-		out = append(out, string(t))
-	}
-	return out
-}
-
-func tuningPackingChoices() []string {
-	packings := embeddedllm.SupportedPackings()
-	out := make([]string, 0, len(packings))
-	for _, p := range packings {
-		out = append(out, string(p))
-	}
-	return out
-}
-
-// tuningRange checks one integer knob against a closed range (the message
-// names the key and states the fix). The CEILING is as load-bearing as the
-// floor: core's MaxTuning* figures are overflow/absurdity guards — an
-// unbounded knob wraps downstream per-unit arithmetic instead of being
-// refused, and a bound at one layer only is walked around by hand-editing.
-func tuningRange(key string, value *int, floor, ceiling int, fix string) error {
-	if value == nil {
-		return nil
-	}
-	if *value < floor || *value > ceiling {
-		return fmt.Errorf("%s %d is not valid; must be within %d-%d%s", key, *value, floor, ceiling, fix)
-	}
-	return nil
-}
-
-// ToTuning translates the persisted override surface into the planner's
-// `embeddedllm.Tuning` — the ONLY translation site (validateEmbeddedLLMTuning
-// calls it too, so "validate() accepts" and "the planner can honour it" are
-// one statement). Fails closed: out-of-set spellings and out-of-range numbers
-// error naming key and fix, never coerced; pointers are cloned.
-func (t TuningConfig) ToTuning() (embeddedllm.Tuning, error) {
-	maxContext, err := embeddedLLMMaxContext()
-	if err != nil {
-		return embeddedllm.Tuning{}, fmt.Errorf("embedded_llm.tuning: %w", err)
-	}
-
-	out := embeddedllm.Tuning{
-		FitEnabled:     cloneBoolPtr(t.Fit),
-		FitTargetMiB:   cloneIntPtr(t.FitTargetMiB),
-		FitMinContext:  cloneIntPtr(t.FitMinContext),
-		KVOffload:      cloneBoolPtr(t.KVOffload),
-		MMProjOffload:  cloneBoolPtr(t.MMProjOffload),
-		Parallel:       cloneIntPtr(t.Parallel),
-		CacheRAMMiB:    cloneIntPtr(t.CacheRAMMiB),
-		CtxCheckpoints: cloneIntPtr(t.CtxCheckpoints),
-		CacheIdleSlots: cloneBoolPtr(t.CacheIdleSlots),
-		HostReserveGiB: cloneFloat64Ptr(t.HostReserveGiB),
-	}
-
-	// context: a mode plus, for `exact` only, the token count. Tokens is
-	// range-checked even while the mode is auto, so switching to exact can
-	// never activate a context the model cannot serve.
-	ctxMode, ctxExplicit, err := tuningChoice(
-		"embedded_llm.tuning.context.mode", t.Context.Mode, embeddedLLMContextModes)
-	if err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if err := tuningContextRange(t.Context.Tokens, maxContext); err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if ctxExplicit && ctxMode == EmbeddedLLMContextExact {
-		if t.Context.Tokens == nil {
-			return embeddedllm.Tuning{}, errors.New(
-				"embedded_llm.tuning.context.mode \"exact\" is not valid; must be paired with embedded_llm.tuning.context.tokens, or set context.mode: auto to let the planner size it",
-			)
-		}
-		out.Context = embeddedllm.ContextTuning{
-			Mode:   embeddedllm.ContextExact,
-			Tokens: *t.Context.Tokens,
-		}
-	}
-
-	// kv_cache_type: core owns the closed set, so ParseKVType stays the single
-	// authority on which precisions have a measurement.
-	kv, kvExplicit, err := tuningChoice(
-		"embedded_llm.tuning.kv_cache_type", t.KVCacheType, tuningKVChoices())
-	if err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if kvExplicit {
-		parsed, parseErr := embeddedllm.ParseKVType(kv)
-		if parseErr != nil {
-			return embeddedllm.Tuning{}, fmt.Errorf(
-				"embedded_llm.tuning.kv_cache_type: %w", parseErr)
-		}
-		out.KVType = parsed
-	}
-
-	// offload: a mode plus, for `layers` only, the count.
-	offMode, offExplicit, err := tuningChoice(
-		"embedded_llm.tuning.offload.mode", t.Offload.Mode, embeddedLLMOffloadModes)
-	if err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if err := tuningRange("embedded_llm.tuning.offload.layers", t.Offload.Layers, 0,
-		embeddedllm.MaxTuningLayers,
-		" (a layer count is never negative; use offload.mode: cpu for nothing offloaded)"); err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if offExplicit {
-		switch offMode {
-		case EmbeddedLLMOffloadAll:
-			out.Offload = embeddedllm.Offload{Mode: embeddedllm.OffloadAll}
-		case EmbeddedLLMOffloadCPU:
-			out.Offload = embeddedllm.Offload{Mode: embeddedllm.OffloadCPU}
-		case EmbeddedLLMOffloadLayers:
-			if t.Offload.Layers == nil {
-				return embeddedllm.Tuning{}, errors.New(
-					"embedded_llm.tuning.offload.mode \"layers\" is not valid; must be paired with embedded_llm.tuning.offload.layers, or set offload.mode: auto to let the runtime size it",
-				)
-			}
-			out.Offload = embeddedllm.Offload{
-				Mode:   embeddedllm.OffloadLayers,
-				Layers: *t.Offload.Layers,
-			}
-		}
-	}
-
-	// packing: core owns the pinned set AND the measured-residency requirement,
-	// so the spelling is checked here and the residency at plan time.
-	packing, packingExplicit, err := tuningChoice(
-		"embedded_llm.tuning.packing", t.Packing, tuningPackingChoices())
-	if err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if packingExplicit {
-		out.Packing = embeddedllm.Packing(packing)
-	}
-
-	// devices: the `-dev` offload target list. The token rule is core's own
-	// (ValidateDeviceName — the same check argv gets), the ceiling is the
-	// shared absurdity guard, duplicates are a caller bug the planner would
-	// double-count, and every entry is trimmed once so " CUDA0 " and "CUDA0"
-	// are one spelling. Whether a name names a device THIS machine has is a
-	// plan-time question the planner answers against the runtime's own
-	// inventory — unknown names refuse there, fail-closed.
-	if len(t.Devices) > 0 {
-		if len(t.Devices) > embeddedllm.MaxTuningDevices {
-			return embeddedllm.Tuning{}, fmt.Errorf(
-				"embedded_llm.tuning.devices lists %d entries; must be at most %d — one per accelerator this machine could plausibly carry",
-				len(t.Devices), embeddedllm.MaxTuningDevices)
-		}
-		names := make([]string, 0, len(t.Devices))
-		seen := make(map[string]struct{}, len(t.Devices))
-		for _, raw := range t.Devices {
-			name := strings.TrimSpace(raw)
-			if name == "" {
-				return embeddedllm.Tuning{}, errors.New(
-					"embedded_llm.tuning.devices carries an empty entry; each entry must be one device name exactly as `llama-server --list-devices` prints it (CUDA0, Vulkan0, MTL0, ...), or remove the key to let the runtime use every device")
-			}
-			if err := embeddedllm.ValidateDeviceName(name); err != nil {
-				return embeddedllm.Tuning{}, fmt.Errorf(
-					"embedded_llm.tuning.devices: %w — each entry must be a single device token, exactly as --list-devices prints it", err)
-			}
-			if _, dup := seen[name]; dup {
-				return embeddedllm.Tuning{}, fmt.Errorf(
-					"embedded_llm.tuning.devices names %q more than once; each device must be listed exactly once, or remove the key to let the runtime use every device",
-					name)
-			}
-			seen[name] = struct{}{}
-			names = append(names, name)
-		}
-		out.Devices = names
-	}
-
-	// split_mode: core owns the closed set (SplitModes), so a mode the runtime
-	// retires on a pin bump disappears from what config.yaml may say with no
-	// edit here. An explicit spelling pins the split — which forces fit off at
-	// plan time — but does not narrow the device pool.
-	sm, smExplicit, err := tuningChoice(
-		"embedded_llm.tuning.split_mode", t.SplitMode, embeddedllm.SplitModes())
-	if err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if smExplicit {
-		out.SplitMode = embeddedllm.SplitMode(sm)
-	}
-
-	// Every remaining bound is checked even while inert — an out-of-range
-	// fit_min_context beside `fit: false` is a dead budget waiting to flip.
-	if err := tuningRange("embedded_llm.tuning.fit_target_mib", t.FitTargetMiB, 0,
-		embeddedllm.MaxTuningMiB,
-		" (0 keeps the runtime's own 1024 MiB target)"); err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if err := tuningContextRangeNamed("embedded_llm.tuning.fit_min_context",
-		t.FitMinContext, maxContext); err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if err := tuningRange("embedded_llm.tuning.parallel", t.Parallel, 1,
-		embeddedllm.MaxTuningParallel,
-		fmt.Sprintf(" (default %d: one slot, because -np also SPLITS the context across slots)",
-			embeddedllm.DefaultParallel)); err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if err := tuningRange("embedded_llm.tuning.cache_ram_mib", t.CacheRAMMiB, 0,
-		embeddedllm.MaxTuningMiB,
-		" (0 disables the prompt cache, which is a legitimate choice)"); err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if err := tuningRange("embedded_llm.tuning.ctx_checkpoints", t.CtxCheckpoints, 0,
-		embeddedllm.MaxTuningCtxCheckpoints,
-		fmt.Sprintf(" (default %d: the runtime's own figure; 0 disables the per-slot snapshots, which is a legitimate choice)",
-			embeddedllm.DefaultCtxCheckpoints)); err != nil {
-		return embeddedllm.Tuning{}, err
-	}
-	if t.HostReserveGiB != nil {
-		// A FINITE-and-bounded check, not just `< 0`: NaN compares false
-		// against every bound, and an unrepresentable float→int conversion is
-		// implementation-defined (amd64 yields negative "indefinite"), making
-		// host = ram − reserve enormous — failing the memory gate OPEN.
-		reserve := *t.HostReserveGiB
-		if math.IsNaN(reserve) || math.IsInf(reserve, 0) ||
-			reserve < 0 || reserve > embeddedllm.MaxTuningHostReserveGiB {
-			return embeddedllm.Tuning{}, fmt.Errorf(
-				"embedded_llm.tuning.host_reserve_gib %g is not valid; must be a finite number within 0-%d (it REPLACES the derived reserve, so a negative one would inflate the host budget)",
-				reserve, embeddedllm.MaxTuningHostReserveGiB,
-			)
-		}
-	}
-
-	return out, nil
-}
-
-// tuningContextRange checks the `context.tokens` knob, whose key is fixed.
-func tuningContextRange(tokens *int, maxContext int) error {
-	return tuningContextRangeNamed("embedded_llm.tuning.context.tokens", tokens, maxContext)
-}
-
-// tuningContextRangeNamed checks one context-shaped knob against the pinned
-// profile's training context (never a transcribed figure).
-func tuningContextRangeNamed(key string, value *int, maxContext int) error {
-	if value == nil {
-		return nil
-	}
-	if *value < EmbeddedLLMMinContextTokens || *value > maxContext {
-		return fmt.Errorf(
-			"%s %d is not valid; must be within %d-%d (the pinned model's own training context), or leave it unset to let the planner size it",
-			key, *value, EmbeddedLLMMinContextTokens, maxContext,
-		)
-	}
-	return nil
-}
-
-// cloneBoolPtr / cloneIntPtr / cloneFloat64Ptr copy a pointer field so a
-// translated Tuning never aliases the config it came from.
-func cloneBoolPtr(v *bool) *bool {
-	if v == nil {
-		return nil
-	}
-	copied := *v
-	return &copied
-}
-
-func cloneIntPtr(v *int) *int {
-	if v == nil {
-		return nil
-	}
-	copied := *v
-	return &copied
-}
-
-func cloneFloat64Ptr(v *float64) *float64 {
-	if v == nil {
-		return nil
-	}
-	copied := *v
-	return &copied
-}
-
-// BaseURL derives the loopback endpoint from the persisted port — deriving
-// keeps a port reallocation from leaving a stale endpoint behind.
-func (c EmbeddedLLMConfig) BaseURL() string {
-	return fmt.Sprintf("http://%s:%d/v1", EmbeddedLLMHost, c.Port)
-}
-
-// ProviderConfig returns the generated openai_compatible record for the
-// embedded server (meaningful only while Installed): empty API key (loopback
-// takes none), no TLS fingerprint (plain HTTP).
-func (c EmbeddedLLMConfig) ProviderConfig() OpenAICompatibleConfig {
-	return OpenAICompatibleConfig{
-		BaseURL: c.BaseURL(),
-		Models:  []string{EmbeddedLLMModelName},
-	}
-}
-
-// SyncEmbeddedLLMProvider reconciles the derived LLM state with the
-// authoritative embedded_llm section. See LLMConfig.SyncEmbeddedProvider.
-func (c *Config) SyncEmbeddedLLMProvider(contextWindow int) bool {
-	return c.LLM.SyncEmbeddedProvider(c.EmbeddedLLM, contextWindow)
-}
-
-// SyncEmbeddedProvider makes the generated `embedded` provider record match
-// the authoritative embedded_llm state: installed → (re)generated from the
-// persisted port (self-heals a reallocation or hand-deleted entry), not
-// installed → removed. contextWindow > 0 records the resolved RAM-tier
-// window as an llm.models override (other fields preserved); <= 0 leaves it.
-// The tier is passed IN — no probe/network/disk, safe at config load; maps
-// are copied before mutation so a shared-map struct copy cannot leak a
-// change. See specs/domains/embedded-llm.md.
-func (c *LLMConfig) SyncEmbeddedProvider(state EmbeddedLLMConfig, contextWindow int) bool {
-	changed := false
-
-	existing, present := c.OpenAICompatible[EmbeddedLLMProviderName]
-	if !state.Installed {
-		if present {
-			c.copyOpenAICompatibleMap()
-			delete(c.OpenAICompatible, EmbeddedLLMProviderName)
-			changed = true
-		}
-	} else {
-		want := state.ProviderConfig()
-		// output_token_reserve is the one operator knob with no representation
-		// in embedded_llm, so it survives regeneration instead of being reset.
-		want.OutputTokenReserve = existing.OutputTokenReserve
-		if !present || !embeddedProviderEqual(existing, want) {
-			c.copyOpenAICompatibleMap()
-			c.OpenAICompatible[EmbeddedLLMProviderName] = want
-			changed = true
-		}
-	}
-
-	if contextWindow > 0 && c.setEmbeddedContextWindow(contextWindow) {
-		changed = true
-	}
-	if limit := embeddedOutputLimitCeiling(contextWindow); c.setEmbeddedOutputLimit(limit) {
-		changed = true
-	}
-	return changed
-}
-
-// embeddedOutputLimitCeiling is the local model's generation ceiling:
-// EmbeddedLLMOutputLimit clamped under contextWindow/4 (an output reserve at
-// a quarter of the window is the shape that disables compaction); <= 0 (the
-// pre-readback seed path) keeps the plain default.
-func embeddedOutputLimitCeiling(contextWindow int) int {
-	if contextWindow <= 0 {
-		return EmbeddedLLMOutputLimit
-	}
-	return min(EmbeddedLLMOutputLimit, contextWindow/4)
-}
-
-// setEmbeddedOutputLimit records the local model's generation ceiling as its
-// llm.models override. A user-authored value is left alone — this seeds a
-// default, it does not override (any non-zero present ⇒ no change).
-func (c *LLMConfig) setEmbeddedOutputLimit(limit int) bool {
-	if limit <= 0 {
-		return false
-	}
-	override := c.Models[EmbeddedLLMModelName]
-	if override.OutputLimit != 0 {
-		return false
-	}
-	override.OutputLimit = limit
-	c.copyModelOverridesMap()
-	c.Models[EmbeddedLLMModelName] = override
-	return true
-}
-
-// setEmbeddedContextWindow records the resolved context window as the embedded
-// model's llm.models override, preserving the remaining override fields (a
-// user-authored tokenizer/family/protocol tweak stays). Reports whether the
-// stored value changed.
-func (c *LLMConfig) setEmbeddedContextWindow(contextWindow int) bool {
-	override := c.Models[EmbeddedLLMModelName]
-	if override.ContextWindow == contextWindow {
-		return false
-	}
-	override.ContextWindow = contextWindow
-	c.copyModelOverridesMap()
-	c.Models[EmbeddedLLMModelName] = override
-	return true
-}
-
-// embeddedProviderEqual reports whether two generated embedded records carry
-// the same backend-owned values.
-func embeddedProviderEqual(a, b OpenAICompatibleConfig) bool {
-	return a.BaseURL == b.BaseURL &&
-		a.APIKey == b.APIKey &&
-		a.TLSFingerprint == b.TLSFingerprint &&
-		a.OutputTokenReserve == b.OutputTokenReserve &&
-		slices.Equal(a.Models, b.Models)
-}
-
-// copyOpenAICompatibleMap replaces the provider map with a private copy so a
-// sync can never mutate a map another LLMConfig value still references.
-func (c *LLMConfig) copyOpenAICompatibleMap() {
-	clone := make(map[string]OpenAICompatibleConfig, len(c.OpenAICompatible)+1)
-	for name, cfg := range c.OpenAICompatible {
-		clone[name] = cfg
-	}
-	c.OpenAICompatible = clone
-}
-
-// copyModelOverridesMap replaces the model-override map with a private copy,
-// for the same aliasing reason as copyOpenAICompatibleMap.
-func (c *LLMConfig) copyModelOverridesMap() {
-	clone := make(map[string]ModelOverride, len(c.Models)+1)
-	for name, override := range c.Models {
-		clone[name] = override
-	}
-	c.Models = clone
-}
-
-// EmbeddedEngineIsMTPLX reports whether the effective embedded-LLM engine on
-// platform is mtplx: either the spelling itself — the spelling owns the
-// cross-check on every platform, even where the engine cannot run, because a
-// contradiction in the file is refused wherever the file loads — or an auto
-// spelling the platform resolves to mtplx (darwin/arm64, via
-// embeddedllm.ResolveEngine).
-func EmbeddedEngineIsMTPLX(engine, platform string) bool {
-	if embeddedllm.NormalizeEngine(embeddedllm.Engine(engine)) == embeddedllm.EngineMTPLX {
-		return true
-	}
-	resolved, err := embeddedllm.ResolveEngine(embeddedllm.Engine(engine), platform)
-	return err == nil && resolved == embeddedllm.EngineMTPLX
-}
-
-// EmbeddedLLMMTPLXTuningRefusal renders the cross-engine refusal for a tuning
-// key with no meaning under mtplx (embeddedllm.ForbiddenLlamaTuning's list).
-// One funnel behind the load validator and the tuning-write RPC, so both
-// surfaces refuse word-identically; an engine that had to be RESOLVED (auto
-// on darwin/arm64) is named as such.
-func EmbeddedLLMMTPLXTuningRefusal(forbiddenKey, engine string) error {
-	if embeddedllm.NormalizeEngine(embeddedllm.Engine(engine)) == embeddedllm.EngineMTPLX {
-		return fmt.Errorf(
-			"embedded_llm.tuning.%s does not apply to embedded_llm.engine: mtplx (no offload, no fit pass, no KV or packing choice); remove the key or set engine: llama",
-			forbiddenKey,
-		)
-	}
-	return fmt.Errorf(
-		"embedded_llm.tuning.%s does not apply to embedded_llm.engine: mtplx, which embedded_llm.engine: auto resolves to on this platform (no offload, no fit pass, no KV or packing choice); remove the key or set engine: llama",
-		forbiddenKey,
-	)
-}
-
-// validateEmbeddedLLM checks the embedded_llm section: mostly app-written
-// state, so an invalid value is a hand edit or a bug and must fail fast —
-// the operator-authored tuning sub-section held to the same standard (a plan
-// the planner cannot honour must be refused at load, not at launch).
-func validateEmbeddedLLM(c *EmbeddedLLMConfig) error {
-	return validateEmbeddedLLMOn(c, runtime.GOOS+"-"+runtime.GOARCH)
-}
-
-// validateEmbeddedLLMOn is validateEmbeddedLLM against an explicit platform
-// ("goos-goarch") — the seam the engine tests use to exercise the auto→mtplx
-// outcomes anywhere; production passes only the running platform. Whether an
-// mtplx engine — explicit, or an auto the platform resolves to mtplx — may
-// carry llama-only tuning is the cross-check below, which resolves the
-// setting against `platform` instead of trusting the spelling.
-func validateEmbeddedLLMOn(c *EmbeddedLLMConfig, platform string) error {
-	switch embeddedllm.NormalizeEngine(embeddedllm.Engine(c.Engine)) {
-	case embeddedllm.EngineAuto, embeddedllm.EngineLlama, embeddedllm.EngineMTPLX:
-	default:
-		return fmt.Errorf(
-			"embedded_llm.engine %q is not valid; must be one of auto, mtplx, llama (or removed for auto)",
-			c.Engine,
-		)
-	}
-	if EmbeddedEngineIsMTPLX(c.Engine, platform) {
-		tuning, tuningErr := c.Tuning.ToTuning()
-		if tuningErr != nil {
-			return tuningErr
-		}
-		if forbidden := embeddedllm.ForbiddenLlamaTuning(tuning); len(forbidden) > 0 {
-			return EmbeddedLLMMTPLXTuningRefusal(forbidden[0], c.Engine)
-		}
-	}
-
-	switch {
-	case c.Port == 0:
-		// 0 means "allocate at install time", which contradicts a completed
-		// install: the provider base URL could not be derived.
-		if c.Installed {
-			return errors.New(
-				"embedded_llm.installed is true but embedded_llm.port is 0; the loopback port is allocated during install — set installed: false or reinstall the embedded model so the provider base URL can be derived",
-			)
-		}
-	case c.Port < EmbeddedLLMMinPort || c.Port > EmbeddedLLMMaxPort:
-		return fmt.Errorf(
-			"embedded_llm.port %d is not valid; must be within %d-%d, or 0 to allocate it at install time",
-			c.Port, EmbeddedLLMMinPort, EmbeddedLLMMaxPort,
-		)
-	}
-
-	// Bounded on BOTH sides: the ceiling keeps the minutes→nanoseconds
-	// multiply total — past it the wrap can yield a short POSITIVE budget,
-	// inverting "effectively never" into "unload immediately".
-	if minutes := c.AutoUnload.IdleMinutes(); minutes < 1 || minutes > embeddedllm.MaxAutoUnloadMinutes {
-		return fmt.Errorf(
-			"embedded_llm.auto_unload.minutes %d is not valid; must be within 1-%d (default %d), or set embedded_llm.auto_unload.enabled: false to disable the idle timer",
-			minutes, embeddedllm.MaxAutoUnloadMinutes, EmbeddedLLMDefaultAutoUnloadMinutes,
-		)
-	}
-
-	// Tuning knobs are validated even while dormant; routing through ToTuning
-	// keeps this check and the planner's closed sets from disagreeing.
-	return validateEmbeddedLLMTuning(&c.Tuning)
-}
-
-// validateEmbeddedLLMTuning validates the tuning section through ToTuning —
-// "validate() accepts" and "the planner can honour it" cannot drift.
-func validateEmbeddedLLMTuning(t *TuningConfig) error {
-	_, err := t.ToTuning()
-	return err
 }
 
 // MCPConfig holds MCP server configurations.
@@ -2273,11 +1469,10 @@ type TimeoutsConfig struct {
 // silent hang on quit is impossible.
 type ShutdownConfig struct {
 	// HardDeadline is the total seconds budget for the whole teardown; on
-	// expiry the desktop logs at Error and exits. 0/omitted = 60 —
-	// deliberately above the embedded model's stop ceiling (~46 s when a
-	// quit races an in-flight cold load): a shorter deadline truncates that
-	// stop and the detached server may outlive the process. See
-	// specs/domains/embedded-llm.md.
+	// expiry the desktop logs at Error and exits. 0/omitted = 60 — roomy
+	// enough that a bounded child-process stop never truncates under it; a
+	// shorter deadline can cut a stop short and the detached child may
+	// outlive the process.
 	HardDeadline int `yaml:"hardDeadline"`
 }
 
@@ -2405,10 +1600,9 @@ type CommandsConfig struct {
 var envVarPattern = regexp.MustCompile(`\$\{([^}]+)\}`)
 
 // ExperimentalConfig gates features under active development behind one
-// all-or-nothing master switch: the E2S mode, the embedded model's FRONTEND
-// surfaces (the backend keeps serving its RPCs; ADR-068), and the
-// web-access sidecar (compound with web_access.enabled, flip followed
-// live). Model Profiles is NOT gated — it has its own master toggle.
+// all-or-nothing master switch: the E2S mode and the web-access sidecar
+// (compound with web_access.enabled, flip followed live). Model Profiles is
+// NOT gated — it has its own master toggle.
 type ExperimentalConfig struct {
 	// Enabled is the master switch; false treats every gated feature as off
 	// regardless of its own toggles. Default: false.
@@ -2936,13 +2130,16 @@ func LoadWithResult(path string) (*LoadResult, error) {
 	// Apply defaults for zero-value fields
 	ApplyDefaults(&cfg)
 
-	// Reconcile the backend-owned `embedded` provider record with the
-	// authoritative embedded_llm state (generated while installed, removed
-	// otherwise). Pure in-memory; after ApplyDefaults and before validate so
-	// the generated provider joins default_model resolution. The
-	// context_window override is deliberately NOT recomputed here — the
-	// resolved RAM tier is written by the install/supervision paths.
-	cfg.SyncEmbeddedLLMProvider(0)
+	// One-time migration off the retired embedded local model: behind the
+	// legacy `embedded_llm:` section — the sole proof the generator ran — the
+	// backend-generated `embedded` provider record and its `Bonsai 2 27B`
+	// model override are dropped; a default_model / service-model pin is
+	// re-pointed only when no `embedded` record remains — each with a load
+	// warning (embedded_llm_migration.go). A provider named `embedded` that
+	// the section does not vouch for is the operator's own and is untouched.
+	// Pure in-memory; after ApplyDefaults and before validate, so a dangling
+	// pin cannot fail the load.
+	legacyLLMMigrationWarnings := migrateLegacyEmbeddedLLM(&cfg)
 
 	// Validate the shell_exec override in place (fail-soft: warn + reset to
 	// the built-in launch shape). After ApplyDefaults (seeds the platform
@@ -3005,6 +2202,7 @@ func LoadWithResult(path string) (*LoadResult, error) {
 
 	// Warnings collected before validation, in a deterministic order.
 	warnings := autonomyWarnings
+	warnings = append(warnings, legacyLLMMigrationWarnings...)
 	warnings = append(warnings, shellExecWarnings...)
 	warnings = append(warnings, webAccessWarnings...)
 	warnings = append(warnings, mcpWarnings...)
@@ -3524,12 +2722,6 @@ func validate(cfg *Config) error {
 			"runtime.memory_soft_limit_mb %d exceeds the maximum of %d MiB (2 PiB); the MiB→bytes shift would overflow",
 			cfg.Runtime.MemorySoftLimitMB, maxMemoryLimitMiB,
 		)
-	}
-
-	// Validate the embedded_llm section (port range / install consistency and
-	// the idle-unload budget).
-	if err := validateEmbeddedLLM(&cfg.EmbeddedLLM); err != nil {
-		return err
 	}
 
 	return nil

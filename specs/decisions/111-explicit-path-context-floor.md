@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Superseded by [163](./163-embedded-llm-removed.md)
 
 ## Context
 

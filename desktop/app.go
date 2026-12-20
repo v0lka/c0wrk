@@ -309,11 +309,6 @@ type App struct {
 	windowGetSizeFn     func(ctx context.Context) (int, int)
 	windowIsMaximisedFn func(ctx context.Context) bool
 
-	// embeddedLLMStopFn, when non-nil, replaces the backend embedded-LLM
-	// stop (FrontendAPILifecycle.StopEmbeddedLLM — specs/domains/embedded-llm.md)
-	// in stopEmbeddedLLM — the test seam; production keeps it nil.
-	embeddedLLMStopFn func(ctx context.Context) error
-
 	// windowShowFn, when non-nil, replaces wailsRuntime.WindowShow in
 	// showWindow — and therefore every path that reveals the window (the
 	// startup phases, OnDomReady, the close guard) — so tests drive them

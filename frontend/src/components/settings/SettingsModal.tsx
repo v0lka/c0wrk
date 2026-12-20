@@ -340,9 +340,8 @@ export function SettingsModal() {
                   </TabsTrigger>
                 )}
                 {/* Model Profiles is a first-class settings tab, independent of the
-                    experimental-features switch (that gate covers E2S, the embedded
-                    local model's frontend surfaces, and the Session Statistics
-                    block — not Model Profiles). */}
+                    experimental-features switch (that gate covers E2S and the
+                    Session Statistics block — not Model Profiles). */}
                 {matchedTabList.includes('model-profiles') && (
                   <TabsTrigger value="model-profiles" className={TAB_TRIGGER_CLASS}>
                     <Gauge className="h-4 w-4" />

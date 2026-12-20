@@ -244,28 +244,17 @@ func FindPredefinedModelProfile(id string) (ModelProfile, bool) {
 	return ModelProfile{}, false
 }
 
-// legacyPredefinedModelProfileAliases maps predefined ids retired by a rename
-// (the dashed pre-bonsai "bonsai-2-27b") to their replacements. It is
-// consulted only AFTER a direct catalog lookup fails, so a custom profile
-// owning the retired id keeps winning — specs/domains/model-profiles.md.
-var legacyPredefinedModelProfileAliases = map[string]string{
-	"bonsai-2-27b": "bonsai.2-27b",
-}
-
 // FindModelProfileResolvingLegacy resolves a stored profile id against a
-// catalog, applying the legacy alias table only when no entry owns the id
-// directly. resolvedID reports the id the lookup actually hit (the given id,
-// or its replacement on an alias hit) so callers can surface the remap.
+// catalog, remapping a predefined id retired by a rename to its replacement
+// only AFTER a direct catalog lookup fails, so a custom profile owning the
+// retired id keeps winning — specs/domains/model-profiles.md. The retired-id
+// table is currently EMPTY (its one entry left with the embedded preset):
+// resolvedID always equals id today, and the function remains the single
+// seam a future predefined rename plugs into. resolvedID reports the id the
+// lookup actually hit so callers can surface the remap.
 func FindModelProfileResolvingLegacy(catalog []ModelProfile, id string) (profile ModelProfile, resolvedID string, found bool) {
-	if p, ok := FindModelProfile(catalog, id); ok {
-		return p, id, true
-	}
-	replacement, aliased := legacyPredefinedModelProfileAliases[id]
-	if !aliased {
-		return ModelProfile{}, "", false
-	}
-	p, ok := FindModelProfile(catalog, replacement)
-	return p, replacement, ok
+	profile, found = FindModelProfile(catalog, id)
+	return profile, id, found
 }
 
 func mustBuildPredefinedModelProfiles() []ModelProfile {
@@ -390,26 +379,6 @@ func buildPredefinedModelProfiles() ([]ModelProfile, error) {
 					ToolOutputKeepLastN: 3,
 					OutputTokenReserve:  16384,
 				},
-			},
-		},
-		{
-			// Embedded: the backend-owned local model (Bonsai 2 27B). Knobs
-			// target the measured prefill/token cost of local inference
-			// (docs/development/embedded-llm-perf-diagnosis.md); the
-			// load-bearing '.' in the id (custom-id collision avoidance, the
-			// legacy dashed-id alias) is specified in
-			// specs/domains/model-profiles.md.
-			id:   "bonsai.2-27b",
-			name: "Bonsai 2 27B (embedded)",
-			cfg: ModelProfileConfig{
-				EssentialTools: tools(true, true),
-				SystemPrompt:   SystemPromptConfig{Lite: true},
-				Sampling: ModelProfilesSamplingConfig{
-					Enabled:         true,
-					ReasoningEffort: "medium",
-				},
-				LoopHardening: loopHardening,
-				Context:       contextTight,
 			},
 		},
 		{

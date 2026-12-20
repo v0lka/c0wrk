@@ -202,14 +202,7 @@ type Manager struct {
 	serviceLLMTimeout    time.Duration     // timeout for one-shot service LLM requests (session title); default 10m
 	// promoteRename is the fault-injection seam for MoveSessionStorage's
 	// renames; in-package tests assign it directly. nil = os.Rename.
-	promoteRename func(oldpath, newpath string) error
-	// serviceLLMGate gates a one-shot service LLM request BEFORE its timeout
-	// context is armed — a cold embedded-model load must never be charged to
-	// serviceLLMTimeout (specs/domains/embedded-llm.md; ADR-066 D13). The kind
-	// argument is the caller's llm.service_models key (a core.ServiceKind), so
-	// the gate advises on THE imminent request's effective target. A gate
-	// failure skips the request; nil is the posture for always-on providers.
-	serviceLLMGate  func(ctx context.Context, kind string) error
+	promoteRename   func(oldpath, newpath string) error
 	projectResolver ProjectResolverFunc // resolves projectID -> workspacePath for lazy session restoration
 	// workspaceEnsurer recreates a restored managed worktree before the
 	// orchestrator is built on it (ADR-080); managed restores fail closed
@@ -648,15 +641,6 @@ func (m *Manager) SetServiceLLMTimeout(d time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.serviceLLMTimeout = d
-}
-
-// SetServiceLLMGate installs the pre-dispatch readiness gate for one-shot
-// service LLM requests (see serviceLLMGate); a failure skips the request.
-// kind is the caller's llm.service_models key (core.ServiceKind).
-func (m *Manager) SetServiceLLMGate(fn func(ctx context.Context, kind string) error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.serviceLLMGate = fn
 }
 
 // SetTitleGenerator sets the title generator for auto-naming sessions.

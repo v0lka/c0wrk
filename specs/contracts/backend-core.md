@@ -212,7 +212,7 @@ main.go → desktop.NewApp() → wails.Run{OnStartup: app.Startup}
   │    Phase 3  database + terminal manager           (initDatabase, initTerminalManager)
   │    Phase 4  stores + project/session preload      (initStores)
   │    Phase 5  callbacks + Application + FrontendAPI (backend.NewApplication, then
-  │             initEmbeddedLLM / initChatGPTAuth / initKimiAuth (backend) and
+  │             initChatGPTAuth / initKimiAuth (backend) and
   │             initWebAccess (desktop))
   │    Phase 6  macOS power-state wake recovery, then the background starters
   │             (startMCPReadyNotifier (desktop), startUpdateCheckerBackground /

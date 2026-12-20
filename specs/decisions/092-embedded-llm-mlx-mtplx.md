@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — supersedes **D1** (Metal not MLX) of [ADR-066](./066-embedded-llm-runtime.md) **for darwin/arm64 only**. Per [META.md](../META.md) an accepted ADR is immutable, so the superseded decision is named here rather than edited in place, and ADR-066 D1 stands unchanged for every other platform: on Intel Macs, Linux and Windows there is still no MLX path, and the llama.cpp fork remains the only engine. Every other ADR-066 decision — D3 (artifacts outside `tools/`), D4 (hybrid provider representation), D5 (unload = stop the process), D7 (no reasoning-effort knob of its own, as amended), D8 (profile hint only), D9 (the Windows matrix), D10 (as superseded by ADR-067), D11 (pinned artifacts, no auto-update), D12 (no Web UI surface), D13 (the unconditional readiness guarantee) — and all of [ADR-067](./067-memory-aware-embedded-llm-provisioning.md) stand unchanged; the mtplx engine reuses their machinery rather than replacing it.
+Superseded by [163](./163-embedded-llm-removed.md)
 
 ## Context
 
