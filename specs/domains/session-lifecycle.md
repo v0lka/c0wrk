@@ -681,6 +681,27 @@ User responds (frontend emits plan_approval_response):
 
 There is **no dedicated plan-review RPC** (no `ApprovePlan`/`RejectPlan`): the decision flows back through the `plan_approval_response` event (`backend/events.go` `EventPlanApprovalResponse`) into the pending-approval resolver on the desktop `App`. Plan files are written to the session-scoped plans dir (`~/.c0wrk/projects/<pid>/<sid>/plans/`); previous plan files are not deleted on a revise/abandon — they remain as history.
 
+**The reviewer's surface.** The pending `plan_review` card offers Approve, Request Changes, Abandon, and **Open in viewer**. The viewer opens the rendered Markdown. Selecting text reveals **Comment** by the selection. The draft captures the quote, and saving displays the comment with the corresponding step or introduction. A selection spanning steps anchors to its first step. The step key is the explicit id when available and `step-N` otherwise. A comment outside a step uses the plan-level anchor. Commenting leaves the file untouched. Saved comments can be edited or deleted in the viewer and in the Request Changes form. The form lists the comments in the order they will be sent and disables sending while a comment edit is open.
+
+Comments accumulate in the ephemeral `planNotesStore` ([stores.md](frontend/stores.md)). Saving a comment scopes the store to that plan. Saving a comment on a different plan starts a new review session. The panel reads notes through the card-scope guard (`useNotesForPlanCard`: only notes scoped to THIS card's `plan_path` attach to its feedback — a card without a plan path never sees any), and the resolution wipe is scoped the same way (`clearForPlanIf(plan_path)` after a delivered feedback emit / approve / abandon — a parallel review's notes survive their own card). A `hitl_resolved` broadcast (the review answered on ANOTHER surface) settles the local card and runs the same scoped wipe, so the notes session ends no matter which surface answered. Delivery is checked, not assumed: the response leaves through the delivery-checked emit (`emitChecked`), and a dropped frame (no transport / closed websocket) keeps the review alive with its notes for a retry instead of resolving a card whose feedback the Conductor never received.
+
+**The assembled feedback.** `assemblePlanFeedback` (`frontend/src/lib/planFeedback.ts`) builds the `feedback` payload of `plan_approval_response`. With no notes it is the textarea text verbatim (the historical free-form form). With at least one note it is a structured document:
+
+```
+Plan review feedback: 2 notes + general remark
+
+General remark:
+<the textarea text, verbatim>
+
+Notes:
+- step-1 / whole_step — quote: «selected snippet»
+  the note text
+- step-2 / whole_step — quote: «another snippet»
+  the note text
+```
+
+The first line counts the notes and states whether a General remark block follows; the remark block embeds the textarea text verbatim and is omitted when it is blank (whitespace-only counts as blank). Plan-level quotes carry the label `Plan`. Step note entries are ordered by the plan's step order, then whole_step → What → Where → How → Acceptance Criteria, then insertion order. Quotes are single-line (whitespace runs collapse to one space) and soft-capped at 300 characters plus an ellipsis; a blank quote renders as `no quote`. The note text rides verbatim, indented two spaces, so multi-line notes stay inside their list entry. Send (button or Enter) activates when the general text is non-empty or at least one note exists; a successful emit — and approve / abandon — clears the notes, while a failed emit keeps them for a retry.
+
 ### Task Resumption
 
 Resume reconstructs the full prior ReAct trajectory from the task store and

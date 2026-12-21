@@ -2,6 +2,8 @@ export interface ParsedStep {
   /** Stable step id from the `# Step N (id):` header, when present (newer plans). */
   id?: string
   title: string
+  /** The published dependency line, when present. */
+  dependencyLine?: string
   what: string
   where: string
   how: string
@@ -12,9 +14,31 @@ export interface ParsedPlan {
   steps: ParsedStep[]
 }
 
+/**
+ * The step key plan-review notes anchor to: the plan's explicit step id when
+ * the header carries one (`# Step N (id):`), else a positional fallback. One
+ * shared rule for the plan reader and feedback assembler.
+ */
+export function planStepKey(step: Pick<ParsedStep, 'id'>, index: number): string {
+  return step.id ?? `step-${index + 1}`
+}
+
 // Matches both the legacy `# Step N: Summary` headers and the current Go
 // SerializePlan format `# Step N (step_id): Summary` (see core/plan_serializer.go).
 const STEP_HEADER_RE = /^# Step (\d+)(?: \(([^)]*)\))?: (.+)$/gm
+
+export function planMarkdownSections(content: string): { stepId: string; markdown: string }[] {
+  const matches = [...content.matchAll(STEP_HEADER_RE)]
+  const intro = content.slice(0, matches[0]?.index ?? content.length)
+  const sections = intro.trim() ? [{ stepId: '', markdown: intro }] : []
+  matches.forEach((match, index) => {
+    sections.push({
+      stepId: planStepKey({ id: match[2]?.trim() || undefined }, index),
+      markdown: content.slice(match.index, matches[index + 1]?.index),
+    })
+  })
+  return sections
+}
 
 /**
  * Parse plan markdown into structured steps.
@@ -34,11 +58,13 @@ export function parsePlanMarkdown(content: string): ParsedPlan {
     const blockEnd = i + 1 < matches.length ? matches[i + 1]!.index! : content.length
     const block = content.slice(blockStart, blockEnd)
 
+    const dependencyLine = /^(?:\r?\n)+(?<line>Depends on: [^\r\n]*)/.exec(block)?.groups?.line
     const fields = extractFields(block)
 
     steps.push({
       ...(stepId ? { id: stepId } : {}),
       title,
+      ...(dependencyLine ? { dependencyLine } : {}),
       what: fields.what ?? '',
       where: fields.where ?? '',
       how: fields.how ?? '',
@@ -286,6 +312,7 @@ export function serializePlanMarkdown(plan: ParsedPlan): string {
     .map(
       (s, i) =>
         `# Step ${i + 1}${s.id ? ` (${s.id})` : ''}: ${s.title.replace(/^Step \d+: /, '')}\n\n` +
+        (s.dependencyLine ? `${s.dependencyLine}\n\n` : '') +
         `**What**: ${s.what || '...'}\n\n` +
         `**Where**: ${s.where || '...'}\n\n` +
         `**How**: ${s.how || '...'}\n\n` +
