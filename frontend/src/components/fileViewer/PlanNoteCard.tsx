@@ -1,17 +1,20 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { usePlanNotesStore, type PlanNote } from '@/stores/planNotesStore'
+import { usePlanNotes, usePlanNotesStore, type PlanNote } from '@/stores/planNotesStore'
 
-export function PlanNoteCard({ note, path, editing, editLocked, onEdit, showStep }: {
+export function PlanNoteCard({ note, path, showStep }: {
   note: PlanNote
   path: string
-  editing: boolean
-  editLocked: boolean
-  onEdit: (editing: boolean) => void
   showStep?: boolean
 }) {
   const [text, setText] = useState(note.text)
+  const [owner] = useState(() => Symbol())
+  const { editor } = usePlanNotes(path)
+  const editing = editor === owner
   const store = usePlanNotesStore.getState
+  const endEdit = () => store().endEdit(path, owner)
+
+  useEffect(() => () => store().endEdit(path, owner), [path, owner, store])
 
   return (
     <div data-plan-note={note.id} className="rounded-md border border-border bg-muted/30 p-2.5 text-xs">
@@ -27,12 +30,12 @@ export function PlanNoteCard({ note, path, editing, editLocked, onEdit, showStep
             event.preventDefault()
             if (!text.trim()) return
             store().updateNote(path, note.id, text)
-            onEdit(false)
+            endEdit()
           }}
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               event.stopPropagation()
-              onEdit(false)
+              endEdit()
             }
           }}
         >
@@ -45,7 +48,7 @@ export function PlanNoteCard({ note, path, editing, editLocked, onEdit, showStep
             className="mb-2 w-full resize-y rounded-md border border-border bg-background p-2"
           />
           <div className="flex justify-end gap-1">
-            <Button type="button" size="sm" variant="ghost" title="Discard comment edits" onClick={() => onEdit(false)}>Cancel</Button>
+            <Button type="button" size="sm" variant="ghost" title="Discard comment edits" onClick={endEdit}>Cancel</Button>
             <Button type="submit" size="sm" title="Save comment edits" disabled={!text.trim()}>Save changes</Button>
           </div>
         </form>
@@ -53,13 +56,11 @@ export function PlanNoteCard({ note, path, editing, editLocked, onEdit, showStep
         <>
           <p className="whitespace-pre-wrap wrap-anywhere">{note.text}</p>
           <div className="flex justify-end gap-1">
-            <Button type="button" size="sm" variant="ghost" title="Edit comment" disabled={editLocked} onClick={() => {
+            <Button type="button" size="sm" variant="ghost" title="Edit comment" disabled={editor !== undefined} onClick={() => {
               setText(note.text)
-              onEdit(true)
+              store().beginEdit(path, owner)
             }}>Edit</Button>
-            <Button type="button" size="sm" variant="ghost" title="Delete comment" aria-label="Delete comment" onClick={() => {
-              if (store().planPath === path) store().removeNote(note.id)
-            }}>Delete</Button>
+            <Button type="button" size="sm" variant="ghost" title="Delete comment" aria-label="Delete comment" disabled={editor !== undefined} onClick={() => store().removeNote(path, note.id)}>Delete</Button>
           </div>
         </>
       )}

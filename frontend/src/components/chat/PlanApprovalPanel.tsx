@@ -4,7 +4,7 @@ import { Check, X, MessageSquare, ExternalLink, AlertTriangle, FileText } from '
 import { emitChecked } from '@/api/runtime'
 import { PlanNoteCard } from '@/components/fileViewer/PlanNoteCard'
 import { assemblePlanFeedback, stepOrderOf } from '@/lib/planFeedback'
-import { notesOrdered, useNotesForPlanCard, usePlanNotesStore } from '@/stores/planNotesStore'
+import { notesOrdered, planNotesForPath, usePlanNotes, usePlanNotesStore } from '@/stores/planNotesStore'
 import type { DisplayItem } from '@/types/messages'
 import { getPlanReviewResolution } from '@/types/messages'
 import { useChatStore } from '@/stores/chatStore'
@@ -32,8 +32,7 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
   const error = item.message.metadata?.error as string | undefined
   const [showFeedback, setShowFeedback] = useState(false)
   const [feedback, setFeedback] = useState('')
-  const [editingNote, setEditingNote] = useState<string | null>(null)
-  const notes = useNotesForPlanCard(planPath)
+  const { notes, editor } = usePlanNotes(planPath)
   // Chat search: the plan body is the 'content' corpus field of this item.
   const contentHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'content')
 
@@ -97,7 +96,7 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
       useChatStore.getState().updateMessage(sessionId, item.message.id, {
         metadata: { ...item.message.metadata, error: undefined, resolved: true, decision: d },
       })
-      usePlanNotesStore.getState().clearForPlanIf(planPath ?? null)
+      usePlanNotesStore.getState().clearForPlan(planPath)
     } else {
       useChatStore.getState().updateMessage(sessionId, item.message.id, {
         metadata: { ...item.message.metadata, error: 'Failed to send approval response' },
@@ -105,12 +104,12 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
     }
   }
 
-  const hasOpenEdit = notes.some((note) => note.id === editingNote)
-  const canSend = !hasOpenEdit && (feedback.trim().length > 0 || notes.length > 0)
+  const canSend = !editor && (feedback.trim().length > 0 || notes.length > 0)
 
   const sendFeedback = (): void => {
-    if (!canSend) return
-    resolve('request_changes', assemblePlanFeedback(item.message.content, notes, feedback))
+    const current = planNotesForPath(usePlanNotesStore.getState(), planPath)
+    if (current.editor || (!feedback.trim() && !current.notes.length)) return
+    resolve('request_changes', assemblePlanFeedback(item.message.content, current.notes, feedback))
   }
 
   const openInViewer = () => {
@@ -158,15 +157,12 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
                   path={planPath}
                   note={note}
                   showStep
-                  editing={note.id === editingNote}
-                  editLocked={hasOpenEdit}
-                  onEdit={(editing) => setEditingNote(editing ? note.id : null)}
                 />
               ))}
             </section>
           )}
           <div className="flex gap-2 justify-end">
-            <Button variant="ghost" size="sm" onClick={() => { setEditingNote(null); setShowFeedback(false) }} title="Discard feedback and return to the plan">Cancel</Button>
+            <Button variant="ghost" size="sm" onClick={() => setShowFeedback(false)} title="Discard feedback and return to the plan">Cancel</Button>
             <Button size="sm" onClick={sendFeedback} disabled={!canSend} title="Send the feedback to the Conductor">Send Feedback</Button>
           </div>
         </div>

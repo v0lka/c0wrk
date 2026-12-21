@@ -3,7 +3,7 @@ import { MessageSquare } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Markdown } from '@/lib/markdownConfig'
 import { planMarkdownSections } from '@/lib/planParser'
-import { useNotesForPlanCard, usePlanNotesStore } from '@/stores/planNotesStore'
+import { usePlanNotes, usePlanNotesStore } from '@/stores/planNotesStore'
 import { getUiZoomFactor } from '@/stores/uiScaleStore'
 import { PlanNoteCard } from './PlanNoteCard'
 
@@ -21,9 +21,8 @@ export function PlanReviewViewer({ content, path }: { content: string; path: str
   const [selection, setSelection] = useState<SelectionAnchor | null>(null)
   const [draft, setDraft] = useState<SelectionAnchor | null>(null)
   const [text, setText] = useState('')
-  const [editingNote, setEditingNote] = useState<string | null>(null)
   const sections = useMemo(() => planMarkdownSections(content), [content])
-  const notes = useNotesForPlanCard(path)
+  const { notes } = usePlanNotes(path)
 
   useEffect(() => {
     if (draft) return
@@ -96,8 +95,7 @@ export function PlanReviewViewer({ content, path }: { content: string; path: str
   const save = () => {
     if (!draft || !text.trim()) return
     const store = usePlanNotesStore.getState()
-    store.setPlanPath(path)
-    store.addNote({ stepId: draft.stepId, field: 'whole_step', quote: draft.quote, text: text.trim() })
+    store.addNote(path, { stepId: draft.stepId, field: 'whole_step', quote: draft.quote, text: text.trim() })
     closeDraft()
   }
 
@@ -107,9 +105,6 @@ export function PlanReviewViewer({ content, path }: { content: string; path: str
         note={note}
         path={path}
         showStep={!sections.some((section) => section.stepId === note.stepId)}
-        editing={note.id === editingNote}
-        editLocked={notes.some((candidate) => candidate.id === editingNote)}
-        onEdit={(editing) => setEditingNote(editing ? note.id : null)}
       />
     </div>
   )

@@ -29,6 +29,7 @@ vi.mock('@/stores/fileViewerStore', () => ({
 // Mock the Wails event emitter so no real runtime binding is touched.
 vi.mock('@/api/runtime', () => ({ emitChecked }))
 
+import { PlanReviewViewer } from '@/components/fileViewer/PlanReviewViewer'
 import { PlanApprovalPanel } from './PlanApprovalPanel'
 import { usePlanNotesStore, type PlanNoteField } from '@/stores/planNotesStore'
 import type { DisplayItem } from '@/types/messages'
@@ -98,7 +99,7 @@ describe('PlanApprovalPanel', () => {
     vi.clearAllMocks()
     // Fresh notes store per test: the module-level store would otherwise leak
     // notes between cases.
-    usePlanNotesStore.setState({ planPath: null, notes: [], nextIndex: 0 })
+    usePlanNotesStore.setState({ reviews: new Map() })
     const r = render(<PlanApprovalPanel item={makeItem()} />)
     container = r.container
     root = r.root
@@ -211,21 +212,19 @@ describe('PlanApprovalPanel — notes gating, assembled feedback, clearing', () 
   let container: HTMLElement
   let root: Root
 
+  let planPath: string
+
   function cleanup() {
     act(() => { root?.unmount() })
   }
 
   beforeEach(() => {
     vi.clearAllMocks()
-    usePlanNotesStore.setState({ planPath: null, notes: [], nextIndex: 0 })
+    usePlanNotesStore.setState({ reviews: new Map() })
   })
 
   function renderItem(item: PlanReviewItem = makeItem({ content: PLAN_CONTENT, planPath: '/h/.c0wrk/projects/p/s/plans/plan_default.md' })): void {
-    // Scope the notes store to the card's plan before rendering: the panel
-    // reads notes through the planPath guard (useNotesForPlanCard), so a
-    // card without a plan_path never sees another review's leftovers.
-    const cardPlanPath = (item.message.metadata as { plan_path?: string }).plan_path
-    act(() => { usePlanNotesStore.getState().setPlanPath(cardPlanPath ?? null) })
+    planPath = (item.message.metadata?.plan_path as string | undefined) ?? '/other/review.md'
     const r = render(<PlanApprovalPanel item={item} />)
     container = r.container
     root = r.root
@@ -233,7 +232,7 @@ describe('PlanApprovalPanel — notes gating, assembled feedback, clearing', () 
 
   function seedNote(stepId: string, field: PlanNoteField, text: string, quote?: string): void {
     act(() => {
-      usePlanNotesStore.getState().addNote({ stepId, field, text, ...(quote !== undefined ? { quote } : {}) })
+      usePlanNotesStore.getState().addNote(planPath, { stepId, field, text, ...(quote !== undefined ? { quote } : {}) })
     })
   }
 
@@ -242,7 +241,6 @@ describe('PlanApprovalPanel — notes gating, assembled feedback, clearing', () 
       // Notes left by another review, scoped to another plan path — and a
       // card with NO plan_path of its own (no editor ever scoped to it).
       renderItem(makeItem({ content: PLAN_CONTENT }))
-      act(() => { usePlanNotesStore.getState().setPlanPath('/other/review.md') })
       seedNote('s1', 'what', 'foreign note')
       openFeedbackEditor(container)
       const send = sendBtn(container, 'Send Feedback')
@@ -331,6 +329,58 @@ describe('PlanApprovalPanel — notes gating, assembled feedback, clearing', () 
     }
   })
 
+  it.each(['save', 'cancel', 'close viewer'] as const)(
+    'blocks both send paths during a viewer edit and unlocks after %s',
+    (action) => {
+      const path = '/plans/review.md'
+      const item = makeItem({ content: PLAN_CONTENT, planPath: path })
+      const view = (showViewer: boolean) => (
+        <>
+          <PlanApprovalPanel item={item} />
+          {showViewer && <div data-viewer><PlanReviewViewer content={PLAN_CONTENT} path={path} /></div>}
+        </>
+      )
+      const mounted = render(view(true))
+      container = mounted.container
+      root = mounted.root
+      planPath = path
+      try {
+        seedNote('s1', 'what', 'Original comment', 'a')
+        const remark = openFeedbackEditor(container)
+        setTextareaValue(remark, 'General remark')
+        const viewer = container.querySelector('[data-viewer]')!
+        const click = (title: string) =>
+          act(() => { viewer.querySelector<HTMLButtonElement>(`[title="${title}"]`)!.click() })
+        click('Edit comment')
+        setTextareaValue(viewer.querySelector('textarea')!, 'Revised comment')
+
+        const send = sendBtn(container, 'Send Feedback')
+        expect(send.disabled).toBe(true)
+        expect(container.querySelector<HTMLButtonElement>('[aria-label="Comments to send"] [title="Edit comment"]')?.disabled)
+          .toBe(true)
+        act(() => { send.click(); pressEnter(remark) })
+        expect(emitChecked).not.toHaveBeenCalled()
+
+        if (action === 'close viewer') act(() => { root.render(view(false)) })
+        else click(action === 'save' ? 'Save comment edits' : 'Discard comment edits')
+
+        expect(send.disabled).toBe(false)
+        act(() => {
+          if (action === 'save') send.click()
+          else pressEnter(remark)
+        })
+        const expected = action === 'save' ? 'Revised comment' : 'Original comment'
+        expect(emitChecked).toHaveBeenCalledExactlyOnceWith('plan_approval_response', {
+          request_id: 'req-1',
+          decision: 'request_changes',
+          feedback: expect.stringContaining(`«a»\n  ${expected}`),
+        })
+      } finally {
+        cleanup()
+      }
+    },
+  )
+
   it('combines the general remark with the notes in the assembled document', () => {
     try {
       renderItem()
@@ -380,8 +430,7 @@ describe('PlanApprovalPanel — notes gating, assembled feedback, clearing', () 
       const textarea = openFeedbackEditor(container)
       setTextareaValue(textarea, 'rework')
       act(() => { sendBtn(container, 'Send Feedback').click() })
-      expect(usePlanNotesStore.getState().notes).toHaveLength(0)
-      expect(usePlanNotesStore.getState().planPath).toBeNull()
+      expect(usePlanNotesStore.getState().reviews.has(planPath)).toBe(false)
     } finally {
       cleanup()
     }
@@ -397,7 +446,7 @@ describe('PlanApprovalPanel — notes gating, assembled feedback, clearing', () 
       emitChecked.mockImplementationOnce(() => false)
       act(() => { sendBtn(container, 'Send Feedback').click() })
       // The notes survive: nothing was resolved, so the review stays alive.
-      expect(usePlanNotesStore.getState().notes).toHaveLength(1)
+      expect(usePlanNotesStore.getState().reviews.get(planPath)?.notes).toHaveLength(1)
       expect(updateMessage).toHaveBeenCalledTimes(1)
       const call = updateMessage.mock.calls[0]![2] as { metadata: { error?: string } }
       expect(call.metadata.error).toBe('Failed to send approval response')
@@ -407,9 +456,17 @@ describe('PlanApprovalPanel — notes gating, assembled feedback, clearing', () 
       expect(container.querySelector('[role="alert"]')?.textContent).toBe('Failed to send approval response')
       expect(textarea.value).toBe('rework')
 
+      const otherPath = '/plans/other.md'
+      act(() => { usePlanNotesStore.getState().addNote(otherPath, { stepId: 's1', field: 'what', text: 'Other review' }) })
       act(() => { sendBtn(container, 'Send Feedback').click() })
       expect(emitChecked).toHaveBeenCalledTimes(2)
-      expect(usePlanNotesStore.getState().notes).toHaveLength(0)
+      expect(emitChecked).toHaveBeenLastCalledWith('plan_approval_response', {
+        request_id: 'req-1',
+        decision: 'request_changes',
+        feedback: expect.stringContaining('Tighten this'),
+      })
+      expect(usePlanNotesStore.getState().reviews.has(planPath)).toBe(false)
+      expect(usePlanNotesStore.getState().reviews.get(otherPath)?.notes[0]?.text).toBe('Other review')
     } finally {
       cleanup()
     }
@@ -425,7 +482,7 @@ describe('PlanApprovalPanel — notes gating, assembled feedback, clearing', () 
         decision: 'approve',
         feedback: '',
       })
-      expect(usePlanNotesStore.getState().notes).toHaveLength(0)
+      expect(usePlanNotesStore.getState().reviews.has(planPath)).toBe(false)
     } finally {
       cleanup()
     }
@@ -441,7 +498,7 @@ describe('PlanApprovalPanel — notes gating, assembled feedback, clearing', () 
         decision: 'abandon',
         feedback: '',
       })
-      expect(usePlanNotesStore.getState().notes).toHaveLength(0)
+      expect(usePlanNotesStore.getState().reviews.has(planPath)).toBe(false)
     } finally {
       cleanup()
     }

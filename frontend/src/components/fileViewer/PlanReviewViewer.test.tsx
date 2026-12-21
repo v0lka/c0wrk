@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { writeFile } from '@/api/files'
 import { assemblePlanFeedback } from '@/lib/planFeedback'
-import { usePlanNotesStore } from '@/stores/planNotesStore'
+import { planNotesForPath, usePlanNotesStore } from '@/stores/planNotesStore'
 import { PlanReviewViewer } from './PlanReviewViewer'
 
 vi.mock('@/api/files', async (importOriginal) => ({
@@ -17,7 +17,7 @@ let host: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
-  usePlanNotesStore.getState().setPlanPath(null)
+  usePlanNotesStore.setState({ reviews: new Map() })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -79,14 +79,14 @@ it('renders Markdown and saves a comment with the selected quote without editing
   type('Cover keyboard use')
   click('Save comment')
 
-  const notes = usePlanNotesStore.getState().notes
+  const notes = planNotesForPath(usePlanNotesStore.getState(), 'plan.md').notes
   expect(notes).toMatchObject([{ stepId: 'build', quote: 'Check the result.', text: 'Cover keyboard use' }])
   expect(assemblePlanFeedback(plan, notes, '')).toContain('build / whole_step — quote: «Check the result.»')
   expect(host.textContent).toContain('Cover keyboard use')
   expect(writeFile).not.toHaveBeenCalled()
 
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="Delete comment"]')!.click())
-  expect(usePlanNotesStore.getState().notes).toEqual([])
+  expect(planNotesForPath(usePlanNotesStore.getState(), 'plan.md').notes).toEqual([])
 })
 
 it('ignores outside selections and cancels a draft without saving a comment', () => {
@@ -102,7 +102,7 @@ it('ignores outside selections and cancels a draft without saving a comment', ()
     type('Discard me')
     click('Cancel')
     expect(host.querySelector('textarea')).toBeNull()
-    expect(usePlanNotesStore.getState().notes).toEqual([])
+    expect(planNotesForPath(usePlanNotesStore.getState(), 'plan.md').notes).toEqual([])
   } finally {
     outside.remove()
   }
@@ -114,13 +114,19 @@ it('lets the reviewer comment on an unstructured plan and keeps comments when re
   click('Comment')
   type('Add milestones')
   click('Save comment')
-  expect(assemblePlanFeedback('', usePlanNotesStore.getState().notes, '')).toContain(
+  expect(assemblePlanFeedback('', planNotesForPath(usePlanNotesStore.getState(), 'plan.md').notes, '')).toContain(
     'Plan — quote: «A plan without steps.»',
   )
   open(plan, 'other.md')
   expect(host.textContent).not.toContain('Add milestones')
+  select(host.querySelector('li')!)
+  click('Comment')
+  type('Cover empty results')
+  click('Save comment')
+  expect(host.textContent).toContain('Cover empty results')
   open('# Overview\n\nA plan without steps.')
   expect(host.textContent).toContain('Add milestones')
+  expect(host.textContent).not.toContain('Cover empty results')
 })
 
 it('edits the saved comment while retaining its quote', () => {
@@ -132,7 +138,7 @@ it('edits the saved comment while retaining its quote', () => {
   click('Edit')
   type('Updated comment')
   click('Save changes')
-  expect(usePlanNotesStore.getState().notes[0]).toMatchObject({
+  expect(planNotesForPath(usePlanNotesStore.getState(), 'plan.md').notes[0]).toMatchObject({
     text: 'Updated comment',
     quote: 'Check the result.',
   })

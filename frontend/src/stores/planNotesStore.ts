@@ -37,29 +37,20 @@ export interface PlanNote {
 
 export type NewPlanNote = Omit<PlanNote, 'id' | 'index'>
 
-interface PlanNotesState {
-  /** The plan currently being reviewed; null when no review is open. */
-  planPath: string | null
-  /** Notes of the current plan, in insertion order. */
+interface PlanNotes {
   notes: PlanNote[]
-  /** Next insertion index (also the id suffix); resets with the session. */
   nextIndex: number
+  editor: symbol | undefined
 }
 
-interface PlanNotesActions {
-  /**
-   * Point the store at a plan. A DIFFERENT path resets the notes and the
-   * index counter (a new review session starts clean); the same path is a
-   * no-op. Null resets to the empty state.
-   */
-  setPlanPath: (planPath: string | null) => void
-  /** Append a note; returns the stored note (with generated id + index). */
-  addNote: (input: NewPlanNote) => PlanNote
+interface PlanNotesState {
+  reviews: ReadonlyMap<string, PlanNotes>
+  addNote: (path: string, input: NewPlanNote) => void
   updateNote: (path: string, id: string, text: string) => void
-  /** Drop one note by id; a no-op for an unknown id. */
-  removeNote: (id: string) => void
-  /** Clear notes for the settled plan. See specs/domains/session-lifecycle.md. */
-  clearForPlanIf: (planPath: string | null) => void
+  removeNote: (path: string, id: string) => void
+  beginEdit: (path: string, owner: symbol) => void
+  endEdit: (path: string, owner: symbol) => void
+  clearForPlan: (path: string | undefined) => void
 }
 
 /**
@@ -83,55 +74,63 @@ export function notesOrdered(notes: readonly PlanNote[], stepOrder: readonly str
   })
 }
 
-const EMPTY_NOTES: PlanNote[] = []
+const EMPTY_REVIEW: PlanNotes = { notes: [], nextIndex: 0, editor: undefined }
 
-export function useNotesForPlanCard(cardPlanPath: string | undefined): PlanNote[] {
-  return usePlanNotesStore((s) => (s.planPath === cardPlanPath ? s.notes : EMPTY_NOTES))
+export function planNotesForPath(state: PlanNotesState, path: string | undefined): PlanNotes {
+  return (path && state.reviews.get(path)) || EMPTY_REVIEW
 }
 
-export const usePlanNotesStore = create<PlanNotesState & PlanNotesActions>()((set, get) => ({
-  planPath: null,
-  notes: [],
-  nextIndex: 0,
+export function usePlanNotes(path: string | undefined): PlanNotes {
+  return usePlanNotesStore((state) => planNotesForPath(state, path))
+}
 
-  setPlanPath: (planPath) =>
-    set((s) => {
-      if (s.planPath === planPath) return s
-      return { planPath, notes: [], nextIndex: 0 }
-    }),
+export const usePlanNotesStore = create<PlanNotesState>()((set) => {
+  const update = (path: string, change: (review: PlanNotes) => PlanNotes) =>
+    set((state) => {
+      const review = planNotesForPath(state, path)
+      const next = change(review)
+      if (next === review) return state
+      return { reviews: new Map(state.reviews).set(path, next) }
+    })
 
-  addNote: (input) => {
-    const index = get().nextIndex
-    const note: PlanNote = {
-      id: `note-${index}`,
-      stepId: input.stepId,
-      field: input.field,
-      text: input.text,
-      index,
-      ...(input.quote !== undefined ? { quote: input.quote } : {}),
-    }
-    set((s) => ({ notes: [...s.notes, note], nextIndex: index + 1 }))
-    return note
-  },
+  return {
+    reviews: new Map(),
 
-  updateNote: (path, id, text) =>
-    set((s) => {
-      const trimmed = text.trim()
-      if (s.planPath !== path || !trimmed || !s.notes.some((note) => note.id === id)) return s
-      return { notes: s.notes.map((note) => note.id === id ? { ...note, text: trimmed } : note) }
-    }),
+    addNote: (path, input) =>
+      update(path, (review) => {
+        const index = review.nextIndex
+        const { quote, ...rest } = input
+        const note = { ...rest, ...(quote === undefined ? {} : { quote }), id: `note-${index}`, index }
+        return { ...review, notes: [...review.notes, note], nextIndex: index + 1 }
+      }),
 
-  removeNote: (id) =>
-    set((s) => {
-      const at = s.notes.findIndex((note) => note.id === id)
-      if (at === -1) return s
-      // Slice-and-splice keeps the surviving notes' indices untouched, so
-      // the insertion order (and the sort tiebreak) stays stable.
-      const notes = s.notes.slice()
-      notes.splice(at, 1)
-      return { notes }
-    }),
+    updateNote: (path, id, text) =>
+      update(path, (review) => {
+        const trimmed = text.trim()
+        if (!trimmed || !review.notes.some((note) => note.id === id)) return review
+        return { ...review, notes: review.notes.map((note) => note.id === id ? { ...note, text: trimmed } : note) }
+      }),
 
-  clearForPlanIf: (planPath) =>
-    set((s) => (s.planPath === planPath ? { planPath: null, notes: [], nextIndex: 0 } : s)),
-}))
+    removeNote: (path, id) =>
+      update(path, (review) => {
+        if (review.editor || !review.notes.some((note) => note.id === id)) return review
+        return { ...review, notes: review.notes.filter((note) => note.id !== id) }
+      }),
+
+    beginEdit: (path, owner) =>
+      update(path, (review) =>
+        review.editor || !review.notes.length ? review : { ...review, editor: owner }),
+
+    endEdit: (path, owner) =>
+      update(path, (review) =>
+        review.editor === owner ? { ...review, editor: undefined } : review),
+
+    clearForPlan: (path) =>
+      set((state) => {
+        if (!path || !state.reviews.has(path)) return state
+        const reviews = new Map(state.reviews)
+        reviews.delete(path)
+        return { reviews }
+      }),
+  }
+})

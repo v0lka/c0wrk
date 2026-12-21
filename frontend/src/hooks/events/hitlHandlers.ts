@@ -428,8 +428,8 @@ export function handleHitlResolvedEvent(sessionId: string, data: HitlResolvedDat
   // needs the settlement.
   if (!alreadyResolved) {
     if (msg.type === 'plan_review') {
-      usePlanNotesStore.getState().clearForPlanIf(
-        typeof msg.metadata?.plan_path === 'string' ? msg.metadata.plan_path : null,
+      usePlanNotesStore.getState().clearForPlan(
+        typeof msg.metadata?.plan_path === 'string' ? msg.metadata.plan_path : undefined,
       )
     }
     store.updateMessage(sessionId, msg.id, { metadata: { ...msg.metadata, resolved: true } })
