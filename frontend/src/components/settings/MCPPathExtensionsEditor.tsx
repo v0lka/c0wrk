@@ -115,7 +115,7 @@ export function MCPPathExtensionsEditor({ paths, draft, onDraftChange, onSave, d
       </div>
       <p className="text-xs text-muted-foreground">
         <HighlightedText text={CAPABILITIES_MCP_PATH_UNIT.description} />
-        <SettingHint text={'Directories joined onto the FRONT of the PATH that stdio MCP servers inherit — and searched FIRST when a bare `command` like "npx" is resolved, because Go looks a bare name up on the app\'s own PATH, never the child\'s — so a runtime the app cannot find on its own (an nvm-managed Node under a custom NVM_DIR, a Homebrew prefix the login shell does not export) resolves for the spawn and the child alike. One directory per entry, in precedence order; a leading `~` and `${VAR}` references are expanded at launch from the app\'s environment — on macOS the login shell (`.zprofile` / `.zshenv`), never `.zshrc`. Saving reconnects every stdio server so the new PATH takes effect.'} />
+        <SettingHint text={'Directories joined onto the FRONT of the PATH that stdio MCP servers inherit — and searched first when a bare `command` like "npx" is resolved (fl1nt resolves it against the composed child PATH at dial time, because Go looks a bare name up on the app\'s own PATH, never the child\'s) — so a runtime the app cannot find on its own (an nvm-managed Node under a custom NVM_DIR, a Homebrew prefix the login shell does not export) resolves for the spawn and the child alike. One directory per entry, in precedence order; a leading `~` and `${VAR}` references are expanded at launch from the app\'s environment — on macOS the login shell (`.zprofile` / `.zshenv`), never `.zshrc`. Saving reconnects every stdio server so the new PATH takes effect.'} />
       </p>
 
       {draft.length > 0 && (

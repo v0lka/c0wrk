@@ -372,18 +372,19 @@ mcp:
     # load (warned, default applied) and is refused at save.
     timeout: "30m"
   # Extra directories PREPENDED to the PATH of every stdio MCP server
-  # process, and — because Go resolves a bare `command` (a name without a
-  # path separator) against the APP's PATH, never the child's — also
-  # searched FIRST when resolving such a bare `command` to spawn. HTTP
+  # process — and, because Go resolves a bare `command` (a name without a
+  # path separator) against the APP's PATH, never the child's, fl1nt
+  # resolves such a bare `command` against this composed child PATH at
+  # dial time, so the spawn works too. HTTP
   # servers spawn nothing and are unaffected. Use it when a server's
   # `command` resolves only under a runtime the app cannot find on its own:
   # on macOS the app loads the LOGIN shell's environment (`.zprofile` /
   # `.zshenv`), never `.zshrc`, so an nvm/asdf activation that lives in
   # `.zshrc` — or an NVM_DIR in a custom location — never reaches `npx`.
   # One directory per list item, in precedence order (first executable
-  # match wins; a bare command not found in the list falls back to the
-  # app's own PATH exactly as before, and a path-bearing `command` is
-  # never rewritten). A leading `~` expands against the home directory at
+  # match wins; a bare command not found on the composed PATH falls back
+  # to the app's own PATH exactly as before, and a path-bearing `command`
+  # is never rewritten). A leading `~` expands against the home directory at
   # launch; `${VAR}` expands from the app's launch environment, which on
   # macOS is login-shell files only — so `${NVM_DIR}` works only when
   # nvm's export lives in `.zprofile`/`.zshenv` (its default installer
