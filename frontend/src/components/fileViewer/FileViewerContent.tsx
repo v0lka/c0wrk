@@ -6,7 +6,7 @@ import { CodeMirrorFileViewer } from '@/components/fileViewer/CodeMirrorFileView
 import { DiffHunkNavBar } from '@/components/fileViewer/DiffHunkNavBar'
 import { ImageFileViewer } from '@/components/fileViewer/ImageFileViewer'
 import { OfficeFileViewer, isOfficeDocumentKind } from '@/components/fileViewer/OfficeFileViewer'
-import { PlanEditor } from '@/components/fileViewer/PlanEditor'
+import { PlanReviewViewer } from '@/components/fileViewer/PlanReviewViewer'
 import { ReviewPage } from '@/components/review/ReviewPage'
 import { GitGraphPage } from '@/components/gitGraph/GitGraphPage'
 import { GIT_GRAPH_TAB_PATH } from '@/stores/gitPanelStore'
@@ -231,16 +231,13 @@ export function FileViewerContent() {
     )
   }
 
-  // Plan files: render structured editor instead of plain markdown viewer
-  const isPlanFile = activeFile.includes('.c0wrk/plans/')
-  if (isPlanFile) {
-    // key={activeFile}: a plan→plan tab switch must REMOUNT the editor, not
-    // reconcile to the same instance — otherwise a pending 500 ms auto-save
-    // timer armed for plan A fires after the switch with the freshly
-    // re-targeted `path` prop and writes A's markdown over plan B (the
-    // remount's unmount flush instead saves A's edit to A, and B opens
-    // with a fresh baseline).
-    return <PlanEditor key={activeFile} content={fileData.content} path={activeFile} />
+  // Plan routing recognizes the two layouts in specs/domains/frontend/file-viewer.md.
+  const normalizedPath = activeFile.replace(/\\/g, '/')
+  const isSessionPlan = /(?:^|\/)\.c0wrk\/projects\/[^/]+\/[^/]+\/plans\//.test(normalizedPath)
+  const isLegacyPlan = /(?:^|\/)\.c0wrk\/plans\//.test(normalizedPath)
+  if (isSessionPlan || isLegacyPlan) {
+    // Remount to scope the selection and draft to the active plan.
+    return <PlanReviewViewer key={activeFile} content={fileData.content} path={activeFile} />
   }
 
   const hunks = fileData.hunks ?? EMPTY_HUNKS

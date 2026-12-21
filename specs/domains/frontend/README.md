@@ -7,7 +7,7 @@ React 19 application providing the user interface for c0wrk: chat interaction, p
 ## Key Files
 
 - `frontend/src/App.tsx` — root component
-- `frontend/src/stores/` — Zustand state management (45 stores; catalog in [stores.md](stores.md))
+- `frontend/src/stores/` — Zustand state management (49 stores; catalog in [stores.md](stores.md))
 - `frontend/src/hooks/` — custom React hooks (event handlers, data loading)
 - `frontend/src/api/` — backend RPC wrapper layer
 - `frontend/src/lib/` — utilities (fuzzyMatch, parseReferences, markdown config + local image resolution, local file link detection, CodeMirror extensions, the UI-scale geometry helper `cursorMenuPosition`, and the `@floating-ui/dom` zoom compensation `floatingUiZoom`)
