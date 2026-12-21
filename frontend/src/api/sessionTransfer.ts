@@ -2,6 +2,7 @@
 // goes through getApp(); responses are validated at the boundary before use.
 
 import { getApp } from './runtime'
+import { runNativeDialog } from './nativeDialog'
 import { logger } from '@/lib/logger'
 import { isArrayOf, isObj } from '@/types/guards'
 
@@ -96,7 +97,7 @@ function isSessionImportResult(v: unknown): v is SessionImportResult {
  *  dialog cancel (the desktop contract for the save-dialog wrapper). */
 export async function exportSession(sessionId: string, options: SessionExportOptions): Promise<string | null> {
   const app = getApp()
-  const result = await app.ExportSession(sessionId, options)
+  const result = await runNativeDialog<string>(() => app.ExportSession(sessionId, options), '')
   if (typeof result !== 'string') {
     throw new Error('exportSession: backend returned a non-string path')
   }
@@ -106,7 +107,7 @@ export async function exportSession(sessionId: string, options: SessionExportOpt
 /** Native open dialog for the archive; null on cancel. */
 export async function pickSessionArchive(): Promise<string | null> {
   const app = getApp()
-  const result = await app.PickSessionArchive()
+  const result = await runNativeDialog<string>(() => app.PickSessionArchive(), '')
   if (typeof result !== 'string') {
     throw new Error('pickSessionArchive: backend returned a non-string path')
   }

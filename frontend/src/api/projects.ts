@@ -1,6 +1,7 @@
 // Project management API wrappers
 
 import { getApp } from './runtime'
+import { runNativeDialog } from './nativeDialog'
 import { logger } from '@/lib/logger'
 import { isProjectInfo, isProjectSwitchState, isArrayOf } from '@/types/guards'
 import type { ProjectInfo, ProjectSwitchState, ProjectSwitchStatePayload } from '@/types/models'
@@ -163,7 +164,7 @@ export async function saveProjectActiveSession(projectId: string, sessionId: str
 export async function pickDirectory(): Promise<string> {
   try {
     const app = getApp()
-    const result = await app.PickDirectory()
+    const result = await runNativeDialog<string>(() => app.PickDirectory(), '')
     if (typeof result !== 'string') {
       throw new Error('pickDirectory: backend returned non-string data')
     }

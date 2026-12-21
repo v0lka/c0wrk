@@ -149,6 +149,9 @@ func (a *App) setToolInstallPending(tools []toolmanager.ToolSpec) {
 func (a *App) buildToolFatalActions() backend.ToolFatalActions {
 	return backend.ToolFatalActions{
 		Dialog: func(ctx context.Context, message string) {
+			// This error must be shown before Quit, even if a picker is open.
+			a.nativeDialogMu.Lock()
+			defer a.nativeDialogMu.Unlock()
 			_, _ = wailsRuntime.MessageDialog(ctx, wailsRuntime.MessageDialogOptions{
 				Type:          wailsRuntime.ErrorDialog,
 				Title:         "Tool Installation Failed",
