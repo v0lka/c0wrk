@@ -88,6 +88,7 @@ func (v *v2Corpus) corpusManifest(gen *storeGenerationManifest) *CorpusManifest 
 		IgnoreFP:    v.header.IgnoreFP,
 		Collection:  v.header.Collection,
 		Files:       files,
+		DeltaFrom:   v.header.DeltaFrom,
 	}
 }
 
@@ -413,9 +414,9 @@ func sortV2ScoredDesc(top []v2Scored) {
 
 // corpusRowVisible is the §3 form of the per-root visibility arbiter: the
 // row's occurrence is visible exactly while the root's own sidecar records
-// the row's blob hash for the path (the same predicate corpusVisible
-// applies to stored metadata).
+// the row's blob hash for the path as an INDEXED entry (the same predicate
+// corpusVisible applies to stored metadata) — a skipped record never serves.
 func (s *Service) corpusRowVisible(row occurrenceRow) bool {
 	entry, ok := s.current.fileHashes[row.Path]
-	return ok && fileHashEntryHash(entry) == row.BlobHash
+	return ok && entryServesHash(entry, row.BlobHash)
 }

@@ -94,7 +94,7 @@ export function useVectorSearch(): UseVectorSearchResult {
   // Auto-search on mount and when inputs change — but only with an active
   // query. Empty query leaves the panel in the placeholder state. The gate
   // is the shared vectorSearchUsable predicate, mirroring the widget level:
-  // the ADR-122 suspension keeps the search path open (a live collection
+  // the ADR-124 suspension keeps the search path open (a live collection
   // keeps serving queries), so a suspended index still auto-searches. The
   // derived boolean (not the whole `status` object) is the effect's
   // dependency: the store replaces `status` wholesale on every progress
@@ -166,7 +166,7 @@ export function useVectorSearch(): UseVectorSearchResult {
     // Readiness gate: the search button is disabled while the index is not
     // usable, but keydown handlers on the inputs would bypass that — Enter
     // must be a no-op too so no search blocks on index readiness. The gate
-    // is the shared vectorSearchUsable predicate (the ADR-122 suspension
+    // is the shared vectorSearchUsable predicate (the ADR-124 suspension
     // keeps the search path open), mirroring the button's disabled state —
     // an enabled input whose Enter did nothing would be a silent dead end.
     // The dep is the derived boolean, not `status`: a per-progress-tick

@@ -27,6 +27,7 @@ import { ResearchSpecsSettings } from './ResearchSpecsSettings'
 import { SessionStatsSettings } from './SessionStatsSettings'
 import { AnswerPresentationSettings } from './AnswerPresentationSettings'
 import { WebAccessSettings } from './WebAccessSettings'
+import { DiagnosticsSettings } from './DiagnosticsSettings'
 import { WebviewGpuPolicySettings } from './WebviewGpuPolicySettings'
 import { LLMSettings } from './LLMSettings'
 import { ModelProfilesSettings } from './ModelProfilesSettings'
@@ -396,6 +397,11 @@ export function SettingsModal() {
                         best before the settings it controls. */}
                     {matchesUnit('general:experimental-features') && <ExperimentalSettings />}
                     {matchesUnit('general:log-level') && <LogLevelSelector />}
+                    {/* Diagnostics groups with Log Level — the two observability
+                        controls. A support action that renders on every host and
+                        transport: the RPC writes a bundle in No Project too, so
+                        it needs no gate but its corpus unit. */}
+                    {matchesUnit('general:diagnostics') && <DiagnosticsSettings />}
                     {matchesUnit('general:sound-notifications') && <SoundSettings />}
                     {matchesUnit('general:system-notifications') && <SystemNotificationSettings />}
                     {matchesUnit('general:tray') && <TraySettings />}

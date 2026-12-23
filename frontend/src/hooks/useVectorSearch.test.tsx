@@ -1,9 +1,12 @@
 // Readiness gating for useVectorSearch: Enter in the inputs would bypass the
 // (disabled) search button, so handleKeyDown must be a no-op while the vector
 // index is not usable — no searchVectorStore call may block on index
-// readiness. The usable predicate is ready PLUS the ADR-124 suspension (a
-// live collection keeps serving queries), so Enter and the auto-search effect
-// stay open while suspended and stay gated for every other non-ready state.
+// readiness. The usable predicate is `ready` PLUS the ADR-124 suspension (a
+// live collection keeps serving queries) PLUS the backend's generation-carrying
+// on-demand `idle` (ADR-164 follow-up: the search IS the routed request that
+// builds the index), so Enter and the auto-search effect stay open for those
+// three and stay gated for every other non-usable state (including the
+// generation-less pre-RPC `idle` default).
 // Uses the real stores; only the RPC boundary (@/api/vector) is mocked.
 
 // @vitest-environment jsdom
@@ -80,7 +83,7 @@ function renderHarness() {
 }
 
 describe('useVectorSearch.handleKeyDown readiness gating', () => {
-  it('Enter performs no search while the index is not ready', async () => {
+  it('Enter performs no search while the index is not usable', async () => {
     act(() => {
       useVectorIndexStore.setState({ status: statusWith('indexing'), query: 'handler' })
     })
@@ -91,7 +94,9 @@ describe('useVectorSearch.handleKeyDown readiness gating', () => {
     expect(searchSpy).not.toHaveBeenCalled()
   })
 
-  it('Enter performs no search in any non-ready state except the ADR-124 suspension', async () => {
+  it('Enter performs no search in any non-usable state except the ADR-124 suspension and the generation-carrying idle', async () => {
+    // Generation-less statuses only: the backend's generation-carrying `idle`
+    // opens the path (its own test below).
     const nonReady = ['idle', 'reindexing', ['unavailable', 'fatal']] as const
     for (const entry of nonReady) {
       const [state, kind] = Array.isArray(entry) ? entry : [entry, undefined]
@@ -113,6 +118,28 @@ describe('useVectorSearch.handleKeyDown readiness gating', () => {
     act(() => {
       useVectorIndexStore.setState({
         status: { ...statusWith('unavailable'), error_kind: 'suspended' },
+        query: 'handler',
+      })
+    })
+    renderHarness()
+    await act(async () => {
+      pressKey('Enter')
+    })
+    expect(searchSpy).toHaveBeenCalledTimes(1)
+    expect(searchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ query: 'handler', mode: 'hybrid' }),
+    )
+  })
+
+  it('Enter performs the on-demand build search for the backend idle (ADR-164 follow-up)', async () => {
+    // A focused, routable root with no manager yet: the search IS the
+    // routed request that builds the index, so the path must stay open —
+    // the backend snapshot's focus generation is what tells this idle apart
+    // from the store's pre-RPC default.
+    searchSpy.mockClear()
+    act(() => {
+      useVectorIndexStore.setState({
+        status: { ...statusWith('idle'), focus_generation: 3 },
         query: 'handler',
       })
     })
@@ -251,7 +278,7 @@ describe('useVectorSearch across accepted status snapshots and panel lifetimes',
 })
 
 describe('useVectorSearch auto-search effect gating', () => {
-  it('does not auto-search while the index is not ready, even with an active project and query', async () => {
+  it('does not auto-search while the index is not usable, even with an active project and query', async () => {
     act(() => {
       useProjectStore.setState({ activeProjectId: 'proj-1' })
       useVectorIndexStore.setState({ status: statusWith('indexing'), query: 'handler' })
@@ -294,9 +321,10 @@ describe('useVectorSearch auto-search effect gating', () => {
     expect(searchSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('does not auto-search unless the (unavailable, suspended) pair opens the gate', async () => {
-    // The gate opens on the (unavailable, suspended) PAIR; a suspended kind
-    // in another state, or an unavailable with another kind, stays gated.
+  it('does not auto-search unless a usable gate opens (ready, the suspended pair, or the generation-carrying idle)', async () => {
+    // The gate opens on ready, on the (unavailable, suspended) PAIR, and on
+    // the generation-carrying idle; a suspended kind in a generation-less
+    // state, or an unavailable with another kind, stays gated.
     for (const st of [
       { ...statusWith('idle'), error_kind: 'suspended' as const },
       { ...statusWith('unavailable'), error_kind: 'repairable' as const },
@@ -311,5 +339,23 @@ describe('useVectorSearch auto-search effect gating', () => {
       })
       expect(searchSpy).not.toHaveBeenCalled()
     }
+  })
+
+  it('auto-searches on mount for the backend on-demand idle (ADR-164 follow-up)', async () => {
+    // A focused, routable root whose index is not built yet: the search is
+    // the routed request that builds it, so the mount-time auto-search must
+    // fire — the focus generation tells this idle apart from the store's
+    // pre-RPC default.
+    act(() => {
+      useProjectStore.setState({ activeProjectId: 'proj-1' })
+      useVectorIndexStore.setState({
+        status: { ...statusWith('idle'), focus_generation: 5 },
+        query: 'handler',
+      })
+    })
+    await act(async () => {
+      root.render(<Harness />)
+    })
+    expect(searchSpy).toHaveBeenCalledTimes(1)
   })
 })

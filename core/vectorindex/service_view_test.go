@@ -170,34 +170,40 @@ func writeRaceRoot(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAlive
+// TestAttachSnapshot_DisplacedByPublishedAttach_DisplacedCleanupKeepsDisplacerAlive
 // reproduces the 2026-11-05 silent-exit race end-to-end through the REAL
-// AttachSnapshot pipeline — two concurrent attaches of DIFFERENT snapshots
-// on one shared service — with the incident's interleaving forced
-// deterministically (no sleeps, no scheduler luck):
+// AttachSnapshot pipeline — two attaches of DIFFERENT snapshots on one
+// shared service — with the incident's interleaving forced deterministically
+// (no sleeps, no scheduler luck):
 //
 //   - builder A parks at its first full-pass progress event, which fires
-//     AFTER the walk and BEFORE IndexFull takes the service write lock —
-//     the exact displacement window the git monitor's per-HEAD goroutines
-//     raced through in production (EnsureCorpus leases are single-flight
-//     per snapshot KEY, so a different-key attach does not wait);
-//   - builder B attaches, DISPLACES A's working-store slot with its own
-//     SwitchBranch, and parks at the same lock-free point inside its own
-//     build callback;
-//   - A is released first: its pass runs, its publish honestly fails (the
-//     slot is B's now), and its cleanup must NOT close B's freshly opened
-//     store — pre-fix, this unconditional CloseWorkingStore nil'd B's
-//     collection mid-attach;
-//   - B is released only after A fully returned: its pass then commits a
-//     document window — pre-fix, chromem's AddDocuments dereferenced the
-//     nil receiver inside a goroutine and killed the whole process with an
+//     AFTER the walk and BEFORE the pass captures its working-store identity
+//     — the lock-free displacement window the git monitor's per-HEAD
+//     goroutines raced through in production (EnsureCorpus leases are
+//     single-flight per snapshot KEY, so a different-key attach does not
+//     wait);
+//   - root B attaches while A is parked. B's snapshot is ALREADY published
+//     (a plain attach beforehand), so B's EnsureCorpus returns at once and
+//     its AttachView rebinds the working store to B's overlay — the
+//     displacement. Since ADR-164 one corpus BUILD per process runs at a
+//     time (the EnsureCorpus build callback holds the process-wide slot), so
+//     a concurrent BUILD can no longer be the displacer: a different-key
+//     builder queues on the slot instead of rebinding the store under A.
+//     The view attach of a published snapshot is the remaining rebind path,
+//     and the ownership gate under test sits exactly on it;
+//   - A is released: its pass runs (into the displacer's store), its publish
+//     honestly fails (the slot is B's now), and its cleanup must NOT close
+//     B's freshly opened store — pre-fix, this unconditional
+//     CloseWorkingStore nil'd B's collection mid-attach;
+//   - B's view is then searched: pre-fix, chromem's commit goroutines
+//     dereferenced the nil receiver and killed the whole process with an
 //     unrecoverable SIGSEGV; with the crash barrier alone (no ownership
-//     gate) B's attach would fail with the no-collection error instead.
+//     gate) B's next pass would fail with the no-collection error instead.
 //
 // The fixed world must show: A fails honestly, B's store survives A's
-// cleanup, B's attach succeeds, B's documents are searchable, and A replays
-// cleanly on its next attach.
-func TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAlive(t *testing.T) {
+// cleanup, B's documents are searchable, and A replays cleanly on its next
+// attach.
+func TestAttachSnapshot_DisplacedByPublishedAttach_DisplacedCleanupKeepsDisplacerAlive(t *testing.T) {
 	storage := filepath.Join(t.TempDir(), "vector_index")
 	registry := NewCorpusRegistry(nil)
 	t.Cleanup(func() { registry.Close() })
@@ -222,8 +228,7 @@ func TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAli
 	ctx := context.Background()
 
 	// Two distinct non-git roots: each attaches under its own synthetic
-	// ngit-<root fingerprint> snapshot key, so both builds hold their own
-	// lease concurrently — the precondition of the displacement.
+	// ngit-<root fingerprint> snapshot key.
 	rootA := writeRaceRoot(t, map[string]string{
 		"a_one.txt": "alpha displaced builder marker one\n",
 		"a_two.txt": "alpha displaced builder marker two\n",
@@ -235,13 +240,28 @@ func TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAli
 	keyA := snapshotKey("ngit-" + rootFingerprint(rootA))
 	keyB := snapshotKey("ngit-" + rootFingerprint(rootB))
 
+	// B's snapshot is published by a plain, unparked attach BEFORE the race,
+	// so the displacing attach below never builds: since ADR-164 the
+	// process-wide corpus-build slot serializes builds, and a build is no
+	// longer the interleaving that reaches the ownership gate.
+	plainB := NewIndexer(IndexerConfig{Service: svc, ChunkFn: fakeChunkFunc, HashFn: fakeHashFunc})
+	if err := plainB.AttachSnapshot(ctx, rootB, ""); err != nil {
+		t.Fatalf("pre-publishing the displacer's snapshot: %v", err)
+	}
+	// Precondition: the racing attach below must find a publication (and so
+	// rebind the view) rather than queue on the build slot behind A.
+	if !registry.storeFor(storage).publishedCompatible(keyB, "fp-race", svc.embeddingDimension) {
+		t.Fatal("precondition: the displacer's snapshot is not published after its plain attach")
+	}
+
 	// parkHook parks the builder's FIRST full-pass Indexing progress event
-	// until released. The event fires after the walk and before the service
-	// write lock is taken, so a parked builder holds NO service lock — the
-	// displacer's SwitchBranch can freely rebind the slot underneath it.
-	// `fired` is written only by the builder's own attach goroutine and
-	// read again by the same-indexer replay after the test observed the
-	// first attach's return (channel happens-before), so it needs no lock.
+	// until released. The event fires after the walk and before the pass
+	// takes the service write lock, so a parked builder holds NO service
+	// lock — the displacer's AttachView can freely rebind the slot
+	// underneath it. `fired` is written only by the builder's own attach
+	// goroutine and read again by the same-indexer replay after the test
+	// observed the first attach's return (channel happens-before), so it
+	// needs no lock.
 	parkHook := func(parked, release chan struct{}) ProgressCallback {
 		var fired bool
 		return func(p IndexPhase, st IndexState, _, _ int, _ string) {
@@ -253,20 +273,16 @@ func TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAli
 		}
 	}
 	aParked := make(chan struct{})
-	bParked := make(chan struct{})
 	releaseA := make(chan struct{})
-	releaseB := make(chan struct{})
-	// Unpark both builders no matter where the test aborts, so a failed
-	// assertion cannot leak goroutines parked inside their build callback
+	// Unpark the builder no matter where the test aborts, so a failed
+	// assertion cannot leak a goroutine parked inside its build callback
 	// past the service close (all closes happen on the test goroutine, so
 	// the closed-check cannot race a second close).
 	t.Cleanup(func() {
-		for _, ch := range []chan struct{}{releaseA, releaseB} {
-			select {
-			case <-ch: // already closed
-			default:
-				close(ch)
-			}
+		select {
+		case <-releaseA: // already closed
+		default:
+			close(releaseA)
 		}
 	})
 
@@ -276,12 +292,7 @@ func TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAli
 		HashFn:     fakeHashFunc,
 		OnProgress: parkHook(aParked, releaseA),
 	})
-	idxB := NewIndexer(IndexerConfig{
-		Service:    svc,
-		ChunkFn:    fakeChunkFunc,
-		HashFn:     fakeHashFunc,
-		OnProgress: parkHook(bParked, releaseB),
-	})
+	idxB := NewIndexer(IndexerConfig{Service: svc, ChunkFn: fakeChunkFunc, HashFn: fakeHashFunc})
 
 	waitSignal := func(ch <-chan struct{}, what string) {
 		t.Helper()
@@ -311,16 +322,15 @@ func TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAli
 		t.Fatalf("builder A parked with working store %q; want its own %q", got, keyA)
 	}
 
-	// (2) B attaches while A is parked: its SwitchBranch displaces A's
-	// slot, then B parks inside its own build callback.
-	errB := make(chan error, 1)
-	go func() { errB <- idxB.AttachSnapshot(ctx, rootB, "") }()
-	waitSignal(bParked, "the displacer to park before its full pass")
-
-	// Mid-race ground truth: the slot is the displacer's and its store is
-	// open — the state A's failing cleanup is about to be tempted to close.
-	if got := svc.CurrentBranchName(); got != keyB {
-		t.Fatalf("mid-race working store = %q; want the displacer's %q", got, keyB)
+	// (2) B attaches while A is parked. Nothing is built (the snapshot is
+	// published), so its AttachView displaces A's slot and the attach
+	// returns at once — the state A's failing cleanup is about to be
+	// tempted to close.
+	if err := idxB.AttachSnapshot(ctx, rootB, ""); err != nil {
+		t.Fatalf("the displacer's attach: %v", err)
+	}
+	if got := svc.CurrentBranchName(); got != overlayRootKey(rootB) {
+		t.Fatalf("mid-race working store = %q; want the displacer's overlay %q", got, overlayRootKey(rootB))
 	}
 	displacerCol := svc.GetCollection()
 	if displacerCol == nil {
@@ -328,8 +338,8 @@ func TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAli
 	}
 
 	// (3) Release A. Its pass runs (into the displacer's store), its
-	// publish honestly fails, and its cleanup runs to completion BEFORE B
-	// is released — the gate under test sits exactly here.
+	// publish honestly fails, and its cleanup runs to completion — the gate
+	// under test sits exactly here.
 	close(releaseA)
 	aErr := waitErr(errA, "the displaced builder's attach to return")
 	if aErr == nil {
@@ -348,18 +358,11 @@ func TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAli
 		t.Fatal("the displaced builder's cleanup replaced the displacer's collection")
 	}
 
-	// (4) Release B: its pass commits document windows against a LIVING
-	// collection, publishes its corpus, and attaches its view. Pre-fix
-	// this release ended in an unrecoverable SIGSEGV inside chromem's
-	// commit goroutines (nil receiver); a barrier-only fix would end here
-	// with the no-collection error instead.
-	close(releaseB)
-	if bErr := waitErr(errB, "the displacer's attach to return"); bErr != nil {
-		t.Fatalf("the displacer's attach failed after the displaced builder's cleanup: %v", bErr)
-	}
-
-	// (5) The displacer's committed documents survived and are served:
-	// reconcile its overlay over the published corpus and search.
+	// (4) B's documents are served: reconcile its overlay over the published
+	// corpus (walk + hash, no embed) and search. Pre-fix this reconciliation
+	// ended in an unrecoverable SIGSEGV inside chromem's commit goroutines
+	// (nil receiver); a barrier-only fix would end here with the
+	// no-collection error instead.
 	svc.SetWorkspaceRoot(rootB)
 	if err := idxB.IndexIncremental(ctx, rootB); err != nil {
 		t.Fatalf("displacer reconciliation: %v", err)
@@ -377,8 +380,9 @@ func TestAttachSnapshot_ConcurrentDisplacement_DisplacedCleanupKeepsDisplacerAli
 		t.Fatal("the displacer's documents are not served after the race; its corpus content was lost")
 	}
 
-	// (6) The displaced builder replays cleanly: a fresh attach rebuilds
-	// its own corpus with no residue of the failed attempt.
+	// (5) The displaced builder replays cleanly: a fresh attach rebuilds
+	// its own corpus (the build slot was released with A's failed build)
+	// with no residue of the failed attempt.
 	if err := idxA.AttachSnapshot(ctx, rootA, ""); err != nil {
 		t.Fatalf("the displaced builder's replay attach failed: %v", err)
 	}

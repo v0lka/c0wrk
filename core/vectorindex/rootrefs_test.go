@@ -301,7 +301,7 @@ func TestDeleteRootOverlay_RemovesOwnReferenceNotCorpus(t *testing.T) {
 		t.Fatalf("writeRootRef: %v", err)
 	}
 
-	if err := DeleteRootOverlay(f.storage, f.liveRoot); err != nil {
+	if _, err := DeleteRootOverlay(f.storage, f.liveRoot); err != nil {
 		t.Fatalf("DeleteRootOverlay: %v", err)
 	}
 	if f.dirExists(f.overlayDir(overlay)) || f.dirExists(f.lexicalDir(overlay)) || f.fileExists(f.sidecar(overlay)) ||

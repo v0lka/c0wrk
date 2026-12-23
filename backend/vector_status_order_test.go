@@ -2,7 +2,6 @@ package backend
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/v0lka/c0wrk/core/vectorindex"
@@ -116,33 +115,34 @@ func TestFocusedVectorStatusRejectsPreviousVisit(t *testing.T) {
 			pushes = append(pushes, st)
 		}
 	}
+	// A focus move builds nothing (ADR-164 follow-up): it publishes only the
+	// generation-only invalidation (filtered out above), so no full snapshot
+	// is pushed and the still-loading window the RPC reports on its own is
+	// not a Warn — the registry must stay diagnostic-clean here.
+	captureMiscDiagnostics(t, api)
 	a := t.TempDir()
 	b := t.TempDir()
 	targets := []string{a, b, a}
-	wantWarnings := make([]miscExpectedDiagnostic, 0, len(targets))
-	for _, root := range targets {
-		wantWarnings = append(wantWarnings, miscExpectedDiagnostic{
-			message: "vector roots: focus manager unavailable",
-			attrs:   map[string]string{"root": canonicalRoot(root), "error": errVectorStillLoading.Error()},
-		})
-	}
-	captureMiscDiagnostics(t, api, wantWarnings...)
 	var previous uint64
+	var firstA uint64
 	for i, root := range targets {
-		if err := vr.ApplyFocus(context.Background(), root); !errors.Is(err, errVectorStillLoading) {
-			t.Fatalf("ApplyFocus(%s) = %v, want loading", root, err)
+		if err := vr.ApplyFocus(context.Background(), root); err != nil {
+			t.Fatalf("ApplyFocus(%s) = %v, want nil (a focus move never builds)", root, err)
 		}
 		st := api.GetVectorIndexStatus()
 		if st.FocusGeneration <= previous || st.State != "loading" || st.ErrorKind != vectorErrorKindLoading {
 			t.Fatalf("unexpected current focus RPC: %+v (previous generation %d)", st, previous)
 		}
-		if len(pushes) != i+1 || pushes[i].FocusGeneration != st.FocusGeneration {
-			t.Fatalf("focus push and RPC generations disagree: pushes=%+v RPC=%+v", pushes, st)
+		if len(pushes) != 0 {
+			t.Fatalf("a focus move must not push a full status snapshot, got %+v", pushes)
+		}
+		if i == 0 {
+			firstA = st.FocusGeneration
 		}
 		previous = st.FocusGeneration
 		if i > 0 {
-			vr.emitStatusForVisit(canonicalRoot(a), pushes[0].FocusGeneration, nil, VectorIndexStatus{State: "ready"}, nil)
-			if len(pushes) != i+1 {
+			vr.emitStatusForVisit(canonicalRoot(a), firstA, nil, VectorIndexStatus{State: "ready"}, nil)
+			if len(pushes) != 0 {
 				t.Fatalf("the first A visit emitted during focus visit %d", i+1)
 			}
 		}

@@ -25,7 +25,9 @@ The Settings → Capabilities tab also owns the one non-mode knob of that surfac
 - `core/orchestrator_capabilities.go` — per-entry snapshot attachment (`attachCapabilitySnapshots`) and the mention filters (`mentionedSkillsForTask` / `mentionedAgentsForTask`)
 - `frontend/src/lib/capabilityModes.ts` — mentionable predicates shared by `/`-completion and the send path (`isMentionableInContext`, `mentionableNamesInContext`, `sessionKindFromProjectId`)
 - `frontend/src/lib/sessionKind.ts` — frontend session-kind resolution (`sessionKindForSession`, `activeSessionKind`)
-- `backend/frontend_api_skills.go` / `backend/frontend_api_agents.go` — `ListSkills`/`ListAgents` catalog reads (a watcher/project-switch-invalidated cache) and the `RefreshSkills`/`RefreshAgents` manual re-discovery RPCs: a cache-generation bump + re-read, so every refresh call re-scans the skill/agent directories (watchers never see directories created after startup)
+- `core/capcatalog.go` — `CapabilityCatalog` ([ADR-168](../decisions/168-capability-catalog.md)): a read-only `SkillManager` / `AgentManager` cached per ordered directory set and shared by every session; per-directory generation-based invalidation; one injected watcher per existing directory (global dirs from startup, project/framework dirs on first lookup), missing directories re-probed on every read
+- `backend/frontend_api_capcatalog.go` — the catalog wiring: `workspace.NewWatcher` as the watcher factory, the change handler that emits `skills:changed` / `agents:changed`, the startup registration of the global dirs, the workspace-watcher fallback (`invalidateCapabilitiesForPaths`) and the pack-gate invalidation
+- `backend/frontend_api_skills.go` / `backend/frontend_api_agents.go` — `ListSkills`/`ListAgents` read the catalog (DTO conversion only — no listing cache in the backend) and the `RefreshSkills`/`RefreshAgents` manual re-discovery RPCs: an explicit per-directory invalidation of the discovery set plus a re-read, so every refresh call re-scans the skill/agent directories even when no watcher delivered the change
 - `frontend/src/components/settings/CapabilitiesSettings.tsx` — the Settings → Capabilities surface (Subagents → MCP Servers → Skills); the Subagents/Skills headers carry MCP-style reload buttons wired to the refresh RPCs
 
 ## Behavior
@@ -87,6 +89,17 @@ A `disabled`-in-one-context capability stays fully active in the other: the cont
 - Restored routing respects the same filter (`implicitSkillNames` in `reactivateSkills` and `collectActiveSkillDescriptors`): a disabled skill named by a persisted routing decision does not reactivate on resume.
 - Mentioned skills pass the `mentionedSkillsForTask` filter (auto and manual pass, disabled is dropped).
 
+### Capability catalog (discovery cache)
+
+Skill and Subagent Profile discovery — listing, activation and resource resolution alike — is served by one process-wide `CapabilityCatalog` ([ADR-168](../decisions/168-capability-catalog.md)); the backend keeps no listing cache of its own.
+
+- **One read-only manager per discovery set.** The cache key is the ordered directory set (`SkillDirsForWorkspace` / `AgentDirsForWorkspace`); the value is a `*SkillManager` / `*AgentManager` every session over that set shares. Discovery priority is the set's order (first occurrence wins), exactly as before. A builder without a catalog (zero-value, most tests) scans per call.
+- **At most one scan per directory per set per change.** Fifteen session or project switches over one set cost one scan of each of its directories; a different set is a different entry (a shared global directory is scanned once per distinct set, and again only after a change in it).
+- **Invalidation is per directory.** Each directory carries a generation; a change in it drops every entry built over it and nothing else. `RefreshSkills` / `RefreshAgents` are an explicit, silent per-directory invalidation of the discovery set plus a re-read.
+- **One watcher per directory, for the life of the process.** Global directories are registered at startup and watched when they exist; project-local and framework directories on the first lookup that finds them. Each watches its root plus its immediate subdirectories (fsnotify is not recursive), re-registered before every scan and on every change, so a new skill directory is watched before its `SKILL.md` lands and a path whose kernel watch the watcher forgot on a Remove/Rename is re-issued. One debounced batch → one invalidation → one `skills:changed` / `agents:changed`; the rescan is lazy (next read), exactly one.
+- **Late directories are picked up on first access.** A directory missing at the earlier read is re-probed on every read of a set containing it; the first read that finds it watches it and rescans — whether or not a watcher can be created (a watcher whose creation failed is retried after a 10 s backoff). A directory that disappears bumps its generation and drops the sets built over it, so a cached set never keeps serving a deleted directory.
+- **Consistency window.** An edit is visible at the first read after its watcher's debounced callback (≤ ~200 ms + OS delivery); the change event is the frontend's re-fetch signal and `Refresh*` the synchronous catch-up path.
+
 ### Config surface
 
 ```yaml
@@ -134,6 +147,9 @@ capabilities:
 - PATH extensions reach stdio server processes only, prepended in list order before the entry's own PATH value or the inherited PATH (the entry's PATH variable is matched case-insensitively on Windows, and exactly one spelling remains after composition); a bare `command` is additionally resolved against the list first — rewritten to the match's absolute path, with a miss leaving the command and its spawn behavior exactly as before; an empty list leaves every server's `Env` and `Command` untouched, and the agent's shell PATH never changes
 - Every persisted `path_extensions` entry is a single directory — non-empty, trimmed, unique, free of the path-list separator — because the save gate refuses anything the load normalizer would have to heal
 - A saved PATH change is followed by a gateway reconfigure, so it takes effect without an app restart; a rejected one changes nothing
+- Every skill/agent discovery entry point (listing, activation, resource resolution) reads the same catalog entry for a given discovery set, so a skill cannot be visible without being callable, or vice versa; the managers a catalog hands out are shared and read-only (never `Scan()`ed by a holder)
+- A directory is scanned at most once per discovery set until a change in it (its watcher's batch, or an explicit `Refresh*` / pack-gate invalidation) is observed; a change in one directory never invalidates an entry that does not contain it
+- One change in a watched directory yields exactly one `skills:changed` / `agents:changed` and at most one rescan; the workspace watcher's fallback covers only catalog directories without a live watcher, so a change is never reported twice
 
 ## Related Specs
 
