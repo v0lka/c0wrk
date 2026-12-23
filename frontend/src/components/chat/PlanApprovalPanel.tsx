@@ -1,7 +1,10 @@
 import React, { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Check, X, MessageSquare, ExternalLink, AlertTriangle, FileText } from 'lucide-react'
-import { emit } from '@/api/runtime'
+import { emitChecked } from '@/api/runtime'
+import { PlanNoteCard } from '@/components/fileViewer/PlanNoteCard'
+import { assemblePlanFeedback, stepOrderOf } from '@/lib/planFeedback'
+import { notesOrdered, planNotesForPath, usePlanNotes, usePlanNotesStore } from '@/stores/planNotesStore'
 import type { DisplayItem } from '@/types/messages'
 import { getPlanReviewResolution } from '@/types/messages'
 import { useChatStore } from '@/stores/chatStore'
@@ -29,6 +32,7 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
   const error = item.message.metadata?.error as string | undefined
   const [showFeedback, setShowFeedback] = useState(false)
   const [feedback, setFeedback] = useState('')
+  const { notes, editor } = usePlanNotes(planPath)
   // Chat search: the plan body is the 'content' corpus field of this item.
   const contentHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'content')
 
@@ -82,21 +86,30 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
 
   if (!requestId || !sessionId) return null
 
-  const resolve = (d: 'approve' | 'request_changes' | 'abandon', fb?: string) => {
-    try {
-      emit('plan_approval_response', {
-        request_id: requestId,
-        decision: d,
-        feedback: fb ?? '',
-      })
+  const resolve = (d: 'approve' | 'request_changes' | 'abandon', fb = '') => {
+    const sent = emitChecked('plan_approval_response', {
+      request_id: requestId,
+      decision: d,
+      feedback: fb,
+    })
+    if (sent) {
       useChatStore.getState().updateMessage(sessionId, item.message.id, {
-        metadata: { ...item.message.metadata, resolved: true, decision: d },
+        metadata: { ...item.message.metadata, error: undefined, resolved: true, decision: d },
       })
-    } catch {
+      usePlanNotesStore.getState().clearForPlan(planPath)
+    } else {
       useChatStore.getState().updateMessage(sessionId, item.message.id, {
         metadata: { ...item.message.metadata, error: 'Failed to send approval response' },
       })
     }
+  }
+
+  const canSend = !editor && (feedback.trim().length > 0 || notes.length > 0)
+
+  const sendFeedback = (): void => {
+    const current = planNotesForPath(usePlanNotesStore.getState(), planPath)
+    if (current.editor || (!feedback.trim() && !current.notes.length)) return
+    resolve('request_changes', assemblePlanFeedback(item.message.content, current.notes, feedback))
   }
 
   const openInViewer = () => {
@@ -104,6 +117,12 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
     useFileViewerStore.getState().openFile(planPath)
     useFileViewerStore.getState().setFileContent(planPath, item.message.content, 'markdown')
   }
+
+  const errorNotice = error && (
+    <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-2">
+      <p className="text-xs text-destructive"><FieldMarkedText itemKey={itemKeyOf(item)} fieldId="error" text={error} /></p>
+    </div>
+  )
 
   if (showFeedback) {
     return (
@@ -113,6 +132,7 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
           <span>Plan Review</span>
         </div>
         <div className="mt-1.5 space-y-1.5">
+          {errorNotice}
           <p className="text-xs text-muted-foreground/60">Describe what needs to change:</p>
           <textarea
             className="w-full rounded-md border border-border bg-background p-2 text-xs resize-none custom-scrollbar"
@@ -123,14 +143,27 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
               // Match the chat input: Enter sends, Shift+Enter inserts a newline.
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
-                if (feedback.trim()) resolve('request_changes', feedback)
+                sendFeedback()
               }
             }}
             placeholder="Your feedback for the plan..."
           />
+          {planPath && notes.length > 0 && (
+            <section aria-label="Comments to send" className="space-y-2">
+              <p className="text-xs font-medium">Comments to send ({notes.length})</p>
+              {notesOrdered(notes, stepOrderOf(item.message.content)).map((note) => (
+                <PlanNoteCard
+                  key={note.id}
+                  path={planPath}
+                  note={note}
+                  showStep
+                />
+              ))}
+            </section>
+          )}
           <div className="flex gap-2 justify-end">
             <Button variant="ghost" size="sm" onClick={() => setShowFeedback(false)} title="Discard feedback and return to the plan">Cancel</Button>
-            <Button size="sm" onClick={() => resolve('request_changes', feedback)} title="Send the feedback to the Conductor">Send Feedback</Button>
+            <Button size="sm" onClick={sendFeedback} disabled={!canSend} title="Send the feedback to the Conductor">Send Feedback</Button>
           </div>
         </div>
       </div>
@@ -144,14 +177,7 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
         <span>Plan Review</span>
       </div>
       <div className="mt-1.5 space-y-1.5">
-        {error && (
-          <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2">
-            {/* The corpus counts this 'error' field — it must render through
-                the mark surface (FieldMarkedText), or a counted match would
-                have nothing to light up (same shape as GoalProposalPanel). */}
-            <p className="text-xs text-destructive"><FieldMarkedText itemKey={itemKeyOf(item)} fieldId="error" text={error} /></p>
-          </div>
-        )}
+        {errorNotice}
         {item.message.content && (
           <div className="max-h-48 overflow-y-auto custom-scrollbar rounded-md border border-border bg-background p-2">
             <Markdown content={item.message.content} compact searchHighlight={contentHighlight} />

@@ -6,6 +6,7 @@
 import { useChatStore, selectSessionMessages } from '@/stores/chatStore'
 import { useGoalStore } from '@/stores/goalStore'
 import { useActiveSessionsStore } from '@/stores/activeSessionsStore'
+import { usePlanNotesStore } from '@/stores/planNotesStore'
 import { getPendingActions } from '@/api/chat'
 import { logger } from '@/lib/logger'
 import { generateMessageId } from '@/lib/ids'
@@ -426,6 +427,11 @@ export function handleHitlResolvedEvent(sessionId: string, data: HitlResolvedDat
   // feedback are owned by the answering surface — every other surface only
   // needs the settlement.
   if (!alreadyResolved) {
+    if (msg.type === 'plan_review') {
+      usePlanNotesStore.getState().clearForPlan(
+        typeof msg.metadata?.plan_path === 'string' ? msg.metadata.plan_path : undefined,
+      )
+    }
     store.updateMessage(sessionId, msg.id, { metadata: { ...msg.metadata, resolved: true } })
     store.setActivityStatus(sessionId, null)
   }
