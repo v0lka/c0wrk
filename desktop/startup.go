@@ -231,6 +231,17 @@ func (a *App) Startup(ctx context.Context) {
 
 	log.Info("startup phase complete", "phase", "logger", "elapsed_ms", time.Since(startTime).Milliseconds())
 
+	// ── Diagnostics signal: SIGUSR1 → app-level diagnostics bundle ──────
+	// Armed before Phase 2 on purpose (darwin/linux; a no-op elsewhere): a
+	// first-run tool install or a wedged startup phase is exactly when a
+	// user needs the goroutine dump, and the backend writer degrades its
+	// sections until the seed is published instead of blocking. Hand the
+	// Phase 0 agent directory to the writer first: Init has not published the
+	// seed yet, so the pre-seed signal path needs its own output directory.
+	// Released at the end of Shutdown. See specs/domains/diagnostics.md.
+	a.frontendAPI().Lifecycle().SetDiagnosticsAgentDir(agentDir)
+	a.installDiagnosticsSignalHandler()
+
 	// ── Phase 2: Config + Dependencies + Tools (parallel) ─────────────
 	resolved, toolsBinPath, toolsInstalled, toolsOK := a.initConfigAndDeps(ctx, log)
 	log.Info("startup phase complete", "phase", "config", "elapsed_ms", time.Since(startTime).Milliseconds(), "tools_installed", toolsInstalled)
@@ -515,6 +526,15 @@ func (a *App) Startup(ctx context.Context) {
 	// registry and skips the ONNX load entirely.
 	vectorLauncher.Launch()
 
+	// ── Background: dead-worktree vector GC (see backend StartVectorDeadWorktreeGCBackground) ──
+	// The startup counterpart of the switch-seam sweep: after the backend is
+	// ready, the vector state of managed worktrees removed outside the app
+	// (git CLI, older builds) is collected for EVERY project — the inactive
+	// ones a switch never visits. The sweep needs nothing from the vector
+	// factory (every removal is a filesystem operation), so it runs right
+	// after the launcher.
+	backend.StartVectorDeadWorktreeGCBackground(a.frontendAPI(), log)
+
 	// ── Background: Update check (see backend startUpdateCheckerBackground) ─
 	backend.StartUpdateCheckerBackground(a.frontendAPI(), log)
 
@@ -673,6 +693,11 @@ func (a *App) Shutdown(ctx context.Context) {
 	shutdownStep("dbClose")
 
 	a.log().Info("application shutdown: complete", "total_ms", time.Since(shutdownStart).Milliseconds())
+
+	// Release the diagnostics signal handler only now: a wedged teardown
+	// step is exactly what a SIGUSR1 dump should still be able to capture,
+	// so the handler outlives every step and goes once teardown completed.
+	a.stopDiagnosticsSignalHandler()
 
 	// The session log closes only after the last record is written, so the
 	// "complete" bracket is persisted rather than dropped into a closed file.

@@ -772,8 +772,10 @@ func (f *FrontendAPI) UpdateIndexingSettings(req IndexingSettingsRequest) error 
 	// Enable transition: restore the tool/RAG registration and launch the
 	// desktop-side restart. The registry stays parked (errVectorDisabled)
 	// until the fresh init lands its factory; the restart's
-	// InitVectorIndexForActiveProject then builds the focus root's manager
-	// with the just-persisted policy.
+	// InitVectorIndexForActiveProject re-points the status source and arms
+	// the deferred focus build (switchProjectSetupVector → ApplyFocus) —
+	// the manager is built on demand, by the next routed request or by the
+	// deferred build, with the just-persisted policy.
 	if req.Enabled && !prevEnabled {
 		if b := f.builder(); b != nil {
 			b.SetVectorSearchEnabled(true)

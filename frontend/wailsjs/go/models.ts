@@ -740,6 +740,24 @@ export namespace backend {
 		}
 	}
 	
+	export class DiagnosticsDump {
+	    path: string;
+	    bytes: number;
+	    truncated: boolean;
+	    trigger: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticsDump(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.bytes = source["bytes"];
+	        this.truncated = source["truncated"];
+	        this.trigger = source["trigger"];
+	    }
+	}
 	
 	export class FileIconResponse {
 	    icon: string;

@@ -173,15 +173,37 @@ func doomedCorpusKeys(target string, keepCollections map[string]struct{}) map[st
 	return doomed
 }
 
+// NewStoreMaintenanceService returns a Service wired only to the process-level
+// corpus registry, for the branch prune/purge forms run when the registry has
+// no live manager (ADR-164 follow-up: a switch leaves none live). With no
+// live or parked state the Service form's live-state protection is vacuous,
+// while the corpus registry's protected-key keep set, disk budget and ledger
+// hygiene stay active — the steps the manager-free FS forms lack. Callers on
+// the disabled registry keep the FS forms: that path has no live handles by
+// construction and indexing is off.
+func NewStoreMaintenanceService(logger *slog.Logger, corpus *CorpusRegistry) *Service {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &Service{
+		current:        &projectState{},
+		logger:         logger,
+		corpusRegistry: corpus,
+	}
+}
+
 // PruneMissingBranchDataFS is the manager-free form of
-// [Service.PruneMissingBranchData] for callers with no live service over the
-// storage root — the disabled registry (vector_index.enabled: false), where
-// Disable shut every manager down before dropping the factory, so no live or
-// parked state can hold handles and the live-state/park protection of the
-// Service form is vacuous. The on-disk effect is identical: same layout, same
-// keep rules (sanitized identities, synthetic default, orphan root, collision
-// keeps, shared-store reachability from the on-disk root references), same
-// fail-soft contract, same return semantics.
+// [Service.PruneMissingBranchData] for the DISABLED registry
+// (vector_index.enabled: false), where Disable shut every manager down before
+// dropping the factory, so no live or parked state can hold handles. It has
+// no corpus-registry access, so it is NOT the Service form's on-disk effect:
+// it adds no registry ProtectedKeys keep set, reclaims no held keys, runs
+// the store hygiene with no disk budget and keeps no ledger cache. An ENABLED
+// registry with no live manager must therefore route through the Service form
+// (a registry-only maintenance Service — [NewStoreMaintenanceService]) so
+// those protections stay in force. The layout, sanitized keep rules,
+// shared-store reachability from the on-disk root references, fail-soft
+// contract and return semantics are the same as the Service form.
 func PruneMissingBranchDataFS(logger *slog.Logger, projectPath string, keepBranches []string) int {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -398,11 +420,15 @@ func (s *Service) DeleteBranchData(projectPath, branch string, remainingBranches
 }
 
 // DeleteBranchDataFS is the manager-free form of [Service.DeleteBranchData]
-// for callers with no live service over the storage root — the disabled
-// registry (vector_index.enabled: false), where every manager was shut down
-// before the factory was dropped, so the live-state/park protection of the
-// Service form is vacuous. The on-disk effect is identical: same artifact
-// set, same collision keeps, same fail-soft contract, same return semantics.
+// for the DISABLED registry (vector_index.enabled: false), where every
+// manager was shut down before the factory was dropped, so no live or parked
+// state can hold handles. It has no corpus-registry access, so it is NOT the
+// Service form's on-disk effect: it adds no registry ProtectedKeys keep set,
+// reclaims no held keys, skips the store hygiene and its ledger cache. An
+// ENABLED registry with no live manager must route through the Service form
+// (a registry-only maintenance Service — [NewStoreMaintenanceService]). The
+// artifact set, collision keeps, fail-soft contract and return semantics are
+// the same as the Service form.
 func DeleteBranchDataFS(logger *slog.Logger, projectPath, branch string, remainingBranches []string) int {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)

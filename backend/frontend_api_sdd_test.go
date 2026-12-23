@@ -574,9 +574,15 @@ func TestGetSpecsStatus_Guards(t *testing.T) {
 	}
 }
 
-// TestGetSpecsStatus_RereadsSkillsEveryCall pins that detection is never
-// cached: a skill installed after the first read is recognised by the next
-// call — the backend half of the skills:changed re-fetch contract.
+// TestGetSpecsStatus_RereadsSkillsEveryCall pins the NO-CATALOG shape: this
+// fixture has no builder, so detection scans per call and a skill installed
+// after the first read is recognised by the next call. In production the
+// discovery read rides the capability catalog (ADR-168 D7): a skill dropped
+// into a watched directory becomes visible at the first read after its
+// debounced callback (or immediately through RefreshSkills) — the backend
+// half of the skills:changed re-fetch contract is pinned by the catalog tests
+// (TestCapabilityCatalog_SkillEditRescansOnceAndEmitsOnce,
+// TestRefreshSkills_ForcesRediscovery).
 func TestGetSpecsStatus_RereadsSkillsEveryCall(t *testing.T) {
 	api, _, agentDir := sddTestFrontend(t, project.ProjectInfo{ID: "proj-1", Name: "P"})
 

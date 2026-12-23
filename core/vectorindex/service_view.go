@@ -289,6 +289,7 @@ func (s *Service) PublishCorpus(ctx context.Context, snapKey string) error {
 		IgnoreFP:    s.ignoreFingerprint,
 		Collection:  collectionName(snapKey),
 		Files:       files,
+		DeltaFrom:   s.current.deltaFrom,
 	})
 }
 
@@ -493,7 +494,7 @@ func (s *Service) corpusVisible(md map[string]string) bool {
 		return false
 	}
 	entry, ok := s.current.fileHashes[rel]
-	return ok && fileHashEntryHash(entry) == want
+	return ok && entryServesHash(entry, want)
 }
 
 // CorpusFileCount returns the number of corpus entries visible to this root
@@ -508,7 +509,7 @@ func (s *Service) CorpusFileCount() int {
 	}
 	n := 0
 	for rel, want := range cv.manifest.Files {
-		if entry, ok := s.current.fileHashes[rel]; ok && fileHashEntryHash(entry) == want {
+		if entry, ok := s.current.fileHashes[rel]; ok && entryServesHash(entry, want) {
 			n++
 		}
 	}

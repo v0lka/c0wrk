@@ -119,6 +119,8 @@ export function DiscardChanges(arg1:string):Promise<void>;
 
 export function DownloadUpdate():Promise<void>;
 
+export function DumpDiagnostics():Promise<backend.DiagnosticsDump>;
+
 export function DumpVectorIndexDiagnostics():Promise<backend.VectorIndexDiagnosticsDump>;
 
 export function EmitSessionEvent(arg1:session.Event):Promise<void>;

@@ -48,6 +48,13 @@ vi.mock('@/components/fileViewer/IWorkFileViewer', () => ({
     <div data-testid="iwork-viewer" data-src={dataUrl} data-path={path} />
   ),
 }))
+// The structured plan editor is intercepted so the routing assertions below
+// never mount the real CodeMirror-backed editor.
+vi.mock('@/components/fileViewer/PlanReviewViewer', () => ({
+  PlanReviewViewer: ({ content, path }: { content: string; path: string }) => (
+    <div data-testid="plan-editor" data-content={content} data-path={path} />
+  ),
+}))
 vi.mock('@/components/gitGraph/GitGraphPage', () => ({
   GitGraphPage: () => <div data-testid="git-graph-page" />,
 }))
@@ -212,6 +219,92 @@ describe('FileViewerContent — git graph tab routing', () => {
     })
     renderContent()
     expect(document.querySelector('[data-testid="git-graph-page"]')).toBeNull()
+  })
+})
+
+describe('FileViewerContent — plan file routing', () => {
+  afterEach(() => {
+    act(() => {
+      root?.unmount()
+    })
+    container?.remove()
+    root = null
+    container = null
+  })
+
+  it('routes a real session plan file (~/.c0wrk/projects/<pid>/<sid>/plans/) to the plan editor', () => {
+    const path = '/home/u/.c0wrk/projects/proj-1/sess-2/plans/plan_abc123.md'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: { [path]: { content: '# Step 1 (s1): T', loading: false } },
+      })
+    })
+    renderContent()
+    const el = document.querySelector('[data-testid="plan-editor"]')
+    expect(el).not.toBeNull()
+    expect(el?.getAttribute('data-path')).toBe(path)
+    expect(el?.getAttribute('data-content')).toBe('# Step 1 (s1): T')
+  })
+
+  it('still routes the legacy ~/.c0wrk/plans/ layout', () => {
+    const path = '/home/u/.c0wrk/plans/plan_old.md'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: { [path]: { content: '# Step 1: T', loading: false } },
+      })
+    })
+    renderContent()
+    expect(document.querySelector('[data-testid="plan-editor"]')).not.toBeNull()
+  })
+
+  it('does NOT route a workspace .c0wrk/<x>/plans/ directory (checkout-local metadata, not a session plan)', () => {
+    // `.c0wrk` is also the per-checkout c0wrk metadata dir (ProjectMetaDirName)
+    // — a loose `.../.c0wrk/<anything>/plans/` match would push a workspace
+    // file into the plan editor, whose auto-save then writes it through a
+    // session id the file does not belong to.
+    const path = '/home/u/work/project/.c0wrk/specs/plans/notes.md'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: { [path]: { content: '# Step 1: T', loading: false } },
+      })
+    })
+    renderContent()
+    expect(document.querySelector('[data-testid="plan-editor"]')).toBeNull()
+  })
+
+  it('does NOT route a path component merely ENDING in .c0wrk (segment boundary before the dot)', () => {
+    // A backup agent dir like `backup.c0wrk/projects/...` must not match:
+    // the routing requires a `.c0wrk` path SEGMENT (a `/` or string start
+    // before the dot), not a component suffix.
+    const path = '/home/u/backup.c0wrk/projects/proj-1/sess-2/plans/plan_x.md'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: { [path]: { content: '# Step 1: T', loading: false } },
+      })
+    })
+    renderContent()
+    expect(document.querySelector('[data-testid="plan-editor"]')).toBeNull()
+  })
+
+  it('does not route a regular markdown file to the plan editor', () => {
+    const path = '/ws/docs/notes.md'
+    act(() => {
+      useFileViewerStore.setState({
+        openTabs: [path],
+        activeFile: path,
+        files: { [path]: { content: '# Notes', loading: false } },
+      })
+    })
+    renderContent()
+    expect(document.querySelector('[data-testid="plan-editor"]')).toBeNull()
   })
 })
 

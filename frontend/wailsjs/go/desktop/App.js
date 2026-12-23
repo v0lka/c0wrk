@@ -218,6 +218,10 @@ export function DownloadUpdate() {
   return window['go']['desktop']['App']['DownloadUpdate']();
 }
 
+export function DumpDiagnostics() {
+  return window['go']['desktop']['App']['DumpDiagnostics']();
+}
+
 export function DumpVectorIndexDiagnostics() {
   return window['go']['desktop']['App']['DumpVectorIndexDiagnostics']();
 }

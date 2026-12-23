@@ -47,6 +47,8 @@ func (s *Service) adoptStoreGenerationLocked(branch string) {
 	ps := s.current
 	ps.storeGen = ""
 	ps.chunkRows = nil
+	ps.carriedRows = nil
+	ps.deltaFrom = ""
 	if s.corpusRegistry == nil || ps.projectPath == "" || branch == "" {
 		return // v1 mode (registry-less) or an in-memory store: no §3 form
 	}
@@ -69,14 +71,20 @@ func (s *Service) adoptStoreGenerationLocked(branch string) {
 }
 
 // chunkRowsComplete reports whether the accumulated §3 rows cover every
-// document of the working collection (the completeness rule above).
-// Caller must hold the owning Service's mu.
+// document of the working collection (the completeness rule above). Rows a
+// delta build CARRIED from its base are excluded from the count: their
+// documents live in the base's chunk records, never in this build's working
+// collection, and counting them would fail every delta publication
+// (ADR-166). Caller must hold the owning Service's mu.
 func (ps *projectState) chunkRowsComplete() bool {
 	if ps.storeGen == "" || ps.collection == nil {
 		return false
 	}
 	total := 0
-	for _, row := range ps.chunkRows {
+	for path, row := range ps.chunkRows {
+		if _, carried := ps.carriedRows[path]; carried {
+			continue
+		}
 		total += len(row.Chunks)
 	}
 	return total == ps.collection.Count()
@@ -341,6 +349,7 @@ func (s *Service) publishCorpusTableLocked(ctx context.Context, snapKey string) 
 	return writeSnapshotTable(ps.storeGen, snapKey, s.embeddingDimension, rows, &snapshotTable{
 		ChunkerFP:    s.chunkerFingerprint,
 		IgnoreFP:     s.ignoreFingerprint,
+		DeltaFrom:    ps.deltaFrom,
 		Files:        len(rows),
 		Chunks:       chunks,
 		UniqueChunks: len(unique),

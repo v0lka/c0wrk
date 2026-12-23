@@ -12,7 +12,7 @@ import (
 
 // TestSearchVectorStore_NoFocusRootErrors verifies the pre-focus surface: no
 // project switch has pointed the Git panel anywhere yet, so the focus-routed
-// search fails with the legacy "not available" message.
+// search fails with the wrapped routing cause instead of a bare refusal.
 func TestSearchVectorStore_NoFocusRootErrors(t *testing.T) {
 	f := &FrontendAPI{
 		appCtx: context.Background,
@@ -24,8 +24,8 @@ func TestSearchVectorStore_NoFocusRootErrors(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when no focus root is set")
 	}
-	if err.Error() != "vector search not available" {
-		t.Errorf("unexpected error message: %v", err)
+	if !strings.HasPrefix(err.Error(), "vector search: ") || !strings.Contains(err.Error(), "not available") {
+		t.Errorf("expected the wrapped routing cause, got %v", err)
 	}
 }
 

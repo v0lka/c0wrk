@@ -60,8 +60,9 @@ func (f *FrontendAPI) ListCommands() []CommandDescriptorDTO {
 }
 
 // setCommandBaseDirs stores the resolved global command directories, once at
-// startup with the same resolved list the watchers get: fixed until restart
-// (the accepted skills/agents trade-off).
+// startup with the same resolved list the watchers get: fixed until restart —
+// the accepted trade-off for commands, which stay out of the capability
+// catalog (skills and agents are re-probed by it instead, ADR-168).
 func (f *FrontendAPI) setCommandBaseDirs(dirs []string) {
 	f.commandWatchersMu.Lock()
 	defer f.commandWatchersMu.Unlock()

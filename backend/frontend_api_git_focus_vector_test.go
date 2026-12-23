@@ -55,15 +55,19 @@ func TestSetGitPanelFocus_VectorStatusFollowsFocus(t *testing.T) {
 }
 
 // TestSetGitPanelFocus_StatusStreamCarriesNewTreeProgress pins the stream
-// AC: focusing a tree that has no manager yet re-syncs vector_index:status
-// synchronously (ApplyFocus emits the new focus's snapshot before the RPC
-// returns), and the fresh manager's indexing progress for THAT tree then
-// flows on the focused stream (indexing → ready with the tree's file
-// totals).
+// AC under the on-demand model: focusing a tree that has no manager yet
+// builds nothing synchronously — the RPC lands with the status surface
+// reporting `idle` — and the deferred focus build then re-syncs
+// vector_index:status with the fresh manager's progress for THAT tree
+// (indexing → ready with the tree's file totals).
 func TestSetGitPanelFocus_StatusStreamCarriesNewTreeProgress(t *testing.T) {
 	h := newVectorWorktreeHarness(t)
 
 	treeB := h.addManagedWorktree(t, "s-gpf-stream", "gpf-stream")
+	// The production idle pause is a UX constant; the assertion phase must
+	// not race a production timer, so the deferred build is driven through
+	// its own fire path after the assertions (deterministic, no waiting).
+	h.roots.focusBuildDelay = time.Hour
 
 	// Capture the vector_index:status stream the way the frontend sees it.
 	// The producer only sends on the channel; the slice is touched by the
@@ -87,15 +91,29 @@ func TestSetGitPanelFocus_StatusStreamCarriesNewTreeProgress(t *testing.T) {
 	if err := h.api.SetGitPanelFocus(treeB); err != nil {
 		t.Fatalf("SetGitPanelFocus(treeB): %v", err)
 	}
+	// The focus move itself built nothing: the status surface reports the
+	// on-demand `idle`, and no manager exists for the tree yet.
+	if st := h.api.GetVectorIndexStatus(); st.State != vectorStateIdle || st.LastError != "" || st.ErrorKind != "" {
+		t.Fatalf("status right after the focus move = %+v, want a cause-less idle", st)
+	}
+	if got := h.roots.liveRootsForTest(); got != 0 {
+		t.Fatalf("the focus move must not build a manager, got %d live roots", got)
+	}
 
-	// ApplyFocus re-syncs the stream synchronously: the RPC cannot return
-	// without having emitted at least one status for the new focus. Bounded
-	// watchdog — detects the hang, never asserts elapsed time.
+	// Drive the deferred build through its fire path (stopping the parked
+	// timer first, so the test leaves no live timer behind).
+	_, generation := h.roots.statusFocus()
+	h.roots.mu.Lock()
+	h.roots.stopFocusBuildLocked()
+	h.roots.mu.Unlock()
+	h.roots.focusBuildFired(generation)
+
+	// Bounded watchdog — detects the hang, never asserts elapsed time.
 	select {
 	case st := <-stream:
 		seen = append(seen, st)
 	case <-time.After(10 * time.Second):
-		t.Fatal("no vector_index:status emitted by SetGitPanelFocus(treeB)")
+		t.Fatal("no vector_index:status emitted by the deferred focus build")
 	}
 
 	// The new tree's own indexing progress flows on the focused stream: the
@@ -118,32 +136,26 @@ func TestSetGitPanelFocus_StatusStreamCarriesNewTreeProgress(t *testing.T) {
 // with the registry's manager factory still unwired (the startup race —
 // the background ONNX init has not settled), SetGitPanelFocus still
 // succeeds and the git focus still lands, for both the focus and the reset
-// path. The vector miss is a Warn on the log — intercepted here with
-// severity/payload assertions — never a git-RPC failure.
+// path. A focus move builds nothing, so there is no vector miss to log at
+// all — intercepted here as a zero-diagnostics assertion — and the status
+// surface reports the honest still-loading window on its own.
 func TestSetGitPanelFocus_FailSoftWhenVectorUnavailable(t *testing.T) {
 	h := newVectorWorktreeHarness(t)
 
 	tree := h.addManagedWorktree(t, "s-gpf-soft", "gpf-soft")
 	checkout := h.proj.WorkspacePath
 
-	// Swap in a registry whose factory is still unwired. Restore before the
-	// diagnostics cleanup runs (LIFO) so the assert sees only this test's
-	// records, and before the harness cleanup so ShutdownAll sees the live
-	// registry.
+	// Swap in a registry whose factory is still unwired. Shut it down and
+	// restore the live one before the diagnostics cleanup runs (LIFO) so the
+	// assert sees only this test's records, and before the harness cleanup.
 	live := h.roots
-	h.api.vectorRoots = newVectorRoots(h.api)
-	t.Cleanup(func() { h.api.vectorRoots = live })
+	unwired := newVectorRoots(h.api)
+	h.api.vectorRoots = unwired
+	t.Cleanup(func() { unwired.ShutdownAll(); h.api.vectorRoots = live })
 
-	// Each focus move logs exactly the expected pair — the registry's
-	// internal focus-manager miss plus the RPC's fail-soft Warn — at Warn
-	// with the root and the still-loading error, and nothing else.
-	notReady := errVectorStillLoading.Error()
-	captureMiscDiagnostics(t, h.api,
-		miscExpectedDiagnostic{message: "vector roots: focus manager unavailable", attrs: map[string]string{"root": canonicalRoot(tree), "error": notReady}},
-		miscExpectedDiagnostic{message: "vector focus unavailable for git panel target", attrs: map[string]string{"root": canonicalRoot(tree), "error": notReady}},
-		miscExpectedDiagnostic{message: "vector roots: focus manager unavailable", attrs: map[string]string{"root": canonicalRoot(checkout), "error": notReady}},
-		miscExpectedDiagnostic{message: "vector focus unavailable for git panel target", attrs: map[string]string{"root": canonicalRoot(checkout), "error": notReady}},
-	)
+	// Nothing above Warn: a focus move is not a build, so the unwired
+	// factory is never consulted and nothing fails.
+	captureMiscDiagnostics(t, h.api)
 
 	if err := h.api.SetGitPanelFocus(tree); err != nil {
 		t.Fatalf("SetGitPanelFocus with unwired vector factory: %v", err)
@@ -154,6 +166,9 @@ func TestSetGitPanelFocus_FailSoftWhenVectorUnavailable(t *testing.T) {
 	}
 	if root != tree {
 		t.Fatalf("focus root = %q, want %q (a vector failure must not disturb the git focus)", root, tree)
+	}
+	if st := h.api.GetVectorIndexStatus(); st.State != vectorStateLoading || st.ErrorKind != vectorErrorKindLoading {
+		t.Fatalf("status with an unwired factory = %+v, want the loading window", st)
 	}
 
 	if err := h.api.SetGitPanelFocus(""); err != nil {

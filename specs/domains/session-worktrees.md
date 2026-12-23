@@ -31,7 +31,8 @@ git RPC, the worktree listing and deletion RPCs, and the pinned-branch refusal) 
 - `backend/config/paths.go` — `NewManagedWorktreesDir`, `WorktreePathInContainer`, `ManagedWorktreeNameFromPath`/`ManagedWorktreeNameFromPathProject`, `ManagedWorktreeLegacyPath`, `ManagedWorktreeRootForPath`, legacy `ManagedWorktreesDir`/`ManagedWorktreePath`, and project-deletion preflight
 - `backend/frontend_api_git_focus.go` — the Git-panel focus model: `SetGitPanelFocus`/`GetGitPanelFocus`/`ListProjectWorktrees` RPCs, `resolveGitFocusRoot` (the focus resolution behind `resolveGitRepoRoot`), owning-session metadata, the pinned-branch guard (`ErrPinnedWorktreeBranch`, `refusePinnedBranchSwitch`), the fail-soft vector-registry re-point every accepted focus move carries (`focusVectorRoots` → `ApplyFocus`), and `DeleteWorktree` (removes any linked tree of the active project with the session-release cleanup contract)
 - `backend/frontend_api_git.go` — `CreateBranchInWorktree`, the Git-panel RPC that births a branch and its managed tree atomically from a base ref (through `worktrees.Owner.ProvisionNewBranch`), never switching or consulting the focus
-- `backend/frontend_api_vector.go` — vector-index RPC surface (`SearchVectorStore`/`GetVectorIndexStatus`/`ReindexVectorIndex`, all routed to the Git-panel FOCUS root), focus-target resolution (`resolveVectorIndexTarget` — the project switch resolves the saved session's tree; managed trees route onto the PROJECT's shared store, ADR-104), release cleanup (`deleteWorktreeVectorIndex`: registry release → the tree's shared-store overlay + ownership marker + legacy per-tree storage + cache)
+- `backend/frontend_api_vector.go` — vector-index RPC surface (`SearchVectorStore`/`GetVectorIndexStatus`/`ReindexVectorIndex`, all routed to the Git-panel FOCUS root), focus-target resolution (`resolveVectorIndexTarget` — the project switch resolves the saved session's tree; managed trees route onto the PROJECT's shared store, ADR-104), release cleanup (`deleteWorktreeVectorIndex`: registry release → the tree's shared-store overlay + ownership marker + legacy per-tree storage + cache, for every on-disk spelling the tree was known under, returning the bytes it freed — the primitive both the release paths and the dead-worktree GC run)
+- `backend/vector_dead_worktrees.go` — the dead-worktree GC (ADR-165): `gcDeadWorktreeVectorIndexes` enumerates a project's recorded tree names (the legacy storage/cache containers plus the shared store's ownership records `refs/root_*.ref`), derives every path spelling (`worktreeTreeSpellings`), keeps any tree with a live or unprobeable spelling and runs the release cleanup for the rest; triggered by `sweepDeadWorktreeVectorIndexes` on the real-switch seam and by `runStartupDeadWorktreeGC` (every registered project) through the desktop adapter `StartVectorDeadWorktreeGCBackground`, both under one single-flight flag
 - `backend/vector_roots.go` — the per-root registry (ADR-081): one `vectorindex.Manager` per workspace root (single-flight creation, LRU-bounded live set with the focus pinned), agent-side routing by the executor context's workspace root, `ApplyFocus`/`LeaveFocus`, `Release`/`ReleaseProject`/`ShutdownAll`, and `Application.buildVectorRouter` (the shared search closures)
 - `core/vectorindex/git.go` — `resolveGitDir` follows a linked worktree's `.git` pointer file to the private git directory that owns HEAD, so the vector index's branch monitoring works inside managed trees; `backend/config/paths.go` `ManagedWorktreeNameFromPath`/`WorktreeVectorIndexPath` derive the per-tree index storage
 - `frontend/src/lib/gitFocus.ts` + `frontend/src/hooks/useGitFocusSync.ts` — the frontend side: serialized/supersede-guarded focus applies and the follow-the-session effect (project/session switches and the active session's send-time-bind transition move the focus to the active session's execution workspace); the hook is mounted once at the App root (beside `useVectorIndexStatus`) — the Git panel lives only while the git tab is active, and the follow must also run on chat-area session switches with any other tab open
@@ -203,9 +204,10 @@ worktree of the project legally share one cache: a session tree is 99-100%
 identical to its branch point, and the fresh tree's first index pass reuses
 those already-computed embeddings directly, re-running ONNX inference only
 for genuinely new content. Nothing copies synchronously before the RPC
-returns; the frontend's immediate focus move builds the tree's manager over
-the same shared store the checkout's manager already uses, warm by
-construction. The legacy per-tree cache roots
+returns; the frontend's immediate focus move only moves the status source
+(ADR-164 follow-up: the manager is built on demand by the next routed request
+or by the deferred focus build) over the same shared store the checkout's
+manager uses. The legacy per-tree cache roots
 (`config.WorktreeEmbeddingCachePath` and its pre-containment-fix variant)
 survive only as cleanup targets — release drops them alongside the tree's
 overlay (see [Release](#release-deletion)).
@@ -307,6 +309,18 @@ deletion only; the Git panel's `DeleteWorktree`
 worktree-removal path that may delete any linked tree — including a managed
 one with bound sessions — on direct user confirmation.
 
+Both paths clean the tree's vector state synchronously. A tree that leaves
+through neither — `git worktree remove` in a terminal, `git worktree prune`,
+an older build — is collected by the dead-worktree sweep
+([ADR-165](../decisions/165-dead-worktree-vector-index-gc.md),
+`backend/vector_dead_worktrees.go`): it runs on the next real switch to the
+project and once after startup for every project, treats a tree as dead only
+when none of its on-disk spellings exists (any live spelling, or an
+unprobeable one, keeps it), and runs the same release cleanup
+(`deleteWorktreeVectorIndex`) with the per-spelling resurrection guard.
+Only derived data is at stake, so the sweep takes no lifecycle lock: a tree
+re-created inside the cleanup's probe→remove gap indexes from scratch.
+
 ### Fork
 
 `ForkSession` (local source) keeps the local binding. A managed source goes
@@ -380,10 +394,12 @@ frontend (useGitFocusSync, mounted at the App root)  backend
   (`focusVectorRoots` → `ApplyFocus`): a non-empty focus lands on the
   canonical tree path, and the empty reset lands on the project checkout —
   deliberately NOT `LeaveFocus` (the visible index identity follows the
-  checkout instead of going blank). Fail-soft, mirroring the project-switch
-  vector setup: a root the registry cannot focus (manager factory still
-  unwired in the startup race, unresolvable root) logs Warn and never fails
-  the git RPC. `GetVectorIndexStatus`/`SearchVectorStore`/
+  checkout instead of going blank). Fail-soft: `ApplyFocus` can fail only on
+  an empty root (the git-panel caller logs `Warn` "vector focus unavailable
+  for git panel target" on that error and never fails the git RPC). An
+  unwired manager factory or an unresolvable root is handled by the deferred
+  build fire path: the skip is logged at `Debug` and `SetFactory` re-arms the
+  parked focus when the factory lands. `GetVectorIndexStatus`/`SearchVectorStore`/
   `ReindexVectorIndex` and the `vector_index:status` stream carry only the
   focused root, so after a session starts its tree's indexing progress is
   what the status bar reflects.
@@ -603,8 +619,10 @@ root follows the active session" protocol, [ADR-099](../decisions/099-research-r
   back to the project checkout when the tree is gone.
 - A `SetGitPanelFocus` move re-points the per-root vector registry focus
   (the empty reset targets the checkout, not `LeaveFocus`) and is fail-soft:
-  a vector-side focus failure is logged at Warn and never fails the git RPC;
-  the `vector_index:status` stream and the vector RPCs follow the panel.
+  an empty focus root is logged at `Warn` and never fails the git RPC; an
+  unwired factory or an unresolvable root is deferred to the build fire path
+  (`Debug`), re-armed by `SetFactory`; the `vector_index:status` stream and
+  the vector RPCs follow the panel.
 - Branch-switching RPCs (`CheckoutBranch`, `CreateBranch`,
   `CheckoutRemoteBranch`, rename of the pinned branch) fail with
   `ErrPinnedWorktreeBranch` while the Git panel is focused on a managed
@@ -656,6 +674,18 @@ root follows the active session" protocol, [ADR-099](../decisions/099-research-r
   `WorktreeEmbeddingCachePath`, cleanup-only); a newly provisioned tree
   never gets a per-tree cache. Project deletion removes every
   worktree root together with the project root.
+- A tree removed OUTSIDE the app's removal paths (git CLI, `git worktree
+  prune`, an older build) is garbage-collected by the dead-worktree sweep
+  (ADR-165, `backend/vector_dead_worktrees.go`): on the next real switch to
+  its project and once after startup for every project, a recorded tree
+  name whose EVERY on-disk spelling is gone — legacy checkout-local under
+  the stored and the canonical root, project-scoped under the current
+  `git.worktrees_root` and the default base — runs the same release
+  cleanup. Liveness is filesystem truth: a tree with ANY live spelling, or
+  an unprobeable one, is never touched (a project-scoped live tree's legacy
+  path never exists — probing only `ManagedWorktreePath` would collect it),
+  and the primitive re-probes every spelling at cleanup time. The legacy
+  cache container `embedding_cache-worktrees` goes once no entry remains.
 - A tool-call path argument resolving inside a managed worktree container
   (`<root>/.worktrees`) reachable from the session's own roots escalates as
   the canonical hard reason `managed_worktree_traversal`

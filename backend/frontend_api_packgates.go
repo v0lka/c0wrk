@@ -131,9 +131,12 @@ func (f *FrontendAPI) applyResearchPacksLocked(enabled bool) {
 // pack-marked truncated subsets) are removed; user-owned and locally
 // modified copies are preserved, the modified ones named in a warning. The
 // shared body of the toggle apply and the launch seed: callers must hold
-// researchSeedMu; no locks are taken here. Per-pack failures are logged and
-// never fatal, and the skill/agent caches are invalidated so the next read
-// rescans the changed directories.
+// researchSeedMu; no FrontendAPI lock is taken here. The pass does take the
+// capability catalog's mutex (and may arm the catalog's watcher for a seeded
+// directory), so researchSeedMu — and configMu above it — span one catalog
+// invalidate. Per-pack failures are logged and never fatal, and the
+// catalog's entries for the seeded/unseeded directories are invalidated
+// (ADR-168) so the next read rescans them.
 func (f *FrontendAPI) runResearchPacks(on bool) {
 	skillsDir := config.SkillsDir(f.agentDir)
 	agentsDir := config.AgentsDir(f.agentDir)
@@ -205,8 +208,7 @@ func (f *FrontendAPI) runResearchPacks(on bool) {
 		}
 	}
 
-	// The seeded/unseeded directories are c0wrk-owned content; drop any
-	// cached skill/agent listing so the next read rescans them.
-	f.invalidateSkillCache()
-	f.invalidateAgentCache()
+	// The seeded/unseeded directories are c0wrk-owned content; force the
+	// capability catalog to rescan them on the next read (ADR-168).
+	f.invalidateSeededCapabilityDirs(skillsDir, agentsDir)
 }

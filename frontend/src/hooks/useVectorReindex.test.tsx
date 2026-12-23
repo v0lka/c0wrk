@@ -378,7 +378,64 @@ describe('useVectorReindex — the RPC settlement', () => {
       'runtime_error',
       expect.objectContaining({
         id: expect.any(String),
-        message: 'Index repair failed: vector index not available: vector search not ready',
+        message: 'Index request failed: vector index not available: vector search not ready',
+      }),
+    )
+  })
+})
+
+describe('useVectorReindex — the on-demand idle (ADR-164 follow-up)', () => {
+  it('labels a generation-carrying idle as the first build', () => {
+    act(() => {
+      useVectorIndexStore.setState({
+        status: { ...statusWith('idle'), focus_generation: 4 },
+      })
+    })
+    act(() => {
+      root.render(<Harness />)
+    })
+    expect(hook().reindexDisabled).toBe(false)
+    expect(hook().reindexActionTitle).toBe(
+      'Build index — create the index for the focused workspace',
+    )
+  })
+
+  it('keeps the generation-less pre-RPC default off the build label', () => {
+    // The store's default is a generation-less `idle` — the "no status yet"
+    // that vectorSearchUsable and the status pill also treat as unknown.
+    act(() => {
+      useVectorIndexStore.setState({ status: statusWith('idle') })
+    })
+    act(() => {
+      root.render(<Harness />)
+    })
+    expect(hook().reindexActionTitle).toBe('Force full project reindex')
+  })
+
+  it('surfaces a rejected first build as a neutral index request failure', async () => {
+    reindexSpy.mockRejectedValueOnce(
+      new Error('no active workspace indexer; open a project first'),
+    )
+    act(() => {
+      useVectorIndexStore.setState({
+        status: { ...statusWith('idle'), focus_generation: 4 },
+      })
+    })
+    act(() => {
+      root.render(<Harness />)
+    })
+    act(() => {
+      hook().handleReindex()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(emitSpy).toHaveBeenCalledTimes(1)
+    expect(emitSpy).toHaveBeenCalledWith(
+      'runtime_error',
+      expect.objectContaining({
+        id: expect.any(String),
+        message: 'Index request failed: no active workspace indexer; open a project first',
       }),
     )
   })

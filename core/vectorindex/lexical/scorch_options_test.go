@@ -1,11 +1,13 @@
 package lexical
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"math"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -48,6 +50,46 @@ func TestScorchOptions_PersisterContract(t *testing.T) {
 	}
 }
 
+// TestIndex_FreshCreateCarriesAsyncErrorCallback pins the CREATE branch of
+// openOrCreate (ADR-167): a freshly created index — the first overlay of a
+// workspace, a corpus lexical leg, and the index the storm quarantine
+// rebuilds into — must be created with the async-error callback name in its
+// create config. Without it scorch resolves no `onAsyncError`, the sink is
+// never reached and the terminal state can never trip on such an index,
+// while a persister failing on every tick lets the leg silently diverge
+// from disk. The persister options must NOT ride the create: their
+// math.MaxInt does not survive the meta's float64 round-trip, so they stay
+// on the per-open scorchOptions().
+func TestIndex_FreshCreateCarriesAsyncErrorCallback(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "lex")
+	idx, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open on a fresh dir: %v", err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+
+	raw, err := os.ReadFile(filepath.Join(dir, "index_meta.json"))
+	if err != nil {
+		t.Fatalf("reading the created index meta: %v", err)
+	}
+	var meta struct {
+		Config map[string]interface{} `json:"config"`
+	}
+	// The meta file is written through a padded file writer, so trim the
+	// trailing NULs before parsing.
+	if err := json.Unmarshal(bytes.TrimRight(raw, "\x00"), &meta); err != nil {
+		t.Fatalf("unmarshaling the created index meta: %v", err)
+	}
+	name, ok := meta.Config["asyncErrorCallbackName"].(string)
+	if !ok || name != scorchAsyncErrorCallbackName {
+		t.Fatalf("created meta asyncErrorCallbackName = %v, want %q — a fresh index must carry the callback",
+			meta.Config["asyncErrorCallbackName"], scorchAsyncErrorCallbackName)
+	}
+	if _, ok := meta.Config["scorchPersisterOptions"]; ok {
+		t.Fatal("created meta must not carry scorchPersisterOptions — its math.MaxInt does not survive the float64 round-trip")
+	}
+}
+
 // extractPersisterOptions pulls the nested scorchPersisterOptions value out of
 // the marshaled options map.
 func extractPersisterOptions(t *testing.T, raw []byte) []byte {
@@ -66,7 +108,9 @@ func extractPersisterOptions(t *testing.T, raw []byte) []byte {
 // TestScorchAsyncErrorCallbackRegistered pins the registry wiring: the
 // callback must be registered under the package's name before any open
 // (scorch looks it up at construction), and it must route into the package
-// sink.
+// sink. The report is a persist failure — below the storm threshold, so
+// the terminal state (ADR-167) does not claim it before the sink does; a
+// panic's terminal routing is pinned by the storm tests.
 func TestScorchAsyncErrorCallbackRegistered(t *testing.T) {
 	cb, ok := scorch.RegistryAsyncErrorCallbacks[scorchAsyncErrorCallbackName]
 	if !ok || cb == nil {
@@ -82,19 +126,22 @@ func TestScorchAsyncErrorCallbackRegistered(t *testing.T) {
 		got <- report{err: err, path: path}
 	})
 
-	fired := scorch.NewScorchError("merger", "panic: boom", scorch.ErrAsyncPanic)
+	fired := scorch.NewScorchError("persister", "got err persisting snapshot: disk full", scorch.ErrPersist)
 	cb(fired, "/tmp/some-lexical-index")
 
 	select {
 	case r := <-got:
-		if !errors.Is(r.err, scorch.ErrAsyncPanic) {
-			t.Fatalf("sink received error that lost its ErrAsyncPanic identity: %v", r.err)
+		if !errors.Is(r.err, scorch.ErrPersist) {
+			t.Fatalf("sink received error that lost its ErrPersist identity: %v", r.err)
 		}
 		if r.path != "/tmp/some-lexical-index" {
 			t.Fatalf("sink path = %q, want the index path", r.path)
 		}
 	default:
 		t.Fatal("the registered callback did not reach the package sink")
+	}
+	if storms.marked(filepath.Clean("/tmp/some-lexical-index")) {
+		t.Fatal("one persist report must not mark the index terminal")
 	}
 }
 
@@ -157,6 +204,22 @@ func installAsyncErrSink(t *testing.T, sink func(err error, path string)) {
 	t.Cleanup(func() {
 		asyncErrMu.Lock()
 		asyncErrSink = prev
+		asyncErrMu.Unlock()
+	})
+}
+
+// installAsyncErrLog swaps the process-level logger the default reporting
+// path and the storm terminal state write through, so their Error/Warn
+// lines are asserted at their source instead of leaking into the output.
+func installAsyncErrLog(t *testing.T, log *slog.Logger) {
+	t.Helper()
+	asyncErrMu.Lock()
+	prev := asyncErrLog
+	asyncErrLog = log
+	asyncErrMu.Unlock()
+	t.Cleanup(func() {
+		asyncErrMu.Lock()
+		asyncErrLog = prev
 		asyncErrMu.Unlock()
 	})
 }

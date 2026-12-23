@@ -457,6 +457,14 @@ func (f *FrontendAPI) SwitchProject(id string) error {
 	// pruneAbsentBranchVectorIndexes and specs/domains/workspace.md.
 	go f.pruneAbsentBranchVectorIndexes(p)
 
+	// Same seam, same fire-and-forget silence: garbage-collect the vector
+	// state of managed worktrees removed outside the app (git CLI, older
+	// builds) — every recorded tree whose on-disk path is gone, in this
+	// project's store. Debug logs except one Info line per sweep that freed
+	// something; never affects the switch. See
+	// sweepDeadWorktreeVectorIndexes and ADR-165.
+	go f.sweepDeadWorktreeVectorIndexes(p)
+
 	// Advisory storage-liveness probe on the real-switch path only: where the
 	// workspace (and the config directory) physically lives — network volume,
 	// cloud placeholder trees, cloud-sync roots. One Warn + one toast note per
@@ -596,10 +604,9 @@ func (f *FrontendAPI) switchProjectActivate(switchCtx context.Context, p *projec
 	f.activeComparisonsRoot = comparisonsRoot
 	f.activeProjectMu.Unlock()
 
-	// Invalidate cached skill list since project-local skills may differ.
-	f.invalidateSkillCache()
-	// Invalidate cached agent list since project-local agents may differ.
-	f.invalidateAgentCache()
+	// Skill/agent listings are keyed per discovery set inside the capability
+	// catalog (ADR-168), so a project switch needs no invalidation: a
+	// different set is a different cache entry, the same set stays cached.
 	// Invalidate both per-repo git caches (status / ignored paths) so no
 	// snapshot from the previous workspace can leak into the new one. Runs for
 	// every real switch (CODE and No Project). See frontend_api_gitcache.go.
@@ -740,11 +747,12 @@ func (f *FrontendAPI) reScopeCodeWatcherLocked(watchRoot, checkoutResearchRoot s
 		// refreshes that tree's Git panel state. See frontend_api_gitcache.go.
 		f.invalidateGitCachesOnWatcher(watchRoot, changedPaths)
 
-		// Project-local skills/agents/commands live under the watched
-		// workspace's .agents/ — invalidate the caches so the next
-		// ListSkills / ListAgents / ListCommands rescans.
-		f.invalidateSkillCache()
-		f.invalidateAgentCache()
+		// Project-local skills/agents live under the watched workspace's
+		// .agents/ (and framework directories inside it): hand the batch to the
+		// capability catalog, which invalidates only its KNOWN directories that
+		// have no watcher of their own (ADR-168). Custom commands are scanned
+		// here and keep the unconditional invalidation.
+		f.invalidateCapabilitiesForPaths(changedPaths)
 		f.invalidateCommandCache()
 
 		// Only trigger vector re-indexing when at least one changed path is
@@ -876,10 +884,9 @@ func (f *FrontendAPI) reScopeNoProjectWatcherLocked(root string) error {
 			})
 		}
 
-		// Invalidate the skill/agent/command caches — project-local entries
-		// live under the session workspace's .agents/.
-		f.invalidateSkillCache()
-		f.invalidateAgentCache()
+		// Same scoped capability invalidation as the CODE-mode callback;
+		// commands keep theirs.
+		f.invalidateCapabilitiesForPaths(changedPaths)
 		f.invalidateCommandCache()
 		// Same ignore-rule forwarding as CODE mode.
 		if f.app != nil && f.app.Manager() != nil {
@@ -895,11 +902,15 @@ func (f *FrontendAPI) reScopeNoProjectWatcherLocked(root string) error {
 
 // switchProjectSetupVector aligns the vector index with the switched-to
 // project (ADR-081): the Git-panel FOCUS moves to the project's effective
-// target — the saved session's managed tree, else the checkout — creating
-// that root's manager on demand; no live manager is torn down (background
-// sessions keep searching their own trees). No Project (CHAT mode) disables
-// vector indexing entirely: focus cleared, unavailable status emitted. See
-// specs/decisions/081-vector-per-root-registry.md.
+// target — the saved session's managed tree, else the checkout — and that
+// root's manager is built ON DEMAND (ADR-164 follow-up): nothing is created
+// here. The index comes from the next routed request (semantic_search, RAG
+// hints, the UI search) or from ApplyFocus's deferred build, which fires
+// once the root has stayed focused for the idle pause — so a burst of
+// project switches builds nothing at all. No live manager is torn down
+// (background sessions keep searching their own trees). No Project (CHAT
+// mode) disables vector indexing entirely: focus cleared, unavailable
+// status emitted. See specs/decisions/081-vector-per-root-registry.md.
 func (f *FrontendAPI) switchProjectSetupVector(switchCtx context.Context, p *project.ProjectInfo) error {
 	f.seedAcquire()
 	vr := f.vectorRootsRegistry()
@@ -923,13 +934,18 @@ func (f *FrontendAPI) switchProjectSetupVector(switchCtx context.Context, p *pro
 	if !vr.FactoryReady() {
 		f.deferredVectorProject = p
 		f.vectorSetupMu.Unlock()
-		// Only manager setup is deferred; the status source moves now.
+		// The factory is not wired yet: nothing can be built, so the setup
+		// is deferred to the drain (InitVectorIndexForActiveProject) and only
+		// the status source moves now — the status RPC reports the loading
+		// window, and the drain's ApplyFocus arms the deferred build.
 		vr.changeStatusFocus(root)
 		return nil
 	}
 	f.deferredVectorProject = nil
 	f.vectorSetupMu.Unlock()
 
+	// Moves the status source and arms the deferred build; never builds.
+	// The empty-root rejection is the only error surface left.
 	if err := vr.ApplyFocus(switchCtx, root); err != nil {
 		f.log().Warn("vector focus unavailable for project target",
 			"project", p.ID, "root", root, "error", err)

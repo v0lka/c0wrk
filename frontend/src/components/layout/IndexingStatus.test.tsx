@@ -91,10 +91,28 @@ describe('IndexingStatus — progress bar', () => {
     expect(fillElement(container).style.width).toBe('1%')
   })
 
-  it('hides itself when the index is idle', () => {
+  it('hides itself when the index is idle with no focus generation', () => {
     state.status = { state: 'idle', progress: 0, files_indexed: 0, total_files: 0 }
     render()
     expect(container.textContent).toBe('')
+  })
+
+  it('renders the backend on-demand idle as a muted, cause-less pill (ADR-164 follow-up)', () => {
+    // A focused, routable root with no manager yet: the wire snapshot carries
+    // the focus generation, which is what distinguishes it from the store's
+    // pre-RPC default (hidden — the test above). Honest shape: idle dots,
+    // "Index idle", no progress bar, no failure words, and the hover names
+    // the two ways the index gets built.
+    state.status = { state: 'idle', progress: 0, files_indexed: 0, total_files: 0, focus_generation: 4 }
+    render()
+    expect(container.textContent).toContain('Index idle')
+    expect(container.textContent).not.toContain('unavailable')
+    expect(container.textContent).not.toContain('Preparing')
+    expect(() => fillElement(container)).toThrow()
+    const titles = Array.from(container.querySelectorAll('[title]'), (el) => el.getAttribute('title') ?? '')
+    expect(titles.join('\n')).toContain('Vector: idle')
+    expect(titles.join('\n')).toContain('Lexical: idle')
+    expect(titles.join('\n')).toContain('Not built yet — the first search builds it')
   })
 
   it('renders an honest "Preparing index…" while the DB is opening (ADR-064, no fake bar)', () => {
