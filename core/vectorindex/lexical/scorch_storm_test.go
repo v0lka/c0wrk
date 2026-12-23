@@ -371,8 +371,13 @@ func TestScorchErrorStorm_IsPerDirectory(t *testing.T) {
 // attach must report the terminal state, so Open closes the fresh handle
 // and refuses it instead of handing out a writer on a marked directory.
 func TestStormRegistry_AttachReportsTerminal(t *testing.T) {
-	const dir = "/storm-attach-test-index"
-	t.Cleanup(func() { storms.clear(filepath.Clean(dir)) })
+	// The registry's key contract is filepath.Clean(dir) — the exact
+	// spelling Open (index.go) and indexDirOf (the scorch callback)
+	// derive. An uncleaned spelling is a DIFFERENT key on Windows, where
+	// Clean turns the leading "/" into "\", so the test must pass the
+	// cleaned form to attach/record — exactly as production does.
+	dir := filepath.Clean("/storm-attach-test-index")
+	t.Cleanup(func() { storms.clear(dir) })
 
 	if terminal := storms.attach(dir, nil); terminal {
 		t.Fatal("a fresh entry must not report terminal")

@@ -69,9 +69,14 @@ func TestProcessFile_SkipsGeneratedFile(t *testing.T) {
 	if want := fakeHashFunc(genContent); skip.info.hash != want {
 		t.Errorf("skip record hash = %q, want the raw-bytes hash %q", skip.info.hash, want)
 	}
-	if skip.info.filePath != genPath || skip.info.size != strconv.FormatInt(info.Size(), 10) ||
+	// The occurrence key is slash-normalized (relPathFromAbs/ToSlash —
+	// identity on unix, forward slashes on Windows), so the want side uses
+	// the slashed spelling, like every sibling key assertion in this
+	// package (lexical_rebuild_v2_test.go).
+	wantKey := filepath.ToSlash(genPath)
+	if skip.info.filePath != wantKey || skip.info.size != strconv.FormatInt(info.Size(), 10) ||
 		skip.info.mtime != strconv.FormatInt(info.ModTime().UnixNano(), 10) {
-		t.Errorf("skip record facts = %+v, want key %q size %d mtime %d", skip.info, genPath, info.Size(), info.ModTime().UnixNano())
+		t.Errorf("skip record facts = %+v, want key %q size %d mtime %d", skip.info, wantKey, info.Size(), info.ModTime().UnixNano())
 	}
 
 	// Explicit opt-out restores indexing of the same file — and no skip record.

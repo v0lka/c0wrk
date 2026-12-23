@@ -8,6 +8,7 @@ package backend
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,9 +49,15 @@ func fixtureDeadWorktreeArtifacts(t *testing.T, agentDir, projectID, name string
 }
 
 // rootRefsMentioning counts the ownership markers under <viRoot>/refs whose
-// recorded workspace root contains needle.
+// recorded workspace root is needle. The marker is a JSON envelope
+// (rootrefs.go writeRootRef), so the record must be PARSED and its Root
+// compared semantically: on Windows json.Marshal escapes every backslash of
+// the native tree path, and a substring match against the raw bytes can
+// never find it (production reads markers the same way — readRootRefs
+// unmarshals and stats r.Root).
 func rootRefsMentioning(t *testing.T, viRoot, needle string) int {
 	t.Helper()
+	want := filepath.Clean(needle)
 	entries, err := os.ReadDir(filepath.Join(viRoot, "refs"))
 	if err != nil {
 		return 0
@@ -61,7 +68,13 @@ func rootRefsMentioning(t *testing.T, viRoot, needle string) int {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(viRoot, "refs", e.Name()))
-		if err == nil && strings.Contains(string(data), needle) {
+		if err != nil {
+			continue
+		}
+		var ref struct {
+			Root string `json:"root"`
+		}
+		if json.Unmarshal(data, &ref) == nil && filepath.Clean(ref.Root) == want {
 			n++
 		}
 	}
