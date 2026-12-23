@@ -359,10 +359,16 @@ func TestUpdateIndexingSettings_DisablePath(t *testing.T) {
 		t.Errorf("disable emitted state = %q, want %q", gotStatuses[0].State, vectorStateDisabled)
 	}
 
-	// Focus a root (the call fails — manager creation is refused — but the
-	// focus itself is recorded, mirroring a real Git-panel focus) and then
+	// Focus a root on the parked registry: the focus is recorded and nothing
+	// is built (on-demand indexing), mirroring a real Git-panel focus — then
 	// exercise the routing paths.
-	_ = vr.ApplyFocus(context.Background(), t.TempDir())
+	focusRoot := t.TempDir()
+	if err := vr.ApplyFocus(context.Background(), focusRoot); err != nil {
+		t.Fatalf("ApplyFocus on a parked registry: %v", err)
+	}
+	if got := vr.FocusRoot(); got != canonicalRoot(focusRoot) {
+		t.Fatalf("FocusRoot after ApplyFocus = %q, want %q (the focus is recorded)", got, canonicalRoot(focusRoot))
+	}
 	if _, err := vr.ManagerForContext(context.Background()); !errors.Is(err, errVectorDisabled) {
 		t.Errorf("ManagerForContext err = %v, want errVectorDisabled", err)
 	}
@@ -532,11 +538,36 @@ func TestUpdateIndexingSettings_EnablePath(t *testing.T) {
 
 // --- policy-only change -------------------------------------------------------
 
+// policyBuildRecorder records the INDEXING POLICY each manager build was
+// given, so a test can assert the rebuilt manager actually carries the saved
+// policy rather than only that a rebuild happened.
+type policyBuildRecorder struct {
+	mu    sync.Mutex
+	built []VectorIndexingPolicy
+}
+
+func (r *policyBuildRecorder) record(p VectorIndexingPolicy) {
+	r.mu.Lock()
+	r.built = append(r.built, p)
+	r.mu.Unlock()
+}
+
+func (r *policyBuildRecorder) last() (VectorIndexingPolicy, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.built) == 0 {
+		return VectorIndexingPolicy{}, false
+	}
+	return r.built[len(r.built)-1], true
+}
+
 // newPolicyReloadAPI builds a FrontendAPI with BOTH a persistable config and
 // a project manager (so the registry can resolve roots), plus a manager
 // factory that mirrors the desktop wiring: every manager build snapshots the
-// LIVE indexing policy, which is what the reload path relies on.
-func newPolicyReloadAPI(t *testing.T) (*FrontendAPI, *mockBuilder) {
+// LIVE indexing policy (IgnoreFiles/ExcludePatterns/IncludeSubmodules) into
+// ManagerConfig AND records it, so the reload test can assert the rebuilt
+// manager was constructed with the new policy.
+func newPolicyReloadAPI(t *testing.T) (*FrontendAPI, *mockBuilder, *policyBuildRecorder) {
 	t.Helper()
 
 	db := openProjectSwitchTestDB(t)
@@ -563,13 +594,21 @@ func newPolicyReloadAPI(t *testing.T) (*FrontendAPI, *mockBuilder) {
 	}
 	f.seedPublished.Store(true)
 
+	rec := &policyBuildRecorder{}
 	ready := make(chan struct{})
 	close(ready)
 	f.vectorRootsRegistry().SetFactory(func() (*vectorindex.Manager, error) {
+		f.configMu.RLock()
+		pol := f.indexingPolicySnapshotLocked()
+		f.configMu.RUnlock()
+		rec.record(pol)
 		mgr, err := vectorindex.NewManager(vectorindex.ManagerConfig{
 			EmbeddingFunc: func(ctx context.Context, text string) ([]float32, error) {
 				return make([]float32, 4), nil
 			},
+			IgnoreFiles:       pol.IgnoreFiles,
+			ExcludePatterns:   pol.ExcludePatterns,
+			IncludeSubmodules: pol.IncludeSubmodules,
 		})
 		if err != nil {
 			return nil, err
@@ -579,7 +618,7 @@ func newPolicyReloadAPI(t *testing.T) (*FrontendAPI, *mockBuilder) {
 	t.Cleanup(f.vectorRootsRegistry().ShutdownAll)
 	t.Cleanup(func() { _ = db.Close() })
 
-	return f, mock
+	return f, mock, rec
 }
 
 // TestUpdateIndexingSettings_PolicyChangeReloadsManagers pins the policy-only
@@ -587,7 +626,7 @@ func newPolicyReloadAPI(t *testing.T) (*FrontendAPI, *mockBuilder) {
 // focus root is rebuilt, and the rebuilt manager carries the NEW policy (the
 // factory snapshots the live config per build — the desktop wiring contract).
 func TestUpdateIndexingSettings_PolicyChangeReloadsManagers(t *testing.T) {
-	f, mock := newPolicyReloadAPI(t)
+	f, mock, rec := newPolicyReloadAPI(t)
 
 	// Workspace + registered project (the registered path is what vector
 	// routing resolves).
@@ -602,8 +641,14 @@ func TestUpdateIndexingSettings_PolicyChangeReloadsManagers(t *testing.T) {
 	if err := vr.ApplyFocus(context.Background(), root); err != nil {
 		t.Fatalf("ApplyFocus: %v", err)
 	}
-	mgr1 := vr.LiveManager(root)
-	if mgr1 == nil {
+	// A focus move builds nothing (on-demand indexing): the first routed
+	// read — what every user-facing RPC resolves through — builds the
+	// manager the policy reload below must then release and rebuild.
+	mgr1, err := vr.FocusManager(context.Background())
+	if err != nil {
+		t.Fatalf("FocusManager (first routed read): %v", err)
+	}
+	if got := vr.LiveManager(root); got != mgr1 {
 		t.Fatal("precondition: focus manager live")
 	}
 	waitForVectorReady(t, mgr1)
@@ -629,7 +674,17 @@ func TestUpdateIndexingSettings_PolicyChangeReloadsManagers(t *testing.T) {
 	}
 	waitForVectorReady(t, mgr2)
 
-	// The rebuilt manager was built under the NEW policy (factory snapshot).
+	// The rebuilt manager was built under the NEW policy: assert the policy
+	// the factory actually handed to ManagerConfig, not just the config.
+	got, ok := rec.last()
+	if !ok {
+		t.Fatal("the factory recorded no manager build")
+	}
+	if len(got.ExcludePatterns) != 1 || got.ExcludePatterns[0] != "*.log" {
+		t.Fatalf("rebuilt manager policy = %+v, want the saved *.log exclude", got)
+	}
+	// The live config snapshot that the next build will read carries the
+	// same new policy.
 	f.configMu.RLock()
 	want := f.indexingPolicySnapshotLocked()
 	f.configMu.RUnlock()

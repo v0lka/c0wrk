@@ -32,6 +32,7 @@ import type {
     ToolInfo,
     GPUDeviceResponse,
     VectorIndexDiagnosticsDump,
+    DiagnosticsDump,
     VectorStoreEntry,
 } from './models'
 
@@ -198,6 +199,14 @@ export function isGPUDevice(v: unknown): v is GPUDeviceResponse {
 export function isVectorIndexDiagnosticsDump(v: unknown): v is VectorIndexDiagnosticsDump {
     return isObj(v) && typeof v.path === 'string' && typeof v.bytes === 'number'
         && typeof v.truncated === 'boolean'
+}
+
+/** Shape guard for the DumpDiagnostics result: the Settings block renders the
+ *  path (string methods) and must not treat a malformed response as a bundle.
+ *  The trigger is checked as a plain string — the backend may add writers. */
+export function isDiagnosticsDump(v: unknown): v is DiagnosticsDump {
+    return isObj(v) && typeof v.path === 'string' && typeof v.bytes === 'number'
+        && typeof v.truncated === 'boolean' && typeof v.trigger === 'string'
 }
 
 /** Element guard for SearchVectorStore results: the results list calls string

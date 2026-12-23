@@ -264,7 +264,7 @@ func TestProcessFileReadTimeout(t *testing.T) {
 			return nil, nil
 		}
 		started := time.Now()
-		vecDocs, lexDocs, err := idx.processFile(p, "", nil)
+		vecDocs, lexDocs, _, err := idx.processFile(p, "", nil)
 		elapsed := time.Since(started)
 		if !errors.Is(err, errFileReadTimeout) {
 			t.Fatalf("wedged read = %v, want errFileReadTimeout", err)
@@ -281,7 +281,7 @@ func TestProcessFileReadTimeout(t *testing.T) {
 
 		// Control: a read completing within the deadline indexes normally.
 		idx.readFileFn = func(string) ([]byte, error) { return []byte("package main\n"), nil }
-		vecDocs, lexDocs, err = idx.processFile(p, "", nil)
+		vecDocs, lexDocs, _, err = idx.processFile(p, "", nil)
 		if err != nil {
 			t.Fatalf("completing read: %v", err)
 		}
@@ -309,7 +309,7 @@ func TestProcessFileBinaryHeaderTimeout(t *testing.T) {
 			fullReads.Add(1)
 			return []byte("x"), nil
 		}
-		_, _, err := idx.processFile(p, "", nil)
+		_, _, _, err := idx.processFile(p, "", nil)
 		if !errors.Is(err, errFileReadTimeout) {
 			t.Fatalf("wedged header read = %v, want errFileReadTimeout", err)
 		}
@@ -331,7 +331,7 @@ func TestProcessFileSpentBudgetRefusesBeforeRead(t *testing.T) {
 			reads.Add(1)
 			return []byte("x"), nil
 		}
-		_, _, err := idx.processFile(p, "", newReadSkipBudget(0))
+		_, _, _, err := idx.processFile(p, "", newReadSkipBudget(0))
 		if !errors.Is(err, ErrReadSkipBudgetExhausted) {
 			t.Fatalf("spent budget = %v, want ErrReadSkipBudgetExhausted", err)
 		}
@@ -359,4 +359,41 @@ func TestReadTimeoutSkipErrorBudgetTransitions(t *testing.T) {
 			t.Fatalf("nil-budget timeout = %v, want a tolerated read timeout", err)
 		}
 	}
+}
+
+// TestDeltaDiff_ReadSkipBudgetAbortsHashStage pins ADR-166's delta hashing
+// stage against the read watchdog's skip budget: every walked file is read
+// under the per-file watchdog, so a wedged mount would strand one reader
+// goroutine per file (each costing a full 30 s wait) while the delta holds
+// the process-wide ADR-164 build slot and the base's lease. The stage must
+// spend the SAME per-pass budget the pipeline spends and abort with
+// ErrReadSkipBudgetExhausted once it is gone, so the caller falls back to
+// the full build (whose pipeline is budgeted too).
+func TestDeltaDiff_ReadSkipBudgetAbortsHashStage(t *testing.T) {
+	root := t.TempDir()
+	files := []string{
+		wdWriteFile(t, root, "a.go"),
+		wdWriteFile(t, root, "b.go"),
+		wdWriteFile(t, root, "c.go"),
+	}
+	synctest.Test(t, func(t *testing.T) {
+		idx := wdWatchdogIndexer(t, &wdHandler{})
+		release := make(chan struct{})
+		// Release the abandoned readers before the bubble drains (registered
+		// before any fatal assertion so cleanup always runs).
+		defer close(release)
+		idx.readFileFn = func(string) ([]byte, error) {
+			<-release // every read wedges: each hits the watchdog deadline
+			return nil, nil
+		}
+
+		const allowance = 2
+		diff, err := idx.deltaDiff(root, &PublishedCorpus{}, files, nil, newReadSkipBudget(allowance))
+		if !errors.Is(err, ErrReadSkipBudgetExhausted) {
+			t.Fatalf("deltaDiff error = %v, want ErrReadSkipBudgetExhausted after %d timed-out reads", err, allowance)
+		}
+		if len(diff.carried) != 0 || len(diff.changed) != 0 || len(diff.stale) != 0 || len(diff.removed) != 0 {
+			t.Errorf("an aborted diff must return no partial result: %+v", diff)
+		}
+	})
 }

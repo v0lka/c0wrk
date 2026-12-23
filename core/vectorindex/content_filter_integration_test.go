@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,30 +43,53 @@ func TestProcessFile_SkipsGeneratedFile(t *testing.T) {
 
 	root := t.TempDir()
 	genPath := filepath.Join(root, "mocks_thing.go")
-	if err := os.WriteFile(genPath, generatedGoSource(8), 0o644); err != nil {
+	genContent := generatedGoSource(8)
+	if err := os.WriteFile(genPath, genContent, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	vecDocs, lexDocs, err := indexer.processFile(genPath, "", nil)
+	// A policy skip is a RECORDED verdict, not an empty preparation: the
+	// record carries the examined bytes' facts under the occurrence key.
+	vecDocs, lexDocs, skip, err := indexer.processFile(genPath, "", nil)
 	if err != nil {
 		t.Fatalf("processFile: %v", err)
 	}
 	if len(vecDocs) != 0 || len(lexDocs) != 0 {
 		t.Fatalf("generated file must produce no documents, got %d vec / %d lex", len(vecDocs), len(lexDocs))
 	}
+	if skip == nil {
+		t.Fatal("generated file must produce a skipped record")
+	}
+	if skip.skip.kind != skipKindContentPolicy || skip.skip.detail != string(ContentSkipGenerated) {
+		t.Errorf("skip verdict = %+v, want kind %q detail %q", skip.skip, skipKindContentPolicy, ContentSkipGenerated)
+	}
+	info, statErr := os.Stat(genPath)
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
+	if want := fakeHashFunc(genContent); skip.info.hash != want {
+		t.Errorf("skip record hash = %q, want the raw-bytes hash %q", skip.info.hash, want)
+	}
+	if skip.info.filePath != genPath || skip.info.size != strconv.FormatInt(info.Size(), 10) ||
+		skip.info.mtime != strconv.FormatInt(info.ModTime().UnixNano(), 10) {
+		t.Errorf("skip record facts = %+v, want key %q size %d mtime %d", skip.info, genPath, info.Size(), info.ModTime().UnixNano())
+	}
 
-	// Explicit opt-out restores indexing of the same file.
+	// Explicit opt-out restores indexing of the same file — and no skip record.
 	indexerOptOut := NewIndexer(IndexerConfig{
 		Service:       svc,
 		ChunkFn:       fakeChunkFunc,
 		HashFn:        fakeHashFunc,
 		ContentFilter: disabledFilterPtr(),
 	})
-	vecDocs, lexDocs, err = indexerOptOut.processFile(genPath, "", nil)
+	vecDocs, lexDocs, skip, err = indexerOptOut.processFile(genPath, "", nil)
 	if err != nil {
 		t.Fatalf("processFile (opt-out): %v", err)
 	}
 	if len(vecDocs) == 0 || len(lexDocs) == 0 {
 		t.Fatal("content_filter.enabled=false must index the generated file")
+	}
+	if skip != nil {
+		t.Fatalf("indexed file must carry no skip record, got %+v", skip)
 	}
 }
 
@@ -114,9 +138,11 @@ func TestIndexFull_FilteredFilesNeverEmbedded(t *testing.T) {
 }
 
 // TestValidateCollection_ContentFilterExcludedAndDeleted pins the incremental
-// semantics of the content policy: an excluded file on disk is never "new",
-// and a previously-indexed file that the active policy now excludes is
-// reported deleted so its documents and sidecar entry are removed.
+// semantics of the content policy: an excluded file is EXAMINED ONCE — the
+// pass that first sees it runs processFile, which records the SKIPPED verdict
+// so every later pass rides the stat fast path — and a previously-indexed
+// file the active policy now excludes has its documents deleted and a skipped
+// verdict recorded instead of being re-read on every pass.
 func TestValidateCollection_ContentFilterExcludedAndDeleted(t *testing.T) {
 	ws := t.TempDir()
 	proj := t.TempDir()
@@ -169,7 +195,7 @@ func TestValidateCollection_ContentFilterExcludedAndDeleted(t *testing.T) {
 		t.Fatalf("filter-off pass must index both files: gen=%v legit=%v", genIndexed, legitIndexed)
 	}
 
-	// A newly-created excluded file is never reported as new.
+	// A newly-created excluded file, for the one examination pass below.
 	newMin := filepath.Join(ws, "bundle.min.js")
 	if err := os.WriteFile(newMin, minifiedJSSource(1200), 0o644); err != nil {
 		t.Fatal(err)
@@ -188,33 +214,59 @@ func TestValidateCollection_ContentFilterExcludedAndDeleted(t *testing.T) {
 	// A policy change invalidates the fingerprint of EVERY sidecar entry
 	// (the policy participates in it), so the legitimate file is reported
 	// stale for re-chunking — its identical chunks then hit the
-	// content-addressed embedding cache — while the now-excluded generated
-	// file is reported deleted because validation does not mark it seen.
+	// content-addressed embedding cache. The now-excluded generated file was
+	// INDEXED under the old policy, so it is reported stale too: the pass
+	// deletes its documents and re-runs processFile, which re-detects the
+	// skip on the same bytes and records the verdict. A file the policy
+	// excludes on first sight (no sidecar entry yet) is reported new for
+	// that same single examination, so the verdict lands once instead of the
+	// file being re-read on every later pass.
 	stale, newFiles, deleted, valErr := svc.ValidateCollection(context.Background(), ws, testIgnoreChecker(t, ws), false, nil)
 	if valErr != nil {
 		t.Fatalf("ValidateCollection: %v", valErr)
 	}
-	for _, f := range newFiles {
-		if f == newMin {
-			t.Fatalf("excluded file %q must not be reported new", newMin)
-		}
+	if len(stale) != 2 || !containsPath(stale, legitFile) || !containsPath(stale, genFile) {
+		t.Fatalf("legit and previously-indexed generated file must be reported stale after policy change, got %v", stale)
 	}
-	if len(stale) != 1 || stale[0] != legitFile {
-		t.Fatalf("legitimate file must be reported stale after policy change, got %v", stale)
+	if len(newFiles) != 1 || newFiles[0] != newMin {
+		t.Fatalf("the newly excluded file must be reported new exactly once (its examination pass), got %v", newFiles)
 	}
-	if len(deleted) != 1 || deleted[0] != genFile {
-		t.Fatalf("previously-indexed generated file must be reported deleted, got %v", deleted)
+	if len(deleted) != 0 {
+		t.Fatalf("nothing is deleted while the excluded files are examined, got %v", deleted)
 	}
 
-	// After the incremental pass reconciles the deletion, a follow-up pass is
-	// stable: no churn.
-	if err := indexer.IndexIncremental(context.Background(), ws); err != nil {
+	// The incremental pass reconciles: it deletes the previously-indexed
+	// generated file's documents (the stale path) and records a SKIPPED
+	// verdict for BOTH excluded files. Its indexer runs the enabled policy —
+	// the same resolution NewManager derives.
+	enabledCfg := DefaultContentFilterConfig()
+	enabledIndexer := NewIndexer(IndexerConfig{
+		Service:       svc,
+		ChunkFn:       fakeChunkFunc,
+		HashFn:        fakeHashFunc,
+		ContentFilter: &enabledCfg,
+	})
+	if err := enabledIndexer.IndexIncremental(context.Background(), ws); err != nil {
 		t.Fatalf("IndexIncremental: %v", err)
 	}
+	for _, f := range []string{genFile, newMin} {
+		if skip, ok := fileHashEntrySkipped(sidecarEntryFor(svc, f)); !ok || skip.kind != skipKindContentPolicy {
+			t.Fatalf("excluded file %q entry = %q, want a recorded policy skip", f, sidecarEntryFor(svc, f))
+		}
+	}
+	if got := indexedFileCount(svc); got != 1 {
+		t.Errorf("indexed file count = %d, want 1 (only the legitimate file)", got)
+	}
 
+	// The follow-up pass is stable AND read-free: both excluded files carry
+	// their verdict and ride the stat fast path.
+	reads := swapReadFileFn(t)
 	stale, newFiles, deleted, valErr = svc.ValidateCollection(context.Background(), ws, testIgnoreChecker(t, ws), false, nil)
 	if valErr != nil {
 		t.Fatalf("follow-up ValidateCollection: %v", valErr)
+	}
+	if got := reads.Load(); got != 0 {
+		t.Errorf("follow-up validation took %d content reads, want 0 (recorded skips ride the stat fast path)", got)
 	}
 	if len(stale) != 0 || len(newFiles) != 0 || len(deleted) != 0 {
 		t.Fatalf("follow-up pass must be stable: stale=%v new=%v deleted=%v", stale, newFiles, deleted)

@@ -35,15 +35,23 @@ type appBuilder interface {
 	// SDD operator DSL merges into the detection catalog (never the session
 	// tree); an empty value falls back to workspacePath.
 	SkillDirsForWorkspace(workspacePath, sddCheckoutPath string) []string
-	// GetSkillDescriptors scans an explicit discovery set (the same set
-	// SkillDirsForWorkspace returns).
+	// GetSkillDescriptors lists an explicit skill discovery set (the same set
+	// SkillDirsForWorkspace returns) — served by the capability catalog.
 	GetSkillDescriptors(dirs []string) []skills.SkillDescriptor
 	// ResolveSkillResourcePath resolves a read_skill_resource (skill, path)
 	// call over the workspace's FULL ordered discovery set (the same set
 	// SkillDirsForWorkspace returns for workspacePath — "" in CHAT mode).
 	ResolveSkillResourcePath(workspacePath, skillName, relPath string) (string, error)
 	GetBaseAgentDirs() []string
-	GetAgentDescriptors(projectAgentDir string) []agents.AgentDescriptor
+	// AgentDirsForWorkspace returns the ordered Subagent Profile discovery set
+	// for one workspace (project-local .agents/agents + base dirs).
+	AgentDirsForWorkspace(workspacePath string) []string
+	// GetAgentDescriptors lists an explicit Subagent Profile discovery set
+	// (AgentDirsForWorkspace) — served by the capability catalog.
+	GetAgentDescriptors(dirs []string) []agents.AgentDescriptor
+	// CapabilityCatalog returns the process-wide skill/agent catalog, or nil
+	// when discovery scans directly (bare test builders).
+	CapabilityCatalog() *core.CapabilityCatalog
 	ModelRegistry() *llm.ModelRegistry
 	JudgeAvailable() bool
 }

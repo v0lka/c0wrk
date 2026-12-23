@@ -215,6 +215,10 @@ main.go:
   ↓
 Phase 0: resolve agent directory
 Phase 1: shell env + logger (<50ms)
+  └─ a.installDiagnosticsSignalHandler() — SIGUSR1 → on-demand diagnostics bundle,
+     armed BEFORE Phase 2 on purpose so a hung first-run install still answers
+     the signal (the writer degrades its sections until the seed is published;
+     specs/domains/diagnostics.md); released at the end of Shutdown
 Phase 2: config + tools (parallel, up to 3-10 min on first run)
   │
   ├─ config.ResolveAndLoad() — YAML parse + env expansion + defaults

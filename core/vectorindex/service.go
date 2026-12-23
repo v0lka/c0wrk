@@ -216,6 +216,16 @@ type projectState struct {
 	// chunkRowsComplete).
 	chunkRows map[string]occurrenceRow
 
+	// carriedRows names the chunkRows a DELTA corpus build carried verbatim
+	// from its base (ADR-166): their documents live in the base's chunk
+	// records, never in this build's working collection, so the count rule
+	// (chunkRowsComplete) excludes them from the rows it matches against the
+	// collection. deltaFrom is the base's snapshot key, stamped into both
+	// publication records (table.json and corpus.json); "" for a full build.
+	// Both are per-working-store accumulators reset at SwitchBranch.
+	carriedRows map[string]struct{}
+	deltaFrom   string
+
 	// sidecarFlush, when installed, rides the sidecar settle boundary
 	// (saveFileHashes — every lifecycle flush, including parked states):
 	// the owning Service's §3 extras (overlay table flush, legacy sidecar

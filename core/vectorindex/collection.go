@@ -172,7 +172,8 @@ const fullHashRevalidationEvery = 20
 // parseFileHashEntry parses a sidecar value in any format up to v5; malformed values
 // and legacy bare hashes return ok=false (caller falls back to full read+hash).
 // Grammar, strictness, and older-binary back-compat: specs/domains/workspace.md,
-// sidecar entry format v5. Field accessors: fileHashEntryChunkerFP, fileHashEntryChunkSet.
+// sidecar entry format v5. Field accessors: fileHashEntryChunkerFP, fileHashEntryChunkSet,
+// fileHashEntrySkipped.
 func parseFileHashEntry(entry string) (hash string, size, mtimeUnixNano int64, ok bool) {
 	parts := strings.Split(entry, fileHashEntrySep)
 	if len(parts) < 3 || len(parts) > 5 {
@@ -187,10 +188,11 @@ func parseFileHashEntry(entry string) (hash string, size, mtimeUnixNano int64, o
 		return parts[0], 0, 0, false
 	}
 	if len(parts) == 5 {
-		// A 5th field that does not parse as a chunk set downgrades the entry to legacy
-		// rather than carrying an unusable set; the allocation-free validity check keeps
-		// this O(files) fast path from materializing throwaway sets (see validChunkIndicesField).
-		if !validChunkIndicesField(parts[4]) {
+		// A 5th field that parses as neither a chunk set nor a skip marker
+		// downgrades the entry to legacy rather than carrying an unusable set;
+		// the allocation-free validity check keeps this O(files) fast path from
+		// materializing throwaway sets (see validChunkIndicesField).
+		if !validChunkIndicesField(parts[4]) && !validSkipField(parts[4]) {
 			return parts[0], 0, 0, false
 		}
 	}
@@ -336,6 +338,84 @@ func fileHashEntryChunkSet(entry string) ([]int, bool) {
 	return parseChunkIndices(parts[4])
 }
 
+// skipMarkerPrefix marks a SKIPPED entry in the 5th sidecar field: the file was
+// examined at index time and deliberately produced no documents (the chunk-count
+// cap or the content policy). The grammar is "S:<kind>=<detail>" — deliberately
+// NOT a chunk set (an empty "0" set means "committed, every chunk dropped", which
+// these files never were). A skipped entry carries the examined bytes' hash, size,
+// mtime and the chunker fingerprint like any current-format entry, so the stat
+// fast path keeps it seen without a read, and it is re-examined (reported stale →
+// re-recorded, or indexed) exactly when the bytes, the chunker configuration or
+// the recorded cap change (specs/domains/workspace.md, sidecar entry format v5).
+const skipMarkerPrefix = "S:"
+
+// Skip kinds recorded in a skipped entry's marker.
+const (
+	// skipKindChunkCap: the structure-aware split exceeded max_chunks_per_file;
+	// detail is the cap that was in force at the verdict.
+	skipKindChunkCap = "cap"
+	// skipKindContentPolicy: DetectContentSkip excluded the file; detail is the
+	// stable ContentSkipReason token.
+	skipKindContentPolicy = "policy"
+)
+
+// sidecarSkip is a skipped entry's verdict (see skipMarkerPrefix).
+type sidecarSkip struct {
+	kind   string // skipKindChunkCap | skipKindContentPolicy
+	detail string // the cap in force (decimal) or the ContentSkipReason token
+}
+
+// field renders the verdict as the 5th sidecar field.
+func (s sidecarSkip) field() string {
+	return skipMarkerPrefix + s.kind + "=" + s.detail
+}
+
+// validSkipField checks the skip marker's grammar without allocating: a
+// "S:<kind>=<detail>" shape with a non-empty kind and detail.
+func validSkipField(field string) bool {
+	skip, ok := parseSkipField(field)
+	return ok && skip.kind != "" && skip.detail != ""
+}
+
+// parseSkipField decodes a skip marker; ok is false for every other 5th-field
+// shape (chunk sets, malformed values).
+func parseSkipField(field string) (sidecarSkip, bool) {
+	rest, ok := strings.CutPrefix(field, skipMarkerPrefix)
+	if !ok {
+		return sidecarSkip{}, false
+	}
+	kind, detail, hasDetail := strings.Cut(rest, "=")
+	if !hasDetail || kind == "" || detail == "" {
+		return sidecarSkip{}, false
+	}
+	return sidecarSkip{kind: kind, detail: detail}, true
+}
+
+// fileHashEntrySkipped returns a skipped entry's verdict; ok is false for every
+// indexed entry (committed chunk set) and older format.
+func fileHashEntrySkipped(entry string) (sidecarSkip, bool) {
+	parts := strings.Split(entry, fileHashEntrySep)
+	if len(parts) != 5 {
+		return sidecarSkip{}, false
+	}
+	return parseSkipField(parts[4])
+}
+
+// entrySkipped reports whether the sidecar entry records a skipped (examined,
+// deliberately not indexed) file.
+func entrySkipped(entry string) bool {
+	_, ok := fileHashEntrySkipped(entry)
+	return ok
+}
+
+// entryServesHash reports whether the entry records want as the hash of a file
+// this store INDEXED — the per-root corpus visibility predicate. A skipped entry
+// records the bytes it examined but serves no occurrence, so it never makes a
+// corpus row visible.
+func entryServesHash(entry, want string) bool {
+	return fileHashEntryHash(entry) == want && !entrySkipped(entry)
+}
+
 // fileHashEntryHash returns the entry's content hash (any format).
 func fileHashEntryHash(entry string) string {
 	if hash, _, _, ok := parseFileHashEntry(entry); ok {
@@ -411,6 +491,31 @@ func (info fileHashInfo) entry(chunkerFP, chunkSet string) string {
 		"file_size":            info.size,
 		"file_mtime_unix_nano": info.mtime,
 	}, chunkerFP, chunkSet)
+}
+
+// skippedEntry renders this file's sidecar value as a SKIPPED record (see
+// skipMarkerPrefix): hash/size/mtime/fingerprint plus the verdict marker in
+// place of a chunk set. The fingerprint is mandatory here — it is what lets the
+// stat fast path trust the verdict and what re-opens the file when the content
+// policy changes — so an empty one yields "" (no record) rather than an entry
+// that could never be re-examined.
+func (info fileHashInfo) skippedEntry(chunkerFP string, skip sidecarSkip) string {
+	if chunkerFP == "" {
+		return ""
+	}
+	return info.entry(chunkerFP, skip.field())
+}
+
+// fileHashInfoFromStat collects a file's per-file facts from the SAME stat that
+// guarded its read, keyed by the occurrence coordinate key — the form
+// processFile's skip paths use, where no document metadata carries the facts.
+func fileHashInfoFromStat(key string, info os.FileInfo, hash string) fileHashInfo {
+	return fileHashInfo{
+		filePath: key,
+		hash:     hash,
+		size:     strconv.FormatInt(info.Size(), 10),
+		mtime:    strconv.FormatInt(info.ModTime().UnixNano(), 10),
+	}
 }
 
 // ValidateCollection checks stored file hashes against current files on disk.
@@ -538,11 +643,16 @@ func (s *Service) ValidateCollection(ctx context.Context, workspacePath string, 
 		// escape until the periodic full-hash pass (fullHashRevalidationEvery). Falls
 		// through on legacy/fingerprint-less entries, any mismatch, a failed d.Info, or
 		// a forced full-hash pass; the full-read comparison upgrades the entry next index.
+		// A SKIPPED entry rides the same path: a file the pass already examined and
+		// refused (chunk cap / content policy) stays seen without a read, so it is
+		// detected once instead of surfacing as new every pass — unless the verdict
+		// itself went stale (the recorded cap changed; the policy is in the fingerprint).
 		if !forceFullHash && info != nil {
 			if stored, exists := storedHashes[sidecarKey(absPath)]; exists {
 				if _, size, mtime, ok := parseFileHashEntry(stored); ok &&
 					size == info.Size() && mtime == info.ModTime().UnixNano() &&
-					fileHashEntryChunkerFP(stored) == s.chunkerFingerprint {
+					fileHashEntryChunkerFP(stored) == s.chunkerFingerprint &&
+					!s.skipVerdictStaleLocked(stored) {
 					seen[sidecarKey(absPath)] = true
 					return nil //nolint:nilerr // unchanged: skip content read + hash
 				}
@@ -567,16 +677,63 @@ func (s *Service) ValidateCollection(ctx context.Context, workspacePath string, 
 			return nil //nolint:nilerr // skip empty files
 		}
 
-		// Content policy: an excluded file is reported deleted (not seen) so its
-		// documents and sidecar entry are removed, and never enters newFiles. The
-		// check runs on the same bytes processFile filters, and the filter config
-		// feeds the chunker fingerprint, so the fast path only shortcuts files whose
-		// verdict cannot have changed.
+		// Content policy: an excluded file produces no documents, so an
+		// already-INDEXED entry is reported stale (the pass removes its
+		// documents and re-runs processFile, which re-detects the same skip
+		// on the same bytes and records the verdict), and a file with no
+		// entry yet is reported new so processFile records the SKIPPED
+		// verdict on this pass — otherwise the file would be re-read on
+		// every later pass, breaking the "examined once" contract. The check
+		// runs on the same bytes processFile filters, and the filter config
+		// feeds the chunker fingerprint, so the fast path only shortcuts
+		// files whose verdict cannot have changed. A file whose sidecar
+		// already holds a SKIPPED record is the exception: it has no
+		// documents to remove, so it stays seen and is reported stale
+		// (re-examined, re-recorded) only when its bytes or the chunker
+		// configuration changed since the verdict.
 		if _, skip := DetectContentSkip(content, s.contentFilter); skip {
+			stored, exists := storedHashes[sidecarKey(absPath)]
+			if !exists {
+				// No verdict recorded yet (a generated file that appeared
+				// between passes): let the pass run processFile, which
+				// records the SKIPPED entry so the next pass hits the stat
+				// fast path with zero reads.
+				newFiles = append(newFiles, absPath)
+				return nil //nolint:nilerr // content-policy refusal, recorded by processFile
+			}
+			if entrySkipped(stored) {
+				seen[sidecarKey(absPath)] = true
+				if fileHashEntryHash(stored) != computeHash(content) ||
+					fileHashEntryChunkerFP(stored) != s.chunkerFingerprint {
+					staleFiles = append(staleFiles, absPath)
+				}
+				return nil //nolint:nilerr // excluded by content policy
+			}
+			// An INDEXED entry the policy now excludes: stale so the pass
+			// removes its documents and records the skip verdict.
+			seen[sidecarKey(absPath)] = true
+			staleFiles = append(staleFiles, absPath)
 			return nil //nolint:nilerr // excluded by content policy
 		}
 
 		currentHash := computeHash(content)
+
+		// A recorded skip (chunk cap / content policy) is this root's own index-time
+		// verdict: the file stays seen and is never adopted from the corpus, which
+		// may hold its bytes under another root's policy. It is re-examined —
+		// reported stale, so processFile indexes it or re-records it — when its
+		// bytes changed, the chunker configuration changed (a policy that now
+		// admits the file, or a re-chunk that may fit under the cap), or the
+		// recorded cap no longer matches the active one.
+		if stored, exists := storedHashes[sidecarKey(absPath)]; exists && entrySkipped(stored) {
+			seen[sidecarKey(absPath)] = true
+			if fileHashEntryHash(stored) != currentHash ||
+				fileHashEntryChunkerFP(stored) != s.chunkerFingerprint ||
+				s.skipVerdictStaleLocked(stored) {
+				staleFiles = append(staleFiles, absPath)
+			}
+			return nil //nolint:nilerr // recorded skip: re-examine only on change
+		}
 
 		// Corpus-current classification (ADR-104 stage 2 owner/view): a
 		// file whose bytes still match the published corpus is NOT
@@ -650,7 +807,7 @@ func (s *Service) GetCollectionFiles() (map[string]string, error) {
 			if _, taken := out[rel]; taken {
 				continue
 			}
-			if entry, ok := s.current.fileHashes[rel]; ok && fileHashEntryHash(entry) == want {
+			if entry, ok := s.current.fileHashes[rel]; ok && entryServesHash(entry, want) {
 				out[rel] = entry
 			}
 		}
@@ -1180,6 +1337,14 @@ func (s *Service) migrateContentless(ctx context.Context, ps *projectState, bran
 			return // cancelled (park/close/switch): retry on the next open
 		}
 		entry := entries[fp]
+		// A SKIPPED entry (skipMarkerPrefix) records a file the indexer examined
+		// and deliberately gave no documents: there is nothing to strip, and the
+		// entry carries no chunk set either, so it must not fall through to the
+		// exhaustive set-less probe below (probeCap GetByID misses per skipped
+		// file, since a skipped file has zero documents to hit).
+		if entrySkipped(entry) {
+			continue
+		}
 
 		// handle probes one chunk, staging it for stripping when still fat; post-upgrade
 		// documents are already content-less and skip for free.
@@ -1210,6 +1375,8 @@ func (s *Service) migrateContentless(ctx context.Context, ps *projectState, bran
 		}
 		// Legacy set-less entry: exhaustive scan to probeCap with the gap-tolerant stop
 		// of contentlessProbeGapTolerance (applied only after the first hit — see its doc).
+		// Skipped entries never reach here (filtered above): the probe is for entries
+		// whose committed chunk indices are unknown, not for files with no documents.
 		misses, hits := 0, 0
 		for i := 0; i < probeCap; i++ {
 			doc, err := col.GetByID(ctx, DocumentID(fp, i))
@@ -1376,6 +1543,53 @@ func (s *Service) upsertFileHashEntryInfo(info fileHashInfo, committedIDs []stri
 		s.current.fileHashes = make(map[string]string)
 	}
 	s.current.fileHashes[info.filePath] = s.composeFileHashEntryInfo(info, committedIDs)
+}
+
+// recordSkippedFilesLocked records the pass's skipped verdicts — one SKIPPED
+// entry per file (see skipMarkerPrefix), overwriting whatever the path held
+// (an indexed entry being superseded by a skip, or a prior verdict). Like
+// every upsert, persistence is deferred to the lifecycle boundaries. A file
+// whose entry cannot carry the mandatory fingerprint is left untouched:
+// without one the verdict could never be re-examined.
+//
+// The verdict replaces the path's §3 occurrence row exactly as
+// removeFileHashes drops a deleted file's: an overlay file that was indexed
+// and is later skipped (the chunk cap or the content policy) has had its
+// documents removed by the incremental pass, so a surviving row out-counts
+// the collection and wedges the completeness-gated overlay-table flush
+// (chunkRowsComplete) for the rest of the attach. Caller must hold s.mu
+// (write).
+func (s *Service) recordSkippedFilesLocked(records []skippedFile) {
+	if len(records) == 0 {
+		return
+	}
+	if s.current.fileHashes == nil {
+		s.current.fileHashes = make(map[string]string, len(records))
+	}
+	paths := make([]string, 0, len(records))
+	for _, rec := range records {
+		if rec.info.filePath == "" {
+			continue
+		}
+		if entry := rec.info.skippedEntry(s.chunkerFingerprint, rec.skip); entry != "" {
+			s.current.fileHashes[rec.info.filePath] = entry
+			paths = append(paths, rec.info.filePath)
+		}
+	}
+	s.dropChunkRowsLocked(paths)
+}
+
+// skipVerdictStaleLocked reports whether a SKIPPED entry's verdict no longer
+// describes the active configuration — a chunk-cap verdict recorded under
+// another cap (the content policy and the chunker configuration are covered
+// by the entry's fingerprint, compared separately). False for indexed entries.
+// Caller must hold s.mu (read).
+func (s *Service) skipVerdictStaleLocked(entry string) bool {
+	skip, ok := fileHashEntrySkipped(entry)
+	if !ok || skip.kind != skipKindChunkCap {
+		return false
+	}
+	return skip.detail != strconv.Itoa(s.maxChunksPerFile)
 }
 
 // composeFileHashEntryInfo renders one file's entry; any ID outside the DocumentID
@@ -1932,6 +2146,11 @@ func (s *Service) sidecarDocumentIDs(filePaths []string) ([]string, bool) {
 		if !exists {
 			return nil, false
 		}
+		// A skipped file committed no documents: its (empty) set is KNOWN,
+		// so it must not force the materializing enumeration fallback.
+		if entrySkipped(entry) {
+			continue
+		}
 		indices, ok := fileHashEntryChunkSet(entry)
 		if !ok {
 			return nil, false
@@ -1944,17 +2163,30 @@ func (s *Service) sidecarDocumentIDs(filePaths []string) ([]string, bool) {
 }
 
 // collectionUniqueFileCount reads the in-memory sidecar length directly (no copy
-// needed under the lock); the rare nil-map case falls back to a query. Caller must
+// needed under the lock); the rare nil-map case falls back to a query. SKIPPED
+// entries are not counted — the figure is the number of indexed files. Caller must
 // hold at least s.mu.
 func (s *Service) collectionUniqueFileCount() int {
 	if s.current.fileHashes != nil {
-		return len(s.current.fileHashes)
+		n := 0
+		for _, entry := range s.current.fileHashes {
+			if !entrySkipped(entry) {
+				n++
+			}
+		}
+		return n
 	}
 	hashes, err := s.getCollectionFileHashes()
 	if err != nil {
 		return 0
 	}
-	return len(hashes)
+	n := 0
+	for _, entry := range hashes {
+		if !entrySkipped(entry) {
+			n++
+		}
+	}
+	return n
 }
 
 // computeHash returns the SHA-256 hex digest of the content.

@@ -144,6 +144,9 @@ type mockBuilder struct {
 
 	getAgentDescriptorsCalls int
 	getAgentDescriptorsRes   []agents.AgentDescriptor
+	// agentDirsRes is what AgentDirsForWorkspace returns (the per-workspace
+	// Subagent Profile discovery set the RPC layer forwards).
+	agentDirsRes []string
 
 	// registry, when non-nil, is returned by ModelRegistry so tests can
 	// exercise the metadata-enrichment path of GetConfig/collectAllModels.
@@ -349,12 +352,18 @@ func (m *mockBuilder) GetBaseAgentDirs() []string {
 	m.mu.Unlock()
 	return nil
 }
-func (m *mockBuilder) GetAgentDescriptors(string) []agents.AgentDescriptor {
+func (m *mockBuilder) GetAgentDescriptors([]string) []agents.AgentDescriptor {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.getAgentDescriptorsCalls++
 	return m.getAgentDescriptorsRes
 }
+func (m *mockBuilder) AgentDirsForWorkspace(workspacePath string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.agentDirsRes...)
+}
+func (m *mockBuilder) CapabilityCatalog() *core.CapabilityCatalog { return nil }
 func (m *mockBuilder) ModelRegistry() *llm.ModelRegistry {
 	// Tests that exercise the metadata-enrichment path (GetConfig AllModels)
 	// set m.registry; the default nil mirrors the pre-init startup window.

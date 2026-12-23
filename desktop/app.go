@@ -297,6 +297,18 @@ type App struct {
 	// production (crashlog.ForceExit(0): marker removal + banner + os.Exit).
 	shutdownExitFn func(code int)
 
+	// diagnosticsSignalStop releases the SIGUSR1 diagnostics handler armed
+	// in Startup (specs/domains/diagnostics.md): nil before arming, on
+	// platforms without SIGUSR1, and once released. Guarded by stateMu —
+	// armed on the OnStartup goroutine, released by Shutdown.
+	diagnosticsSignalStop func()
+
+	// diagnosticsDumpFn, when non-nil, replaces the backend write behind the
+	// SIGUSR1 handler (the test seam for observing a signal-driven dump
+	// without polling the diagnostics directory). Production keeps it nil.
+	// Set before the handler is armed, like reloadAppFn.
+	diagnosticsDumpFn func() (backend.DiagnosticsDump, error)
+
 	// windowGeomCache snapshots the window geometry captured from the LIVE
 	// window by the close guard. On Linux Wails destroys the window before
 	// the OnShutdown hook runs, so Shutdown persists this snapshot — a

@@ -270,7 +270,7 @@ describe('VectorSearchFilters — force full project reindex action', () => {
       'runtime_error',
       expect.objectContaining({
         id: expect.any(String),
-        message: 'Index repair failed: no indexer configured',
+        message: 'Index request failed: no indexer configured',
       }),
     )
   })

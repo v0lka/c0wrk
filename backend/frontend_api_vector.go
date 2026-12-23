@@ -18,6 +18,10 @@ import (
 
 const defaultVectorBrowseTopK = 50
 
+// vectorIndexReindexReadyWait bounds ReindexVectorIndex's wait for a freshly
+// created manager's initialization before it starts the pass.
+const vectorIndexReindexReadyWait = 30 * time.Second
+
 // vectorIndexTarget is the resolved (workspace root, storage root) pair the
 // vector index must target: the workspace the indexer walks and the branch is
 // detected from, plus the per-target storage root for its collections.
@@ -104,43 +108,47 @@ func (f *FrontendAPI) storedProjectRoot(projectID string) (string, bool) {
 // deleteWorktreeVectorIndex releases a managed tree's per-root manager and
 // removes its persisted vector-index state (worktree-scoped storage root plus
 // per-tree embedding cache). Best-effort by design — the tree is already gone.
-// The registry Release happens FIRST: it shuts the manager down (dropping open
+// releasedPath lists EVERY on-disk spelling the tree was known under — the
+// dead-worktree GC (vector_dead_worktrees.go) probes them all before calling,
+// the release paths pass the binding's tree path; with none, the legacy
+// checkout-local path derived from repoRoot is the single spelling. The
+// registry Release happens FIRST: it shuts the manager down (dropping open
 // chromem handles) before DeleteProjectData wipes the storage, so the removal
-// works on Windows too.
-func (f *FrontendAPI) deleteWorktreeVectorIndex(repoRoot, projectID, name string, releasedPath ...string) {
+// works on Windows too. Returns the regular-file bytes it removed — 0 when
+// nothing was removed, or a resurrected spelling kept the tree's data.
+func (f *FrontendAPI) deleteWorktreeVectorIndex(repoRoot, projectID, name string, releasedPath ...string) int64 {
 	f.seedAcquire()
 	vr := f.vectorRootsRegistry()
-	root, err := config.ManagedWorktreePath(repoRoot, name)
-	if err != nil {
+	derived, derivErr := config.ManagedWorktreePath(repoRoot, name)
+	if derivErr != nil {
 		f.log().Debug("vector index: cannot derive worktree root for release",
-			"project", projectID, "worktree", name, "error", err)
-		root = filepath.Join(config.ManagedWorktreesDir(repoRoot), name)
+			"project", projectID, "worktree", name, "error", derivErr)
+		derived = filepath.Join(config.ManagedWorktreesDir(repoRoot), name)
 	}
-	if len(releasedPath) > 0 && releasedPath[0] != "" {
-		root = canonicalWorktreeRoot(releasedPath[0])
-	}
-	overlayPaths := []string{root}
-	// RESURRECTION GUARD (ADR-104 stage 5), inner half: a tree path that
-	// exists again is a NEW tree (a racing adoption's Recreate), and its
-	// overlay, ownership marker and legacy storage are the live tree's
-	// data. The os.Stat probe must run BEFORE vr.Release — Release removes
-	// the root's manager, so a LiveManager probe after it is nil by
-	// construction and could never fire. The manager releases themselves
-	// still happen for every spelling (callers rely on the synchronous
-	// drain for Windows handle-close, and a manager is an in-process cache
-	// over durable data — a resurrected root transparently rebuilds its
-	// manager on next use); only the DATA cleanup is skipped for a
-	// resurrected spelling, deferring it to that tree's own next release.
-	resurrected := func(treePath string) bool {
-		if info, err := os.Stat(treePath); err == nil && info.IsDir() {
-			f.log().Debug("vector index: released worktree resurrected before cleanup; keeping its vector data",
-				"project", projectID, "worktree", name, "root", treePath)
-			return true
+	// Every spelling the tree was ever keyed under: the raw form (the
+	// overlay key is the fingerprint of the raw root) and the canonical form
+	// (the registry key — a manager is built with the canonical root, so its
+	// overlay lives under that spelling).
+	spellings := make([]string, 0, 2*(len(releasedPath)+2))
+	addSpelling := func(treePath string) {
+		if treePath == "" {
+			return
 		}
-		return false
+		for _, existing := range spellings {
+			if existing == treePath {
+				return
+			}
+		}
+		spellings = append(spellings, treePath)
 	}
-	rootResurrected := resurrected(root)
-	mgr := vr.Release(root)
+	for _, treePath := range releasedPath {
+		addSpelling(treePath)
+		addSpelling(canonicalWorktreeRoot(treePath))
+	}
+	if len(spellings) == 0 {
+		addSpelling(derived)
+		addSpelling(canonicalWorktreeRoot(derived))
+	}
 	// Legacy rows keep a symlinked ancestor in their stored root: AGENT
 	// routing keys a tree's live manager under the raw stored spelling, while
 	// the repo root here is canonical. Release the stored spelling too, so the
@@ -151,32 +159,56 @@ func (f *FrontendAPI) deleteWorktreeVectorIndex(repoRoot, projectID, name string
 		if altErr != nil {
 			alt = filepath.Join(config.ManagedWorktreesDir(stored), name)
 		}
-		if alt != root {
-			altResurrected := resurrected(alt)
-			if m := vr.Release(alt); m != nil && mgr == nil {
-				mgr = m
-			}
-			if !altResurrected {
-				overlayPaths = append(overlayPaths, alt)
-			}
+		addSpelling(alt)
+		addSpelling(canonicalWorktreeRoot(alt))
+	}
+
+	// RESURRECTION GUARD (ADR-104 stage 5), inner half: a tree path that
+	// exists again is a NEW tree (a racing adoption's Recreate — or, for the
+	// GC sweep, a tree re-created between its liveness probe and this
+	// cleanup), and its overlay, ownership marker and legacy storage are the
+	// live tree's data. The os.Stat probe must run BEFORE vr.Release —
+	// Release removes the root's manager, so a LiveManager probe after it is
+	// nil by construction and could never fire. The manager releases still
+	// happen for every spelling (callers rely on the synchronous drain for
+	// Windows handle-close, and a manager is an in-process cache over
+	// durable data — a resurrected root transparently rebuilds its manager
+	// on next use); the DATA cleanup is skipped entirely when ANY spelling
+	// is resurrected, deferring it to that tree's own next release.
+	overlayPaths := make([]string, 0, len(spellings))
+	var mgr *vectorindex.Manager
+	resurrected := false
+	for _, treePath := range spellings {
+		if info, err := os.Stat(treePath); err == nil && info.IsDir() {
+			f.log().Debug("vector index: released worktree resurrected before cleanup; keeping its vector data",
+				"project", projectID, "worktree", name, "root", treePath)
+			resurrected = true
+		} else {
+			overlayPaths = append(overlayPaths, treePath)
+		}
+		if m := vr.Release(treePath); m != nil && mgr == nil {
+			mgr = m
 		}
 	}
-	if rootResurrected {
+	if resurrected {
 		// The resurrected tree's overlay, marker AND legacy per-tree storage
 		// are its live data — skip the whole vector cleanup, exactly like
 		// the outer guard, deferring it to that tree's own next release.
-		return
+		return 0
 	}
 
+	var freed int64
 	// ADR-104 stage 2 (owner/view): the tree's per-root overlay inside the
 	// PROJECT's shared store goes away with the tree; the snapshot corpora
 	// stay (the checkout and other trees may still view them). Overlay keys
 	// are fingerprinted off the raw tree path, so every spelling the tree
 	// was ever keyed under is cleaned — except the resurrected spellings the
-	// guard above already removed from overlayPaths.
+	// guard above already left out of overlayPaths.
 	sharedRoot := config.ProjectVectorIndexPath(f.agentDir, projectID)
 	for _, treePath := range overlayPaths {
-		if err := vectorindex.DeleteRootOverlay(sharedRoot, treePath); err != nil {
+		removed, err := vectorindex.DeleteRootOverlay(sharedRoot, treePath)
+		freed += removed
+		if err != nil {
 			f.log().Warn("vector index: failed to remove released worktree overlay from the shared store",
 				"project", projectID, "worktree", name, "error", err)
 		}
@@ -188,41 +220,35 @@ func (f *FrontendAPI) deleteWorktreeVectorIndex(repoRoot, projectID, name string
 	if err != nil {
 		f.log().Debug("vector index: cannot derive worktree storage path for cleanup",
 			"project", projectID, "worktree", name, "error", err)
-		return
+		return freed
 	}
 	clean, disposable := mgr, false
 	if clean == nil {
-		// No live manager ever routed here this run, but persisted data from
-		// a previous run may exist; any manager can remove it (a plain fs
-		// + park-slot operation).
+		// No live manager for this tree (and none anywhere, under on-demand
+		// indexing — ManagerForCleanup never builds a throwaway). The tree's
+		// own managers were released and drained synchronously above, so no
+		// live or parked state holds handles over this legacy storage root
+		// and DeleteProjectData's park-slot fixup would be vacuous: the
+		// removal is the plain fs operation either way — a live manager runs
+		// it through DeleteProjectData, otherwise removeDirAccounting does
+		// the same bytes. Neither an enabled-but-unbuilt nor a disabled
+		// registry may strand the tree's index storage.
 		clean, disposable = vr.ManagerForCleanup()
 	}
 	switch {
 	case clean != nil:
+		before := dirBytes(storage)
 		if err := clean.DeleteProjectData(storage); err != nil {
 			f.log().Warn("vector index: failed to remove released worktree index data",
 				"project", projectID, "worktree", name, "error", err)
+		} else {
+			freed += before
 		}
 		if disposable {
 			clean.Shutdown()
 		}
-	case vr.Disabled():
-		// The registry is parked by vector_index.enabled: false — a user
-		// preference, not a transient state, so the skip below must not
-		// apply (it would strand the tree's index storage until the whole
-		// project is deleted). Disable shut every manager down before
-		// dropping the factory, so no live or parked state holds handles
-		// and DeleteProjectData's park-slot fixup is vacuous: the removal
-		// is the plain fs operation, best-effort like the manager path.
-		if err := os.RemoveAll(storage); err != nil {
-			f.log().Warn("vector index: failed to remove released worktree index data",
-				"project", projectID, "worktree", name, "error", err)
-		}
 	default:
-		// Still loading or embedder unavailable: transient — the next
-		// tree/branch switch (or deletion) retries the cleanup.
-		f.log().Debug("vector index: worktree index cleanup skipped: no vector manager available",
-			"project", projectID, "worktree", name)
+		freed += f.removeDirAccounting(storage, "released worktree index data", projectID, name)
 	}
 
 	// The per-tree cache lives INSIDE the tree's storage root, so the
@@ -231,17 +257,12 @@ func (f *FrontendAPI) deleteWorktreeVectorIndex(repoRoot, projectID, name string
 	// fix builds, issue #137 step 1) is removed too: those trees carry seed
 	// copies nothing ever read.
 	if cache, cerr := config.WorktreeEmbeddingCachePath(f.agentDir, projectID, name); cerr == nil {
-		if err := os.RemoveAll(cache); err != nil {
-			f.log().Warn("vector index: failed to remove released worktree embedding cache",
-				"project", projectID, "worktree", name, "error", err)
-		}
+		freed += f.removeDirAccounting(cache, "released worktree embedding cache", projectID, name)
 	}
 	if legacy, lerr := config.LegacyWorktreeEmbeddingCachePath(f.agentDir, projectID, name); lerr == nil {
-		if err := os.RemoveAll(legacy); err != nil {
-			f.log().Warn("vector index: failed to remove legacy worktree embedding cache",
-				"project", projectID, "worktree", name, "error", err)
-		}
+		freed += f.removeDirAccounting(legacy, "legacy worktree embedding cache", projectID, name)
 	}
+	return freed
 }
 
 // SearchVectorStore searches the vector store, routed to the Git-panel FOCUS
@@ -260,7 +281,9 @@ func (f *FrontendAPI) SearchVectorStore(req SearchRequest) ([]VectorStoreEntry, 
 
 	vm, err := f.vectorRootsRegistry().FocusManager(f.ctx())
 	if err != nil {
-		return nil, errVectorNoTarget
+		// Carry the routing cause instead of a bare refusal, so the frontend
+		// can branch on the sentinel (the sibling ReindexVectorIndex's shape).
+		return nil, fmt.Errorf("vector search: %w", err)
 	}
 
 	topK := req.TopK
@@ -353,6 +376,13 @@ const (
 	// settled yet, or the root's manager is being replaced (LRU eviction).
 	// Neither is a broken index — both resolve on their own.
 	vectorStateLoading = "loading"
+	// vectorStateIdle is the on-demand surface (ADR-164 follow-up): the focus
+	// root is routable and nothing is wrong, but no manager has been built
+	// for it yet. The index is created by the next routed request
+	// (semantic_search, RAG hints, the UI search) or by the deferred focus
+	// build; the status RPC itself only looks, never builds. Not a failure
+	// and not a window: no cause, no kind, no progress.
+	vectorStateIdle = "idle"
 )
 
 // Vector status error kinds the registry contributes (VectorIndexStatus.
@@ -410,11 +440,25 @@ func (f *FrontendAPI) readVectorIndexStatus(vr *VectorRoots, root string, noProj
 		}
 		return f.vectorIndexStatusFromRegistryError(errVectorNoTarget)
 	}
-	vm, err := vr.ManagerForRoot(f.ctx(), root)
+	// Lookup-only: the status RPC never builds (ADR-164 follow-up). An
+	// unbuilt-but-routable focus root reports `idle`; a live manager reports
+	// its own state; every registry verdict keeps its honest mapping.
+	vm, err := vr.StatusManager(f.ctx(), root)
+	if errors.Is(err, errVectorIdle) {
+		return f.vectorIndexStatusIdle()
+	}
 	if err != nil {
 		return f.vectorIndexStatusFromRegistryError(err)
 	}
 	return f.vectorIndexStatusFromManager(vm)
+}
+
+// vectorIndexStatusIdle is the wire shape of the on-demand surface: the
+// focus root is routable, nothing is wrong, and no manager exists yet. No
+// cause and no kind (it is neither a failure nor a window), no progress —
+// the index is built by the next routed request or the deferred focus build.
+func (f *FrontendAPI) vectorIndexStatusIdle() VectorIndexStatus {
+	return VectorIndexStatus{State: vectorStateIdle, Indices: []string{}}
 }
 
 // applyStallToWire maps the manager's pass-liveness snapshot onto the wire
@@ -573,6 +617,23 @@ func (f *FrontendAPI) ReindexVectorIndex() error {
 		// root, the shutdown window) instead of a generic "not available".
 		return fmt.Errorf("vector index not available: %w", err)
 	}
+	// A freshly created manager initializes asynchronously: SwitchProject
+	// launches initProject and returns while the manager's pass count covers
+	// that init. Wait (bounded) for the init before Reindex checks for an
+	// active indexer, so a click on an idle root does not race the init it
+	// just launched and fail with a false "no active workspace indexer; open
+	// a project first". An already-initialized manager is ready already; a
+	// never-initialized one (no init in flight) has nothing to wait for.
+	if svc := vm.Service(); svc != nil && !svc.IsReady() && vm.Indexing() {
+		waitCtx, cancel := context.WithTimeout(f.ctx(), vectorIndexReindexReadyWait)
+		defer cancel()
+		if err := svc.WaitReady(waitCtx); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("vector index not ready yet: %w", errVectorStillLoading)
+			}
+			return fmt.Errorf("vector index not ready: %w", err)
+		}
+	}
 
 	return vm.Reindex(f.ctx())
 }
@@ -601,22 +662,31 @@ type VectorIndexDiagnosticsDump struct {
 // support one artifact instead of a log hunt. Nothing here is automatic; the
 // only writer is this RPC.
 //
-// The routing mirrors ReindexVectorIndex: No Project and every registry
-// routing failure reject with the carried cause, so a click that cannot
-// produce diagnostics says why instead of writing an empty bundle.
+// The routing is LOOKUP-ONLY: No Project and every registry routing failure
+// reject with the carried cause, so a click that cannot produce diagnostics
+// says why instead of writing an empty bundle; an idle focus root (no live
+// manager) writes the bundle with the idle status and says so in the header
+// instead of building the index the click was meant to observe (ADR-164 D4).
 func (f *FrontendAPI) DumpVectorIndexDiagnostics() (VectorIndexDiagnosticsDump, error) {
 	if f.isNoProject() {
 		return VectorIndexDiagnosticsDump{}, errors.New("vector index diagnostics are unavailable in No Project mode")
 	}
-	vm, err := f.vectorRootsRegistry().FocusManager(f.ctx())
-	if err != nil {
+	vr := f.vectorRootsRegistry()
+	root, _ := vr.statusFocus()
+	vm, err := vr.StatusManager(f.ctx(), root)
+	if err != nil && !errors.Is(err, errVectorIdle) {
 		return VectorIndexDiagnosticsDump{}, fmt.Errorf("vector index not available: %w", err)
 	}
 	if f.agentDir == "" {
 		return VectorIndexDiagnosticsDump{}, errors.New("agent directory not set")
 	}
 
-	st := f.vectorIndexStatusFromManager(vm)
+	var st VectorIndexStatus
+	if errors.Is(err, errVectorIdle) {
+		st = f.vectorIndexStatusIdle()
+	} else {
+		st = f.vectorIndexStatusFromManager(vm)
+	}
 	f.applyEmbedderInfo(&st)
 	dump, truncated := vectorindex.GoroutineDump()
 
@@ -646,6 +716,9 @@ func vectorDiagnosticsBundle(st VectorIndexStatus, dump string, truncated bool) 
 	var sb strings.Builder
 	sb.WriteString("c0wrk vector-index diagnostics\n")
 	sb.WriteString("collected: " + time.Now().UTC().Format(time.RFC3339Nano) + "\n")
+	if st.State == vectorStateIdle {
+		sb.WriteString("manager: none — the focus root is idle; nothing built yet\n")
+	}
 	if st.Stalled {
 		fmt.Fprintf(&sb,
 			"stalled: stage %q, no progress for %d s (threshold: 5 m)\n",

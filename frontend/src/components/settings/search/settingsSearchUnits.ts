@@ -82,6 +82,10 @@ export const GENERAL_PROXY_URL_UNIT: CorpusUnit = { id: 'general:proxy-url', tab
 export const GENERAL_PROXY_BYPASS_LIST_UNIT: CorpusUnit = { id: 'general:proxy-bypass-list', tab: 'general', title: 'Bypass List', description: 'Comma-separated hosts that bypass the proxy' }
 export const GENERAL_PROXY_TLS_CERT_DIR_UNIT: CorpusUnit = { id: 'general:proxy-tls-cert-dir', tab: 'general', title: 'TLS Certificate Directory', description: 'Directory containing .pem/.crt files to trust (added to system CA pool).' }
 export const GENERAL_WEB_ACCESS_UNIT: CorpusUnit = { id: 'general:web-access', tab: 'general', title: 'Web Access', description: "Serve this app's UI to a browser from a local sidecar", gates: { experimentalEnabled: true, webTransport: false } }
+// The Diagnostics block sits right after Log Level: the two observability
+// controls group together. A support action, ungated (the RPC writes on
+// every host/transport, No Project included).
+export const GENERAL_DIAGNOSTICS_UNIT: CorpusUnit = { id: 'general:diagnostics', tab: 'general', title: 'Diagnostics', description: 'Write a diagnostics bundle (goroutine stacks, sessions, MCP servers, vector roots) to ~/.c0wrk/diagnostics/ for a bug report; SIGUSR1 writes the same bundle on macOS/Linux' }
 
 // — Appearance —
 export const APPEARANCE_THEME_UNIT: CorpusUnit = { id: 'appearance:theme', tab: 'appearance', title: 'Theme', description: '' }
@@ -102,6 +106,10 @@ export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
   // — General —
   GENERAL_EXPERIMENTAL_UNIT,
   GENERAL_LOG_LEVEL_UNIT,
+  // Sits right after Log Level in the modal — the two observability
+  // controls group together (what the app logs, and how to capture its
+  // state on demand).
+  GENERAL_DIAGNOSTICS_UNIT,
   GENERAL_SOUND_NOTIFICATIONS_UNIT,
   GENERAL_SYSTEM_NOTIFICATIONS_UNIT,
   GENERAL_TRAY_UNIT,
