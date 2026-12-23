@@ -20,6 +20,39 @@ import (
 // user relies on.
 const diagnosticsSignal = syscall.SIGUSR1
 
+// diagnosticsSignalName is the log spelling of the diagnostics signal (the
+// os.Signal String is "user defined signal 1", which no one greps for).
+const diagnosticsSignalName = "SIGUSR1"
+
+// diagnosticsDumpFn, when non-nil, replaces the backend write behind the
+// SIGUSR1 handler (the test seam for observing a signal-driven dump without
+// polling the diagnostics directory); production keeps it nil. A package
+// var rather than an App field like reloadAppFn because the seam serves only
+// this unix-only path: a field would be declared in the untagged App struct
+// but referenced nowhere on the platforms this file is excluded from — dead
+// code their lint leg (golangci-lint unused) fails on.
+var diagnosticsDumpFn func() (backend.DiagnosticsDump, error)
+
+// dumpDiagnosticsOnSignal is the handler's dump call: the backend's non-RPC
+// writer with the signal trigger recorded. It never waits for the seed —
+// a dump during startup degrades its sections instead (see
+// backend.FrontendAPILifecycle.WriteDiagnostics). diagnosticsDumpFn (the
+// test seam) takes precedence when set.
+func (a *App) dumpDiagnosticsOnSignal() (backend.DiagnosticsDump, error) {
+	if diagnosticsDumpFn != nil {
+		return diagnosticsDumpFn()
+	}
+	return a.frontendAPI().Lifecycle().WriteDiagnostics(backend.DiagnosticsTriggerSignal)
+}
+
+// setDiagnosticsSignalStop records the handler's release function (Startup,
+// once). Guarded by stateMu like every cross-goroutine App field.
+func (a *App) setDiagnosticsSignalStop(stop func()) {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	a.diagnosticsSignalStop = stop
+}
+
 // installDiagnosticsSignalHandler arms the SIGUSR1 → diagnostics-bundle loop.
 // Armed early in Startup, right after the logger exists: a hang in a later
 // startup phase is exactly when the goroutine dump matters, and the backend

@@ -226,13 +226,15 @@ func TestDiagnosticsSignalHandler_AppWritesBundleBeforeInit(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prevDefault) })
 
 	written := make(chan backend.DiagnosticsDump, 1)
-	a.diagnosticsDumpFn = func() (backend.DiagnosticsDump, error) {
+	origDump := diagnosticsDumpFn
+	diagnosticsDumpFn = func() (backend.DiagnosticsDump, error) {
 		res, err := a.frontendAPI().Lifecycle().WriteDiagnostics(backend.DiagnosticsTriggerSignal)
 		if err == nil {
 			written <- res
 		}
 		return res, err
 	}
+	t.Cleanup(func() { diagnosticsDumpFn = origDump })
 	a.installDiagnosticsSignalHandler()
 	t.Cleanup(a.stopDiagnosticsSignalHandler)
 
@@ -287,13 +289,15 @@ func TestDiagnosticsSignalHandler_AppWritesBundleOnSIGUSR1(t *testing.T) {
 	// The seam observes the dump instead of polling the directory: the
 	// closure runs the REAL backend write and hands the result to the test.
 	written := make(chan backend.DiagnosticsDump, 1)
-	a.diagnosticsDumpFn = func() (backend.DiagnosticsDump, error) {
+	origDump := diagnosticsDumpFn
+	diagnosticsDumpFn = func() (backend.DiagnosticsDump, error) {
 		res, err := a.frontendAPI().Lifecycle().WriteDiagnostics(backend.DiagnosticsTriggerSignal)
 		if err == nil {
 			written <- res
 		}
 		return res, err
 	}
+	t.Cleanup(func() { diagnosticsDumpFn = origDump })
 	a.installDiagnosticsSignalHandler()
 	t.Cleanup(a.stopDiagnosticsSignalHandler)
 
