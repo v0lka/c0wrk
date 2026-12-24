@@ -61,3 +61,7 @@ The decision must pin subscription endpoints against credential redirection, pre
 - **Fall back to `llm.kimi.api_key` while OAuth is signed out or refresh fails.** Rejected: explicit oauth would silently bill or authenticate through a different credential kind; the provider-specific error makes the required user action visible.
 - **Fetch a live Kimi model catalog.** Rejected: it adds a network-dependent settings path and another endpoint contract without improving the required static subscription preset.
 - **Store OAuth tokens in `config.yaml` or a sibling plaintext file.** Rejected for the same credential-exposure reasons as ADR-074; the OS keychain remains the durable secret boundary.
+
+## Historical Note
+
+2026-12-22 — [ADR-169](169-typed-named-provider-instances.md) turned `llm.kimi` into a map of named instances: the config keys named above are now per-instance (`llm.kimi.<instance>.api_key`, `llm.kimi.<instance>.auth.mode`, `llm.kimi.<instance>.auth.region`), the pre-map singleton record migrates to the instance named `kimi`, the keychain record and the region-rejection marker are scoped per instance (`providerauth:kimi:<instance>`, `kimi_auth_region_rejection_<instance>.json`), and the compatible-beats-fixed precedence the llm-providers spec recorded for same-named compatible entries is reversed into typed priority.
