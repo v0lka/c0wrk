@@ -60,7 +60,7 @@ let root: Root
 const baseProps: ProviderAccordionProps = {
   provider: 'PT',
   label: 'PT',
-  config: { api_key: 'k', base_url: 'https://api-llm.example.com/v1', models: [], tls_fingerprint: '' },
+  config: { api_key: 'k', base_url: 'https://api-llm.example.com/v1', models: [], section: 'openai_compatible', tls_fingerprint: '' },
   isExpanded: true,
   onToggle: () => {},
   onConfigChange: () => {},

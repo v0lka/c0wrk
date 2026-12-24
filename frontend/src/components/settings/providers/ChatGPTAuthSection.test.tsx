@@ -63,12 +63,14 @@ afterEach(async () => {
 
 type Mode = 'api_key' | 'oauth'
 
-function renderSection(authMode: Mode): void {
+function renderSection(authMode: Mode, instance = 'chatgpt', beforeSignIn?: () => Promise<void>): void {
   act(() => {
     root.render(
       <ChatGPTAuthSection
+        instance={instance}
         authMode={authMode}
         onAuthModeChange={(m) => modeChanges.push(m)}
+        beforeSignIn={beforeSignIn}
       />,
     )
   })
@@ -121,6 +123,43 @@ describe('formatAuthExpiry', () => {
 
   it('shows an unparseable value verbatim instead of dropping it', () => {
     expect(formatAuthExpiry('not-a-date')).toBe('not-a-date')
+  })
+})
+
+describe('ChatGPTAuthSection per-instance addressing', () => {
+  it('addresses its status and sign-in RPCs to its own instance', async () => {
+    spies.startChatGPTSignIn.mockResolvedValue({ auth_url: 'https://auth.example/abc' })
+    renderSection('oauth', 'work')
+    await settleStatus()
+    expect(spies.getChatGPTAuthStatus).toHaveBeenCalledWith('work')
+
+    await act(async () => {
+      buttonByText('Sign in with ChatGPT').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await spies.startChatGPTSignIn.mock.results[spies.startChatGPTSignIn.mock.results.length - 1]!.value.catch(() => undefined)
+    })
+    expect(spies.startChatGPTSignIn).toHaveBeenCalledWith('work')
+  })
+
+  it('ignores another instance’s flow transitions', async () => {
+    spies.startChatGPTSignIn.mockResolvedValue({ auth_url: 'https://auth.example/abc' })
+    renderSection('oauth', 'work')
+    await settleStatus()
+    await act(async () => {
+      buttonByText('Sign in with ChatGPT').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await spies.startChatGPTSignIn.mock.results[spies.startChatGPTSignIn.mock.results.length - 1]!.value.catch(() => undefined)
+    })
+    expect(container.textContent).toContain('Waiting for browser')
+
+    // The "chatgpt" instance's flow transitioned — THIS panel stays busy.
+    act(() => { authStateHandler!({ state: 'success', instance: 'chatgpt' }) })
+    expect(container.textContent).toContain('Waiting for browser')
+
+    // The matching instance's success clears it.
+    spies.getChatGPTAuthStatus.mockResolvedValue({ signed_in: true, in_flight: false, email: 'dev@example.com', mode: 'oauth' })
+    act(() => { authStateHandler!({ state: 'success', instance: 'work' }) })
+    await settleStatus()
+    expect(container.textContent).not.toContain('Waiting for browser')
+    expect(container.textContent).toContain('Signed in with ChatGPT')
   })
 })
 
@@ -220,6 +259,34 @@ describe('ChatGPTAuthSection sign-in flow', () => {
     await settleStatus()
     expect(container.textContent).not.toContain('Waiting for browser')
     expect(container.textContent).toContain('Signed in with ChatGPT')
+  })
+
+  it('flushes the pending save before starting the browser sign-in', async () => {
+    const calls: string[] = []
+    const beforeSignIn = vi.fn().mockImplementation(async () => { calls.push('flush') })
+    spies.startChatGPTSignIn.mockResolvedValue({ auth_url: 'https://auth.example/abc' })
+    renderSection('oauth', 'chatgpt', beforeSignIn)
+    await settleStatus()
+    await act(async () => {
+      buttonByText('Sign in with ChatGPT').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await beforeSignIn.mock.results[0]!.value
+    })
+    expect(beforeSignIn).toHaveBeenCalledTimes(1)
+    expect(spies.startChatGPTSignIn).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual(['flush'])
+    expect(beforeSignIn.mock.invocationCallOrder[0]!).toBeLessThan(spies.startChatGPTSignIn.mock.invocationCallOrder[0]!)
+  })
+
+  it('does not start sign-in when the pending save flush fails', async () => {
+    const beforeSignIn = vi.fn().mockRejectedValue(new Error('save failed'))
+    renderSection('oauth', 'chatgpt', beforeSignIn)
+    await settleStatus()
+    await act(async () => {
+      buttonByText('Sign in with ChatGPT').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(beforeSignIn).toHaveBeenCalledTimes(1)
+    expect(spies.startChatGPTSignIn).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('save failed')
   })
 
   it('surfaces the error transition and keeps the panel usable', async () => {

@@ -67,10 +67,23 @@ export function compositeDefaultModelHint(
     }
     const suggestions: string[] = []
     if (llm) {
+      // Every section is a name→instance map; enumerate in the backend's
+      // allProviderEntries order (typed families first, then the compatible
+      // maps) so a name carried by several sections suggests the effective
+      // (typed) one first.
       const candidates: Array<{ name: string; models?: string[] }> = [
-        { name: 'anthropic', models: llm.anthropic?.models },
-        { name: 'chatgpt', models: llm.chatgpt?.models },
-        { name: 'kimi', models: llm.kimi?.models },
+        ...Object.entries(llm.anthropic ?? {}).map(([name, p]) => ({
+          name,
+          models: p?.models,
+        })),
+        ...Object.entries(llm.chatgpt ?? {}).map(([name, p]) => ({
+          name,
+          models: p?.models,
+        })),
+        ...Object.entries(llm.kimi ?? {}).map(([name, p]) => ({
+          name,
+          models: p?.models,
+        })),
         ...Object.entries(llm.openai_compatible ?? {}).map(([name, p]) => ({
           name,
           models: p?.models,

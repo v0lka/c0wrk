@@ -1,5 +1,7 @@
 // Unit tests for api/auth.ts — ChatGPT/Kimi subscription-auth RPC boundary
 // validation and global auth-event fan-out.
+// Every RPC wrapper addresses a typed provider instance; these tests pin the
+// instance names 'main' (ChatGPT) and 'cn' (Kimi) and assert they reach the RPC.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
@@ -74,7 +76,8 @@ describe('getChatGPTAuthStatus', () => {
       mode: 'oauth',
       in_flight: false,
     })
-    const st = await getChatGPTAuthStatus()
+    const st = await getChatGPTAuthStatus('main')
+    expect(mockApp.GetChatGPTAuthStatus).toHaveBeenCalledWith('main')
     expect(st.signed_in).toBe(true)
     expect(st.email).toBe('dev@example.com')
     expect(st.mode).toBe('oauth')
@@ -87,14 +90,14 @@ describe('getChatGPTAuthStatus', () => {
       in_flight: false,
       last_error: 'keychain unavailable',
     })
-    const st = await getChatGPTAuthStatus()
+    const st = await getChatGPTAuthStatus('main')
     expect(st.mode).toBe('api_key')
     expect(st.last_error).toBe('keychain unavailable')
   })
 
   it('throws on a payload missing the signed_in flag', async () => {
     mockApp.GetChatGPTAuthStatus = vi.fn().mockResolvedValue({ mode: 'api_key', in_flight: false })
-    await expect(getChatGPTAuthStatus()).rejects.toThrow('invalid data')
+    await expect(getChatGPTAuthStatus('main')).rejects.toThrow('invalid data')
   })
 
   it('throws on a payload missing the in_flight flag', async () => {
@@ -102,12 +105,12 @@ describe('getChatGPTAuthStatus', () => {
     // silently render a running sign-in as idle (the remount-restore path
     // keys off it), so schema drift must fail the guard.
     mockApp.GetChatGPTAuthStatus = vi.fn().mockResolvedValue({ signed_in: false, mode: 'api_key' })
-    await expect(getChatGPTAuthStatus()).rejects.toThrow('invalid data')
+    await expect(getChatGPTAuthStatus('main')).rejects.toThrow('invalid data')
   })
 
   it('throws on a payload with a non-string mode', async () => {
     mockApp.GetChatGPTAuthStatus = vi.fn().mockResolvedValue({ signed_in: false, mode: 7, in_flight: false })
-    await expect(getChatGPTAuthStatus()).rejects.toThrow('invalid data')
+    await expect(getChatGPTAuthStatus('main')).rejects.toThrow('invalid data')
   })
 })
 
@@ -116,14 +119,15 @@ describe('startChatGPTSignIn', () => {
     mockApp.StartChatGPTSignIn = vi.fn().mockResolvedValue({
       auth_url: 'https://auth.openai.com/authorize?x=1',
     })
-    const resp = await startChatGPTSignIn()
+    const resp = await startChatGPTSignIn('main')
+    expect(mockApp.StartChatGPTSignIn).toHaveBeenCalledWith('main')
     expect(resp.auth_url).toBe('https://auth.openai.com/authorize?x=1')
     expect(runtimeMocks.openExternalURL).toHaveBeenCalledWith('https://auth.openai.com/authorize?x=1')
   })
 
   it('throws without opening a browser when the payload is malformed', async () => {
     mockApp.StartChatGPTSignIn = vi.fn().mockResolvedValue({ auth_url: '' })
-    await expect(startChatGPTSignIn()).rejects.toThrow('invalid data')
+    await expect(startChatGPTSignIn('main')).rejects.toThrow('invalid data')
     expect(runtimeMocks.openExternalURL).not.toHaveBeenCalled()
   })
 
@@ -131,7 +135,7 @@ describe('startChatGPTSignIn', () => {
     mockApp.StartChatGPTSignIn = vi.fn().mockRejectedValue(
       new Error('a ChatGPT sign-in is already in progress — cancel it before starting another'),
     )
-    await expect(startChatGPTSignIn()).rejects.toThrow('already in progress')
+    await expect(startChatGPTSignIn('main')).rejects.toThrow('already in progress')
     expect(runtimeMocks.openExternalURL).not.toHaveBeenCalled()
   })
 })
@@ -140,15 +144,17 @@ describe('cancelChatGPTSignIn / signOutChatGPT', () => {
   it('call through to the RPCs', async () => {
     mockApp.CancelChatGPTSignIn = vi.fn().mockResolvedValue(undefined)
     mockApp.SignOutChatGPT = vi.fn().mockResolvedValue(undefined)
-    await cancelChatGPTSignIn()
-    await signOutChatGPT()
+    await cancelChatGPTSignIn('main')
+    await signOutChatGPT('main')
     expect(mockApp.CancelChatGPTSignIn).toHaveBeenCalledTimes(1)
+    expect(mockApp.CancelChatGPTSignIn).toHaveBeenCalledWith('main')
     expect(mockApp.SignOutChatGPT).toHaveBeenCalledTimes(1)
+    expect(mockApp.SignOutChatGPT).toHaveBeenCalledWith('main')
   })
 
   it('propagate failures', async () => {
     mockApp.SignOutChatGPT = vi.fn().mockRejectedValue(new Error('signing out of ChatGPT: boom'))
-    await expect(signOutChatGPT()).rejects.toThrow('boom')
+    await expect(signOutChatGPT('main')).rejects.toThrow('boom')
   })
 })
 
@@ -160,7 +166,7 @@ describe('getChatGPTModelPreset', () => {
         { name: 'codex-mini-latest' },
       ],
     })
-    const resp = await getChatGPTModelPreset()
+    const resp = await getChatGPTModelPreset('main')
     expect(resp.models.map((m) => m.name)).toEqual(['gpt-5.5', 'codex-mini-latest'])
     expect(resp.models[0]?.context_window).toBe(272000)
     expect(resp.models[1]?.context_window).toBeUndefined()
@@ -168,12 +174,12 @@ describe('getChatGPTModelPreset', () => {
 
   it('throws when the payload is not an entry array', async () => {
     mockApp.GetChatGPTModelPreset = vi.fn().mockResolvedValue({ models: 'nope' })
-    await expect(getChatGPTModelPreset()).rejects.toThrow('invalid data')
+    await expect(getChatGPTModelPreset('main')).rejects.toThrow('invalid data')
   })
 
   it('throws when an entry lacks a name', async () => {
     mockApp.GetChatGPTModelPreset = vi.fn().mockResolvedValue({ models: [{ name: '' }] })
-    await expect(getChatGPTModelPreset()).rejects.toThrow('invalid data')
+    await expect(getChatGPTModelPreset('main')).rejects.toThrow('invalid data')
   })
 })
 
@@ -185,8 +191,9 @@ describe('fetchChatGPTModels', () => {
         { name: 'gpt-6-luna', context_window: 272000 },
       ],
     })
-    const resp = await fetchChatGPTModels()
+    const resp = await fetchChatGPTModels('main')
     expect(mockApp.FetchChatGPTModels).toHaveBeenCalledTimes(1)
+    expect(mockApp.FetchChatGPTModels).toHaveBeenCalledWith('main')
     expect(resp.models.map((m) => m.name)).toEqual(['gpt-5.5', 'gpt-6-luna'])
     expect(resp.models[0]?.reasoning).toBe(true)
     expect(resp.models[1]?.output_limit).toBeUndefined()
@@ -194,14 +201,14 @@ describe('fetchChatGPTModels', () => {
 
   it('throws when the payload is malformed', async () => {
     mockApp.FetchChatGPTModels = vi.fn().mockResolvedValue({ models: [{ name: 'x', context_window: 'big' }] })
-    await expect(fetchChatGPTModels()).rejects.toThrow('invalid data')
+    await expect(fetchChatGPTModels('main')).rejects.toThrow('invalid data')
   })
 
   it('propagates the actionable refusal when not signed in', async () => {
     mockApp.FetchChatGPTModels = vi.fn().mockRejectedValue(
       new Error('fetching the ChatGPT model list requires a subscription sign-in — sign in with ChatGPT first'),
     )
-    await expect(fetchChatGPTModels()).rejects.toThrow('sign in')
+    await expect(fetchChatGPTModels('main')).rejects.toThrow('sign in')
   })
 })
 
@@ -255,35 +262,38 @@ describe('onChatGPTAuthState', () => {
 describe('Kimi auth wrappers', () => {
   it('starts the browser flow, reads status and preset, and calls lifecycle RPCs', async () => {
     mockApp.StartKimiSignIn = vi.fn().mockResolvedValue({ auth_url: 'https://auth.kimi.com/device?user_code=test' })
-    const resp = await startKimiSignIn()
+    const resp = await startKimiSignIn('cn')
+    expect(mockApp.StartKimiSignIn).toHaveBeenCalledWith('cn')
     expect(resp.auth_url).toContain('auth.kimi.com')
     expect(runtimeMocks.openExternalURL).toHaveBeenCalledWith(resp.auth_url)
 
     mockApp.GetKimiAuthStatus = vi.fn().mockResolvedValue({ signed_in: true, email: 'kimi@example.com', mode: 'oauth', in_flight: false })
-    expect((await getKimiAuthStatus()).email).toBe('kimi@example.com')
+    expect((await getKimiAuthStatus('cn')).email).toBe('kimi@example.com')
     mockApp.GetKimiModelPreset = vi.fn().mockResolvedValue({ models: [{ name: 'k3', context_window: 1000000, reasoning: true }] })
     expect((await getKimiModelPreset()).models[0]?.name).toBe('k3')
     mockApp.FetchKimiModels = vi.fn().mockResolvedValue({
       models: [{ name: 'k3.1-pro', context_window: 1048576, reasoning: true }],
     })
-    expect((await fetchKimiModels()).models[0]?.name).toBe('k3.1-pro')
+    expect((await fetchKimiModels('cn')).models[0]?.name).toBe('k3.1-pro')
 
     mockApp.CancelKimiSignIn = vi.fn().mockResolvedValue(undefined)
     mockApp.SignOutKimi = vi.fn().mockResolvedValue(undefined)
-    await cancelKimiSignIn()
-    await signOutKimi()
+    await cancelKimiSignIn('cn')
+    await signOutKimi('cn')
     expect(mockApp.CancelKimiSignIn).toHaveBeenCalledTimes(1)
+    expect(mockApp.CancelKimiSignIn).toHaveBeenCalledWith('cn')
     expect(mockApp.SignOutKimi).toHaveBeenCalledTimes(1)
+    expect(mockApp.SignOutKimi).toHaveBeenCalledWith('cn')
   })
 
   it('rejects malformed start/status/preset payloads without opening a browser', async () => {
     mockApp.StartKimiSignIn = vi.fn().mockResolvedValue({ auth_url: '' })
-    await expect(startKimiSignIn()).rejects.toThrow('invalid data')
+    await expect(startKimiSignIn('cn')).rejects.toThrow('invalid data')
     expect(runtimeMocks.openExternalURL).not.toHaveBeenCalled()
     expect(loggerError).toHaveBeenCalledWith('Failed to start Kimi sign-in:', expect.any(Error))
 
     mockApp.GetKimiAuthStatus = vi.fn().mockResolvedValue({ signed_in: false, mode: 'oauth' })
-    await expect(getKimiAuthStatus()).rejects.toThrow('invalid data')
+    await expect(getKimiAuthStatus('cn')).rejects.toThrow('invalid data')
     expect(loggerError).toHaveBeenCalledWith('Failed to get Kimi auth status:', expect.any(Error))
 
     mockApp.GetKimiModelPreset = vi.fn().mockResolvedValue({ models: [{ name: '' }] })

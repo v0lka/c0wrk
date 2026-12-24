@@ -46,16 +46,16 @@ export function AttachFiles(arg1, arg2) {
   return window['go']['desktop']['App']['AttachFiles'](arg1, arg2);
 }
 
-export function CancelChatGPTSignIn() {
-  return window['go']['desktop']['App']['CancelChatGPTSignIn']();
+export function CancelChatGPTSignIn(arg1) {
+  return window['go']['desktop']['App']['CancelChatGPTSignIn'](arg1);
 }
 
 export function CancelGoal(arg1, arg2) {
   return window['go']['desktop']['App']['CancelGoal'](arg1, arg2);
 }
 
-export function CancelKimiSignIn() {
-  return window['go']['desktop']['App']['CancelKimiSignIn']();
+export function CancelKimiSignIn(arg1) {
+  return window['go']['desktop']['App']['CancelKimiSignIn'](arg1);
 }
 
 export function CancelSessionCompaction(arg1) {
@@ -242,12 +242,12 @@ export function Fetch(arg1, arg2) {
   return window['go']['desktop']['App']['Fetch'](arg1, arg2);
 }
 
-export function FetchChatGPTModels() {
-  return window['go']['desktop']['App']['FetchChatGPTModels']();
+export function FetchChatGPTModels(arg1) {
+  return window['go']['desktop']['App']['FetchChatGPTModels'](arg1);
 }
 
-export function FetchKimiModels() {
-  return window['go']['desktop']['App']['FetchKimiModels']();
+export function FetchKimiModels(arg1) {
+  return window['go']['desktop']['App']['FetchKimiModels'](arg1);
 }
 
 export function FetchPaperOriginal(arg1, arg2) {
@@ -306,12 +306,12 @@ export function GetCapabilityModes() {
   return window['go']['desktop']['App']['GetCapabilityModes']();
 }
 
-export function GetChatGPTAuthStatus() {
-  return window['go']['desktop']['App']['GetChatGPTAuthStatus']();
+export function GetChatGPTAuthStatus(arg1) {
+  return window['go']['desktop']['App']['GetChatGPTAuthStatus'](arg1);
 }
 
-export function GetChatGPTModelPreset() {
-  return window['go']['desktop']['App']['GetChatGPTModelPreset']();
+export function GetChatGPTModelPreset(arg1) {
+  return window['go']['desktop']['App']['GetChatGPTModelPreset'](arg1);
 }
 
 export function GetCommitDiff(arg1) {
@@ -382,8 +382,8 @@ export function GetIsGitRepo() {
   return window['go']['desktop']['App']['GetIsGitRepo']();
 }
 
-export function GetKimiAuthStatus() {
-  return window['go']['desktop']['App']['GetKimiAuthStatus']();
+export function GetKimiAuthStatus(arg1) {
+  return window['go']['desktop']['App']['GetKimiAuthStatus'](arg1);
 }
 
 export function GetKimiModelPreset() {
@@ -1006,12 +1006,12 @@ export function ShowTestNotification() {
   return window['go']['desktop']['App']['ShowTestNotification']();
 }
 
-export function SignOutChatGPT() {
-  return window['go']['desktop']['App']['SignOutChatGPT']();
+export function SignOutChatGPT(arg1) {
+  return window['go']['desktop']['App']['SignOutChatGPT'](arg1);
 }
 
-export function SignOutKimi() {
-  return window['go']['desktop']['App']['SignOutKimi']();
+export function SignOutKimi(arg1) {
+  return window['go']['desktop']['App']['SignOutKimi'](arg1);
 }
 
 export function SkipVersion(arg1) {
@@ -1026,12 +1026,12 @@ export function StageFile(arg1) {
   return window['go']['desktop']['App']['StageFile'](arg1);
 }
 
-export function StartChatGPTSignIn() {
-  return window['go']['desktop']['App']['StartChatGPTSignIn']();
+export function StartChatGPTSignIn(arg1) {
+  return window['go']['desktop']['App']['StartChatGPTSignIn'](arg1);
 }
 
-export function StartKimiSignIn() {
-  return window['go']['desktop']['App']['StartKimiSignIn']();
+export function StartKimiSignIn(arg1) {
+  return window['go']['desktop']['App']['StartKimiSignIn'](arg1);
 }
 
 export function StartTerminal(arg1) {

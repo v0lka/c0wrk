@@ -36,13 +36,14 @@ import { useChatGPTAuthFlow } from '@/hooks/useChatGPTAuthFlow'
 let container: HTMLDivElement
 let root: Root
 let harnessOutput: { busy: boolean; error: string | null }
+let harnessInstance = 'main'
 let lastHandlers: {
   signIn: () => Promise<void>
   cancel: () => Promise<void>
 } | null = null
 
 function Harness(): React.ReactElement {
-  const { signInBusy, authError, handleSignIn, handleCancel } = useChatGPTAuthFlow()
+  const { signInBusy, authError, handleSignIn, handleCancel } = useChatGPTAuthFlow(harnessInstance)
   harnessOutput = { busy: signInBusy, error: authError }
   lastHandlers = { signIn: handleSignIn, cancel: handleCancel }
   return <div data-testid="harness">{signInBusy ? 'waiting' : 'idle'}</div>
@@ -95,6 +96,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   authStateHandler = null
   harnessOutput = { busy: false, error: null }
+  harnessInstance = 'main'
   lastHandlers = null
   spies.getChatGPTAuthStatus.mockImplementation(() => snapshot())
   spies.startChatGPTSignIn.mockResolvedValue({ auth_url: 'https://auth.example/abc' })
@@ -208,5 +210,41 @@ describe('useChatGPTAuthFlow cancel recovery', () => {
 
     expect(harnessOutput.busy).toBe(true)
     expect(harnessOutput.error).toBe('transient RPC failure')
+  })
+})
+
+describe('useChatGPTAuthFlow per-instance event routing (mounted)', () => {
+  it('ignores a sibling instance events — no status re-read, no posture flip — and stays armed for its own', async () => {
+    renderHarness()
+    await settleStatus()
+    const afterMount = spies.getChatGPTAuthStatus.mock.calls.length
+
+    // A sibling instance's flow runs and concludes: THIS panel must not
+    // refresh or flip its posture (two subscriptions run independently)…
+    emitAuthState({ state: 'pending', instance: 'other' })
+    expect(harnessOutput.busy).toBe(false)
+    emitAuthState({ state: 'success', instance: 'other', email: 'other@example.com' })
+    expect(spies.getChatGPTAuthStatus.mock.calls.length).toBe(afterMount)
+    expect(harnessOutput.error).toBeNull()
+
+    // …and the subscription must still be armed: the same transitions for
+    // THIS instance arm the waiting posture and re-read the snapshot.
+    emitAuthState({ state: 'pending', instance: harnessInstance })
+    expect(harnessOutput.busy).toBe(true)
+    emitAuthState({ state: 'success', instance: harnessInstance, email: 'dev@example.com' })
+    await settleStatus()
+    expect(spies.getChatGPTAuthStatus.mock.calls.length).toBe(afterMount + 1)
+    expect(harnessOutput.busy).toBe(false)
+  })
+
+  it('treats a legacy no-instance payload as targeting this instance', async () => {
+    renderHarness()
+    await settleStatus()
+    const afterMount = spies.getChatGPTAuthStatus.mock.calls.length
+
+    emitAuthState({ state: 'success', email: 'dev@example.com' })
+    await settleStatus()
+    expect(spies.getChatGPTAuthStatus.mock.calls.length).toBe(afterMount + 1)
+    expect(harnessOutput.busy).toBe(false)
   })
 })

@@ -28,9 +28,10 @@ import { useProxyDraftStore } from '@/stores/proxyDraftStore'
 let container: HTMLDivElement
 let root: Root
 let result!: ReturnType<typeof useLLMConfig>
+let hookArgs: Parameters<typeof useLLMConfig> = []
 
 function HookHarness() {
-  result = useLLMConfig()
+  result = useLLMConfig(...hookArgs)
   return null
 }
 
@@ -67,7 +68,7 @@ describe('useLLMConfig default replacement', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'anthropic/old-model',
-        anthropic: { api_key: '', models: ['old-model'] },
+        anthropic: { anthropic: { api_key: '', models: ['old-model'] } },
       },
     })
 
@@ -89,7 +90,9 @@ describe('useLLMConfig default replacement', () => {
     expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/new-model',
-      anthropic: { api_key: '', models: ['new-model'] },
+      anthropic: { anthropic: { api_key: '', models: ['new-model'] } },
+      chatgpt: {},
+      kimi: {},
       openai_compatible: {},
       anthropic_compatible: {},
       service_models: {},
@@ -102,7 +105,7 @@ describe('useLLMConfig default replacement', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: '',
-        anthropic: { api_key: '', models: [] },
+        anthropic: { anthropic: { api_key: '', models: [] } },
         openai_compatible: {},
       },
     })
@@ -115,7 +118,7 @@ describe('useLLMConfig default replacement', () => {
       api_key: 'sk-test',
       base_url: 'https://api.example.com/v1',
       models: [],
-      type: 'openai',
+      section: 'openai_compatible',
       tls_fingerprint: '',
     }))
     act(() => result.toggleModel('custom', 'org/model-a'))
@@ -126,9 +129,11 @@ describe('useLLMConfig default replacement', () => {
 
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'custom/org/model-a',
-      // The fixed provider carries no tls_fingerprint — only compatible
+      // The typed instance carries no tls_fingerprint — only compatible
       // providers store a pin (ADR-054).
-      anthropic: { api_key: '', models: [] },
+      anthropic: { anthropic: { api_key: '', models: [] } },
+      chatgpt: {},
+      kimi: {},
       openai_compatible: {
         custom: {
           api_key: 'sk-test',
@@ -143,6 +148,153 @@ describe('useLLMConfig default replacement', () => {
   })
 })
 
+describe('useLLMConfig multi-instance typed sections', () => {
+  it('loads two chatgpt instances side by side under their own names', async () => {
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: '',
+        chatgpt: {
+          chatgpt: { api_key: '', models: [], auth_mode: 'api_key' },
+          work: { api_key: '', models: ['gpt-5'], auth_mode: 'oauth' },
+        },
+      },
+    })
+
+    act(() => root.render(<HookHarness />))
+    await flush()
+
+    expect(Object.keys(result.providerConfigs).sort()).toEqual(['chatgpt', 'work'])
+    expect(result.providerConfigs.chatgpt?.section).toBe('chatgpt')
+    expect(result.providerConfigs.work?.section).toBe('chatgpt')
+    expect(result.providerConfigs.work?.auth_mode).toBe('oauth')
+    expect(result.providerConfigs.chatgpt?.auth_mode).toBe('api_key')
+    expect(result.providerConfigs.work?.auth_region).toBeUndefined()
+    expect(result.providerGroups.chatgpt).toEqual(['chatgpt', 'work'])
+    expect(result.providerGroups.openai_compatible).toEqual([])
+  })
+
+  it('routes a second kimi instance to the kimi map and carries its region', async () => {
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'kimi/k3',
+        kimi: {
+          kimi: { api_key: '', models: ['k3'], auth_mode: 'oauth', auth_region: 'global' },
+          cn: { api_key: '', models: [], auth_mode: 'oauth', auth_region: 'mainland_cn' },
+        },
+      },
+    })
+
+    act(() => root.render(<HookHarness />))
+    await flush()
+
+    expect(result.providerConfigs.cn?.section).toBe('kimi')
+    expect(result.providerConfigs.cn?.auth_region).toBe('mainland_cn')
+    expect(result.providerConfigs.kimi?.auth_region).toBe('global')
+
+    act(() => result.addProvider('second', {
+      api_key: 'k',
+      base_url: '',
+      models: [],
+      section: 'kimi',
+      tls_fingerprint: '',
+      auth_mode: 'api_key',
+    }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+
+    const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, Record<string, Record<string, unknown>>>
+    expect(Object.keys(req.kimi ?? {}).sort()).toEqual(['cn', 'kimi', 'second'])
+    expect(req.kimi?.second).not.toHaveProperty('base_url')
+    expect(req.kimi?.second).not.toHaveProperty('tls_fingerprint')
+    // An explicit api_key mode persists verbatim; the region key stays absent.
+    expect(req.kimi?.second).toHaveProperty('auth_mode', 'api_key')
+    expect(req.kimi?.second).not.toHaveProperty('auth_region')
+  })
+
+  it('deletes exactly one typed instance and keeps its siblings in the replacement map', async () => {
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'chatgpt/gpt-5',
+        chatgpt: {
+          chatgpt: { api_key: '', models: ['gpt-5'], auth_mode: 'api_key' },
+          work: { api_key: '', models: [], auth_mode: 'api_key' },
+        },
+      },
+    })
+
+    act(() => root.render(<HookHarness />))
+    await flush()
+
+    act(() => result.deleteProvider('work'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+
+    expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
+    const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, Record<string, unknown>>
+    expect(Object.keys(req.chatgpt ?? {})).toEqual(['chatgpt'])
+    // The surviving instance round-trips verbatim.
+    expect(req.chatgpt?.chatgpt).toEqual({ api_key: '', models: ['gpt-5'], auth_mode: 'api_key' })
+  })
+
+  it('hides a compatible entry shadowed by the typed instance of the same name (typed beats compatible)', async () => {
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: '',
+        chatgpt: {
+          chatgpt: { api_key: '', models: ['gpt-5'] },
+        },
+        openai_compatible: {
+          // Hand-edited YAML conflict: stays in the file, hidden from the
+          // draft like the backend hides it from provider enumeration; the
+          // live warning surfaces through config_errors in the header.
+          chatgpt: { api_key: '', base_url: 'http://localhost:1234', models: ['local-gpt'] },
+        },
+      },
+    })
+
+    act(() => root.render(<HookHarness />))
+    await flush()
+
+    expect(result.providerConfigs.chatgpt?.section).toBe('chatgpt')
+    expect(result.providerGroups.openai_compatible).toEqual([])
+    expect(Object.keys(result.providerConfigs)).toEqual(['chatgpt'])
+    // The next full-form save drops the shadowed record from the compatible
+    // map: the typed instance owns the name.
+    act(() => result.toggleModel('chatgpt', 'gpt-5.5'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, Record<string, unknown>>
+    expect(req.openai_compatible).toEqual({})
+  })
+
+  it('enumerates typed instances before compatible maps when resolving a bare default', async () => {
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'shared-model',
+        // The bare name is enabled by both a typed chatgpt instance and a
+        // compatible provider; the backend resolves it to the first
+        // allProviderEntries hit (typed families first).
+        chatgpt: { chatgpt: { api_key: '', models: ['shared-model'] } },
+        openai_compatible: {
+          local: { api_key: '', base_url: 'http://localhost:1234', models: ['shared-model'] },
+        },
+      },
+    })
+
+    act(() => root.render(<HookHarness />))
+    await flush()
+
+    expect(result.defaultModel).toBe('chatgpt/shared-model')
+  })
+})
+
 describe('useLLMConfig compatible provider deletion', () => {
   it('sends an explicit empty compatible map when the last provider is deleted', async () => {
     mocks.getConfig.mockResolvedValue({
@@ -150,7 +302,7 @@ describe('useLLMConfig compatible provider deletion', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'anthropic/default-model',
-        anthropic: { api_key: '', models: ['default-model'] },
+        anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
         openai_compatible: {
           custom: { api_key: '', base_url: 'http://localhost:1234', models: ['custom-model'], tls_fingerprint: '' },
         },
@@ -165,7 +317,9 @@ describe('useLLMConfig compatible provider deletion', () => {
 
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/default-model',
-      anthropic: { api_key: '', models: ['default-model'] },
+      anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
+      chatgpt: {},
+      kimi: {},
       openai_compatible: {},
       anthropic_compatible: {},
       service_models: {},
@@ -191,7 +345,7 @@ describe('useLLMConfig loading errors', () => {
 
     act(() => root.render(<StrictMode><HookHarness /></StrictMode>))
     await flush()
-    expect(result.openaiCompatibleProviderNames.has('custom')).toBe(true)
+    expect(result.providerGroups.openai_compatible).toEqual(['custom'])
 
     await act(async () => { rejectSecondLoad(new Error('temporary config error')) })
     await flush(2)
@@ -201,10 +355,10 @@ describe('useLLMConfig loading errors', () => {
       api_key: '',
       base_url: 'http://localhost:1234',
       models: ['model-a'],
-      type: 'openai',
+      section: 'openai_compatible',
       tls_fingerprint: '',
     })
-    expect(result.openaiCompatibleProviderNames.has('custom')).toBe(true)
+    expect(result.providerGroups.openai_compatible).toEqual(['custom'])
   })
 })
 
@@ -228,7 +382,7 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'anthropic/default-model',
-        anthropic: { api_key: '', models: ['default-model'] },
+        anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
       },
     })
     const { localRoot, localContainer } = renderLocalHarness()
@@ -239,7 +393,7 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
         api_key: 'k',
         base_url: 'http://localhost:1234',
         models: [],
-        type: 'openai',
+        section: 'openai_compatible',
         tls_fingerprint: '',
       })
     })
@@ -251,7 +405,9 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
     expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/default-model',
-      anthropic: { api_key: '', models: ['default-model'] },
+      anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
+      chatgpt: {},
+      kimi: {},
       openai_compatible: { custom: { api_key: 'k', base_url: 'http://localhost:1234', models: [], tls_fingerprint: '' } },
       anthropic_compatible: {},
       service_models: {},
@@ -265,7 +421,7 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'anthropic/default-model',
-        anthropic: { api_key: '', models: ['default-model'] },
+        anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
         openai_compatible: {
           custom: { api_key: '', base_url: 'http://localhost:1234', models: ['custom-model'], tls_fingerprint: '' },
         },
@@ -282,7 +438,9 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
     expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/default-model',
-      anthropic: { api_key: '', models: ['default-model'] },
+      anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
+      chatgpt: {},
+      kimi: {},
       openai_compatible: {},
       anthropic_compatible: {},
       service_models: {},
@@ -296,7 +454,7 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'anthropic/default-model',
-        anthropic: { api_key: '', models: ['default-model'] },
+        anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
         openai_compatible: {
           custom: { api_key: '', base_url: 'http://localhost:1234', models: ['custom-model'], tls_fingerprint: '' },
         },
@@ -318,7 +476,9 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
     expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/default-model',
-      anthropic: { api_key: '', models: ['default-model'] },
+      anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
+      chatgpt: {},
+      kimi: {},
       openai_compatible: {},
       anthropic_compatible: {},
       service_models: {},
@@ -336,7 +496,7 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: '',
-        anthropic: { api_key: '', models: ['default-model'] },
+        anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
       },
     })
     const { localRoot, localContainer } = renderLocalHarness()
@@ -347,7 +507,7 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
         api_key: 'k',
         base_url: 'http://localhost:1234',
         models: [],
-        type: 'openai',
+        section: 'openai_compatible',
         tls_fingerprint: '',
       })
     })
@@ -375,7 +535,7 @@ describe('useLLMConfigSave debounced save flush', () => {
     return { localRoot, localContainer }
   }
   const anthropicOnly = (): Record<string, ProviderConfig> => ({
-    anthropic: { api_key: 'sk-secret', base_url: '', models: ['claude-3-opus'], tls_fingerprint: '' },
+    anthropic: { api_key: 'sk-secret', base_url: '', models: ['claude-3-opus'], section: 'anthropic', tls_fingerprint: '' },
   })
 
   it('flushes a pending debounced save on unmount instead of discarding it', async () => {
@@ -387,7 +547,9 @@ describe('useLLMConfigSave debounced save flush', () => {
     expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/claude-3-opus',
-      anthropic: { api_key: 'sk-secret', models: ['claude-3-opus'] },
+      anthropic: { anthropic: { api_key: 'sk-secret', models: ['claude-3-opus'] } },
+      chatgpt: {},
+      kimi: {},
       openai_compatible: {},
       anthropic_compatible: {},
       service_models: {},
@@ -427,7 +589,7 @@ describe('useLLMConfig TLS pin round-trip', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'pinned/qwen3',
-        anthropic: { api_key: '', models: [] },
+        anthropic: { anthropic: { api_key: '', models: [] } },
         openai_compatible: {
           pinned: { api_key: 'k', base_url: 'https://llm.lan:8443/v1', models: ['qwen3'], tls_fingerprint: pin },
           plain: { api_key: 'k', base_url: 'http://127.0.0.1:1234/v1', models: ['llama'] },
@@ -444,7 +606,7 @@ describe('useLLMConfig TLS pin round-trip', () => {
     expect(result.providerConfigs.pinned?.tls_fingerprint).toBe(pin)
     expect(result.providerConfigs.gateway?.tls_fingerprint).toBe(pin)
     expect(result.providerConfigs.plain?.tls_fingerprint).toBe('')
-    // Fixed providers have no pin key; the shape still carries the field.
+    // Typed instances have no pin key; the shape still carries the field.
     expect(result.providerConfigs.anthropic?.tls_fingerprint).toBe('')
   })
 
@@ -454,7 +616,7 @@ describe('useLLMConfig TLS pin round-trip', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'pinned/qwen3',
-        anthropic: { api_key: '', models: [] },
+        anthropic: { anthropic: { api_key: '', models: [] } },
         openai_compatible: {
           pinned: { api_key: 'k', base_url: 'https://llm.lan:8443/v1', models: ['qwen3'], tls_fingerprint: pin },
         },
@@ -472,9 +634,9 @@ describe('useLLMConfig TLS pin round-trip', () => {
     const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, never>
     const compatible = req.openai_compatible as unknown as Record<string, { tls_fingerprint?: string }>
     expect(compatible.pinned?.tls_fingerprint).toBe('newpin')
-    // The fixed provider entry must not grow a pin field.
-    const fixed = req.anthropic as unknown as Record<string, unknown>
-    expect(fixed).not.toHaveProperty('tls_fingerprint')
+    // The typed instance entry must not grow a pin field.
+    const typed = req.anthropic as unknown as Record<string, Record<string, unknown>>
+    expect(typed.anthropic).not.toHaveProperty('tls_fingerprint')
   })
 
   // Clearing the field is how the override is switched off: an explicit ''
@@ -485,7 +647,7 @@ describe('useLLMConfig TLS pin round-trip', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'pinned/qwen3',
-        anthropic: { api_key: '', models: [] },
+        anthropic: { anthropic: { api_key: '', models: [] } },
         openai_compatible: {
           pinned: { api_key: 'k', base_url: 'https://llm.lan:8443/v1', models: ['qwen3'], tls_fingerprint: pin },
         },
@@ -514,20 +676,22 @@ describe('useLLMConfig auto-retry interval', () => {
   ])('round-trips %s/%s retry interval independently of endpoint fields', async (provider, mode) => {
     mocks.getConfig.mockResolvedValue({ loaded: true, llm: {
       auto_retry_max_seconds: 3600, default_model: `${provider}/model`,
-      [provider!]: { api_key: 'k', models: ['model'], auth_mode: mode, auto_retry_seconds: 30 },
+      [provider!]: { [provider!]: { api_key: 'k', models: ['model'], auth_mode: mode, auto_retry_seconds: 30 } },
     } })
     act(() => root.render(<HookHarness />))
     await flush()
     expect(result.providerConfigs[provider!]?.auto_retry_seconds).toBe(30)
     act(() => result.updateProviderConfig(provider!, { auto_retry_seconds: 60 }))
     await act(async () => { await vi.advanceTimersByTimeAsync(300) })
-    let entry = mocks.updateLLMConfig.mock.lastCall![0][provider!]
+    let section = mocks.updateLLMConfig.mock.lastCall![0][provider!] as Record<string, Record<string, unknown>>
+    let entry = section[provider!]!
     expect(entry.auto_retry_seconds).toBe(60)
     expect(entry).not.toHaveProperty('base_url')
     expect(entry).not.toHaveProperty('tls_fingerprint')
     act(() => result.updateProviderConfig(provider!, { auto_retry_seconds: 0 }))
     await act(async () => { await vi.advanceTimersByTimeAsync(300) })
-    entry = mocks.updateLLMConfig.mock.lastCall![0][provider!]
+    section = mocks.updateLLMConfig.mock.lastCall![0][provider!] as Record<string, Record<string, unknown>>
+    entry = section[provider!]!
     expect(entry.auto_retry_seconds).toBe(0)
   })
 
@@ -541,7 +705,7 @@ describe('useLLMConfig auto-retry interval', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'timed/qwen3',
-        anthropic: { api_key: '', models: [] },
+        anthropic: { anthropic: { api_key: '', models: [] } },
         openai_compatible: {
           timed: { api_key: 'k', base_url: 'https://llm.lan:8443/v1', models: ['qwen3'], auto_retry_seconds: 30 },
           plain: { api_key: 'k', base_url: 'http://127.0.0.1:1234/v1', models: ['llama'] },
@@ -558,17 +722,17 @@ describe('useLLMConfig auto-retry interval', () => {
     expect(result.providerConfigs.timed?.auto_retry_seconds).toBe(30)
     expect(result.providerConfigs.gateway?.auto_retry_seconds).toBe(45)
     expect(result.providerConfigs.plain?.auto_retry_seconds).toBeUndefined()
-    // An absent interval remains undefined, including on fixed providers.
+    // An absent interval remains undefined, including on typed instances.
     expect(result.providerConfigs.anthropic?.auto_retry_seconds).toBeUndefined()
   })
 
-  it('preserves an omitted fixed interval while saving compatible providers', async () => {
+  it('preserves an omitted typed interval while saving compatible providers', async () => {
     mocks.getConfig.mockResolvedValue({
       loaded: true,
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'timed/qwen3',
-        anthropic: { api_key: 'k', models: ['claude'] },
+        anthropic: { anthropic: { api_key: 'k', models: ['claude'] } },
         openai_compatible: {
           timed: { api_key: 'k', base_url: 'https://llm.lan:8443/v1', models: ['qwen3'], auto_retry_seconds: 30 },
         },
@@ -590,8 +754,8 @@ describe('useLLMConfig auto-retry interval', () => {
     >
     expect(compatible.timed?.auto_retry_seconds).toBe(30)
     // An omitted interval must not become an explicit zero.
-    const fixed = req.anthropic as unknown as Record<string, unknown>
-    expect(fixed).not.toHaveProperty('auto_retry_seconds')
+    const typed = req.anthropic as unknown as Record<string, Record<string, unknown>>
+    expect(typed.anthropic).not.toHaveProperty('auto_retry_seconds')
   })
 
   // The debounce must not silently disable a persisted interval: a save
@@ -602,7 +766,7 @@ describe('useLLMConfig auto-retry interval', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'timed/qwen3',
-        anthropic: { api_key: '', models: [] },
+        anthropic: { anthropic: { api_key: '', models: [] } },
         openai_compatible: {
           timed: { api_key: 'k', base_url: 'https://llm.lan:8443/v1', models: ['qwen3'], auto_retry_seconds: 30 },
         },
@@ -630,7 +794,7 @@ describe('useLLMConfig auto-retry interval', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'timed/qwen3',
-        anthropic: { api_key: '', models: [] },
+        anthropic: { anthropic: { api_key: '', models: [] } },
         openai_compatible: {
           timed: { api_key: 'k', base_url: 'https://llm.lan:8443/v1', models: ['qwen3'], auto_retry_seconds: 30 },
         },
@@ -661,7 +825,7 @@ describe('useLLMConfig auto-retry interval', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'plain/qwen3',
-        anthropic: { api_key: '', models: [] },
+        anthropic: { anthropic: { api_key: '', models: [] } },
         openai_compatible: {
           plain: { api_key: 'k', base_url: 'http://127.0.0.1:1234/v1', models: ['qwen3'] },
         },
@@ -696,7 +860,7 @@ describe('useLLMConfig proxy gate', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'anthropic/claude',
-        anthropic: { api_key: 'k', models: ['claude'] },
+        anthropic: { anthropic: { api_key: 'k', models: ['claude'] } },
         openai_compatible: {},
         anthropic_compatible: {},
       },
@@ -758,7 +922,7 @@ describe('useLLMConfig auto_retry_max_seconds contract', () => {
       loaded: true,
       llm: {
         default_model: 'anthropic/old-model',
-        anthropic: { api_key: '', models: ['old-model'] },
+        anthropic: { anthropic: { api_key: '', models: ['old-model'] } },
       },
     })
 
@@ -791,5 +955,249 @@ describe('useLLMConfig auto_retry_max_seconds contract', () => {
 
     expect(result.autoRetryMaxSeconds).toBe(600)
     expect(mocks.loggerError).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a failed save in saveError and clears it on the next success', async () => {
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'claude-3-opus',
+        anthropic: { anthropic: { api_key: '', models: ['claude-3-opus'] } },
+      },
+    })
+    act(() => root.render(<HookHarness />))
+    await flush()
+    expect(result.saveError).toBeNull()
+
+    // A debounced field-edit save whose RPC rejects must surface the
+    // backend's message (e.g. the shadowed-record remedy) instead of
+    // disappearing into the re-queue.
+    mocks.updateLLMConfig.mockRejectedValueOnce(
+      new Error('invalid LLM configuration: openai_compatible "x" auto_retry_seconds must be within [0, 3600], got 999999; the record is currently hidden behind the typed instance of the same name — fix or remove it in config.yaml first'),
+    )
+    act(() => {
+      result.updateProviderConfig('anthropic', { api_key: 'sk-new' })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(result.saveError).toContain('auto_retry_seconds must be within')
+    expect(result.saveError).toContain('fix or remove it in config.yaml first')
+
+    // The next successful save clears the surfaced error.
+    act(() => {
+      result.updateProviderConfig('anthropic', { api_key: 'sk-newer' })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(result.saveError).toBeNull()
+  })
+})
+
+describe('useLLMConfigSave save ordering', () => {
+  let saveResult!: ReturnType<typeof useLLMConfigSave>
+  function SaveHarness() {
+    saveResult = useLLMConfigSave()
+    return null
+  }
+
+  // 501ec5df: every full-form save replaces the whole config, so two
+  // overlapping saves must serialize — an older snapshot completing after a
+  // newer one would silently resurrect reverted state on the backend.
+  it('serializes overlapping full-form saves so the newer payload cannot lose', async () => {
+    mocks.getConfig.mockResolvedValue({ loaded: true, llm: { auto_retry_max_seconds: 3600 } })
+    act(() => root.render(<SaveHarness />))
+    await act(async () => {})
+
+    const cfg = (key: string): Record<string, ProviderConfig> => ({
+      anthropic: { api_key: key, base_url: '', models: ['m'], section: 'anthropic', tls_fingerprint: '' },
+    })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mocks.updateLLMConfig.mockImplementationOnce(() => gate)
+
+    act(() => {
+      void saveResult.saveFullConfig('m', cfg('older'), {})
+    })
+    act(() => {
+      void saveResult.saveFullConfig('m', cfg('newer'), {})
+    })
+    // While the first save is in flight the second is chained behind it:
+    // no second RPC may be issued yet.
+    expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.updateLLMConfig.mock.calls[0]![0].anthropic!.anthropic!.api_key).toBe('older')
+
+    await act(async () => {
+      release()
+      await gate
+    })
+    expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(2)
+    expect(mocks.updateLLMConfig.mock.calls[1]![0].anthropic!.anthropic!.api_key).toBe('newer')
+  })
+})
+
+describe('useLLMConfigSave unmount-flush failure reporting', () => {
+  it('reports a failed unmount flush through onSaveError', async () => {
+    const hostErrors: string[] = []
+    let saveResult2!: ReturnType<typeof useLLMConfigSave>
+    function HostHarness() {
+      saveResult2 = useLLMConfigSave(undefined, (message) => {
+        hostErrors.push(message)
+      })
+      return null
+    }
+
+    act(() => root.render(<HostHarness />))
+    await act(async () => {})
+    mocks.updateLLMConfig.mockRejectedValue(new Error('unmount flush rejected'))
+    act(() => {
+      void saveResult2.saveFullConfig('m', {
+        anthropic: { api_key: 'x', base_url: '', models: ['m'], section: 'anthropic', tls_fingerprint: '' },
+      }, {})
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    // The choke point surfaces the initial rejection.
+    expect(hostErrors).toContain('unmount flush rejected')
+
+    // Unmount (render nothing): the cleanup flush retries the retained
+    // snapshot, the retry rejects, and the host channel reports it again —
+    // this is the tab-switch loss-prevention surface.
+    act(() => {
+      root.render(null)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(hostErrors.filter((m) => m === 'unmount flush rejected').length).toBeGreaterThanOrEqual(2)
+  })
+})
+
+describe('useLLMConfigSave beginDiscard', () => {
+  let discardResult!: ReturnType<typeof useLLMConfigSave>
+  function DiscardHarness() {
+    discardResult = useLLMConfigSave()
+    return null
+  }
+
+  it('drops the queued snapshot and disables the unmount flush after a discard', async () => {
+    act(() => root.render(<DiscardHarness />))
+    await act(async () => {})
+    mocks.updateLLMConfig.mockRejectedValue(new Error('must never fire'))
+
+    // Queue a debounced save (300 ms window), then the host's explicit
+    // discard lands: neither the debounce fire nor the unmount flush may
+    // persist anything — the dialog's exit-animation window must not
+    // re-persist the change the user just discarded.
+    act(() => {
+      discardResult.debouncedSave('m', {
+        anthropic: { api_key: 'x', base_url: '', models: ['m'], section: 'anthropic', tls_fingerprint: '' },
+      }, {})
+    })
+    act(() => {
+      discardResult.beginDiscard()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400)
+    })
+    act(() => {
+      root.render(null)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(mocks.updateLLMConfig).not.toHaveBeenCalled()
+  })
+})
+
+// The host onSettingsSaved chain: a successful save must reach the host
+// callback (SettingsModal refreshes the shared config-warning banner and
+// resets the defensive close block there). Pins useLLMConfig.ts:212 —
+// deleting that call must fail these tests, not pass silently.
+describe('useLLMConfig onSettingsSaved chain', () => {
+  const loadableConfig = {
+    loaded: true,
+    llm: {
+      auto_retry_max_seconds: 3600,
+      default_model: 'claude-3-opus',
+      anthropic: { anthropic: { api_key: '', models: ['claude-3-opus'] } },
+    },
+  }
+
+  it('notifies the host once after a successful debounced save', async () => {
+    const onSettingsSaved = vi.fn()
+    hookArgs = [onSettingsSaved]
+    mocks.getConfig.mockResolvedValue(loadableConfig)
+    act(() => root.render(<HookHarness />))
+    await flush()
+    expect(onSettingsSaved).not.toHaveBeenCalled()
+
+    act(() => {
+      result.updateProviderConfig('anthropic', { api_key: 'sk-chain' })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
+    expect(onSettingsSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it('notifies the host through the unmount flush after close', async () => {
+    const onSettingsSaved = vi.fn()
+    hookArgs = [onSettingsSaved]
+    mocks.getConfig.mockResolvedValue(loadableConfig)
+    act(() => root.render(<HookHarness />))
+    await flush()
+
+    // Queue the debounced save and close before it fires: the dialog's
+    // unmount flush persists the draft, and the host must still learn the
+    // save succeeded (its channel outlives the child).
+    act(() => {
+      result.updateProviderConfig('anthropic', { api_key: 'sk-flush' })
+    })
+    act(() => {
+      root.render(null)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
+    expect(onSettingsSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it('a discarded queue never reaches the host saved callback', async () => {
+    const onSaved = vi.fn()
+    let saveHookResult!: ReturnType<typeof useLLMConfigSave>
+    function SaveArgsHarness() {
+      saveHookResult = useLLMConfigSave(onSaved)
+      return null
+    }
+    act(() => root.render(<SaveArgsHarness />))
+    await act(async () => {})
+
+    act(() => {
+      saveHookResult.debouncedSave('m', {
+        anthropic: { api_key: 'x', base_url: '', models: ['m'], section: 'anthropic', tls_fingerprint: '' },
+      }, {})
+    })
+    act(() => {
+      saveHookResult.beginDiscard()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400)
+    })
+    act(() => {
+      root.render(null)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(mocks.updateLLMConfig).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
   })
 })

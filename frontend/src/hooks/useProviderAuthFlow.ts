@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { logger } from '@/lib/logger'
-import type { SubscriptionAuthStatusResponse } from '@/types/models'
+import { subscriptionAuthEventTargets } from '@/types/events'
 import type { SubscriptionAuthEventData } from '@/types/events'
+import type { SubscriptionAuthStatusResponse } from '@/types/models'
 
 export interface ProviderAuthFlowApi {
   displayName: string
+  /** The typed instance (config llm.chatgpt / llm.kimi map key) this flow
+   *  is bound to: every status/sign-in RPC addresses it, and auth-state
+   *  events of OTHER instances are ignored. */
+  instance: string
   getStatus: () => Promise<SubscriptionAuthStatusResponse>
   startSignIn: () => Promise<unknown>
   beforeSignIn?: () => Promise<void>
@@ -14,7 +19,14 @@ export interface ProviderAuthFlowApi {
 }
 
 /** Shared subscription sign-in state. Status reads are epoch-guarded so a
- * slow earlier snapshot cannot overwrite a newer flow transition. */
+ * slow earlier snapshot cannot overwrite a newer flow transition.
+ *
+ * Per-instance contract: the flow state (status / signInBusy / authError)
+ * belongs to `api.instance` and is NOT reset when the instance prop changes —
+ * every consumer must key its per-instance component by instance name (the
+ * accordions do), so an instance switch remounts the hook and resets the
+ * state. A consumer that re-renders with a different instance without
+ * remounting would render the previous instance's posture on the new one. */
 export function useProviderAuthFlow(api: ProviderAuthFlowApi) {
   const [status, setStatus] = useState<SubscriptionAuthStatusResponse | null>(null)
   const [signInBusy, setSignInBusy] = useState(false)
@@ -40,6 +52,9 @@ export function useProviderAuthFlow(api: ProviderAuthFlowApi) {
 
   useEffect(() => {
     return api.onState((data) => {
+      // Another instance's transition must not flip THIS panel's UI: two
+      // ChatGPT (or Kimi) subscriptions can sign in and out independently.
+      if (!subscriptionAuthEventTargets(data, api.instance)) return
       switch (data.state) {
         case 'pending':
           setSignInBusy(true)

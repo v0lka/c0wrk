@@ -64,6 +64,10 @@ export function decomposeCompositeModelId(
 export interface ModelRef {
   name: string
   provider: string
+  /** Optional display label for picker grouping (the typed instance's bare
+   *  name). Feeds that know the provider family (typed instance vs compatible
+   *  config key) supply it; the picker falls back to the raw provider key. */
+  providerLabel?: string
 }
 
 /**

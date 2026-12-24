@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { subscriptionAuthEventTargets } from '@/types/events'
 import type { SubscriptionAuthEventData } from '@/types/events'
 import type {
   SubscriptionAuthStatusResponse,
@@ -22,6 +23,10 @@ export interface SubscriptionModelListState {
 
 export interface SubscriptionModelPresetApi {
   displayName: string
+  /** The typed instance (config llm.chatgpt / llm.kimi map key) this list
+   *  serves: preset/fetch/status RPCs address it and auth-state events of
+   *  other instances are ignored. */
+  instance: string
   getPreset: () => Promise<SubscriptionModelPresetResponse>
   fetchModels: () => Promise<SubscriptionModelPresetResponse>
   getStatus: () => Promise<SubscriptionAuthStatusResponse>
@@ -29,17 +34,27 @@ export interface SubscriptionModelPresetApi {
 }
 
 /** Live subscription catalog with the offline fallback required by
- * specs/domains/llm-providers.md. */
+ * specs/domains/llm-providers.md. `beforeLiveFetch` (when given) is awaited
+ * before the scope-triggered and manual live fetches — e.g. flushPendingSave,
+ * so a region change reaches the backend before its catalog is fetched; a
+ * rejected callback skips the fetch and keeps the current list. */
 export function useSubscriptionModelPreset(
   enabled: boolean,
   api: SubscriptionModelPresetApi,
   scope = '',
+  beforeLiveFetch?: () => Promise<void>,
 ): SubscriptionModelListState {
   const [preset, setPreset] = useState<SubscriptionModelPresetEntry[]>([])
   const [live, setLive] = useState<SubscriptionModelPresetEntry[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fetchSeq = useRef(0)
+  // Read through a ref (synced by an effect declared before the list effect)
+  // so a changing callback identity never re-runs the list effect.
+  const beforeLiveFetchRef = useRef(beforeLiveFetch)
+  useEffect(() => {
+    beforeLiveFetchRef.current = beforeLiveFetch
+  }, [beforeLiveFetch])
 
   const runLiveFetch = useCallback(async () => {
     const seq = ++fetchSeq.current
@@ -64,6 +79,29 @@ export function useSubscriptionModelPreset(
       if (seq === fetchSeq.current) setLoading(false)
     }
   }, [api])
+
+  // A scope change (Kimi region flip) must not fetch against the previously
+  // persisted region: the full-form save carrying the new region is debounced,
+  // so complete it first. A failed flush keeps the pending save retryable and
+  // skips the fetch — the current list still matches what the backend has
+  // accepted, and the save failure surfaces through the config save path.
+  // A flush the default-validity gate cancelled resolves 'held': the fetch
+  // skips the same way (the draft's region is not persistable until a valid
+  // default exists), leaving the stale list instead of fetching against it.
+  const flushThenFetch = useCallback(
+    (prepare: () => Promise<void>, gate?: () => boolean) => {
+      void prepare()
+        .then(() => {
+          if (gate && !gate()) return
+          void runLiveFetch()
+        })
+        .catch((err) => {
+          if (gate && !gate()) return
+          logger.warn(`${api.displayName} live model list skipped: the pending config save did not complete:`, err)
+        })
+    },
+    [api.displayName, runLiveFetch],
+  )
 
   useEffect(() => {
     const effectSeq = ++fetchSeq.current
@@ -94,6 +132,11 @@ export function useSubscriptionModelPreset(
           setLive(null)
           return
         }
+        const prepare = beforeLiveFetchRef.current
+        if (prepare) {
+          flushThenFetch(prepare, () => !cancelled && effectSeq === fetchSeq.current)
+          return
+        }
         void runLiveFetch()
       })
       .catch((err) => {
@@ -103,12 +146,16 @@ export function useSubscriptionModelPreset(
     return () => {
       cancelled = true
     }
-  }, [enabled, api, scope, runLiveFetch])
+  }, [enabled, api, scope, runLiveFetch, flushThenFetch])
 
   useEffect(() => {
     if (!enabled) return
     return api.onState((data) => {
+      // Another instance's sign-in success must not re-fetch THIS list.
+      if (!subscriptionAuthEventTargets(data, api.instance)) return
       if (data.state === 'success') {
+        // No flush here: the sign-in flow completed the pending save before
+        // the browser opened, so the backend already carries the draft.
         void runLiveFetch()
         return
       }
@@ -122,8 +169,13 @@ export function useSubscriptionModelPreset(
   }, [enabled, api, runLiveFetch])
 
   const refresh = useCallback(() => {
+    const prepare = beforeLiveFetchRef.current
+    if (prepare) {
+      flushThenFetch(prepare)
+      return
+    }
     void runLiveFetch()
-  }, [runLiveFetch])
+  }, [runLiveFetch, flushThenFetch])
 
   const models = live ?? preset
   return { models, source: live ? 'subscription' : 'preset', loading, error, refresh }

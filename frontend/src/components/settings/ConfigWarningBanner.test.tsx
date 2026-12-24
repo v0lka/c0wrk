@@ -32,11 +32,11 @@ function makeConfigResponse(errors: string[], llm: ConfigResponse['llm']): Confi
 function makeLLM(anthropicModels: string[]): ConfigResponse['llm'] {
   return {
     default_model: '',
-    anthropic: { api_key: '', models: anthropicModels },
+    anthropic: { anthropic: { api_key: '', models: anthropicModels } },
     openai_compatible: {},
     anthropic_compatible: {},
-    chatgpt: { api_key: '', models: [] },
-    kimi: { api_key: '', models: [] },
+    chatgpt: { chatgpt: { api_key: '', models: [] } },
+    kimi: { kimi: { api_key: '', models: [] } },
     all_models: [],
     models_ready: false,
     auto_retry_max_seconds: 300,

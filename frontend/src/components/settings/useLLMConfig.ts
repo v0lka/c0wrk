@@ -1,45 +1,47 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { getConfig } from '@/api/config'
 import { normalizeChatGPTAuthMode, normalizeKimiAuthRegion } from '@/api/auth'
 import { logger } from '@/lib/logger'
 import { useProxyDraftStore, isProxyEffective } from '@/stores/proxyDraftStore'
-import { FIXED_PROVIDERS, type CompatibleType } from '@/lib/llm-providers'
+import {
+  FIXED_PROVIDERS,
+  PROVIDER_SECTIONS,
+  instanceNamesOfSection,
+  type ProviderConfig,
+  type ProviderSection,
+} from '@/lib/llm-providers'
 import { compositeModelId, isCompositeModelId, decomposeCompositeModelId } from '@/lib/modelId'
-import type { ChatGPTAuthMode, ConfigProviderFull } from '@/types/models'
+import type { FixedProviderKey } from '@/lib/llm-providers'
+import type { ConfigProviderFull } from '@/types/models'
 import { useLLMConfigSave } from './useLLMConfigSave'
 
-export interface ProviderConfig {
-    api_key: string
-    base_url: string
-    models: string[]
-    /**
-     * Transport type for compatible (named, custom-endpoint) providers.
-     * Fixed providers (anthropic, chatgpt, kimi) leave this undefined; it is only
-     * meaningful for compatible providers and drives which backend map
-     * (openai_compatible vs anthropic_compatible) they are saved under.
-     */
-    type?: CompatibleType
-    /** Per-provider TLS pin (ADR-054): '' = standard CA verification
-     *  (override off), non-empty = only the pinned key is accepted. */
-    tls_fingerprint: string
-    /** Session-layer resend interval: undefined keeps persisted; 0 disables. */
-    auto_retry_seconds?: number
-    /**
-     * How a ChatGPT or Kimi provider authenticates ('api_key' | 'oauth').
-     * Loaded subscription-capable entries carry a concrete mode; undefined
-     * keeps the persisted mode through the backend pointer sentinel.
-     */
-    auth_mode?: ChatGPTAuthMode
-    auth_region?: 'global' | 'mainland_cn'
-}
+export type { ProviderConfig } from '@/lib/llm-providers'
 
-const defaultProviderConfigs: Record<string, ProviderConfig> = Object.fromEntries(
-    FIXED_PROVIDERS.map((p) => [p, { api_key: '', base_url: '', models: [], tls_fingerprint: '' }]),
-)
+/** Per-section instance names derived from the flat draft map. */
+export type ProviderGroups = Record<ProviderSection, string[]>
+
+/** The three typed families, in the backend's enumeration order. */
+const TYPED_FAMILIES: readonly FixedProviderKey[] = FIXED_PROVIDERS
 
 interface UseLLMConfigResult {
     defaultModel: string
     providerConfigs: Record<string, ProviderConfig>
+    /** The last failed save's backend message (e.g. the shadowed-record
+     *  remedy), surfaced by LLMSettings; null after a successful save. */
+    saveError: string | null
+    /** Cancels the retained/queued save snapshot and any debounce timer —
+     *  the host's explicit-discard close uses it so the unmount flush
+     *  cannot re-persist a change the user discarded. `heldByDefaultGate`
+     *  marks the cancel as the default-validity gate's doing: the next
+     *  flushPendingSave then reports 'held' instead of a silent
+     *  'nothing'. */
+    cancelDebouncedSave: (heldByDefaultGate?: boolean) => void
+    /** Marks the LLM save state discarded by the host's explicit-discard
+     *  close: cancels the queued/retained snapshot AND makes every later
+     *  debouncedSave/flushPendingSave call a no-op, so an edit committing
+     *  inside the dialog's exit-animation window cannot re-persist the
+     *  discarded change. */
+    beginDiscard: () => void
     /** Server-published inclusive upper bound for auto_retry_seconds
      *  (ADR-065). REQUIRED from the GetConfig payload: the backend always
      *  serializes it (no omitempty) and frontend/backend ship in one
@@ -59,17 +61,13 @@ interface UseLLMConfigResult {
      *  call falls back to the session default. Persists through the same
      *  debounced full-form save as every other LLM field. */
     setServiceModel: (key: string, model: string | null) => void
-    /** Names of providers loaded from the openai_compatible map (non-fixed
-     *  providers) that the settings dialog may EDIT. Every entry of that map
-     *  is operator-owned and renders an accordion — the key `embedded` is no
-     *  longer reserved (ADR-163), a provider under it is an ordinary
-     *  compatible provider. Drives the accordion list and the
-     *  add-provider uniqueness check. */
-    openaiCompatibleProviderNames: Set<string>
-    /** Names of providers loaded from the anthropic_compatible map. */
-    anthropicCompatibleProviderNames: Set<string>
+    /** Instance names per config section, derived from the flat draft map
+     *  (single source of truth — no parallel name bookkeeping). Sorted per
+     *  section; drives the settings groups and the add-provider uniqueness
+     *  check over the flat namespace of ALL instances. */
+    providerGroups: ProviderGroups
     isLoading: boolean
-    flushPendingSave: () => Promise<void>
+    flushPendingSave: () => Promise<'flushed' | 'nothing' | 'held'>
     setDefaultModel: (model: string) => void
     updateProviderConfig: (provider: string, updates: Partial<ProviderConfig>) => void
     toggleModel: (provider: string, model: string) => void
@@ -77,12 +75,13 @@ interface UseLLMConfigResult {
     deleteProvider: (name: string) => void
 }
 
-function toProviderConfig(p: ConfigProviderFull, type: CompatibleType | undefined, providerName: string): ProviderConfig {
+function toProviderConfig(p: ConfigProviderFull, section: ProviderSection): ProviderConfig {
+    const isSubscriptionCapable = section === 'chatgpt' || section === 'kimi'
     return {
         api_key: p.api_key,
         base_url: p.base_url ?? '',
         models: Array.isArray(p.models) ? [...p.models] : [],
-        type,
+        section,
         tls_fingerprint: p.tls_fingerprint ?? '',
         // Passed through VERBATIM (undefined stays undefined): a disabled or
         // absent interval must not become an explicit 0 in the draft, or every
@@ -90,10 +89,12 @@ function toProviderConfig(p: ConfigProviderFull, type: CompatibleType | undefine
         // undefined draft omits the key from the save payload, which the
         // backend pointer sentinel treats as "keep the persisted value".
         auto_retry_seconds: p.auto_retry_seconds,
-        // ChatGPT and Kimi carry auth modes; undefined for other providers
-        // means "not applicable" and the save payload omits the key.
-        auth_mode: p.auth_mode !== undefined ? normalizeChatGPTAuthMode(p.auth_mode) : undefined,
-        auth_region: providerName === 'kimi' ? normalizeKimiAuthRegion(p.auth_region) : undefined,
+        // ChatGPT and Kimi instances carry auth modes; undefined for other
+        // sections means "not applicable" and the save payload omits the key.
+        auth_mode: isSubscriptionCapable && p.auth_mode !== undefined
+            ? normalizeChatGPTAuthMode(p.auth_mode)
+            : undefined,
+        auth_region: section === 'kimi' ? normalizeKimiAuthRegion(p.auth_region) : undefined,
     }
 }
 
@@ -105,11 +106,12 @@ function toProviderConfig(p: ConfigProviderFull, type: CompatibleType | undefine
  *
  * - Already composite ("provider/name"): returned unchanged.
  * - Bare model name: resolved to the first provider that exposes it. The
- *   `configs` object is built by {@link loadConfig} with fixed providers
- *   (anthropic, chatgpt) inserted first, then compatible providers whose JSON
- *   keys are alphabetically sorted by the backend — so `Object.entries`
- *   iteration order mirrors the backend's `allProviderEntries` order, and the
- *   first match wins just like `config.LLMConfig.ResolveDefaultModelProvider`.
+ *   `configs` object is built by {@link useLLMConfig}'s load in the backend's
+ *   `allProviderEntries` order — typed families (anthropic, chatgpt, kimi,
+ *   instance names sorted within each) first, then the compatible maps whose
+ *   JSON keys arrive alphabetically sorted — so `Object.entries` iteration
+ *   order mirrors the backend, and the first match wins just like
+ *   `config.LLMConfig.ResolveDefaultModelProvider`.
  * - Stale bare name not enabled in any provider: returned unchanged so the
  *   dropdown shows its placeholder and no badge is rendered.
  */
@@ -150,17 +152,31 @@ export function defaultModelIsValid(
 }
 
 /**
- * Manages LLM config state: loading, default model, per-provider config, and model toggling.
- * Persistence is delegated to useLLMConfigSave (fixes #1, #7, #8).
+ * Manages LLM config state: loading, default model, per-instance config, and
+ * model toggling. Every provider section is a name→instance map; the draft
+ * is one flat map keyed by the globally unique instance name, each entry
+ * carrying its section discriminator. Persistence is delegated to
+ * useLLMConfigSave.
  */
-export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?: (model: string) => void): UseLLMConfigResult {
+export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?: (model: string) => void, onSaveErrorChange?: (message: string | null) => void): UseLLMConfigResult {
     const [defaultModel, setDefaultModelState] = useState('')
     const [providerConfigs, setProviderConfigs] = useState<Record<string, ProviderConfig>>({})
     const [autoRetryMaxSeconds, setAutoRetryMaxSeconds] = useState<number | undefined>(undefined)
-    const [openaiCompatibleProviderNames, setOpenaiCompatibleProviderNames] = useState<Set<string>>(new Set())
-    const [anthropicCompatibleProviderNames, setAnthropicCompatibleProviderNames] = useState<Set<string>>(new Set())
     const [serviceModels, setServiceModelState] = useState<Record<string, string>>({})
     const [isLoading, setIsLoading] = useState(true)
+    const [saveError, setSaveError] = useState<string | null>(null)
+
+    // Instance names per section, derived from the flat draft map — no
+    // parallel per-section bookkeeping to keep in sync across mutations.
+    const providerGroups = useMemo<ProviderGroups>(() => {
+        const groups = Object.fromEntries(
+            PROVIDER_SECTIONS.map((s) => [s, [] as string[]]),
+        ) as ProviderGroups
+        for (const section of PROVIDER_SECTIONS) {
+            groups[section] = instanceNamesOfSection(providerConfigs, section)
+        }
+        return groups
+    }, [providerConfigs])
 
     // The per-provider pin gate lives in proxyDraftStore and is read by
     // ProviderConfigForm directly (per host, ADR-054). This hook only SEEDS
@@ -186,14 +202,37 @@ export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?
     const onDefaultModelChangeRef = useRef(onDefaultModelChange)
     onDefaultModelChangeRef.current = onDefaultModelChange
 
-    const { saveFullConfig, debouncedSave, cancelDebouncedSave, flushPendingSave, buildSafeUpdates } = useLLMConfigSave(onSettingsSaved)
+    const onSettingsSavedRef = useRef(onSettingsSaved)
+    onSettingsSavedRef.current = onSettingsSaved
+    const onSaveErrorChangeRef = useRef(onSaveErrorChange)
+    onSaveErrorChangeRef.current = onSaveErrorChange
+    // A successful save clears the surfaced save error and notifies the host
+    // (banner refresh + defensive close-block reset live there); a failed one
+    // sets it (the LLM tab renders it — save rejections must not be invisible).
+    const handleSettingsSaved = useCallback(() => {
+        setSaveError(null)
+        onSaveErrorChangeRef.current?.(null)
+        onSettingsSavedRef.current?.()
+    }, [])
+    // Single save-error choke point: the LLM tab renders the message and the
+    // host's close gate consumes it. Also delivered through onSaveError on
+    // unmount, where this hook's local state is dead but the host outlives
+    // the child.
+    const handleSaveError = useCallback((message: string) => {
+        setSaveError(message)
+        onSaveErrorChangeRef.current?.(message)
+    }, [])
+    const { saveFullConfig, debouncedSave, cancelDebouncedSave, beginDiscard, flushPendingSave, buildSafeUpdates } = useLLMConfigSave(handleSettingsSaved, handleSaveError)
 
     const persistWhenDefaultIsValid = useCallback((model: string, configs: Record<string, ProviderConfig>, pins: Record<string, string> = serviceModelsRef.current) => {
         if (!defaultModelIsValid(model, configs)) {
             // Keep the edited provider list locally until the user selects an
             // enabled replacement default. This also cancels a timer queued
-            // before the default was removed, preventing an invalid RPC.
-            cancelDebouncedSave()
+            // before the default was removed, preventing an invalid RPC —
+            // and marks the cancel as the default gate's doing, so the auth
+            // seams' flushPendingSave reports 'held' instead of silently
+            // proceeding against the stale persisted config.
+            cancelDebouncedSave(true)
             return
         }
         debouncedSave(model, configs, pins)
@@ -217,11 +256,20 @@ export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?
         // save — silently reverting the structural change (a deleted provider
         // resurrected / a just-added provider erased) on the backend while the
         // UI still shows the new state. The immediate save carries the fresh
-        // configs, so dropping the timer loses nothing.
-        cancelDebouncedSave()
-        if (!defaultModelIsValid(model, configs)) {
+        // configs, so dropping the timer loses nothing. The cancel is marked
+        // gate-held exactly when this save is DECLINED (invalid default): the
+        // draft is then unpersistable, so the auth seams' next flush must
+        // report 'held' and refuse instead of silently proceeding against the
+        // stale persisted config — and a valid structural save clears any
+        // stale held flag from a previous gate cancel.
+        const valid = defaultModelIsValid(model, configs)
+        cancelDebouncedSave(!valid)
+        if (!valid) {
             return
         }
+        // Fire-and-forget structural save: saveFullConfig's error choke
+        // point already surfaces the rejection (e.g. the shadowed-record
+        // remedy); this catch only swallows the rethrown error.
         void saveFullConfig(model, configs, pins).catch(() => undefined)
     }, [cancelDebouncedSave, saveFullConfig])
 
@@ -250,38 +298,33 @@ export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?
                 setAutoRetryMaxSeconds(llm.auto_retry_max_seconds)
                 const rawDefault = llm.default_model || ''
                 const configs: Record<string, ProviderConfig> = {}
-                const openaiNames = new Set<string>()
-                const anthropicNames = new Set<string>()
 
-                const ocProviders = llm.openai_compatible
-                const acProviders = llm.anthropic_compatible
-                const hasLegacyKimi = Boolean(
-                    (ocProviders && 'kimi' in ocProviders) || (acProviders && 'kimi' in acProviders),
-                )
-
-                // A legacy compatible Kimi keeps its original insertion position
-                // and bare-default precedence; the fixed entry stays hidden.
-                for (const p of FIXED_PROVIDERS) {
-                    if (p === 'kimi' && hasLegacyKimi) continue
-                    const cfg = llm[p]
-                    if (cfg) {
-                        configs[p] = toProviderConfig(cfg, undefined, p)
+                // Mirror the backend's allProviderEntries enumeration order:
+                // the typed families first (anthropic, chatgpt, kimi —
+                // instance names sorted within each), then the compatible
+                // maps. A compatible entry whose name a typed instance
+                // already owns is SHADOWED (typed beats compatible): it stays
+                // in the YAML but is hidden from the draft, exactly like the
+                // backend hides it from every provider enumeration — the
+                // live conflict surfaces as a config_errors warning in the
+                // Settings header banner.
+                for (const family of TYPED_FAMILIES) {
+                    const instances = llm[family]
+                    if (!instances || typeof instances !== 'object') continue
+                    for (const name of Object.keys(instances).sort()) {
+                        const cfg = instances[name]
+                        if (!cfg) continue
+                        configs[name] = toProviderConfig(cfg, family)
                     }
                 }
-
-                // Load openai_compatible providers from the map.
-                if (ocProviders && typeof ocProviders === 'object') {
-                    for (const [name, cfg] of Object.entries(ocProviders)) {
-                        configs[name] = toProviderConfig(cfg, 'openai', name)
-                        openaiNames.add(name)
-                    }
-                }
-
-                // Load anthropic_compatible providers from the map.
-                if (acProviders && typeof acProviders === 'object') {
-                    for (const [name, cfg] of Object.entries(acProviders)) {
-                        configs[name] = toProviderConfig(cfg, 'anthropic', name)
-                        anthropicNames.add(name)
+                for (const mapKey of ['openai_compatible', 'anthropic_compatible'] as const) {
+                    const providers = llm[mapKey]
+                    if (!providers || typeof providers !== 'object') continue
+                    for (const name of Object.keys(providers).sort()) {
+                        if (name in configs) continue // shadowed by a typed instance
+                        const cfg = providers[name]
+                        if (!cfg) continue
+                        configs[name] = toProviderConfig(cfg, mapKey)
                     }
                 }
 
@@ -295,17 +338,13 @@ export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?
                 const effective = defaultModelIsValid(normalized, configs) ? normalized : ''
                 setDefaultModelState(effective)
                 setProviderConfigs(configs)
-                setOpenaiCompatibleProviderNames(openaiNames)
-                setAnthropicCompatibleProviderNames(anthropicNames)
                 // The service-model pins ride the same payload (ADR-131);
                 // absence = no pins — the backend omits the empty section.
                 setServiceModelState(llm.service_models ? { ...llm.service_models } : {})
                 onDefaultModelChangeRef.current?.(effective)
             } else {
                 setDefaultModelState('')
-                setProviderConfigs({ ...defaultProviderConfigs })
-                setOpenaiCompatibleProviderNames(new Set())
-                setAnthropicCompatibleProviderNames(new Set())
+                setProviderConfigs({})
                 setServiceModelState({})
                 onDefaultModelChangeRef.current?.('')
             }
@@ -345,8 +384,8 @@ export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?
     const toggleModel = useCallback((provider: string, model: string) => {
         // Compute next state outside the setState updater so side effects are
         // not invoked during render (React may run a state updater more than
-        // once, notably StrictMode in dev, which would otherwise duplicate the
-        // save RPC and the parent default-model notification).
+        // once, notably StrictMode in dev, which would otherwise duplicate
+        // the save RPC and the parent default-model notification).
         const prev = configsRef.current
         const existing = prev[provider]
         if (!existing) return
@@ -387,20 +426,13 @@ export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?
         // debounce is cancelled on unmount, and the settings dialog closes /
         // switches tabs right after this action.
         persistImmediatelyWhenDefaultIsValid(defaultModel, next)
-        // Track the compatible provider under the correct transport set so it
-        // is saved to the right backend map (openai_compatible vs anthropic_compatible).
-        if (config.type === 'anthropic') {
-            setAnthropicCompatibleProviderNames((prev) => new Set(prev).add(name))
-        } else {
-            setOpenaiCompatibleProviderNames((prev) => new Set(prev).add(name))
-        }
     }, [defaultModel, persistImmediatelyWhenDefaultIsValid])
 
     const deleteProvider = useCallback((name: string) => {
         // Compute next state outside the setState updater so persistence and
         // parent default-model notification are not invoked during render
-        // (React may run a state updater more than once, notably StrictMode in
-        // dev, which would otherwise duplicate the save RPC).
+        // (React may run a state updater more than once, notably StrictMode
+        // in dev, which would otherwise duplicate the save RPC).
         const next = { ...configsRef.current }
         delete next[name]
         // If the deleted provider owned the default, clear it so the
@@ -415,19 +447,10 @@ export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?
         }
         // Structural change — persist immediately (not debounced): the
         // debounce is cancelled on unmount, and the settings dialog closes /
-        // switches tabs right after this action. Deleting the LAST compatible
-        // provider relies on the explicit empty-map semantics in the request.
+        // switches tabs right after this action. Deleting the LAST instance
+        // of any section relies on the explicit empty-map semantics in the
+        // request (a present empty map replaces the section wholesale).
         persistImmediatelyWhenDefaultIsValid(effectiveDefault, next)
-        setOpenaiCompatibleProviderNames((prev) => {
-            const next = new Set(prev)
-            next.delete(name)
-            return next
-        })
-        setAnthropicCompatibleProviderNames((prev) => {
-            const next = new Set(prev)
-            next.delete(name)
-            return next
-        })
     }, [defaultModel, persistImmediatelyWhenDefaultIsValid])
 
     const setServiceModel = useCallback((key: string, model: string | null) => {
@@ -451,10 +474,12 @@ export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?
         defaultModel,
         providerConfigs,
         autoRetryMaxSeconds,
-        openaiCompatibleProviderNames,
-        anthropicCompatibleProviderNames,
+        providerGroups,
         serviceModels,
         isLoading,
+        saveError,
+        cancelDebouncedSave,
+        beginDiscard,
         flushPendingSave,
         setDefaultModel,
         updateProviderConfig,

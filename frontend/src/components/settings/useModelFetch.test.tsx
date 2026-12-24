@@ -32,7 +32,7 @@ function makeConfig(over: Partial<ProviderConfig> = {}): ProviderConfig {
     api_key: 'key',
     base_url: 'https://llm.lan:8443/v1',
     models: ['qwen3'],
-    type: 'openai',
+    section: 'openai_compatible',
     tls_fingerprint: '',
     ...over,
   }
@@ -67,6 +67,28 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+})
+
+describe('useModelFetch credential gate', () => {
+  it('treats a compatible provider as fetchable WITHOUT an API key (the add form promises optional for local servers)', async () => {
+    await render(makeConfig({ api_key: '', base_url: 'http://localhost:11434/v1' }))
+    expect(result.hasRequiredCredentials).toBe(true)
+  })
+
+  it('still requires the base URL for a compatible provider', async () => {
+    await render(makeConfig({ api_key: 'key', base_url: '' }))
+    expect(result.hasRequiredCredentials).toBe(false)
+  })
+
+  it('requires an API key for a typed api_key-mode instance', async () => {
+    await render(makeConfig({ api_key: '', section: 'anthropic' }))
+    expect(result.hasRequiredCredentials).toBe(false)
+  })
+
+  it('does not require an API key for an oauth-mode subscription instance', async () => {
+    await render(makeConfig({ api_key: '', section: 'kimi', auth_mode: 'oauth' }))
+    expect(result.hasRequiredCredentials).toBe(true)
+  })
 })
 
 describe('useModelFetch TLS pin handling', () => {
@@ -156,12 +178,28 @@ describe('useModelFetch TLS pin handling', () => {
   })
 })
 
-describe('legacy Kimi credentials', () => {
-  for (const type of ['openai', 'anthropic'] as const) {
-    it(`requires a compatible base URL for ${type}`, async () => {
-      await render(makeConfig({ base_url: '', type }), 'kimi')
+describe('compatible credentials', () => {
+  for (const section of ['openai_compatible', 'anthropic_compatible'] as const) {
+    it(`requires a compatible base URL for ${section}`, async () => {
+      await render(makeConfig({ base_url: '', section }), 'kimi')
       expect(result.hasRequiredCredentials).toBe(false)
       expect(spies.listProviderModels).not.toHaveBeenCalled()
     })
   }
+
+  it('derives the transport from the compatible section and omits it for typed instances', async () => {
+    await render(makeConfig(), 'kimi')
+    await act(async () => { await result.handleApply() })
+    expect(spies.listProviderModels).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'kimi', type: 'openai' }),
+    )
+
+    await render(makeConfig({ base_url: '', section: 'chatgpt', tls_fingerprint: '' }), 'chatgpt')
+    await act(async () => { await result.handleApply() })
+    const typed = spies.listProviderModels.mock.calls[spies.listProviderModels.mock.calls.length - 1]![0]
+    expect(typed).toHaveProperty('provider', 'chatgpt')
+    // A typed instance derives its transport backend-side: the request
+    // carries no transport.
+    expect(typed.type).toBeUndefined()
+  })
 })

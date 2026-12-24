@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isAgentMetricsData, isMCPServersActivatedData, normalizeAgentMetricsData, isTaskCompleteData, isCompactionFinishedData, isPlanStepCompleteData, isPlanStepPausedData, isSubAgentPausedData, isSubAgentCompleteData, isGitConfigRiskData, isE2SStateData, isE2SSigma, isTaskFailedResumableData, isSessionTokensData, isMessageReceivedData, isOpenSettingsData } from './events'
+import { isAgentMetricsData, isMCPServersActivatedData, normalizeAgentMetricsData, isTaskCompleteData, isCompactionFinishedData, isPlanStepCompleteData, isPlanStepPausedData, isSubAgentPausedData, isSubAgentCompleteData, isGitConfigRiskData, isE2SStateData, isE2SSigma, isTaskFailedResumableData, isSessionTokensData, isMessageReceivedData, isOpenSettingsData, subscriptionAuthEventTargets } from './events'
 
 describe('isTaskFailedResumableData', () => {
     it('accepts a payload without auto_retry_at (timer not armed)', () => {
@@ -704,5 +704,21 @@ describe('isOpenSettingsData', () => {
         expect(isOpenSettingsData({ tab: null })).toBe(false)
         expect(isOpenSettingsData(null)).toBe(false)
         expect(isOpenSettingsData('about')).toBe(false)
+    })
+})
+
+describe('subscriptionAuthEventTargets', () => {
+    it('matches its own instance', () => {
+        expect(subscriptionAuthEventTargets({ state: 'success', instance: 'work' }, 'work')).toBe(true)
+    })
+
+    it('ignores another instance\u2019s transition (per-instance panels never cross-react)', () => {
+        expect(subscriptionAuthEventTargets({ state: 'success', instance: 'other' }, 'work')).toBe(false)
+        expect(subscriptionAuthEventTargets({ state: 'cancelled', instance: 'work' }, 'other')).toBe(false)
+    })
+
+    it('matches every consumer when the payload carries no instance (pre-multi-instance builds)', () => {
+        expect(subscriptionAuthEventTargets({ state: 'pending' }, 'work')).toBe(true)
+        expect(subscriptionAuthEventTargets({ state: 'pending' }, 'other')).toBe(true)
     })
 })

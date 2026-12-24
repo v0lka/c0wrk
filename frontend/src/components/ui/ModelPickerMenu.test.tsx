@@ -143,6 +143,27 @@ describe('ModelPickerMenu (Radix dropdown-menu)', () => {
     expect(menu().textContent).toContain('glm-5.3')
   })
 
+  // ADR-169: the provider key is now the instance name, so feeds that know
+  // the family carry a display label on the ModelRef ("ChatGPT (work)");
+  // entries without one fall back to the raw key.
+  it('prefers the entry providerLabel for group headers and keeps the key fallback', async () => {
+    renderMenu({
+      models: [
+        { name: 'gpt-6.3-astra', provider: 'chatgpt', providerLabel: 'ChatGPT' },
+        { name: 'gpt-6.2-sol', provider: 'work', providerLabel: 'ChatGPT (work)' },
+        { name: 'vendor-x', provider: 'openrouter' },
+      ],
+    })
+    await openMenu()
+
+    const groups = Array.from(menu().querySelectorAll('[role="group"]'))
+    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual([
+      'ChatGPT',
+      'ChatGPT (work)',
+      'openrouter',
+    ])
+  })
+
   it('marks the Default option as selected while value is null', async () => {
     renderMenu()
     await openMenu()

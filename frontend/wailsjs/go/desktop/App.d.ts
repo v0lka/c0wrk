@@ -33,11 +33,11 @@ export function AttachFileContent(arg1:string,arg2:string,arg3:string,arg4:Array
 
 export function AttachFiles(arg1:string,arg2:Array<string>):Promise<Array<session.AttachmentInfo>>;
 
-export function CancelChatGPTSignIn():Promise<void>;
+export function CancelChatGPTSignIn(arg1:string):Promise<void>;
 
 export function CancelGoal(arg1:string,arg2:string):Promise<backend.GoalDecisionResult>;
 
-export function CancelKimiSignIn():Promise<void>;
+export function CancelKimiSignIn(arg1:string):Promise<void>;
 
 export function CancelSessionCompaction(arg1:string):Promise<void>;
 
@@ -131,9 +131,9 @@ export function ExportSessionToFile(arg1:string,arg2:sessionexport.Options,arg3:
 
 export function Fetch(arg1:string,arg2:Array<string>):Promise<string>;
 
-export function FetchChatGPTModels():Promise<backend.ChatGPTModelPresetResponse>;
+export function FetchChatGPTModels(arg1:string):Promise<backend.ChatGPTModelPresetResponse>;
 
-export function FetchKimiModels():Promise<backend.KimiModelPresetResponse>;
+export function FetchKimiModels(arg1:string):Promise<backend.KimiModelPresetResponse>;
 
 export function FetchPaperOriginal(arg1:string,arg2:string):Promise<backend.PaperOriginalDTO>;
 
@@ -163,9 +163,9 @@ export function GetBuiltinModelNames():Promise<Array<string>>;
 
 export function GetCapabilityModes():Promise<backend.CapabilitiesInfo>;
 
-export function GetChatGPTAuthStatus():Promise<backend.ChatGPTAuthStatusResponse>;
+export function GetChatGPTAuthStatus(arg1:string):Promise<backend.ChatGPTAuthStatusResponse>;
 
-export function GetChatGPTModelPreset():Promise<backend.ChatGPTModelPresetResponse>;
+export function GetChatGPTModelPreset(arg1:string):Promise<backend.ChatGPTModelPresetResponse>;
 
 export function GetCommitDiff(arg1:string):Promise<Array<workspace.ReviewFileDiff>>;
 
@@ -201,7 +201,7 @@ export function GetHardenGitRepos():Promise<Array<string>>;
 
 export function GetIsGitRepo():Promise<boolean>;
 
-export function GetKimiAuthStatus():Promise<backend.KimiAuthStatusResponse>;
+export function GetKimiAuthStatus(arg1:string):Promise<backend.KimiAuthStatusResponse>;
 
 export function GetKimiModelPreset():Promise<backend.KimiModelPresetResponse>;
 
@@ -513,9 +513,9 @@ export function SetWebviewGpuWatchdog(arg1:desktop.webviewGpuWatchdog):Promise<v
 
 export function ShowTestNotification():Promise<void>;
 
-export function SignOutChatGPT():Promise<void>;
+export function SignOutChatGPT(arg1:string):Promise<void>;
 
-export function SignOutKimi():Promise<void>;
+export function SignOutKimi(arg1:string):Promise<void>;
 
 export function SkipVersion(arg1:string):Promise<void>;
 
@@ -523,9 +523,9 @@ export function StageAll():Promise<void>;
 
 export function StageFile(arg1:string):Promise<void>;
 
-export function StartChatGPTSignIn():Promise<backend.ChatGPTSignInResponse>;
+export function StartChatGPTSignIn(arg1:string):Promise<backend.ChatGPTSignInResponse>;
 
-export function StartKimiSignIn():Promise<backend.KimiSignInResponse>;
+export function StartKimiSignIn(arg1:string):Promise<backend.KimiSignInResponse>;
 
 export function StartTerminal(arg1:string):Promise<void>;
 

@@ -30,8 +30,8 @@ let container: HTMLDivElement
 let root: Root
 let current: SubscriptionModelListState
 
-function Harness({ enabled, region = 'global' }: { enabled: boolean; region?: 'global' | 'mainland_cn' }) {
-  current = useKimiModelPreset(enabled, region)
+function Harness({ enabled, region = 'global', beforeLiveFetch }: { enabled: boolean; region?: 'global' | 'mainland_cn'; beforeLiveFetch?: () => Promise<void> }) {
+  current = useKimiModelPreset(enabled, region, 'kimi', beforeLiveFetch)
   return null
 }
 
@@ -235,6 +235,108 @@ describe('useKimiModelPreset', () => {
     await act(async () => { await status?.value })
     expect(current.models.map((m) => m.name)).toEqual(['k3'])
     expect(current.source).toBe('preset')
+  })
+
+  it('completes the pending save before a region-change live refetch', async () => {
+    const preset = deferred<KimiModelPresetResponse>()
+    const live1 = deferred<KimiModelPresetResponse>()
+    const live2 = deferred<KimiModelPresetResponse>()
+    const flush = deferred<void>()
+    // Mount flush completes instantly; the region-change flush is gated.
+    const beforeLiveFetch = vi.fn(() => flush.promise)
+    beforeLiveFetch.mockResolvedValueOnce(undefined)
+    mocks.getKimiModelPreset.mockReturnValue(preset.promise)
+    mocks.getKimiAuthStatus.mockResolvedValue({ signed_in: true, mode: 'oauth', in_flight: false })
+    mocks.fetchKimiModels
+      .mockReturnValueOnce(live1.promise)
+      .mockReturnValueOnce(live2.promise)
+    act(() => root.render(<Harness enabled={true} region="global" beforeLiveFetch={beforeLiveFetch} />))
+    await settle(preset, { models: [{ name: 'k3' }] })
+    await settle(live1, { models: [{ name: 'k3.1-pro' }] })
+    expect(mocks.fetchKimiModels).toHaveBeenCalledTimes(1)
+    expect(beforeLiveFetch).toHaveBeenCalledTimes(1)
+
+    act(() => root.render(<Harness enabled={true} region="mainland_cn" beforeLiveFetch={beforeLiveFetch} />))
+    const status = mocks.getKimiAuthStatus.mock.results[mocks.getKimiAuthStatus.mock.results.length - 1]
+    await act(async () => { await status?.value })
+    // The debounced full-form save has not been flushed yet: the live fetch
+    // must not run against the previously persisted region.
+    expect(beforeLiveFetch).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchKimiModels).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      flush.resolve()
+      await flush.promise
+    })
+    await settle(live2, { models: [{ name: 'kimi-for-coding' }] })
+    expect(mocks.fetchKimiModels).toHaveBeenCalledTimes(2)
+    expect(current.models.map((m) => m.name)).toEqual(['kimi-for-coding'])
+    expect(current.source).toBe('subscription')
+    expect(current.error).toBeNull()
+  })
+
+  it('skips the region-change live refetch when the pending save flush fails', async () => {
+    const preset = deferred<KimiModelPresetResponse>()
+    const live1 = deferred<KimiModelPresetResponse>()
+    const flushFailure = new Error('save rejected')
+    // Mount flush completes; the region-change flush is the failing one.
+    const beforeLiveFetch = vi.fn(() => Promise.resolve())
+    beforeLiveFetch.mockResolvedValueOnce(undefined)
+    beforeLiveFetch.mockRejectedValueOnce(flushFailure)
+    mocks.getKimiModelPreset.mockReturnValue(preset.promise)
+    mocks.getKimiAuthStatus.mockResolvedValue({ signed_in: true, mode: 'oauth', in_flight: false })
+    mocks.fetchKimiModels.mockReturnValueOnce(live1.promise)
+    act(() => root.render(<Harness enabled={true} region="global" beforeLiveFetch={beforeLiveFetch} />))
+    await settle(preset, { models: [{ name: 'k3' }] })
+    await settle(live1, { models: [{ name: 'k3.1-pro' }] })
+    expect(mocks.fetchKimiModels).toHaveBeenCalledTimes(1)
+
+    act(() => root.render(<Harness enabled={true} region="mainland_cn" beforeLiveFetch={beforeLiveFetch} />))
+    const status = mocks.getKimiAuthStatus.mock.results[mocks.getKimiAuthStatus.mock.results.length - 1]
+    await act(async () => { await status?.value })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    // The failed flush keeps the pending save retryable; the skipped fetch
+    // leaves the reset list on the offline preset and names the cause once.
+    expect(mocks.fetchKimiModels).toHaveBeenCalledTimes(1)
+    expect(mocks.loggerWarn).toHaveBeenCalledWith('Kimi live model list skipped: the pending config save did not complete:', flushFailure)
+    expect(current.models.map((m) => m.name)).toEqual(['k3'])
+    expect(current.source).toBe('preset')
+    expect(current.error).toBeNull()
+  })
+
+  it('completes the pending save before a manual refresh', async () => {
+    const preset = deferred<KimiModelPresetResponse>()
+    const live1 = deferred<KimiModelPresetResponse>()
+    const live2 = deferred<KimiModelPresetResponse>()
+    const flush = deferred<void>()
+    // Mount flush completes instantly; the refresh flush is gated.
+    const beforeLiveFetch = vi.fn(() => flush.promise)
+    beforeLiveFetch.mockResolvedValueOnce(undefined)
+    mocks.getKimiModelPreset.mockReturnValue(preset.promise)
+    mocks.getKimiAuthStatus.mockResolvedValue({ signed_in: true, mode: 'oauth', in_flight: false })
+    mocks.fetchKimiModels
+      .mockReturnValueOnce(live1.promise)
+      .mockReturnValueOnce(live2.promise)
+    act(() => root.render(<Harness enabled={true} beforeLiveFetch={beforeLiveFetch} />))
+    await settle(preset, { models: [{ name: 'k3' }] })
+    await settle(live1, { models: [{ name: 'k3.1-pro' }] })
+    expect(mocks.fetchKimiModels).toHaveBeenCalledTimes(1)
+
+    act(() => current.refresh())
+    expect(beforeLiveFetch).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchKimiModels).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      flush.resolve()
+      await flush.promise
+    })
+    await settle(live2, { models: [{ name: 'kimi-for-coding' }] })
+    expect(mocks.fetchKimiModels).toHaveBeenCalledTimes(2)
+    expect(current.models.map((m) => m.name)).toEqual(['kimi-for-coding'])
   })
 
   it('ignores a delayed signed-in status after cancellation', async () => {
