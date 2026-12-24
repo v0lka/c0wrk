@@ -1,6 +1,5 @@
 {
   "backend/frontend_api_auth_test.go | sleep: time.Sleep(2 * time.Millisecond)": 1,
-  "backend/frontend_api_auth_test.go | sleep: time.Sleep(50 * time.Millisecond)": 1,
   "backend/frontend_api_config_test.go | negative-timeout: time.After(100 * time.Millisecond)": 1,
   "backend/frontend_api_config_test.go | sleep: time.Sleep(2 * time.Millisecond)": 1,
   "backend/frontend_api_config_test.go | sleep: time.Sleep(200 * time.Millisecond)": 1,
