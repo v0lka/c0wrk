@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import type { ProviderConfig } from '@/lib/llm-providers'
 
 const mocks = vi.hoisted(() => ({
   updateLLMConfig: vi.fn(),
@@ -122,7 +123,7 @@ describe('useLLMConfigSave flush status', () => {
     act(() => {
       root.render(<Harness />)
     })
-    const entry = { api_key: '', base_url: 'http://localhost:9/v1', models: ['m'], section: 'openai_compatible', tls_fingerprint: '' }
+    const entry: ProviderConfig = { api_key: '', base_url: 'http://localhost:9/v1', models: ['m'], section: 'openai_compatible', tls_fingerprint: '' }
 
     let first!: Promise<void>
     let second!: Promise<void>

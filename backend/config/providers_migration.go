@@ -141,9 +141,9 @@ func rewriteLegacyProviderSections(node *yaml.Node) ([]string, error) {
 // singleton fields, with the singleton's value shapes — api_key /
 // models / output_token_reserve / auto_retry_seconds hold scalars or
 // sequences (a mapping there is a map-form instance record instead), and
-// auth holds either a mapping over the auth keys or is itself treated as
-// an instance name (a degenerate map-form instance). An empty section is
-// map-form (an empty instance set), not a legacy singleton.
+// auth holds either a mapping whose mode/region values are scalars or is
+// itself treated as an instance name (a degenerate map-form instance). An
+// empty section is map-form (an empty instance set), not a legacy singleton.
 func isLegacyProviderSection(node *yaml.Node) bool {
 	if node == nil || node.Kind != yaml.MappingNode || len(node.Content) < 2 {
 		return false
@@ -156,6 +156,13 @@ func isLegacyProviderSection(node *yaml.Node) bool {
 		if keyNode.Value == "auth" && valueNode.Kind == yaml.MappingNode {
 			for j := 0; j+1 < len(valueNode.Content); j += 2 {
 				if !legacyProviderAuthKeys[valueNode.Content[j].Value] {
+					return false
+				}
+				// The singleton auth values are scalars; a mapping or
+				// sequence under a known key is a map-form record, not the
+				// singleton shape — wrapping it would make the load error
+				// describe a doubled section absent from the document.
+				if valueNode.Content[j+1].Kind != yaml.ScalarNode {
 					return false
 				}
 			}

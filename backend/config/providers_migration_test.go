@@ -680,6 +680,38 @@ func TestMigrateLegacyProviders_AmbiguousSingletonAuthNamesTheStrayKey(t *testin
 	}
 }
 
+// TestIsLegacyProviderSection_AuthValuesAreScalars pins the auth-shape
+// boundary: a mapping or sequence under a known auth key is a map-form
+// record, not the singleton shape — wrapping it would decode (and fail)
+// under a doubled section path that does not exist in the document.
+func TestIsLegacyProviderSection_AuthValuesAreScalars(t *testing.T) {
+	cases := []struct {
+		name string
+		doc  string
+		want bool
+	}{
+		{"scalar mode", "auth:\n  mode: oauth\n", true},
+		{"scalar mode and region", "auth:\n  mode: oauth\n  region: global\n", true},
+		{"mapping mode", "auth:\n  mode: {}\n", false},
+		{"sequence region", "auth:\n  region: [global]\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var node yaml.Node
+			if err := yaml.Unmarshal([]byte(tc.doc), &node); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if node.Kind != yaml.DocumentNode || len(node.Content) == 0 {
+				t.Fatalf("unexpected node shape: kind %v", node.Kind)
+			}
+			section := node.Content[0]
+			if got := isLegacyProviderSection(section); got != tc.want {
+				t.Errorf("isLegacyProviderSection(%q) = %v, want %v", tc.doc, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestMigrateLegacyProviders_StrayScalarNamesTheKey pins the unknown-key
 // half of the diagnosis without singleton fields: a scalar or sequence
 // under an unknown key cannot be a map-form instance record (a record is

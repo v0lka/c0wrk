@@ -913,6 +913,13 @@ func (f *FrontendAPI) syncProviderAuthRegistries() {
 			if slices.Contains(names, st.instance) {
 				continue
 			}
+			// Owning transition (see flowEpoch): the drop takes the
+			// instance's terminal ownership — a cancelled flow that outlives
+			// the bounded join must not land its dispatch for an instance
+			// the config no longer carries.
+			st.mu.Lock()
+			st.flowEpoch++
+			st.mu.Unlock()
 			// Conclude the flow BEFORE the registry drops the state — see
 			// the sync comment. No SignOut here: oauth-mode removals were
 			// cascaded (sign-out included) by the save, while deleting a
