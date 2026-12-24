@@ -163,10 +163,31 @@ func NewTokenManager(cfg ManagerConfig) (*TokenManager, error) {
 // the same way); an UNUSABLE record only starts the manager signed out with
 // loadWarning set — recoverable in-app.
 func (m *TokenManager) load() error {
+	if err := m.migrateLegacySecretKey(); err != nil {
+		return err
+	}
 	if m.profile.Region != "" {
-		rejectedRegion, rejected, err := readRegionRejection(m.agentDir)
+		rejectedRegion, rejected, err := m.readRegionRejection()
 		if err != nil {
-			return err
+			if !errors.Is(err, errRegionRejectionCorrupt) {
+				return err
+			}
+			// The advisory marker exists but cannot be used (truncated or
+			// region-less — a crash mid-write leaves exactly such a file,
+			// the marker is written non-atomically). Failing construction
+			// would brick every auth RPC behind a hand-delete of the file,
+			// so per the load doctrine an UNUSABLE record degrades
+			// recoverably. Fail closed: treat the marker as rejected — sign
+			// out and clear the stored credential, completing the
+			// interrupted rejection, with the corruption named in the
+			// warning.
+			m.loadWarning = fmt.Sprintf(
+				"providerauth: stored %s region-rejection marker is corrupt (%v); sign in again to replace the credentials",
+				m.profile.ProviderID, err)
+			if derr := m.store.Delete(m.profile.secretKey()); derr != nil && !errors.Is(derr, ErrSecretNotFound) {
+				return fmt.Errorf("providerauth: clearing credentials behind a corrupt region-rejection marker: %w", derr)
+			}
+			return nil
 		}
 		if rejected {
 			m.loadWarning = fmt.Sprintf(
@@ -211,6 +232,90 @@ func (m *TokenManager) load() error {
 	return nil
 }
 
+// migrateLegacySecretKey moves the pre-instances keychain record
+// ("providerauth:<provider>") into this manager's instance-scoped key the
+// first time the scoped key is empty. Only the provider's default instance
+// ("chatgpt"/"kimi") is the legacy record's heir — any other instance
+// starts from a clean slate instead of inheriting another instance's
+// credential. A failed cleanup after a successful copy fails the restore:
+// the stale copy must not linger with a live refresh token inside it, and
+// the next restore retries the delete.
+func (m *TokenManager) migrateLegacySecretKey() error {
+	if !m.profile.legacyInstance() {
+		return nil
+	}
+	scoped := m.profile.secretKey()
+	legacy := m.profile.legacySecretKey()
+	if _, err := m.store.Get(scoped); err != nil {
+		if !errors.Is(err, ErrSecretNotFound) {
+			return err
+		}
+	} else {
+		// The scoped record exists (already migrated, or a fresh sign-in
+		// landed first): a leftover legacy copy is stale — best-effort
+		// cleanup, never a restore failure.
+		if derr := m.store.Delete(legacy); derr != nil && !errors.Is(derr, ErrSecretNotFound) {
+			m.logger.Warn("providerauth: stale legacy keychain record could not be removed",
+				"key", legacy, "error", derr)
+		}
+		return nil
+	}
+	raw, err := m.store.Get(legacy)
+	if errors.Is(err, ErrSecretNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := m.store.Set(scoped, raw); err != nil {
+		return err
+	}
+	if err := m.store.Delete(legacy); err != nil && !errors.Is(err, ErrSecretNotFound) {
+		return fmt.Errorf("providerauth: removing the legacy keychain record after the migration copy: %w", err)
+	}
+	m.logger.Info("providerauth: legacy keychain record migrated to the instance-scoped key",
+		"from", legacy, "to", scoped)
+	return nil
+}
+
+// readRegionRejection reads this instance's durable rejection marker. The
+// provider's default instance ("kimi") also honors the pre-instances shared
+// marker — the one such record a pre-upgrade build could have written — and
+// removes it once consumed so the legacy artifact never re-fires. A corrupt
+// shared marker is removed too (best effort, logged): load() turns it into
+// a fail-closed sign-out, but unlike the scoped path nothing else ever
+// deletes the shared file — persist and SignOut clear only this instance's
+// own marker — so a leftover corrupt copy would sign the default instance
+// out again on every restart and no re-sign-in could ever stick.
+func (m *TokenManager) readRegionRejection() (region string, rejected bool, err error) {
+	region, rejected, err = readRegionRejection(m.agentDir, m.profile.Instance)
+	if err != nil || rejected || !m.profile.legacyInstance() {
+		return region, rejected, err
+	}
+	region, rejected, err = readRegionRejection(m.agentDir, "")
+	if err != nil {
+		if !errors.Is(err, errRegionRejectionCorrupt) {
+			return "", false, err
+		}
+		// Remove the poison before load() completes the interrupted
+		// rejection behind it; a failed removal is logged, not fatal — the
+		// sign-out below still proceeds, and the next restore retries the
+		// removal.
+		if cerr := clearRegionRejection(m.agentDir, ""); cerr != nil {
+			m.logger.Warn("providerauth: corrupt legacy region-rejection marker could not be removed",
+				"error", cerr)
+		}
+		return "", false, err
+	}
+	if !rejected {
+		return "", false, nil
+	}
+	if cerr := clearRegionRejection(m.agentDir, ""); cerr != nil {
+		return "", false, cerr
+	}
+	return region, true, nil
+}
+
 func (m *TokenManager) credentialRegionMatches(persistedRegion string) bool {
 	if m.profile.Region == "" {
 		return true
@@ -225,7 +330,7 @@ func (m *TokenManager) rejectCredentialRegion(persistedRegion string) error {
 	if persistedRegion == "" {
 		persistedRegion = KimiRegionGlobal
 	}
-	if err := writeRegionRejection(m.agentDir, persistedRegion); err != nil {
+	if err := writeRegionRejection(m.agentDir, m.profile.Instance, persistedRegion); err != nil {
 		return err
 	}
 	m.loadWarning = fmt.Sprintf(
@@ -471,7 +576,7 @@ func (m *TokenManager) SignOut() error {
 		return err
 	}
 	if m.profile.Region != "" {
-		if err := clearRegionRejection(m.agentDir); err != nil {
+		if err := clearRegionRejection(m.agentDir, m.profile.Instance); err != nil {
 			return err
 		}
 	}
@@ -702,7 +807,7 @@ func (m *TokenManager) persistLocked() error {
 		return fmt.Errorf("providerauth: encoding %s credentials: %w", m.profile.ProviderID, err)
 	}
 	if m.profile.Region != "" {
-		if err := clearRegionRejection(m.agentDir); err != nil {
+		if err := clearRegionRejection(m.agentDir, m.profile.Instance); err != nil {
 			return err
 		}
 	}

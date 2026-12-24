@@ -60,9 +60,10 @@ func writeWebAccessConfigDoc(t *testing.T, experimental, webAccess string) (cfg 
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	if experimental != "" {
 		doc += "\n" + experimental + "\n"

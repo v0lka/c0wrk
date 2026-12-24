@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -26,11 +28,16 @@ const (
 	providerAuthEventCancelled     = "cancelled"      // Flow or credentials were invalidated.
 )
 
-// providerAuthState holds one provider's independently restored account and
-// in-flight browser flow. The manager is called outside mu, except for the
-// proxy-client ordering protocol documented on pushMu.
+// providerAuthState holds one typed instance's independently restored
+// account and in-flight browser flow. The manager is called outside mu,
+// except for the proxy-client ordering protocol documented on pushMu.
 type providerAuthState struct {
 	mu sync.Mutex
+
+	// instance is the typed-instance name (the config llm.chatgpt /
+	// llm.kimi map key) this state serves — the keychain record suffix,
+	// the builder seam key and the auth event payload's instance field.
+	instance string
 
 	pushMu           sync.Mutex
 	pushSeq          uint64
@@ -49,7 +56,22 @@ type providerAuthState struct {
 	rebindJoinTimeoutOverride time.Duration
 	lastError                 string
 
-	modelsBaseURL         string
+	// flowEpoch increments on every lifecycle transition that takes ownership
+	// of the instance's flow state: a new sign-in start, a region rebind, a
+	// sign-out. A flow goroutine captures the epoch it ran under and
+	// re-checks it at its terminal dispatch — the inFlight flag it clears
+	// early can be observed false in its wake by a transition that then
+	// proceeds WITHOUT joining runDone, and that transition's own terminal
+	// state and event must not be reordered behind (or misattributed by) the
+	// finishing flow's dispatch (dispatchSignInTerminal).
+	flowEpoch uint64
+
+	modelsBaseURL string
+	// The *Override fields and newManagerFn below are test-injected seams:
+	// written only from tests before the RPC runs, read without state.mu at
+	// their single use site — do not add a production writer without taking
+	// state.mu (fetchSubscriptionCatalog reads modelsBaseURLOverride under
+	// the lock as belt-and-braces for the same inject-once data).
 	modelsBaseURLOverride string
 
 	signInStartTimeoutOverride time.Duration
@@ -65,11 +87,73 @@ type providerAuthManager interface {
 
 var _ providerAuthManager = (*providerauth.TokenManager)(nil)
 
+// providerAuthStates is one provider type's per-instance auth-state
+// registry, keyed by the typed-instance name. The shared lifecycle ensures
+// a state per configured instance at startup and after every config save;
+// the auth RPCs address instances through it. Instances removed from the
+// config conclude any in-flight sign-in and leave the registry: an
+// oauth-mode credential was cascaded out by the save, while a non-oauth
+// instance's on-disk credential is deliberately left in place.
+type providerAuthStates struct {
+	mu     sync.Mutex
+	states map[string]*providerAuthState
+}
+
+// ensure returns the named state, creating it on first use.
+func (s *providerAuthStates) ensure(name string) *providerAuthState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.states == nil {
+		s.states = make(map[string]*providerAuthState)
+	}
+	st, ok := s.states[name]
+	if !ok {
+		st = &providerAuthState{instance: name}
+		s.states[name] = st
+	}
+	return st
+}
+
+// lookup returns the named state without creating it; ok is false when the
+// instance has no state.
+func (s *providerAuthStates) lookup(name string) (*providerAuthState, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.states[name]
+	return st, ok
+}
+
+// remove drops the named state from the registry (its credential was
+// cascaded out or it never had one).
+func (s *providerAuthStates) remove(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.states, name)
+}
+
+// all lists the live states in instance-name order.
+func (s *providerAuthStates) all() []*providerAuthState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*providerAuthState, 0, len(s.states))
+	for _, name := range slices.Sorted(maps.Keys(s.states)) {
+		out = append(out, s.states[name])
+	}
+	return out
+}
+
+// owns reports whether name still resolves to exactly this state — false
+// once a registry drop removed it, or a remove + re-ensure replaced the
+// state object behind the same name.
+func (s *providerAuthStates) owns(name string, st *providerAuthState) bool {
+	live, ok := s.lookup(name)
+	return ok && live == st
+}
+
 type providerAuthDescriptor struct {
-	providerName string
-	displayName  string
-	profile      func() providerauth.Profile
-	authMode     func() string
+	displayName string
+	profile     func() providerauth.Profile
+	authMode    func() string
 	// notifySignedOut publishes cancelled so account-scoped UI state is invalidated.
 	notifySignedOut bool
 	emit            func(providerAuthEvent)
@@ -94,9 +178,77 @@ type providerAuthStatus struct {
 	lastError string
 }
 
-func (f *FrontendAPI) initProviderAuth(state *providerAuthState, desc providerAuthDescriptor) {
+// initProviderAuthType restores every instance of one subscription provider
+// type: each configured instance gets a registry state and an independent
+// keychain restore, then the builder seam is republished once and the
+// router rebuilt once when any restored oauth-mode instance is signed in.
+// snapshot returns the sorted instance names of the live config section;
+// re-reading it per instance skips names a concurrent config save removed
+// mid-init, and the same re-read plus the registry ownership check drives
+// the restore's vanish branch (see restoreProviderAuthState). The restore
+// runs without network I/O.
+func initProviderAuthType(
+	f *FrontendAPI,
+	displayName string,
+	states *providerAuthStates,
+	snapshot func() []string,
+	descFn func(string) providerAuthDescriptor,
+) {
 	if err := f.ctx().Err(); err != nil {
 		return
+	}
+	anySignedIn := false
+	processed := map[string]struct{}{}
+	for {
+		target := ""
+		for _, name := range snapshot() {
+			if _, done := processed[name]; !done {
+				target = name
+				break
+			}
+		}
+		if target == "" {
+			break
+		}
+		processed[target] = struct{}{}
+		st := states.ensure(target)
+		stillOwned := func() bool {
+			return slices.Contains(snapshot(), target) && states.owns(target, st)
+		}
+		if f.restoreProviderAuthState(st, descFn(target), stillOwned) &&
+			descFn(target).authMode() == providerAuthModeOAuth {
+			anySignedIn = true
+		}
+	}
+	f.syncProviderBuilderSeam()
+	if anySignedIn {
+		f.rebuildRouterAfterProviderAuthChange(displayName)
+	}
+}
+
+// restoreProviderAuthState constructs the instance's manager and restores
+// its persisted credentials, reporting whether the restore landed signed
+// in. stillOwned re-checks ownership once the unbounded keychain read
+// returns: a config save that raced the restore saw no manager (its
+// cascade is a nil-manager no-op) and dropped the state, so installing the
+// late manager would orphan a signed-in credential behind a removed
+// instance — it is best-effort signed out instead, with no install and no
+// event. An already-restored (or in-flight) state is left alone, so init
+// and config-save syncs can call it interchangeably; a construction
+// failure is recorded as the state's permanent initError — the RPC
+// refusal names it.
+func (f *FrontendAPI) restoreProviderAuthState(state *providerAuthState, desc providerAuthDescriptor, stillOwned func() bool) bool {
+	if err := f.ctx().Err(); err != nil {
+		return false
+	}
+	state.mu.Lock()
+	if state.manager != nil || state.restoring {
+		m := state.manager
+		state.mu.Unlock()
+		if m == nil {
+			return false
+		}
+		return m.Status().SignedIn
 	}
 	newManager := state.newManagerFn
 	if newManager == nil {
@@ -110,7 +262,6 @@ func (f *FrontendAPI) initProviderAuth(state *providerAuthState, desc providerAu
 			})
 		}
 	}
-	state.mu.Lock()
 	state.restoring = true
 	state.mu.Unlock()
 	m, err := constructProviderAuthManager(newManager)
@@ -123,8 +274,22 @@ func (f *FrontendAPI) initProviderAuth(state *providerAuthState, desc providerAu
 	if err != nil {
 		state.initError = err.Error()
 		state.mu.Unlock()
-		f.log().Warn(desc.displayName+" subscription auth unavailable", "error", err)
-		return
+		f.log().Warn(desc.displayName+" subscription auth unavailable", "instance", state.instance, "error", err)
+		return false
+	}
+	if !stillOwned() {
+		// The probe and the install share this critical section: a save
+		// committing the removal mid-window still cascades (its
+		// nil-manager no-op ran before this lock) against the installed
+		// manager instead of dropping it, and a save that already
+		// committed makes the probe false here.
+		state.mu.Unlock()
+		if signErr := m.SignOut(); signErr != nil {
+			f.log().Warn(desc.displayName+" subscription credential could not be cleared for the removed instance", "instance", state.instance, "error", signErr)
+		} else {
+			f.log().Info(desc.displayName+" subscription credential cleared: the instance was removed while its restore was reading the keychain", "instance", state.instance)
+		}
+		return false
 	}
 	state.manager = m
 	state.modelsBaseURL = baseURL
@@ -138,33 +303,32 @@ func (f *FrontendAPI) initProviderAuth(state *providerAuthState, desc providerAu
 	f.pushProviderManagerProxyClientLocked(state)
 	if restoreWarning != "" {
 		state.lastError = restoreWarning
-		f.log().Warn(desc.displayName+" subscription auth restored with a problem", "warning", restoreWarning)
+		f.log().Warn(desc.displayName+" subscription auth restored with a problem", "instance", state.instance, "warning", restoreWarning)
 	}
 	state.mu.Unlock()
 	if err := f.ctx().Err(); err != nil {
-		return
+		return false
 	}
 
-	f.syncProviderBuilderSeam(state, desc.providerName)
 	st := m.Status()
-	if st.SignedIn && desc.authMode() == providerAuthModeOAuth {
-		f.rebuildRouterAfterProviderAuthChange(state, desc)
-	}
 	if st.SignedIn {
+		// No in-flight guard is needed on this correction: it can only run
+		// on FRESH construction (a state with a live manager short-circuits
+		// at the top), while an interactive sign-in runs only on a state
+		// that already has its manager — the two are mutually exclusive.
 		state.mu.Lock()
-		if !state.inFlight {
-			event := providerAuthEvent{
-				state:     providerAuthEventSuccess,
-				email:     providerAuthIdentityField(st.Identity, func(i *providerauth.Identity) string { return i.Email }),
-				accountID: providerAuthIdentityField(st.Identity, func(i *providerauth.Identity) string { return i.ChatGPTAccountID }),
-			}
-			if !st.ExpiresAt.IsZero() {
-				event.expiresAt = st.ExpiresAt.Format(time.RFC3339)
-			}
-			desc.emit(event)
+		event := providerAuthEvent{
+			state:     providerAuthEventSuccess,
+			email:     providerAuthIdentityField(st.Identity, func(i *providerauth.Identity) string { return i.Email }),
+			accountID: providerAuthIdentityField(st.Identity, func(i *providerauth.Identity) string { return i.ChatGPTAccountID }),
 		}
+		if !st.ExpiresAt.IsZero() {
+			event.expiresAt = st.ExpiresAt.Format(time.RFC3339)
+		}
+		desc.emit(event)
 		state.mu.Unlock()
 	}
+	return st.SignedIn
 }
 
 func constructProviderAuthManager(newManager func() (providerAuthManager, error)) (m providerAuthManager, err error) {
@@ -210,7 +374,12 @@ func (f *FrontendAPI) startProviderSignIn(state *providerAuthState, desc provide
 		return "", err
 	}
 	ctx, cancel := context.WithCancel(f.ctx())
+	// Owning transition (see flowEpoch): this flow becomes the instance's
+	// terminal owner; the goroutine captures the epoch to re-check at its
+	// dispatch.
 	state.inFlight = true
+	state.flowEpoch++
+	flowEpoch := state.flowEpoch
 	state.cancel = cancel
 	runDone := make(chan struct{})
 	state.runDone = runDone
@@ -241,30 +410,7 @@ func (f *FrontendAPI) startProviderSignIn(state *providerAuthState, desc provide
 		state.cancelRequested = false
 		state.mu.Unlock()
 		cancel()
-
-		switch {
-		case err == nil && !rebinding:
-			state.mu.Lock()
-			state.lastError = ""
-			state.mu.Unlock()
-			f.syncProviderBuilderSeam(state, desc.providerName)
-			f.rebuildRouterAfterProviderAuthChange(state, desc)
-			desc.emit(providerAuthEvent{
-				state:     providerAuthEventSuccess,
-				email:     providerAuthIdentityField(providerAuthIdentity(result), func(i *providerauth.Identity) string { return i.Email }),
-				accountID: providerAuthIdentityField(providerAuthIdentity(result), func(i *providerauth.Identity) string { return i.ChatGPTAccountID }),
-				expiresAt: providerAuthExpiry(result),
-			})
-		case requested && (err == nil || errors.Is(err, context.Canceled)):
-			desc.emit(providerAuthEvent{state: providerAuthEventCancelled})
-		case rebinding && err == nil:
-			// The region rebind owns the terminal event and builder state.
-		default:
-			state.mu.Lock()
-			state.lastError = err.Error()
-			state.mu.Unlock()
-			desc.emit(providerAuthEvent{state: providerAuthEventError, err: err.Error()})
-		}
+		f.dispatchSignInTerminal(state, desc, flowEpoch, result, err, requested, rebinding)
 	}()
 
 	timeout := state.signInStartTimeoutOverride
@@ -331,6 +477,33 @@ func (f *FrontendAPI) providerAuthStatus(state *providerAuthState, desc provider
 	return resp
 }
 
+// cancelProviderAuthFlow cancels the state's in-flight sign-in and waits
+// (bounded) for the flow goroutine to conclude, so a cancelled flow can
+// never land its keychain write or emit a terminal event after the caller
+// proceeded: an orphaned credential would resurrect a signed-in account
+// under a re-created instance name. A no-op when nothing is in flight; the
+// cancelled event the flow goroutine emits on its way out is part of the
+// contract (this helper emits nothing of its own). Caller holds no locks.
+func (f *FrontendAPI) cancelProviderAuthFlow(state *providerAuthState, displayName, proceedNote string) {
+	state.mu.Lock()
+	if !state.inFlight {
+		state.mu.Unlock()
+		return
+	}
+	state.cancelRequested = true
+	state.cancel()
+	done := state.runDone
+	state.mu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(providerAuthSignInJoinTimeout):
+		f.log().Warn(proceedNote + " while a cancelled " + displayName + " sign-in was still concluding")
+	}
+}
+
 func (f *FrontendAPI) signOutProvider(state *providerAuthState, desc providerAuthDescriptor) error {
 	state.mu.Lock()
 	m := state.manager
@@ -339,58 +512,137 @@ func (f *FrontendAPI) signOutProvider(state *providerAuthState, desc providerAut
 		state.mu.Unlock()
 		return err
 	}
-	if state.inFlight {
-		state.cancelRequested = true
-		state.cancel()
-		done := state.runDone
-		state.mu.Unlock()
-		if done != nil {
-			select {
-			case <-done:
-			case <-time.After(providerAuthSignInJoinTimeout):
-				f.log().Warn("sign-out proceeded while a cancelled " + desc.displayName + " sign-in was still concluding")
-			}
-		}
-	} else {
-		state.mu.Unlock()
-	}
+	// Owning transition (see flowEpoch): the sign-out takes the instance's
+	// terminal ownership even when its flow already cleared inFlight and is
+	// inside its dispatch window.
+	state.flowEpoch++
+	state.mu.Unlock()
+	f.cancelProviderAuthFlow(state, desc.displayName, "sign-out proceeded")
 	if err := m.SignOut(); err != nil {
 		return fmt.Errorf("signing out of %s: %w", desc.displayName, err)
 	}
 	state.mu.Lock()
 	state.lastError = ""
 	state.mu.Unlock()
-	f.syncProviderBuilderSeam(state, desc.providerName)
-	f.rebuildRouterAfterProviderAuthChange(state, desc)
+	f.syncProviderBuilderSeam()
+	f.rebuildRouterAfterProviderAuthChange(desc.displayName)
 	if desc.notifySignedOut {
 		desc.emit(providerAuthEvent{state: providerAuthEventCancelled})
 	}
 	return nil
 }
 
-func (f *FrontendAPI) syncProviderBuilderSeam(state *providerAuthState, providerName string) {
+// dispatchSignInTerminal is the flow goroutine's post-SignIn terminal
+// dispatch. epoch is the flowEpoch the flow ran under: the inFlight flag the
+// goroutine clears can be observed false in its wake by a lifecycle
+// transition (region rebind, sign-out, a newer sign-in) that then proceeds
+// WITHOUT joining runDone — such a transition owns the instance's terminal
+// state and event stream when it concludes, so a dispatch whose epoch moved
+// must not re-sync the seam for a replaced manager, write its lastError over
+// the transition's cleared state, or land its terminal event behind the
+// transition's own. A user-requested cancellation keeps the flow as the
+// terminal owner (its cancelled event is the flow's own, and a region
+// rebind's follow-up cancelled is the documented per-source contract), so
+// only the success and error branches re-check.
+func (f *FrontendAPI) dispatchSignInTerminal(state *providerAuthState, desc providerAuthDescriptor, epoch uint64, result *providerauth.SignInResult, err error, requested, rebinding bool) {
+	current := func() bool {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.flowEpoch == epoch
+	}
+	switch {
+	case err == nil && !rebinding:
+		if !current() {
+			return
+		}
+		state.mu.Lock()
+		state.lastError = ""
+		state.mu.Unlock()
+		f.syncProviderBuilderSeam()
+		f.rebuildRouterAfterProviderAuthChange(desc.displayName)
+		desc.emit(providerAuthEvent{
+			state:     providerAuthEventSuccess,
+			email:     providerAuthIdentityField(providerAuthIdentity(result), func(i *providerauth.Identity) string { return i.Email }),
+			accountID: providerAuthIdentityField(providerAuthIdentity(result), func(i *providerauth.Identity) string { return i.ChatGPTAccountID }),
+			expiresAt: providerAuthExpiry(result),
+		})
+	case requested && (err == nil || errors.Is(err, context.Canceled)):
+		desc.emit(providerAuthEvent{state: providerAuthEventCancelled})
+	case rebinding && err == nil:
+		// The region rebind owns the terminal event and builder state.
+	default:
+		if !current() {
+			return
+		}
+		state.mu.Lock()
+		state.lastError = err.Error()
+		state.mu.Unlock()
+		desc.emit(providerAuthEvent{state: providerAuthEventError, err: err.Error()})
+	}
+}
+
+func (f *FrontendAPI) syncProviderBuilderSeam() {
 	b := f.builder()
 	if b == nil {
 		return
 	}
-	state.mu.Lock()
-	m := state.manager
-	state.mu.Unlock()
-	seam := core.BuilderSubscriptionAuthConfig{}
-	if providerName != chatGPTProviderName {
-		seam.ProviderName = providerName
+	// Only oauth-mode instances participate: the router consults a source
+	// solely for entries the adapter marked SubscriptionAuth, and a
+	// signed-in instance whose config flipped to api_key must not keep
+	// serving its credential. A removed instance left the registry and is
+	// absent from both the states and the config section.
+	f.configMu.RLock()
+	var chatgptOAuth, kimiOAuth map[string]struct{}
+	if f.config != nil {
+		chatgptOAuth = oauthModeNames(f.config.LLM.ChatGPT, func(c config.ChatGPTConfig) string { return c.Auth.Mode })
+		kimiOAuth = oauthModeNames(f.config.LLM.Kimi, func(c config.KimiConfig) string { return c.Auth.Mode })
 	}
-	if m != nil && m.Status().SignedIn {
-		seam.ProviderName = providerName
-		seam.TokenSource = m
+	f.configMu.RUnlock()
+	sources := make(map[string]llm.TokenSource, len(chatgptOAuth)+len(kimiOAuth))
+	collect := func(states *providerAuthStates, oauth map[string]struct{}) {
+		for _, st := range states.all() {
+			if _, ok := oauth[st.instance]; !ok {
+				continue
+			}
+			st.mu.Lock()
+			m := st.manager
+			st.mu.Unlock()
+			if m == nil || !m.Status().SignedIn {
+				continue
+			}
+			sources[st.instance] = m
+		}
 	}
-	b.SetSubscriptionTokenSource(seam)
+	collect(&f.chatgptAuths, chatgptOAuth)
+	collect(&f.kimiAuths, kimiOAuth)
+	if len(sources) == 0 {
+		// An EMPTY (non-nil) map, not the zero value: the zero value takes
+		// the legacy single-provider path and withdraws "chatgpt" only,
+		// leaving a signed-out kimi instance's stale source installed; the
+		// empty map takes the replacement path and withdraws the whole set
+		// (specs/domains/llm-providers.md, builder invariants).
+		b.SetSubscriptionTokenSource(core.BuilderSubscriptionAuthConfig{TokenSources: map[string]llm.TokenSource{}})
+		return
+	}
+	b.SetSubscriptionTokenSource(core.BuilderSubscriptionAuthConfig{TokenSources: sources})
 }
 
-func (f *FrontendAPI) rebuildRouterAfterProviderAuthChange(state *providerAuthState, desc providerAuthDescriptor) {
+// oauthModeNames collects the section's instance names whose auth mode is
+// the subscription mode.
+func oauthModeNames[V any](m map[string]V, authMode func(V) string) map[string]struct{} {
+	out := make(map[string]struct{}, len(m))
+	for name, v := range m {
+		if authMode(v) == config.ChatGPTAuthModeOAuth {
+			out[name] = struct{}{}
+		}
+	}
+	return out
+}
+
+func (f *FrontendAPI) rebuildRouterAfterProviderAuthChange(displayName string) {
 	f.saveMu.Lock()
 	defer f.saveMu.Unlock()
-	f.syncProviderBuilderSeam(state, desc.providerName)
+	f.syncProviderBuilderSeam()
 	b := f.builder()
 	if b == nil {
 		return
@@ -402,7 +654,7 @@ func (f *FrontendAPI) rebuildRouterAfterProviderAuthChange(state *providerAuthSt
 	err := b.RebuildRouter(fresh)
 	f.configMu.RUnlock()
 	if err != nil {
-		f.log().Warn("failed to rebuild the LLM router after a "+desc.displayName+" auth change", "error", err)
+		f.log().Warn("failed to rebuild the LLM router after a "+displayName+" auth change", "error", err)
 	}
 }
 
@@ -475,4 +727,42 @@ func providerAuthIdentityField(id *providerauth.Identity, get func(*providerauth
 		return ""
 	}
 	return get(id)
+}
+
+// cascadeProviderSignOut clears the subscription credential and in-memory
+// flow state after a config save terminated an instance's oauth usage (the
+// instance removed, or its auth mode flipped away from oauth): the same
+// cancel-and-join, SignOut and account-invalidation tail signOutProvider
+// runs, MINUS the builder seam sync and the router rebuild —
+// the UpdateLLMConfig caller holds saveMu across the save and rebuilds once
+// at the end (rebuildRouterAfterProviderAuthChange re-enters saveMu and
+// would deadlock). Called OUTSIDE configMu under saveMu.
+//
+// A nil manager means the auth subsystem never initialized on this machine
+// (no usable keychain): there is no live flow or credential holder to
+// clear, so the deletion proceeds without one — the on-disk credential, if
+// any, stays orphaned until a machine where the subsystem works signs it
+// out. A SignOut failure fails the whole save (the caller rolls the config
+// back), mirroring the region rebind's failure contract.
+func (f *FrontendAPI) cascadeProviderSignOut(state *providerAuthState, desc providerAuthDescriptor) error {
+	state.mu.Lock()
+	m := state.manager
+	if m == nil {
+		state.mu.Unlock()
+		return nil
+	}
+	// Owning transition (see flowEpoch): the cascaded sign-out takes the
+	// instance's terminal ownership even when its flow already cleared
+	// inFlight and is inside its dispatch window.
+	state.flowEpoch++
+	state.mu.Unlock()
+	f.cancelProviderAuthFlow(state, desc.displayName, "instance removal proceeded")
+	if err := m.SignOut(); err != nil {
+		return fmt.Errorf("signing out of %s: %w", desc.displayName, err)
+	}
+	state.mu.Lock()
+	state.lastError = ""
+	state.mu.Unlock()
+	desc.emit(providerAuthEvent{state: providerAuthEventCancelled})
+	return nil
 }

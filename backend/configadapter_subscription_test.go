@@ -7,17 +7,26 @@ import (
 	"github.com/v0lka/c0wrk/backend/providerauth"
 )
 
-// subscriptionAuthFixture builds a config whose chatgpt provider owns the
+// subscriptionAuthFixture builds a config whose chatgpt instance owns the
 // default model, so ToBuilderConfig always produces a chatgpt entry.
 func subscriptionAuthFixture() *config.Config {
 	return &config.Config{LLM: config.LLMConfig{
 		DefaultModel: "chatgpt/gpt-4o",
-		ChatGPT: config.ChatGPTConfig{
-			APIKey: "sk-static",
-			Models: []string{"gpt-4o"},
+		ChatGPT: map[string]config.ChatGPTConfig{
+			"chatgpt": {APIKey: "sk-static", Models: []string{"gpt-4o"}},
 		},
-		Anthropic: config.AnthropicConfig{APIKey: "ak", Models: []string{"claude-sonnet-4-20250514"}},
+		Anthropic: map[string]config.AnthropicConfig{
+			"anthropic": {APIKey: "ak", Models: []string{"claude-sonnet-4-20250514"}},
+		},
 	}}
+}
+
+// setChatGPTMode rewrites the auth mode of the fixture's chatgpt instance
+// in place (a map element's fields are not directly assignable).
+func setChatGPTMode(cfg *config.Config, mode string) {
+	inst := cfg.LLM.ChatGPT["chatgpt"]
+	inst.Auth.Mode = mode
+	cfg.LLM.ChatGPT["chatgpt"] = inst
 }
 
 // TestToBuilderConfig_APIKeyModeIsUnchanged is the AC: with the mode at its
@@ -38,7 +47,7 @@ func TestToBuilderConfig_APIKeyModeIsUnchanged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := subscriptionAuthFixture()
 			if tc.setMode {
-				cfg.LLM.ChatGPT.Auth.Mode = tc.mode
+				setChatGPTMode(cfg, tc.mode)
 			}
 
 			bc := ToBuilderConfig(cfg, config.PredefinedModelProfiles())
@@ -64,7 +73,7 @@ func TestToBuilderConfig_APIKeyModeIsUnchanged(t *testing.T) {
 // rather than a silent key fallback.
 func TestToBuilderConfig_OAuthModeMarksAndPinsTheEntry(t *testing.T) {
 	cfg := subscriptionAuthFixture()
-	cfg.LLM.ChatGPT.Auth.Mode = config.ChatGPTAuthModeOAuth
+	setChatGPTMode(cfg, config.ChatGPTAuthModeOAuth)
 
 	bc := ToBuilderConfig(cfg, config.PredefinedModelProfiles())
 
@@ -79,9 +88,72 @@ func TestToBuilderConfig_OAuthModeMarksAndPinsTheEntry(t *testing.T) {
 		t.Errorf("APIKey = %q, want it carried through untouched", got.APIKey)
 	}
 
-	// The pin and the marker are chatgpt-only: the sibling fixed provider
-	// must map exactly as before.
+	// The pin and the marker are per-instance: the sibling anthropic
+	// instance must map exactly as before.
 	if sibling := bc.LLM.ProviderConfigs["anthropic"]; sibling.SubscriptionAuth {
-		t.Error("anthropic SubscriptionAuth = true — the marker is chatgpt-only")
+		t.Error("anthropic SubscriptionAuth = true — the marker is chatgpt-instances-only")
+	}
+}
+
+// TestToBuilderConfig_TwoOAuthInstancesMarkIndependently is the
+// multi-instance AC: two oauth-mode instances of the same type yield two
+// SubscriptionAuth entries — each under its own name, each pinned to the
+// Codex backend, each carrying its own key — so several subscriptions of
+// the same type coexist side by side.
+func TestToBuilderConfig_TwoOAuthInstancesMarkIndependently(t *testing.T) {
+	cfg := subscriptionAuthFixture()
+	cfg.LLM.ChatGPT["chatgpt-pro"] = config.ChatGPTConfig{
+		APIKey: "sk-pro", Models: []string{"gpt-4o"},
+		Auth: config.ChatGPTAuthConfig{Mode: config.ChatGPTAuthModeOAuth},
+	}
+	setChatGPTMode(cfg, config.ChatGPTAuthModeOAuth)
+
+	bc := ToBuilderConfig(cfg, config.PredefinedModelProfiles())
+
+	for name, key := range map[string]string{"chatgpt": "sk-static", "chatgpt-pro": "sk-pro"} {
+		got, ok := bc.LLM.ProviderConfigs[name]
+		if !ok {
+			t.Fatalf("ProviderConfigs[%q] missing, want an entry per oauth instance", name)
+		}
+		if !got.SubscriptionAuth {
+			t.Errorf("ProviderConfigs[%q].SubscriptionAuth = false, want true for every oauth-mode instance", name)
+		}
+		if want := providerauth.ChatGPT().APIBaseURL; got.BaseURL != want {
+			t.Errorf("ProviderConfigs[%q].BaseURL = %q, want the pinned Codex endpoint %q", name, got.BaseURL, want)
+		}
+		if got.APIKey != key {
+			t.Errorf("ProviderConfigs[%q].APIKey = %q, want the instance's own %q", name, got.APIKey, key)
+		}
+	}
+}
+
+// TestToBuilderConfig_ShadowedCompatibleNotInProviderConfigs is the AC: a
+// compatible provider whose name a typed instance takes is shadowed — it
+// never reaches ProviderConfigs, while the typed instance owns the name.
+func TestToBuilderConfig_ShadowedCompatibleNotInProviderConfigs(t *testing.T) {
+	cfg := subscriptionAuthFixture()
+	cfg.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"chatgpt": {BaseURL: "https://shadow.test/v1", APIKey: "shadow-openai-key", Models: []string{"shadow-model"}},
+	}
+	cfg.LLM.AnthropicCompatible = map[string]config.AnthropicCompatibleConfig{
+		"anthropic": {BaseURL: "https://shadow-anthropic.test", APIKey: "shadow-anthropic-key", Models: []string{"shadow-anthropic-model"}},
+	}
+
+	bc := ToBuilderConfig(cfg, config.PredefinedModelProfiles())
+
+	for name, wantKey := range map[string]string{"chatgpt": "sk-static", "anthropic": "ak"} {
+		got, ok := bc.LLM.ProviderConfigs[name]
+		if !ok {
+			t.Fatalf("typed instance %q missing from ProviderConfigs", name)
+		}
+		if got.APIKey != wantKey {
+			t.Errorf("ProviderConfigs[%q].APIKey = %q, want the typed instance's %q", name, got.APIKey, wantKey)
+		}
+	}
+	for name, entry := range bc.LLM.ProviderConfigs {
+		if entry.APIKey == "shadow-openai-key" || entry.APIKey == "shadow-anthropic-key" ||
+			entry.BaseURL == "https://shadow.test/v1" || entry.BaseURL == "https://shadow-anthropic.test" {
+			t.Errorf("shadowed compatible provider leaked into ProviderConfigs as %q: %+v", name, entry)
+		}
 	}
 }

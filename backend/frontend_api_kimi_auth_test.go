@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -69,12 +70,38 @@ func (r *kimiAuthEventRecorder) waitForState(t *testing.T, state string) KimiAut
 	}
 }
 
+// waitForInstanceState waits until one event of the given instance and
+// state was captured, then returns it — two kimi instances emit
+// indistinguishable states apart from the instance field.
+func (r *kimiAuthEventRecorder) waitForInstanceState(t *testing.T, instance, state string) KimiAuthEventData {
+	t.Helper()
+	timeout := time.NewTimer(2 * time.Second)
+	defer timeout.Stop()
+	for {
+		r.mu.Lock()
+		for _, event := range r.events {
+			if event.State == state && event.Instance == instance {
+				r.mu.Unlock()
+				return event
+			}
+		}
+		r.mu.Unlock()
+		select {
+		case <-r.notify:
+		case <-timeout.C:
+			t.Fatalf("timed out waiting for Kimi auth state %q of instance %q", state, instance)
+		}
+	}
+}
+
 func newKimiAuthTestAPI(t *testing.T) (*FrontendAPI, *mockBuilder, *kimiAuthEventRecorder) {
 	t.Helper()
 	f, mock, _ := newChatGPTAuthTestAPI(t)
 	f.config.LLM.DefaultModel = "kimi/k3"
-	f.config.LLM.Kimi.Models = []string{"k3"}
-	f.config.LLM.Kimi.Auth.Mode = config.KimiAuthModeOAuth
+	f.config.LLM.Kimi = map[string]config.KimiConfig{"kimi": {
+		Models: []string{"k3"},
+		Auth:   config.KimiAuthConfig{Mode: config.KimiAuthModeOAuth},
+	}}
 	rec := newKimiAuthEventRecorder()
 	f.emitEvent = rec.emit
 	return f, mock, rec
@@ -82,7 +109,7 @@ func newKimiAuthTestAPI(t *testing.T) (*FrontendAPI, *mockBuilder, *kimiAuthEven
 
 func installKimiManager(t *testing.T, f *FrontendAPI, m *fakeChatGPTManager) {
 	t.Helper()
-	f.kimiAuth.newManagerFn = func() (chatGPTAuthManager, error) { return m, nil }
+	f.kimiAuths.ensure("kimi").newManagerFn = func() (chatGPTAuthManager, error) { return m, nil }
 	f.Lifecycle().InitKimiAuth()
 }
 
@@ -114,7 +141,7 @@ func TestKimiSignInStatusAndSignOut(t *testing.T) {
 	}
 	installKimiManager(t, f, m)
 
-	resp, err := f.StartKimiSignIn()
+	resp, err := f.StartKimiSignIn("kimi")
 	if err != nil {
 		t.Fatalf("StartKimiSignIn: %v", err)
 	}
@@ -126,23 +153,23 @@ func TestKimiSignInStatusAndSignOut(t *testing.T) {
 	if success.Email != "kimi@example.com" || strings.Contains(success.Email, "secret") {
 		t.Errorf("success identity = %+v", success)
 	}
-	st := f.GetKimiAuthStatus()
+	st := f.GetKimiAuthStatus("kimi")
 	if !st.SignedIn || st.Email != "kimi@example.com" || st.Mode != config.KimiAuthModeOAuth || st.InFlight {
 		t.Errorf("status = %+v", st)
 	}
 	seam, _ := mock.lastSubscriptionSeam()
-	if seam.ProviderName != "kimi" || seam.TokenSource == nil {
+	if seam.TokenSources["kimi"] == nil {
 		t.Errorf("builder seam = %+v, want live Kimi source", seam)
 	}
 
-	if err := f.SignOutKimi(); err != nil {
+	if err := f.SignOutKimi("kimi"); err != nil {
 		t.Fatalf("SignOutKimi: %v", err)
 	}
-	if f.GetKimiAuthStatus().SignedIn {
+	if f.GetKimiAuthStatus("kimi").SignedIn {
 		t.Error("status remains signed in after sign-out")
 	}
 	seam, _ = mock.lastSubscriptionSeam()
-	if seam.ProviderName != "kimi" || seam.TokenSource != nil {
+	if len(seam.TokenSources) != 0 {
 		t.Errorf("seam after Kimi sign-out = %+v", seam)
 	}
 	rec.waitForState(t, providerAuthEventCancelled)
@@ -158,14 +185,14 @@ func TestKimiCancelSignIn(t *testing.T) {
 		return nil, ctx.Err()
 	}}
 	installKimiManager(t, f, m)
-	if _, err := f.StartKimiSignIn(); err != nil {
+	if _, err := f.StartKimiSignIn("kimi"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.CancelKimiSignIn(); err != nil {
+	if err := f.CancelKimiSignIn("kimi"); err != nil {
 		t.Fatal(err)
 	}
 	rec.waitForState(t, chatgptAuthEventCancelled)
-	if st := f.GetKimiAuthStatus(); st.InFlight || st.LastError != "" {
+	if st := f.GetKimiAuthStatus("kimi"); st.InFlight || st.LastError != "" {
 		t.Errorf("status after cancellation = %+v", st)
 	}
 }
@@ -182,13 +209,13 @@ func TestCleanupCancelsAnInFlightKimiSignIn(t *testing.T) {
 		return nil, ctx.Err()
 	}}
 	installKimiManager(t, f, m)
-	if _, err := f.StartKimiSignIn(); err != nil {
+	if _, err := f.StartKimiSignIn("kimi"); err != nil {
 		t.Fatal(err)
 	}
 
 	f.Lifecycle().Cleanup()
 	rec.waitForState(t, chatgptAuthEventCancelled)
-	if st := f.GetKimiAuthStatus(); st.InFlight || st.LastError != "" {
+	if st := f.GetKimiAuthStatus("kimi"); st.InFlight || st.LastError != "" {
 		t.Errorf("status after shutdown cancellation = %+v", st)
 	}
 	logLines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
@@ -220,7 +247,7 @@ func TestKimiRestoreAndModelPresets(t *testing.T) {
 		t.Error("signed-in oauth restore did not rebuild the router")
 	}
 	seam, _ := mock.lastSubscriptionSeam()
-	if seam.ProviderName != "kimi" || seam.TokenSource == nil {
+	if seam.TokenSources["kimi"] == nil {
 		t.Errorf("restored seam = %+v", seam)
 	}
 
@@ -237,24 +264,24 @@ func TestKimiRestoreAndModelPresets(t *testing.T) {
 func TestKimiAuthModeConfigRoundTrip(t *testing.T) {
 	f, _, _ := newKimiAuthTestAPI(t)
 	mode := config.KimiAuthModeAPIKey
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthMode: &mode}}); err != nil {
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthMode: &mode}}}); err != nil {
 		t.Fatalf("UpdateLLMConfig: %v", err)
 	}
-	if got := f.GetConfig().LLM.Kimi.AuthMode; got != config.KimiAuthModeAPIKey {
+	if got := f.GetConfig().LLM.Kimi["kimi"].AuthMode; got != config.KimiAuthModeAPIKey {
 		t.Errorf("wire mode = %q, want api_key", got)
 	}
 	persisted, err := config.Load(f.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if persisted.LLM.Kimi.Auth.Mode != config.KimiAuthModeAPIKey {
-		t.Errorf("persisted mode = %q", persisted.LLM.Kimi.Auth.Mode)
+	if persisted.LLM.Kimi["kimi"].Auth.Mode != config.KimiAuthModeAPIKey {
+		t.Errorf("persisted mode = %q", persisted.LLM.Kimi["kimi"].Auth.Mode)
 	}
 	bad := "OAuth"
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthMode: &bad}}); err == nil || !strings.Contains(err.Error(), "kimi auth_mode") {
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthMode: &bad}}}); err == nil || !strings.Contains(err.Error(), "auth_mode") {
 		t.Errorf("invalid mode error = %v", err)
 	}
-	if got := f.GetConfig().LLM.Kimi.AuthMode; got != config.KimiAuthModeAPIKey {
+	if got := f.GetConfig().LLM.Kimi["kimi"].AuthMode; got != config.KimiAuthModeAPIKey {
 		t.Errorf("rejected update changed mode to %q", got)
 	}
 }
@@ -263,24 +290,24 @@ func TestKimiRegionConfigRoundTrip(t *testing.T) {
 	f, _, _ := newKimiAuthTestAPI(t)
 	installKimiManager(t, f, &fakeChatGPTManager{})
 	region := config.KimiRegionMainlandCN
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &region}}); err != nil {
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &region}}}); err != nil {
 		t.Fatalf("UpdateLLMConfig region: %v", err)
 	}
-	if got := f.GetConfig().LLM.Kimi.AuthRegion; got != config.KimiRegionMainlandCN {
+	if got := f.GetConfig().LLM.Kimi["kimi"].AuthRegion; got != config.KimiRegionMainlandCN {
 		t.Errorf("wire region = %q, want mainland_cn", got)
 	}
 	persisted, err := config.Load(f.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if persisted.LLM.Kimi.Auth.Region != config.KimiRegionMainlandCN {
-		t.Errorf("persisted region = %q", persisted.LLM.Kimi.Auth.Region)
+	if persisted.LLM.Kimi["kimi"].Auth.Region != config.KimiRegionMainlandCN {
+		t.Errorf("persisted region = %q", persisted.LLM.Kimi["kimi"].Auth.Region)
 	}
 	invalid := "europe"
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &invalid}}); err == nil || !strings.Contains(err.Error(), "kimi auth_region") {
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &invalid}}}); err == nil || !strings.Contains(err.Error(), "auth_region") {
 		t.Errorf("invalid region error = %v", err)
 	}
-	if got := f.GetConfig().LLM.Kimi.AuthRegion; got != config.KimiRegionMainlandCN {
+	if got := f.GetConfig().LLM.Kimi["kimi"].AuthRegion; got != config.KimiRegionMainlandCN {
 		t.Errorf("rejected update changed region to %q", got)
 	}
 }
@@ -290,12 +317,12 @@ func TestKimiRegionChangeRebindsManagerWithoutRestart(t *testing.T) {
 	oldManager := &fakeChatGPTManager{signedIn: true}
 	installKimiManager(t, f, oldManager)
 	var reboundProfile providerauth.Profile
-	f.kimiAuth.newManagerFn = func() (chatGPTAuthManager, error) {
-		reboundProfile = f.kimiAuthDescriptor().profile()
+	f.kimiAuths.ensure("kimi").newManagerFn = func() (chatGPTAuthManager, error) {
+		reboundProfile = f.kimiAuthDescriptor("kimi").profile()
 		return &fakeChatGPTManager{signInHook: successfulKimiSignIn}, nil
 	}
 	region := config.KimiRegionMainlandCN
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &region}}); err != nil {
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &region}}}); err != nil {
 		t.Fatalf("UpdateLLMConfig region: %v", err)
 	}
 	if oldManager.signOutCalls != 1 {
@@ -304,17 +331,177 @@ func TestKimiRegionChangeRebindsManagerWithoutRestart(t *testing.T) {
 	if reboundProfile.Issuer != "https://auth.kimi.com" {
 		t.Errorf("rebound issuer = %q, want mainland", reboundProfile.Issuer)
 	}
-	if f.kimiAuth.manager == nil {
+	if f.kimiAuths.ensure("kimi").manager == nil {
 		t.Fatal("region update did not construct a new manager")
 	}
-	if f.GetKimiAuthStatus().SignedIn {
+	if f.GetKimiAuthStatus("kimi").SignedIn {
 		t.Error("credentials survived region change instead of requiring reauthorization")
 	}
 	rec.waitForState(t, providerAuthEventCancelled)
-	if _, err := f.StartKimiSignIn(); err != nil {
+	if _, err := f.StartKimiSignIn("kimi"); err != nil {
 		t.Fatalf("fresh sign-in after region change: %v", err)
 	}
 	rec.waitForState(t, providerAuthEventPending)
+}
+
+// TestKimiRegionRebindFailureRestoresCompletedRebinds pins the mid-save
+// rebind-failure contract: when one save rebinds several kimi instances and a
+// LATER rebind fails, the whole save rolls back AND the already-completed
+// rebinds are restored to their previous regions. Leaving a completed manager
+// on the new region under the rolled-back config would send the next sign-in
+// to the wrong issuer, whose persisted credential the next start then
+// rejects as a region mismatch.
+func TestKimiRegionRebindFailureRestoresCompletedRebinds(t *testing.T) {
+	f, _, _ := newKimiAuthTestAPI(t)
+	// A second oauth instance so one debounced save carries two
+	// region-changing rebinds ("kimi" sorts before "work": its rebind
+	// completes first, then "work"'s fails).
+	f.config.LLM.Kimi["work"] = config.KimiConfig{
+		Models: []string{"k3"},
+		Auth:   config.KimiAuthConfig{Mode: config.KimiAuthModeOAuth},
+	}
+	m := &fakeChatGPTManager{signedIn: true}
+	installKimiManager(t, f, m)
+	var kimiRebindIssuers []string
+	f.kimiAuths.ensure("kimi").newManagerFn = func() (chatGPTAuthManager, error) {
+		kimiRebindIssuers = append(kimiRebindIssuers, f.kimiAuthDescriptor("kimi").profile().Issuer)
+		return &fakeChatGPTManager{signInHook: successfulKimiSignIn}, nil
+	}
+	f.kimiAuths.ensure("work").newManagerFn = func() (chatGPTAuthManager, error) {
+		return nil, errors.New("manager construction refused")
+	}
+
+	region := config.KimiRegionMainlandCN
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{
+		"kimi": {Models: &[]string{"k3"}, AuthRegion: &region},
+		"work": {Models: &[]string{"k3"}, AuthRegion: &region},
+	}})
+	if err == nil {
+		t.Fatal("expected the failing work-instance rebind to fail the save")
+	}
+	if !strings.Contains(err.Error(), "work") {
+		t.Errorf("error = %v, want it to name the failing instance", err)
+	}
+
+	// The completed "kimi" rebind was restored: the manager was constructed
+	// for the mainland issuer and then again for the global one.
+	if len(kimiRebindIssuers) != 2 {
+		t.Fatalf("kimi manager constructions = %v (%d), want the mainland rebind followed by the global restore", kimiRebindIssuers, len(kimiRebindIssuers))
+	}
+	if kimiRebindIssuers[0] != "https://auth.kimi.com" {
+		t.Errorf("first construction issuer = %q, want the mainland profile", kimiRebindIssuers[0])
+	}
+	if kimiRebindIssuers[1] != "https://auth.kimi.ai" {
+		t.Errorf("restore construction issuer = %q, want the global profile", kimiRebindIssuers[1])
+	}
+
+	// The rolled-back config (memory and YAML) carries the previous regions.
+	for _, name := range []string{"kimi", "work"} {
+		if got := f.GetConfig().LLM.Kimi[name].AuthRegion; got == config.KimiRegionMainlandCN {
+			t.Errorf("in-memory region of %q after the rolled-back save = %q, want the previous global", name, got)
+		}
+	}
+	// The rolled-back save must not have persisted the candidate — a fresh
+	// test dir has no config.yaml at all, and a pre-existing one must not
+	// carry the new region.
+	if _, statErr := os.Stat(f.configPath); statErr == nil {
+		persisted, loadErr := config.Load(f.configPath)
+		if loadErr != nil {
+			t.Fatal(loadErr)
+		}
+		for _, name := range []string{"kimi", "work"} {
+			if persisted.LLM.Kimi[name].Auth.Region == config.KimiRegionMainlandCN {
+				t.Errorf("persisted region of %q after the rolled-back save = %q, want the previous global", name, persisted.LLM.Kimi[name].Auth.Region)
+			}
+		}
+	}
+}
+
+// TestKimiSignOutWithdrawsTheWholeSeamSet pins the empty-set call shape:
+// with no signed-in oauth instance left, syncProviderBuilderSeam must pass
+// an explicit EMPTY map — the zero value takes the builder's legacy
+// single-provider path and withdraws "chatgpt" only, leaving a stale kimi
+// source installed for entries the adapter still marks SubscriptionAuth.
+func TestKimiSignOutWithdrawsTheWholeSeamSet(t *testing.T) {
+	f, mock, rec := newKimiAuthTestAPI(t)
+	m := &fakeChatGPTManager{}
+	m.signInHook = func(ctx context.Context, opener providerauth.BrowserOpener) (*providerauth.SignInResult, error) {
+		result, err := successfulKimiSignIn(ctx, opener)
+		if err == nil {
+			m.mu.Lock()
+			m.signedIn = true
+			m.mu.Unlock()
+		}
+		return result, err
+	}
+	installKimiManager(t, f, m)
+	if _, err := f.StartKimiSignIn("kimi"); err != nil {
+		t.Fatalf("StartKimiSignIn: %v", err)
+	}
+	rec.waitForState(t, chatgptAuthEventSuccess)
+	if seam, _ := mock.lastSubscriptionSeam(); len(seam.TokenSources) != 1 {
+		t.Fatalf("signed-in seam sources = %d, want the kimi manager", len(seam.TokenSources))
+	}
+
+	if err := f.SignOutKimi("kimi"); err != nil {
+		t.Fatalf("SignOutKimi: %v", err)
+	}
+	seam, _ := mock.lastSubscriptionSeam()
+	if seam.TokenSources == nil {
+		t.Error("empty-set withdrawal passed the zero value: the legacy path withdraws chatgpt only — want an explicit empty map")
+	}
+	if len(seam.TokenSources) != 0 {
+		t.Errorf("post-sign-out seam sources = %d, want none", len(seam.TokenSources))
+	}
+}
+
+// TestKimiRegionRebindRestoreFailuresAreAggregated pins the restore loop's
+// aggregation: with completed rebinds [kimi, mid] and a failing work rebind,
+// a failing kimi RESTORE must not stop mid's restore, and the returned error
+// must name the failing rebind AND the failing restore.
+func TestKimiRegionRebindRestoreFailuresAreAggregated(t *testing.T) {
+	f, _, _ := newKimiAuthTestAPI(t)
+	f.config.LLM.Kimi["mid"] = config.KimiConfig{Models: []string{"k3"}, Auth: config.KimiAuthConfig{Mode: config.KimiAuthModeOAuth}}
+	f.config.LLM.Kimi["work"] = config.KimiConfig{Models: []string{"k3"}, Auth: config.KimiAuthConfig{Mode: config.KimiAuthModeOAuth}}
+	m := &fakeChatGPTManager{signedIn: true}
+	installKimiManager(t, f, m)
+	kimiCalls := 0
+	f.kimiAuths.ensure("kimi").newManagerFn = func() (chatGPTAuthManager, error) {
+		kimiCalls++
+		if kimiCalls == 1 {
+			return &fakeChatGPTManager{signInHook: successfulKimiSignIn}, nil // the rebind
+		}
+		return nil, errors.New("restore refused") // the restore
+	}
+	var midIssuers []string
+	f.kimiAuths.ensure("mid").newManagerFn = func() (chatGPTAuthManager, error) {
+		midIssuers = append(midIssuers, f.kimiAuthDescriptor("mid").profile().Issuer)
+		return &fakeChatGPTManager{signInHook: successfulKimiSignIn}, nil
+	}
+	f.kimiAuths.ensure("work").newManagerFn = func() (chatGPTAuthManager, error) {
+		return nil, errors.New("rebind refused")
+	}
+
+	region := config.KimiRegionMainlandCN
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{
+		"kimi": {Models: &[]string{"k3"}, AuthRegion: &region},
+		"mid":  {Models: &[]string{"k3"}, AuthRegion: &region},
+		"work": {Models: &[]string{"k3"}, AuthRegion: &region},
+	}})
+	if err == nil {
+		t.Fatal("expected the failing work rebind to fail the save")
+	}
+	if !strings.Contains(err.Error(), "work") || !strings.Contains(err.Error(), "rebind refused") {
+		t.Errorf("error = %v, want it to name work's failed rebind", err)
+	}
+	if !strings.Contains(err.Error(), "kimi") || !strings.Contains(err.Error(), "restore refused") {
+		t.Errorf("error = %v, want it to name kimi's failed restore", err)
+	}
+	// mid's restore still ran despite kimi's failing restore: the mainland
+	// rebind followed by the global restore.
+	if len(midIssuers) != 2 || midIssuers[0] != "https://auth.kimi.com" || midIssuers[1] != "https://auth.kimi.ai" {
+		t.Errorf("mid constructions = %v, want the mainland rebind followed by the global restore", midIssuers)
+	}
 }
 
 func TestKimiRegionChangeWaitsForStartupRestore(t *testing.T) {
@@ -323,7 +510,7 @@ func TestKimiRegionChangeWaitsForStartupRestore(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-	f.kimiAuth.newManagerFn = func() (chatGPTAuthManager, error) {
+	f.kimiAuths.ensure("kimi").newManagerFn = func() (chatGPTAuthManager, error) {
 		close(entered)
 		<-release
 		return &fakeChatGPTManager{signedIn: true}, nil
@@ -335,11 +522,11 @@ func TestKimiRegionChangeWaitsForStartupRestore(t *testing.T) {
 	}()
 	<-entered
 	region := config.KimiRegionMainlandCN
-	err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &region}})
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &region}}})
 	if err == nil || !strings.Contains(err.Error(), "restore") {
 		t.Fatalf("region update during startup restore = %v, want an actionable restore-in-progress error", err)
 	}
-	if got := f.GetConfig().LLM.Kimi.AuthRegion; got != config.KimiRegionGlobal {
+	if got := f.GetConfig().LLM.Kimi["kimi"].AuthRegion; got != config.KimiRegionGlobal {
 		t.Errorf("region after rejected update = %q, want global", got)
 	}
 	releaseOnce.Do(func() { close(release) })
@@ -359,20 +546,20 @@ func TestKimiRegionChangeDuringSignIn(t *testing.T) {
 		return successfulKimiSignIn(ctx, opener)
 	}}
 	installKimiManager(t, f, manager)
-	if _, err := f.StartKimiSignIn(); err != nil {
+	if _, err := f.StartKimiSignIn("kimi"); err != nil {
 		t.Fatal(err)
 	}
 	<-started
 	region := config.KimiRegionMainlandCN
 	updateDone := make(chan error, 1)
 	go func() {
-		updateDone <- f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &region}})
+		updateDone <- f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &region}}})
 	}()
 	close(release)
 	if err := <-updateDone; err != nil {
 		t.Fatalf("region change during sign-in: %v", err)
 	}
-	if f.GetKimiAuthStatus().SignedIn {
+	if f.GetKimiAuthStatus("kimi").SignedIn {
 		t.Error("completed sign-in survived region change instead of requiring reauthorization")
 	}
 }
@@ -382,13 +569,13 @@ func TestKimiRegionChangeSignOutFailureKeepsPreviousConfig(t *testing.T) {
 	oldManager := &fakeChatGPTManager{signedIn: true, signOutErr: errors.New("keychain delete failed")}
 	installKimiManager(t, f, oldManager)
 	region := config.KimiRegionMainlandCN
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &region}}); err == nil {
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &region}}}); err == nil {
 		t.Fatal("region change succeeded despite keychain delete failure")
 	}
-	if got := f.GetConfig().LLM.Kimi.AuthRegion; got != config.KimiRegionGlobal {
+	if got := f.GetConfig().LLM.Kimi["kimi"].AuthRegion; got != config.KimiRegionGlobal {
 		t.Errorf("persisted region = %q after failed rebind, want global", got)
 	}
-	if f.kimiAuth.manager != oldManager {
+	if f.kimiAuths.ensure("kimi").manager != oldManager {
 		t.Error("failed sign-out replaced the old manager")
 	}
 }
@@ -397,20 +584,20 @@ func TestKimiRegionChangeConstructionFailureKeepsPreviousManager(t *testing.T) {
 	f, _, _ := newKimiAuthTestAPI(t)
 	oldManager := &fakeChatGPTManager{signedIn: true}
 	installKimiManager(t, f, oldManager)
-	f.kimiAuth.newManagerFn = func() (chatGPTAuthManager, error) {
+	f.kimiAuths.ensure("kimi").newManagerFn = func() (chatGPTAuthManager, error) {
 		return nil, errors.New("keychain initialization failed")
 	}
 	region := config.KimiRegionMainlandCN
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &region}}); err == nil {
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &region}}}); err == nil {
 		t.Fatal("region change succeeded despite manager initialization failure")
 	}
-	if got := f.GetConfig().LLM.Kimi.AuthRegion; got != config.KimiRegionGlobal {
+	if got := f.GetConfig().LLM.Kimi["kimi"].AuthRegion; got != config.KimiRegionGlobal {
 		t.Errorf("region = %q after failed initialization, want global", got)
 	}
-	if f.kimiAuth.manager != oldManager {
+	if f.kimiAuths.ensure("kimi").manager != oldManager {
 		t.Error("failed initialization discarded the previous manager")
 	}
-	if f.GetKimiAuthStatus().SignedIn {
+	if f.GetKimiAuthStatus("kimi").SignedIn {
 		t.Error("old-region credential survived the attempted region change")
 	}
 }
@@ -422,7 +609,7 @@ func TestKimiRegionChangeRejectsSignInUntilRebindCompletes(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-	f.kimiAuth.newManagerFn = func() (chatGPTAuthManager, error) {
+	f.kimiAuths.ensure("kimi").newManagerFn = func() (chatGPTAuthManager, error) {
 		close(constructing)
 		<-release
 		return &fakeChatGPTManager{}, nil
@@ -430,10 +617,10 @@ func TestKimiRegionChangeRejectsSignInUntilRebindCompletes(t *testing.T) {
 	region := config.KimiRegionMainlandCN
 	updateDone := make(chan error, 1)
 	go func() {
-		updateDone <- f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &region}})
+		updateDone <- f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &region}}})
 	}()
 	<-constructing
-	if _, err := f.StartKimiSignIn(); err == nil || !strings.Contains(err.Error(), "region is changing") {
+	if _, err := f.StartKimiSignIn("kimi"); err == nil || !strings.Contains(err.Error(), "region is changing") {
 		t.Errorf("sign-in during rebind error = %v", err)
 	}
 	releaseOnce.Do(func() { close(release) })
@@ -446,16 +633,16 @@ func TestKimiRegionChangeSaveFailureRestoresPreviousManagerProfile(t *testing.T)
 	f, _, _ := newKimiAuthTestAPI(t)
 	installKimiManager(t, f, &fakeChatGPTManager{signedIn: true})
 	var issuers []string
-	f.kimiAuth.newManagerFn = func() (chatGPTAuthManager, error) {
-		issuers = append(issuers, f.kimiAuthDescriptor().profile().Issuer)
+	f.kimiAuths.ensure("kimi").newManagerFn = func() (chatGPTAuthManager, error) {
+		issuers = append(issuers, f.kimiAuthDescriptor("kimi").profile().Issuer)
 		return &fakeChatGPTManager{}, nil
 	}
 	f.configPath = t.TempDir()
 	region := config.KimiRegionMainlandCN
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &region}}); err == nil || !strings.Contains(err.Error(), "failed to persist") {
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &region}}}); err == nil || !strings.Contains(err.Error(), "failed to persist") {
 		t.Fatalf("save failure error = %v", err)
 	}
-	if got := f.GetConfig().LLM.Kimi.AuthRegion; got != config.KimiRegionGlobal {
+	if got := f.GetConfig().LLM.Kimi["kimi"].AuthRegion; got != config.KimiRegionGlobal {
 		t.Errorf("region = %q after failed save, want global", got)
 	}
 	wantIssuers := []string{"https://auth.kimi.com", "https://auth.kimi.ai"}
@@ -466,7 +653,7 @@ func TestKimiRegionChangeSaveFailureRestoresPreviousManagerProfile(t *testing.T)
 
 func TestKimiRegionChangeCancellationTimeoutKeepsPreviousConfig(t *testing.T) {
 	f, _, rec := newKimiAuthTestAPI(t)
-	f.kimiAuth.rebindJoinTimeoutOverride = time.Millisecond
+	f.kimiAuths.ensure("kimi").rebindJoinTimeoutOverride = time.Millisecond
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
@@ -478,14 +665,14 @@ func TestKimiRegionChangeCancellationTimeoutKeepsPreviousConfig(t *testing.T) {
 		return nil, ctx.Err()
 	}}
 	installKimiManager(t, f, manager)
-	if _, err := f.StartKimiSignIn(); err != nil {
+	if _, err := f.StartKimiSignIn("kimi"); err != nil {
 		t.Fatal(err)
 	}
 	region := config.KimiRegionMainlandCN
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &region}}); err == nil {
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &region}}}); err == nil {
 		t.Fatal("region change succeeded despite cancellation timeout")
 	}
-	if got := f.GetConfig().LLM.Kimi.AuthRegion; got != config.KimiRegionGlobal {
+	if got := f.GetConfig().LLM.Kimi["kimi"].AuthRegion; got != config.KimiRegionGlobal {
 		t.Errorf("persisted region = %q after cancellation timeout, want global", got)
 	}
 	releaseOnce.Do(func() { close(release) })
@@ -496,12 +683,12 @@ func TestKimiAuthUnavailableAndRPCShapes(t *testing.T) {
 	f, _, _ := newKimiAuthTestAPI(t)
 	var logBuf bytes.Buffer
 	f.logger = slog.New(slog.NewJSONHandler(&logBuf, nil))
-	f.kimiAuth.newManagerFn = func() (chatGPTAuthManager, error) { return nil, errors.New("keychain unavailable") }
+	f.kimiAuths.ensure("kimi").newManagerFn = func() (chatGPTAuthManager, error) { return nil, errors.New("keychain unavailable") }
 	f.Lifecycle().InitKimiAuth()
-	if st := f.GetKimiAuthStatus(); st.SignedIn || !strings.Contains(st.LastError, "keychain unavailable") {
+	if st := f.GetKimiAuthStatus("kimi"); st.SignedIn || !strings.Contains(st.LastError, "keychain unavailable") {
 		t.Errorf("unavailable status = %+v", st)
 	}
-	if _, err := f.StartKimiSignIn(); err == nil || !strings.Contains(err.Error(), "keychain unavailable") {
+	if _, err := f.StartKimiSignIn("kimi"); err == nil || !strings.Contains(err.Error(), "keychain unavailable") {
 		t.Errorf("start error = %v", err)
 	}
 	logLines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
@@ -521,25 +708,37 @@ func TestKimiAuthUnavailableAndRPCShapes(t *testing.T) {
 	}
 
 	errType := reflect.TypeOf((*error)(nil)).Elem()
+	stringType := reflect.TypeOf("")
 	apiType := reflect.TypeOf(f)
-	for name, outputs := range map[string][]reflect.Type{
-		"StartKimiSignIn":    {reflect.TypeOf((*KimiSignInResponse)(nil)), errType},
-		"CancelKimiSignIn":   {errType},
-		"GetKimiAuthStatus":  {reflect.TypeOf(KimiAuthStatusResponse{})},
-		"SignOutKimi":        {errType},
-		"GetKimiModelPreset": {reflect.TypeOf(KimiModelPresetResponse{})},
-		"FetchKimiModels":    {reflect.TypeOf(KimiModelPresetResponse{}), errType},
+	// The instance-addressed five take the typed-instance name;
+	// GetKimiModelPreset stays instance-independent static data.
+	for name, shape := range map[string]struct {
+		inputs  []reflect.Type
+		outputs []reflect.Type
+	}{
+		"StartKimiSignIn":    {[]reflect.Type{stringType}, []reflect.Type{reflect.TypeOf((*KimiSignInResponse)(nil)), errType}},
+		"CancelKimiSignIn":   {[]reflect.Type{stringType}, []reflect.Type{errType}},
+		"GetKimiAuthStatus":  {[]reflect.Type{stringType}, []reflect.Type{reflect.TypeOf(KimiAuthStatusResponse{})}},
+		"SignOutKimi":        {[]reflect.Type{stringType}, []reflect.Type{errType}},
+		"GetKimiModelPreset": {nil, []reflect.Type{reflect.TypeOf(KimiModelPresetResponse{})}},
+		"FetchKimiModels":    {[]reflect.Type{stringType}, []reflect.Type{reflect.TypeOf(KimiModelPresetResponse{}), errType}},
 	} {
 		method, ok := apiType.MethodByName(name)
 		if !ok {
 			t.Errorf("RPC %s is missing", name)
 			continue
 		}
-		if method.Type.NumIn() != 1 || method.Type.NumOut() != len(outputs) {
+		wantIn := len(shape.inputs) + 1
+		if method.Type.NumIn() != wantIn || method.Type.NumOut() != len(shape.outputs) {
 			t.Errorf("RPC %s signature = %s", name, method.Type)
 			continue
 		}
-		for i, want := range outputs {
+		for i, want := range shape.inputs {
+			if got := method.Type.In(i + 1); got != want {
+				t.Errorf("RPC %s input %d = %v, want %v", name, i, got, want)
+			}
+		}
+		for i, want := range shape.outputs {
 			if got := method.Type.Out(i); got != want {
 				t.Errorf("RPC %s output %d = %v, want %v", name, i, got, want)
 			}
@@ -572,9 +771,9 @@ func TestFetchKimiModels_LiveCatalog(t *testing.T) {
 	m := &fakeChatGPTManager{signedIn: true, tokenExtraHeaders: map[string]string{"User-Agent": "c0wrk/" + version.Version}}
 	installKimiManager(t, f, m)
 	mock.registry = llm.NewModelRegistry(nil)
-	f.kimiAuth.modelsBaseURLOverride = srv.URL
+	f.kimiAuths.ensure("kimi").modelsBaseURLOverride = srv.URL
 
-	resp, err := f.FetchKimiModels()
+	resp, err := f.FetchKimiModels("kimi")
 	if err != nil {
 		t.Fatalf("FetchKimiModels: %v", err)
 	}
@@ -612,7 +811,7 @@ func TestFetchKimiModels_LiveCatalog(t *testing.T) {
 func TestFetchKimiModels_RequiresSignIn(t *testing.T) {
 	f, _, _ := newKimiAuthTestAPI(t)
 	installKimiManager(t, f, &fakeChatGPTManager{})
-	if _, err := f.FetchKimiModels(); err == nil || !strings.Contains(err.Error(), "sign in with Kimi") {
+	if _, err := f.FetchKimiModels("kimi"); err == nil || !strings.Contains(err.Error(), "sign in with Kimi") {
 		t.Fatalf("signed-out error = %v", err)
 	}
 }
@@ -627,8 +826,8 @@ func TestFetchKimiModels_DoesNotFollowRedirectsOrEchoTheToken(t *testing.T) {
 
 	f, _, _ := newKimiAuthTestAPI(t)
 	installKimiManager(t, f, &fakeChatGPTManager{signedIn: true})
-	f.kimiAuth.modelsBaseURLOverride = srv.URL
-	_, err := f.FetchKimiModels()
+	f.kimiAuths.ensure("kimi").modelsBaseURLOverride = srv.URL
+	_, err := f.FetchKimiModels("kimi")
 	if err == nil || !strings.Contains(err.Error(), "302") {
 		t.Fatalf("redirect error = %v", err)
 	}
@@ -667,19 +866,19 @@ func TestFetchKimiModelsKeepsManagerAndRegionalEndpointSnapshot(t *testing.T) {
 		},
 	}
 	installKimiManager(t, f, oldManager)
-	f.kimiAuth.modelsBaseURL = oldServer.URL
+	f.kimiAuths.ensure("kimi").modelsBaseURL = oldServer.URL
 	fetchDone := make(chan error, 1)
 	go func() {
-		_, err := f.FetchKimiModels()
+		_, err := f.FetchKimiModels("kimi")
 		fetchDone <- err
 	}()
 	<-entered
-	f.kimiAuth.modelsBaseURLOverride = newServer.URL
-	f.kimiAuth.newManagerFn = func() (chatGPTAuthManager, error) {
+	f.kimiAuths.ensure("kimi").modelsBaseURLOverride = newServer.URL
+	f.kimiAuths.ensure("kimi").newManagerFn = func() (chatGPTAuthManager, error) {
 		return &fakeChatGPTManager{}, nil
 	}
 	region := config.KimiRegionMainlandCN
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: &ProviderConfigRequest{AuthRegion: &region}}); err != nil {
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{Kimi: map[string]ProviderConfigRequest{"kimi": {Models: &[]string{"k3"}, AuthRegion: &region}}}); err != nil {
 		t.Fatal(err)
 	}
 	close(release)

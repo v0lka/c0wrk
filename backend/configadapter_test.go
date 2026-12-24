@@ -275,7 +275,7 @@ func TestToBuilderConfig_ModelProfilesWaitTools(t *testing.T) {
 // BuilderProviderConfig.
 func TestToBuilderConfig_ProviderOutputTokenReserve(t *testing.T) {
 	cfg := &config.Config{}
-	cfg.LLM.Anthropic.OutputTokenReserve = 12288
+	cfg.LLM.Anthropic = map[string]config.AnthropicConfig{"anthropic": {OutputTokenReserve: 12288}}
 	cfg.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
 		"lmstudio": {
 			BaseURL:            "http://localhost:1234/v1",
@@ -762,7 +762,8 @@ func TestToBuilderConfig_E2SObservationBudget(t *testing.T) {
 
 // The per-provider TLS pin (ADR-054) must reach the builder layer; the core
 // dial paths read it from BuilderProviderConfig. Providers without a pin must
-// map to the empty string (system verification), never to a neighbour's pin.
+// map to the empty string (system verification), never to a neighbour's pin;
+// empty typed sections contribute no implicit fixed entries.
 func TestToBuilderConfig_ProviderTLSFingerprint(t *testing.T) {
 	const openaiPin = "k3J9vQ1Z0mF7hD2xS8pL4wR6tY5uI3oP1aE9cX0bN7g="
 	const anthropicPin = "Zm9vYmFyYmF6cXV1eDEyMzQ1Njc4OWFiY2RlZmdoaT0="
@@ -793,8 +794,6 @@ func TestToBuilderConfig_ProviderTLSFingerprint(t *testing.T) {
 		"selfhosted": openaiPin,
 		"gateway":    anthropicPin,
 		"plain":      "",
-		"anthropic":  "",
-		"chatgpt":    "",
 	}
 	for name, wantPin := range want {
 		pc, ok := bc.LLM.ProviderConfigs[name]
@@ -804,6 +803,13 @@ func TestToBuilderConfig_ProviderTLSFingerprint(t *testing.T) {
 		}
 		if pc.TLSFingerprint != wantPin {
 			t.Errorf("ProviderConfigs[%q].TLSFingerprint = %q, want %q", name, pc.TLSFingerprint, wantPin)
+		}
+	}
+	// Implicit fixed providers no longer exist: with the typed sections
+	// empty, no anthropic/chatgpt entry may appear (and inherit a pin).
+	for _, absent := range []string{"anthropic", "chatgpt"} {
+		if pc, ok := bc.LLM.ProviderConfigs[absent]; ok {
+			t.Errorf("ProviderConfigs[%q] = %+v, want absent (no implicit fixed providers)", absent, pc)
 		}
 	}
 }

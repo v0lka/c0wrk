@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/v0lka/c0wrk/backend/config"
@@ -11,15 +13,20 @@ import (
 	"github.com/v0lka/fl1nt/llm"
 )
 
-func (f *FrontendAPI) kimiAuthDescriptor() providerAuthDescriptor {
+func (f *FrontendAPI) kimiAuthDescriptor(instance string) providerAuthDescriptor {
 	return providerAuthDescriptor{
-		providerName:    "kimi",
 		displayName:     "Kimi",
 		notifySignedOut: true,
 		profile: func() providerauth.Profile {
 			f.configMu.RLock()
 			defer f.configMu.RUnlock()
-			return providerauth.KimiForRegion(f.config.LLM.Kimi.Auth.Region)
+			region := ""
+			if f.config != nil {
+				region = kimiAuthRegionOrGlobal(f.config.LLM.Kimi[instance].Auth.Region)
+			}
+			p := providerauth.KimiForRegion(region)
+			p.Instance = instance
+			return p
 		},
 		authMode: func() string {
 			f.configMu.RLock()
@@ -27,11 +34,12 @@ func (f *FrontendAPI) kimiAuthDescriptor() providerAuthDescriptor {
 			if f.config == nil {
 				return config.KimiAuthModeAPIKey
 			}
-			return kimiAuthModeOrAPIKey(f.config.LLM.Kimi.Auth.Mode)
+			return kimiAuthModeOrAPIKey(f.config.LLM.Kimi[instance].Auth.Mode)
 		},
 		emit: func(event providerAuthEvent) {
 			f.emitKimiAuthState(KimiAuthEventData{
-				State: event.state, AuthURL: event.authURL, Error: event.err,
+				Instance: instance,
+				State:    event.state, AuthURL: event.authURL, Error: event.err,
 				Email: event.email, ExpiresAt: event.expiresAt,
 			})
 		},
@@ -52,9 +60,32 @@ func kimiAuthRegionOrGlobal(region string) string {
 	return region
 }
 
-// rebindKimiAuthRegion forces reauthorization after a region switch.
-func (f *FrontendAPI) rebindKimiAuthRegion(region string) error {
-	state := &f.kimiAuth
+// kimiAuthState resolves the registry state the kimi auth RPCs address:
+// the instance must name an entry of the live config's kimi section — the
+// auth surface never invents states for unknown names.
+func (f *FrontendAPI) kimiAuthState(instance string) (*providerAuthState, error) {
+	if instance == "" {
+		return nil, errors.New("kimi auth requires the name of a configured kimi instance")
+	}
+	f.configMu.RLock()
+	known := false
+	var names []string
+	if f.config != nil {
+		_, known = f.config.LLM.Kimi[instance]
+		names = slices.Sorted(maps.Keys(f.config.LLM.Kimi))
+	}
+	f.configMu.RUnlock()
+	if !known {
+		return nil, unknownProviderAuthInstanceError("Kimi", instance, names)
+	}
+	return f.kimiAuths.ensure(instance), nil
+}
+
+// rebindKimiAuthRegion forces reauthorization after one instance's region
+// switch: the cancelled sign-in is joined, the old credential signed out,
+// and a fresh manager constructed under the selected region's profile.
+func (f *FrontendAPI) rebindKimiAuthRegion(instance, region string) error {
+	state := f.kimiAuths.ensure(instance)
 	state.mu.Lock()
 	if state.restoring {
 		state.mu.Unlock()
@@ -65,6 +96,10 @@ func (f *FrontendAPI) rebindKimiAuthRegion(region string) error {
 		return errors.New("changing the Kimi region is already in progress — try again in a moment")
 	}
 	state.rebinding = true
+	// Owning transition (see providerAuthState.flowEpoch): the rebind takes
+	// the instance's terminal ownership whether or not its flow is still
+	// inside its dispatch window.
+	state.flowEpoch++
 	m := state.manager
 	if state.inFlight {
 		state.cancelRequested = true
@@ -99,8 +134,12 @@ func (f *FrontendAPI) rebindKimiAuthRegion(region string) error {
 			return fmt.Errorf("signing out of Kimi before the region change: %w", err)
 		}
 	}
-	desc := f.kimiAuthDescriptor()
-	desc.profile = func() providerauth.Profile { return providerauth.KimiForRegion(region) }
+	desc := f.kimiAuthDescriptor(instance)
+	desc.profile = func() providerauth.Profile {
+		p := providerauth.KimiForRegion(region)
+		p.Instance = instance
+		return p
+	}
 	newManager := state.newManagerFn
 	if newManager == nil {
 		newManager = func() (chatGPTAuthManager, error) {
@@ -129,42 +168,73 @@ func (f *FrontendAPI) rebindKimiAuthRegion(region string) error {
 	state.cancelRequested = false
 	f.pushProviderManagerProxyClientLocked(state)
 	state.mu.Unlock()
-	f.syncProviderBuilderSeam(state, "kimi")
+	f.syncProviderBuilderSeam()
 	desc.emit(providerAuthEvent{state: providerAuthEventCancelled})
 	return nil
 }
 
-// InitKimiAuth restores Kimi credentials without network I/O.
+// InitKimiAuth restores every configured kimi instance's credentials
+// without network I/O.
 func (l *FrontendAPILifecycle) InitKimiAuth() {
-	l.f.initProviderAuth(&l.f.kimiAuth, l.f.kimiAuthDescriptor())
+	initProviderAuthType(l.f, "Kimi", &l.f.kimiAuths,
+		func() []string {
+			l.f.configMu.RLock()
+			defer l.f.configMu.RUnlock()
+			if l.f.config == nil {
+				return nil
+			}
+			return slices.Sorted(maps.Keys(l.f.config.LLM.Kimi))
+		},
+		l.f.kimiAuthDescriptor)
 }
 
-// StartKimiSignIn starts one cancellable browser OAuth flow.
-func (f *FrontendAPI) StartKimiSignIn() (*KimiSignInResponse, error) {
-	authURL, err := f.startProviderSignIn(&f.kimiAuth, f.kimiAuthDescriptor())
+// StartKimiSignIn starts one cancellable browser OAuth flow for the named
+// instance.
+func (f *FrontendAPI) StartKimiSignIn(instance string) (*KimiSignInResponse, error) {
+	state, err := f.kimiAuthState(instance)
+	if err != nil {
+		return nil, err
+	}
+	authURL, err := f.startProviderSignIn(state, f.kimiAuthDescriptor(instance))
 	if err != nil {
 		return nil, err
 	}
 	return &KimiSignInResponse{AuthURL: authURL}, nil
 }
 
-// CancelKimiSignIn cancels the in-flight sign-in; it is idempotent.
-func (f *FrontendAPI) CancelKimiSignIn() error {
-	return f.cancelProviderSignIn(&f.kimiAuth)
+// CancelKimiSignIn cancels the instance's in-flight sign-in; it is
+// idempotent.
+func (f *FrontendAPI) CancelKimiSignIn(instance string) error {
+	state, err := f.kimiAuthState(instance)
+	if err != nil {
+		return err
+	}
+	return f.cancelProviderSignIn(state)
 }
 
-// GetKimiAuthStatus returns secret-free account and flow state.
-func (f *FrontendAPI) GetKimiAuthStatus() KimiAuthStatusResponse {
-	st := f.providerAuthStatus(&f.kimiAuth, f.kimiAuthDescriptor())
+// GetKimiAuthStatus returns secret-free account and flow state of one
+// instance; an unknown instance answers the zero status with the refusal in
+// LastError.
+func (f *FrontendAPI) GetKimiAuthStatus(instance string) KimiAuthStatusResponse {
+	state, err := f.kimiAuthState(instance)
+	if err != nil {
+		return KimiAuthStatusResponse{LastError: err.Error()}
+	}
+	st := f.providerAuthStatus(state, f.kimiAuthDescriptor(instance))
 	return KimiAuthStatusResponse{
 		SignedIn: st.signedIn, Email: st.email, ExpiresAt: st.expiresAt,
 		Mode: st.mode, InFlight: st.inFlight, LastError: st.lastError,
 	}
 }
 
-// SignOutKimi clears credentials and withdraws only Kimi's token source.
-func (f *FrontendAPI) SignOutKimi() error {
-	return f.signOutProvider(&f.kimiAuth, f.kimiAuthDescriptor())
+// SignOutKimi clears one instance's credentials and withdraws its token
+// source.
+func (f *FrontendAPI) SignOutKimi(instance string) error {
+	state, err := f.kimiAuthState(instance)
+	if err != nil {
+		return err
+	}
+	return f.signOutProvider(state, f.kimiAuthDescriptor(instance))
 }
 
 func (f *FrontendAPI) emitKimiAuthState(data KimiAuthEventData) {
@@ -214,10 +284,15 @@ type kimiCatalogModel struct {
 	SupportsReasoning bool   `json:"supports_reasoning"`
 }
 
-// FetchKimiModels returns the models this Kimi for Coding subscription
-// currently serves. Server order is kept and redirects are not followed.
-func (f *FrontendAPI) FetchKimiModels() (KimiModelPresetResponse, error) {
-	body, err := f.fetchSubscriptionCatalog(&f.kimiAuth, f.kimiAuthDescriptor(), "", false)
+// FetchKimiModels returns the models this instance's Kimi for Coding
+// subscription currently serves. Server order is kept and redirects are not
+// followed.
+func (f *FrontendAPI) FetchKimiModels(instance string) (KimiModelPresetResponse, error) {
+	state, err := f.kimiAuthState(instance)
+	if err != nil {
+		return KimiModelPresetResponse{}, err
+	}
+	body, err := f.fetchSubscriptionCatalog(state, f.kimiAuthDescriptor(instance), "", false)
 	if err != nil {
 		return KimiModelPresetResponse{}, err
 	}

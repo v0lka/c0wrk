@@ -102,14 +102,18 @@ type ModelInfo struct {
 	Reasoning *ReasoningInfo `json:"reasoning,omitempty"` // nil = family doesn't support reasoning
 }
 
-// ConfigLLMResponse holds sanitised LLM provider info.
+// ConfigLLMResponse holds sanitised LLM provider info. Every provider
+// section is a name→instance map: anthropic / chatgpt / kimi carry named
+// typed instances (llm.anthropic.<name> etc.), the compatible sections
+// carry their long-standing named entries. The frontend sorts the keys for
+// display at load.
 type ConfigLLMResponse struct {
 	DefaultModel        string                        `json:"default_model"` // global, cross-provider
-	Anthropic           ConfigProviderFull            `json:"anthropic"`
+	Anthropic           map[string]ConfigProviderFull `json:"anthropic"`
 	OpenAICompatible    map[string]ConfigProviderFull `json:"openai_compatible"`
 	AnthropicCompatible map[string]ConfigProviderFull `json:"anthropic_compatible"`
-	ChatGPT             ConfigProviderFull            `json:"chatgpt"`
-	Kimi                ConfigProviderFull            `json:"kimi"`
+	ChatGPT             map[string]ConfigProviderFull `json:"chatgpt"`
+	Kimi                map[string]ConfigProviderFull `json:"kimi"`
 	AllModels           []ModelInfo                   `json:"all_models"`   // flat list of all enabled models with family + reasoning metadata
 	ModelsReady         bool                          `json:"models_ready"` // false during async LLM init; true once registry is wired
 	// ServiceModels mirrors the persisted llm.service_models section
@@ -196,13 +200,18 @@ type LLMSettingsRequest struct {
 }
 
 // LLMFullConfigRequest is the full LLM configuration payload for UpdateLLMConfig.
+// Every provider section is a name→instance map mirroring ConfigLLMResponse:
+// a section ABSENT from the payload (nil) keeps the persisted instances,
+// a non-nil map REPLACES the section wholesale — an instance left out of
+// the map is deleted (typed-beats-compatible shadowing resolves the name
+// conflicts a replacement may create, reported through configLoadErrors).
 type LLMFullConfigRequest struct {
 	DefaultModel        string                           `json:"default_model"`
-	Anthropic           *ProviderConfigRequest           `json:"anthropic,omitempty"`
+	Anthropic           map[string]ProviderConfigRequest `json:"anthropic,omitempty"`
 	OpenAICompatible    map[string]ProviderConfigRequest `json:"openai_compatible,omitempty"`
 	AnthropicCompatible map[string]ProviderConfigRequest `json:"anthropic_compatible,omitempty"`
-	ChatGPT             *ProviderConfigRequest           `json:"chatgpt,omitempty"`
-	Kimi                *ProviderConfigRequest           `json:"kimi,omitempty"`
+	ChatGPT             map[string]ProviderConfigRequest `json:"chatgpt,omitempty"`
+	Kimi                map[string]ProviderConfigRequest `json:"kimi,omitempty"`
 	// ServiceModels carries the llm.service_models section (ADR-131). The
 	// nil-map pointer sentinel mirrors the load contract: a field ABSENT
 	// from the payload (nil) preserves the persisted pins; a non-nil map
@@ -215,9 +224,14 @@ type LLMFullConfigRequest struct {
 
 // ProviderConfigRequest holds a single provider's configuration.
 type ProviderConfigRequest struct {
-	APIKey  string   `json:"api_key,omitempty"`
-	BaseURL string   `json:"base_url,omitempty"`
-	Models  []string `json:"models,omitempty"`
+	APIKey  string `json:"api_key,omitempty"`
+	BaseURL string `json:"base_url,omitempty"`
+	// Models: nil = keep the persisted list (debounced partial saves must
+	// not silently drop it — validate() resolves default_model against the
+	// per-provider lists, so a dropped list fails the whole save); non-nil
+	// REPLACES it, so an explicit [] clears the list. The full-form save
+	// always transmits the draft's list.
+	Models *[]string `json:"models,omitempty"`
 	// TLSFingerprint is the SPKI pin (ADR-054). nil = keep the persisted pin
 	// (debounced partial saves must not drop it); non-nil applies verbatim,
 	// so an explicit "" CLEARS it. Compatible providers only.
@@ -290,6 +304,9 @@ type ChatGPTModelPresetEntry struct {
 // transition per event, state-dependent fields, never a secret
 // (specs/contracts/event-catalog.md).
 type ChatGPTAuthEventData struct {
+	// Instance is the typed instance (the config llm.chatgpt map key)
+	// whose flow transitioned.
+	Instance string `json:"instance"`
 	// State is one of pending | success | error | cancelled.
 	State string `json:"state"`
 	// AuthURL (pending only) is the authorization URL the frontend opens.
@@ -332,6 +349,9 @@ type KimiModelPresetEntry struct {
 
 // KimiAuthEventData is one secret-free kimi_auth:state transition.
 type KimiAuthEventData struct {
+	// Instance is the typed instance (the config llm.kimi map key) whose
+	// flow transitioned.
+	Instance  string `json:"instance"`
 	State     string `json:"state"`
 	AuthURL   string `json:"auth_url,omitempty"`
 	Error     string `json:"error,omitempty"`
