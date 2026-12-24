@@ -113,6 +113,48 @@ func installKimiManager(t *testing.T, f *FrontendAPI, m *fakeChatGPTManager) {
 	f.Lifecycle().InitKimiAuth()
 }
 
+// TestStartKimiSignIn_RefusesAResolvedStateTheSaveDropped pins the kimi
+// start guard: a state resolved just before a config save dropped the
+// instance must not launch a flow (the keychain write would orphan the
+// credential behind an instance the config no longer carries). Driven
+// directly on startProviderSignIn with the production guard closure, since
+// the RPC path re-resolves through the registry re-ensure.
+func TestStartKimiSignIn_RefusesAResolvedStateTheSaveDropped(t *testing.T) {
+	f, _, rec := newKimiAuthTestAPI(t)
+	m := &fakeChatGPTManager{}
+	installKimiManager(t, f, m)
+
+	state := f.kimiAuths.ensure("kimi")
+	f.configMu.Lock()
+	delete(f.config.LLM.Kimi, "kimi")
+	f.config.LLM.ChatGPT = nil
+	f.configMu.Unlock()
+	f.syncProviderAuthRegistries()
+
+	_, err := f.startProviderSignIn(state, f.kimiAuthDescriptor("kimi"), f.kimiAuthOwned("kimi", state))
+	if err == nil || !strings.Contains(err.Error(), "no longer a live configuration entry") {
+		t.Fatalf("start of a dropped instance: err = %v, want the removed-instance refusal", err)
+	}
+	m.mu.Lock()
+	calls := m.signInCalls
+	m.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("the dropped instance's flow ran SignIn %d times, want 0", calls)
+	}
+	state.mu.Lock()
+	inFlight := state.inFlight
+	state.mu.Unlock()
+	if inFlight {
+		t.Fatal("the refused start left the state in flight")
+	}
+	rec.mu.Lock()
+	events := len(rec.events)
+	rec.mu.Unlock()
+	if events != 0 {
+		t.Fatalf("the refused start emitted %d events, want 0", events)
+	}
+}
+
 func successfulKimiSignIn(ctx context.Context, opener providerauth.BrowserOpener) (*providerauth.SignInResult, error) {
 	if err := opener("https://auth.kimi.com/device?user_code=test"); err != nil {
 		return nil, err

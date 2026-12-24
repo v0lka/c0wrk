@@ -108,6 +108,16 @@ func (f *FrontendAPI) chatGPTInstanceNames() []string {
 	return slices.Sorted(maps.Keys(f.config.LLM.ChatGPT))
 }
 
+// chatGPTAuthOwned builds the start-guard closure the chatgpt sign-in RPCs
+// hand to startProviderSignIn: at the start's critical section the resolved
+// state must still be the registry's live entry and a current config
+// member.
+func (f *FrontendAPI) chatGPTAuthOwned(instance string, state *providerAuthState) func() bool {
+	return func() bool {
+		return f.chatgptAuths.owns(instance, state) && f.chatGPTInstanceKnown(instance)
+	}
+}
+
 // unknownProviderAuthInstanceError is the actionable refusal for an auth
 // RPC naming an instance the config does not carry.
 func unknownProviderAuthInstanceError(kind, instance string, names []string) error {
@@ -139,7 +149,7 @@ func (f *FrontendAPI) StartChatGPTSignIn(instance string) (*ChatGPTSignInRespons
 	if err != nil {
 		return nil, err
 	}
-	authURL, err := f.startProviderSignIn(state, f.chatGPTAuthDescriptor(instance))
+	authURL, err := f.startProviderSignIn(state, f.chatGPTAuthDescriptor(instance), f.chatGPTAuthOwned(instance, state))
 	if err != nil {
 		return nil, err
 	}

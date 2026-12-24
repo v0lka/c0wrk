@@ -188,34 +188,64 @@ func isLegacyProviderSection(node *yaml.Node) bool {
 }
 
 // providerAuthShapeError diagnoses a provider section whose top-level auth
-// key holds a non-mapping value: the legacy singleton wraps the section and
-// the auth struct's decode then fails with "cannot unmarshal !!str into
-// config.ChatGPTAuthConfig", naming neither the section nor the key, and
-// an anthropic section loses the key outright (its singleton record has no
-// auth field). nil when no top-level auth key holds a non-mapping value —
-// a mapping under auth is either the singleton auth record or a legal
-// map-form instance named "auth".
+// key cannot survive the singleton rewrite: a non-mapping auth value fails
+// the wrapped singleton's auth decode naming neither the section nor the
+// key (an anthropic section loses the key outright — its singleton record
+// has no auth field), and an anthropic auth mapping alongside singleton
+// fields is dropped by the same wrap decode. nil when every top-level auth
+// value survives its section's shape: a mapping under auth is the
+// chatgpt/kimi singleton auth record, or a legal map-form instance named
+// "auth" (the only auth shape an anthropic section without singleton
+// fields may carry).
 func providerAuthShapeError(section string, node *yaml.Node) error {
 	node = unwrapAliasNode(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
+	var (
+		authValue     *yaml.Node
+		singletonKeys []string
+	)
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key, value := node.Content[i], unwrapAliasNode(node.Content[i+1])
-		if key.Value != "auth" || value.Kind == yaml.MappingNode {
+		if key.Value == "auth" && authValue == nil {
+			authValue = value
 			continue
 		}
-		switch section {
-		case "anthropic":
-			return errors.New(
-				"llm.anthropic.auth holds a scalar or sequence; the anthropic singleton record has no auth field — drop the auth key, or write the provider as llm.anthropic.<name>: instance records")
-		case "chatgpt":
-			return errors.New(
-				"llm.chatgpt.auth holds a scalar or sequence; the auth record must be a mapping — the singleton auth record holds only \"mode\"")
-		case "kimi":
-			return errors.New(
-				"llm.kimi.auth holds a scalar or sequence; the auth record must be a mapping — the singleton auth record holds \"mode\" and \"region\"")
+		// A mapping value under a singleton key is a map-form instance
+		// record (an instance literally named e.g. "models"), matching
+		// ambiguousLegacyProviderError's singleton test.
+		if legacyProviderSectionKeys[key.Value] && value.Kind != yaml.MappingNode {
+			singletonKeys = append(singletonKeys, key.Value)
 		}
+	}
+	if authValue == nil {
+		return nil
+	}
+	switch section {
+	case "anthropic":
+		if authValue.Kind == yaml.MappingNode {
+			if len(singletonKeys) == 0 {
+				return nil
+			}
+			return fmt.Errorf(
+				"llm.anthropic.auth holds a mapping alongside the singleton fields %s; the anthropic singleton record has no auth field — drop the auth key, or write the provider as llm.anthropic.<name>: instance records",
+				quotedNameList(singletonKeys))
+		}
+		return errors.New(
+			"llm.anthropic.auth holds a scalar or sequence; the anthropic singleton record has no auth field — drop the auth key, or write the provider as llm.anthropic.<name>: instance records")
+	case "chatgpt":
+		if authValue.Kind == yaml.MappingNode {
+			return nil
+		}
+		return errors.New(
+			"llm.chatgpt.auth holds a scalar or sequence; the auth record must be a mapping — the singleton auth record holds only \"mode\"")
+	case "kimi":
+		if authValue.Kind == yaml.MappingNode {
+			return nil
+		}
+		return errors.New(
+			"llm.kimi.auth holds a scalar or sequence; the auth record must be a mapping — the singleton auth record holds \"mode\" and \"region\"")
 	}
 	return nil
 }

@@ -680,11 +680,14 @@ func TestMigrateLegacyProviders_AmbiguousSingletonAuthNamesTheStrayKey(t *testin
 	}
 }
 
-// TestMigrateLegacyProviders_AmbiguousSingletonAuthPerFamilyText pins the
-// per-family auth note: an anthropic section's unknown auth keys are
-// diagnosed against a singleton record that has no auth field at all, not
-// the mode/region key set the chatgpt and kimi records carry.
-func TestMigrateLegacyProviders_AmbiguousSingletonAuthPerFamilyText(t *testing.T) {
+// TestMigrateLegacyProviders_AnthropicMappingAuthPreemptsTheStrayKey pins
+// the diagnosis layering: an anthropic auth mapping alongside singleton
+// fields is unrepresentable whatever its content, so the shape diagnosis
+// fires before the ambiguous-auth stray-key detail (the chatgpt and kimi
+// per-family stray-key notes stay pinned by NamesTheStrayKey) — the
+// remediation it names (drop the auth key, or write map-form instances)
+// removes the stray key with it.
+func TestMigrateLegacyProviders_AnthropicMappingAuthPreemptsTheStrayKey(t *testing.T) {
 	doc := `llm:
   anthropic:
     api_key: "anthropic-key"
@@ -694,9 +697,9 @@ func TestMigrateLegacyProviders_AmbiguousSingletonAuthPerFamilyText(t *testing.T
 `
 	_, err := LoadWithResult(writeConfigYAML(t, doc))
 	if err == nil {
-		t.Fatal("LoadWithResult succeeded, want the ambiguous-auth error")
+		t.Fatal("LoadWithResult succeeded, want the auth-shape error")
 	}
-	for _, want := range []string{`llm.anthropic.auth`, `"bogus"`, "no auth field"} {
+	for _, want := range []string{`llm.anthropic.auth`, `"api_key"`, "no auth field"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("load error %q does not mention %q", err, want)
 		}
@@ -725,6 +728,55 @@ func TestMigrateLegacyProviders_ScalarAuthNamesTheSection(t *testing.T) {
 				t.Errorf("load error %q does not mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestMigrateLegacyProviders_AnthropicMappingAuthWithSingletonFields pins
+// the mapping-auth diagnosis: a fully-known auth mapping — the shape the
+// chatgpt and kimi singleton records legally carry — next to anthropic
+// singleton fields used to wrap as the singleton and silently lose the
+// record at the wrap decode (the anthropic singleton has no auth field).
+// The load now fails naming the section path, the singleton fields and the
+// remedy; a mapping-only section stays a legal map-form instance named
+// "auth".
+func TestMigrateLegacyProviders_AnthropicMappingAuthWithSingletonFields(t *testing.T) {
+	doc := `llm:
+  anthropic:
+    api_key: "k"
+    models: ["claude-3-haiku"]
+    auth:
+      mode: oauth
+`
+	_, err := LoadWithResult(writeConfigYAML(t, doc))
+	if err == nil {
+		t.Fatal("LoadWithResult succeeded, want the anthropic auth-mapping error")
+	}
+	for _, want := range []string{"llm.anthropic.auth", `"api_key"`, `"models"`, "no auth field"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("load error %q does not mention %q", err, want)
+		}
+	}
+
+	// The same mapping without singleton fields is an instance literally
+	// named "auth" — the legal map form whose records the decode owns.
+	legal := `llm:
+  default_model: "other/m"
+  openai_compatible:
+    other:
+      base_url: "https://other.example/v1"
+      api_key: "other-key"
+      models: ["m"]
+  anthropic:
+    auth:
+      api_key: "k"
+      models: ["claude-3-haiku"]
+`
+	result, err := LoadWithResult(writeConfigYAML(t, legal))
+	if err != nil {
+		t.Fatalf("LoadWithResult failed on the map-form instance named auth: %v", err)
+	}
+	if _, ok := result.Config.LLM.Anthropic["auth"]; !ok {
+		t.Fatalf("the map-form instance named auth did not survive: %+v", result.Config.LLM.Anthropic)
 	}
 }
 

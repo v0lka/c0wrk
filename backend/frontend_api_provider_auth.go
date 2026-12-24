@@ -358,7 +358,16 @@ type providerAuthSignInStart struct {
 	err error
 }
 
-func (f *FrontendAPI) startProviderSignIn(state *providerAuthState, desc providerAuthDescriptor) (string, error) {
+// startProviderSignIn launches the state's browser sign-in flow and waits
+// (bounded) for the authorization URL. owned re-validates the caller's
+// resolution inside the start's critical section: a config save can drop
+// the instance between the registry resolution and here, and a flow
+// launched under a dropped state would run its keychain write for an
+// instance the current config no longer carries (a re-created same-named
+// instance would resurrect the orphaned account). A save committing after
+// the guard observes the inFlight transition and cancels the flow instead —
+// see cancelProviderAuthFlow.
+func (f *FrontendAPI) startProviderSignIn(state *providerAuthState, desc providerAuthDescriptor, owned func() bool) (string, error) {
 	state.mu.Lock()
 	if state.rebinding {
 		state.mu.Unlock()
@@ -373,6 +382,10 @@ func (f *FrontendAPI) startProviderSignIn(state *providerAuthState, desc provide
 		err := providerAuthNilManagerRefusalLocked(state, desc, "sign-in")
 		state.mu.Unlock()
 		return "", err
+	}
+	if !owned() {
+		state.mu.Unlock()
+		return "", fmt.Errorf("cannot start the %s sign-in: the instance is no longer a live configuration entry — restart the sign-in from the provider settings", desc.displayName)
 	}
 	ctx, cancel := context.WithCancel(f.ctx())
 	// Owning transition (see flowEpoch): this flow becomes the instance's

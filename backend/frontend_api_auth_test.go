@@ -286,6 +286,49 @@ func setChatGPTOAuthMode(t *testing.T, f *FrontendAPI) {
 	f.configMu.Unlock()
 }
 
+// TestStartChatGPTSignIn_RefusesAResolvedStateTheSaveDropped pins the start
+// guard: the state an RPC resolved just before a config save dropped the
+// instance must not launch a flow — the manager would write its keychain
+// record for an instance the config no longer carries, and a re-created
+// same-named instance would resurrect the orphaned account. The
+// interleaving is driven directly on startProviderSignIn with the
+// production guard closure: the RPC path re-resolves (and would recover)
+// through the registry re-ensure.
+func TestStartChatGPTSignIn_RefusesAResolvedStateTheSaveDropped(t *testing.T) {
+	f, _, rec := newChatGPTAuthTestAPI(t)
+	m := &fakeChatGPTManager{}
+	installChatGPTManager(t, f, m)
+
+	state := f.chatgptAuths.ensure("chatgpt")
+	f.configMu.Lock()
+	delete(f.config.LLM.ChatGPT, "chatgpt")
+	f.configMu.Unlock()
+	f.syncProviderAuthRegistries()
+
+	_, err := f.startProviderSignIn(state, f.chatGPTAuthDescriptor("chatgpt"), f.chatGPTAuthOwned("chatgpt", state))
+	if err == nil || !strings.Contains(err.Error(), "no longer a live configuration entry") {
+		t.Fatalf("start of a dropped instance: err = %v, want the removed-instance refusal", err)
+	}
+	m.mu.Lock()
+	calls := m.signInCalls
+	m.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("the dropped instance's flow ran SignIn %d times, want 0", calls)
+	}
+	state.mu.Lock()
+	inFlight := state.inFlight
+	state.mu.Unlock()
+	if inFlight {
+		t.Fatal("the refused start left the state in flight")
+	}
+	rec.mu.Lock()
+	events := len(rec.events)
+	rec.mu.Unlock()
+	if events != 0 {
+		t.Fatalf("the refused start emitted %d events, want 0", events)
+	}
+}
+
 // --- StartChatGPTSignIn ---
 
 // TestStartChatGPTSignIn_ReturnsURLForTheFrontendToOpen pins the split of

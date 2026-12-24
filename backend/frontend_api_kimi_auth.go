@@ -106,6 +106,16 @@ func (f *FrontendAPI) kimiInstanceNames() []string {
 	return slices.Sorted(maps.Keys(f.config.LLM.Kimi))
 }
 
+// kimiAuthOwned builds the start-guard closure the kimi sign-in RPCs hand
+// to startProviderSignIn: at the start's critical section the resolved
+// state must still be the registry's live entry and a current config
+// member.
+func (f *FrontendAPI) kimiAuthOwned(instance string, state *providerAuthState) func() bool {
+	return func() bool {
+		return f.kimiAuths.owns(instance, state) && f.kimiInstanceKnown(instance)
+	}
+}
+
 // rebindKimiAuthRegion forces reauthorization after one instance's region
 // switch: the cancelled sign-in is joined, the old credential signed out,
 // and a fresh manager constructed under the selected region's profile.
@@ -220,7 +230,7 @@ func (f *FrontendAPI) StartKimiSignIn(instance string) (*KimiSignInResponse, err
 	if err != nil {
 		return nil, err
 	}
-	authURL, err := f.startProviderSignIn(state, f.kimiAuthDescriptor(instance))
+	authURL, err := f.startProviderSignIn(state, f.kimiAuthDescriptor(instance), f.kimiAuthOwned(instance, state))
 	if err != nil {
 		return nil, err
 	}
