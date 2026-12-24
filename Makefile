@@ -110,6 +110,7 @@ WAILS_MOD_FLAG := $(if $(wildcard go.work),-m,)
 # build closed instead of silently shipping the transparent icon. The leading `@`
 # keeps the noisy staged command out of the log; the echo announces the variant.
 ifeq ($(UNAME_S),Darwin)
+	WAILS_WRAPPER := python3 scripts/wails-darwin.py
 	WAILS_APPICON_STAGE := @set -e; echo "==> Staging macOS app icon (opaque \#1d2025 background)"; bak=$$(mktemp); cp build/appicon.png "$$bak"; trap 'cp "$$bak" build/appicon.png; rm -f "$$bak"' EXIT; cp build/appicon-macos.png build/appicon.png;
 else
 	WAILS_APPICON_STAGE :=
@@ -336,7 +337,7 @@ frontend-deps:
 	cd frontend && npm install
 
 build: frontend-deps
-	$(WAILS_APPICON_STAGE)wails build $(WAILS_MOD_FLAG) $(WAILS_TAGS) -ldflags "$(VERSION_LDFLAGS)"
+	$(WAILS_APPICON_STAGE)$(WAILS_WRAPPER) wails build $(WAILS_MOD_FLAG) $(WAILS_TAGS) -ldflags "$(VERSION_LDFLAGS)"
 	$(MAKE) fetch-onnx
 	$(MAKE) fetch-embedding-model
 
@@ -347,7 +348,7 @@ build: frontend-deps
 # flavor on a stamp mismatch). Linux x64 only — fetch-onnx-gpu fails closed
 # elsewhere, so this target does too.
 build-gpu: frontend-deps
-	$(WAILS_APPICON_STAGE)wails build $(WAILS_MOD_FLAG) $(WAILS_TAGS) -ldflags "$(VERSION_LDFLAGS)"
+	$(WAILS_APPICON_STAGE)$(WAILS_WRAPPER) wails build $(WAILS_MOD_FLAG) $(WAILS_TAGS) -ldflags "$(VERSION_LDFLAGS)"
 	$(MAKE) fetch-onnx-gpu
 	$(MAKE) fetch-embedding-model
 
@@ -410,7 +411,7 @@ fmt-check:
 # error, keeps the Vite watcher alive and waits for a file change, so the
 # session looks healthy while no window ever appears.
 dev-desktop:
-	wails dev $(WAILS_MOD_FLAG) $(WAILS_TAGS)
+	$(WAILS_WRAPPER) wails dev $(WAILS_MOD_FLAG) $(WAILS_TAGS)
 
 # Frontend-only Vite server. No Go, no window: `window.runtime`/`window.go`
 # are absent, so the UI stays on the startup splash (backend:ready never

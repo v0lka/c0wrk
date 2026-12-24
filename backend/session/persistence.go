@@ -360,15 +360,6 @@ func (s *SQLiteSessionStore) createTables() error {
 	CREATE INDEX IF NOT EXISTS idx_session_bookmarks_session_id ON session_bookmarks(session_id);
 	CREATE INDEX IF NOT EXISTS idx_session_bookmarks_session_created ON session_bookmarks(session_id, created_at);
 
-	-- An event can only be bookmarked once per session. Before enforcing the
-	-- unique index, drop any duplicate rows left over from an earlier build of
-	-- this (uncommitted) feature so the index creation below never fails on
-	-- pre-existing data.
-	DELETE FROM session_bookmarks
-	WHERE id NOT IN (
-		SELECT id FROM session_bookmarks GROUP BY session_id, event_key
-	);
-	CREATE UNIQUE INDEX IF NOT EXISTS idx_session_bookmarks_session_event ON session_bookmarks(session_id, event_key);
 
 	-- prompt_suggestions holds the generated follow-up prompts (ADR-088) the
 	-- chat input offers after a task finishes with outcome full or partial.
@@ -432,6 +423,24 @@ func (s *SQLiteSessionStore) createTables() error {
 	_, err := s.db.ExecContext(context.Background(), schema)
 	if err != nil {
 		return err
+	}
+
+	// Only pre-uniqueness databases can contain duplicate bookmarks.
+	ctx := context.Background()
+	var indexed bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master
+		WHERE type='index' AND name='idx_session_bookmarks_session_event')`).Scan(&indexed); err != nil {
+		return err
+	}
+	if !indexed {
+		if _, err := s.db.ExecContext(ctx, `
+			DELETE FROM session_bookmarks WHERE rowid NOT IN (
+				SELECT MIN(rowid) FROM session_bookmarks GROUP BY session_id, event_key
+			);
+			CREATE UNIQUE INDEX IF NOT EXISTS idx_session_bookmarks_session_event ON session_bookmarks(session_id, event_key);
+		`); err != nil {
+			return err
+		}
 	}
 
 	// Migration: add reasoning_content and tool_calls columns for preserving
@@ -590,18 +599,8 @@ func (s *SQLiteSessionStore) createTables() error {
 		s.log().Warn("migration CREATE INDEX failed", "index", "idx_answer_presentations_answer", "error", err)
 	}
 
-	// Migration: normalize session_messages.created_at to UTC (Z-suffixed
-	// RFC3339). Ordering is lexicographic TEXT, so SendMessage's historic
-	// LOCAL-time RFC3339 user rows sorted after every other row of the same
-	// chat in east-of-UTC timezones (persisted corruption — restart did not
-	// help). strftime parses both forms and emits UTC, healing rows in place;
-	// canonical or unparseable rows are left untouched, so this is idempotent.
-	if _, err := s.db.ExecContext(context.Background(), `
-		UPDATE session_messages
-		SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', created_at)
-		WHERE created_at <> strftime('%Y-%m-%dT%H:%M:%SZ', created_at)
-		  AND strftime('%Y-%m-%dT%H:%M:%SZ', created_at) IS NOT NULL
-	`); err != nil {
+	// Legacy offsets break lexicographic ordering (specs/domains/session-lifecycle.md).
+	if err := s.normalizeMessageTimes(ctx); err != nil {
 		s.log().Warn("failed to normalize session_messages.created_at to UTC RFC3339", "error", err)
 	}
 
@@ -619,6 +618,60 @@ func (s *SQLiteSessionStore) createTables() error {
 	}
 	return s.migrateSharedManagedWorktrees()
 }
+
+// Install tracking and repair existing history atomically. Missing triggers mean
+// writes could have escaped tracking, so repeat the covering scan in that case.
+func (s *SQLiteSessionStore) normalizeMessageTimes(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var tracked bool
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) = 3 FROM sqlite_master WHERE
+		(type='table' AND name='pending_message_times') OR
+		(type='trigger' AND tbl_name='session_messages' AND name IN ('message_time_insert','message_time_update'))`).Scan(&tracked); err != nil {
+		return err
+	}
+	repair := normalizePendingTimesSQL
+	if !tracked {
+		if _, err := tx.ExecContext(ctx, `
+			CREATE TABLE IF NOT EXISTS pending_message_times(id INTEGER PRIMARY KEY);
+			CREATE TRIGGER IF NOT EXISTS message_time_insert AFTER INSERT ON session_messages
+			WHEN NEW.created_at <> strftime('%Y-%m-%dT%H:%M:%SZ', NEW.created_at)
+			BEGIN INSERT INTO pending_message_times VALUES(NEW.id) ON CONFLICT DO NOTHING; END;
+			CREATE TRIGGER IF NOT EXISTS message_time_update AFTER UPDATE OF created_at, id ON session_messages
+			WHEN NEW.created_at <> strftime('%Y-%m-%dT%H:%M:%SZ', NEW.created_at)
+			BEGIN INSERT INTO pending_message_times VALUES(NEW.id) ON CONFLICT DO NOTHING; END;
+		`); err != nil {
+			return err
+		}
+		repair = normalizeMessageTimesSQL
+	}
+	if _, err := tx.ExecContext(ctx, repair); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pending_message_times`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// A queued row may have changed again or disappeared before reopen.
+const normalizePendingTimesSQL = `
+	UPDATE session_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', created_at)
+	WHERE id IN (SELECT id FROM pending_message_times)
+	  AND created_at <> strftime('%Y-%m-%dT%H:%M:%SZ', created_at)
+`
+
+const normalizeMessageTimesSQL = `
+	UPDATE session_messages
+	SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', created_at)
+	WHERE id IN (
+		SELECT id FROM session_messages INDEXED BY idx_session_messages_session_created
+		WHERE created_at <> strftime('%Y-%m-%dT%H:%M:%SZ', created_at)
+	)
+`
 
 // columnExists checks whether a column exists in a table using PRAGMA table_info.
 func (s *SQLiteSessionStore) columnExists(table, column string) bool {

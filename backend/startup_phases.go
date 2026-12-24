@@ -338,24 +338,29 @@ func initStores(db *sql.DB, log *slog.Logger) (*project.SQLiteProjectStore, *ses
 	if db == nil {
 		return nil, nil, nil
 	}
-	var projStore *project.SQLiteProjectStore
-	if ps, err := project.NewSQLiteProjectStore(db); err != nil {
+	start := time.Now()
+	projStore, err := project.NewSQLiteProjectStore(db)
+	projectTime := time.Since(start)
+	if err != nil {
 		log.Error("failed to init project store", "error", err)
-	} else {
-		projStore = ps
 	}
-	var sessStore *session.SQLiteSessionStore
-	if s, err := session.NewSQLiteSessionStore(db); err != nil {
+	start = time.Now()
+	sessStore, err := session.NewSQLiteSessionStore(db)
+	sessionTime := time.Since(start)
+	if err != nil {
 		log.Error("failed to init session store", "error", err)
-	} else {
-		sessStore = s
 	}
-	var reviewStore *review.SQLiteReviewStore
-	if rs, err := review.NewSQLiteReviewStore(db); err != nil {
+	start = time.Now()
+	reviewStore, err := review.NewSQLiteReviewStore(db)
+	reviewTime := time.Since(start)
+	if err != nil {
 		log.Error("failed to init review store", "error", err)
 	} else {
-		rs.SetLogger(log)
-		reviewStore = rs
+		reviewStore.SetLogger(log)
+	}
+	if log != nil {
+		log.Info("store initialization timings", "project_us", projectTime.Microseconds(),
+			"session_us", sessionTime.Microseconds(), "review_us", reviewTime.Microseconds())
 	}
 	return projStore, sessStore, reviewStore
 }
