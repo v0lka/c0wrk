@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -468,6 +469,58 @@ func TestTokenManager_CorruptRegionRejectionMarkerDegradesToSignedOut(t *testing
 // SignOut clear on their own, nothing else ever deletes the shared file, so
 // a re-sign-in must survive the next restart instead of being undone by the
 // same marker again.
+// TestTokenManager_SignOutCleanupFailureLeavesManagerSignedOut pins the
+// sign-out ordering: the keychain delete lands first and the in-memory
+// state clears BEFORE the region-rejection marker cleanup, so a failing
+// cleanup reports its error but cannot leave a signed-in manager whose
+// next refresh would resurrect the deleted record through a re-persist —
+// the residue is the marker file only, finished by a retried sign-out.
+func TestTokenManager_SignOutCleanupFailureLeavesManagerSignedOut(t *testing.T) {
+	agentDir := t.TempDir()
+	store := NewMemorySecretStore()
+	if err := store.Set("providerauth:kimi:kimi", `{"version":2,"provider":"kimi","refresh_token":"rt-global","region":"global"}`); err != nil {
+		t.Fatal(err)
+	}
+	profile := KimiForRegion(KimiRegionGlobal)
+	profile.Instance = "kimi"
+	m, err := NewTokenManager(ManagerConfig{
+		Profile: profile, Store: store, AgentDir: agentDir,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: newManualClock().Now,
+	})
+	if err != nil {
+		t.Fatalf("NewTokenManager: %v", err)
+	}
+	if !m.Status().SignedIn {
+		t.Fatal("the matched regional credential failed to restore")
+	}
+
+	// A non-empty directory at the marker path makes the cleanup's
+	// os.Remove fail deterministically; the matched seed wrote no marker,
+	// so nothing else occupies the path.
+	markerPath := config.KimiAuthRegionInstanceRejectionPath(agentDir, "kimi")
+	if err := os.MkdirAll(filepath.Join(markerPath, "stub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.SignOut(); err == nil {
+		t.Fatal("SignOut with a failing marker cleanup must report the error")
+	}
+	if st := m.Status(); st.SignedIn {
+		t.Fatalf("status after the failed-cleanup sign-out = %+v, want signed out", st)
+	}
+	if _, err := store.Get("providerauth:kimi:kimi"); !errors.Is(err, ErrSecretNotFound) {
+		t.Fatalf("stored secret after sign-out err = %v, want ErrSecretNotFound", err)
+	}
+
+	// Clearing the obstruction lets a retried sign-out finish the cleanup.
+	if err := os.RemoveAll(markerPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SignOut(); err != nil {
+		t.Fatalf("retried SignOut: %v", err)
+	}
+}
+
 func TestTokenManager_CorruptLegacyRegionRejectionMarkerSignsOutOnce(t *testing.T) {
 	// A credential whose region MATCHES the selected one: without a marker
 	// the manager restores signed in, so the sign-out below is the corrupt

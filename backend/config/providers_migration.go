@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -99,7 +100,11 @@ func unwrapAliasNode(node *yaml.Node) *yaml.Node {
 // section mixes singleton fields with keys the singleton shape does not
 // define: decoding such a section as the map form cannot work (a scalar
 // under an unknown key is not an instance record) and the unmarshal error
-// that would surface instead names neither the section nor the key.
+// that would surface instead names neither the section nor the key. A
+// top-level auth key holding a non-mapping value is diagnosed first
+// (providerAuthShapeError): the wrapped singleton would hand it to the
+// auth struct's decode, which fails naming neither the section nor the
+// key — and an anthropic section loses the key outright.
 func rewriteLegacyProviderSections(node *yaml.Node) ([]string, error) {
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil, nil
@@ -109,6 +114,9 @@ func rewriteLegacyProviderSections(node *yaml.Node) ([]string, error) {
 		keyNode, valueNode := node.Content[i], unwrapAliasNode(node.Content[i+1])
 		if !slices.Contains(legacyProviderSectionOrder, keyNode.Value) {
 			continue
+		}
+		if err := providerAuthShapeError(keyNode.Value, valueNode); err != nil {
+			return nil, err
 		}
 		if !isLegacyProviderSection(valueNode) {
 			if err := ambiguousLegacyProviderError(keyNode.Value, valueNode); err != nil {
@@ -144,12 +152,14 @@ func rewriteLegacyProviderSections(node *yaml.Node) ([]string, error) {
 // auth holds either a mapping whose mode/region values are scalars or is
 // itself treated as an instance name (a degenerate map-form instance). An
 // empty section is map-form (an empty instance set), not a legacy singleton.
+// Values are inspected through aliases: `mode: *m` anchored to a scalar is
+// the singleton shape, anchored to a mapping a map-form record.
 func isLegacyProviderSection(node *yaml.Node) bool {
 	if node == nil || node.Kind != yaml.MappingNode || len(node.Content) < 2 {
 		return false
 	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		keyNode, valueNode := node.Content[i], node.Content[i+1]
+		keyNode, valueNode := node.Content[i], unwrapAliasNode(node.Content[i+1])
 		if !legacyProviderSectionKeys[keyNode.Value] {
 			return false
 		}
@@ -162,7 +172,9 @@ func isLegacyProviderSection(node *yaml.Node) bool {
 				// sequence under a known key is a map-form record, not the
 				// singleton shape — wrapping it would make the load error
 				// describe a doubled section absent from the document.
-				if valueNode.Content[j+1].Kind != yaml.ScalarNode {
+				// Aliases read through to their anchored value: `mode: *m`
+				// anchored to a scalar is the singleton shape.
+				if unwrapAliasNode(valueNode.Content[j+1]).Kind != yaml.ScalarNode {
 					return false
 				}
 			}
@@ -175,10 +187,44 @@ func isLegacyProviderSection(node *yaml.Node) bool {
 	return true
 }
 
+// providerAuthShapeError diagnoses a provider section whose top-level auth
+// key holds a non-mapping value: the legacy singleton wraps the section and
+// the auth struct's decode then fails with "cannot unmarshal !!str into
+// config.ChatGPTAuthConfig", naming neither the section nor the key, and
+// an anthropic section loses the key outright (its singleton record has no
+// auth field). nil when no top-level auth key holds a non-mapping value —
+// a mapping under auth is either the singleton auth record or a legal
+// map-form instance named "auth".
+func providerAuthShapeError(section string, node *yaml.Node) error {
+	node = unwrapAliasNode(node)
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i], unwrapAliasNode(node.Content[i+1])
+		if key.Value != "auth" || value.Kind == yaml.MappingNode {
+			continue
+		}
+		switch section {
+		case "anthropic":
+			return errors.New(
+				"llm.anthropic.auth holds a scalar or sequence; the anthropic singleton record has no auth field — drop the auth key, or write the provider as llm.anthropic.<name>: instance records")
+		case "chatgpt":
+			return errors.New(
+				"llm.chatgpt.auth holds a scalar or sequence; the auth record must be a mapping — the singleton auth record holds only \"mode\"")
+		case "kimi":
+			return errors.New(
+				"llm.kimi.auth holds a scalar or sequence; the auth record must be a mapping — the singleton auth record holds \"mode\" and \"region\"")
+		}
+	}
+	return nil
+}
+
 // ambiguousLegacyProviderError reports the load-stopping error for a
 // provider section that carries singleton fields the singleton shape does
-// not fully cover (an unknown top-level key, or unknown keys inside the
-// auth record): decoding it as the map form cannot work, and the YAML
+// not fully cover (an unknown top-level key, unknown keys inside the
+// auth record, or a merge key — merges do not resolve into the section's
+// map decode): decoding it as the map form cannot work, and the YAML
 // error that would surface instead names neither the section nor the
 // offending key — before ADR-169 the non-strict decode silently ignored
 // such fields, so a migrated config file is the likeliest source. nil when
@@ -196,7 +242,7 @@ func ambiguousLegacyProviderError(section string, node *yaml.Node) error {
 	var unknownTop, unknownAuth, strayScalar []string
 	hasSingleton := false
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		keyNode, valueNode := node.Content[i], node.Content[i+1]
+		keyNode, valueNode := node.Content[i], unwrapAliasNode(node.Content[i+1])
 		switch {
 		case keyNode.Value == "auth" && valueNode.Kind == yaml.MappingNode:
 			for j := 0; j+1 < len(valueNode.Content); j += 2 {
@@ -213,6 +259,13 @@ func ambiguousLegacyProviderError(section string, node *yaml.Node) error {
 			if valueNode.Kind != yaml.MappingNode {
 				hasSingleton = true
 			}
+		case keyNode.Value == "<<":
+			// Merge keys do not resolve into the provider sections' map
+			// decode — every merged key would surface as an instance
+			// literally named "<<" instead of the anchored record.
+			return fmt.Errorf(
+				"llm.%s carries a YAML merge key (<<); merge keys are not supported in the provider sections — inline the anchored record under llm.%s.<name>",
+				section, section)
 		default:
 			if valueNode.Kind != yaml.MappingNode {
 				strayScalar = append(strayScalar, keyNode.Value)
@@ -235,10 +288,24 @@ func ambiguousLegacyProviderError(section string, node *yaml.Node) error {
 	}
 	if len(unknownAuth) > 0 {
 		return fmt.Errorf(
-			"llm.%s.auth carries unknown %s %s; the singleton auth record supports only \"mode\" and \"region\"",
-			section, keyWord(len(unknownAuth)), quotedNameList(unknownAuth))
+			"llm.%s.auth carries unknown %s %s; %s",
+			section, keyWord(len(unknownAuth)), quotedNameList(unknownAuth), singletonAuthFieldsNote(section))
 	}
 	return nil
+}
+
+// singletonAuthFieldsNote names the auth fields the section's singleton
+// record actually supports: chatgpt carries "mode", kimi adds "region",
+// and the anthropic singleton record has no auth field at all.
+func singletonAuthFieldsNote(section string) string {
+	switch section {
+	case "anthropic":
+		return "the anthropic singleton record has no auth field — subscription auth exists only for the chatgpt and kimi sections"
+	case "chatgpt":
+		return "the singleton auth record supports only \"mode\""
+	default:
+		return "the singleton auth record supports only \"mode\" and \"region\""
+	}
 }
 
 // keyWord pluralizes the unknown-key count in the migration errors.

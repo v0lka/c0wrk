@@ -11,22 +11,19 @@ import {
 import { ItemAction, ItemActions } from '@/components/layout/ItemAction'
 import { useCopyFlash } from '@/hooks/useCopyFlash'
 import { compositeModelId, bareModel, findModelRef, type ModelRef } from '@/lib/modelId'
+import { PROVIDER_LABELS } from '@/lib/llm-providers'
 import { cn } from '@/lib/utils'
 
 /** Fallback label for a provider config key with no family context: the
- *  canonical typed-family labels; any other key (a typed instance name or a
- *  compatible provider name) displays as-is. Feeds that know the family
- *  (typed instance vs compatible) carry an explicit `providerLabel` on the
- *  ModelRef, which always wins over this fallback. */
+ *  canonical typed-family labels (PROVIDER_LABELS); any other key (a typed
+ *  instance name or a compatible provider name) displays as-is. Feeds that
+ *  know the family (typed instance vs compatible) carry an explicit
+ *  `providerLabel` on the ModelRef, which always wins over this fallback. */
 function providerLabel(provider: string): string {
-  switch (provider) {
-    case 'anthropic':
-      return 'Anthropic'
-    case 'chatgpt':
-      return 'ChatGPT'
-    default:
-      return provider
+  if (provider === 'anthropic' || provider === 'chatgpt' || provider === 'kimi') {
+    return PROVIDER_LABELS[provider]
   }
+  return provider
 }
 
 export interface ModelPickerEntry {

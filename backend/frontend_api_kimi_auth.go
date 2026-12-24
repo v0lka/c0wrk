@@ -67,18 +67,43 @@ func (f *FrontendAPI) kimiAuthState(instance string) (*providerAuthState, error)
 	if instance == "" {
 		return nil, errors.New("kimi auth requires the name of a configured kimi instance")
 	}
+	if !f.kimiInstanceKnown(instance) {
+		return nil, unknownProviderAuthInstanceError("Kimi", instance, f.kimiInstanceNames())
+	}
+	state := f.kimiAuths.ensure(instance)
+	// The known-check and the ensure are two critical sections: a config
+	// save dropping the instance between them (dropVanished) would leave
+	// ensure's just-created state orphaned — manager-less and invisible to
+	// every later save. The re-check withdraws it, so the RPC answers the
+	// unknown-instance refusal instead of addressing a state the config no
+	// longer knows.
+	if !f.kimiInstanceKnown(instance) {
+		f.kimiAuths.remove(instance)
+		return nil, unknownProviderAuthInstanceError("Kimi", instance, f.kimiInstanceNames())
+	}
+	return state, nil
+}
+
+// kimiInstanceKnown reports whether the live config's kimi section carries
+// the instance.
+func (f *FrontendAPI) kimiInstanceKnown(instance string) bool {
 	f.configMu.RLock()
-	known := false
-	var names []string
-	if f.config != nil {
-		_, known = f.config.LLM.Kimi[instance]
-		names = slices.Sorted(maps.Keys(f.config.LLM.Kimi))
+	defer f.configMu.RUnlock()
+	if f.config == nil {
+		return false
 	}
-	f.configMu.RUnlock()
-	if !known {
-		return nil, unknownProviderAuthInstanceError("Kimi", instance, names)
+	_, ok := f.config.LLM.Kimi[instance]
+	return ok
+}
+
+// kimiInstanceNames snapshots the live kimi section's instance names.
+func (f *FrontendAPI) kimiInstanceNames() []string {
+	f.configMu.RLock()
+	defer f.configMu.RUnlock()
+	if f.config == nil {
+		return nil
 	}
-	return f.kimiAuths.ensure(instance), nil
+	return slices.Sorted(maps.Keys(f.config.LLM.Kimi))
 }
 
 // rebindKimiAuthRegion forces reauthorization after one instance's region

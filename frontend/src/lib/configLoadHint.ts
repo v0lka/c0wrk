@@ -94,10 +94,12 @@ export function compositeDefaultModelHint(
         })),
       ]
       // A provider name can collide across the candidate sources (e.g. an
-      // openai_compatible entry keyed "anthropic" shadows the built-in
-      // "anthropic" section above) and would emit an identical suggestion
-      // twice — a duplicate banner line and a duplicate React key. First
-      // source wins; track emitted names in a Set.
+      // openai_compatible entry keyed "anthropic" under a typed
+      // "anthropic" instance — the typed-first enumeration above suggests
+      // the effective record and the compatible shadow would emit an
+      // identical suggestion twice: a duplicate banner line and a
+      // duplicate React key). First source wins; track emitted names in a
+      // Set.
       const seenNames = new Set<string>()
       for (const candidate of candidates) {
         if (seenNames.has(candidate.name)) {

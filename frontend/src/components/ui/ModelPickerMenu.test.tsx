@@ -145,7 +145,8 @@ describe('ModelPickerMenu (Radix dropdown-menu)', () => {
 
   // ADR-169: the provider key is now the instance name, so feeds that know
   // the family carry a display label on the ModelRef ("ChatGPT (work)");
-  // entries without one fall back to the raw key.
+  // entries without one fall back to the canonical PROVIDER_LABELS for the
+  // three typed families and to the raw key for every other name.
   it('prefers the entry providerLabel for group headers and keeps the key fallback', async () => {
     renderMenu({
       models: [
@@ -162,6 +163,20 @@ describe('ModelPickerMenu (Radix dropdown-menu)', () => {
       'ChatGPT (work)',
       'openrouter',
     ])
+  })
+
+  it('labels an unlabeled typed-family key through PROVIDER_LABELS — kimi included', async () => {
+    renderMenu({
+      models: [
+        { name: 'k2-latest', provider: 'kimi' },
+        { name: 'claude-opus', provider: 'anthropic' },
+        { name: 'glm-5.3', provider: 'lmstudio' },
+      ],
+    })
+    await openMenu()
+
+    const groups = Array.from(menu().querySelectorAll('[role="group"]'))
+    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['Kimi', 'Anthropic', 'lmstudio'])
   })
 
   it('marks the Default option as selected while value is null', async () => {

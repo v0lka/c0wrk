@@ -575,15 +575,20 @@ func (m *TokenManager) SignOut() error {
 		// it — must survive; the manager stays signed in.
 		return err
 	}
+	// The record is gone (or never existed): the manager is signed out from
+	// this point. The in-memory state clears BEFORE the marker cleanup so a
+	// failed cleanup cannot leave a signed-in manager whose next refresh
+	// would resurrect the deleted keychain record via a re-persist — the
+	// only residue is the marker file itself, finished by a retried
+	// sign-out or the next sign-in.
+	m.loadWarning = ""
+	m.tokens = nil
+	m.identity = nil
 	if m.profile.Region != "" {
 		if err := clearRegionRejection(m.agentDir, m.profile.Instance); err != nil {
 			return err
 		}
 	}
-	// The record is gone (or never existed): its warning is obsolete.
-	m.loadWarning = ""
-	m.tokens = nil
-	m.identity = nil
 	m.logger.Info("provider sign-out complete", "provider", m.profile.ProviderID)
 	return nil
 }

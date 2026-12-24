@@ -69,18 +69,43 @@ func (f *FrontendAPI) chatGPTAuthState(instance string) (*providerAuthState, err
 	if instance == "" {
 		return nil, errors.New("ChatGPT auth requires the name of a configured chatgpt instance")
 	}
+	if !f.chatGPTInstanceKnown(instance) {
+		return nil, unknownProviderAuthInstanceError("ChatGPT", instance, f.chatGPTInstanceNames())
+	}
+	state := f.chatgptAuths.ensure(instance)
+	// The known-check and the ensure are two critical sections: a config
+	// save dropping the instance between them (dropVanished) would leave
+	// ensure's just-created state orphaned — manager-less and invisible to
+	// every later save. The re-check withdraws it, so the RPC answers the
+	// unknown-instance refusal instead of addressing a state the config no
+	// longer knows.
+	if !f.chatGPTInstanceKnown(instance) {
+		f.chatgptAuths.remove(instance)
+		return nil, unknownProviderAuthInstanceError("ChatGPT", instance, f.chatGPTInstanceNames())
+	}
+	return state, nil
+}
+
+// chatGPTInstanceKnown reports whether the live config's chatgpt section
+// carries the instance.
+func (f *FrontendAPI) chatGPTInstanceKnown(instance string) bool {
 	f.configMu.RLock()
-	known := false
-	var names []string
-	if f.config != nil {
-		_, known = f.config.LLM.ChatGPT[instance]
-		names = slices.Sorted(maps.Keys(f.config.LLM.ChatGPT))
+	defer f.configMu.RUnlock()
+	if f.config == nil {
+		return false
 	}
-	f.configMu.RUnlock()
-	if !known {
-		return nil, unknownProviderAuthInstanceError("ChatGPT", instance, names)
+	_, ok := f.config.LLM.ChatGPT[instance]
+	return ok
+}
+
+// chatGPTInstanceNames snapshots the live chatgpt section's instance names.
+func (f *FrontendAPI) chatGPTInstanceNames() []string {
+	f.configMu.RLock()
+	defer f.configMu.RUnlock()
+	if f.config == nil {
+		return nil
 	}
-	return f.chatgptAuths.ensure(instance), nil
+	return slices.Sorted(maps.Keys(f.config.LLM.ChatGPT))
 }
 
 // unknownProviderAuthInstanceError is the actionable refusal for an auth

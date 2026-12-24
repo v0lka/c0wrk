@@ -31,6 +31,12 @@ export function useProviderAuthFlow(api: ProviderAuthFlowApi) {
   const [status, setStatus] = useState<SubscriptionAuthStatusResponse | null>(null)
   const [signInBusy, setSignInBusy] = useState(false)
   const signInInitiatedLocally = useRef(false)
+  // The pre-start window bookkeeping: signInFlowStarted flips only when
+  // startSignIn has been handed to the backend; signInCancelRequested
+  // records a cancel that landed before that point (inside the beforeSignIn
+  // flush) for handleSignIn to honor between the flush and the start.
+  const signInFlowStarted = useRef(false)
+  const signInCancelRequested = useRef(false)
   const [signOutBusy, setSignOutBusy] = useState(false)
   const [authError, setAuthError] = useState<string | null>(null)
   const statusEpoch = useRef(0)
@@ -61,18 +67,21 @@ export function useProviderAuthFlow(api: ProviderAuthFlowApi) {
           break
         case 'success':
           signInInitiatedLocally.current = false
+          signInFlowStarted.current = false
           setSignInBusy(false)
           setAuthError(null)
           void refreshStatus()
           break
         case 'error':
           signInInitiatedLocally.current = false
+          signInFlowStarted.current = false
           setSignInBusy(false)
           setAuthError(data.error || 'Sign-in failed')
           void refreshStatus()
           break
         case 'cancelled':
           signInInitiatedLocally.current = false
+          signInFlowStarted.current = false
           setSignInBusy(false)
           void refreshStatus()
           break
@@ -88,22 +97,47 @@ export function useProviderAuthFlow(api: ProviderAuthFlowApi) {
   const handleSignIn = useCallback(async () => {
     setAuthError(null)
     signInInitiatedLocally.current = true
+    signInCancelRequested.current = false
     setSignInBusy(true)
     try {
       if (api.beforeSignIn) await api.beforeSignIn()
+      // A cancel accepted during the beforeSignIn flush window must win:
+      // no backend flow exists yet, so the cancellation is a local abort —
+      // handleCancel recorded the intent instead of round-tripping a
+      // cancelSignIn the backend would refuse.
+      if (signInCancelRequested.current) {
+        signInInitiatedLocally.current = false
+        signInCancelRequested.current = false
+        setSignInBusy(false)
+        return
+      }
+      signInFlowStarted.current = true
       await api.startSignIn()
     } catch (err) {
       signInInitiatedLocally.current = false
+      signInFlowStarted.current = false
       setSignInBusy(false)
       setAuthError(err instanceof Error ? err.message : String(err))
     }
   }, [api])
 
   const handleCancel = useCallback(async () => {
+    if (!signInFlowStarted.current) {
+      // The cancel landed in the pre-start window (the beforeSignIn flush
+      // or between attempts): there is no backend flow to cancel and a
+      // cancelSignIn round-trip would come back refused. Record the intent
+      // for the in-flight handleSignIn to honor and release the posture.
+      signInCancelRequested.current = true
+      signInInitiatedLocally.current = false
+      setSignInBusy(false)
+      void refreshStatus()
+      return
+    }
     try {
       await api.cancelSignIn()
     } catch (err) {
       signInInitiatedLocally.current = false
+      signInFlowStarted.current = false
       setSignInBusy(false)
       setAuthError(err instanceof Error ? err.message : String(err))
       void refreshStatus()

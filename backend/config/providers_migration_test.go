@@ -627,7 +627,7 @@ func TestUnmarshalYAML_MapShapeRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip yaml.Unmarshal: %v", err)
 	}
 	if len(restored.LLM.Anthropic) != 2 || restored.LLM.Anthropic["work"].APIKey != "k" || restored.LLM.Anthropic["anthropic"].APIKey != "k2" {
-		t.Errorf("round-tripped instances = %+v, want work/antrhopic preserved", restored.LLM.Anthropic)
+		t.Errorf("round-tripped instances = %+v, want work/anthropic preserved", restored.LLM.Anthropic)
 	}
 }
 
@@ -680,6 +680,109 @@ func TestMigrateLegacyProviders_AmbiguousSingletonAuthNamesTheStrayKey(t *testin
 	}
 }
 
+// TestMigrateLegacyProviders_AmbiguousSingletonAuthPerFamilyText pins the
+// per-family auth note: an anthropic section's unknown auth keys are
+// diagnosed against a singleton record that has no auth field at all, not
+// the mode/region key set the chatgpt and kimi records carry.
+func TestMigrateLegacyProviders_AmbiguousSingletonAuthPerFamilyText(t *testing.T) {
+	doc := `llm:
+  anthropic:
+    api_key: "anthropic-key"
+    auth:
+      mode: oauth
+      bogus: true
+`
+	_, err := LoadWithResult(writeConfigYAML(t, doc))
+	if err == nil {
+		t.Fatal("LoadWithResult succeeded, want the ambiguous-auth error")
+	}
+	for _, want := range []string{`llm.anthropic.auth`, `"bogus"`, "no auth field"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("load error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// TestMigrateLegacyProviders_ScalarAuthNamesTheSection pins the non-mapping
+// auth diagnosis: a scalar or sequence under a section's top-level auth key
+// fails the load naming the section path and the singleton auth fields,
+// instead of the generic decode error the wrapped singleton surfaces
+// ("cannot unmarshal !!str into config.ChatGPTAuthConfig") or the silent
+// key loss an anthropic section suffers.
+func TestMigrateLegacyProviders_ScalarAuthNamesTheSection(t *testing.T) {
+	for _, tc := range []struct{ name, section, record, want string }{
+		{"chatgpt scalar", "chatgpt", "api_key: \"k\"\n    auth: oauth", `llm.chatgpt.auth holds a scalar or sequence`},
+		{"kimi sequence", "kimi", "auth: [oauth]", `llm.kimi.auth holds a scalar or sequence`},
+		{"anthropic scalar", "anthropic", "api_key: \"k\"\n    auth: oauth", "the anthropic singleton record has no auth field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := "llm:\n  " + tc.section + ":\n    " + tc.record + "\n"
+			_, err := LoadWithResult(writeConfigYAML(t, doc))
+			if err == nil {
+				t.Fatal("LoadWithResult succeeded, want the auth-shape error")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("load error %q does not mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestMigrateLegacyProviders_MergeKeySingletonNamesTheMerge pins the
+// merge-key diagnosis: a merge key anchoring singleton-shaped fields into
+// a provider section cannot be represented by the rewrite (the merged
+// keys would decode into the instance set as scalar garbage), so the load
+// fails with an error naming the section, the merge key and the inline
+// remedy — the generic unknown-key error names "<<" without saying why it
+// is unsupported.
+func TestMigrateLegacyProviders_MergeKeySingletonNamesTheMerge(t *testing.T) {
+	doc := `llm:
+  credentials: &creds
+    api_key: "anthropic-key"
+    models: ["claude-3-haiku"]
+  anthropic:
+    <<: *creds
+    output_token_reserve: 100
+`
+	_, err := LoadWithResult(writeConfigYAML(t, doc))
+	if err == nil {
+		t.Fatal("LoadWithResult succeeded, want the merge-key error")
+	}
+	for _, want := range []string{"llm.anthropic", "<<", "merge key", "inline"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("load error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// TestMigrateLegacyProviders_MergeKeyInstanceAnchorNamesTheMerge pins the
+// merge-key diagnosis for the instance-record anchor shape: yaml.v3 does
+// not resolve merge keys into the provider sections' map decode — the
+// merged keys surface as an instance literally named "<<" and validate()
+// rejects the name — so any top-level merge key in a provider section
+// fails the load with an error naming the section, the merge key and the
+// inline remedy, whatever the anchor carries.
+func TestMigrateLegacyProviders_MergeKeyInstanceAnchorNamesTheMerge(t *testing.T) {
+	doc := `llm:
+  default_model: "kimi/m"
+  shared: &shared
+    work:
+      api_key: "moonshot-key"
+      models: ["m"]
+  kimi:
+    <<: *shared
+`
+	_, err := LoadWithResult(writeConfigYAML(t, doc))
+	if err == nil {
+		t.Fatal("LoadWithResult succeeded, want the merge-key error")
+	}
+	for _, want := range []string{"llm.kimi", "<<", "merge key", "inline"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("load error %q does not mention %q", err, want)
+		}
+	}
+}
+
 // TestIsLegacyProviderSection_AuthValuesAreScalars pins the auth-shape
 // boundary: a mapping or sequence under a known auth key is a map-form
 // record, not the singleton shape — wrapping it would decode (and fail)
@@ -692,6 +795,8 @@ func TestIsLegacyProviderSection_AuthValuesAreScalars(t *testing.T) {
 	}{
 		{"scalar mode", "auth:\n  mode: oauth\n", true},
 		{"scalar mode and region", "auth:\n  mode: oauth\n  region: global\n", true},
+		{"aliased scalar mode", "auth:\n  mode: &m oauth\n  region: *m\n", true},
+		{"aliased mapping mode", "auth:\n  mode: &m {}\n  region: *m\n", false},
 		{"mapping mode", "auth:\n  mode: {}\n", false},
 		{"sequence region", "auth:\n  region: [global]\n", false},
 	}
