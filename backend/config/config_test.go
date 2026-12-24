@@ -23,9 +23,10 @@ func TestLoadMinimalConfig(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 
@@ -40,11 +41,11 @@ llm:
 	}
 
 	// Verify anthropic config
-	if cfg.LLM.Anthropic.APIKey != "test-key" {
-		t.Errorf("Expected api_key 'test-key', got %q", cfg.LLM.Anthropic.APIKey)
+	if cfg.LLM.Anthropic["anthropic"].APIKey != "test-key" {
+		t.Errorf("Expected api_key 'test-key', got %q", cfg.LLM.Anthropic["anthropic"].APIKey)
 	}
-	if len(cfg.LLM.Anthropic.Models) != 1 || cfg.LLM.Anthropic.Models[0] != "claude-3-haiku" {
-		t.Errorf("Expected models [claude-3-haiku], got %v", cfg.LLM.Anthropic.Models)
+	if len(cfg.LLM.Anthropic["anthropic"].Models) != 1 || cfg.LLM.Anthropic["anthropic"].Models[0] != "claude-3-haiku" {
+		t.Errorf("Expected models [claude-3-haiku], got %v", cfg.LLM.Anthropic["anthropic"].Models)
 	}
 }
 
@@ -59,9 +60,10 @@ func TestEnvVarPreservationAndExpansion(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "${TEST_API_KEY}"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "${TEST_API_KEY}"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 
@@ -71,12 +73,12 @@ llm:
 	}
 
 	// After Load(), the raw ${...} reference should be preserved in the struct
-	if cfg.LLM.Anthropic.APIKey != "${TEST_API_KEY}" {
-		t.Errorf("Expected raw reference ${TEST_API_KEY}, got %q", cfg.LLM.Anthropic.APIKey)
+	if cfg.LLM.Anthropic["anthropic"].APIKey != "${TEST_API_KEY}" {
+		t.Errorf("Expected raw reference ${TEST_API_KEY}, got %q", cfg.LLM.Anthropic["anthropic"].APIKey)
 	}
 
 	// ExpandEnvVars should resolve it at runtime
-	resolved := ExpandEnvVars(cfg.LLM.Anthropic.APIKey)
+	resolved := ExpandEnvVars(cfg.LLM.Anthropic["anthropic"].APIKey)
 	if resolved != testAPIKey {
 		t.Errorf("Expected ExpandEnvVars to return %q, got %q", testAPIKey, resolved)
 	}
@@ -88,9 +90,10 @@ func TestLoadAnthropicCompatible(t *testing.T) {
 llm:
   default_model: my-proxy/claude-sonnet-4-20250514
   anthropic:
-    api_key: "anthropic-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "anthropic-key"
+      models:
+        - claude-3-haiku
   anthropic_compatible:
     my-proxy:
       base_url: "https://my-anthropic-proxy.example.com"
@@ -148,9 +151,10 @@ func TestLoadAnthropicCompatible_Omitted(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 
@@ -169,9 +173,10 @@ func TestInvalidProviderError(t *testing.T) {
 llm:
   default_model: anthropic/nonexistent-model
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 
@@ -192,9 +197,10 @@ func TestMissingModelError(t *testing.T) {
 	content := `
 llm:
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 
@@ -216,9 +222,10 @@ func TestDefaultsApplied(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 
@@ -407,8 +414,7 @@ func TestApplyDefaults_ToolCallTimeoutExemptToolsNotMaterialized(t *testing.T) {
 	path := filepath.Join(tmpDir, "config-nil.yaml")
 	cfg = &Config{}
 	cfg.LLM.DefaultModel = "anthropic/claude-3-5-sonnet"
-	cfg.LLM.Anthropic.APIKey = "test-key-123"
-	cfg.LLM.Anthropic.Models = []string{"claude-3-5-sonnet"}
+	cfg.LLM.Anthropic = map[string]AnthropicConfig{"anthropic": {APIKey: "test-key-123", Models: []string{"claude-3-5-sonnet"}}}
 	if err := Save(cfg, path); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
@@ -524,9 +530,10 @@ func TestLoadWithResult_NoErrors(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 
@@ -551,9 +558,10 @@ func TestModelProfilesLegacyInlineSectionIgnoredAndDropped(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 small_llm:
   enabled: true
   essential_tools:
@@ -636,9 +644,10 @@ func TestResolveAndLoad_ModelProfilesFallbackWarningSurfaced(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 model_profiles:
   enabled: true
   active_profile: deleted-externally
@@ -700,11 +709,31 @@ func TestLoadModelProfilesCatalog_MergesCustomProfiles(t *testing.T) {
 func TestGetAllProviderConfigs(t *testing.T) {
 	cfg := LLMConfig{
 		DefaultModel: "anthropic/claude-3-haiku",
-		Anthropic: AnthropicConfig{
-			APIKey: "anthropic-key",
-			Models: []string{"claude-3-haiku", "claude-opus"},
+		Anthropic: map[string]AnthropicConfig{
+			"anthropic": {
+				APIKey: "anthropic-key",
+				Models: []string{"claude-3-haiku", "claude-opus"},
 
-			OutputTokenReserve: 12288,
+				OutputTokenReserve: 12288,
+			},
+			// A second instance of the same family proves the per-family
+			// name sort: "anthropic" enumerates before "work".
+			"work": {
+				APIKey: "work-key",
+				Models: []string{"claude-3-haiku"},
+			},
+		},
+		ChatGPT: map[string]ChatGPTConfig{
+			"chatgpt": {
+				APIKey: "openai-key",
+				Models: []string{"gpt-4o"},
+			},
+		},
+		Kimi: map[string]KimiConfig{
+			"kimi": {
+				APIKey: "moonshot-key",
+				Models: []string{"k3"},
+			},
 		},
 		OpenAICompatible: map[string]OpenAICompatibleConfig{
 			"deepseek": {
@@ -730,8 +759,8 @@ func TestGetAllProviderConfigs(t *testing.T) {
 	}
 
 	providers := cfg.GetAllProviderConfigs()
-	if len(providers) != 6 {
-		t.Fatalf("Expected 6 providers (anthropic + chatgpt + kimi + 2 openai_compatible + 1 anthropic_compatible), got %d", len(providers))
+	if len(providers) != 7 {
+		t.Fatalf("Expected 7 providers (2 anthropic instances + chatgpt + kimi + 2 openai_compatible + 1 anthropic_compatible), got %d", len(providers))
 	}
 
 	// Check first provider
@@ -748,53 +777,61 @@ func TestGetAllProviderConfigs(t *testing.T) {
 		t.Errorf("anthropic OutputTokenReserve = %d, want 12288", providers[0].OutputTokenReserve)
 	}
 
-	// Check second provider (chatgpt — sorted after anthropic)
-	if providers[1].Name != "chatgpt" {
-		t.Errorf("Second provider name = %q, want 'chatgpt'", providers[1].Name)
+	// Check second provider (the "work" anthropic instance — instances of a
+	// family enumerate sorted by name, so "work" follows "anthropic")
+	if providers[1].Name != "work" || providers[1].ProviderType != "anthropic" || providers[1].APIKey != "work-key" {
+		t.Errorf("Second provider = %+v, want the work anthropic instance", providers[1])
 	}
-	if providers[1].ProviderType != "openai" {
-		t.Errorf("Second provider type = %q, want 'openai'", providers[1].ProviderType)
+
+	// Check third provider (chatgpt — the typed families enumerate in the
+	// fixed anthropic → chatgpt → kimi order regardless of names)
+	if providers[2].Name != "chatgpt" {
+		t.Errorf("Third provider name = %q, want 'chatgpt'", providers[2].Name)
+	}
+	if providers[2].ProviderType != "openai" {
+		t.Errorf("Third provider type = %q, want 'openai'", providers[2].ProviderType)
 	}
 
 	// Check the fixed Kimi provider.
-	if providers[2].Name != "kimi" || providers[2].ProviderType != "openai" || providers[2].BaseURL != KimiAPIKeyBaseURL {
-		t.Errorf("Kimi provider = %+v", providers[2])
+	if providers[3].Name != "kimi" || providers[3].ProviderType != "openai" || providers[3].BaseURL != KimiAPIKeyBaseURL {
+		t.Errorf("Kimi provider = %+v", providers[3])
 	}
 
-	// Check fourth provider (deepseek — sorted after the fixed providers)
-	if providers[3].Name != "deepseek" {
-		t.Errorf("Fourth provider name = %q, want 'deepseek'", providers[3].Name)
-	}
-	if providers[3].ProviderType != "openai" {
-		t.Errorf("Fourth provider type = %q, want 'openai'", providers[3].ProviderType)
-	}
-	if providers[3].BaseURL != "https://api.deepseek.com" {
-		t.Errorf("Fourth provider BaseURL = %q, want 'https://api.deepseek.com'", providers[3].BaseURL)
-	}
-	if providers[3].OutputTokenReserve != 16384 {
-		t.Errorf("deepseek OutputTokenReserve = %d, want 16384", providers[3].OutputTokenReserve)
-	}
-
-	// Check fifth provider (openrouter — sorted after deepseek)
-	if providers[4].Name != "openrouter" {
-		t.Errorf("Fifth provider name = %q, want 'openrouter'", providers[4].Name)
+	// Check fifth provider (deepseek — compat sections enumerate after the
+	// typed families, sorted)
+	if providers[4].Name != "deepseek" {
+		t.Errorf("Fifth provider name = %q, want 'deepseek'", providers[4].Name)
 	}
 	if providers[4].ProviderType != "openai" {
 		t.Errorf("Fifth provider type = %q, want 'openai'", providers[4].ProviderType)
 	}
+	if providers[4].BaseURL != "https://api.deepseek.com" {
+		t.Errorf("Fifth provider BaseURL = %q, want 'https://api.deepseek.com'", providers[4].BaseURL)
+	}
+	if providers[4].OutputTokenReserve != 16384 {
+		t.Errorf("deepseek OutputTokenReserve = %d, want 16384", providers[4].OutputTokenReserve)
+	}
 
-	// Check sixth provider (my-proxy — anthropic_compatible, sorted after openai_compatible)
-	if providers[5].Name != "my-proxy" {
-		t.Errorf("Sixth provider name = %q, want 'my-proxy'", providers[5].Name)
+	// Check sixth provider (openrouter — sorted after deepseek)
+	if providers[5].Name != "openrouter" {
+		t.Errorf("Sixth provider name = %q, want 'openrouter'", providers[5].Name)
 	}
-	if providers[5].ProviderType != "anthropic" {
-		t.Errorf("Sixth provider type = %q, want 'anthropic'", providers[5].ProviderType)
+	if providers[5].ProviderType != "openai" {
+		t.Errorf("Sixth provider type = %q, want 'openai'", providers[5].ProviderType)
 	}
-	if providers[5].BaseURL != "https://my-anthropic-proxy.example.com" {
-		t.Errorf("Sixth provider BaseURL = %q, want 'https://my-anthropic-proxy.example.com'", providers[5].BaseURL)
+
+	// Check seventh provider (my-proxy — anthropic_compatible, sorted after openai_compatible)
+	if providers[6].Name != "my-proxy" {
+		t.Errorf("Seventh provider name = %q, want 'my-proxy'", providers[6].Name)
 	}
-	if len(providers[5].Models) != 1 || providers[5].Models[0] != "claude-sonnet-4-20250514" {
-		t.Errorf("Sixth provider Models = %v, want [claude-sonnet-4-20250514]", providers[5].Models)
+	if providers[6].ProviderType != "anthropic" {
+		t.Errorf("Seventh provider type = %q, want 'anthropic'", providers[6].ProviderType)
+	}
+	if providers[6].BaseURL != "https://my-anthropic-proxy.example.com" {
+		t.Errorf("Seventh provider BaseURL = %q, want 'https://my-anthropic-proxy.example.com'", providers[6].BaseURL)
+	}
+	if len(providers[6].Models) != 1 || providers[6].Models[0] != "claude-sonnet-4-20250514" {
+		t.Errorf("Seventh provider Models = %v, want [claude-sonnet-4-20250514]", providers[6].Models)
 	}
 }
 
@@ -813,10 +850,10 @@ func TestResolveDefaultModelProvider(t *testing.T) {
 			name: "anthropic",
 			config: LLMConfig{
 				DefaultModel: "anthropic/claude-3-haiku",
-				Anthropic: AnthropicConfig{
+				Anthropic: map[string]AnthropicConfig{"anthropic": {
 					APIKey: "anthropic-key",
 					Models: []string{"claude-3-haiku"},
-				},
+				}},
 			},
 			wantName:     "anthropic",
 			wantProvType: "anthropic",
@@ -827,10 +864,10 @@ func TestResolveDefaultModelProvider(t *testing.T) {
 			name: "chatgpt",
 			config: LLMConfig{
 				DefaultModel: "chatgpt/gpt-4o",
-				ChatGPT: ChatGPTConfig{
+				ChatGPT: map[string]ChatGPTConfig{"chatgpt": {
 					APIKey: "openai-key",
 					Models: []string{"gpt-4o"},
-				},
+				}},
 			},
 			wantName:     "chatgpt",
 			wantProvType: "openai",
@@ -841,9 +878,9 @@ func TestResolveDefaultModelProvider(t *testing.T) {
 			name: "not_found",
 			config: LLMConfig{
 				DefaultModel: "anthropic/nonexistent",
-				Anthropic: AnthropicConfig{
+				Anthropic: map[string]AnthropicConfig{"anthropic": {
 					Models: []string{"claude-3-haiku"},
-				},
+				}},
 			},
 			wantErr: true,
 		},
@@ -971,8 +1008,7 @@ func TestSave_RoundTrip(t *testing.T) {
 	cfg := &Config{}
 	ApplyDefaults(cfg)
 	cfg.LLM.DefaultModel = "anthropic/claude-3-5-sonnet"
-	cfg.LLM.Anthropic.APIKey = "test-key-123"
-	cfg.LLM.Anthropic.Models = []string{"claude-3-5-sonnet"}
+	cfg.LLM.Anthropic = map[string]AnthropicConfig{"anthropic": {APIKey: "test-key-123", Models: []string{"claude-3-5-sonnet"}}}
 
 	// Write to temp file
 	tmpDir := t.TempDir()
@@ -996,8 +1032,8 @@ func TestSave_RoundTrip(t *testing.T) {
 	if loaded.LLM.DefaultModel != "anthropic/claude-3-5-sonnet" {
 		t.Errorf("DefaultModel = %q, want 'anthropic/claude-3-5-sonnet'", loaded.LLM.DefaultModel)
 	}
-	if loaded.LLM.Anthropic.APIKey != "test-key-123" {
-		t.Errorf("APIKey = %q, want 'test-key-123'", loaded.LLM.Anthropic.APIKey)
+	if loaded.LLM.Anthropic["anthropic"].APIKey != "test-key-123" {
+		t.Errorf("APIKey = %q, want 'test-key-123'", loaded.LLM.Anthropic["anthropic"].APIKey)
 	}
 }
 
@@ -1005,8 +1041,7 @@ func TestSave_AtomicWrite(t *testing.T) {
 	cfg := &Config{}
 	ApplyDefaults(cfg)
 	cfg.LLM.DefaultModel = "anthropic/model"
-	cfg.LLM.Anthropic.APIKey = "key"
-	cfg.LLM.Anthropic.Models = []string{"model"}
+	cfg.LLM.Anthropic = map[string]AnthropicConfig{"anthropic": {APIKey: "key", Models: []string{"model"}}}
 
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.yaml")
@@ -1026,7 +1061,7 @@ func TestSave_InvalidPath(t *testing.T) {
 	cfg := &Config{}
 	ApplyDefaults(cfg)
 	cfg.LLM.DefaultModel = "anthropic/model"
-	cfg.LLM.Anthropic.Models = []string{"model"}
+	cfg.LLM.Anthropic = map[string]AnthropicConfig{"anthropic": {Models: []string{"model"}}}
 
 	err := Save(cfg, "/nonexistent/deeply/nested/dir/config.yaml")
 	if err == nil {
@@ -1041,9 +1076,10 @@ func TestSave_PreservesEnvVarReferences(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "${MY_SECRET_KEY}"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "${MY_SECRET_KEY}"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 
@@ -1053,8 +1089,8 @@ llm:
 	}
 
 	// Config struct should hold the raw reference
-	if cfg.LLM.Anthropic.APIKey != "${MY_SECRET_KEY}" {
-		t.Fatalf("Expected raw reference ${MY_SECRET_KEY}, got %q", cfg.LLM.Anthropic.APIKey)
+	if cfg.LLM.Anthropic["anthropic"].APIKey != "${MY_SECRET_KEY}" {
+		t.Fatalf("Expected raw reference ${MY_SECRET_KEY}, got %q", cfg.LLM.Anthropic["anthropic"].APIKey)
 	}
 
 	// Save config to a new file
@@ -1585,9 +1621,10 @@ func TestMCPServerConfig_DefaultTransport(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 mcp:
   servers:
     myserver:
@@ -1855,9 +1892,10 @@ func TestVectorIndexConfig_ParkCapacity_DisableSentinel(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 vector_index:
   park_capacity: 0
 `
@@ -1888,9 +1926,10 @@ func TestVectorIndexConfig_ParkBudget_Sentinels(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 vector_index:
   park_budget_mb: -1
 `
@@ -1910,9 +1949,10 @@ vector_index:
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 vector_index:
   park_budget_mb: 0
 `
@@ -1927,9 +1967,10 @@ vector_index:
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 vector_index:
   park_budget_mb: -2
 `
@@ -1944,9 +1985,10 @@ vector_index:
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 vector_index:
   park_budget_mb: 4294967296
 `
@@ -1967,9 +2009,10 @@ func TestVectorIndexConfig_StoreDiskBudget_DefaultsExplicitAndValidation(t *test
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 vector_index:
   store_disk_budget_mb: 5120
 `
@@ -1996,9 +2039,10 @@ vector_index:
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 vector_index:
   store_disk_budget_mb: -1
 `
@@ -2010,7 +2054,7 @@ vector_index:
 	over := int64(1) << 62
 	cfg.VectorIndex.StoreDiskBudgetMb = &over
 	cfg.LLM.DefaultModel = "anthropic/claude-3-haiku"
-	cfg.LLM.Anthropic = AnthropicConfig{APIKey: "test-key", Models: []string{"claude-3-haiku"}}
+	cfg.LLM.Anthropic = map[string]AnthropicConfig{"anthropic": {APIKey: "test-key", Models: []string{"claude-3-haiku"}}}
 	if err := validate(cfg); err == nil || !strings.Contains(err.Error(), "store_disk_budget_mb") {
 		t.Errorf("over-ceiling store_disk_budget_mb must fail validation naming the knob, got %v", err)
 	}
@@ -2027,9 +2071,10 @@ func TestVectorIndexConfig_CorpusResidency_DefaultsAndExplicit(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 vector_index:
   corpus_residency_capacity: 6
   corpus_residency_budget_mb: 2048
@@ -2100,9 +2145,10 @@ func TestVectorIndexConfig_CorpusResidency_RejectsNegativesAndCeiling(t *testing
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 ` + tc.yaml
 			configPath := writeTestConfig(t, content)
 			if _, err := Load(configPath); err == nil {
@@ -2123,9 +2169,10 @@ func TestVectorIndexConfig_LegacyYAMLCompat(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 vector_index:
   hybrid: true
   max_file_size: 4194304
@@ -2628,9 +2675,10 @@ func TestGoalLoopConfig_DefaultsToIndependent(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 
@@ -2653,9 +2701,10 @@ func TestGoalLoopConfig_ValidValues(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 goal_loop:
   verification: %s
 `, val)
@@ -2679,9 +2728,10 @@ func TestGoalLoopConfig_RejectsInvalidValue(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 goal_loop:
   verification: weird
 `
@@ -2862,9 +2912,10 @@ const securityGroupsTestBase = `
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 
 // TestApplyDefaults_SecurityGroups verifies the default group set and policies
@@ -3744,6 +3795,13 @@ security:
 // loads without errors, the legacy tool_policies/default_policy keys (and
 // their values) never reach the Config struct, and every security group is
 // back-filled with its default policy unless the new groups schema set one.
+// warnSingletonAnthropic is the load warning the fixture's singleton-shaped
+// anthropic section produces on top of the security migration: the provider
+// sections moved to multi-instance maps (providers_migration.go), so an
+// older build's singleton record is rewritten to the same-named instance at
+// load.
+const warnSingletonAnthropic = `llm.anthropic was written in the retired singleton shape; it is migrated to the same-named typed instance "anthropic" and the next save persists the multi-instance form`
+
 func TestLoad_LegacySecuritySchema_DroppedAndDefaultsApplied(t *testing.T) {
 	configPath := writeTestConfig(t, legacySecurityYAML)
 
@@ -3751,8 +3809,8 @@ func TestLoad_LegacySecuritySchema_DroppedAndDefaultsApplied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadWithResult() failed on legacy config: %v", err)
 	}
-	if len(result.LoadErrors) > 0 {
-		t.Fatalf("LoadErrors = %v, want none", result.LoadErrors)
+	if !slices.Equal(result.LoadErrors, []string{warnSingletonAnthropic}) {
+		t.Fatalf("LoadErrors = %v, want only the provider-singleton migration warning", result.LoadErrors)
 	}
 
 	groups := result.Config.Security.Groups
@@ -3863,8 +3921,8 @@ func TestResolveAndLoad_LegacyConfig_StartsWithoutErrors(t *testing.T) {
 	if resolved.Config == nil {
 		t.Fatal("expected non-nil Config")
 	}
-	if len(resolved.LoadErrors) > 0 {
-		t.Fatalf("LoadErrors = %v, want none (legacy config must not break startup)", resolved.LoadErrors)
+	if !slices.Equal(resolved.LoadErrors, []string{warnSingletonAnthropic}) {
+		t.Fatalf("LoadErrors = %v, want only the provider-singleton migration warning (legacy config must not break startup)", resolved.LoadErrors)
 	}
 	if resolved.ConfigPath != ConfigPath(agentDir) {
 		t.Errorf("ConfigPath = %q, want %q", resolved.ConfigPath, ConfigPath(agentDir))
@@ -4014,9 +4072,10 @@ func TestGitConfig_Defaults(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 
@@ -4040,9 +4099,10 @@ func TestGitConfig_ExplicitValues(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 git:
   auto_fetch: false
   auto_fetch_interval: "5m"
@@ -4070,9 +4130,10 @@ func TestGitConfig_ZeroIntervalPreserved(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 git:
   auto_fetch_interval: "0"
 `
@@ -4098,9 +4159,10 @@ func TestGitCommitTimeout_DefaultsAndOverride(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	cases := []struct {
 		name    string
@@ -4144,9 +4206,10 @@ func TestRuntimeConfig_MemorySoftLimit_TriState(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `,
 			want: 0,
 		},
@@ -4156,9 +4219,10 @@ llm:
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 runtime:
   memory_soft_limit_mb: 0
 `,
@@ -4170,9 +4234,10 @@ runtime:
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 runtime:
   memory_soft_limit_mb: 2048
 `,
@@ -4184,9 +4249,10 @@ runtime:
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 runtime:
   memory_soft_limit_mb: -1
 `,
@@ -4198,9 +4264,10 @@ runtime:
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 runtime:
   memory_soft_limit_mb: -10
 `,
@@ -4212,9 +4279,10 @@ runtime:
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 runtime:
   memory_soft_limit_mb: 4294967296
 `,
@@ -4254,8 +4322,7 @@ func TestRuntimeConfig_MemorySoftLimit_RoundTrip(t *testing.T) {
 		cfg := &Config{}
 		ApplyDefaults(cfg)
 		cfg.LLM.DefaultModel = "anthropic/claude-3-haiku"
-		cfg.LLM.Anthropic.APIKey = "test-key"
-		cfg.LLM.Anthropic.Models = []string{"claude-3-haiku"}
+		cfg.LLM.Anthropic = map[string]AnthropicConfig{"anthropic": {APIKey: "test-key", Models: []string{"claude-3-haiku"}}}
 		cfg.Runtime.MemorySoftLimitMB = value
 
 		path := filepath.Join(t.TempDir(), "config.yaml")
@@ -4324,12 +4391,13 @@ llm:
 	for _, p := range cfg.LLM.GetAllProviderConfigs() {
 		pins[p.Name] = p.TLSFingerprint
 	}
+	// Typed instances appear in the list only where a section defines them; the
+	// fixture defines none, so the fixed anthropic/chatgpt providers of the
+	// implicit-singleton era are gone.
 	want := map[string]string{
 		"selfhosted": openaiPin,
 		"gateway":    anthropicPin,
 		"plain":      "",
-		"anthropic":  "",
-		"chatgpt":    "",
 	}
 	for name, wantPin := range want {
 		got, ok := pins[name]
@@ -4473,9 +4541,10 @@ func TestAutoRetrySeconds_ParsesAndSurfacesInProviderList(t *testing.T) {
 	content := `llm:
   default_model: "selfhosted/qwen3"
   anthropic:
-    api_key: "k"
-    models:
-      - "claude-sonnet-4-20250514"
+    anthropic:
+      api_key: "k"
+      models:
+        - "claude-sonnet-4-20250514"
   openai_compatible:
     selfhosted:
       base_url: "https://llm.lan:8443/v1"

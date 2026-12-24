@@ -166,9 +166,10 @@ func TestSilentMode_Load(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 security:
   silent_mode:
 `
@@ -233,9 +234,10 @@ func TestSilentMode_RemovedReviewPromptKeyIgnored(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 security:
   silent_mode:
     review_prompt: {mode: allow}
@@ -265,9 +267,10 @@ const autonomyBase = `
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 
 // loadAutonomy loads autonomyBase plus the given security-block yaml and

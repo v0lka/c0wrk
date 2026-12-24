@@ -12,9 +12,10 @@ func TestLoadVerifyOnEdit(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 executor:
   verify_on_edit:
     enabled: true
@@ -51,9 +52,10 @@ func TestLoadVerifyOnEdit_DefaultOff(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 `
 	configPath := writeTestConfig(t, content)
 

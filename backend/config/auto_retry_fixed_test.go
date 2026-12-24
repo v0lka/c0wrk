@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -79,7 +80,15 @@ func TestFixedAutoRetrySeconds(t *testing.T) {
 	}
 }
 
-func TestFixedAutoRetryHiddenKimiLoadValidation(t *testing.T) {
+// TestFixedAutoRetryHiddenKimiKnobDrop pins what became of the old
+// "hidden interval" load gate under the ADR-169 unconfigured-singleton
+// drop: a singleton carrying ONLY auto_retry_seconds (no credential, no
+// models) is not materialized as an instance, so an out-of-range value can
+// no longer fail the load — validate() never sees it. The knob warning
+// names the dropped value instead, the compatible record named kimi
+// becomes visible again (the drop precedes the shadowing pass) and owns
+// the default_model pin.
+func TestFixedAutoRetryHiddenKimiKnobDrop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	content := `llm:
   default_model: kimi/legacy
@@ -95,7 +104,24 @@ func TestFixedAutoRetryHiddenKimiLoadValidation(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(path); err == nil {
-		t.Fatal("Load(hidden fixed Kimi interval -1) succeeded, want bounds error")
+	result, err := LoadWithResult(path)
+	if err != nil {
+		t.Fatalf("Load(knob-only Kimi singleton with interval -1): %v — the unconfigured singleton drops, it must not fail the load", err)
+	}
+	want := []string{
+		`llm.kimi was written in the retired singleton shape but carries no credential or models, so the same-named typed instance is not materialized; its non-default knobs (auto_retry_seconds=-1) are dropped — set them again on the instance once the provider is configured`,
+	}
+	if !slices.Equal(result.LoadErrors, want) {
+		t.Fatalf("load warnings =\n%q\nwant\n%q", result.LoadErrors, want)
+	}
+	if _, ok := result.Config.LLM.Kimi["kimi"]; ok {
+		t.Error("the knob-only singleton materialized a kimi instance, want none")
+	}
+	if got := result.Config.LLM.OpenAICompatible["kimi"].AutoRetrySeconds; got != 30 {
+		t.Errorf("compatible kimi auto_retry_seconds = %d, want 30", got)
+	}
+	// The pin resolves against the compatible record the drop un-shadowed.
+	if provider, model, err := result.Config.LLM.ResolveDefaultModelProvider(); err != nil || provider.Name != "kimi" || model != "legacy" {
+		t.Errorf("ResolveDefaultModelProvider = %q/%q, %v — want kimi/legacy", provider.Name, model, err)
 	}
 }

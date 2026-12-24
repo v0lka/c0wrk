@@ -115,9 +115,10 @@ func TestNormalizeMCPPathExtensions_LoadPipeline(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 mcp:
   path_extensions:
     - "  /opt/tools/bin  "

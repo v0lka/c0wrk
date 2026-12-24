@@ -24,8 +24,9 @@ import (
 const migrationBaseLLM = `llm:
   default_model: "anthropic/claude-3-haiku"
   anthropic:
-    api_key: "k"
-    models: ["claude-3-haiku"]
+    anthropic:
+      api_key: "k"
+      models: ["claude-3-haiku"]
 `
 
 // embeddedResidues carries every residue an older build could have written,
@@ -73,7 +74,7 @@ func writeConfigYAML(t *testing.T, content string) string {
 // config carrying all four residues loads with one warning per residue, none
 // of the residues survives in memory, and nothing is persisted on Save.
 func TestMigrateLegacyEmbeddedLLM_FullResidue(t *testing.T) {
-	path := writeConfigYAML(t, "llm:\n  default_model: \"embedded/Bonsai 2 27B\"\n  anthropic:\n    api_key: \"k\"\n    models: [\"claude-3-haiku\"]\n"+embeddedResidues)
+	path := writeConfigYAML(t, "llm:\n  default_model: \"embedded/Bonsai 2 27B\"\n  anthropic:\n    anthropic:\n      api_key: \"k\"\n      models: [\"claude-3-haiku\"]\n"+embeddedResidues)
 
 	result, err := LoadWithResult(path)
 	if err != nil {
@@ -226,7 +227,7 @@ func TestMigrateLegacyEmbeddedLLM_OperatorOwnedProviderUntouched(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			path := writeConfigYAML(t, "llm:\n  default_model: \""+tc.pin+"\"\n  anthropic:\n    api_key: \"k\"\n    models: [\"claude-3-haiku\"]\n  openai_compatible:\n    embedded:\n      base_url: \"http://127.0.0.1:1234/v1\"\n"+tc.record+"  models:\n    \"Bonsai 2 27B\":\n      context_window: 8192\n  service_models:\n    title: \""+tc.pin+"\"\n")
+			path := writeConfigYAML(t, "llm:\n  default_model: \""+tc.pin+"\"\n  anthropic:\n    anthropic:\n      api_key: \"k\"\n      models: [\"claude-3-haiku\"]\n  openai_compatible:\n    embedded:\n      base_url: \"http://127.0.0.1:1234/v1\"\n"+tc.record+"  models:\n    \"Bonsai 2 27B\":\n      context_window: 8192\n  service_models:\n    title: \""+tc.pin+"\"\n")
 
 			result, err := LoadWithResult(path)
 			if err != nil {
@@ -318,8 +319,9 @@ func TestMigrateLegacyEmbeddedLLM_SectionProvesOwnership(t *testing.T) {
 	path := writeConfigYAML(t, `llm:
   default_model: "embedded/my-local-model"
   anthropic:
-    api_key: "k"
-    models: ["claude-3-haiku"]
+    anthropic:
+      api_key: "k"
+      models: ["claude-3-haiku"]
   openai_compatible:
     embedded:
       base_url: "http://127.0.0.1:1234/v1"
@@ -353,7 +355,7 @@ embedded_llm:
 // failure — the migration turns it into a warning plus a deterministic
 // fallback onto the first provider that still has an enabled model.
 func TestMigrateLegacyEmbeddedLLM_DanglingDefaultModel(t *testing.T) {
-	content := "llm:\n  default_model: \"embedded/Bonsai 2 27B\"\n  anthropic:\n    api_key: \"k\"\n    models: [\"claude-3-haiku\"]\n"
+	content := "llm:\n  default_model: \"embedded/Bonsai 2 27B\"\n  anthropic:\n    anthropic:\n      api_key: \"k\"\n      models: [\"claude-3-haiku\"]\n"
 
 	// Without the migration the dangling pin fails validation ...
 	var raw Config
@@ -385,7 +387,7 @@ func TestMigrateLegacyEmbeddedLLM_DanglingDefaultModel(t *testing.T) {
 // promising a fallback.
 func TestMigrateLegacyEmbeddedLLM_DanglingDefaultModel_NoModelLeft(t *testing.T) {
 	cfg := minimalValidConfig()
-	cfg.LLM.Anthropic = AnthropicConfig{APIKey: "key"} // no enabled models anywhere
+	cfg.LLM.Anthropic = map[string]AnthropicConfig{"anthropic": {APIKey: "key"}} // no enabled models anywhere
 	cfg.LLM.DefaultModel = "embedded/Bonsai 2 27B"
 	warnings := migrateLegacyEmbeddedLLM(cfg)
 	want := []string{`llm.default_model "embedded/Bonsai 2 27B" pointed at the removed embedded provider and was cleared; no other provider has an enabled model — set llm.default_model`}
@@ -428,7 +430,7 @@ func TestMigrateLegacyEmbeddedLLM_ServicePins(t *testing.T) {
 // TestMigrateLegacyEmbeddedLLM_IsIdempotent: a second pass over an already
 // migrated config reports nothing and changes nothing.
 func TestMigrateLegacyEmbeddedLLM_IsIdempotent(t *testing.T) {
-	result, err := LoadWithResult(writeConfigYAML(t, "llm:\n  default_model: \"embedded/Bonsai 2 27B\"\n  anthropic:\n    api_key: \"k\"\n    models: [\"claude-3-haiku\"]\n"+embeddedResidues))
+	result, err := LoadWithResult(writeConfigYAML(t, "llm:\n  default_model: \"embedded/Bonsai 2 27B\"\n  anthropic:\n    anthropic:\n      api_key: \"k\"\n      models: [\"claude-3-haiku\"]\n"+embeddedResidues))
 	if err != nil {
 		t.Fatalf("LoadWithResult: %v", err)
 	}

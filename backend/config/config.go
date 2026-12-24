@@ -521,13 +521,20 @@ const (
 )
 
 // LLMConfig holds LLM provider configuration with fixed provider schema.
+// The anthropic / chatgpt / kimi sections are multi-instance: each maps a
+// provider instance name (^[a-zA-Z][a-zA-Z0-9_-]*$, unique across all five
+// provider sections) to a typed config, so several accounts of one protocol
+// coexist as distinct providers in composite ids ("kimi/moonshot",
+// "kimi/coding"). Configs written by older builds carry the sections as a
+// single flat record — migrateLegacyProviders rewrites each to the
+// same-named instance at load (providers_migration.go).
 type LLMConfig struct {
 	DefaultModel        string                               `yaml:"default_model"` // cross-provider default model — full "provider/model" id, must be enabled in the named provider's Models list
-	Anthropic           AnthropicConfig                      `yaml:"anthropic"`
+	Anthropic           map[string]AnthropicConfig           `yaml:"anthropic"`
 	OpenAICompatible    map[string]OpenAICompatibleConfig    `yaml:"openai_compatible"`
 	AnthropicCompatible map[string]AnthropicCompatibleConfig `yaml:"anthropic_compatible"`
-	ChatGPT             ChatGPTConfig                        `yaml:"chatgpt"`
-	Kimi                KimiConfig                           `yaml:"kimi"`
+	ChatGPT             map[string]ChatGPTConfig             `yaml:"chatgpt"`
+	Kimi                map[string]KimiConfig                `yaml:"kimi"`
 	Models              map[string]ModelOverride             `yaml:"models"`
 	Retry               LLMRetryConfig                       `yaml:"retry"`
 	// NetworkAutoRetrySeconds arms the network-class auto-resend (ADR-134,
@@ -557,6 +564,12 @@ type LLMConfig struct {
 	// that is the session-build runtime resolution, which fails soft to the
 	// session default when the provider or model is not configured.
 	ServiceModels map[string]string `yaml:"service_models,omitempty"`
+
+	// legacyProviderSections records which of the anthropic / chatgpt / kimi
+	// sections were decoded from the legacy singleton shape (set only by
+	// UnmarshalYAML during load, consumed by migrateLegacyProviders for its
+	// warnings; unexported, so never persisted). Empty for map-form sections.
+	legacyProviderSections []string
 }
 
 // AnthropicConfig holds Anthropic provider configuration.
@@ -1964,65 +1977,194 @@ type providerEntry struct {
 	timeoutClass       string
 }
 
-// allProviderEntries returns the flat list of all known providers.
+// allProviderEntries returns the flat list of all known providers, in the
+// deterministic enumeration order: the typed families first (anthropic,
+// chatgpt, kimi — instances sorted by name within each), then
+// openai_compatible and anthropic_compatible sorted by name. A compatible
+// entry whose name is taken by a typed instance (any of the three typed
+// sections) is shadowed — hidden from the enumeration entirely; the typed
+// instance owns the name (see migrateLegacyProviders for the load warning).
 func (c *LLMConfig) allProviderEntries() []providerEntry {
-	// Sort openai_compatible keys for deterministic order
-	openaiKeys := make([]string, 0, len(c.OpenAICompatible))
-	for k := range c.OpenAICompatible {
-		openaiKeys = append(openaiKeys, k)
+	// Sort instance names per section for deterministic order
+	openaiKeys := sortedMapKeys(c.OpenAICompatible)
+	anthropicKeys := sortedMapKeys(c.AnthropicCompatible)
+	shadowed := c.shadowedCompatibleNames()
+	entries := make([]providerEntry, 0, len(c.Anthropic)+len(c.ChatGPT)+len(c.Kimi)+len(openaiKeys)+len(anthropicKeys))
+	for _, name := range sortedMapKeys(c.Anthropic) {
+		cfg := c.Anthropic[name]
+		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, models: cfg.Models, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds})
 	}
-	sort.Strings(openaiKeys)
-	// Sort anthropic_compatible keys for deterministic order
-	anthropicKeys := make([]string, 0, len(c.AnthropicCompatible))
-	for k := range c.AnthropicCompatible {
-		anthropicKeys = append(anthropicKeys, k)
+	for _, name := range sortedMapKeys(c.ChatGPT) {
+		cfg := c.ChatGPT[name]
+		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, models: cfg.Models, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds})
 	}
-	sort.Strings(anthropicKeys)
-	entries := make([]providerEntry, 0, 2+len(openaiKeys)+len(anthropicKeys)+1)
-	entries = append(entries,
-		providerEntry{name: "anthropic", apiKey: c.Anthropic.APIKey, models: c.Anthropic.Models, outputTokenReserve: c.Anthropic.OutputTokenReserve, autoRetrySeconds: c.Anthropic.AutoRetrySeconds},
-		providerEntry{name: "chatgpt", apiKey: c.ChatGPT.APIKey, models: c.ChatGPT.Models, outputTokenReserve: c.ChatGPT.OutputTokenReserve, autoRetrySeconds: c.ChatGPT.AutoRetrySeconds},
-	)
-	_, openAIKimi := c.OpenAICompatible["kimi"]
-	_, anthropicKimi := c.AnthropicCompatible["kimi"]
-	if !openAIKimi && !anthropicKimi {
-		entries = append(entries, providerEntry{name: "kimi", apiKey: c.Kimi.APIKey, baseURL: KimiAPIKeyBaseURL, models: c.Kimi.Models, outputTokenReserve: c.Kimi.OutputTokenReserve, autoRetrySeconds: c.Kimi.AutoRetrySeconds})
+	for _, name := range sortedMapKeys(c.Kimi) {
+		cfg := c.Kimi[name]
+		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, baseURL: KimiAPIKeyBaseURL, models: cfg.Models, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds})
 	}
 	for _, name := range openaiKeys {
+		if shadowed[name] {
+			continue
+		}
 		cfg := c.OpenAICompatible[name]
 		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, baseURL: cfg.BaseURL, models: cfg.Models, tlsFingerprint: cfg.TLSFingerprint, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds, timeoutClass: cfg.TimeoutClass})
 	}
 	for _, name := range anthropicKeys {
+		if shadowed[name] {
+			continue
+		}
 		cfg := c.AnthropicCompatible[name]
 		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, baseURL: cfg.BaseURL, models: cfg.Models, tlsFingerprint: cfg.TLSFingerprint, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds, timeoutClass: cfg.TimeoutClass})
 	}
 	return entries
 }
 
-// providerType maps a config-level provider name to the Go provider type.
-func (c *LLMConfig) providerType(name string) string {
-	switch name {
-	case "anthropic":
-		return "anthropic"
-	case "chatgpt":
-		return "openai"
-	case "kimi":
-		if _, ok := c.OpenAICompatible[name]; ok {
-			return "openai"
-		}
-		if _, ok := c.AnthropicCompatible[name]; ok {
-			return "anthropic"
-		}
-		return "openai"
-	default:
-		if _, ok := c.OpenAICompatible[name]; ok {
-			return "openai"
-		}
-		if _, ok := c.AnthropicCompatible[name]; ok {
-			return "anthropic"
-		}
-		return ""
+// sortedMapKeys lists a map's keys in sorted order, so enumeration and
+// validation stay deterministic regardless of Go's randomized map iteration.
+func sortedMapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
 	}
+	sort.Strings(keys)
+	return keys
+}
+
+// shadowedCompatibleNames returns the compatible-provider names (across
+// openai_compatible and anthropic_compatible) that a typed instance — an
+// entry of the anthropic / chatgpt / kimi maps — takes precedence over.
+// Shadowed entries stay in the YAML but are hidden from every provider
+// enumeration; migrateLegacyProviders reports them with a load warning.
+func (c *LLMConfig) shadowedCompatibleNames() map[string]bool {
+	var shadowed map[string]bool
+	mark := func(name string) {
+		if shadowed == nil {
+			shadowed = make(map[string]bool)
+		}
+		shadowed[name] = true
+	}
+	for name := range c.Anthropic {
+		if _, ok := c.OpenAICompatible[name]; ok {
+			mark(name)
+		}
+		if _, ok := c.AnthropicCompatible[name]; ok {
+			mark(name)
+		}
+	}
+	for name := range c.ChatGPT {
+		if _, ok := c.OpenAICompatible[name]; ok {
+			mark(name)
+		}
+		if _, ok := c.AnthropicCompatible[name]; ok {
+			mark(name)
+		}
+	}
+	for name := range c.Kimi {
+		if _, ok := c.OpenAICompatible[name]; ok {
+			mark(name)
+		}
+		if _, ok := c.AnthropicCompatible[name]; ok {
+			mark(name)
+		}
+	}
+	return shadowed
+}
+
+// providerType maps a config-level provider name to the Go provider type.
+// A typed instance always wins over a compatible entry of the same name.
+func (c *LLMConfig) providerType(name string) string {
+	if _, ok := c.Anthropic[name]; ok {
+		return "anthropic"
+	}
+	if _, ok := c.ChatGPT[name]; ok {
+		return "openai"
+	}
+	if _, ok := c.Kimi[name]; ok {
+		return "openai"
+	}
+	if _, ok := c.OpenAICompatible[name]; ok {
+		return "openai"
+	}
+	if _, ok := c.AnthropicCompatible[name]; ok {
+		return "anthropic"
+	}
+	return ""
+}
+
+// ValidateProviderInstanceNames enforces the typed-instance name contract:
+// every anthropic / chatgpt / kimi instance name matches
+// ^[a-zA-Z][a-zA-Z0-9_-]*$ and the effective provider names — typed
+// instances plus non-shadowed compatible entries — are unique across all
+// five provider sections. The single gate shared by load's validate() and
+// the UpdateLLMConfig trust boundary (Save persists without validate, so
+// both frontiers must pass through here). Deterministic: sections in fixed
+// order, names sorted within each.
+func ValidateProviderInstanceNames(c *LLMConfig) error {
+	sections := []struct {
+		yamlKey string
+		names   []string
+	}{
+		{"anthropic", sortedMapKeys(c.Anthropic)},
+		{"chatgpt", sortedMapKeys(c.ChatGPT)},
+		{"kimi", sortedMapKeys(c.Kimi)},
+	}
+	shadowed := c.shadowedCompatibleNames()
+	for _, section := range sections {
+		for _, name := range section.names {
+			if !validProviderInstanceName(name) {
+				return fmt.Errorf(
+					"llm.%s.%q is not a valid provider instance name; must match ^[a-zA-Z][a-zA-Z0-9_-]*$",
+					section.yamlKey, name,
+				)
+			}
+		}
+	}
+	// Uniqueness across all five sections among effective names; the first
+	// section to claim a name wins the error report, sections in fixed order.
+	seen := make(map[string]string, len(c.Anthropic)+len(c.ChatGPT)+len(c.Kimi)+len(c.OpenAICompatible)+len(c.AnthropicCompatible))
+	claim := func(yamlKey string, names []string, skipShadowed bool) error {
+		for _, name := range names {
+			if skipShadowed && shadowed[name] {
+				continue
+			}
+			if first, dup := seen[name]; dup {
+				return fmt.Errorf(
+					"provider name %q is defined more than once (llm.%s.%s and llm.%s.%s); provider names must be unique across anthropic, chatgpt, kimi, openai_compatible and anthropic_compatible",
+					name, first, name, yamlKey, name,
+				)
+			}
+			seen[name] = yamlKey
+		}
+		return nil
+	}
+	for _, section := range sections {
+		if err := claim(section.yamlKey, section.names, false); err != nil {
+			return err
+		}
+	}
+	if err := claim("openai_compatible", sortedMapKeys(c.OpenAICompatible), true); err != nil {
+		return err
+	}
+	return claim("anthropic_compatible", sortedMapKeys(c.AnthropicCompatible), true)
+}
+
+// validProviderInstanceName reports whether s is a legal typed-instance
+// name: an ASCII letter followed by letters, digits, underscores or
+// hyphens. Compatible-section names predate the contract and stay as-is.
+func validProviderInstanceName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z':
+		case i > 0 && (ch >= '0' && ch <= '9' || ch == '_' || ch == '-'):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // GetAllProviderConfigs returns all known providers, including those with no
@@ -2130,6 +2272,15 @@ func LoadWithResult(path string) (*LoadResult, error) {
 	// Apply defaults for zero-value fields
 	ApplyDefaults(&cfg)
 
+	// Multi-instance provider migration (providers_migration.go): the
+	// legacy singleton anthropic / chatgpt / kimi records are rewritten to
+	// same-named typed instances at decode (reported here), a compatible
+	// entry shadowed by a typed instance of the same name is warned about
+	// and a default_model it leaves dangling is re-pointed fail-soft. After
+	// ApplyDefaults and before validate, so a dangling pin cannot fail the
+	// load.
+	providerMigrationWarnings := migrateLegacyProviders(&cfg)
+
 	// One-time migration off the retired embedded local model: behind the
 	// legacy `embedded_llm:` section — the sole proof the generator ran — the
 	// backend-generated `embedded` provider record and its `Bonsai 2 27B`
@@ -2202,6 +2353,7 @@ func LoadWithResult(path string) (*LoadResult, error) {
 
 	// Warnings collected before validation, in a deterministic order.
 	warnings := autonomyWarnings
+	warnings = append(warnings, providerMigrationWarnings...)
 	warnings = append(warnings, legacyLLMMigrationWarnings...)
 	warnings = append(warnings, shellExecWarnings...)
 	warnings = append(warnings, webAccessWarnings...)
@@ -2311,36 +2463,48 @@ func validate(cfg *Config) error {
 		return err
 	}
 
-	// Chatgpt auth-mode enum: unknown values must fail the load (see
-	// ChatGPTAuthConfig.Mode).
-	switch cfg.LLM.ChatGPT.Auth.Mode {
-	case "", ChatGPTAuthModeAPIKey, ChatGPTAuthModeOAuth:
-	default:
-		return fmt.Errorf(
-			"llm.chatgpt.auth.mode %q is not valid; must be one of: %s, %s",
-			cfg.LLM.ChatGPT.Auth.Mode, ChatGPTAuthModeAPIKey, ChatGPTAuthModeOAuth,
-		)
-	}
-	switch cfg.LLM.Kimi.Auth.Mode {
-	case "", KimiAuthModeAPIKey, KimiAuthModeOAuth:
-	default:
-		return fmt.Errorf(
-			"llm.kimi.auth.mode %q is not valid; must be one of: %s, %s",
-			cfg.LLM.Kimi.Auth.Mode, KimiAuthModeAPIKey, KimiAuthModeOAuth,
-		)
-	}
-	switch cfg.LLM.Kimi.Auth.Region {
-	case "", KimiRegionGlobal, KimiRegionMainlandCN:
-	default:
-		return fmt.Errorf(
-			"llm.kimi.auth.region %q is not valid; must be one of: %s, %s",
-			cfg.LLM.Kimi.Auth.Region, KimiRegionGlobal, KimiRegionMainlandCN,
-		)
+	// Typed instance names: pattern and cross-section uniqueness (fail
+	// closed — a name collision among effective providers is ambiguous in
+	// composite ids). A compatible entry shadowed by a typed instance is the
+	// load-time shadowing warning, not an error: it is excluded here the
+	// same way it is excluded from the enumeration. Sorted per section so
+	// several bad names report deterministically.
+	if err := ValidateProviderInstanceNames(&cfg.LLM); err != nil {
+		return err
 	}
 
-	// Validate the fixed Kimi entry even when a legacy compatible entry hides it.
-	if seconds := cfg.LLM.Kimi.AutoRetrySeconds; seconds < 0 || seconds > maxAutoRetrySeconds {
-		return fmt.Errorf("llm provider %q auto_retry_seconds must be within [0, %d], got %d", "kimi", maxAutoRetrySeconds, seconds)
+	// Per-instance auth enums: unknown values must fail the load (see
+	// ChatGPTAuthConfig.Mode and KimiAuthConfig). Sorted instance names so
+	// several bad values report the same one every run.
+	for _, name := range sortedMapKeys(cfg.LLM.ChatGPT) {
+		mode := cfg.LLM.ChatGPT[name].Auth.Mode
+		switch mode {
+		case "", ChatGPTAuthModeAPIKey, ChatGPTAuthModeOAuth:
+		default:
+			return fmt.Errorf(
+				"llm.chatgpt.%s.auth.mode %q is not valid; must be one of: %s, %s",
+				name, mode, ChatGPTAuthModeAPIKey, ChatGPTAuthModeOAuth,
+			)
+		}
+	}
+	for _, name := range sortedMapKeys(cfg.LLM.Kimi) {
+		inst := cfg.LLM.Kimi[name]
+		switch inst.Auth.Mode {
+		case "", KimiAuthModeAPIKey, KimiAuthModeOAuth:
+		default:
+			return fmt.Errorf(
+				"llm.kimi.%s.auth.mode %q is not valid; must be one of: %s, %s",
+				name, inst.Auth.Mode, KimiAuthModeAPIKey, KimiAuthModeOAuth,
+			)
+		}
+		switch inst.Auth.Region {
+		case "", KimiRegionGlobal, KimiRegionMainlandCN:
+		default:
+			return fmt.Errorf(
+				"llm.kimi.%s.auth.region %q is not valid; must be one of: %s, %s",
+				name, inst.Auth.Region, KimiRegionGlobal, KimiRegionMainlandCN,
+			)
+		}
 	}
 	// The UI clamps input; hand-edited YAML must pass the same bound.
 	for _, p := range cfg.LLM.allProviderEntries() {

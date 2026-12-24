@@ -318,9 +318,26 @@ func DeviceIDPath(agentDir string) string {
 	return filepath.Join(agentDir, "device_id")
 }
 
-// KimiAuthRegionRejectionPath returns the non-secret durable region-mismatch marker.
+// KimiAuthRegionRejectionPath returns the non-secret durable region-mismatch
+// marker of the pre-instances single kimi subscription.
 func KimiAuthRegionRejectionPath(agentDir string) string {
 	return filepath.Join(agentDir, "kimi_auth_region_rejection.json")
+}
+
+// KimiAuthRegionInstanceRejectionPath returns the per-instance durable
+// region-mismatch marker for kimi instance <instance>; the name must match
+// the provider-instance name contract (ValidProviderInstanceName) — the
+// marker is agentDir-scoped and an unvalidated segment could traverse.
+func KimiAuthRegionInstanceRejectionPath(agentDir, instance string) string {
+	return filepath.Join(agentDir, "kimi_auth_region_rejection_"+instance+".json")
+}
+
+// ValidProviderInstanceName reports whether s is a legal typed-instance
+// name (an ASCII letter followed by letters, digits, underscores or
+// hyphens) — the contract ValidateProviderInstanceNames enforces on the
+// config sections and every per-instance artifact path derives from.
+func ValidProviderInstanceName(s string) bool {
+	return validProviderInstanceName(s)
 }
 
 // DatabasePath returns the fixed SQLite database path.
