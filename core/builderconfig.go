@@ -549,13 +549,11 @@ type BuilderMCPConfig struct {
 
 	// PathExtensions are directories prepended to the PATH of every stdio
 	// server process (mcp.path_extensions), in order, so a managed runtime
-	// (nvm's node) wins over the inherited system binary. A bare `command`
-	// (no path separator) is additionally resolved against the list at
-	// config time — exec's LookPath would search the parent's PATH, not the
-	// composed child PATH. An entry may carry ${VAR}: fl1nt expands Env
-	// values at dial time, while the command-resolution walk expands the
-	// directory early through ExpandEnvVars. Empty leaves every server's Env
-	// and Command untouched.
+	// (nvm's node) wins over the inherited system binary. Command is
+	// forwarded verbatim: fl1nt resolves a bare command against the composed
+	// child PATH at dial time, and expands ${VAR} entries when the gateway
+	// (re)configures the server. Empty leaves every server's Env untouched.
+	// Spec: specs/domains/capabilities.md (PATH extensions).
 	PathExtensions []string
 
 	// MRTR configures the multi round-trip elicitation channel
