@@ -401,6 +401,104 @@ describe('SettingsModal close flow', () => {
     expect(useSettingsStore.getState().open).toBe(false)
   })
 
+  it('re-arms the held-change gate after the remedy unlocks the close: a NEW held change warns on its first close instead of silently discarding', async () => {
+    // The stale-arm regression: a blocked close arms the gate arms' discard
+    // flag, and the remedy (picking a valid default) unlocks the close. The
+    // arm must reset with the unlock — otherwise the FIRST close of a later
+    // held-change episode (the user disables the NEW model-owner) silently
+    // discards instead of warning first.
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'claude-3-opus',
+        anthropic: {
+          anthropic: { api_key: '', models: ['claude-3-opus'] },
+          work: { api_key: '', models: ['claude-3-haiku'] },
+        },
+      },
+    })
+    useSettingsStore.setState({ open: true, activeTab: 'llm' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // Episode 1: delete the default-owning instance — the draft holds an
+    // unsaved deletion (the gate cancels the persist), so the first close
+    // blocks and arms the explicit discard. Deleting a default owner is a
+    // two-click confirm: the first click arms the X, the second deletes.
+    const deletes = () => document.body.querySelectorAll<HTMLSpanElement>('span[title="Delete provider"]')
+    const confirmDeletes = () => document.body.querySelectorAll<HTMLSpanElement>('span[title="Click again to confirm deletion"]')
+    expect(deletes().length).toBe(2)
+    await act(async () => {
+      deletes()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+    expect(deletes().length).toBe(1)
+    expect(confirmDeletes().length).toBe(1)
+    await act(async () => {
+      confirmDeletes()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(bannerText()).toContain('unset or no longer valid')
+    expect(bannerText()).toContain('click Close again to discard unsaved changes')
+
+    // The remedy: pick the surviving model from the Default model picker.
+    // This unlocks the close and must disarm the stale arm.
+    const pickerTrigger = document.body.querySelector<HTMLButtonElement>('button[aria-label="Default model"]')
+    expect(pickerTrigger).not.toBeNull()
+    await act(async () => {
+      // Radix's DropdownMenuTrigger toggles on `pointerdown`, not `click`.
+      pickerTrigger!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    const pickerItems = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    const haiku = pickerItems.find((i) => i.textContent?.includes('claude-3-haiku'))
+    expect(haiku).toBeDefined()
+    await act(async () => {
+      haiku!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+    expect(bannerText()).not.toContain('unset or no longer valid')
+
+    // Episode 2: a fresh held change — delete the NEW model-owner (now a
+    // two-click confirm too, since it owns the default). The first close
+    // must warn again (block + arm), not silently discard.
+    expect(deletes().length).toBe(1)
+    await act(async () => {
+      deletes()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+    expect(deletes().length).toBe(0)
+    expect(confirmDeletes().length).toBe(1)
+    await act(async () => {
+      confirmDeletes()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(bannerText()).toContain('unset or no longer valid')
+    expect(bannerText()).toContain('click Close again to discard unsaved changes')
+
+    // The re-armed explicit discard still closes on the second attempt.
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(false)
+  })
+
   it('blocks close with the no-default message when the loaded draft and the backend both lack a default', async () => {
     // Both-empty cell: the LLM tab loaded, its draft default is empty, and
     // the probe confirms nothing is configured — blocking is right, but the

@@ -235,8 +235,9 @@ func initProviderAuthType(
 // instance — it is best-effort signed out instead, with no install and no
 // event. An already-restored (or in-flight) state is left alone, so init
 // and config-save syncs can call it interchangeably; a construction
-// failure is recorded as the state's permanent initError — the RPC
-// refusal names it.
+// failure is recorded as the state's initError (the RPC refusal names it)
+// until a later restore attempt succeeds — the registry syncs retry it
+// after every save.
 func (f *FrontendAPI) restoreProviderAuthState(state *providerAuthState, desc providerAuthDescriptor, stillOwned func() bool) bool {
 	if err := f.ctx().Err(); err != nil {
 		return false
@@ -560,6 +561,13 @@ func (f *FrontendAPI) dispatchSignInTerminal(state *providerAuthState, desc prov
 		state.mu.Unlock()
 		f.syncProviderBuilderSeam()
 		f.rebuildRouterAfterProviderAuthChange(desc.displayName)
+		// The seam sync and the rebuild queue behind f.saveMu: a lifecycle
+		// transition concluding inside that window owns the terminal event
+		// stream — re-check so the stale flow's success never lands after
+		// the transition's own event.
+		if !current() {
+			return
+		}
 		desc.emit(providerAuthEvent{
 			state:     providerAuthEventSuccess,
 			email:     providerAuthIdentityField(providerAuthIdentity(result), func(i *providerauth.Identity) string { return i.Email }),
@@ -577,6 +585,13 @@ func (f *FrontendAPI) dispatchSignInTerminal(state *providerAuthState, desc prov
 		state.mu.Lock()
 		state.lastError = err.Error()
 		state.mu.Unlock()
+		// Same terminal re-check as the success branch: the write window is
+		// lock-free, but a transition concluding before the emit still owns
+		// the stream — its sign-out clears lastError and lands its own
+		// event, which the stale flow's error must not follow.
+		if !current() {
+			return
+		}
 		desc.emit(providerAuthEvent{state: providerAuthEventError, err: err.Error()})
 	}
 }

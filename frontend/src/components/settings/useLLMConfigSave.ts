@@ -247,6 +247,10 @@ export function useLLMConfigSave(onSettingsSaved?: () => void, onSaveError?: (me
 
   const flushPendingSave = useCallback(async (): Promise<'flushed' | 'nothing' | 'held'> => {
     if (discardedRef.current) return 'nothing'
+    // 'flushed' = at least one save ran to completion on this flush (an
+    // in-flight save drained or a pending snapshot persisted). A failed
+    // save rejects instead, so it never masquerades as 'flushed'.
+    let ran = false
     for (;;) {
       if (debounceRef.current) {
         clearTimeout(debounceRef.current)
@@ -255,6 +259,7 @@ export function useLLMConfigSave(onSettingsSaved?: () => void, onSaveError?: (me
       const saving = inFlightSaveRef.current
       if (saving) {
         await saving
+        ran = true
         continue
       }
       const pending = pendingSaveRef.current
@@ -268,7 +273,7 @@ export function useLLMConfigSave(onSettingsSaved?: () => void, onSaveError?: (me
           heldByDefaultGateRef.current = false
           return 'held'
         }
-        return 'nothing'
+        return ran ? 'flushed' : 'nothing'
       }
       heldByDefaultGateRef.current = false
       // saveFullConfig retains its snapshot in pendingSaveRef on failure
@@ -277,6 +282,7 @@ export function useLLMConfigSave(onSettingsSaved?: () => void, onSaveError?: (me
       // backend would otherwise start OAuth against the previous region.
       // The rejection propagates to the flush caller.
       await saveFullConfig(pending.defModel, pending.configs, pending.serviceModels)
+      ran = true
     }
   }, [saveFullConfig])
 
@@ -286,13 +292,11 @@ export function useLLMConfigSave(onSettingsSaved?: () => void, onSaveError?: (me
   // Safe against half-typed API keys: the provider forms commit a key edit
   // only on blur/Enter (ProviderConfigForm.commitApiKeyDraft), so a pending
   // snapshot can never carry a keystroke-level fragment over the stored key.
-  // A failed flush is reported through onSaveError: this hook's state is
-  // dead on unmount, but the host (SettingsModal) outlives it and its close
-  // gate turns the report into a warning before any unsaved-draft discard.
+  // The rejection is swallowed here: saveFullConfig already surfaced it
+  // through onSaveError at the choke point, and a second report would
+  // double-count the host's warn-once close gate for the same failure.
   useEffect(() => () => {
-    void flushPendingSave().catch((error) => {
-      onSaveErrorRef.current?.(error instanceof Error ? error.message : String(error))
-    })
+    void flushPendingSave().catch(() => undefined)
   }, [flushPendingSave])
 
   // --- buildSafeUpdates --------------------------------------------------------

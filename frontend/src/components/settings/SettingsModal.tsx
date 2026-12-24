@@ -230,6 +230,11 @@ export function SettingsModal() {
     setCurrentDefaultModel(model)
     if (model && closeBlockCause !== 'save-failed') {
       setCloseBlocked(false)
+      // The remedy (a valid default) unlocked the close: disarm the gate
+      // arms' discard flag too — a stale armed flag would let the FIRST
+      // close of a LATER held-change episode silently discard instead of
+      // warning first.
+      gateDiscardArmedRef.current = false
     }
   }, [closeBlockCause])
 

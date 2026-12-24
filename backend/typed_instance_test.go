@@ -67,3 +67,15 @@ func TestOAuthVanishNames(t *testing.T) {
 		}
 	})
 }
+
+// TestOAuthModeConstantsAgree pins the equality the cascade helpers rely
+// on: oauthVanishNames and oauthModeNames compare BOTH families' auth
+// modes against ChatGPTAuthModeOAuth, so a divergence between the two
+// constants would silently skip the kimi half of the sign-out cascade
+// (see the comment in oauthVanishNames).
+func TestOAuthModeConstantsAgree(t *testing.T) {
+	if config.ChatGPTAuthModeOAuth != config.KimiAuthModeOAuth {
+		t.Fatalf("ChatGPTAuthModeOAuth = %q, KimiAuthModeOAuth = %q: the oauth cascade helpers compare both families against the ChatGPT constant",
+			config.ChatGPTAuthModeOAuth, config.KimiAuthModeOAuth)
+	}
+}

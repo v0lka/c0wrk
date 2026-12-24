@@ -139,8 +139,13 @@ export function LLMSettings({
     // A flush cancelled by the default-validity gate must not let the
     // sign-in proceed against the stale persisted config (a freshly added
     // instance would be unknown to the backend); surface the gate honestly
-    // in the auth section's error state instead.
-    const flushed = await flushPendingSave()
+    // in the auth section's error state instead. A REJECTED flush (failed
+    // save) aborts too, but without re-reporting the failure — the host's
+    // banner already carries it from the save choke point.
+    const flushed = await flushPendingSave().catch(() => 'failed')
+    if (flushed === 'failed') {
+      throw new Error('The provider configuration save failed — resolve the error banner above before signing in')
+    }
     if (flushed === 'held') {
       throw new Error('Unsaved provider changes need a valid default model before sign-in — pick an enabled model first')
     }
