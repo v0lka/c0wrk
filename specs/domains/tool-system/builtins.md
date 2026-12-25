@@ -31,8 +31,8 @@ c0wrk's registered tools, their capability group (ADR-024 — drives policy and 
 | `create_directory`    | File      | `local_write` | no        | Create directory (recursive); an `.aiignore`-excluded target or `.aiignore` itself is refused outright |
 | `delete_directory`    | File      | `local_write` | no        | Remove directory recursively; an `.aiignore`-excluded target or `.aiignore` itself is refused outright |
 | `delete_file`         | File      | `local_write` | no        | Remove single file; an `.aiignore`-excluded target or `.aiignore` itself is refused outright |
-| `glob`                | Search    | `local_read` | yes       | Glob pattern file matching (`.gitignore` + nested `.aiignore` honoured; a search rooted at an `.aiignore`-excluded path is refused) |
-| `ripgrep`             | Search    | `local_read` | yes       | Fast regex content search (shells out to `rg`; `.gitignore` + nested `.aiignore` post-filtered; a search rooted at an `.aiignore`-excluded path is refused) |
+| `glob`                | Search    | `local_read` | yes       | Glob pattern file matching (`.gitignore` + nested `.aiignore` honoured; a search rooted at an `.aiignore`-excluded path is refused; macOS privacy-protected folder guard) |
+| `ripgrep`             | Search    | `local_read` | yes       | Fast regex content search (shells out to `rg`; `.gitignore` + nested `.aiignore` post-filtered; a search rooted at an `.aiignore`-excluded path is refused; macOS privacy-protected folder guard) |
 | `semantic_search`     | Search    | `system` | yes       | Vector similarity search (optional; `.aiignore`-excluded paths are never served, independently of `respect_aiignore`) |
 | `web_fetch`           | Web       | `remote_read` | yes       | Fetch URL content                                  |
 | `web_search`          | Web       | `remote_read` | yes       | Search the web (optional; provider: `brave`/`tavily`/`exa` API key, self-hosted `searxng` base_url, or best-effort `duckduckgo` — see [docs/search-providers.md](../../../docs/search-providers.md)) |
@@ -188,6 +188,15 @@ The session manager attaches one **multi-root resolver** over the symlink-resolv
 Every nested execution surface inherits the checker through its context — delegated subagents (`subagentCtx`), the goal verifier (its own context derivation and tool-exec chain) and the E2S loop (its dispatch context) — pinned by `core/aiignore_context_test.go` and `core/e2s/loop_context_test.go`; `core/aiignore_boundary_e2e_test.go` drives every listed refusal and allowance through one session registry with `allow` on every group and asserts no content from the excluded tree appears anywhere in the trajectory.
 
 See [ADR-162](../../decisions/162-aiignore-access-boundary-and-lazy-ignore-resolution.md) for the boundary and the lazy resolver, [ADR-016](../../decisions/016-aiignore.md) for the ignore-files-as-source-of-truth decision, and [security-model.md](../../architecture/security-model.md) for the deny floor and the new reason codes.
+
+## macOS Privacy-Protected Folders (`glob` / `ripgrep`)
+
+`glob` and `ripgrep` are registered as thin c0wrk wrappers (`core/tools/privacy_scope.go`) that embed the fl1nt tools and only front `Execute`. On macOS every child process of the app inherits its TCC identity, so a recursive walk from the home directory makes macOS prompt the user once per protected folder (Desktop, Documents, Downloads, Photos, app data under `~/Library`, removable volumes) — and, because a local build is re-signed on every rebuild, the prompts return after each build.
+
+- **Protected list (darwin only; empty elsewhere).** Consent folders: `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Pictures`, `~/Movies`, `~/Music`. Trees: `~/Library`, `/Volumes`.
+- **Rule.** A search whose walk root contains a protected entry is refused with an `IsError` result that names the entries and tells the model to narrow `path`. A root inside a consent folder (the folder itself included) passes — the user named it, and the system prompt is the expected consent step. A tree's own root is refused, while a root strictly below it (e.g. `~/Library/Logs`) passes.
+- **Walk root.** `ripgrep`: the resolved `path` (default: workspace) when it is a directory; a single file always passes. `glob`: `path` joined with the pattern's literal prefix (`doublestar.SplitPattern`), checked only when the remaining pattern descends (contains `/` or `**`) — a single-segment pattern lists one directory and reads no protected contents.
+- **Out of scope.** The shell tools (`find ~`, `rg … ~` through `bash_exec`) and external-runtime subagents (Claude Code, ACP) walk the filesystem outside this guard.
 
 ## Document Conversion (`read_file` wrapper)
 

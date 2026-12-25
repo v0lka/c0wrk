@@ -110,7 +110,7 @@ func registeredGlobLimits(t *testing.T, cfg BuiltinToolsConfig) builtins.GlobLim
 	if !ok {
 		t.Fatal("glob tool not registered")
 	}
-	glob, ok := raw.(*builtins.GlobTool)
+	glob, ok := raw.(interface{ Limits() builtins.GlobLimits })
 	if !ok {
 		t.Fatalf("registered glob tool has unexpected type %T", raw)
 	}
