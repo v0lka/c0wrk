@@ -331,9 +331,10 @@ branch through the [restore](#restore) mechanism, with its data-loss
 warning intact. The released tree's vector data is cleaned through the same
 resurrection-guarded path as deletion
 (`cleanupReleasedTreeVectorData`). This release protocol is triggered by
-SESSION deletion, session archive, and the legacy archive migration — the
-background startup sweep that releases the tree of a pre-ADR-169 archived
-row once no live owner binds it (same critical section, same re-count; see
+SESSION deletion, session archive, and the legacy archive cleanup — the
+opt-in consent sweep (ADR-170) that releases the tree of a pre-ADR-169
+archived row once no live owner binds it (same critical section, same
+re-count; see
 [session-lifecycle.md](session-lifecycle.md) § Legacy Archive Migration). The
 Git panel's `DeleteWorktree`
 ([Git-panel focus model](#git-panel-focus-model)) is a separate, explicit

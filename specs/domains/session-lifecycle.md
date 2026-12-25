@@ -24,7 +24,9 @@ Manages the lifecycle of user sessions: creation, message handling, task executi
 - `backend/frontend_api_session_promote.go` — `FrontendAPI.PromoteSessionToProject`: guards, internal project creation, terminal stop → evict → move → store tx, pointer swap, fail-soft `git init`, compensation
 - `frontend/src/components/layout/PromoteSessionDialog.tsx` + `frontend/src/api/sessions.ts` (`promoteSessionToProject`) — the chat-side promotion UX (ADR-less; see § Session Promotion)
 - `backend/frontend_api_worktrees.go` — the Git lifecycle owner RPC surface for managed sessions (ADR-080/ADR-091): `SendMessage`'s send-time workspace binding (`bindSessionWorkspace`: provision/adopt → persist inside the fresh window → evict → lazily restore, compensated on failure), the restore `WorkspaceEnsurer` installed on the manager, `ForkSession`'s managed branch, and the `DeleteSession`/`DeleteSessionWithOptions`/`ArchiveSessionWithOptions` tree-release protocols
-- `backend/session_archive_migration.go` — the legacy archive migration (ADR-169 D7): the background startup sweep (`runLegacyArchiveMigration` + `StartLegacyArchiveMigrationBackground`) bringing pre-ADR-169 archived rows to the current semantics — SessionDir artifact purge (workspace kept), ownerless-clean-tree release, dirty/locked-tree skip with the `session_archive_migration_blocked` note; see § Legacy Archive Migration
+- `backend/session_archive_migration.go` — the legacy archive cleanup engine (ADR-169 D7 as amended by ADR-170): the sweep core (`runLegacyArchiveMigration` — SessionDir artifact purge with the workspace kept, ownerless-clean-tree release, dirty/locked-tree skip with the `session_archive_migration_blocked` note) executed ONLY through the consent RPC; see § Legacy Archive Migration
+- `backend/frontend_api_archive_migration.go` — the opt-in RPC surface (ADR-170): `GetLegacyArchiveMigrationStatus` (the pure scan driving the startup consent modal) and `RunLegacyArchiveMigration` (the sweep's only trigger, synchronous, single-flighted with an explicit already-running refusal)
+- `frontend/src/hooks/useLegacyArchiveCleanup.ts` + `frontend/src/stores/legacyArchiveCleanupStore.ts` + `frontend/src/components/layout/LegacyArchiveCleanupDialog.tsx` + `frontend/src/api/legacyArchive.ts` — the frontend half: the mount/`backend:ready` status pull, the modal's state machine with the persisted "don't show again" dismissal, the consent dialog with the honest loss copy, and the RPC wrappers
 - `backend/session/workspace_binding.go` — typed immutable `WorkspaceBinding` (`local` / `managed_worktree` / nil for CHAT), `NormalizeWorkspaceBinding`, `SessionDraft` (the internal identity seam behind `Manager.CreateSession` and managed forks); see [session-worktrees.md](session-worktrees.md)
 - `frontend/src/stores/sessionWorkspaceStore.ts` — the chat-side pending-choice state (ADR-091): a transient per-fresh-session `choices` map plus the single-slot `consumingFor` consumption window; cleared when the send settles (success consumes the choice; a bind refusal re-arms it)
 - `frontend/src/components/chat/SessionWorkspaceSelector.tsx` — the chat toolbar's workspace selector: interactive `local` / `branch…` while the ACTIVE session is FRESH (confirmed-empty transcript, no task), the preparing hint while a send consumes the choice, and the read-only pinned display for an existing session
@@ -1216,21 +1218,42 @@ archive/unarchive toggle itself never resurrects an evicted session.
 Deletion keeps its stricter contract — the whole SessionDir, `workspace/`
 included (§ Invariants).
 
-### Legacy Archive Migration (Startup Sweep)
+### Legacy Archive Migration (Opt-In Consent Cleanup)
 
 Sessions archived before ADR-169 flipped only the database flag and left the
-entire disk footprint live. `runLegacyArchiveMigration`
-(`backend/session_archive_migration.go`, launched once after backend
-readiness from `desktop/startup.go` via `StartLegacyArchiveMigrationBackground`)
-brings those rows to the current semantics in the background, following the
-[ADR-165](../decisions/165-dead-worktree-vector-index-gc.md) GC shape: it
-never blocks startup, is single-flighted (a contended run is a plain skip),
-is idempotent (a settled re-run reports zeros and touches nothing), and
-fails soft per session (one Warn, the sweep continues, the next launch
-retries). Projects are out of scope — no project archive existed before
-ADR-169, so there is no legacy project state to migrate. A shutdown (the
-app context ending) stops the sweep between sessions; the next launch
-resumes it.
+entire disk footprint live. Bringing those rows to the current semantics is
+a bulk cleanup that is **opt-in** (ADR-170, amending ADR-169 D7): the sweep
+never runs at startup — users who archived under the old version never saw
+the new archive dialog's warning, so nothing is deleted until they consent.
+
+The frontend half: `hooks/useLegacyArchiveCleanup` (App root) pulls
+`GetLegacyArchiveMigrationStatus` on mount and on `backend:ready` — a PURE
+scan (`backend/frontend_api_archive_migration.go`) that counts the archived
+rows still holding SessionDir artifact entries (the sweep's settled-state
+detector, `sessionArtifactsPresent`) and skips live rows and in-memory
+sessions exactly as the run does; a failed pull is fail-soft (one Warn, the
+`backend:ready` retry covers the startup race). A non-zero count renders
+`components/layout/LegacyArchiveCleanupDialog` — the startup consent modal
+carrying the honest loss inventory of the single-session archive
+confirmation, a "Clean up now" action wired to `RunLegacyArchiveMigration`
+(the sweep's ONLY trigger), the run's result report
+(`migrated`/`blocked`/`failed`), an in-place retry for a refused or failed
+run, and the "Don't show again" checkbox persisted in
+`legacyArchiveCleanupStore` (`c0wrk-legacy-archive-cleanup-dismissed`,
+localStorage — the backend never consults it; without the explicit run RPC
+nothing is deleted). A plain "Not now" leaves the modal to re-offer itself
+on the next launch while candidates > 0; a successful run settles the count
+to zero and the modal never returns; an interrupted or partially failed run
+leaves candidates > 0, so the next launch offers the cleanup again.
+
+The sweep itself (`runLegacyArchiveMigration`,
+`backend/session_archive_migration.go`, executed by the RPC
+synchronously): single-flighted (a concurrent RPC call fails with an
+explicit "already running" error), idempotent (a settled re-run reports
+zeros and touches nothing), fail-soft per session (one Warn, the sweep
+continues, the next run retries), and stopped by a shutdown between
+sessions. Projects are out of scope — no project archive existed before
+ADR-169, so there is no legacy project state to migrate.
 
 Per archived row, in order:
 
@@ -1247,14 +1270,15 @@ Per archived row, in order:
    taken WITHOUT self-exclusion, so the `archived = 0` filter doubles as the
    concurrency guard: a row the user unarchived mid-sweep counts as the live
    owner it now is and pins its own tree;
-3. a dirty or locked tree is skipped — a background process never discards
+3. a dirty or locked tree is skipped — the cleanup never discards
    uncommitted work — with ONE visible `runtime_error` toast per tree
    (`error_code: session_archive_migration_blocked`), naming the session,
    the tree, the branch and the manual resolution: the Git panel's
    `DeleteWorktree`, or unarchive-then-archive through the interactive
-   protocol. The note re-fires on every launch while the tree stays
-   unresolved (the sweep is idempotent, the persisted condition is not
-   hidden);
+   protocol. The note fires on every cleanup run that still encounters the
+   tree (a run that settles the row no longer sees it); with no automatic
+   sweep there is no automatic re-fire, and the tree stays visible in the
+   Git panel's worktree list — the durable surface for manual resolution;
 4. the SessionDir artifacts are purged through
    `config.RemoveSessionArtifactsExceptWorkspace` (the CHAT `workspace/`
    kept) for every archived row — including the ones whose tree was kept,
@@ -1915,7 +1939,7 @@ operator intent (the boundary is the fully resolved root).
 - Archived sessions are read-only history: `ErrSessionArchived` is the session-manager choke point's refusal for `SendMessage`, `ResumeTask` and `CompactSessionContext` until the session is unarchived. The same choke point rejects all three with a "session … is being deleted" error once `session.deleting` is set, so a teardown racing the compaction flow's auto-resume launches no ghost task
 - Archiving a session that is running or has an unfinished task first joins and settles the running task, discards the unfinished task, and tears the session down to the database row: memory eviction, blackboard/file-tracker/PTY teardown, and the SessionDir artifact purge (workspace kept — § Session Archival, ADR-169 D6). The task goroutine join is bounded by `stopTimeout` exactly like deletion's; a session whose task cannot settle within the budget is still archived and evicted, with the join timeout warned
 - An archived session is fully recoverable from the database: the row survives with `archived=1` and unarchive is the flag flip; artifact directories are recreated lazily on the next open or send, a managed tree from its pinned branch (with the recreation warning), and the CHAT `workspace/` survives on disk untouched across the whole cycle
-- The legacy archive migration is a background, single-flight, idempotent startup sweep (ADR-169 D7): it brings pre-ADR-169 archived rows to the current semantics (SessionDir artifacts purged, CHAT workspace kept; a managed tree with no live owners released, branch kept), skips live rows and in-memory sessions, keeps dirty/locked trees with a visible `runtime_error` note for manual resolution, and fails soft per session (§ Legacy Archive Migration)
+- The legacy archive cleanup is opt-in (ADR-170, amending ADR-169 D7): the sweep NEVER runs at startup — a pure status scan (`GetLegacyArchiveMigrationStatus`, counting archived rows with artifacts present, live/in-memory rows skipped) drives a startup consent modal, and only the explicit `RunLegacyArchiveMigration` RPC (single-flight, idempotent, fail-soft per session) brings pre-ADR-169 archived rows to the current semantics; a dirty/locked tree is never touched and stays with a visible note per cleanup run, and the "don't show again" dismissal is frontend-persisted (the backend never consults it) (§ Legacy Archive Migration)
 - Task state is checkpointed on each step completion (enables resume)
 - Cancellation is cooperative (executor checks context at each iteration)
 - An unfinished `in_progress` or `failed` task is continued by the next user

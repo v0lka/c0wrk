@@ -1115,6 +1115,34 @@ export namespace backend {
 		    return a;
 		}
 	}
+	export class LegacyArchiveMigrationResult {
+	    migrated: number;
+	    blocked: number;
+	    failed: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LegacyArchiveMigrationResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.migrated = source["migrated"];
+	        this.blocked = source["blocked"];
+	        this.failed = source["failed"];
+	    }
+	}
+	export class LegacyArchiveMigrationStatus {
+	    candidates: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LegacyArchiveMigrationStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.candidates = source["candidates"];
+	    }
+	}
 	export class ListProviderModelsRequest {
 	    provider: string;
 	    api_key?: string;

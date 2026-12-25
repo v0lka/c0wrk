@@ -374,10 +374,11 @@ type FrontendAPI struct {
 	deadWorktreeGCWaitHook func()
 
 	// legacyArchiveMigrationInFlight single-flights the legacy archived-session
-	// migration (runLegacyArchiveMigration — session_archive_migration.go,
-	// ADR-169 D7). The startup trigger is the only one, so a contended call is
-	// a plain skip (no waiter channel, unlike the dead-worktree GC's two
-	// triggers). legacyArchiveMigrationMu guards the flag.
+	// cleanup (runLegacyArchiveMigration — session_archive_migration.go, the
+	// consent RPC RunLegacyArchiveMigration as amended by ADR-170). The RPC is
+	// the only trigger, and a contended call surfaces there as the explicit
+	// "already running" refusal (no waiter channel, unlike the dead-worktree
+	// GC's two triggers). legacyArchiveMigrationMu guards the flag.
 	legacyArchiveMigrationMu       sync.Mutex
 	legacyArchiveMigrationInFlight bool
 

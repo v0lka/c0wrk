@@ -1,8 +1,9 @@
 package backend
 
-// Legacy archived-session migration tests (ADR-169 D7,
-// session_archive_migration.go): the sweep runs synchronously against the
-// same wtHarness stack as the sibling session-lifecycle tests — real git
+// Legacy archived-session cleanup tests (ADR-169 D7 as amended by ADR-170,
+// session_archive_migration.go + frontend_api_archive_migration.go): the
+// sweep runs synchronously through the consent RPC against the same
+// wtHarness stack as the sibling session-lifecycle tests — real git
 // worktrees through the production primitives. Fixtures construct the state
 // the OLD archive left behind: the row flagged archived with its whole disk
 // footprint (artifacts, CHAT workspace, managed tree) still on disk.
@@ -161,9 +162,11 @@ func TestLegacyArchiveMigration_PurgesArtifactsKeepsChatWorkspaceAndHistory(t *t
 		t.Fatalf("fixture: local session artifacts must exist before the sweep: %v", err)
 	}
 
-	res := h.api.runLegacyArchiveMigration()
-
-	if res.migrated != 2 || res.blocked != 0 || res.failed != 0 {
+	res, err := h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("cleanup run: %v", err)
+	}
+	if res.Migrated != 2 || res.Blocked != 0 || res.Failed != 0 {
 		t.Fatalf("sweep result = %+v, want migrated=2 blocked=0 failed=0", res)
 	}
 	// The CHAT session: artifacts gone, workspace kept, row + history intact.
@@ -197,9 +200,11 @@ func TestLegacyArchiveMigration_ReleasesOrphanedCleanTree(t *testing.T) {
 		t.Fatal("fixture: the managed tree must exist before the sweep")
 	}
 
-	res := h.api.runLegacyArchiveMigration()
-
-	if res.migrated != 1 || res.blocked != 0 || res.failed != 0 {
+	res, err := h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("cleanup run: %v", err)
+	}
+	if res.Migrated != 1 || res.Blocked != 0 || res.Failed != 0 {
 		t.Fatalf("sweep result = %+v, want migrated=1 blocked=0 failed=0", res)
 	}
 	if entry := treeEntry(t, h.project.WorkspacePath, binding.WorkspacePath); entry != nil {
@@ -230,9 +235,11 @@ func TestLegacyArchiveMigration_DirtyTreeKeptWithNote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := h.api.runLegacyArchiveMigration()
-
-	if res.blocked != 1 || res.migrated != 0 || res.failed != 0 {
+	res, err := h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("cleanup run: %v", err)
+	}
+	if res.Blocked != 1 || res.Migrated != 0 || res.Failed != 0 {
 		t.Fatalf("sweep result = %+v, want blocked=1 migrated=0 failed=0", res)
 	}
 	if entry := treeEntry(t, h.project.WorkspacePath, binding.WorkspacePath); entry == nil {
@@ -273,13 +280,19 @@ func TestLegacyArchiveMigration_IdempotentSecondRunIsNoOp(t *testing.T) {
 	chat, workspaceFile := legacyArchivedChatSession(t, h)
 	binding := managed.WorkspaceBinding
 
-	first := h.api.runLegacyArchiveMigration()
-	if first.migrated != 2 || first.blocked != 0 || first.failed != 0 {
+	first, err := h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("first cleanup run: %v", err)
+	}
+	if first.Migrated != 2 || first.Blocked != 0 || first.Failed != 0 {
 		t.Fatalf("first sweep = %+v, want migrated=2", first)
 	}
 
-	second := h.api.runLegacyArchiveMigration()
-	if second != (legacyArchiveMigrationResult{}) {
+	second, err := h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("second cleanup run: %v", err)
+	}
+	if *second != (LegacyArchiveMigrationResult{}) {
 		t.Fatalf("second sweep must be a no-op, got %+v", second)
 	}
 	// The settled state is exactly the first sweep's outcome.
@@ -315,8 +328,11 @@ func TestLegacyArchiveMigration_SharedTreeLiveOwnerKeptThenReleased(t *testing.T
 		t.Fatalf("bind co-owner: %v", err)
 	}
 
-	res := h.api.runLegacyArchiveMigration()
-	if res.migrated != 1 || res.failed != 0 {
+	res, err := h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("first cleanup run: %v", err)
+	}
+	if res.Migrated != 1 || res.Failed != 0 {
 		t.Fatalf("first sweep = %+v, want migrated=1 (holder artifacts)", res)
 	}
 	if entry := treeEntry(t, h.project.WorkspacePath, binding.WorkspacePath); entry == nil {
@@ -328,8 +344,11 @@ func TestLegacyArchiveMigration_SharedTreeLiveOwnerKeptThenReleased(t *testing.T
 	if err := h.store.ArchiveSession(context.Background(), fresh.ID, true); err != nil {
 		t.Fatalf("legacy archive flip of the co-owner: %v", err)
 	}
-	res = h.api.runLegacyArchiveMigration()
-	if res.migrated != 1 || res.blocked != 0 || res.failed != 0 {
+	res, err = h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("second cleanup run: %v", err)
+	}
+	if res.Migrated != 1 || res.Blocked != 0 || res.Failed != 0 {
 		t.Fatalf("second sweep = %+v, want migrated=1 (co-owner artifacts + release)", res)
 	}
 	if entry := treeEntry(t, h.project.WorkspacePath, binding.WorkspacePath); entry != nil {
@@ -371,9 +390,11 @@ func TestLegacyArchiveMigration_FailSoftContinuesPerSession(t *testing.T) {
 	var logBuf bytes.Buffer
 	h.api.logger = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	res := h.api.runLegacyArchiveMigration()
-
-	if res.failed != 1 || res.migrated != 1 || res.blocked != 0 {
+	res, err := h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("cleanup run: %v", err)
+	}
+	if res.Failed != 1 || res.Migrated != 1 || res.Blocked != 0 {
 		t.Fatalf("sweep result = %+v, want failed=1 migrated=1 blocked=0", res)
 	}
 	if !strings.Contains(logBuf.String(), "legacy archive migration: session failed") {
@@ -410,9 +431,11 @@ func TestLegacyArchiveMigration_LiveSessionsAreNeverTargets(t *testing.T) {
 	}
 	racedLogs := config.SessionLogsDir(h.agentDir, raced.ProjectID, raced.ID)
 
-	res := h.api.runLegacyArchiveMigration()
-
-	if res != (legacyArchiveMigrationResult{}) {
+	res, err := h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("cleanup run: %v", err)
+	}
+	if *res != (LegacyArchiveMigrationResult{}) {
 		t.Fatalf("no session may be migrated, got %+v", res)
 	}
 	for _, dir := range []string{liveLogs, racedLogs} {
@@ -425,8 +448,9 @@ func TestLegacyArchiveMigration_LiveSessionsAreNeverTargets(t *testing.T) {
 	}
 }
 
-// TestLegacyArchiveMigration_SingleFlight pins the guard: a sweep already in
-// flight absorbs the concurrent trigger — nothing runs, nothing changes.
+// TestLegacyArchiveMigration_SingleFlight pins the guard: a cleanup already
+// in flight refuses the concurrent RPC with an explicit error — nothing
+// runs, nothing changes — and the released flag lets the next call through.
 func TestLegacyArchiveMigration_SingleFlight(t *testing.T) {
 	h := newWTHarness(t, wtFactory())
 	chat, _ := legacyArchivedChatSession(t, h)
@@ -435,27 +459,30 @@ func TestLegacyArchiveMigration_SingleFlight(t *testing.T) {
 	if !h.api.tryAcquireLegacyArchiveMigration() {
 		t.Fatal("fixture: the single-flight flag must be free")
 	}
-	res := h.api.runLegacyArchiveMigration()
-	if res != (legacyArchiveMigrationResult{}) {
-		t.Fatalf("a contended sweep must be a plain skip, got %+v", res)
+	res, err := h.api.RunLegacyArchiveMigration()
+	if err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("a contended cleanup must refuse with the explicit already-running error, got res=%+v err=%v", res, err)
 	}
-	if _, err := os.Stat(chatImages); err != nil {
-		t.Fatalf("the contended sweep must not touch anything: %v", err)
+	if _, statErr := os.Stat(chatImages); statErr != nil {
+		t.Fatalf("the contended cleanup must not touch anything: %v", statErr)
 	}
 	h.api.releaseLegacyArchiveMigration()
 
-	res = h.api.runLegacyArchiveMigration()
-	if res.migrated != 1 || res.failed != 0 {
-		t.Fatalf("the released flag must let the sweep run, got %+v", res)
+	res, err = h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("the released flag must let the cleanup run: %v", err)
 	}
-	if _, err := os.Stat(chatImages); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the uncontended sweep must migrate the session (stat err=%v)", err)
+	if res.Migrated != 1 || res.Failed != 0 {
+		t.Fatalf("the released flag must let the cleanup run, got %+v", res)
+	}
+	if _, statErr := os.Stat(chatImages); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("the uncontended cleanup must migrate the session (stat err=%v)", statErr)
 	}
 }
 
 // TestLegacyArchiveMigration_ShutdownContextStops pins the shutdown path: a
 // cancelled app context stops the sweep before any state is touched (the
-// next launch resumes it, idempotently).
+// next consented run resumes it, idempotently).
 func TestLegacyArchiveMigration_ShutdownContextStops(t *testing.T) {
 	h := newWTHarness(t, wtFactory())
 	chat, _ := legacyArchivedChatSession(t, h)
@@ -465,69 +492,16 @@ func TestLegacyArchiveMigration_ShutdownContextStops(t *testing.T) {
 	cancel()
 	h.api.appCtx = func() context.Context { return shutdown }
 
-	res := h.api.runLegacyArchiveMigration()
-
-	if res != (legacyArchiveMigrationResult{}) {
+	res, err := h.api.RunLegacyArchiveMigration()
+	if err != nil {
+		t.Fatalf("a shut-down app stops the sweep, it does not fail it: %v", err)
+	}
+	if *res != (LegacyArchiveMigrationResult{}) {
 		t.Fatalf("a shut-down app must stop the sweep, got %+v", res)
 	}
-	if _, err := os.Stat(chatImages); err != nil {
-		t.Fatalf("a shut-down sweep must not touch anything: %v", err)
+	if _, statErr := os.Stat(chatImages); statErr != nil {
+		t.Fatalf("a shut-down sweep must not touch anything: %v", statErr)
 	}
-}
-
-// summarySignalHandler is a slog.Handler that closes its channel when the
-// migration's summary Info line arrives — the sweep's completion barrier for
-// the background-launcher test (a lifecycle barrier, never a poll: the
-// summary fires after every session has settled, so receiving it means the
-// whole sweep is done).
-type summarySignalHandler struct {
-	ch   chan struct{}
-	once sync.Once
-}
-
-func (h *summarySignalHandler) Enabled(_ context.Context, level slog.Level) bool {
-	return level == slog.LevelInfo
-}
-
-func (h *summarySignalHandler) Handle(_ context.Context, r slog.Record) error {
-	if r.Level == slog.LevelInfo && strings.Contains(r.Message, "legacy archive migration: brought") {
-		h.once.Do(func() { close(h.ch) })
-	}
-	return nil
-}
-
-func (h *summarySignalHandler) WithAttrs(_ []slog.Attr) slog.Handler { return h }
-
-func (h *summarySignalHandler) WithGroup(_ string) slog.Handler { return h }
-
-// TestStartLegacyArchiveMigrationBackground_CompletesInBackground pins the
-// launcher: the sweep runs detached on its own goroutine (the caller's
-// startup path never waits for it) and settles the legacy state — joined
-// through the sweep's summary line, with a bounded watchdog.
-func TestStartLegacyArchiveMigrationBackground_CompletesInBackground(t *testing.T) {
-	h := newWTHarness(t, wtFactory())
-	chat, workspaceFile := legacyArchivedChatSession(t, h)
-	chatImages := filepath.Join(config.SessionDir(h.agentDir, project.NoProjectID, chat.ID), "images")
-
-	done := make(chan struct{})
-	h.api.logger = slog.New(&summarySignalHandler{ch: done})
-
-	startLegacyArchiveMigrationBackground(h.api, slog.New(slog.DiscardHandler))
-
-	select {
-	case <-done:
-		// The summary line arrived: every legacy session settled.
-	case <-time.After(20 * time.Second):
-		t.Fatal("the background migration did not complete in time")
-	}
-
-	if _, err := os.Stat(chatImages); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the background sweep must purge the artifacts (stat err=%v)", err)
-	}
-	if _, err := os.Stat(workspaceFile); err != nil {
-		t.Fatalf("the background sweep must keep the chat workspace: %v", err)
-	}
-	assertRowAndHistoryIntact(t, h, chat.ID, true)
 }
 
 // assertRowAndHistoryIntact pins the archive invariant on a migrated row:

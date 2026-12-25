@@ -406,6 +406,10 @@ export function GetLastUpdateCheck() {
   return window['go']['desktop']['App']['GetLastUpdateCheck']();
 }
 
+export function GetLegacyArchiveMigrationStatus() {
+  return window['go']['desktop']['App']['GetLegacyArchiveMigrationStatus']();
+}
+
 export function GetLogLevel() {
   return window['go']['desktop']['App']['GetLogLevel']();
 }
@@ -828,6 +832,10 @@ export function RevealInFileManager(arg1, arg2, arg3) {
 
 export function RunBackgroundUpdateCheck() {
   return window['go']['desktop']['App']['RunBackgroundUpdateCheck']();
+}
+
+export function RunLegacyArchiveMigration() {
+  return window['go']['desktop']['App']['RunLegacyArchiveMigration']();
 }
 
 export function RunPaperLiterature(arg1, arg2) {

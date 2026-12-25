@@ -213,6 +213,8 @@ export function GetLastActiveProjectID():Promise<string>;
 
 export function GetLastUpdateCheck():Promise<backend.UpdateInfo>;
 
+export function GetLegacyArchiveMigrationStatus():Promise<backend.LegacyArchiveMigrationStatus>;
+
 export function GetLogLevel():Promise<string>;
 
 export function GetMCPMentionableServers():Promise<Array<backend.MCPMentionableServer>>;
@@ -424,6 +426,8 @@ export function ResumeTask(arg1:string,arg2:string,arg3:string):Promise<void>;
 export function RevealInFileManager(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function RunBackgroundUpdateCheck():Promise<void>;
+
+export function RunLegacyArchiveMigration():Promise<backend.LegacyArchiveMigrationResult>;
 
 export function RunPaperLiterature(arg1:string,arg2:string):Promise<backend.PaperLiteratureDTO>;
 

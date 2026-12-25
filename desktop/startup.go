@@ -538,15 +538,6 @@ func (a *App) Startup(ctx context.Context) {
 	// after the launcher.
 	backend.StartVectorDeadWorktreeGCBackground(a.frontendAPI(), log)
 
-	// ── Background: legacy session-archive migration (see backend StartLegacyArchiveMigrationBackground) ──
-	// ADR-169 D7, the same GC shape: sessions archived under the old
-	// semantics (flag flip, disk untouched) are brought to the new model
-	// after the backend is ready — SessionDir artifacts purged (the CHAT
-	// workspace kept), managed trees without live owners released (branch
-	// kept; dirty/locked trees skipped with a visible note). Background,
-	// single-flight, idempotent, fail-soft per session.
-	backend.StartLegacyArchiveMigrationBackground(a.frontendAPI(), log)
-
 	// ── Background: Update check (see backend startUpdateCheckerBackground) ─
 	backend.StartUpdateCheckerBackground(a.frontendAPI(), log)
 

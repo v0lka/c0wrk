@@ -9,11 +9,15 @@ package backend
 // implemented by the archive RPC paths) is "everything lives in the database
 // + a clean disk": this sweep brings the legacy rows up to it.
 //
-// One trigger — startup, after the backend is ready — mirroring the
-// dead-worktree vector GC (ADR-165): background (never blocking startup),
-// single-flight, idempotent (a second run finds everything settled and
+// One trigger — the explicit consent RPC (`RunLegacyArchiveMigration`,
+// backend/frontend_api_archive_migration.go — ADR-170 amending ADR-169 D7):
+// the sweep never runs at startup. The frontend pulls
+// `GetLegacyArchiveMigrationStatus` after `backend:ready` and renders the
+// consent modal when the pure scan reports candidates; the sweep itself
+// stays single-flight, idempotent (a second run finds everything settled and
 // reports zeros), and fail-soft PER SESSION (one session's failure is a Warn
-// and the sweep continues; the next launch retries it).
+// and the sweep continues; a partially failed or interrupted run leaves
+// candidates > 0, so the modal offers itself again on the next launch).
 //
 // Per archived row the sweep: purges the SessionDir artifacts through the
 // archive purge primitive (`config.RemoveSessionArtifactsExceptWorkspace`,
@@ -21,8 +25,8 @@ package backend
 // rebuild) and releases the row's managed tree when no LIVE row binds it
 // anymore (ADR-169 D2: archived rows hold no claim) through the same
 // `worktrees.Owner` release the delete/archive RPC paths use — the branch is
-// never deleted. A dirty or locked tree is NEVER touched by a background
-// process: it stays in place with a visible `runtime_error` note for manual
+// never deleted. A dirty or locked tree is NEVER discarded by the cleanup:
+// it stays in place with a visible `runtime_error` note for manual
 // resolution (the Git panel's DeleteWorktree, or unarchive-then-archive
 // through the interactive protocol).
 //
@@ -39,6 +43,7 @@ package backend
 // (ADR-169 D7 — the project-level migration is not legacy cleanup).
 //
 // See specs/decisions/169-archive-delete-semantics.md (D7),
+// specs/decisions/170-legacy-archive-cleanup-opt-in.md (the opt-in amend),
 // specs/decisions/165-dead-worktree-vector-index-gc.md (the GC shape) and
 // specs/domains/session-lifecycle.md (§ Legacy Archive Migration).
 
@@ -46,7 +51,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 
 	"github.com/google/uuid"
@@ -76,25 +80,15 @@ type legacyArchiveMigrationResult struct {
 	failed int
 }
 
-// runLegacyArchiveMigration is the startup sweep: enumerate the archived
-// rows and bring each to the new archive semantics. Single-flighted — a
-// concurrent run (there is no second trigger today; the guard exists so a
-// future one cannot double-process) is a plain skip. A shutdown (the app
-// context ending) stops the sweep between sessions; the next launch resumes
-// it, idempotently. Unexported: the desktop startup adapter
-// (StartLegacyArchiveMigrationBackground) and the in-package tests are the
-// only callers — an exported FrontendAPI method would join the bound Wails
-// RPC surface.
+// runLegacyArchiveMigration is the sweep core: enumerate the archived rows
+// and bring each to the new archive semantics. The seed, store and
+// single-flight guards live in the RPC caller (RunLegacyArchiveMigration —
+// the consent entry point, frontend_api_archive_migration.go), so this core
+// runs on an already-seeded, uncontended API. A shutdown (the app context
+// ending) stops the sweep between sessions; the next consented run resumes
+// it, idempotently. Unexported: the RPC (and the in-package tests through
+// it) is the only caller.
 func (f *FrontendAPI) runLegacyArchiveMigration() legacyArchiveMigrationResult {
-	f.seedAcquire()
-	if !f.tryAcquireLegacyArchiveMigration() {
-		return legacyArchiveMigrationResult{}
-	}
-	defer f.releaseLegacyArchiveMigration()
-
-	if f.store == nil {
-		return legacyArchiveMigrationResult{}
-	}
 	ctx, cancel := context.WithTimeout(f.ctx(), sessionStoreOpTimeout)
 	sessions, err := f.store.ListSessions(ctx)
 	cancel()
@@ -136,10 +130,11 @@ func (f *FrontendAPI) runLegacyArchiveMigration() legacyArchiveMigrationResult {
 	return res
 }
 
-// tryAcquireLegacyArchiveMigration takes the migration's single-flight flag.
+// tryAcquireLegacyArchiveMigration takes the cleanup's single-flight flag.
 // Unlike the dead-worktree GC (two triggers, a waiting startup run) the
-// migration has one trigger, so a contended call is a plain skip: true when
-// the flag was taken, false when a sweep is already running.
+// cleanup has one trigger — the consent RPC — and a contended call surfaces
+// there as the explicit "already running" refusal: true when the flag was
+// taken, false when a sweep is already running.
 func (f *FrontendAPI) tryAcquireLegacyArchiveMigration() bool {
 	f.legacyArchiveMigrationMu.Lock()
 	defer f.legacyArchiveMigrationMu.Unlock()
@@ -155,6 +150,21 @@ func (f *FrontendAPI) releaseLegacyArchiveMigration() {
 	f.legacyArchiveMigrationMu.Lock()
 	f.legacyArchiveMigrationInFlight = false
 	f.legacyArchiveMigrationMu.Unlock()
+}
+
+// legacyArchiveSessionLiveInMemory reports whether the session manager holds
+// the session. In-memory = live (archive evicts, only a mutating user-intent
+// entry point restores): a row whose session the manager holds is one the
+// user is actively using, never a cleanup target. Shared by the sweep and
+// the status scan so the count never advertises a row the run would skip —
+// the modal would otherwise nag while every consented run settles nothing.
+func (f *FrontendAPI) legacyArchiveSessionLiveInMemory(id string) bool {
+	cell := f.appCell()
+	if cell == nil {
+		return false
+	}
+	mgr := cell.Manager()
+	return mgr != nil && mgr.HasSession(id)
 }
 
 // migrateLegacyArchivedSession brings one archived row to the new archive
@@ -186,12 +196,10 @@ func (f *FrontendAPI) migrateLegacyArchivedSession(id string) (migrated, blocked
 	// user-intent entry point restores it — a row whose session the manager
 	// holds is a session the user is actively using, never a migration
 	// target.
-	if cell := f.appCell(); cell != nil {
-		if mgr := cell.Manager(); mgr != nil && mgr.HasSession(id) {
-			f.log().Debug("legacy archive migration: session is live in memory; skipping",
-				"session_id", id)
-			return false, false, nil
-		}
+	if f.legacyArchiveSessionLiveInMemory(id) {
+		f.log().Debug("legacy archive migration: session is live in memory; skipping",
+			"session_id", id)
+		return false, false, nil
 	}
 
 	// The managed tree first — the same order as the archive RPC (release
@@ -304,11 +312,12 @@ func (f *FrontendAPI) releaseLegacyArchivedSessionTree(ctx context.Context, info
 }
 
 // emitLegacyArchiveBlockedNote raises the visible note for a tree the
-// migration kept: the global runtime_error toast channel, the same shape as
+// cleanup kept: the global runtime_error toast channel, the same shape as
 // every other backend emitter (id, message, error_code), nil-guarded like
-// the other early-startup emitters. The note repeats on every launch while
-// the tree stays unresolved — the sweep is idempotent, and the persisted
-// condition must stay visible until the user resolves it manually.
+// the other early-startup emitters. The note fires on every cleanup run
+// that still encounters the tree (the sweep is idempotent; a run that
+// settles the row no longer sees it), and the tree stays visible in the Git
+// panel until the user resolves it manually.
 func (f *FrontendAPI) emitLegacyArchiveBlockedNote(info *session.SessionInfo, binding *session.WorkspaceBinding, blocked *SessionDeleteBlockedError) {
 	if f.emitEvent == nil {
 		return
@@ -319,7 +328,7 @@ func (f *FrontendAPI) emitLegacyArchiveBlockedNote(info *session.SessionInfo, bi
 	}
 	f.emitEvent(EventRuntimeError, map[string]string{
 		"id": uuid.New().String(),
-		"message": fmt.Sprintf("Archived session %q still pins its managed worktree %q (branch %q): %s. The startup cleanup never discards uncommitted work, so the tree was left in place — resolve it manually: remove the worktree from the Git panel, or unarchive the session and archive it again to confirm the loss (the branch is kept either way).",
+		"message": fmt.Sprintf("Archived session %q still pins its managed worktree %q (branch %q): %s. The legacy archive cleanup never discards uncommitted work, so the tree was left in place — resolve it manually: remove the worktree from the Git panel, or unarchive the session and archive it again to confirm the loss (the branch is kept either way).",
 			info.Name, binding.WorktreeName, binding.Branch, detail),
 		"error_code": legacyArchiveMigrationErrCode,
 	})
@@ -354,27 +363,4 @@ func sessionArtifactsPresent(agentDir, projectID, sessionID string) (bool, error
 		}
 	}
 	return false, nil
-}
-
-// startLegacyArchiveMigrationBackground launches the legacy archive
-// migration once after the backend is ready (mirroring
-// startVectorDeadWorktreeGCBackground): detached, panic-contained — a
-// migration failure degrades to a retry on the next launch, never a broken
-// startup. See ADR-169 D7 and specs/domains/session-lifecycle.md (§ Legacy
-// Archive Migration).
-func startLegacyArchiveMigrationBackground(f *FrontendAPI, log *slog.Logger) {
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error("legacy archive migration panicked", "panic", r)
-			}
-		}()
-		f.runLegacyArchiveMigration()
-	}()
-}
-
-// StartLegacyArchiveMigrationBackground forwards to
-// startLegacyArchiveMigrationBackground for the desktop startup adapter.
-func StartLegacyArchiveMigrationBackground(f *FrontendAPI, log *slog.Logger) {
-	startLegacyArchiveMigrationBackground(f, log)
 }

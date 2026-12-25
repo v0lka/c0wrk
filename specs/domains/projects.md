@@ -21,7 +21,7 @@ the project-level view.
 - `backend/session_archive_migration.go` — the legacy archive migration (session rows only; projects are out of scope by construction — see § Legacy Archive Migration)
 - `backend/events.go` — the `project:created` / `project:deleted` / `project:renamed` / `project:archived` / `project:switched` event constants
 - `backend/config/paths.go` — `ProjectDir`, `ProjectWorkspacePath`, `ProjectVectorIndexPath`, `NewManagedWorktreesDir`, `CheckProjectWorktreesReleased`, `RemoveSessionArtifactsExceptWorkspace`
-- `desktop/startup.go` — `EnsureNoProject` at startup and `StartLegacyArchiveMigrationBackground`
+- `desktop/startup.go` — `EnsureNoProject` at startup (the legacy archive cleanup no longer launches here — it is opt-in through the consent RPC, ADR-170)
 - `frontend/src/components/layout/ProjectSelector.tsx` — the project dropdown with the ARCHIVED section, search, and row actions
 - `frontend/src/hooks/useProjectArchiveActions.ts` — the archive/unarchive gesture funnel (RPC toggle, store delta, failure toast, reconcile switch)
 - `frontend/src/hooks/useProjectLoader.ts` — the `project:archived` subscription and the startup pickers that skip archived projects
@@ -312,7 +312,7 @@ and the switch-scoped deadline are code constants
 ## Related Specs
 
 - [ADR-169](../decisions/169-archive-delete-semantics.md) — the archive/delete semantics this domain implements (D1/D3/D4/D5/D6/D7).
-- [session-lifecycle.md](session-lifecycle.md) — the session-level lifecycle: § Session Archival (the shared teardown primitive), § Legacy Archive Migration (the startup sweep), § Session Promotion (CHAT → CODE project).
+- [session-lifecycle.md](session-lifecycle.md) — the session-level lifecycle: § Session Archival (the shared teardown primitive), § Legacy Archive Migration (the opt-in consent cleanup, ADR-170), § Session Promotion (CHAT → CODE project).
 - [session-worktrees.md](session-worktrees.md) — the managed-worktree release protocol both project cleanup paths gate on.
 - [workspace.md](workspace.md) — the workspace/watcher/vector side of the project switch and teardown (the storage-side invariants of the archive sweep).
 - [contracts/desktop-frontend.md](../contracts/desktop-frontend.md) — the Projects RPC surface (`CreateProject`/`DeleteProject`/`RenameProject`/`ArchiveProject`/`ListProjects`/`SwitchProject`/`GetLastActiveProjectID`).

@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted. Amends [ADR-080](./080-session-worktrees.md) (the session-tree
+Accepted (amended by [ADR-170](./170-legacy-archive-cleanup-opt-in.md):
+decision 7's launch-time background sweep is replaced by the opt-in consent
+cleanup — a pure status scan, a startup consent modal, and an explicit run
+RPC; the sweep's per-row semantics and the other decisions stand). Amends
+[ADR-080](./080-session-worktrees.md) (the session-tree
 lifecycle's "archiving retains the tree" clause — archiving now releases the
 tree, and unarchive reuses the ADR-080 restore mechanism to recreate it) and
 [ADR-082](./082-shared-managed-worktrees.md) (the owner count's "archived rows
