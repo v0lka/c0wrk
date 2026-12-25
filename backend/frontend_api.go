@@ -373,6 +373,14 @@ type FrontendAPI struct {
 	// deterministically that the sweep is waiting before it releases the flag.
 	deadWorktreeGCWaitHook func()
 
+	// legacyArchiveMigrationInFlight single-flights the legacy archived-session
+	// migration (runLegacyArchiveMigration — session_archive_migration.go,
+	// ADR-169 D7). The startup trigger is the only one, so a contended call is
+	// a plain skip (no waiter channel, unlike the dead-worktree GC's two
+	// triggers). legacyArchiveMigrationMu guards the flag.
+	legacyArchiveMigrationMu       sync.Mutex
+	legacyArchiveMigrationInFlight bool
+
 	// purgeBranchLaunchFn is a test seam (nil in production) overriding the
 	// launch of the detached delete-triggered branch purge; tests swap it for
 	// a synchronous call so the purge completes before the RPC returns.

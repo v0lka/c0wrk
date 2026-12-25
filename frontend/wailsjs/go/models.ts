@@ -3664,6 +3664,7 @@ export namespace project {
 	    workspace_path: string;
 	    is_external: boolean;
 	    is_no_project: boolean;
+	    archived: boolean;
 	    research_pins: ResearchPins;
 	    created_at: string;
 	    last_active_at: string;
@@ -3679,6 +3680,7 @@ export namespace project {
 	        this.workspace_path = source["workspace_path"];
 	        this.is_external = source["is_external"];
 	        this.is_no_project = source["is_no_project"];
+	        this.archived = source["archived"];
 	        this.research_pins = this.convertValues(source["research_pins"], ResearchPins);
 	        this.created_at = source["created_at"];
 	        this.last_active_at = source["last_active_at"];

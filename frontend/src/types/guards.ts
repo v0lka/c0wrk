@@ -88,11 +88,18 @@ export function isProjectInfo(v: unknown): v is ProjectInfo {
     // `name` is rendered as a React child (ProjectSelector) and trimmed by the
     // app-root selectTitleScope selector; `id` drives the active-project
     // lookup — a present non-string must fail here, not in the shell render.
+    // `archived` is a REQUIRED boolean (ADR-169 D1): every consumer of the
+    // flag decides read-only-ness from it (the ARCHIVED section, the
+    // read-only banner, switch-target resolution), so a payload missing it
+    // must fail the guard instead of silently rendering an archived project
+    // as live — the guard fails closed, matching the declared required field
+    // (the Go struct always marshals the bool).
     return isObj(v)
-        && has(v, 'id', 'name', 'workspace_path')
+        && has(v, 'id', 'name', 'workspace_path', 'archived')
         && typeof v.id === 'string'
         && typeof v.name === 'string'
         && typeof v.workspace_path === 'string'
+        && typeof v.archived === 'boolean'
 }
 
 export function isProjectSwitchState(v: unknown): v is ProjectSwitchState {
@@ -331,6 +338,14 @@ export function isBlackboardState(v: unknown): v is BlackboardState {
 
 export function isProjectRenamed(v: unknown): v is { id: string; name: string } {
     return isObj(v) && typeof v.id === 'string' && typeof v.name === 'string'
+}
+
+/** Guard for the `project:archived` payload (ADR-169 D1): the project id and
+ *  the flag's new value. The flag feeds the project store's archived badge
+ *  and the ARCHIVED section membership, so a malformed value must be dropped
+ *  at ingestion instead of corrupting the list. */
+export function isProjectArchived(v: unknown): v is { id: string; archived: boolean } {
+    return isObj(v) && typeof v.id === 'string' && typeof v.archived === 'boolean'
 }
 
 export function isSessionRenamed(v: unknown): v is { id: string; name: string } {

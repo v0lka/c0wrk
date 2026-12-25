@@ -1266,6 +1266,13 @@ export interface GlobalEventMap {
   readonly 'project:created': ProjectInfo
   readonly 'project:deleted': string
   readonly 'project:renamed': { readonly id: string; readonly name: string }
+  /** A project was archived or unarchived (backend `ArchiveProject`, the
+   *  ADR-169 D1 toggle). Carries the project id and the flag's new value —
+   *  consumers apply the delta directly to the project store (the archived
+   *  badge and the ARCHIVED section). Both directions pair with a
+   *  `sessions:changed` emission: archiving evicts the sessions from memory
+   *  (rows survive), unarchive returns them. */
+  readonly 'project:archived': { readonly id: string; readonly archived: boolean }
   readonly 'session:renamed': { readonly id: string; readonly name: string }
   readonly 'project:switched': ProjectInfo
   /** Dangerous git config detected in a newly opened project or added work

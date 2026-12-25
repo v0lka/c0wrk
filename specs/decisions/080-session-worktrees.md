@@ -9,7 +9,12 @@ Decision 5's creation-via-draft flow and the absolute binding-immutability
 reading are superseded by [ADR-091](./091-eager-session-creation.md): sessions
 are created eagerly (born local), the worktree binds at the first send inside
 an atomic fresh window (no transcript, no task rows), and
-`CreateManagedSession`/the chat-side draft UX are removed.
+`CreateManagedSession`/the chat-side draft UX are removed. The lifecycle's
+"archiving retains the tree" clause is amended by
+[ADR-169](./169-archive-delete-semantics.md): archiving releases the tree
+through the same dirty-gated release protocol as deletion (archived rows no
+longer count as owners), and unarchive recreates the tree lazily from the
+pinned branch through this ADR's restore mechanism.
 
 ## Context
 

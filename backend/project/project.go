@@ -31,6 +31,11 @@ type ProjectInfo struct {
 	WorkspacePath string `json:"workspace_path"`
 	IsExternal    bool   `json:"is_external"`
 	IsNoProject   bool   `json:"is_no_project"`
+	// Archived is the project-level archive flag (ADR-169 D1): an archived
+	// project is read-only (sends refuse with ErrProjectArchived, switches
+	// and startup restore skip it) while its rows survive verbatim for the
+	// unarchive flag flip.
+	Archived bool `json:"archived"`
 	// ResearchPins persists as NULL when all-empty, so absent pins
 	// round-trip as absent.
 	ResearchPins ResearchPins `json:"research_pins"`
@@ -65,6 +70,12 @@ type WorkDirectoryRecord struct {
 // path exists for an owner (both stores translate the UNIQUE violation).
 var ErrWorkDirAlreadyExists = errors.New("work directory already exists for this project or session")
 
+// ErrProjectArchived is returned by mutating RPCs (SendMessage, ResumeTask,
+// SwitchProject) targeting an archived (read-only) project or one of its
+// sessions; unarchiving the project clears the flag. See
+// specs/decisions/169-archive-delete-semantics.md (D5).
+var ErrProjectArchived = errors.New("project is archived: unarchive it before sending messages, resuming tasks, or switching into it")
+
 // AppStateKeyLastActiveProjectID persists the most recently activated
 // project ID (NoProjectID included) for restart restore.
 const AppStateKeyLastActiveProjectID = "last_active_project_id"
@@ -76,6 +87,9 @@ type ProjectStore interface {
 	ListProjects(ctx context.Context) ([]ProjectInfo, error)
 	DeleteProject(ctx context.Context, id string) error
 	RenameProject(ctx context.Context, id, name string) error
+	// ArchiveProject sets the project's archived flag (ADR-169 D1); the
+	// targeted UPDATE is the column's only writer (see SaveProject).
+	ArchiveProject(ctx context.Context, id string, archived bool) error
 	UpdateProjectActivity(ctx context.Context, id string) error
 	SaveUIState(ctx context.Context, state ProjectUIState) error
 	LoadUIState(ctx context.Context, projectID string) (*ProjectUIState, error)

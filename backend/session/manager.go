@@ -1569,12 +1569,40 @@ func (m *Manager) compressionValues() (algorithm string, zstdWindowLog int) {
 	return m.compressionAlgorithm, m.zstdWindowLog
 }
 
-// DeleteSession removes an in-memory session: cancel + join the running task,
-// close resources, purge tracking state, remove files, emit session_deleted.
-// Deletion never RESTORES — a managed restore would re-provision the tree the
-// caller may have just released (specs/domains/session-lifecycle.md);
-// store-only sessions are the caller's fallback (FrontendAPI).
-func (m *Manager) DeleteSession(id string) error {
+// sessionDiskPurge selects how much on-disk state a session teardown
+// removes: deletion takes the whole SessionDir (the per-session CHAT
+// workspace included), archival keeps the workspace — the one piece of
+// session state the database cannot rebuild (ADR-169 D6).
+type sessionDiskPurge int
+
+const (
+	// purgeSessionDir removes the entire SessionDir — deletion semantics.
+	purgeSessionDir sessionDiskPurge = iota
+	// purgeSessionArtifacts removes every SessionDir entry except the
+	// per-session workspace — archive semantics (ADR-169 D6).
+	purgeSessionArtifacts
+)
+
+// ErrSessionNotInMemory reports a teardown whose target session is not live
+// in the manager's memory: teardowns never RESTORE (a managed restore would
+// re-provision a tree the caller may have just released —
+// specs/domains/session-lifecycle.md), and an archive tolerates it as the
+// idempotent-completion case of a concurrent duplicate (#114).
+var ErrSessionNotInMemory = errors.New("session not found")
+
+// teardownSession is the shared teardown primitive of deletion and
+// archival: it cancels the running task and any in-flight compaction
+// (flagged via deleting so the compaction flow's auto-resume cannot
+// resurrect the session), joins both goroutines bounded by stopTimeout,
+// closes the orchestrator, per-step dump files, session log and LLM dump,
+// evicts the session from memory, stops its blackboard persistence workers,
+// purges file-tracker state, removes the on-disk state per the purge mode,
+// and forgets the session's tool-call tracking. Store rows and events stay
+// the caller's. The session is resolved under the first lock (atomic with
+// the cancel, like DeleteSession always was), so a concurrent eviction by
+// a duplicate teardown yields ErrSessionNotInMemory instead of operating on
+// a stale struct.
+func (m *Manager) teardownSession(id string, purge sessionDiskPurge) error {
 	// Capture the logger BEFORE m.mu: the close-error branches run under the
 	// WRITE lock and m.log() takes RLock — sync.RWMutex is not reentrant.
 	logger := m.log()
@@ -1582,13 +1610,13 @@ func (m *Manager) DeleteSession(id string) error {
 	session, exists := m.sessions[id]
 	if !exists {
 		m.mu.Unlock()
-		return fmt.Errorf("session not found: %s", id)
+		return fmt.Errorf("%w: %s", ErrSessionNotInMemory, id)
 	}
 
 	// Cancel any active task and grab the done channels. The in-flight
 	// compaction flow is cancelled too and flagged via deleting: otherwise a
 	// compacting session is torn down while runSessionCompaction still runs,
-	// and its auto-resume would resurrect the deleted session.
+	// and its auto-resume would resurrect the torn-down session.
 	session.mu.Lock()
 	var doneCh chan struct{}
 	if session.active && session.cancel != nil {
@@ -1653,13 +1681,36 @@ func (m *Manager) DeleteSession(id string) error {
 
 	m.fileTracker.PurgeSession(id)
 
-	// Remove all internal session files (logs, dumps, temp, plans). For No
-	// Project this includes the isolated per-session workspace; regular
-	// projects share a project-scoped workspace removed only with the project.
-	// ArchiveSession keeps these files so an archived session restores.
+	// Remove on-disk state per the purge mode. Deletion takes the whole
+	// SessionDir — for No Project that includes the isolated per-session
+	// workspace; regular projects share a project-scoped workspace removed
+	// only with the project. Archival keeps the workspace and removes the
+	// artifact entries around it (config.RemoveSessionArtifactsExceptWorkspace,
+	// ADR-169 D6).
 	sessionDir := config.SessionDir(m.agentDir, session.ProjectID, id)
-	if err := os.RemoveAll(sessionDir); err != nil {
-		m.log().Warn("failed to remove session directory", "session_id", id, "dir", sessionDir, "error", err)
+	switch purge {
+	case purgeSessionDir:
+		if err := os.RemoveAll(sessionDir); err != nil {
+			m.log().Warn("failed to remove session directory", "session_id", id, "dir", sessionDir, "error", err)
+		}
+	case purgeSessionArtifacts:
+		if err := config.RemoveSessionArtifactsExceptWorkspace(m.agentDir, session.ProjectID, id); err != nil {
+			m.log().Warn("failed to remove session artifacts on archive", "session_id", id, "dir", sessionDir, "error", err)
+		}
+	}
+
+	m.lastToolCallIDs.Delete(id)
+	return nil
+}
+
+// DeleteSession removes an in-memory session: cancel + join the running task,
+// close resources, purge tracking state, remove files, emit session_deleted.
+// Deletion never RESTORES — a managed restore would re-provision the tree the
+// caller may have just released (specs/domains/session-lifecycle.md);
+// store-only sessions are the caller's fallback (FrontendAPI).
+func (m *Manager) DeleteSession(id string) error {
+	if err := m.teardownSession(id, purgeSessionDir); err != nil {
+		return err
 	}
 
 	m.emitFunc(Event{
@@ -1669,8 +1720,6 @@ func (m *Manager) DeleteSession(id string) error {
 			ID: id,
 		},
 	})
-
-	m.lastToolCallIDs.Delete(id)
 
 	return nil
 }
@@ -1853,7 +1902,16 @@ func (m *Manager) RenameSession(id, name string) error {
 	return nil
 }
 
-// ArchiveSession toggles the archived flag.
+// ArchiveSession toggles the archived flag. Archiving is a full teardown
+// (ADR-169 D6): the running task is cancelled and joined, the unfinished task
+// discarded, the session evicted from memory, and the SessionDir ARTIFACTS
+// (logs, LLM dumps, step dumps, images, plans, temp) removed — the
+// per-session workspace survives as the one disk state unarchive cannot
+// rebuild from the database. The store row stays with archived=1; the RPC
+// layer additionally stops the PTY and releases the managed worktree
+// (ADR-169 D2). Unarchiving is the flag flip: the next open/send lazily
+// restores (artifact directories, the CHAT workspace in place, a managed tree
+// from its pinned branch).
 func (m *Manager) ArchiveSession(id string) error {
 	session, err := m.getOrRestoreSession(id)
 	if err != nil {
@@ -1864,59 +1922,27 @@ func (m *Manager) ArchiveSession(id string) error {
 	}
 
 	session.mu.Lock()
-	archiving := !session.Archived
-	// The toggle's target is fixed HERE, under this lock: the stop/finish
-	// block below can wait up to stopTimeout, so Wails can interleave a
-	// duplicate ArchiveSession there. Re-flipping would double-apply the
-	// concurrent flip and desync the store toggle; the captured target is idempotent.
-	target := archiving
+	// The toggle's target is fixed HERE, under this lock: the teardown below
+	// can wait up to stopTimeout, so Wails can interleave a duplicate
+	// ArchiveSession there. Re-flipping would double-apply the concurrent
+	// flip and desync the store toggle; the captured target is idempotent
+	// (#114).
+	target := !session.Archived
 	session.mu.Unlock()
 
-	// Archiving a session with a running or unfinished task first stops and
-	// settles it: an archived session is read-only (specs/domains/session-lifecycle.md).
-	if archiving {
-		session.mu.Lock()
-		var doneCh chan struct{}
-		if session.active && session.cancel != nil {
-			session.cancel()
-			doneCh = session.done
-		}
-		tempDir := session.TempDir
-		session.mu.Unlock()
-
-		removeTempDir := func() {
-			if tempDir == "" {
-				return
-			}
-			if err := os.RemoveAll(tempDir); err != nil {
-				m.log().Warn("failed to remove session temp directory on archive", "session_id", id, "temp_dir", tempDir, "error", err)
-			}
+	if target {
+		// Teardown: join the running task, close handles, evict from memory,
+		// purge the SessionDir artifacts (workspace kept). A duplicate
+		// concurrent archive may have evicted the session first — its
+		// ErrSessionNotInMemory is the idempotent-completion case: the flip
+		// below still lands on the same target, so both calls net ONE flip.
+		if terr := m.teardownSession(id, purgeSessionArtifacts); terr != nil && !errors.Is(terr, ErrSessionNotInMemory) {
+			return terr
 		}
 
-		switch doneCh {
-		case nil:
-			// No running task: the temp dir is quiescent and safe to remove.
-			removeTempDir()
-		default:
-			select {
-			case <-doneCh:
-				removeTempDir()
-			case <-time.After(m.stopTimeout):
-				// Cancellation is cooperative: never remove a possibly still-in-use
-				// temp dir; defer until the goroutine actually finishes.
-				m.log().Warn("timed out waiting for task goroutine to stop before archiving; deferring temp cleanup", "session_id", id)
-				if !m.spawnBackgroundNamed("deferred-temp-dir-removal session="+id, func() {
-					<-doneCh
-					removeTempDir()
-				}) {
-					// Shutdown already closed the tracker; leave the directory to OS
-					// temp cleanup rather than racing a torn-down manager.
-					m.log().Debug("shutdown in progress; skipping deferred temp dir removal", "session_id", id)
-				}
-			}
-		}
-
-		// Discard any unfinished task: an archived session keeps no resumable state.
+		// Discard any unfinished task: an archived session keeps no resumable
+		// state. Runs after the join so the task goroutine's final writes are
+		// settled before the discard.
 		if err := m.CancelUnfinishedTask(id); err != nil {
 			m.log().Warn("failed to discard unfinished task before archiving", "session_id", id, "error", err)
 		}
@@ -1926,6 +1952,21 @@ func (m *Manager) ArchiveSession(id string) error {
 	session.Archived = target
 	archived := session.Archived
 	session.mu.Unlock()
+
+	// Persist the captured target so manager-level calls stay self-consistent
+	// (the RPC layer applies its own captured target last — the same value in
+	// every sane interleave, so the double write is idempotent). Best-effort:
+	// a store failure warns and leaves the RPC layer's flip as the authority.
+	m.mu.RLock()
+	store := m.sessionStore
+	m.mu.RUnlock()
+	if store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), restoreDBReadTimeout)
+		if err := store.ArchiveSession(ctx, id, target); err != nil {
+			m.log().Warn("failed to persist archived flag", "session_id", id, "archived", target, "error", err)
+		}
+		cancel()
+	}
 
 	eventType := "session_unarchived"
 	if archived {
@@ -1941,6 +1982,49 @@ func (m *Manager) ArchiveSession(id string) error {
 	})
 
 	return nil
+}
+
+// EvictProjectSessions tears down every LIVE session of a project without
+// touching any session row: the project-level archive (ADR-169 D1) evicts
+// each session through the archival teardown primitive — join the running
+// task, close handles, evict from memory, purge the SessionDir artifacts
+// (the per-session CHAT workspace survives, D6) — but session archived flags
+// stay untouched: the project flag is the single read-only gate, and
+// unarchive returns the sessions exactly as they were (unfinished tasks
+// included — nothing is discarded here). Store rows, events, and terminals
+// stay the RPC layer's (FrontendAPI.ArchiveProject). The live-session
+// snapshot is taken under the manager lock (no restore ever happens — a
+// restore would re-provision a tree the release gate may have just settled),
+// and a session concurrently evicted by a duplicate call is the idempotent
+// ErrSessionNotInMemory case, skipped rather than failed.
+func (m *Manager) EvictProjectSessions(projectID string) error {
+	// Snapshot the project's live session IDs before mutating the map.
+	m.mu.RLock()
+	ids := make([]string, 0, len(m.sessions))
+	for id, sess := range m.sessions {
+		sess.mu.Lock()
+		pid := sess.ProjectID
+		sess.mu.Unlock()
+		if pid == projectID {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.RUnlock()
+
+	var firstErr error
+	for _, id := range ids {
+		if err := m.teardownSession(id, purgeSessionArtifacts); err != nil {
+			if errors.Is(err, ErrSessionNotInMemory) {
+				continue // a concurrent duplicate teardown completed it
+			}
+			m.log().Warn("failed to evict session on project archive",
+				"session_id", id, "project_id", projectID, "error", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }
 
 // PinSession toggles the pinned flag.

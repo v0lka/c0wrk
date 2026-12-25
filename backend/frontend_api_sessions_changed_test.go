@@ -3,9 +3,12 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/session"
 )
 
@@ -222,6 +225,45 @@ func TestArchiveSession_EmitsSessionsChanged(t *testing.T) {
 	}
 	if !events.has(EventSessionsChanged) {
 		t.Fatal("sessions:changed must be emitted after an archive toggle")
+	}
+}
+
+// TestArchiveSession_StoreOnlySessionPurgesArtifacts pins the store-only
+// archive: a session never opened this run has no in-memory state to evict,
+// so the RPC cleans its on-disk artifacts directly (ProjectID loaded from
+// the store row) — the row survives with archived=1.
+func TestArchiveSession_StoreOnlySessionPurgesArtifacts(t *testing.T) {
+	h := newProjectSwitchHarness(t)
+	defer h.close(t)
+
+	now := time.Now().UTC()
+	h.seedSession(t, "arch-disk", now.Format(time.RFC3339), now.Format(time.RFC3339))
+	// On-disk artifacts from a previous run: the manager holds nothing for
+	// this session, so the RPC's direct disk purge is the only cleaner.
+	logDir := config.SessionLogsDir(h.api.agentDir, h.projectID, "arch-disk")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatalf("mkdir log dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(logDir, "session_arch-disk.log"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write log file: %v", err)
+	}
+	tempDir := config.SessionTempDir(h.api.agentDir, h.projectID, "arch-disk")
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		t.Fatalf("mkdir temp dir: %v", err)
+	}
+
+	if err := h.api.ArchiveSession("arch-disk"); err != nil {
+		t.Fatalf("ArchiveSession: %v", err)
+	}
+
+	if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+		t.Errorf("store-only archive must remove the logs directory (stat err=%v)", err)
+	}
+	if _, err := os.Stat(tempDir); !os.IsNotExist(err) {
+		t.Errorf("store-only archive must remove the temp directory (stat err=%v)", err)
+	}
+	if row, err := h.sessionStore.LoadSession(context.Background(), "arch-disk"); err != nil || row == nil || !row.Archived {
+		t.Fatalf("row must survive with archived=1 (err=%v row=%v)", err, row)
 	}
 }
 

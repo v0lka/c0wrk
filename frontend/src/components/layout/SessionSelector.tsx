@@ -366,10 +366,10 @@ export function SessionSelector() {
         onCancel={actions.cancelPendingAction}
       />
       <SessionDeleteBlockedDialog
-        blocked={actions.blockedDelete}
-        error={actions.blockedDeleteError}
-        onConfirm={actions.confirmBlockedDelete}
-        onCancel={actions.cancelBlockedDelete}
+        blocked={actions.blockedAction}
+        error={actions.blockedActionError}
+        onConfirm={actions.confirmBlockedAction}
+        onCancel={actions.cancelBlockedAction}
       />
       {/* No chatSurface here: the workspace mirror is CHAT-only and a CODE
           session has no isolated workspace to export. */}

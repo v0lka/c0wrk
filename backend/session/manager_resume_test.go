@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core"
 	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/e2s"
@@ -929,7 +930,17 @@ func TestManager_ResumeTask_ArchivedRejected(t *testing.T) {
 		t.Fatalf("CreateSession failed: %v", err)
 	}
 
-	// Archive the session (toggles Archived=true in-memory).
+	// Archive the session — a teardown (ADR-169 D6): the session is evicted
+	// and the row carries archived=1. Wire the session store and seed the
+	// row first (the manager does not persist created rows — the RPC layer
+	// does), so the archive's flag write lands and the resume's
+	// getOrRestoreSession restores the ARCHIVED state.
+	sessionStore := newMockSessionStore()
+	seedSession(t, sessionStore, info.ID, testProjectID, "Archived", false)
+	mgr.SetSessionStore(sessionStore)
+	mgr.SetProjectResolver(func(projectID string) (string, error) {
+		return config.ProjectDir(runtimeTempDir(t), projectID), nil
+	})
 	if err := mgr.ArchiveSession(info.ID); err != nil {
 		t.Fatalf("ArchiveSession failed: %v", err)
 	}

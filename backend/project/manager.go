@@ -258,6 +258,38 @@ func (m *Manager) RenameProject(id, name string) error {
 	return m.store.RenameProject(ctx, id, name)
 }
 
+// ArchiveProject sets or clears the project's archived flag (ADR-169 D1).
+// The manager owns ONLY the flag: the disk sweep, session eviction, terminal
+// stops, and vector release belong to the RPC layer (FrontendAPI.
+// ArchiveProject), mirroring the DeleteProject split. The caller captures
+// the toggle target from a fresh row read and passes it explicitly, so
+// concurrent duplicates apply the same idempotent flip (#114) instead of
+// double-toggling. The No Project pseudo-project is never archivable.
+func (m *Manager) ArchiveProject(id string, archived bool) error {
+	if id == NoProjectID {
+		return errors.New("cannot archive the No Project pseudo-project")
+	}
+	if err := m.checkReady(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	ctx, cancel := m.opCtx()
+	defer cancel()
+	proj, err := m.store.LoadProject(ctx, id)
+	if err != nil {
+		return fmt.Errorf("failed to load project for archive: %w", err)
+	}
+	if proj == nil {
+		return fmt.Errorf("project %q not found", id)
+	}
+	if err := m.store.ArchiveProject(ctx, id, archived); err != nil {
+		return fmt.Errorf("failed to archive project: %w", err)
+	}
+	return nil
+}
+
 // ListProjects returns all projects ordered by last activity.
 func (m *Manager) ListProjects() ([]ProjectInfo, error) {
 	ctx, cancel := m.opCtx()

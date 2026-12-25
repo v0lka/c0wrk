@@ -6,6 +6,10 @@ export interface ProjectInfo {
   readonly workspace_path: string
   readonly is_external: boolean
   readonly is_no_project: boolean
+  /** ADR-169 D1: an archived project is read-only (its sessions refuse
+   *  sends and switches) while every database row survives verbatim — the
+   *  flag flip is the whole unarchive. */
+  readonly archived: boolean
   readonly created_at: string
   readonly last_active_at: string
 }

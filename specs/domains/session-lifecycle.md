@@ -10,7 +10,7 @@ Manages the lifecycle of user sessions: creation, message handling, task executi
 - `backend/session/manager_execution.go` — SendMessage (incl. the live-send branch + `ErrPausePending` pausing-window rejection), CancelTask execution flows
 - `core/tools/declare_plan.go` — `declare_plan` tool (`present` / `await_approval` modes); under ADR-012 plan review is a Conductor-invoked tool, not a pipeline stage
 - `backend/events.go` — `EventPlanApprovalResponse` constant (frontend → backend plan-approval decision event)
-- `backend/config/paths.go` — centralized path functions (single source of truth for ~/.c0wrk/ directory structure); codec-extension model for session artifacts (`SessionArtifactExtension`, `SessionArtifactAlgorithmsInProbeOrder`, `SessionLogPathFor`/`SessionDumpPathFor`)
+- `backend/config/paths.go` — centralized path functions (single source of truth for ~/.c0wrk/ directory structure); codec-extension model for session artifacts (`SessionArtifactExtension`, `SessionArtifactAlgorithmsInProbeOrder`, `SessionLogPathFor`/`SessionDumpPathFor`); `RemoveSessionArtifactsExceptWorkspace` (the archive purge: SessionDir artifacts minus the surviving CHAT workspace, ADR-169 D6)
 - `backend/config/session_artifacts.go` — the `session_artifacts.compression` config section ([ADR-121](../decisions/121-session-artifact-compression.md)): closed enum none|gzip|zstd, zstd window bounds 10..27, fail-soft load normalization + fail-closed save gate
 - `github.com/v0lka/fl1nt/appendcodec` — append-safe gzip/zstd codec layer behind the session artifacts (Flush-per-record durable writes, `DetectMagic` sniffing, same-descriptor TOCTOU-safe opens)
 - `github.com/v0lka/c0wrk/core/conductor/step_dump_tracker.go` — StepDumpTracker (per-step LLM dump file management; takes the configured codec via `WithCodec`/`WithCodecWindowLog`)
@@ -23,7 +23,8 @@ Manages the lifecycle of user sessions: creation, message handling, task executi
 - `backend/session/manager_promote.go` — `Manager.EvictSession` (in-memory drop without fs changes, single-flight-aware) and `Manager.MoveSessionStorage`/`UndoMoveSessionStorage` (the two-hop rename move of the session directory + workspace lift, best-effort rollback)
 - `backend/frontend_api_session_promote.go` — `FrontendAPI.PromoteSessionToProject`: guards, internal project creation, terminal stop → evict → move → store tx, pointer swap, fail-soft `git init`, compensation
 - `frontend/src/components/layout/PromoteSessionDialog.tsx` + `frontend/src/api/sessions.ts` (`promoteSessionToProject`) — the chat-side promotion UX (ADR-less; see § Session Promotion)
-- `backend/frontend_api_worktrees.go` — the Git lifecycle owner RPC surface for managed sessions (ADR-080/ADR-091): `SendMessage`'s send-time workspace binding (`bindSessionWorkspace`: provision/adopt → persist inside the fresh window → evict → lazily restore, compensated on failure), the restore `WorkspaceEnsurer` installed on the manager, `ForkSession`'s managed branch, and the `DeleteSession`/`DeleteSessionWithOptions` tree-release protocol
+- `backend/frontend_api_worktrees.go` — the Git lifecycle owner RPC surface for managed sessions (ADR-080/ADR-091): `SendMessage`'s send-time workspace binding (`bindSessionWorkspace`: provision/adopt → persist inside the fresh window → evict → lazily restore, compensated on failure), the restore `WorkspaceEnsurer` installed on the manager, `ForkSession`'s managed branch, and the `DeleteSession`/`DeleteSessionWithOptions`/`ArchiveSessionWithOptions` tree-release protocols
+- `backend/session_archive_migration.go` — the legacy archive migration (ADR-169 D7): the background startup sweep (`runLegacyArchiveMigration` + `StartLegacyArchiveMigrationBackground`) bringing pre-ADR-169 archived rows to the current semantics — SessionDir artifact purge (workspace kept), ownerless-clean-tree release, dirty/locked-tree skip with the `session_archive_migration_blocked` note; see § Legacy Archive Migration
 - `backend/session/workspace_binding.go` — typed immutable `WorkspaceBinding` (`local` / `managed_worktree` / nil for CHAT), `NormalizeWorkspaceBinding`, `SessionDraft` (the internal identity seam behind `Manager.CreateSession` and managed forks); see [session-worktrees.md](session-worktrees.md)
 - `frontend/src/stores/sessionWorkspaceStore.ts` — the chat-side pending-choice state (ADR-091): a transient per-fresh-session `choices` map plus the single-slot `consumingFor` consumption window; cleared when the send settles (success consumes the choice; a bind refusal re-arms it)
 - `frontend/src/components/chat/SessionWorkspaceSelector.tsx` — the chat toolbar's workspace selector: interactive `local` / `branch…` while the ACTIVE session is FRESH (confirmed-empty transcript, no task), the preparing hint while a send consumes the choice, and the read-only pinned display for an existing session
@@ -337,10 +338,11 @@ the running task (`CancelTask` cancels and waits, so the task's final writes
 are visible to the dirty recheck), stop the session terminal (its shell's
 cwd lives inside the tree), then run the [count remaining owners → own-row
 removal → release] protocol (`CountManagedWorktreeSessions`; while another
-row — live or archived — still binds the tree, the release is skipped and the
-deleting session's own row is removed inside the same critical section, so a
-concurrent co-owner deletion observes it gone and performs the release —
-two simultaneous deletions of the last two owners can never both skip; the
+LIVE row still binds the tree — an archived row holds no claim, ADR-169 D2 —
+the release is skipped and the deleting session's own row is removed inside
+the same critical section, so a concurrent co-owner deletion observes it
+gone and performs the release — two simultaneous deletions of the last two
+owners can never both skip; the
 [count → release] protocol shares the critical section with the adoption
 commit, so a binding committed concurrently is either counted or rolled back
 — ADR-082), then release
@@ -360,7 +362,9 @@ never removed. The branch is never deleted. Deletion never resurrects:
 `Manager.DeleteSession` operates only on in-memory sessions (`HasSession`
 gates the RPC path; store-only sessions go through the store fallback), so a
 restore can never re-provision a tree the pre-flight just released.
-Archiving retains the tree and branch untouched.
+Archiving runs the same pre-flight and releases the tree too — see
+[Session Archival](#session-archival) and
+[session-worktrees.md](session-worktrees.md) (§ Release).
 
 ### Session Activity Semantics
 
@@ -1167,6 +1171,96 @@ Once it expires the loop abandons the remaining persistence workers with a WARN
 (from the second pass on it words them "late-registered"; a first-pass abort —
 the join consumed the whole budget — keeps the plain wording).
 
+### Session Archival
+
+Archive = everything lives in the database + a clean disk; delete = everything,
+irreversibly ([ADR-169](../decisions/169-archive-delete-semantics.md)).
+`FrontendAPI.ArchiveSession`/`ArchiveSessionWithOptions` toggle the archived
+flag; the ARCHIVE direction is a full teardown, in this order:
+
+1. the managed-worktree release pre-flight runs BEFORE any session state is
+   touched — the same [join the running task → stop the terminal → count LIVE
+   owners → release] protocol as deletion (a dirty or locked tree blocks with
+   `*SessionDeleteBlockedError`; the retry carries the consents through
+   `ArchiveSessionWithOptions` — see
+   [session-worktrees.md](session-worktrees.md) § Release);
+2. the session's PTY stops (nobody may keep a shell open in a read-only
+   session) — the pre-flight already stopped it for managed trees;
+3. `Manager.ArchiveSession` runs the shared teardown primitive
+   (`teardownSession`, extracted from `DeleteSession`): cancel + join the
+   running task and any in-flight compaction (flagged via `deleting`, so the
+   compaction flow's auto-resume cannot resurrect the session), close the
+   orchestrator/per-step-dump/log/LLM-dump handles, evict the session from
+   memory, stop its blackboard persistence workers, purge file-tracker state,
+   and remove the SessionDir ARTIFACTS — logs, LLM dumps, step dumps, images,
+   plans, temp — through `config.RemoveSessionArtifactsExceptWorkspace`,
+   which keeps the per-session `workspace/` subdirectory a CHAT session
+   carries: the one disk state the database cannot rebuild (ADR-169 D6);
+   the unfinished task is discarded right after the join
+   (`CancelUnfinishedTask` — an archived session keeps no resumable state);
+4. the store row survives with `archived=1` (the manager flips it under its
+   lock-fixed captured target — #114; the RPC applies its own captured target
+   last, the same value in every sane interleave). Store-only sessions
+   (never opened this run) skip the manager leg and get their disk artifacts
+   purged directly from the row's ProjectID. The events: `session_archived`
+   from the manager leg, `sessions:changed` from the RPC.
+
+Unarchive is the flag flip ONLY (`archived=0`): messages, tasks, facts,
+review state and bookmarks come back verbatim; the artifact directories
+(logs, dumps, steps, temp, images) are recreated lazily on the next open or
+send — the restore path already owns their creation; a managed tree is
+recreated from the pinned branch with the data-loss warning; the CHAT
+workspace never needed recreation (it survived on disk). The session
+metadata RPCs gate on `HasSession` (§ Read-Path Restore Policy), so the
+archive/unarchive toggle itself never resurrects an evicted session.
+Deletion keeps its stricter contract — the whole SessionDir, `workspace/`
+included (§ Invariants).
+
+### Legacy Archive Migration (Startup Sweep)
+
+Sessions archived before ADR-169 flipped only the database flag and left the
+entire disk footprint live. `runLegacyArchiveMigration`
+(`backend/session_archive_migration.go`, launched once after backend
+readiness from `desktop/startup.go` via `StartLegacyArchiveMigrationBackground`)
+brings those rows to the current semantics in the background, following the
+[ADR-165](../decisions/165-dead-worktree-vector-index-gc.md) GC shape: it
+never blocks startup, is single-flighted (a contended run is a plain skip),
+is idempotent (a settled re-run reports zeros and touches nothing), and
+fails soft per session (one Warn, the sweep continues, the next launch
+retries). Projects are out of scope — no project archive existed before
+ADR-169, so there is no legacy project state to migrate. A shutdown (the
+app context ending) stops the sweep between sessions; the next launch
+resumes it.
+
+Per archived row, in order:
+
+1. the row is re-loaded fresh (the enumeration may be stale — a session the
+   user unarchived or deleted in the meantime owns its state again), and a
+   session live in manager memory is skipped outright: archive evicts, only
+   a mutating user-intent entry point restores, so an in-memory session is
+   one the user is actively using;
+2. a managed binding releases its tree when no LIVE row binds it anymore
+   (ADR-169 D2 — the archived row holds no claim), through the same protocol
+   as the archive RPC: live-owner count, dirty/locked probe, release inside
+   the `managedTreeMu` critical section with a re-count, then the
+   released-tree vector cleanup — the branch is always kept. The count is
+   taken WITHOUT self-exclusion, so the `archived = 0` filter doubles as the
+   concurrency guard: a row the user unarchived mid-sweep counts as the live
+   owner it now is and pins its own tree;
+3. a dirty or locked tree is skipped — a background process never discards
+   uncommitted work — with ONE visible `runtime_error` toast per tree
+   (`error_code: session_archive_migration_blocked`), naming the session,
+   the tree, the branch and the manual resolution: the Git panel's
+   `DeleteWorktree`, or unarchive-then-archive through the interactive
+   protocol. The note re-fires on every launch while the tree stays
+   unresolved (the sweep is idempotent, the persisted condition is not
+   hidden);
+4. the SessionDir artifacts are purged through
+   `config.RemoveSessionArtifactsExceptWorkspace` (the CHAT `workspace/`
+   kept) for every archived row — including the ones whose tree was kept,
+   which still migrate their session state; only the tree stays for manual
+   resolution.
+
 ### Read-Path Restore Policy (Memory-Only Lookups)
 
 Read-path restore policy: status/metrics/display lookups resolve sessions via
@@ -1796,6 +1890,8 @@ operator intent (the boundary is the fully resolved root).
   recheck-dirty release with explicit confirmation; see § Session Execution
   Workspace Binding), and deletion never resurrects: `Manager.DeleteSession`
   refuses sessions that are not live in memory instead of restoring them.
+  Archival keeps the per-session CHAT workspace and removes only the
+  SessionDir artifacts (§ Session Archival) — the two gestures stay crisp.
 - Task-owned MCP server names accumulate monotonically in durable state and survive restart; legacy state is empty, fork copies are independent and task/session deletion cascades mention rows
 - Every send/resume prepares durable MCP intent and one current mode snapshot — projected through the session's chat/code context — before task work, including the plan/delegate auto-resume wave; `ErrMCPAuthorizationState` preserves the task for retry without memory or fresh-task fallback
 - Session state survives app restart (SQLite persistence)
@@ -1817,7 +1913,9 @@ operator intent (the boundary is the fully resolved root).
 - Startup restores the exact last active context: `useProjectLoader` reopens the `last_active_project_id` from `app_state` when the project still exists (including `__no_project__` → CHAT), otherwise falls back to the most recently active real project (CODE-first), then to the Create Project dialog; No Project is never auto-selected by the fallback, and a failed restore RPC never blocks startup
 - User messages are persisted after the authoritative dispatch, not on receive: the `is_nudge` flag is written only once the live-send/fresh classification is known, and a rejected send (pause window, goal gate, attachment gate) never reaches the store
 - Archived sessions are read-only history: `ErrSessionArchived` is the session-manager choke point's refusal for `SendMessage`, `ResumeTask` and `CompactSessionContext` until the session is unarchived. The same choke point rejects all three with a "session … is being deleted" error once `session.deleting` is set, so a teardown racing the compaction flow's auto-resume launches no ghost task
-- Archiving a session that is running or has an unfinished task first cancels the running task and discards the unfinished task, so an archived session is a clean read-only snapshot. The session temp directory is removed once the task goroutine settles; if cancellation does not settle within `stopTimeout`, the archived flag still flips and the temp directory removal is deferred until the goroutine actually finishes (never racing a still-running tool call).
+- Archiving a session that is running or has an unfinished task first joins and settles the running task, discards the unfinished task, and tears the session down to the database row: memory eviction, blackboard/file-tracker/PTY teardown, and the SessionDir artifact purge (workspace kept — § Session Archival, ADR-169 D6). The task goroutine join is bounded by `stopTimeout` exactly like deletion's; a session whose task cannot settle within the budget is still archived and evicted, with the join timeout warned
+- An archived session is fully recoverable from the database: the row survives with `archived=1` and unarchive is the flag flip; artifact directories are recreated lazily on the next open or send, a managed tree from its pinned branch (with the recreation warning), and the CHAT `workspace/` survives on disk untouched across the whole cycle
+- The legacy archive migration is a background, single-flight, idempotent startup sweep (ADR-169 D7): it brings pre-ADR-169 archived rows to the current semantics (SessionDir artifacts purged, CHAT workspace kept; a managed tree with no live owners released, branch kept), skips live rows and in-memory sessions, keeps dirty/locked trees with a visible `runtime_error` note for manual resolution, and fails soft per session (§ Legacy Archive Migration)
 - Task state is checkpointed on each step completion (enables resume)
 - Cancellation is cooperative (executor checks context at each iteration)
 - An unfinished `in_progress` or `failed` task is continued by the next user
