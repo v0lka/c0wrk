@@ -483,3 +483,65 @@ func TestProviderAuthStates_RemoveIfIdleLockOrder(t *testing.T) {
 		t.Error("the idle state survived removeIfIdle")
 	}
 }
+
+// TestProviderAuth_RemovedAPIKeyInstanceRestoreKeepsCredential pins the
+// restore race's keep-half: an api_key-mode instance removed while its
+// restore is still inside the (unbounded) keychain read keeps its on-disk
+// credential. The save's dropVanished contract keeps a non-oauth
+// instance's credential, and the save's own cascade was a nil-manager
+// no-op against the in-flight restore — so the restore's vanish branch
+// must not complete a sign-out the removal never asked for: a later
+// re-created same-named oauth-mode instance would otherwise find nothing
+// to restore, with a log line as the only trace.
+func TestProviderAuth_RemovedAPIKeyInstanceRestoreKeepsCredential(t *testing.T) {
+	f, _, rec := newChatGPTAuthTestAPI(t)
+	mw := &fakeChatGPTManager{signedIn: true,
+		identity: &providerauth.Identity{Email: "work@example.com"}}
+
+	f.chatgptAuths.ensure("chatgpt").newManagerFn = func() (chatGPTAuthManager, error) {
+		return &fakeChatGPTManager{}, nil
+	}
+	// "work" keeps the section's api_key default mode (no explicit
+	// Auth.Mode) — the exact fixture the oauth twin flips to oauth.
+	f.configMu.Lock()
+	f.config.LLM.ChatGPT["work"] = config.ChatGPTConfig{Models: []string{"gpt-5.5"}}
+	f.configMu.Unlock()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	f.chatgptAuths.ensure("work").newManagerFn = func() (chatGPTAuthManager, error) {
+		close(entered)
+		<-release
+		return mw, nil
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.Lifecycle().InitChatGPTAuth()
+	}()
+	<-entered
+
+	// The save, in the window: the config commits the removal and the
+	// sync drops the state while the restore is still inside its keychain
+	// read.
+	f.configMu.Lock()
+	delete(f.config.LLM.ChatGPT, "work")
+	f.configMu.Unlock()
+	f.chatgptAuths.remove("work")
+
+	close(release)
+	<-done
+
+	if mw.signOutCalls != 0 {
+		t.Errorf("api_key-mode removal's restore signed the credential out: %d calls, want 0", mw.signOutCalls)
+	}
+	if _, ok := f.chatgptAuths.lookup("work"); ok {
+		t.Error("the removed instance's state reappeared in the registry")
+	}
+	for _, pair := range rec.instanceStates() {
+		if pair == "work:success" {
+			t.Errorf("a success event was emitted for the removed instance; captured: %v", rec.instanceStates())
+		}
+	}
+}

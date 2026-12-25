@@ -932,12 +932,23 @@ func (f *FrontendAPI) syncProviderAuthRegistries() {
 	dropVanished(&f.kimiAuths, kimiNames, "Kimi")
 	for _, name := range chatgptNames {
 		st := f.chatgptAuths.ensure(name)
+		// Refresh the captured auth mode: the sync runs after every save,
+		// so a mid-restore mode flip leaves the restore's vanish branch the
+		// mode the config actually carried, not the pre-flip one.
+		mode := f.chatGPTAuthDescriptor(name).authMode()
+		st.mu.Lock()
+		st.authMode = mode
+		st.mu.Unlock()
 		f.restoreProviderAuthState(st, f.chatGPTAuthDescriptor(name), func() bool {
 			return f.chatgptAuths.owns(name, st)
 		})
 	}
 	for _, name := range kimiNames {
 		st := f.kimiAuths.ensure(name)
+		mode := f.kimiAuthDescriptor(name).authMode()
+		st.mu.Lock()
+		st.authMode = mode
+		st.mu.Unlock()
 		f.restoreProviderAuthState(st, f.kimiAuthDescriptor(name), func() bool {
 			return f.kimiAuths.owns(name, st)
 		})
