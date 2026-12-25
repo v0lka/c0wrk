@@ -120,6 +120,222 @@ func (f *FrontendAPI) DeleteProject(id string) error {
 	return nil
 }
 
+// ArchiveProject archives/unarchives a project (ADR-169 D1). The toggle
+// target is captured ONCE from a fresh row read, so concurrent duplicates
+// apply the same idempotent flip (#114, mirroring ArchiveSessionWithOptions).
+//
+// ARCHIVING is the full teardown, ordered like DeleteProject's: the
+// managed-worktree release gate (CheckProjectWorktreesReleased — the user
+// archives/deletes the tree-owning sessions first, each through its own
+// dirty/locked protocol), per-root vector release + data deletion (before
+// any removal, so open Windows handles drop first), terminal stops, the
+// in-memory session eviction through the archival teardown primitive
+// (SessionDir artifacts purged, the per-session CHAT workspaces survive —
+// D6), the flag flip, then the ProjectDir sweep: session artifact dirs, the
+// managed-worktrees container, and the vector-index storage, with the
+// internal Workspace/ surviving (D3) and the external workspace never
+// reached (D4). Post-sweep failures are fail-soft: the flag is the truth and
+// the residue is idempotent, lazily-rebuilt state — surfacing an error would
+// invite a retry that TOGGLES the project back to unarchived. Archiving the
+// ACTIVE project clears the active state to the empty state.
+//
+// UNARCHIVING is the flag flip only: lists and flags return exactly as they
+// were; indices and artifact directories rebuild on demand (ADR-169 D6).
+// See specs/decisions/169-archive-delete-semantics.md,
+// specs/domains/workspace.md.
+func (f *FrontendAPI) ArchiveProject(id string) error {
+	f.seedAcquire()
+	if f.projectManager == nil {
+		return errors.New("project subsystem not initialized")
+	}
+	// Validate the id BEFORE any destructive work (the DeleteProject
+	// pattern): the manager rejects the No Project pseudo-project one layer
+	// below, but the terminal sweep, eviction, and ProjectDir cleanup below
+	// must never run for it (or an empty id).
+	if id == "" || id == project.NoProjectID {
+		return errors.New("cannot archive the No Project pseudo-project")
+	}
+
+	proj, err := f.projectManager.GetProject(id)
+	if err != nil {
+		return fmt.Errorf("failed to load project: %w", err)
+	}
+	if proj == nil {
+		return fmt.Errorf("project not found: %s", id)
+	}
+	archiving := !proj.Archived
+
+	if !archiving {
+		// Unarchive: the flag flip only. Sessions, tasks and facts return
+		// from the database verbatim; artifact directories, managed trees,
+		// and the vector index rebuild on demand at the next open/send.
+		if err := f.projectManager.ArchiveProject(id, false); err != nil {
+			return fmt.Errorf("failed to unarchive project: %w", err)
+		}
+		f.emitProjectArchived(id, false)
+		f.emitSessionsChanged()
+		return nil
+	}
+
+	// Managed-worktree release gate: trees inside the project's container
+	// block the archive until the user archives/deletes their sessions (each
+	// through the dirty/locked protocol) or removes the trees via the Git
+	// panel — recursive cleanup must never bypass the explicit
+	// removal/confirmation protocol.
+	if err := config.CheckProjectWorktreesReleased(f.agentDir, id); err != nil {
+		return err
+	}
+
+	// Per-root vector managers (ADR-081) are released FIRST, mirroring
+	// DeleteProject: shutdown drops their open chromem handles so the
+	// directory removals below work on Windows too. Releasing before removal
+	// is the invariant — RemoveAll would otherwise fail on the still-open
+	// Windows handles and orphan the index.
+	viRoot := config.ProjectVectorIndexPath(f.agentDir, id)
+	if released := f.vectorRootsRegistry().ReleaseProject(id); len(released) > 0 {
+		for _, e := range worktreeStorageNames(viRoot) {
+			_ = released[0].DeleteProjectData(e) // Best-effort.
+		}
+		_ = released[0].DeleteProjectData(viRoot) // Best-effort; error is non-critical.
+	}
+
+	// Snapshot the project's session IDs BEFORE the eviction empties the
+	// in-memory side: the terminal sweep and the store-only artifact purge
+	// below need every session (live and store-only alike), enumerated
+	// without restoring anything.
+	sessionIDs := f.projectSessionIDs(id)
+
+	// Read-only starts at the terminals: an archived project's sessions keep
+	// no live PTY, same as the session-level archive.
+	for _, sid := range sessionIDs {
+		f.stopSessionTerminal(sid)
+	}
+
+	// Evict every LIVE session through the archival teardown primitive: the
+	// running task is cancelled and joined, handles close, the session leaves
+	// memory, and its SessionDir artifacts purge (the per-session CHAT
+	// workspace survives). Session rows, their archived flags, and unfinished
+	// tasks stay untouched — unarchive returns everything as it was (D1).
+	if f.app != nil {
+		if manager := f.app.Manager(); manager != nil {
+			if err := manager.EvictProjectSessions(id); err != nil {
+				f.log().Warn("failed to evict a session while archiving project",
+					"project_id", id, "error", err)
+			}
+		}
+	}
+
+	// The flag flip (read-only from here on): errors past this point are
+	// fail-soft so a retry never toggles the project back.
+	if err := f.projectManager.ArchiveProject(id, true); err != nil {
+		return fmt.Errorf("failed to archive project: %w", err)
+	}
+
+	// ProjectDir sweep: session artifact directories, the worktrees
+	// container, and the vector-index storage; the internal Workspace/
+	// survives and the external workspace is never reached.
+	f.sweepArchivedProjectDir(id, sessionIDs)
+
+	// Clear active project state only after the flag flip: the same
+	// commit-point discipline as DeleteProject, so a failed archive leaves
+	// the active marker intact.
+	f.activeProjectMu.Lock()
+	wasActive := f.activeProjectID == id
+	if wasActive {
+		f.activeProjectID = ""
+		f.activeProjectPath = ""
+		// The session-following roots follow the active project; clearing
+		// them stops a stale root from routing research/papers events for a
+		// project nobody can be in (switchProjectActivate assigns "" for
+		// the empty state the same way).
+		f.activeResearchRoot = ""
+		f.activePapersRoot = ""
+		f.activeComparisonsRoot = ""
+	}
+	f.activeProjectMu.Unlock()
+
+	// Same funnel the project switch uses (cache drop + focus clear): a
+	// stale Git-panel focus must not resolve remote git RPCs into the
+	// archived project's tree after this point.
+	f.invalidateAllGitCaches()
+
+	// Stop the watcher if this was the active project — the archived project
+	// is nobody's workspace anymore.
+	f.watcherMu.Lock()
+	if wasActive && f.watcher != nil {
+		_ = f.watcher.Close() // Best-effort cleanup; error is non-critical.
+		f.watcher = nil
+	}
+	f.watcherMu.Unlock()
+
+	f.emitProjectArchived(id, true)
+	// The sessions left the cross-project lists and every live overlay
+	// dropped with the eviction — refresh them (and back on unarchive).
+	f.emitSessionsChanged()
+	return nil
+}
+
+// projectSessionIDs snapshots every session ID of a project (in-memory and
+// store-only alike) without restoring anything: ListSessionsByProject merges
+// the store rows with the live state — the same authoritative enumeration
+// the session lists use.
+func (f *FrontendAPI) projectSessionIDs(projectID string) []string {
+	if f.appCell() == nil || f.app.Manager() == nil {
+		return nil
+	}
+	sessions, err := f.app.Manager().ListSessionsByProject(projectID)
+	if err != nil {
+		f.log().Warn("failed to list sessions for project archive", "project_id", projectID, "error", err)
+		return nil
+	}
+	ids := make([]string, 0, len(sessions))
+	for _, sid := range sessions {
+		ids = append(ids, sid.ID)
+	}
+	return ids
+}
+
+// sweepArchivedProjectDir removes the project's archivable on-disk footprint
+// (ADR-169 D1): each session's artifact directory (the per-session CHAT
+// workspace survives — the same exception the session-level archive keeps,
+// D6), the managed-worktrees container (the release gate left it marker-only
+// or missing), and the vector-index storage. The internal Workspace/
+// survives (D3); an external workspace is never reached — the sweep touches
+// only c0wrk-owned ProjectDir content and the worktrees container (D4).
+// Fail-soft per step: the archived flag is already the truth, and residue is
+// idempotent state the lazy rebuild paths tolerate.
+func (f *FrontendAPI) sweepArchivedProjectDir(projectID string, sessionIDs []string) {
+	for _, sid := range sessionIDs {
+		if err := config.RemoveSessionArtifactsExceptWorkspace(f.agentDir, projectID, sid); err != nil {
+			f.log().Warn("failed to remove session artifacts on project archive",
+				"project_id", projectID, "session_id", sid, "error", err)
+		}
+	}
+	if container, err := config.NewManagedWorktreesDir(f.agentDir, projectID, ""); err == nil {
+		if rmErr := os.RemoveAll(container); rmErr != nil {
+			f.log().Warn("failed to remove managed worktrees container on project archive",
+				"project_id", projectID, "dir", container, "error", rmErr)
+		}
+	} else {
+		f.log().Warn("failed to resolve managed worktrees container on project archive",
+			"project_id", projectID, "error", err)
+	}
+	viRoot := config.ProjectVectorIndexPath(f.agentDir, projectID)
+	if err := os.RemoveAll(viRoot); err != nil {
+		f.log().Warn("failed to remove vector index storage on project archive",
+			"project_id", projectID, "dir", viRoot, "error", err)
+	}
+}
+
+// emitProjectArchived emits project:archived carrying the project id and the
+// flag's new value; nil-guarded like every other emitter callable from
+// early-startup or test wiring.
+func (f *FrontendAPI) emitProjectArchived(projectID string, archived bool) {
+	if f.emitEvent != nil {
+		f.emitEvent(EventProjectArchived, map[string]any{"id": projectID, "archived": archived})
+	}
+}
+
 // RenameProject renames a project.
 func (f *FrontendAPI) RenameProject(id, name string) error {
 	f.seedAcquire()
@@ -276,7 +492,11 @@ func (f *FrontendAPI) GetProjectUIState(projectID string) (*ProjectUIStateRespon
 // GetLastActiveProjectID returns the ID of the project active at the last
 // SwitchProject call (persisted in app_state, including No Project); the
 // frontend restores it after an app restart. Empty when nothing was
-// persisted or persistence is unavailable.
+// persisted or persistence is unavailable. An ARCHIVED last-active project
+// returns "" as well (ADR-169 D5, the ADR-030 archived-skip extension): the
+// startup restore must never land in a read-only project, and the frontend's
+// pickStartupRestoreTarget null-answer falls through to its CODE-first
+// default (whose own archived candidates the SwitchProject gate refuses).
 func (f *FrontendAPI) GetLastActiveProjectID() string {
 	f.seedAcquire()
 	if f.projStore == nil {
@@ -287,6 +507,21 @@ func (f *FrontendAPI) GetLastActiveProjectID() string {
 	id, err := f.projStore.LoadAppState(ctx, project.AppStateKeyLastActiveProjectID)
 	if err != nil {
 		f.log().Warn("failed to load last active project id", "error", err)
+		return ""
+	}
+	if id == "" {
+		return ""
+	}
+	p, err := f.projStore.LoadProject(ctx, id)
+	if err != nil {
+		// A failed read is not a negative answer: return the id unchanged —
+		// the frontend resolver tolerates an unknown id and the switch gate
+		// re-checks authoritatively.
+		f.log().Warn("failed to load last active project", "project", id, "error", err)
+		return id
+	}
+	if p != nil && p.Archived {
+		f.log().Info("last active project is archived; skipping startup restore", "project", id)
 		return ""
 	}
 	return id
@@ -390,6 +625,23 @@ func (f *FrontendAPI) SwitchProject(id string) error {
 	}
 	if p == nil {
 		return fmt.Errorf("project not found: %s", id)
+	}
+
+	// Archived projects are read-only (ADR-169 D5): nobody switches INTO
+	// one — the frontend treats the rejected RPC as "switch did not happen"
+	// (the git_not_found pattern below), so an archived last-active restore
+	// or a stale selector click lands on the empty state instead of a
+	// project whose sessions cannot run.
+	if p.Archived {
+		if f.emitEvent != nil {
+			f.emitEvent(EventRuntimeError, map[string]string{
+				"id":         uuid.New().String(),
+				"message":    "This project is archived. Unarchive it from the project list to work in it again.",
+				"error_code": "project_archived",
+			})
+		}
+		f.log().Warn("SwitchProject blocked: project is archived", "project", id)
+		return fmt.Errorf("%w: cannot switch into archived project %q", project.ErrProjectArchived, p.Name)
 	}
 
 	// CODE mode requires git; No Project (CHAT mode) does not. Return an

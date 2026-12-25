@@ -50,14 +50,7 @@ func relaunchApp(targetDir string, log *slog.Logger) error {
 	if exePath == "" {
 		return fmt.Errorf("no executable found in install dir %s", targetDir)
 	}
-	// DETACHED_PROCESS (0x00000008): the child has no console and is not tied
-	// to this process, so it keeps running after the updater exits.
-	const detachedProcess = 0x00000008
-	cmd := exec.CommandContext(context.Background(), exePath)
-	cmd.Stdin = nil
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedProcess}
+	cmd := relaunchCommand(exePath, targetDir)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", exePath, err)
 	}
@@ -68,6 +61,26 @@ func relaunchApp(targetDir string, log *slog.Logger) error {
 	}
 	log.Info("relaunched app", "target", exePath)
 	return nil
+}
+
+// detachedProcess (0x00000008): the child has no console and is not tied to
+// this process, so it keeps running after the updater exits.
+const detachedProcess = 0x00000008
+
+// relaunchCommand builds the command that starts the freshly installed app.
+// Dir is the install root — the working directory a normal launch from the
+// install folder has. The updater itself runs in a neutral working directory
+// (backend sets cmd.Dir at launch because Windows cannot rename a directory
+// that is a live process's working directory), and that directory must not
+// become the new app's working directory.
+func relaunchCommand(exePath, targetDir string) *exec.Cmd {
+	cmd := exec.CommandContext(context.Background(), exePath)
+	cmd.Dir = targetDir
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedProcess}
+	return cmd
 }
 
 // findExecutableIn returns the path to the c0wrk .exe inside dir, or "".

@@ -40,6 +40,23 @@ export async function renameProject(id: string, name: string): Promise<void> {
   }
 }
 
+/**
+ * Archive/unarchive a project (ADR-169 D1). The backend reads the flag's
+ * current value from a fresh row and flips it, so the gesture is a toggle —
+ * the same call unarchives. Errors are logged and re-thrown: callers surface
+ * them visibly (the app-wide runtime_error toast); the worktree release gate
+ * refuses with a plain human-readable message the toast must carry verbatim.
+ */
+export async function archiveProject(id: string): Promise<void> {
+  try {
+    const app = getApp()
+    await app.ArchiveProject(id)
+  } catch (err) {
+    logger.error('Failed to archive project:', err)
+    throw err
+  }
+}
+
 export async function listProjects(): Promise<ProjectInfo[]> {
   try {
     const app = getApp()

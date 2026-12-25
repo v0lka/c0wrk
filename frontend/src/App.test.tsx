@@ -98,11 +98,17 @@ vi.mock('@/components/ToolInstallSplash', async () => {
 vi.mock('@/components/UpdateToast', () => ({ UpdateToast: () => null }))
 vi.mock('@/components/GitConfigRiskToast', () => ({ GitConfigRiskToast: () => null }))
 vi.mock('@/components/ExitConfirmDialog', () => ({ ExitConfirmDialog: () => null }))
+vi.mock('@/components/layout/LegacyArchiveCleanupDialog', () => ({ LegacyArchiveCleanupDialog: () => null }))
 vi.mock('@/components/research/ResearchEventBridge', () => ({ ResearchEventBridge: () => null }))
 
 // --- lifecycle hooks: pure side-effect hosts, stubbed to no-ops ---
 vi.mock('@/hooks/useUpdateChecker', () => ({ useUpdateChecker: () => {} }))
 vi.mock('@/hooks/useExitGuard', () => ({ useExitGuard: () => {} }))
+// The legacy archive cleanup status pull (ADR-170); its own behavior is
+// covered by hooks/useLegacyArchiveCleanup.test.ts. Stubbed here so the App
+// mount does not pull @/api/legacyArchive (→ the wails bridge) into this
+// audio-unlock-only suite.
+vi.mock('@/hooks/useLegacyArchiveCleanup', () => ({ useLegacyArchiveCleanup: () => {} }))
 vi.mock('@/hooks/useGitFocusRefresh', () => ({ useGitFocusRefresh: () => {} }))
 // Mounted at the App root (beside useVectorIndexStatus); its own behavior is
 // covered by hooks/useGitFocusSync.test.tsx. Stubbed here so the App mount

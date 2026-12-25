@@ -16,9 +16,11 @@ import { ToolInstallSplash } from '@/components/ToolInstallSplash'
 import { UpdateToast } from '@/components/UpdateToast'
 import { GitConfigRiskToast } from '@/components/GitConfigRiskToast'
 import { ExitConfirmDialog } from '@/components/ExitConfirmDialog'
+import { LegacyArchiveCleanupDialog } from '@/components/layout/LegacyArchiveCleanupDialog'
 import { ScaleHud } from '@/components/uiScale/ScaleHud'
 import { useUpdateChecker } from '@/hooks/useUpdateChecker'
 import { useExitGuard } from '@/hooks/useExitGuard'
+import { useLegacyArchiveCleanup } from '@/hooks/useLegacyArchiveCleanup'
 import { useOpenSettings } from '@/hooks/useOpenSettings'
 import { useSystemFonts } from '@/hooks/useSystemFonts'
 import { useGitFocusRefresh } from '@/hooks/useGitFocusRefresh'
@@ -150,6 +152,11 @@ function App() {
   // transitions never create an event gap; ExitConfirmDialog (rendered in
   // every phase branch) is a pure view over the store this hook writes.
   useExitGuard()
+  // Legacy archive cleanup status pull (ADR-170): the pure scan on mount +
+  // backend:ready seeds the consent modal's store; the modal itself renders
+  // in the main phase below. Mounted at the root for the same
+  // phase-transition-survival reason as the close guard.
+  useLegacyArchiveCleanup()
   // Native app menu "Settings…" — one root-level subscription like the
   // close guard: the Settings dialog is conditionally rendered per app
   // phase and must not own the event.
@@ -438,6 +445,11 @@ function App() {
         <NativeDialogNotice />
         <UpdateToast />
         <GitConfigRiskToast />
+        {/* The opt-in legacy archive cleanup consent modal (ADR-170): the
+            store is seeded by useLegacyArchiveCleanup (root mount above);
+            rendered only in the main phase — nothing to consent to while
+            the backend is still starting. */}
+        <LegacyArchiveCleanupDialog />
         {/* Research store sync (status + incremental graph updates), mounted
             once here — so ResearchPanel and ResearchWorkspace stay pure views
             and never double-mount the watchdog/full-refresh paths. */}

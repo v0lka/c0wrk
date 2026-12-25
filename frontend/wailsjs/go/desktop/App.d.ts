@@ -27,7 +27,11 @@ export function AppendToGitignore(arg1:string):Promise<void>;
 
 export function ApplyUpdate():Promise<void>;
 
+export function ArchiveProject(arg1:string):Promise<void>;
+
 export function ArchiveSession(arg1:string):Promise<void>;
+
+export function ArchiveSessionWithOptions(arg1:string,arg2:backend.SessionDeleteOptions):Promise<void>;
 
 export function AttachFileContent(arg1:string,arg2:string,arg3:string,arg4:Array<number>):Promise<Array<session.AttachmentInfo>>;
 
@@ -208,6 +212,8 @@ export function GetKimiModelPreset():Promise<backend.KimiModelPresetResponse>;
 export function GetLastActiveProjectID():Promise<string>;
 
 export function GetLastUpdateCheck():Promise<backend.UpdateInfo>;
+
+export function GetLegacyArchiveMigrationStatus():Promise<backend.LegacyArchiveMigrationStatus>;
 
 export function GetLogLevel():Promise<string>;
 
@@ -420,6 +426,8 @@ export function ResumeTask(arg1:string,arg2:string,arg3:string):Promise<void>;
 export function RevealInFileManager(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function RunBackgroundUpdateCheck():Promise<void>;
+
+export function RunLegacyArchiveMigration():Promise<backend.LegacyArchiveMigrationResult>;
 
 export function RunPaperLiterature(arg1:string,arg2:string):Promise<backend.PaperLiteratureDTO>;
 

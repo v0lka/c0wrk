@@ -661,6 +661,131 @@ func (f *FrontendAPI) prepareManagedTreeDeletion(ctx context.Context, id string,
 	return rowGoneProjectID, nil
 }
 
+// prepareManagedTreeArchive runs the managed part of session ARCHIVAL before
+// any session state is removed (ADR-169 D2): archiving releases the tree with
+// the same pre-flight shape as deletion — decide the block first (a blocked
+// archive leaves session, tree, and branch fully intact and retryable), then
+// join the running task and stop the terminal, then run the
+// [count live owners → flip the row archived → release] protocol inside the
+// adoption↔deletion critical section. The archived flag is the owner-claim
+// drop: the flip lands inside the critical section so a concurrent co-owner's
+// count always observes it — on the shared path the flip alone (tree stays
+// for the remaining live owners, no blocking decision exists); on the
+// last-owner path only AFTER a successful release, so a blocked release
+// leaves the row live and the archive retryable through
+// ArchiveSessionWithOptions. Returns whether the tree was released (the
+// caller then runs the released-tree vector cleanup). No-op for CHAT/local
+// sessions and missing rows; a store read failure is tolerated like the
+// deletion path (over-blocking never happens — the release still rechecks).
+// See specs/domains/session-worktrees.md (§ Release).
+func (f *FrontendAPI) prepareManagedTreeArchive(ctx context.Context, info *session.SessionInfo, opts SessionDeleteOptions) (released bool, repoRoot string, err error) {
+	f.seedAcquire()
+	if f.store == nil || info == nil || info.WorkspaceBinding == nil || info.WorkspaceBinding.Kind != session.WorkspaceManagedWorktree {
+		return false, "", nil
+	}
+	binding := info.WorkspaceBinding
+
+	// The caller passes a never-deadlined context; bound the git work (and
+	// the store reads) with the provisioning budget like the deletion path.
+	ctx, cancel := context.WithTimeout(ctx, managedProvisionTimeout)
+	defer cancel()
+
+	// 0. Decide the block FIRST, touching nothing: an unconfirmed first call
+	// must not kill the in-flight run. Shared trees (live co-owners) remove
+	// nothing, so no confirmation is asked and the probe is skipped; on a
+	// count failure the probe still runs — a wedged store can only
+	// over-block, never under-block.
+	coOwnerShared := false
+	if sharers, cerr := f.store.CountManagedWorktreeSessions(ctx, binding.WorktreeName, info.ID); cerr != nil {
+		f.log().Warn("failed to count shared-tree co-owners before the archive probe; probing anyway",
+			"session_id", info.ID, "worktree", binding.WorktreeName, "error", cerr)
+	} else {
+		coOwnerShared = sharers > 0
+	}
+	if !coOwnerShared {
+		repoRoot, err := f.resolveProjectRoot(ctx, info.ProjectID)
+		if err != nil {
+			return false, "", fmt.Errorf("cannot resolve project root to release session worktree: %w", err)
+		}
+		if blockErr := f.probeSessionTreeDeletionBlock(ctx, repoRoot, binding, opts); blockErr != nil {
+			return false, "", blockErr
+		}
+	}
+
+	// 1. Join the running task first (its final writes are visible to the
+	// release's own recheck), 2. stop the terminal (its shell's cwd lives
+	// inside the tree).
+	if mgr := f.app.Manager(); mgr != nil {
+		if status, serr := mgr.GetSessionRuntimeStatus(info.ID); serr == nil && status.Active {
+			if cerr := mgr.CancelTask(info.ID); cerr != nil {
+				f.log().Warn("failed to cancel running task before session archive", "session_id", info.ID, "error", cerr)
+			}
+		}
+	}
+	f.stopSessionTerminal(info.ID)
+
+	// 3. The [count live owners → flip → release] protocol inside the
+	// critical section shared with adoption and deletion: a concurrent
+	// co-owner archive either commits its flip first (counted — release
+	// skipped) or flips after this row and releases itself; of two
+	// simultaneous archives of the last two live owners the second always
+	// observes the first's flip and releases.
+	f.managedTreeMu.Lock()
+	released, repoRoot, releaseErr := f.archiveOwnerAndReleaseTreeLocked(ctx, info, opts)
+	f.managedTreeMu.Unlock()
+	if releaseErr != nil {
+		return false, "", releaseErr
+	}
+	return released, repoRoot, nil
+}
+
+// archiveOwnerAndReleaseTreeLocked flips the archiving session's row to
+// archived and releases the tree only when no OTHER live row still binds it.
+// With live co-owners remaining, the flip alone drops this row's claim: the
+// tree and its uncommitted work stay for the remaining sessions and the
+// dirty/locked confirmations are never reached. With the archiving row the
+// last live owner, the release runs FIRST (its primitives recheck dirtiness
+// and lock state at removal time) and the flip lands only on success — a
+// blocked release returns the typed error with the row still live, so the
+// archive is retryable with the consent options and nothing was touched that
+// a retry cannot redo. A count failure blocks the archive (retryable).
+// Caller must hold managedTreeMu.
+func (f *FrontendAPI) archiveOwnerAndReleaseTreeLocked(ctx context.Context, info *session.SessionInfo, opts SessionDeleteOptions) (released bool, repoRoot string, err error) {
+	binding := info.WorkspaceBinding
+	sharers, err := f.store.CountManagedWorktreeSessions(ctx, binding.WorktreeName, info.ID)
+	if err != nil {
+		return false, "", fmt.Errorf("count sessions sharing worktree %q: %w", binding.WorktreeName, err)
+	}
+	if sharers > 0 {
+		f.log().Debug("skipping managed tree release on archive: other live sessions still share it",
+			"session_id", info.ID, "worktree", binding.WorktreeName, "other_sessions", sharers)
+		if err := f.store.ArchiveSession(ctx, info.ID, true); err != nil {
+			return false, "", fmt.Errorf("archive session %s (dropping its claim on worktree %q): %w", info.ID, binding.WorktreeName, err)
+		}
+		return false, "", nil
+	}
+	// The removal primitives recheck dirtiness and lock state themselves, at
+	// removal time.
+	repoRoot, err = f.resolveProjectRoot(ctx, info.ProjectID)
+	if err != nil {
+		return false, "", fmt.Errorf("cannot resolve project root to release session worktree: %w", err)
+	}
+	if err := f.releaseSessionTree(ctx, repoRoot, binding, opts); err != nil {
+		return false, "", err
+	}
+	// The tree is released; the flip lands now — after the release, so a
+	// blocked release above never leaves an archived row that still holds a
+	// claim it cannot exercise.
+	if err := f.store.ArchiveSession(ctx, info.ID, true); err != nil {
+		// Degraded, not broken: the tree is gone and the row stays live; the
+		// row's own restore re-creates the tree from the pinned branch with
+		// the data-loss warning. Surface it — the caller's own idempotent
+		// flip is the safety net.
+		return true, "", fmt.Errorf("persist archived flag of session %s after tree release: %w", info.ID, err)
+	}
+	return true, repoRoot, nil
+}
+
 // cleanupReleasedTreeVectorData runs a released managed tree's vector-index
 // cleanup (manager release, shared-store overlay + ownership marker, legacy
 // per-tree storage) unless the tree was RESURRECTED first: both callers of

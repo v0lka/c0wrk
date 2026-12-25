@@ -66,7 +66,7 @@ describe('isSessionInfo (declared-string identity fields)', () => {
 })
 
 describe('isProjectInfo (selectTitleScope / ProjectSelector render)', () => {
-  const base = { id: 'p1', name: 'Project', workspace_path: '/tmp/ws' }
+  const base = { id: 'p1', name: 'Project', workspace_path: '/tmp/ws', archived: false }
 
   it('accepts a canonical payload', () => {
     expect(isProjectInfo(base)).toBe(true)
@@ -79,6 +79,19 @@ describe('isProjectInfo (selectTitleScope / ProjectSelector render)', () => {
   it('rejects non-string id / workspace_path', () => {
     expect(isProjectInfo({ ...base, id: 1 })).toBe(false)
     expect(isProjectInfo({ ...base, workspace_path: null })).toBe(false)
+  })
+
+  it('rejects a missing or non-boolean archived (every consumer decides read-only-ness from the flag)', () => {
+    // ADR-169 D1: the flag gates the ARCHIVED section, the read-only
+    // banner and the switch-target resolution — a payload from an older
+    // backend binary predating the column must fail CLOSED instead of
+    // silently rendering an archived project as live.
+    const missing = { ...base } as Record<string, unknown>
+    delete missing.archived
+    expect(isProjectInfo(missing)).toBe(false)
+    expect(isProjectInfo({ ...base, archived: 'no' })).toBe(false)
+    expect(isProjectInfo({ ...base, archived: 1 })).toBe(false)
+    expect(isProjectInfo({ ...base, archived: null })).toBe(false)
   })
 })
 

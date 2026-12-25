@@ -19,11 +19,11 @@ git RPC, the worktree listing and deletion RPCs, and the pinned-branch refusal) 
 
 - `core/workspace/worktrees.go` — the safe git-worktree primitive service: `ListWorktrees` (strict porcelain parsing, main/managed/external classification), `AddWorktree`/`RecreateWorktree`/`RemoveWorktree`/`PruneWorktrees` with per-repo serialization, branch-occupancy validation, structural path validation and the explicit failure taxonomy; installs the `/.worktrees/` exclusion into the common dir's `info/exclude`
 - `backend/worktrees/owner.go` — `Owner`: the backend ownership coordinator (`ProvisionNewBranch`/`ProvisionBranch`/`Recreate`/`Release`/`List`/`Inspect`); every path constructed/validated through centralized config helpers; existing identities resolve independently of the creation root, managed-only mutation, release never deletes branches
-- `backend/frontend_api_worktrees.go` — the Git lifecycle owner driving the coordinator from the session flows: `bindSessionWorkspace` (ADR-091's send-time binding — freshness/re-bind guards → provision-or-adopt dispatch → atomic fresh-window persist → terminal stop → eviction, compensated on runtime/DB failure), the `WorkspaceEnsurer` installed on the session manager (restore validation + recreation warning), `forkManagedSession` (new tree at source committed HEAD), and the deletion protocol (`DeleteSessionWithOptions`, `SessionDeleteBlockedError`), plus the tree-data resurrection guard (`cleanupReleasedTreeVectorData`, ADR-104 stage 5 — guards both the session-release and `DeleteWorktree` paths)
+- `backend/frontend_api_worktrees.go` — the Git lifecycle owner driving the coordinator from the session flows: `bindSessionWorkspace` (ADR-091's send-time binding — freshness/re-bind guards → provision-or-adopt dispatch → atomic fresh-window persist → terminal stop → eviction, compensated on runtime/DB failure), the `WorkspaceEnsurer` installed on the session manager (restore validation + recreation warning), `forkManagedSession` (new tree at source committed HEAD), the deletion protocol (`DeleteSessionWithOptions`, `SessionDeleteBlockedError`) and the archive protocol (`ArchiveSessionWithOptions`, ADR-169 D2: same pre-flight, the archived flag as the owner-claim drop inside the critical section), plus the tree-data resurrection guard (`cleanupReleasedTreeVectorData`, ADR-104 stage 5 — guards the session-release, session-archive and `DeleteWorktree` paths)
 - `core/pathsegments.go` — `WorktreesRelativePath` (the shared `.worktrees` segment constant)
 - `backend/session/workspace_binding.go` — `WorkspaceKind`, `WorkspaceBinding`, `WorkspaceEnsurer`, `NormalizeWorkspaceBinding`, `SessionDraft`/`NewSessionDraft`, context DTOs (`ProjectContext`, `GitPanelTarget`, `SessionContexts`)
 - `backend/session/workspace_context.go` — `ResolveSessionContexts` (execution workspace vs Git-panel target)
-- `backend/session/persistence_binding.go` — `sessions.workspace_binding` migration, the shared-tree index migration (UNIQUE → plain `idx_session_managed_workspace`) and `CountManagedWorktreeSessions` (the release refcount), binding encode/decode, shared binding columns for list/load queries
+- `backend/session/persistence_binding.go` — `sessions.workspace_binding` migration, the shared-tree index migration (UNIQUE → plain `idx_session_managed_workspace`) and `CountManagedWorktreeSessions` (the release refcount — LIVE rows only, archived rows excluded per ADR-169 D2), binding encode/decode, shared binding columns for list/load queries
 - `backend/session/persistence.go` — binding-aware `SaveSession`/`LoadSession`/`ListSessions*`; immutable-identity upsert
 - `backend/session/persistence_fork.go` — `ForkSessionWithBinding` (managed fork requires a new tree + derived branch)
 - `backend/session/manager.go` — `CreateSessionFromDraft` (commit a prepared workspace), `SetWorkspaceEnsurer` + the restore-time ensure inside `getOrRestoreSession`'s single-flight, `HasSession` (non-restoring existence), binding-aware lazy restore and `WorkspacePathFor`
@@ -235,7 +235,10 @@ discriminator, so the warning renders as a chat row and persists across
 reloads) stating that uncommitted changes that existed only in the missing
 tree could not be recovered. Identity lookup
 never invents a path, and a managed restore never falls back to the project
-checkout (no ensurer configured ⇒ fail closed). Once restored, the session's
+checkout (no ensurer configured ⇒ fail closed). Unarchive rides this exact
+mechanism (ADR-169 D2): archive released the tree (the branch kept), and the
+unarchived session's next open recreates the tree from the pinned branch with
+the same data-loss warning. Once restored, the session's
 search tools route through the executor context to its own tree's manager —
 created on demand by the per-root registry
 ([Vector Index routing](workspace.md#vector-index), [ADR-081](../decisions/081-vector-per-root-registry.md)) — so a
@@ -254,7 +257,8 @@ deleting session's own store row on the shared path — step 3), in this order:
 3. count the tree's remaining owners
    (`CountManagedWorktreeSessions`, excluding the deleting session) and
    remove the deleting session's OWN row when others remain: while any other
-   row — live or archived — still binds the tree, the release is SKIPPED
+   LIVE row still binds the tree (an archived row holds no claim —
+   ADR-169 D2), the release is SKIPPED
    (the tree and its uncommitted work stay for the remaining sessions, so
    the confirmations below are never reached) and the deleting session's row
    is removed right there — a concurrent co-owner deletion must observe it
@@ -282,7 +286,7 @@ rolls itself back (see Creation), and of two simultaneous co-owner
 deletions the second always observes the first's row gone and releases.
 
 The blocked refusal is a user-facing decision point, not a dead end: the
-frontend parks it (`useSessionActions.blockedDelete` — the refused session
+frontend parks it (`useSessionActions.blockedAction` — the refused session
 first, then every group member still pending; a group keeps its branch-name
 label) and `SessionDeleteBlockedDialog` — mounted on both session-list
 surfaces (`SessionList`, `SessionSelector`) — names the parked session(s),
@@ -293,8 +297,11 @@ reason, and offers both consents as explicit checkboxes
 refusal named. Confirm retries the whole parked set through
 `DeleteSessionWithOptions` carrying exactly the ticked flags — a renewed
 refusal refreshes the park in place (new reason/option, remaining ids), any
-other failure surfaces inline while the set stays parked and retryable, and
-cancel/dismiss releases the park deleting nothing.
+other failure surfaces inline while the remaining set stays parked and
+retryable (shrunk to the failed member and the rest — succeeded members
+leave the park, so a retry never re-issues the RPC for a member that
+already succeeded: the archive retry is a toggle, and re-issuing it would
+silently un-archive), and cancel/dismiss releases the park deleting nothing.
 
 A tree that is no longer linked is already gone (nothing to do); a tree
 classified non-managed (main/external/foreign) is NEVER removed. Deletion
@@ -302,9 +309,34 @@ never resurrects: `Manager.DeleteSession` operates only on in-memory sessions
 (the RPC gates on `Manager.HasSession`), so no restore can re-provision a
 tree the pre-flight just released; store-only sessions release their tree via
 the same pre-flight and finish through the store-only fallback. The branch is
-never deleted (primitive-level invariant). Archiving a session retains its
-tree and branch untouched. This release protocol is triggered by SESSION
-deletion only; the Git panel's `DeleteWorktree`
+never deleted (primitive-level invariant).
+
+**Archive releases too (ADR-169 D2).** `FrontendAPI.ArchiveSession`/
+`ArchiveSessionWithOptions` run the same pre-flight for the ARCHIVE gesture:
+decide the block first (a dirty tree without `confirm_uncommitted_loss`, a
+locked tree without `unlock_locked_tree` → `*SessionDeleteBlockedError`,
+session/tree/branch fully intact and retryable — the retry carries the
+consents through `ArchiveSessionWithOptions`), then join the running task,
+stop the terminal, and run the [count LIVE owners → flip the row archived →
+release] protocol inside the same `managedTreeMu` critical section. The
+archived flag IS the owner-claim drop: on the shared path (other live rows
+remain) the flip alone lands — the tree and its uncommitted work stay for
+the remaining sessions, and no blocking decision is ever reached; on the
+last-live-owner path the release runs first and the flip lands only on
+success, so a blocked release leaves the row live and the archive
+retryable. Two simultaneous archives of the last two live owners net one
+release: the second's count observes the first's flip. Unarchive is the
+flag flip — the session's next open re-creates the tree from the pinned
+branch through the [restore](#restore) mechanism, with its data-loss
+warning intact. The released tree's vector data is cleaned through the same
+resurrection-guarded path as deletion
+(`cleanupReleasedTreeVectorData`). This release protocol is triggered by
+SESSION deletion, session archive, and the legacy archive cleanup — the
+opt-in consent sweep (ADR-170) that releases the tree of a pre-ADR-169
+archived row once no live owner binds it (same critical section, same
+re-count; see
+[session-lifecycle.md](session-lifecycle.md) § Legacy Archive Migration). The
+Git panel's `DeleteWorktree`
 ([Git-panel focus model](#git-panel-focus-model)) is a separate, explicit
 worktree-removal path that may delete any linked tree — including a managed
 one with bound sessions — on direct user confirmation.
@@ -579,15 +611,17 @@ root follows the active session" protocol, [ADR-099](../decisions/099-research-r
   `WHERE` identity comparison).
 - A managed tree may be bound by SEVERAL sessions (ADR-082 shared trees);
   `idx_session_managed_workspace` is a plain lookup index, and the tree is
-  released only when its last bound row is deleted
+  released only when its last LIVE bound row is deleted or archived
   (`CountManagedWorktreeSessions`) — and exactly then: the deletion protocol
   [count co-owners → own-row removal → release] runs inside the shared
   critical section, so simultaneous deletions of the last two owners release
   exactly once instead of both skipping and orphaning the tree. The count is
-  archived rows included, and NOT scoped by project: tree names are
-  UUID-derived and globally unique, so a repository registered as several
-  projects binds the same tree across those project rows, and every binding
-  must hold it open.
+  archived rows excluded (ADR-169 D2: an archived row holds no tree claim —
+  the last live owner's archive releases the tree; the archived row
+  unarchives through the pinned-branch restore) and NOT scoped by project:
+  tree names are UUID-derived and globally unique, so a repository
+  registered as several projects binds the same tree across those project
+  rows, and every live binding must hold it open.
 - A committed binding always names a tree that existed at commit time: the
   adoption's [persist binding → re-validate tree] and the release's
   [count co-owners → remove tree] pairs share one critical section
@@ -741,7 +775,7 @@ CHAT workspaces remain `~/.c0wrk/projects/__no_project__/<id>/workspace`.
 
 ## Extension Points
 
-- Frontend UI for the managed lifecycle: the send-time branch selection is landed — the chat toolbar's workspace selector (`SessionWorkspaceSelector`) offers `local` and `branch…` while the active session is FRESH, and the BranchPicker's pick mode records a picked existing branch, a drafted new branch (+ start point), or a picked remote-tracking branch (create-branch request from the remote ref) into `sessionWorkspaceStore`; provisioning runs at the session's FIRST send via `SendMessage`'s `workspace` argument with no in-place checkout (ADR-091), and the blocked-deletion refusal has its confirmation surface — `SessionDeleteBlockedDialog` on both session-list surfaces retrying through `DeleteSessionWithOptions` (see [Release](#release-deletion)). Remaining consumer work: rendering of the `service` (`phase: "orchestration"`) recreation warning (the chat row rendering itself is live; a dedicated visual treatment may follow). The RPC protocol is complete.
+- Frontend UI for the managed lifecycle: the send-time branch selection is landed — the chat toolbar's workspace selector (`SessionWorkspaceSelector`) offers `local` and `branch…` while the active session is FRESH, and the BranchPicker's pick mode records a picked existing branch, a drafted new branch (+ start point), or a picked remote-tracking branch (create-branch request from the remote ref) into `sessionWorkspaceStore`; provisioning runs at the session's FIRST send via `SendMessage`'s `workspace` argument with no in-place checkout (ADR-091), and the blocked-deletion refusal has its confirmation surface — `SessionDeleteBlockedDialog` on both session-list surfaces retrying through `DeleteSessionWithOptions` (see [Release](#release-deletion)); the blocked-ARCHIVE refusal returns the same typed error and lands on the SAME kind-aware surface — the parked state's `kind` picks the dialog copy and the retry RPC (`ArchiveSessionWithOptions`, ADR-169 D2). Remaining consumer work: rendering of the `service` (`phase: "orchestration"`) recreation warning (the chat row rendering itself is live; a dedicated visual treatment may follow). The RPC protocol is complete.
 - Git panel: the focus model is landed — `SetGitPanelFocus`/
   `GetGitPanelFocus`/`ListProjectWorktrees` with the worktree switcher
   (BranchPicker + BranchDropdown) and the

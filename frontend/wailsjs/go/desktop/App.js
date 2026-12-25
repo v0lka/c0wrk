@@ -34,8 +34,16 @@ export function ApplyUpdate() {
   return window['go']['desktop']['App']['ApplyUpdate']();
 }
 
+export function ArchiveProject(arg1) {
+  return window['go']['desktop']['App']['ArchiveProject'](arg1);
+}
+
 export function ArchiveSession(arg1) {
   return window['go']['desktop']['App']['ArchiveSession'](arg1);
+}
+
+export function ArchiveSessionWithOptions(arg1, arg2) {
+  return window['go']['desktop']['App']['ArchiveSessionWithOptions'](arg1, arg2);
 }
 
 export function AttachFileContent(arg1, arg2, arg3, arg4) {
@@ -396,6 +404,10 @@ export function GetLastActiveProjectID() {
 
 export function GetLastUpdateCheck() {
   return window['go']['desktop']['App']['GetLastUpdateCheck']();
+}
+
+export function GetLegacyArchiveMigrationStatus() {
+  return window['go']['desktop']['App']['GetLegacyArchiveMigrationStatus']();
 }
 
 export function GetLogLevel() {
@@ -820,6 +832,10 @@ export function RevealInFileManager(arg1, arg2, arg3) {
 
 export function RunBackgroundUpdateCheck() {
   return window['go']['desktop']['App']['RunBackgroundUpdateCheck']();
+}
+
+export function RunLegacyArchiveMigration() {
+  return window['go']['desktop']['App']['RunLegacyArchiveMigration']();
 }
 
 export function RunPaperLiterature(arg1, arg2) {
