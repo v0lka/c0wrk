@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/providerauth"
@@ -432,5 +433,53 @@ func TestUpdateLLMConfig_CascadeRollbackRepersistsRestoredConfig(t *testing.T) {
 	f.configMu.Unlock()
 	if !memOK || memModel != "chatgpt/gpt-5.5" {
 		t.Errorf("memory after rollback diverges from disk: work present %t, default_model %q", memOK, memModel)
+	}
+}
+
+// TestProviderAuthStates_RemoveIfIdleLockOrder pins removeIfIdle's lock
+// order: the state mutex is taken FIRST and held across the registry delete
+// (st.mu → s.mu, the order every ownership re-check under st.mu already
+// uses), so it cannot deadlock against an ownership site that holds st.mu
+// while reaching owns() → lookup() → s.mu. With the inverted
+// (registry-first) order the pair below forms the circular wait —
+// removeIfIdle parked on st.mu while holding s.mu, the ownership re-check
+// parked on s.mu — that hung every later registry access until restart.
+// The bounded watchdog detects the hang; a race run cannot (a deadlock is
+// not a race report).
+func TestProviderAuthStates_RemoveIfIdleLockOrder(t *testing.T) {
+	s := &providerAuthStates{}
+	st := s.ensure("x")
+
+	// The ownership site: hold the state lock across the re-check, exactly
+	// as startProviderSignIn's owned() guard and the restore's stillOwned()
+	// closures do.
+	st.mu.Lock()
+	ownedDone := make(chan bool, 1)
+	go func() {
+		ownedDone <- s.owns("x", st)
+		st.mu.Unlock()
+	}()
+
+	// The vanished-instance withdraw racing it.
+	idleDone := make(chan bool, 1)
+	go func() {
+		idleDone <- s.removeIfIdle("x", st)
+	}()
+
+	select {
+	case <-ownedDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ownership re-check deadlocked against removeIfIdle (registry mutex held while waiting for the state mutex)")
+	}
+	select {
+	case removed := <-idleDone:
+		if !removed {
+			t.Fatal("removeIfIdle refused the idle state it was holding the state lock across")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("removeIfIdle deadlocked against the state lock holder's ownership re-check")
+	}
+	if _, ok := s.lookup("x"); ok {
+		t.Error("the idle state survived removeIfIdle")
 	}
 }

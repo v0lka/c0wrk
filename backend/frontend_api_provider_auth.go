@@ -133,26 +133,32 @@ func (s *providerAuthStates) remove(name string) {
 
 // removeIfIdle drops the named state from the registry only while it still
 // resolves to st and st is idle — no manager, no restore, no in-flight
-// flow, no region rebind. Holding the registry lock across the emptiness
-// re-check and the delete closes the check-then-act window a lookup+remove
-// pair would leave: a sign-in start that slipped in between either sets
-// inFlight before the re-check reads it (the delete is refused) or finds
-// its state deleted from under it (its owned() start guard refuses). The
-// auth RPCs' vanished-instance re-check uses this so the withdraw can only
-// ever take the empty shell ensure() just created — a state that is live
-// belongs to dropVanished's teardown (flowEpoch bump, cancel-and-join,
-// remove), and an unconditional remove would orphan exactly what that
-// cascade exists to conclude.
+// flow, no region rebind. Holding the state lock across the emptiness
+// check and the registry delete closes the check-then-act window a
+// lookup+remove pair would leave: a sign-in start that slipped in between
+// either sets inFlight before the check reads it (the delete is refused)
+// or finds its state deleted from under it (its owned() start guard
+// refuses). The state lock is taken FIRST and held across the registry
+// delete — the st.mu → s.mu order every ownership re-check under st.mu
+// already uses (startProviderSignIn's owned(), the restore's stillOwned()
+// closures reaching owns() → lookup()) — so the registry mutex is never
+// held while waiting for a state mutex and the two critical sections can
+// never form the circular wait an s.mu → st.mu acquisition would invite.
+// The auth RPCs' vanished-instance re-check uses this so the withdraw can
+// only ever take the empty shell ensure() just created — a state that is
+// live belongs to dropVanished's teardown (flowEpoch bump,
+// cancel-and-join, remove), and an unconditional remove would orphan
+// exactly what that cascade exists to conclude.
 func (s *providerAuthStates) removeIfIdle(name string, st *providerAuthState) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.states[name] != st {
+	st.mu.Lock()
+	if st.manager != nil || st.restoring || st.inFlight || st.rebinding {
+		st.mu.Unlock()
 		return false
 	}
-	st.mu.Lock()
-	idle := st.manager == nil && !st.restoring && !st.inFlight && !st.rebinding
-	st.mu.Unlock()
-	if !idle {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer st.mu.Unlock()
+	if s.states[name] != st {
 		return false
 	}
 	delete(s.states, name)
