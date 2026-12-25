@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isAgentMetricsData, isMCPServersActivatedData, normalizeAgentMetricsData, isTaskCompleteData, isCompactionFinishedData, isPlanStepCompleteData, isPlanStepPausedData, isSubAgentPausedData, isSubAgentCompleteData, isGitConfigRiskData, isE2SStateData, isE2SSigma, isTaskFailedResumableData, isSessionTokensData, isMessageReceivedData, isOpenSettingsData, subscriptionAuthEventTargets } from './events'
+import { isAgentMetricsData, isMCPServersActivatedData, normalizeAgentMetricsData, isTaskCompleteData, isCompactionFinishedData, isPlanStepCompleteData, isPlanStepPausedData, isSubAgentPausedData, isSubAgentCompleteData, isGitConfigRiskData, isE2SStateData, isE2SSigma, isTaskFailedResumableData, isSessionTokensData, isMessageReceivedData, isOpenSettingsData, subscriptionAuthEventTargets, isSubscriptionAuthEventData } from './events'
 
 describe('isTaskFailedResumableData', () => {
     it('accepts a payload without auto_retry_at (timer not armed)', () => {
@@ -720,5 +720,40 @@ describe('subscriptionAuthEventTargets', () => {
     it('matches every consumer when the payload carries no instance (pre-multi-instance builds)', () => {
         expect(subscriptionAuthEventTargets({ state: 'pending' }, 'work')).toBe(true)
         expect(subscriptionAuthEventTargets({ state: 'pending' }, 'other')).toBe(true)
+    })
+})
+
+describe('isSubscriptionAuthEventData', () => {
+    it('accepts every state and the optional identity fields', () => {
+        for (const state of ['pending', 'success', 'error', 'cancelled'] as const) {
+            expect(isSubscriptionAuthEventData({ state })).toBe(true)
+        }
+        expect(isSubscriptionAuthEventData({
+            state: 'success',
+            instance: 'work',
+            auth_url: 'https://auth.example/abc',
+            email: 'dev@example.com',
+            account_id: 'acc-1',
+            expires_at: '2026-12-25T00:00:00Z',
+        })).toBe(true)
+    })
+
+    it('accepts a payload without instance (pre-multi-instance builds) and rejects a non-string one', () => {
+        // The Go emitters serialize `instance` unconditionally, so the
+        // fieldless shape is the legacy-build contract the guard must keep
+        // matching; a mistyped value must fail the guard instead of
+        // reaching the per-instance filters.
+        expect(isSubscriptionAuthEventData({ state: 'pending' })).toBe(true)
+        expect(isSubscriptionAuthEventData({ state: 'pending', instance: 42 })).toBe(false)
+        expect(isSubscriptionAuthEventData({ state: 'pending', instance: null })).toBe(false)
+    })
+
+    it('rejects unknown states, mistyped optional fields and non-object payloads', () => {
+        expect(isSubscriptionAuthEventData({ state: 'started' })).toBe(false)
+        expect(isSubscriptionAuthEventData({ state: 7 })).toBe(false)
+        expect(isSubscriptionAuthEventData({ state: 'success', email: 42 })).toBe(false)
+        expect(isSubscriptionAuthEventData({ state: 'success', error: null })).toBe(false)
+        expect(isSubscriptionAuthEventData(null)).toBe(false)
+        expect(isSubscriptionAuthEventData('success')).toBe(false)
     })
 })

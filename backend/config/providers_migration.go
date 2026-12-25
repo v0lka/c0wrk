@@ -252,18 +252,18 @@ func providerAuthShapeError(section string, node *yaml.Node) error {
 
 // ambiguousLegacyProviderError reports the load-stopping error for a
 // provider section that carries singleton fields the singleton shape does
-// not fully cover (an unknown top-level key, unknown keys inside the
-// auth record, or a merge key — merges do not resolve into the section's
-// map decode): decoding it as the map form cannot work, and the YAML
-// error that would surface instead names neither the section nor the
-// offending key — before ADR-169 the non-strict decode silently ignored
-// such fields, so a migrated config file is the likeliest source. nil when
-// the section carries no singleton fields and every unknown key holds a
-// mapping (a pure map-form section — the decode proceeds and validate()
-// owns its errors); an unknown key holding a scalar or sequence is
-// diagnosed regardless, since no legal map-form entry can hold a
-// non-mapping value and the decode error would name neither the section
-// nor the key.
+// not fully cover (an unknown top-level key or unknown keys inside the
+// auth record), or a merge key whose anchor cannot produce instance
+// records (mergeProducesInstanceRecords): decoding it as the map form
+// cannot work, and the YAML error that would surface instead names neither
+// the section nor the offending key — before ADR-169 the non-strict decode
+// silently ignored such fields, so a migrated config file is the likeliest
+// source. nil when the section carries no singleton fields and every
+// unknown key holds a mapping (a pure map-form section — the decode
+// proceeds and validate() owns its errors); an unknown key holding a
+// scalar or sequence is diagnosed regardless, since no legal map-form
+// entry can hold a non-mapping value and the decode error would name
+// neither the section nor the key.
 func ambiguousLegacyProviderError(section string, node *yaml.Node) error {
 	node = unwrapAliasNode(node)
 	if node == nil || node.Kind != yaml.MappingNode {
@@ -290,12 +290,17 @@ func ambiguousLegacyProviderError(section string, node *yaml.Node) error {
 				hasSingleton = true
 			}
 		case keyNode.Value == "<<":
-			// Merge keys do not resolve into the provider sections' map
-			// decode — every merged key would surface as an instance
-			// literally named "<<" instead of the anchored record.
-			return fmt.Errorf(
-				"llm.%s carries a YAML merge key (<<); merge keys are not supported in the provider sections — inline the anchored record under llm.%s.<name>",
-				section, section)
+			// yaml.v3 resolves a section-level merge whose anchor holds
+			// instance records into the section's map decode exactly like
+			// its inlined twin, so that shape decodes and the loop moves on;
+			// only an anchor that cannot produce instance records is
+			// unrepresentable — its merged keys would land as scalar garbage
+			// the decode rejects naming neither the section nor the key.
+			if !mergeProducesInstanceRecords(valueNode) {
+				return fmt.Errorf(
+					"llm.%s carries a YAML merge key (<<) whose value is not a map of instance records — write the instances as llm.%s.<name>: records, one mapping per instance (a merge inside an instance record itself is fine)",
+					section, section)
+			}
 		default:
 			if valueNode.Kind != yaml.MappingNode {
 				strayScalar = append(strayScalar, keyNode.Value)
@@ -311,6 +316,16 @@ func ambiguousLegacyProviderError(section string, node *yaml.Node) error {
 			"llm.%s carries unknown %s %s whose values cannot be map-form instance records; write instances as llm.%s.<name>: records, one mapping per instance",
 			section, keyWord(len(strayScalar)), quotedNameList(strayScalar), section)
 	}
+	if len(unknownTop) > 0 && len(unknownAuth) > 0 {
+		// Both halves violated at once: name BOTH key sets in one error, so
+		// the operator fixes the section in one pass instead of discovering
+		// the auth-half violation only after the top-level one is repaired.
+		return fmt.Errorf(
+			"llm.%s carries unknown %s %s alongside singleton fields, and llm.%s.auth carries unknown %s %s; write instances as llm.%s.<name>: records, one mapping per instance; %s",
+			section, keyWord(len(unknownTop)), quotedNameList(unknownTop),
+			section, keyWord(len(unknownAuth)), quotedNameList(unknownAuth),
+			section, singletonAuthFieldsNote(section))
+	}
 	if len(unknownTop) > 0 {
 		return fmt.Errorf(
 			"llm.%s carries unknown %s %s alongside singleton fields; write instances as llm.%s.<name>: records, one mapping per instance",
@@ -322,6 +337,52 @@ func ambiguousLegacyProviderError(section string, node *yaml.Node) error {
 			section, keyWord(len(unknownAuth)), quotedNameList(unknownAuth), singletonAuthFieldsNote(section))
 	}
 	return nil
+}
+
+// mergeProducesInstanceRecords reports whether the merge key's value node
+// contributes only mappings whose own values are all mappings — the shape
+// yaml.v3 resolves into the provider section's map decode as instance
+// records. Accepted: a literal mapping, an alias to a mapping, and a
+// literal sequence of such entries (yaml.v3's merge rules merge the
+// entries one by one). Rejected: a scalar anchor, an alias to a sequence
+// (yaml.v3's merge accepts an alias only to a mapping), a sequence with a
+// non-mapping entry, and any accepted mapping carrying a scalar or
+// sequence value — every rejected shape merges keys the instance-record
+// decode refuses, so the caller load-stops with the diagnosis naming the
+// section and the merge key instead.
+func mergeProducesInstanceRecords(node *yaml.Node) bool {
+	var mappings []*yaml.Node
+	switch {
+	case node == nil:
+		return false
+	case node.Kind == yaml.AliasNode:
+		target := unwrapAliasNode(node)
+		if target == nil || target.Kind != yaml.MappingNode {
+			return false
+		}
+		mappings = []*yaml.Node{target}
+	case node.Kind == yaml.SequenceNode:
+		mappings = make([]*yaml.Node, 0, len(node.Content))
+		for _, entry := range node.Content {
+			entry = unwrapAliasNode(entry)
+			if entry == nil || entry.Kind != yaml.MappingNode {
+				return false
+			}
+			mappings = append(mappings, entry)
+		}
+	case node.Kind == yaml.MappingNode:
+		mappings = []*yaml.Node{node}
+	default:
+		return false
+	}
+	for _, m := range mappings {
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if unwrapAliasNode(m.Content[i+1]).Kind != yaml.MappingNode {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // singletonAuthFieldsNote names the auth fields the section's singleton
@@ -360,8 +421,11 @@ func quotedNameList(keys []string) string {
 // provider schema, reporting one load warning per action (fail-soft:
 // nothing here fails the load). Purely in-memory; must run after
 // ApplyDefaults and before validate, so a default_model left dangling by
-// the shadowing cannot fail the load. See the file comment for the shape
-// of the migration.
+// the shadowing cannot fail the load — except the no-enabled-models
+// corner, where the pin is cleared and validate refuses with the generic
+// "not set" refusal while the dedicated diagnostic names the cause (the
+// re-point block below). See the file comment for the shape of the
+// migration.
 //
 // The legacy singletons were already rewritten at decode; only their
 // warnings remain. A rewritten singleton that carries no credential, no
@@ -456,15 +520,21 @@ func migrateLegacyProviders(cfg *Config) []string {
 			if _, _, err := cfg.LLM.ResolveDefaultModelProvider(); err != nil {
 				previous := cfg.LLM.DefaultModel
 				cfg.LLM.DefaultModel = cfg.LLM.firstEnabledCompositeModel()
-				warning := fmt.Sprintf(
-					"llm.default_model %q pointed at the compatible provider %q shadowed by the typed instance of the same name and was re-pointed",
-					previous, provider)
 				if cfg.LLM.DefaultModel != "" {
-					warning += fmt.Sprintf(" to %q", cfg.LLM.DefaultModel)
+					warnings = append(warnings, fmt.Sprintf(
+						"llm.default_model %q pointed at the compatible provider %q shadowed by the typed instance of the same name and was re-pointed to %q",
+						previous, provider, cfg.LLM.DefaultModel))
 				} else {
-					warning += "; no other provider has an enabled model — set llm.default_model"
+					// No provider exposes an enabled model, so the pin cannot
+					// be re-pointed: it is cleared, and validate refuses the
+					// load with the generic "not set" refusal — this dedicated
+					// diagnostic is what names the cause (the shadowing) and
+					// the remedy (rename one side to un-shadow the record's
+					// models, then pin again).
+					warnings = append(warnings, fmt.Sprintf(
+						"llm.default_model %q pointed at the compatible provider %q shadowed by the typed instance of the same name; no provider exposes an enabled model, so the pin was cleared and the load will refuse it — rename the typed instance or the shadowed compatible record so the record's models resolve, then set llm.default_model",
+						previous, provider))
 				}
-				warnings = append(warnings, warning)
 			}
 		}
 	}

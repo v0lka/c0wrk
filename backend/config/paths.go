@@ -325,11 +325,17 @@ func KimiAuthRegionRejectionPath(agentDir string) string {
 }
 
 // KimiAuthRegionInstanceRejectionPath returns the per-instance durable
-// region-mismatch marker for kimi instance <instance>; the name must match
-// the provider-instance name contract (ValidProviderInstanceName) — the
-// marker is agentDir-scoped and an unvalidated segment could traverse.
-func KimiAuthRegionInstanceRejectionPath(agentDir, instance string) string {
-	return filepath.Join(agentDir, "kimi_auth_region_rejection_"+instance+".json")
+// region-mismatch marker for kimi instance <instance>. The instance segment
+// feeds a filename, so it must match the provider-instance name contract
+// (ValidProviderInstanceName) — an invalid name fails closed instead of
+// returning a path that escapes the marker's agentDir scoping; the config
+// boundary validates every name at load and save, this re-check keeps every
+// future caller honest.
+func KimiAuthRegionInstanceRejectionPath(agentDir, instance string) (string, error) {
+	if !ValidProviderInstanceName(instance) {
+		return "", fmt.Errorf("kimi region-rejection instance name %q is not a valid provider-instance name", instance)
+	}
+	return filepath.Join(agentDir, "kimi_auth_region_rejection_"+instance+".json"), nil
 }
 
 // ValidProviderInstanceName reports whether s is a legal typed-instance

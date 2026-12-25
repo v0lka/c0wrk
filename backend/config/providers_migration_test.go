@@ -363,6 +363,81 @@ func TestMigrateLegacyProviders_ShadowedPinsReconciled(t *testing.T) {
 	}
 }
 
+// TestMigrateLegacyProviders_ShadowedPinWithNoEnabledModelsNamesTheCause
+// pins the degenerate re-point corner: the shadowed pin cannot be
+// re-pointed because NO provider exposes an enabled model (the kept
+// singleton carried none; the shadowed record's models leave every
+// enumeration), so the pin is cleared and validate refuses the load with
+// the generic "is not set" refusal — the dedicated migration warning is
+// what names the shadowing cause and the rename-one-side remedy.
+func TestMigrateLegacyProviders_ShadowedPinWithNoEnabledModelsNamesTheCause(t *testing.T) {
+	src := `llm:
+  default_model: "kimi/legacy-model"
+  kimi:
+    api_key: "typed-key"
+    models: []
+  openai_compatible:
+    kimi:
+      base_url: "https://compat.example/v1"
+      api_key: "compat-key"
+      models: ["legacy-model"]
+`
+	result, err := LoadWithResult(writeConfigYAML(t, src))
+	if err == nil {
+		t.Fatal("LoadWithResult succeeded — with no enabled model anywhere the cleared pin must fail validate")
+	}
+	if !strings.Contains(err.Error(), "llm.default_model is not set") {
+		t.Errorf("load error %q does not name the generic refusal", err)
+	}
+	want := []string{
+		warnSingleton("kimi"),
+		`llm.openai_compatible.kimi is shadowed by the typed instance of the same name and is hidden from the provider list; the record stays in the file until removed or renamed`,
+		`llm.default_model "kimi/legacy-model" pointed at the compatible provider "kimi" shadowed by the typed instance of the same name; no provider exposes an enabled model, so the pin was cleared and the load will refuse it — rename the typed instance or the shadowed compatible record so the record's models resolve, then set llm.default_model`,
+		"Config validation failed: llm.default_model is not set",
+	}
+	if !slices.Equal(result.LoadErrors, want) {
+		t.Fatalf("load warnings =\n%q\nwant\n%q", result.LoadErrors, want)
+	}
+	if result.Config.LLM.DefaultModel != "" {
+		t.Errorf("DefaultModel = %q, want cleared", result.Config.LLM.DefaultModel)
+	}
+}
+
+// TestMigrateLegacyProviders_NestedMergeInsideInstanceRecord pins the
+// record-level merge: a merge key INSIDE an instance record resolves
+// against the record's own decode (explicit keys win over merged ones), so
+// shared credentials anchor once and per-instance overrides layer on top —
+// the shape the section-level merge gate deliberately lets through.
+func TestMigrateLegacyProviders_NestedMergeInsideInstanceRecord(t *testing.T) {
+	doc := `llm:
+  default_model: "work/m"
+  creds: &creds
+    api_key: "moonshot-key"
+    models: ["m"]
+  kimi:
+    work:
+      <<: *creds
+      api_key: "work-key"
+    eu:
+      <<: *creds
+`
+	result, err := LoadWithResult(writeConfigYAML(t, doc))
+	if err != nil {
+		t.Fatalf("LoadWithResult: %v — a merge inside instance records must decode", err)
+	}
+	if len(result.LoadErrors) != 0 {
+		t.Errorf("load warnings = %v, want none", result.LoadErrors)
+	}
+	work := result.Config.LLM.Kimi["work"]
+	if work.APIKey != "work-key" || len(work.Models) != 1 || work.Models[0] != "m" {
+		t.Errorf("work = %+v, want the explicit api_key over the merged models", work)
+	}
+	eu := result.Config.LLM.Kimi["eu"]
+	if eu.APIKey != "moonshot-key" || len(eu.Models) != 1 || eu.Models[0] != "m" {
+		t.Errorf("eu = %+v, want the fully merged record", eu)
+	}
+}
+
 // TestDefaultModelShadowPinWarnings recomputes the kept-pin advisory from a
 // live config: a default_model whose composite provider names a compatible
 // record shadowed by the typed instance of the same name is reported once —
@@ -782,11 +857,11 @@ func TestMigrateLegacyProviders_AnthropicMappingAuthWithSingletonFields(t *testi
 
 // TestMigrateLegacyProviders_MergeKeySingletonNamesTheMerge pins the
 // merge-key diagnosis: a merge key anchoring singleton-shaped fields into
-// a provider section cannot be represented by the rewrite (the merged
-// keys would decode into the instance set as scalar garbage), so the load
-// fails with an error naming the section, the merge key and the inline
-// remedy — the generic unknown-key error names "<<" without saying why it
-// is unsupported.
+// a provider section cannot produce instance records (its values are
+// scalars and sequences), so the merged keys would decode into the
+// instance set as scalar garbage — the load fails with an error naming
+// the section, the merge key and the map-of-records remedy (the generic
+// decode error names neither).
 func TestMigrateLegacyProviders_MergeKeySingletonNamesTheMerge(t *testing.T) {
 	doc := `llm:
   credentials: &creds
@@ -800,23 +875,22 @@ func TestMigrateLegacyProviders_MergeKeySingletonNamesTheMerge(t *testing.T) {
 	if err == nil {
 		t.Fatal("LoadWithResult succeeded, want the merge-key error")
 	}
-	for _, want := range []string{"llm.anthropic", "<<", "merge key", "inline"} {
+	for _, want := range []string{"llm.anthropic", "<<", "merge key", "instance records"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("load error %q does not mention %q", err, want)
 		}
 	}
 }
 
-// TestMigrateLegacyProviders_MergeKeyInstanceAnchorNamesTheMerge pins the
-// merge-key diagnosis for the instance-record anchor shape: yaml.v3 does
-// not resolve merge keys into the provider sections' map decode — the
-// merged keys surface as an instance literally named "<<" and validate()
-// rejects the name — so any top-level merge key in a provider section
-// fails the load with an error naming the section, the merge key and the
-// inline remedy, whatever the anchor carries.
-func TestMigrateLegacyProviders_MergeKeyInstanceAnchorNamesTheMerge(t *testing.T) {
+// TestMigrateLegacyProviders_MergeKeyInstanceAnchorDecodes pins the merge
+// gate's narrow scope: yaml.v3 DOES resolve a section-level merge whose
+// anchor holds instance records — into the map decode exactly like the
+// inlined records — so the load succeeds and the instances materialize;
+// only an anchor that cannot produce instance records is load-stopped
+// (MergeKeySingletonNamesTheMerge).
+func TestMigrateLegacyProviders_MergeKeyInstanceAnchorDecodes(t *testing.T) {
 	doc := `llm:
-  default_model: "kimi/m"
+  default_model: "work/m"
   shared: &shared
     work:
       api_key: "moonshot-key"
@@ -824,14 +898,16 @@ func TestMigrateLegacyProviders_MergeKeyInstanceAnchorNamesTheMerge(t *testing.T
   kimi:
     <<: *shared
 `
-	_, err := LoadWithResult(writeConfigYAML(t, doc))
-	if err == nil {
-		t.Fatal("LoadWithResult succeeded, want the merge-key error")
+	result, err := LoadWithResult(writeConfigYAML(t, doc))
+	if err != nil {
+		t.Fatalf("LoadWithResult: %v — an instances-map anchor must decode", err)
 	}
-	for _, want := range []string{"llm.kimi", "<<", "merge key", "inline"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("load error %q does not mention %q", err, want)
-		}
+	if len(result.LoadErrors) != 0 {
+		t.Errorf("load warnings = %v, want none", result.LoadErrors)
+	}
+	inst, ok := result.Config.LLM.Kimi["work"]
+	if !ok || inst.APIKey != "moonshot-key" || len(inst.Models) != 1 || inst.Models[0] != "m" {
+		t.Errorf("merged kimi instance work = %+v (present %t), want the anchored record", inst, ok)
 	}
 }
 

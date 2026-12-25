@@ -36,12 +36,19 @@ func TestKimiAuthRegionRejectionPath(t *testing.T) {
 
 // TestKimiAuthRegionInstanceRejectionPath pins the per-instance marker
 // path: the instance segment rides the validated provider-instance name
-// contract, so the derived filename stays inside agentDir.
+// contract, so the derived filename stays inside agentDir — an invalid
+// name fails closed instead of returning a path.
 func TestKimiAuthRegionInstanceRejectionPath(t *testing.T) {
-	got := KimiAuthRegionInstanceRejectionPath(testAgentDir, "kimi-eu_2")
+	got, err := KimiAuthRegionInstanceRejectionPath(testAgentDir, "kimi-eu_2")
+	if err != nil {
+		t.Fatalf("KimiAuthRegionInstanceRejectionPath(valid): %v", err)
+	}
 	want := filepath.Join(testAgentDir, "kimi_auth_region_rejection_kimi-eu_2.json")
 	if got != want {
 		t.Errorf("KimiAuthRegionInstanceRejectionPath: got %q, want %q", got, want)
+	}
+	if _, err := KimiAuthRegionInstanceRejectionPath(testAgentDir, "../evil"); err == nil {
+		t.Error("an invalid instance name must fail the path helper closed")
 	}
 }
 

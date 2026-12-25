@@ -200,18 +200,22 @@ describe('useChatGPTAuthFlow cancel recovery', () => {
 
     // Cancel in the pre-start window: no backend flow exists, so the hook
     // must NOT round-trip a cancelSignIn (it would come back refused and
-    // surface a bogus error) — it records the intent and releases the
-    // posture; the suspended handleSignIn picks the intent up.
+    // surface a bogus error) — it records the intent and keeps the waiting
+    // posture armed: a release here would let a second Sign In start inside
+    // the flush window, and that entry would erase the recorded intent, so
+    // the suspended attempt would resume and open the flow the user just
+    // cancelled.
     spies.getChatGPTAuthStatus.mockResolvedValueOnce({ signed_in: false, mode: 'oauth', in_flight: false })
     await act(async () => {
       await handlers().cancel()
     })
     expect(spies.cancelChatGPTSignIn).not.toHaveBeenCalled()
-    expect(harnessOutput.busy).toBe(false)
+    expect(harnessOutput.busy).toBe(true)
     expect(harnessOutput.error).toBeNull()
 
     // The flush resolves: handleSignIn sees the recorded cancel and aborts
-    // before startSignIn — the browser flow is never opened.
+    // before startSignIn — the browser flow is never opened and the kept
+    // waiting posture is released only here.
     await act(async () => {
       flush.resolve()
       await signInRun

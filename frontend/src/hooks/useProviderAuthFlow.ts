@@ -126,10 +126,13 @@ export function useProviderAuthFlow(api: ProviderAuthFlowApi) {
       // The cancel landed in the pre-start window (the beforeSignIn flush
       // or between attempts): there is no backend flow to cancel and a
       // cancelSignIn round-trip would come back refused. Record the intent
-      // for the in-flight handleSignIn to honor and release the posture.
+      // for the in-flight handleSignIn to honor and KEEP the waiting
+      // posture: releasing it here would let a second Sign In start while
+      // the first attempt is still inside the flush — that second entry
+      // resets the recorded intent, so the first attempt would resume and
+      // open the very browser flow the user just cancelled. The suspended
+      // handleSignIn releases the posture when it concludes the abort.
       signInCancelRequested.current = true
-      signInInitiatedLocally.current = false
-      setSignInBusy(false)
       void refreshStatus()
       return
     }

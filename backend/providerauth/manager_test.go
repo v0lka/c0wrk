@@ -1410,3 +1410,53 @@ func TestTokenManager_RefreshBoundedSupersessionManagerStaysAnswerable(t *testin
 	}
 	t.Fatal("Refresh kept arming rounds past the bound")
 }
+
+// TestTokenManager_CommitGuardRefusesASupersededSignIn pins the host-armed
+// commit guard: a sign-in whose ownership closure reports staleness is
+// refused at the keychain commit — nothing is written, the manager stays
+// signed out — while an owning guard lets the same flow through untouched.
+// This is the defense-in-depth half of the flow-ownership contract: the
+// host's cancel-and-join helpers conclude a superseded flow before it can
+// write; a flow that outlives its bounded join is stopped here.
+func TestTokenManager_CommitGuardRefusesASupersededSignIn(t *testing.T) {
+	idToken := makeJWT(map[string]any{
+		"sub":   "user-1",
+		"email": "dev@example.com",
+	})
+	issuer := newManagerIssuer(t, idToken)
+	store := NewMemorySecretStore()
+	clock := newManualClock()
+	ctx := context.Background()
+
+	m := newTestManager(t, issuer, store, clock)
+
+	t.Run("a stale guard refuses the commit", func(t *testing.T) {
+		m.SetCommitGuard(func() error { return errors.New("superseded") })
+		_, err := m.SignIn(ctx, managerBrowser(issuer))
+		if err == nil {
+			t.Fatal("SignIn succeeded under a stale commit guard, want the supersession refusal")
+		}
+		if !strings.Contains(err.Error(), "superseded") {
+			t.Errorf("SignIn err = %v, want it to name the guard's refusal", err)
+		}
+		if m.Status().SignedIn {
+			t.Error("the refused sign-in left the manager signed in")
+		}
+		if _, err := store.Get(mustSecretKey(t, m.profile)); !errors.Is(err, ErrSecretNotFound) {
+			t.Errorf("stored secret err = %v, want ErrSecretNotFound (nothing written)", err)
+		}
+	})
+
+	t.Run("an owning guard lets the flow through", func(t *testing.T) {
+		m.SetCommitGuard(func() error { return nil })
+		if _, err := m.SignIn(ctx, managerBrowser(issuer)); err != nil {
+			t.Fatalf("SignIn under an owning guard: %v", err)
+		}
+		if !m.Status().SignedIn {
+			t.Fatal("the owning-guard sign-in did not land")
+		}
+		if _, err := store.Get(mustSecretKey(t, m.profile)); err != nil {
+			t.Fatalf("stored secret missing after the owning-guard sign-in: %v", err)
+		}
+	})
+}

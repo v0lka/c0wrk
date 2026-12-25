@@ -76,11 +76,14 @@ func (f *FrontendAPI) chatGPTAuthState(instance string) (*providerAuthState, err
 	// The known-check and the ensure are two critical sections: a config
 	// save dropping the instance between them (dropVanished) would leave
 	// ensure's just-created state orphaned — manager-less and invisible to
-	// every later save. The re-check withdraws it, so the RPC answers the
-	// unknown-instance refusal instead of addressing a state the config no
-	// longer knows.
+	// every later save. The re-check withdraws only that empty shell
+	// (removeIfIdle, atomically): a state that meanwhile grew a manager, a
+	// restore, an in-flight flow or a rebind is LIVE — dropVanished owns
+	// its teardown, and removing it here would orphan exactly what the
+	// cascade exists to conclude. Either way the RPC answers the
+	// unknown-instance refusal.
 	if !f.chatGPTInstanceKnown(instance) {
-		f.chatgptAuths.remove(instance)
+		f.chatgptAuths.removeIfIdle(instance, state)
 		return nil, unknownProviderAuthInstanceError("ChatGPT", instance, f.chatGPTInstanceNames())
 	}
 	return state, nil

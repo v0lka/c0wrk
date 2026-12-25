@@ -97,6 +97,12 @@ export function useSubscriptionModelPreset(
         })
         .catch((err) => {
           if (gate && !gate()) return
+          // The skip must be VISIBLE: the panel keeps showing the previous
+          // list under the "Live from your …" caption, so a silent skip
+          // would present a stale catalog as current. The save failure
+          // itself surfaces through the config save path's banner; this
+          // error names the skipped refresh.
+          setError(`The pending config save did not complete — the ${api.displayName} model list was not refreshed`)
           logger.warn(`${api.displayName} live model list skipped: the pending config save did not complete:`, err)
         })
     },

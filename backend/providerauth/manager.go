@@ -106,6 +106,12 @@ type TokenManager struct {
 	refreshErr     error
 	refreshErrSeq  uint64
 	refreshSeq     uint64
+
+	// commitGuard, when armed, is consulted under mu immediately before a
+	// sign-in's keychain commit; a non-nil error refuses the commit (nothing
+	// written, nothing to roll back). The subscription-auth host re-arms it
+	// at every sign-in start — see SetCommitGuard.
+	commitGuard func() error
 }
 
 // Compile-time assertion that TokenManager satisfies fl1nt/llm's TokenSource.
@@ -157,6 +163,14 @@ func NewTokenManager(cfg ManagerConfig) (*TokenManager, error) {
 	return m, nil
 }
 
+// secretKey resolves the profile's SecretStore key, failing closed on an
+// instance name that violates the provider-instance name contract
+// (Profile.secretKey). Every store access goes through it, so a contract
+// violation surfaces as the operation's error, never as an unvalidated key.
+func (m *TokenManager) secretKey() (string, error) {
+	return m.profile.secretKey()
+}
+
 // load restores persisted credentials. The secret is refresh-token-only
 // (persistedAuth), so a restored manager refreshes on its first Token call.
 // A FAILING store is a construction error (every later operation would fail
@@ -184,7 +198,11 @@ func (m *TokenManager) load() error {
 			m.loadWarning = fmt.Sprintf(
 				"providerauth: stored %s region-rejection marker is corrupt (%v); sign in again to replace the credentials",
 				m.profile.ProviderID, err)
-			if derr := m.store.Delete(m.profile.secretKey()); derr != nil && !errors.Is(derr, ErrSecretNotFound) {
+			key, kerr := m.secretKey()
+			if kerr != nil {
+				return kerr
+			}
+			if derr := m.store.Delete(key); derr != nil && !errors.Is(derr, ErrSecretNotFound) {
 				return fmt.Errorf("providerauth: clearing credentials behind a corrupt region-rejection marker: %w", derr)
 			}
 			return nil
@@ -193,13 +211,21 @@ func (m *TokenManager) load() error {
 			m.loadWarning = fmt.Sprintf(
 				"providerauth: stored %s credentials from region %q were rejected; sign in again to replace them",
 				m.profile.ProviderID, rejectedRegion)
-			if err := m.store.Delete(m.profile.secretKey()); err != nil && !errors.Is(err, ErrSecretNotFound) {
+			key, kerr := m.secretKey()
+			if kerr != nil {
+				return kerr
+			}
+			if err := m.store.Delete(key); err != nil && !errors.Is(err, ErrSecretNotFound) {
 				return fmt.Errorf("providerauth: clearing region-rejected credentials: %w", err)
 			}
 			return nil
 		}
 	}
-	raw, err := m.store.Get(m.profile.secretKey())
+	key, kerr := m.secretKey()
+	if kerr != nil {
+		return kerr
+	}
+	raw, err := m.store.Get(key)
 	if errors.Is(err, ErrSecretNotFound) {
 		return nil
 	}
@@ -244,7 +270,10 @@ func (m *TokenManager) migrateLegacySecretKey() error {
 	if !m.profile.legacyInstance() {
 		return nil
 	}
-	scoped := m.profile.secretKey()
+	scoped, err := m.profile.secretKey()
+	if err != nil {
+		return err
+	}
 	legacy := m.profile.legacySecretKey()
 	if _, err := m.store.Get(scoped); err != nil {
 		if !errors.Is(err, ErrSecretNotFound) {
@@ -336,7 +365,11 @@ func (m *TokenManager) rejectCredentialRegion(persistedRegion string) error {
 	m.loadWarning = fmt.Sprintf(
 		"providerauth: stored %s credentials belong to region %q, but region %q is selected; sign in again to authorize the selected region",
 		m.profile.ProviderID, persistedRegion, m.profile.Region)
-	if err := m.store.Delete(m.profile.secretKey()); err != nil && !errors.Is(err, ErrSecretNotFound) {
+	key, kerr := m.secretKey()
+	if kerr != nil {
+		return kerr
+	}
+	if err := m.store.Delete(key); err != nil && !errors.Is(err, ErrSecretNotFound) {
 		return fmt.Errorf("providerauth: clearing mismatched regional credentials: %w", err)
 	}
 	return nil
@@ -461,6 +494,25 @@ func (m *TokenManager) Token(ctx context.Context) (llm.BearerToken, error) {
 	}
 }
 
+// SetCommitGuard arms the per-sign-in commit guard: SignIn consults it under
+// the state lock immediately before the keychain commit and refuses the
+// commit on a non-nil error — nothing is written, nothing to roll back. The
+// subscription-auth host re-arms it at every sign-in start with a closure
+// pinning that flow's ownership (its flow epoch, the registry entry and the
+// live config membership), so a flow that outlives its ownership window —
+// cancelled with a join whose bounded wait expired, its instance re-signed-
+// out or dropped — cannot land its keychain write even if it reaches the
+// commit point; the host's terminal dispatch already suppresses such a
+// flow's event, and this suppresses the persist the event would have
+// reported. A nil guard (never armed) commits unconditionally. Re-arming
+// cannot race an in-flight SignIn: the host refuses a new start while one
+// is in flight, and SignIn consults the guard only inside its own run.
+func (m *TokenManager) SetCommitGuard(guard func() error) {
+	m.mu.Lock()
+	m.commitGuard = guard
+	m.mu.Unlock()
+}
+
 // SignIn runs the browser OAuth flow and persists the minimal secret
 // (persistedAuth). The flow runs WITHOUT the manager lock — Token callers
 // keep getting answers during the interactive sign-in — and the store write
@@ -494,6 +546,12 @@ func (m *TokenManager) SignIn(ctx context.Context, opener BrowserOpener) (*SignI
 	}
 
 	m.mu.Lock()
+	if m.commitGuard != nil {
+		if err := m.commitGuard(); err != nil {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("providerauth: the sign-in was superseded before its credentials could be persisted: %w", err)
+		}
+	}
 	prevTokens, prevIdentity := m.tokens, m.identity
 	prevWarning := m.loadWarning
 	m.tokens = result.Tokens
@@ -543,8 +601,12 @@ func (m *TokenManager) SignIn(ctx context.Context, opener BrowserOpener) (*SignI
 // rollbackStoreLocked re-persists (or deletes) the record to match the
 // already-restored in-memory credentials. Caller holds m.mu.
 func (m *TokenManager) rollbackStoreLocked() error {
+	key, err := m.secretKey()
+	if err != nil {
+		return err
+	}
 	if m.tokens == nil {
-		err := m.store.Delete(m.profile.secretKey())
+		err := m.store.Delete(key)
 		if errors.Is(err, ErrSecretNotFound) {
 			return nil
 		}
@@ -569,7 +631,11 @@ func (m *TokenManager) SignOut() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.generation++
-	err := m.store.Delete(m.profile.secretKey())
+	key, kerr := m.secretKey()
+	if kerr != nil {
+		return kerr
+	}
+	err := m.store.Delete(key)
 	if err != nil && !errors.Is(err, ErrSecretNotFound) {
 		// The delete failed: the record — and the load warning describing
 		// it — must survive; the manager stays signed in.
@@ -816,5 +882,9 @@ func (m *TokenManager) persistLocked() error {
 			return err
 		}
 	}
-	return m.store.Set(m.profile.secretKey(), string(data))
+	key, err := m.secretKey()
+	if err != nil {
+		return err
+	}
+	return m.store.Set(key, string(data))
 }

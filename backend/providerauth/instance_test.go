@@ -17,9 +17,24 @@ import (
 // artifacts (the shared keychain record and the shared rejection marker)
 // inherited by the provider's default instance only.
 
+// mustSecretKey resolves the profile's SecretStore key for tests, failing
+// the test on a name-contract violation (the fail-closed re-check).
+func mustSecretKey(t *testing.T, p Profile) string {
+	t.Helper()
+	key, err := p.secretKey()
+	if err != nil {
+		t.Fatalf("secretKey: %v", err)
+	}
+	return key
+}
+
 func TestProfileSecretKey_InstanceScoped(t *testing.T) {
 	legacy := ChatGPT()
-	if got, want := legacy.secretKey(), "providerauth:chatgpt"; got != want {
+	key, err := legacy.secretKey()
+	if err != nil {
+		t.Fatalf("legacy secretKey: %v", err)
+	}
+	if got, want := key, "providerauth:chatgpt"; got != want {
 		t.Errorf("legacy secretKey = %q, want %q", got, want)
 	}
 	if got, want := legacy.legacySecretKey(), "providerauth:chatgpt"; got != want {
@@ -27,8 +42,17 @@ func TestProfileSecretKey_InstanceScoped(t *testing.T) {
 	}
 	scoped := KimiForRegion(KimiRegionMainlandCN)
 	scoped.Instance = "work"
-	if got, want := scoped.secretKey(), "providerauth:kimi:work"; got != want {
+	key, err = scoped.secretKey()
+	if err != nil {
+		t.Fatalf("instance secretKey: %v", err)
+	}
+	if got, want := key, "providerauth:kimi:work"; got != want {
 		t.Errorf("instance secretKey = %q, want %q", got, want)
+	}
+	invalid := ChatGPT()
+	invalid.Instance = "1bad name"
+	if _, err := invalid.secretKey(); err == nil {
+		t.Error("an instance name violating the name contract must fail secretKey closed")
 	}
 	if got, want := scoped.legacySecretKey(), "providerauth:kimi"; got != want {
 		t.Errorf("instance legacySecretKey = %q, want %q", got, want)
@@ -110,7 +134,10 @@ func TestTokenManager_MigratesLegacyKeychainRecordIntoDefaultInstance(t *testing
 		store := NewMemorySecretStore()
 		profile := testProfile(issuer.URL, 0)
 		profile.Instance = profile.ProviderID
-		scopedKey := profile.secretKey()
+		scopedKey, err := profile.secretKey()
+		if err != nil {
+			t.Fatalf("secretKey: %v", err)
+		}
 		fresh := `{"version":2,"provider":"chatgpt-test","refresh_token":"rt-2"}`
 		if err := store.Set(scopedKey, fresh); err != nil {
 			t.Fatal(err)
@@ -341,7 +368,11 @@ func TestRegionRejectionPath_FailsClosedOnInvalidInstance(t *testing.T) {
 		if err != nil {
 			t.Fatalf("regionRejectionPath(valid): %v", err)
 		}
-		if want := config.KimiAuthRegionInstanceRejectionPath(agentDir, "work-1"); path != want {
+		want, err := config.KimiAuthRegionInstanceRejectionPath(agentDir, "work-1")
+		if err != nil {
+			t.Fatalf("KimiAuthRegionInstanceRejectionPath(valid): %v", err)
+		}
+		if path != want {
 			t.Errorf("regionRejectionPath(valid) = %q, want %q", path, want)
 		}
 		if err := writeRegionRejection(agentDir, "work-1", KimiRegionGlobal); err != nil {
@@ -374,8 +405,14 @@ func TestTokenManager_CorruptRegionRejectionMarkerDegradesToSignedOut(t *testing
 		profile := KimiForRegion(KimiRegionMainlandCN)
 		profile.Instance = instance
 		if instance != "" {
-			if err := store.Set(profile.secretKey(), seed); err != nil {
-				t.Fatal(err)
+			// An invalid instance name cannot seed a credential (the name
+			// contract fails the key derivation first); the
+			// construction-failure subtest below relies on the fail-closed
+			// paths further down instead.
+			if key, kerr := profile.secretKey(); kerr == nil {
+				if err := store.Set(key, seed); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		if marker != "" {
@@ -409,7 +446,7 @@ func TestTokenManager_CorruptRegionRejectionMarkerDegradesToSignedOut(t *testing
 		}
 		profile := KimiForRegion(KimiRegionMainlandCN)
 		profile.Instance = "kimi"
-		if _, err := store.Get(profile.secretKey()); !errors.Is(err, ErrSecretNotFound) {
+		if _, err := store.Get(mustSecretKey(t, profile)); !errors.Is(err, ErrSecretNotFound) {
 			t.Errorf("credential behind the corrupt marker err = %v, want ErrSecretNotFound (the interrupted rejection completes)", err)
 		}
 	})
@@ -428,7 +465,7 @@ func TestTokenManager_CorruptRegionRejectionMarkerDegradesToSignedOut(t *testing
 		}
 		profile := KimiForRegion(KimiRegionMainlandCN)
 		profile.Instance = "kimi"
-		if _, err := store.Get(profile.secretKey()); !errors.Is(err, ErrSecretNotFound) {
+		if _, err := store.Get(mustSecretKey(t, profile)); !errors.Is(err, ErrSecretNotFound) {
 			t.Errorf("credential behind the corrupt marker err = %v, want ErrSecretNotFound", err)
 		}
 	})
@@ -447,7 +484,7 @@ func TestTokenManager_CorruptRegionRejectionMarkerDegradesToSignedOut(t *testing
 		}
 		profile := KimiForRegion(KimiRegionMainlandCN)
 		profile.Instance = "kimi"
-		if _, err := store.Get(profile.secretKey()); !errors.Is(err, ErrSecretNotFound) {
+		if _, err := store.Get(mustSecretKey(t, profile)); !errors.Is(err, ErrSecretNotFound) {
 			t.Errorf("region-rejected credential err = %v, want ErrSecretNotFound", err)
 		}
 	})
@@ -497,7 +534,10 @@ func TestTokenManager_SignOutCleanupFailureLeavesManagerSignedOut(t *testing.T) 
 	// A non-empty directory at the marker path makes the cleanup's
 	// os.Remove fail deterministically; the matched seed wrote no marker,
 	// so nothing else occupies the path.
-	markerPath := config.KimiAuthRegionInstanceRejectionPath(agentDir, "kimi")
+	markerPath, err := config.KimiAuthRegionInstanceRejectionPath(agentDir, "kimi")
+	if err != nil {
+		t.Fatalf("KimiAuthRegionInstanceRejectionPath: %v", err)
+	}
 	if err := os.MkdirAll(filepath.Join(markerPath, "stub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -530,7 +570,7 @@ func TestTokenManager_CorruptLegacyRegionRejectionMarkerSignsOutOnce(t *testing.
 	store := NewMemorySecretStore()
 	profile := KimiForRegion(KimiRegionMainlandCN)
 	profile.Instance = profile.ProviderID
-	if err := store.Set(profile.secretKey(), seed); err != nil {
+	if err := store.Set(mustSecretKey(t, profile), seed); err != nil {
 		t.Fatal(err)
 	}
 	legacyPath, err := regionRejectionPath(dir, "")
@@ -558,7 +598,7 @@ func TestTokenManager_CorruptLegacyRegionRejectionMarkerSignsOutOnce(t *testing.
 	if w := m.LoadWarning(); !strings.Contains(w, "corrupt") || !strings.Contains(w, "sign in again") {
 		t.Errorf("LoadWarning = %q, want the corruption named with the sign-in remediation", w)
 	}
-	if _, err := store.Get(profile.secretKey()); !errors.Is(err, ErrSecretNotFound) {
+	if _, err := store.Get(mustSecretKey(t, profile)); !errors.Is(err, ErrSecretNotFound) {
 		t.Errorf("credential behind the corrupt legacy marker err = %v, want ErrSecretNotFound (the interrupted rejection completes)", err)
 	}
 	if _, rejected, err := readRegionRejection(dir, ""); err != nil || rejected {
@@ -569,7 +609,7 @@ func TestTokenManager_CorruptLegacyRegionRejectionMarkerSignsOutOnce(t *testing.
 	// same keychain the manager reads): the next restore must be clean.
 	// This is the pin that fails for as long as the corrupt shared file
 	// survives — the pre-fix loop signed the fresh credential out here.
-	if err := store.Set(profile.secretKey(), seed); err != nil {
+	if err := store.Set(mustSecretKey(t, profile), seed); err != nil {
 		t.Fatal(err)
 	}
 	m2, err := newManager()

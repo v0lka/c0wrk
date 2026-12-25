@@ -300,12 +300,13 @@ describe('useKimiModelPreset', () => {
       await Promise.resolve()
     })
     // The failed flush keeps the pending save retryable; the skipped fetch
-    // leaves the reset list on the offline preset and names the cause once.
+    // leaves the reset list on the offline preset, names the cause once and
+    // SURFACES the skip (the stale list must not read as current).
     expect(mocks.fetchKimiModels).toHaveBeenCalledTimes(1)
     expect(mocks.loggerWarn).toHaveBeenCalledWith('Kimi live model list skipped: the pending config save did not complete:', flushFailure)
     expect(current.models.map((m) => m.name)).toEqual(['k3'])
     expect(current.source).toBe('preset')
-    expect(current.error).toBeNull()
+    expect(current.error).toBe('The pending config save did not complete — the Kimi model list was not refreshed')
   })
 
   it('completes the pending save before a manual refresh', async () => {

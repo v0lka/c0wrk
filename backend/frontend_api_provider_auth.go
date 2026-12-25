@@ -131,6 +131,34 @@ func (s *providerAuthStates) remove(name string) {
 	delete(s.states, name)
 }
 
+// removeIfIdle drops the named state from the registry only while it still
+// resolves to st and st is idle — no manager, no restore, no in-flight
+// flow, no region rebind. Holding the registry lock across the emptiness
+// re-check and the delete closes the check-then-act window a lookup+remove
+// pair would leave: a sign-in start that slipped in between either sets
+// inFlight before the re-check reads it (the delete is refused) or finds
+// its state deleted from under it (its owned() start guard refuses). The
+// auth RPCs' vanished-instance re-check uses this so the withdraw can only
+// ever take the empty shell ensure() just created — a state that is live
+// belongs to dropVanished's teardown (flowEpoch bump, cancel-and-join,
+// remove), and an unconditional remove would orphan exactly what that
+// cascade exists to conclude.
+func (s *providerAuthStates) removeIfIdle(name string, st *providerAuthState) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.states[name] != st {
+		return false
+	}
+	st.mu.Lock()
+	idle := st.manager == nil && !st.restoring && !st.inFlight && !st.rebinding
+	st.mu.Unlock()
+	if !idle {
+		return false
+	}
+	delete(s.states, name)
+	return true
+}
+
 // all lists the live states in instance-name order.
 func (s *providerAuthStates) all() []*providerAuthState {
 	s.mu.Lock()
@@ -401,6 +429,29 @@ func (f *FrontendAPI) startProviderSignIn(state *providerAuthState, desc provide
 	state.lastError = ""
 	state.mu.Unlock()
 
+	// Defense-in-depth at the keychain commit: arm the manager's commit
+	// guard with THIS flow's ownership (its epoch, the registry entry and
+	// the live config membership — the same predicate the start guard
+	// checked). The cancel-and-join helpers conclude a superseded flow
+	// before it can write; a flow that outlives its bounded join is stopped
+	// here, at the persist, instead of resurrecting a credential for an
+	// instance the current state no longer owns. Test doubles without the
+	// setter skip the armament — production TokenManager carries it.
+	if setter, ok := m.(interface{ SetCommitGuard(func() error) }); ok {
+		flowOwned := func() bool {
+			state.mu.Lock()
+			sameEpoch := state.flowEpoch == flowEpoch
+			state.mu.Unlock()
+			return sameEpoch && owned()
+		}
+		setter.SetCommitGuard(func() error {
+			if flowOwned() {
+				return nil
+			}
+			return errors.New("this flow no longer owns the instance's auth state")
+		})
+	}
+
 	urlCh := make(chan providerAuthSignInStart, 1)
 	openerCalled := false
 	opener := func(authURL string) error {
@@ -622,8 +673,8 @@ func (f *FrontendAPI) syncProviderBuilderSeam() {
 	f.configMu.RLock()
 	var chatgptOAuth, kimiOAuth map[string]struct{}
 	if f.config != nil {
-		chatgptOAuth = oauthModeNames(f.config.LLM.ChatGPT, func(c config.ChatGPTConfig) string { return c.Auth.Mode })
-		kimiOAuth = oauthModeNames(f.config.LLM.Kimi, func(c config.KimiConfig) string { return c.Auth.Mode })
+		chatgptOAuth = oauthModeNames(f.config.LLM.ChatGPT, func(c config.ChatGPTConfig) string { return c.Auth.Mode }, config.ChatGPTAuthModeOAuth)
+		kimiOAuth = oauthModeNames(f.config.LLM.Kimi, func(c config.KimiConfig) string { return c.Auth.Mode }, config.KimiAuthModeOAuth)
 	}
 	f.configMu.RUnlock()
 	sources := make(map[string]llm.TokenSource, len(chatgptOAuth)+len(kimiOAuth))
@@ -656,8 +707,9 @@ func (f *FrontendAPI) syncProviderBuilderSeam() {
 }
 
 // oauthModeNames collects the section's instance names whose auth mode is
-// the subscription mode.
-func oauthModeNames[V any](m map[string]V, authMode func(V) string) map[string]struct{} {
+// the family's subscription mode (each caller passes its own family's
+// oauth constant, mirroring oauthVanishNames).
+func oauthModeNames[V any](m map[string]V, authMode func(V) string, oauthMode string) map[string]struct{} {
 	out := make(map[string]struct{}, len(m))
 	for name, v := range m {
 		if authMode(v) == config.ChatGPTAuthModeOAuth {

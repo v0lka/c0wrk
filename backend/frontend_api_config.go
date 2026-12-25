@@ -661,8 +661,8 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	// whole-save rollback). Kimi instances that keep their oauth mode but
 	// change their effective region rebind instead (destroy + reauthorize
 	// under the new region); a cascaded instance needs neither.
-	chatgptCascades := oauthVanishNames(previous.ChatGPT, candidate.ChatGPT, func(c config.ChatGPTConfig) string { return c.Auth.Mode })
-	kimiCascades := oauthVanishNames(previous.Kimi, candidate.Kimi, func(c config.KimiConfig) string { return c.Auth.Mode })
+	chatgptCascades := oauthVanishNames(previous.ChatGPT, candidate.ChatGPT, func(c config.ChatGPTConfig) string { return c.Auth.Mode }, config.ChatGPTAuthModeOAuth)
+	kimiCascades := oauthVanishNames(previous.Kimi, candidate.Kimi, func(c config.KimiConfig) string { return c.Auth.Mode }, config.KimiAuthModeOAuth)
 	type kimiRegionRebind struct{ instance, region string }
 	var kimiRebinds []kimiRegionRebind
 	for _, name := range slices.Sorted(maps.Keys(candidate.Kimi)) {

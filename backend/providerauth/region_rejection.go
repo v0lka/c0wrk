@@ -15,9 +15,8 @@ type regionRejection struct {
 
 // regionRejectionPath returns the marker file for one kimi instance: the
 // pre-instances shared path when instance is empty (legacy profiles),
-// otherwise the instance-scoped path. The instance segment feeds a
-// filename, so it must satisfy the provider-instance name contract — an
-// invalid name fails closed instead of writing outside agentDir.
+// otherwise the instance-scoped path — whose helper validates the instance
+// segment fail-closed (KimiAuthRegionInstanceRejectionPath).
 func regionRejectionPath(agentDir, instance string) (string, error) {
 	if agentDir == "" {
 		return "", errors.New("providerauth: AgentDir is required for region rejection")
@@ -25,10 +24,7 @@ func regionRejectionPath(agentDir, instance string) (string, error) {
 	if instance == "" {
 		return config.KimiAuthRegionRejectionPath(agentDir), nil
 	}
-	if !config.ValidProviderInstanceName(instance) {
-		return "", fmt.Errorf("providerauth: region rejection instance name %q is invalid", instance)
-	}
-	return config.KimiAuthRegionInstanceRejectionPath(agentDir, instance), nil
+	return config.KimiAuthRegionInstanceRejectionPath(agentDir, instance)
 }
 
 func writeRegionRejection(agentDir, instance, region string) error {

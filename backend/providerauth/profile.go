@@ -3,6 +3,8 @@ package providerauth
 import (
 	"fmt"
 	"strings"
+
+	"github.com/v0lka/c0wrk/backend/config"
 )
 
 // Profile describes one subscription provider's OAuth and API endpoints as
@@ -87,13 +89,21 @@ func (p Profile) ScopeString() string {
 
 // secretKey returns the SecretStore key under which this provider's tokens
 // are persisted: "providerauth:<provider>:<instance>" once an instance is
-// bound, "providerauth:<provider>" for the pre-instances single record.
-func (p Profile) secretKey() string {
+// bound, "providerauth:<provider>" for the pre-instances single record. The
+// instance segment feeds a store key, so it must satisfy the
+// provider-instance name contract — an invalid name fails closed instead of
+// addressing (or creating) a record the config boundary would never have
+// derived (config names are validated at load and save; this re-check keeps
+// every future caller honest).
+func (p Profile) secretKey() (string, error) {
 	key := "providerauth:" + p.ProviderID
 	if p.Instance != "" {
+		if !config.ValidProviderInstanceName(p.Instance) {
+			return "", fmt.Errorf("providerauth: instance name %q is not a valid provider-instance name", p.Instance)
+		}
 		key += ":" + p.Instance
 	}
-	return key
+	return key, nil
 }
 
 // legacySecretKey is the pre-instances SecretStore key this provider's

@@ -178,7 +178,6 @@ export function LLMSettings({
   const [addFormName, setAddFormName] = useState('')
   const [addFormBaseUrl, setAddFormBaseUrl] = useState('')
   const [addFormErrors, setAddFormErrors] = useState<AddFormErrors>({})
-  const [addFormSubmitting, setAddFormSubmitting] = useState(false)
 
   // True while the selected Type is one of the two compatible sections —
   // the only sections with a base URL, a TLS pin and the fixed-name
@@ -222,7 +221,6 @@ export function LLMSettings({
     setAddFormErrors(errors)
     if (Object.keys(errors).length > 0) return
 
-    setAddFormSubmitting(true)
     const name = addFormName.trim()
     addProvider(name, {
       // Creation fixes only type + name (+ the base URL for a compatible
@@ -240,7 +238,6 @@ export function LLMSettings({
     // Expand the new provider immediately.
     setExpandedProviders((prev) => new Set(prev).add(name))
     resetAddForm()
-    setAddFormSubmitting(false)
   }, [
     addFormSection,
     compatibleSection,
@@ -464,7 +461,6 @@ export function LLMSettings({
                   size="sm"
                   title="Add Provider"
                   onClick={handleAddProvider}
-                  disabled={addFormSubmitting}
                 >
                   Add Provider
                 </Button>
