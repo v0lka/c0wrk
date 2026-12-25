@@ -123,12 +123,13 @@ func RegisterBuiltinTools(registry *ToolRegistry, cfg BuiltinToolsConfig) error 
 
 	// An explicitly customized glob config uses the no-fallback constructor
 	// (all-zero "disable every bound" survives); otherwise defaults apply.
+	// Both search tools carry the macOS privacy-scope guard (privacy_scope.go).
 	if cfg.GlobLimitsExplicit {
-		registry.Register(builtins.NewGlobToolWithLimitsOverride(cfg.GlobLimits))
+		registry.Register(NewPrivacyGuardedGlobTool(builtins.NewGlobToolWithLimitsOverride(cfg.GlobLimits)))
 	} else {
-		registry.Register(builtins.NewGlobToolWithLimits(cfg.GlobLimits))
+		registry.Register(NewPrivacyGuardedGlobTool(builtins.NewGlobToolWithLimits(cfg.GlobLimits)))
 	}
-	registry.Register(builtins.NewRipgrepToolWithLimits(cfg.RipgrepLimits))
+	registry.Register(NewPrivacyGuardedRipgrepTool(builtins.NewRipgrepToolWithLimits(cfg.RipgrepLimits)))
 
 	// Tool result cache reader
 	registry.Register(builtins.NewToolResultReadTool())
