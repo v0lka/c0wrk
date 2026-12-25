@@ -86,3 +86,18 @@ func TestTrayAppearanceFlipDispatchesToRegisteredHandler(t *testing.T) {
 		t.Fatal("the appearance flip never reached the registered handler")
 	}
 }
+
+func TestDarwinTrayDetachedMenu(t *testing.T) {
+	prev, seq := trayMenuActions, trayMenuTagSeq
+	t.Cleanup(func() { trayMenuActions, trayMenuTagSeq = prev, seq })
+	trayMenuActions = map[int]func(){7: func() {}}
+	var c darwinTrayController
+	c.removeItem()
+	if got := len(trayMenuActions); got != 0 {
+		t.Fatalf("removeItem retained %d actions, want 0", got)
+	}
+	c.applyMenu([]nativeMenuEntry{{title: "Open", action: func() {}}})
+	if len(trayMenuActions) != 0 || trayMenuTagSeq != seq {
+		t.Errorf("detached applyMenu registered %d actions, advanced tags by %d; want neither", len(trayMenuActions), trayMenuTagSeq-seq)
+	}
+}

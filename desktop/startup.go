@@ -281,6 +281,9 @@ func (a *App) Startup(ctx context.Context) {
 	// verdict feeds the tray's crash-loop self-heal (initTrayRuntime).
 	// See specs/domains/crash-logging.md.
 	a.prevRunCrashed.Store(crashlog.ReportUncleanShutdown(log, logDir))
+	if a.prevRunCrashed.Load() {
+		reportNativeCrash(log, logDir)
+	}
 
 	// ── GC memory soft limit (runtime.memory_soft_limit_mb) ──────────
 	// Set after config + logger re-init (the decision must land in the right

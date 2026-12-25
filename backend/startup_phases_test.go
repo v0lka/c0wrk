@@ -87,7 +87,13 @@ func TestInitStores_BothInitialize(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	projStore, sessStore, reviewStore := initStores(db, testLoggerForPhases())
+	var logs bytes.Buffer
+	projStore, sessStore, reviewStore := initStores(db, slog.New(slog.NewTextHandler(&logs, nil)))
+	for _, field := range []string{"level=INFO", "project_us=", "session_us=", "review_us="} {
+		if strings.Count(logs.String(), field) != 1 {
+			t.Errorf("initStores log = %q, want one %q", logs.String(), field)
+		}
+	}
 	if projStore == nil {
 		t.Error("projStore is nil")
 	}
@@ -103,6 +109,59 @@ func TestInitStores_BothInitialize(t *testing.T) {
 	if err != nil {
 		t.Errorf("ListProjects returned error on empty store: %v", err)
 	}
+}
+
+func BenchmarkInitStoresReopen(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "stores.db")
+	log := testLoggerForPhases()
+	db := initDatabase(path, log)
+	if db == nil {
+		b.Fatal("initDatabase failed")
+	}
+	defer func() { _ = db.Close() }()
+	if p, s, r := InitStores(db, log); p == nil || s == nil || r == nil {
+		b.Fatal("initial store setup failed")
+	}
+	// Simulate a pre-tracking database with the answer backfill already applied.
+	if _, err := db.ExecContext(b.Context(), `
+		DROP TRIGGER IF EXISTS message_time_insert;
+		DROP TRIGGER IF EXISTS message_time_update;
+		DROP TABLE IF EXISTS pending_message_times;
+		INSERT INTO projects(id,name,workspace_path,created_at) VALUES('p','p','.',CURRENT_TIMESTAMP);
+		INSERT INTO sessions(id,project_id,name,created_at) VALUES('s','p','s',CURRENT_TIMESTAMP);
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+		INSERT INTO session_messages(session_id,role,content,created_at)
+		SELECT 's','user',printf('%01024d',i),'2026-01-01T00:00:00Z' FROM n;
+		INSERT INTO session_bookmarks SELECT id,'s',id,'title',created_at FROM session_messages WHERE id<=10000;
+	`); err != nil {
+		b.Fatal(err)
+	}
+	reopen := func() {
+		if err := db.Close(); err != nil {
+			b.Fatal(err)
+		}
+		next := initDatabase(path, log)
+		if next == nil {
+			b.Fatal("database reopen failed")
+		}
+		db = next
+	}
+	initialize := func() {
+		if p, s, r := InitStores(db, log); p == nil || s == nil || r == nil {
+			b.Fatal("store reopen failed")
+		}
+	}
+	reopen()
+	start := time.Now()
+	initialize()
+	first := time.Since(start)
+	for b.Loop() {
+		b.StopTimer()
+		reopen()
+		b.StartTimer()
+		initialize()
+	}
+	b.ReportMetric(float64(first.Microseconds()), "upgrade-us")
 }
 
 func TestInitStores_NilDB(t *testing.T) {
