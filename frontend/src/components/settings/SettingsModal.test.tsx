@@ -456,8 +456,8 @@ describe('SettingsModal close flow', () => {
     expect(pickerTrigger).not.toBeNull()
     await act(async () => {
       // Radix's DropdownMenuTrigger toggles on `pointerdown`, not `click`.
+      // The act flush renders the portaled menu synchronously — no timer.
       pickerTrigger!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 10))
     })
     const pickerItems = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
     const haiku = pickerItems.find((i) => i.textContent?.includes('claude-3-haiku'))
