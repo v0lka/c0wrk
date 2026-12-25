@@ -575,6 +575,49 @@ func SessionImagesDir(agentDir, projectID, sessionID string) string {
 	return filepath.Join(SessionDir(agentDir, projectID, sessionID), "images")
 }
 
+// ErrNotDirectory is the cause wrapped when a path that must be a directory
+// is occupied by a regular file or another non-directory entry.
+var ErrNotDirectory = errors.New("not a directory")
+
+// RemoveSessionArtifactsExceptWorkspace removes the session's on-disk
+// ARTIFACT state while keeping the per-session workspace: every entry of the
+// SessionDir (logs, LLM dumps, step dumps, images, plans, temp) is removed,
+// except the workspace subdirectory (NoProjectWorkspaceSegment) a CHAT
+// session carries — the one piece of session state the database cannot
+// rebuild, so ARCHIVE keeps it (ADR-169 D6) while deletion removes the whole
+// SessionDir. A missing SessionDir is a settled no-op. Containment is
+// structural: only direct children of the SessionDir are considered, and the
+// workspace is matched by its exact segment name.
+func RemoveSessionArtifactsExceptWorkspace(agentDir, projectID, sessionID string) error {
+	sessionDir := SessionDir(agentDir, projectID, sessionID)
+	// The not-a-directory probe runs BEFORE ReadDir: on Windows, ReadDir on
+	// a regular file fails with ENOTDIR, which the Windows syscall tables
+	// alias to ERROR_PATH_NOT_FOUND — an errno that satisfies
+	// errors.Is(err, os.ErrNotExist) — so the "already settled" branch
+	// below would swallow a file squatting on the SessionDir path as a
+	// clean no-op instead of surfacing the corruption.
+	if fi, statErr := os.Stat(sessionDir); statErr == nil && !fi.IsDir() {
+		return fmt.Errorf("read session directory %s: %w", sessionDir, ErrNotDirectory)
+	}
+	entries, err := os.ReadDir(sessionDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // already settled: archive is idempotent on disk state
+		}
+		return fmt.Errorf("read session directory %s: %w", sessionDir, err)
+	}
+	var firstErr error
+	for _, entry := range entries {
+		if entry.Name() == NoProjectWorkspaceSegment {
+			continue // the surviving CHAT workspace (ADR-169 D6)
+		}
+		if rmErr := os.RemoveAll(filepath.Join(sessionDir, entry.Name())); rmErr != nil && firstErr == nil {
+			firstErr = fmt.Errorf("remove session artifact %s: %w", entry.Name(), rmErr)
+		}
+	}
+	return firstErr
+}
+
 // --- No-Project paths --------------------------------------------------------
 
 // NoProjectSessionWorkspace returns the isolated workspace for a No-Project session.

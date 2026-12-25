@@ -12,6 +12,7 @@ const project = (overrides: Partial<ProjectInfo> & { id: string }): ProjectInfo 
   workspace_path: '/ws',
   is_external: false,
   is_no_project: false,
+  archived: false,
   created_at: '2026-01-01T00:00:00Z',
   last_active_at: '2026-01-01T00:00:00Z',
   ...overrides,

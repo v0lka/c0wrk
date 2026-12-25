@@ -7,17 +7,20 @@ import { useProjectSwitchState } from '@/hooks/useProjectSwitchState'
 import { useProjectStore } from '@/stores/projectStore'
 import { useGitPanelStore } from '@/stores/gitPanelStore'
 import { useUIStore } from '@/stores/uiStore'
-import { isProjectInfo, isProjectRenamed } from '@/types/guards'
+import { isProjectInfo, isProjectRenamed, isProjectArchived } from '@/types/guards'
 import type { ProjectInfo } from '@/types/models'
 import { drop as dropProjectSnapshot } from '@/lib/projectSnapshotCache'
 
 /**
  * Pick the most recently active REAL (non-No-Project) project by activity
- * timestamp. Returns null when no real projects exist. Used for the CODE-first
- * startup default.
+ * timestamp. Archived projects are never candidates (ADR-169 D5): this picker
+ * feeds the CODE-first startup default, and landing there would mean a
+ * switch the backend refuses (read-only) — the startup ends on the empty
+ * state instead of auto-selecting a usable project. Returns null when no
+ * live real project exists.
  */
 export function pickMostRecentRealProject(projects: ProjectInfo[]): ProjectInfo | null {
-  const real = projects.filter((p) => !p.is_no_project)
+  const real = projects.filter((p) => !p.is_no_project && !p.archived)
   if (real.length === 0) return null
   return [...real].sort((a, b) => {
     const at = Date.parse(a.last_active_at || a.created_at) || 0
@@ -30,16 +33,18 @@ export function pickMostRecentRealProject(projects: ProjectInfo[]): ProjectInfo 
  * Pick the project to restore on startup from the persisted last-active id.
  * The match may be ANY project in the list — including the No Project
  * pseudo-project (CHAT mode) — because the backend persists the id of
- * whatever was active at exit. Returns null when the id is empty or the
- * project no longer exists (deleted while the app was closed); the caller
- * then falls back to the CODE-first default.
+ * whatever was active at exit. Archived projects are skipped (the backend's
+ * GetLastActiveProjectID already returns "" for them; the filter here is the
+ * defense-in-depth backstop for a stale list). Returns null when the id is
+ * empty or the project no longer exists (deleted while the app was closed);
+ * the caller then falls back to the CODE-first default.
  */
 export function pickStartupRestoreTarget(
   projects: ProjectInfo[],
   lastActiveId: string,
 ): ProjectInfo | null {
   if (!lastActiveId) return null
-  return projects.find((p) => p.id === lastActiveId) ?? null
+  return projects.find((p) => p.id === lastActiveId && !p.archived) ?? null
 }
 
 export function useProjectLoader(): void {
@@ -145,6 +150,20 @@ export function useProjectLoader(): void {
         if (cancelled) return
         if (!isProjectRenamed(data)) return
         store().updateProject(data.id, { name: data.name })
+      }),
+    )
+
+    // Project archive/unarchive (ADR-169 D1): apply the event's delta
+    // directly to the store — the archived badge, the ARCHIVED section
+    // membership and the read-only banner all read the flag. The gesture's
+    // own RPC path applies the same update optimistically; this handler
+    // converges any drift and covers backend-side flips. The paired
+    // `sessions:changed` emission owns the session-list refresh.
+    cleanups.push(
+      subscribe('project:archived', (data: unknown) => {
+        if (cancelled) return
+        if (!isProjectArchived(data)) return
+        store().updateProject(data.id, { archived: data.archived })
       }),
     )
 

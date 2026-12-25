@@ -55,6 +55,13 @@ const EventProjectDeleted = "project:deleted"
 // EventProjectRenamed is emitted when a project is renamed.
 const EventProjectRenamed = "project:renamed"
 
+// EventProjectArchived is emitted when a project is archived or unarchived
+// (ADR-169 D1). Payload: {id, archived}. Archiving additionally emits the
+// payload-free sessions:changed (its sessions leave the cross-project lists
+// and the live overlays drop); the paired emission on unarchive restores
+// them.
+const EventProjectArchived = "project:archived"
+
 // EventSessionRenamed is emitted when a session is renamed (manual or
 // auto-titled). Unlike the session-scoped orchestration event, this global
 // one lets the sidebar update any session's title.
