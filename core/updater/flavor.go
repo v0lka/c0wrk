@@ -52,6 +52,12 @@ const openvinoPluginLibrary = "libonnxruntime_providers_openvino_plugin.so"
 // tree, any error resolving or stat-ing the executable path — is fail-closed
 // FlavorCPU: a wrong guess must degrade to the safe default, never break the
 // update flow.
+//
+// macOS has no separate flavor: the stock darwin/arm64 archive
+// (onnxruntime-osx-arm64-1.28.1, FlavorCPU) already bundles the CoreML
+// execution provider, so a single macOS archive serves the matrix. Evidence:
+// core/vectorindex/embedding/coreml_probe_test.go; decision:
+// specs/domains/updates.md.
 func CurrentFlavor() Flavor {
 	exePath, err := os.Executable()
 	if err != nil {

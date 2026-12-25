@@ -1,0 +1,377 @@
+# Роадмап паритизации функциональных возможностей между ОС
+
+Снимок репозитория: коммит `566b811a` (merge PR #347). Источники требований — разделы «Кандидаты на перенос на другие ОС» из [linux-feats-review.md](linux-feats-review.md) и [macos-feats-review.md](macos-feats-review.md) (оба документа в рабочем дереве, не закоммичены). Целевые ОС: **Linux** (amd64/arm64), **macOS** (arm64), **Windows** (amd64).
+
+## Назначение
+
+Роадмап описывает реализацию кандидатов на перенос **со средней и высокой ценностью переноса** (по оценкам обоих review-документов) на каждую целевую ОС, предложенную в их таблицах. Фазы упорядочены так, что завершение каждой закрывает измеримый набор пропусков «фича × ОС» — паритет растёт монотонно по мере продвижения (см. [паритетную матрицу](#паритетная-матрица)).
+
+Вне роадмапа остаются (обоснования — в исходных документах):
+
+- **низкая ценность**: № 8 линуксовой ревизии (время жизни баннера уведомлений) и № 4 macos-ревизии (классификация SIGSEGV main-loop);
+- **«перенос нецелесообразен»**: № 2–4 линуксовой ревизии (DMABUF-watchdog, post-mortem Wayland EPROTO, NVIDIA explicit-sync) и № 2, 3, 5, 7 macos-ревизии (dock-тайл, power-wake/WKWebView, авторизация уведомлений, shell-env) — классы отказов и механизмы привязаны к исходной ОС;
+- **CUDA-флейвор для Windows** — stretch вне плана: DirectML покрывает любой DX12-адаптер, включая NVIDIA; отдельная cuda-дистрибуция для Windows — самостоятельное решение, если возникнет потребность.
+
+## Исходные кандидаты
+
+№ — сквозной идентификатор роадмапа; L№/M№ — номера пунктов соответствующей ревизии.
+
+| № | Возможность | Источник | Целевые ОС | Ценность | Фаза |
+| --- | --- | --- | --- | --- | --- |
+| R1 | Предполётная проверка свободного места (tool-manager) | L11 / M10 | Windows | высокая | 1 |
+| R2 | Восстановление POSIX-имён из архива сессии | L12 / M11 | Windows | высокая | 1 |
+| R3 | `ListFontFamilies` — перечисление установленных шрифтов | L6 | macOS, Windows | высокая | 2 |
+| R4 | `GetSystemFonts` — детект системных шрифтов | L7 | macOS, Windows | средняя | 2 |
+| R5 | Дамп диагностики по требованию (терминальный канал без RPC) | L9 / M8 | Windows | средняя | 3 |
+| R6 | Захват сырого stderr в crashlog | L10 / M9 | Windows (частично) | средняя | 3 |
+| R7 | Политика аппаратного ускорения webview (GPU policy) | L1 | Windows | средняя | 3 |
+| R8 | Storage-liveness-проба (сетевые/синхронизируемые тома) | M6 | Linux | средняя | 4 |
+| R9 | Меню приложения (About/Quit-аффордансы) | M1 | Linux, Windows (ограниченно) | средняя | 4 |
+| R10 | Аппаратное ускорение векторного индекса | L5 | macOS (CoreML), Windows (DirectML) | высокая | 5–6 |
+
+R10 — крупнейший по объёму (эмбеддер → флейворы → дистрибуция → апдейтер), разбит на две фазы: CoreML на macOS реализуется и верифицируется **нативно на dev-машине**, DirectML на Windows едет поверх дистрибуционной цепочки и верифицируется CI-дисциплиной, отстроенной в фазах 0–3.
+
+## Ограничение: вся разработка ведётся под macOS
+
+Разработка и локальные прогоны возможны только на macOS-хосте. Это определяет, что и где проверяемо:
+
+| Слой | Локально (macOS) | CI-ножка |
+| --- | --- | --- |
+| darwin-ветки (cgo: CoreText, AppKit) | **да, нативно** — реальные вызовы в юнит-тестах | macos-15 (те же тесты повторяются) |
+| Чистая логика (маппинги, парсеры, лестницы провайдеров, санитизация имён) | **да** — table-driven тесты везде | все ножки |
+| windows-ветки (syscall/cgo: GDI, events, DirectML) | **нет** | windows-latest: `golangci-lint run` + `go test -count=1 -v -skip '^TestStress' ./...` + `go run ./internal/teststress` + `wails build` (CGO_ENABLED=1 + MinGW-w64) |
+| linux-ветки (statfs, mountinfo) | **нет** | ubuntu-24.04 amd64 + arm64: те же тесты + `xvfb-run make build` |
+| Фронтенд (гейты, availability) | **да** — vitest с моками RPC (покрывает и «Windows-ветки» UI) | все ножки (`npm test`) |
+| Реальные ONNX-сессии | **да, нативно** (`EMBEDDING_TEST_LIBRARY_PATH` на dev-машине) | нет: CI-ножки не скачивают ONNX-библиотеку до тестов (fetch-скрипты выполняются только в build-шагах) |
+
+Кросс-компиляция из-под macOS **не является гейтом**: linux-сборка требует webkit2gtk cgo-тулчейн, windows — MinGW для CGO (`onnxruntime_go` — CGO-зависимость; windows-ножка CI ставит MinGW-w64 именно поэтому). Компиляционная, линтерная и тестовая проверка windows/linux-кода происходит **только на CI-ножках** — отсюда главное следствие для дизайна: каждая задача обязана держать решения в чистом платформонейтральном ядре, а системные вызовы — в тонких шимах (принцип P1).
+
+## Инженерные принципы (обязательный контракт каждой задачи)
+
+- **P1. Чистое ядро / тонкий шим.** Вся логика решения — маппинги, сравнения, парсеры, генерация имён — живёт в нетеговых файлах и покрывается table-driven тестами, которые пишутся и отлаживаются на macOS. Платформенный файл содержит только вызов системного API и конвертацию результата. Эталоны в кодовой базе: `flavorFor(goos, goarch, exePath)` в [core/updater/flavor.go](core/updater/flavor.go) (платформенный гейт и пробы библиотек параметризованы и тестируются на любом хосте) и seam `statfsProbe` в [backend/storageprobe/storageprobe.go](backend/storageprobe/storageprobe.go) (unit-тесты подменяют statfs-ответ фейком).
+- **P2. Платформенно-тегированные тесты исполняются на своей CI-ножке.** `//go:build windows`-тесты идут на windows-latest, `//go:build linux` — на ubuntu-ножках, darwin — и локально, и на macos-15. Прецеденты в репозитории: [backend/storageprobe/statfs_windows_test.go](backend/storageprobe/statfs_windows_test.go), [core/toolmanager/remove_transient_windows_test.go](core/toolmanager/remove_transient_windows_test.go), [core/tools/shelltool_windows_test.go](core/tools/shelltool_windows_test.go), [backend/storageprobe/statfs_darwin_test.go](backend/storageprobe/statfs_darwin_test.go), [desktop/diagnostics_signal_unix_test.go](desktop/diagnostics_signal_unix_test.go) (шлёт процессу **реальный SIGUSR1**).
+- **P3. Untagged-декларации против windows-lint `unused`.** Нетеговая декларация, на которую ссылаются только build-tag-исключённые файлы, — мёртвый код на исключённой платформе, и windows-ножка `golangci-lint` это ловит. Общие декларации размещаются в нетеговых файлах только при ссылке из нетегового кода; иначе — package-var seam (прецедент: `desktop/diagnostics_signal.go` — единственный нетеговый файл домена, потому что `stopDiagnosticsSignalHandler` вызывается из `Shutdown` на всех ОС).
+- **P4. Фронтенд: данные вместо хард-гейтов.** Каждый снимаемый `isLinuxHost()`/`isMacHost()`-гейт заменяется availability-полем из RPC-ответа (`WebviewGpuPolicyInfo`, `FontFamiliesResponse.Available`, `supported_providers` векторного индекса). Тогда «Windows-ветки» UI тестируются на macOS vitest'ом с моками RPC, а хост-детект остаётся только там, где он семантически о клиенте (как в `diagnosticsHint.ts`, где транспорт web-access скрывает рецепт сигнала).
+- **P5. Env-gated интеграционные тесты для внешних рантаймов.** ONNX-зависимые тесты гейтятся `EMBEDDING_TEST_LIBRARY_PATH`/`EMBEDDING_TEST_MODEL_PATH`/`EMBEDDING_TEST_PROVIDER` с **громким** skip с причиной ([core/vectorindex/embedding/embedder_test.go](core/vectorindex/embedding/embedder_test.go)) — пропуски видимы в CI-логе, молчаливых skip нет. Новые интеграционные тесты (CoreML/DirectML) следуют этому же образцу; логика никогда не гейтится env.
+- **P6. Чистота тестового вывода.** Ожидаемые диагностики перехватываются в источнике конкретным тестом (scoped spy/seam-счётчик), неожиданные — правятся по причине; ноль ошибок и предупреждений в выводе успешного прогона (правила AGENTS.md / specs/domains/testing.md).
+
+## CI-гейт конца каждой фазы
+
+Фаза считается завершённой только после зелёного полного прогона:
+
+1. **Локально (macOS)** — pre-PR чеклист: `make build` → `make lint` → `make test` → `make test-stress` → `make vulncheck`.
+2. **CI-матрица** (push в PR-ветку):
+   - **linux** (ubuntu-24.04 amd64 + ubuntu-24.04-arm arm64): lint (amd64), `go test -count=1 -v -skip '^TestStress' ./...` (с видимыми skip/failure в отфильтрованном стриме), `go run ./internal/teststress`, `npm test`, `xvfb-run make build`, smoke OpenVINO-флейвора (amd64) и fail-closed-проверка arm64;
+   - **macos** (macos-15): lint, go test, teststress, `npm test`, `make build`;
+   - **windows** (windows-latest, CGO_ENABLED=1 + MinGW): lint, syntax-check PowerShell-скриптов, go test, teststress, `npm test`, `wails build`;
+   - **security** (ubuntu): `make vulncheck` (та же команда, что локально).
+3. **wailsjs-биндинги**: задачи, меняющие RPC-wire, обязаны закоммитить регенерированные `frontend/wailsjs/go/**` (локальный `make build`; на CI работает self-heal-гейт linux-amd64, но полагаться на него нельзя).
+
+Фазы 1–4 затрагивают непересекающиеся подсистемы и могут вестись параллельно при ресурсах, но каждая закрывается собственным гейтом. Фаза 5 требует решения спайка T0.1; фаза 6 — T0.2 и флейворной задачи T6.1.
+
+## Паритетная матрица
+
+Ячейка — фаза, закрывающая пропуск; «—» — уже есть. Прогресс по фазам: 2 → 4 → 3 → 3 → 1 → 1 закрытых «фича × ОС»-пропусков (итого 14).
+
+| Возможность (№) | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| Предполётная проверка свободного места (R1) | — | — | **1** |
+| Восстановление POSIX-имён архива (R2) | — | — | **1** |
+| `ListFontFamilies` (R3) | **2** | — | **2** |
+| `GetSystemFonts` (R4) | **2** | — | **2** |
+| Дамп диагностики по требованию (R5) | — (SIGUSR1) | — (SIGUSR1) | **3** (CLI/событие) |
+| Сырой stderr в crashlog (R6) | — | — | **3** (частично) |
+| GPU-политика webview (R7) | n/a — регулятора нет | — | **3** |
+| Storage-liveness-проба (R8) | — | **4** | — |
+| Меню приложения (R9) | — | **4** (флаг, default off) | **4** |
+| GPU-ускорение векторного индекса (R10) | **5** (CoreML) | — (CUDA/OpenVINO) | **6** (DirectML) |
+
+---
+
+## Фаза 0 — спайки выполнимости
+
+Не даёт паритетного выигрыша; снимает технические риски фаз 2, 3, 5, 6 до входа в них.
+
+### T0.1. CoreML в пиннинге ONNX для macOS
+
+**Статус.** Выполнено (2026-12-25). Стоковый `onnxruntime-osx-arm64-1.28.1` несёт CoreML EP (`_OrtSessionOptionsAppendExecutionProvider_CoreML`); env-gated зонд `TestCoreMLProbe_StockDarwinLibraryHasCoreML` (`core/vectorindex/embedding/coreml_probe_test.go`, гейт `EMBEDDING_TEST_LIBRARY_PATH`) зелёный нативно; решение «флейвор coreml не нужен» зафиксировано в `core/updater/flavor.go` и `specs/domains/updates.md` — T5.1 идёт без маркер-флейвора.
+
+**Что.** Проверить, что пиннинг `onnxruntime-osx-arm64` (fetch-рецепт Makefile) содержит CoreML execution provider и аппенд проходит: биндинг `yalue/onnxruntime_go` v1.29.0 уже экспортирует `AppendExecutionProviderCoreMLV2(options map[string]string)` (проверено по исходникам модуля) — проверяется библиотека.
+
+**Как.** Локально на dev-машине: env-gated интеграционный тест по образцу `embedder_test.go` (`EMBEDDING_TEST_LIBRARY_PATH` → `InitializeEnvironment` → `NewSessionOptions` → `AppendExecutionProviderCoreMLV2` → создание мини-сессии). Артефакт — решение «флейвор не нужен» (стоковая библиотека несёт EP) либо «нужен флейвор coreml» — фиксируется комментарием в `core/updater/flavor.go` и учитывается в T5.1/T6.1.
+
+**Критерии приёмки.** Тест зелёный на dev-машине (нативно); решение о флейворе зафиксировано; если EP в стоке отсутствует — T5.1 расширяется маркер-флейвором, план фазы 5 не срывается молча.
+
+### T0.2. Возможности windows-раннера
+
+**Статус.** Выполнено (2026-12-25), приёмка — по локальным доказательствам. Зонды разложены по пакетам будущих шимов: `core/toolmanager/disk_probe_windows_test.go` (`GetDiskFreeSpaceEx`), `backend/font_probe_windows_test.go` (GDI `EnumFontFamiliesExW`, `SystemParametersInfoW(SPI_GETNONCLIENTMETRICS)`; структуры и untagged layout-канарейка — `backend/font_windows_probe_types_test.go`), `desktop/diagnostics_event_probe_windows_test.go` (round-trip именованного event). Локально исполнена и зелёна только untagged layout-канарейка; сами зонды — на windows-ножке CI: её прогон ещё не состоялся (ветка фазы не запушена), windows-ножка ожидается при первом пуше ветки — до этого критерий приёмки «Windows-ножка зелёная» остаётся открытым.
+
+**Что.** Один windows-тегированный тест-файл зондов, подтверждающий доступность API, на которые опираются фазы 1–3, на windows-latest: перечисление шрифтов через GDI/DirectWrite непусто; `SystemParametersInfoW(SPI_GETNONCLIENTMETRICS)` возвращает шрифт; `GetDiskFreeSpaceEx` для temp-каталога даёт > 0; round-trip именованного event (`CreateEvent`/`OpenEvent`/`SetEvent`/`WaitForSingleObject` — обёртки `golang.org/x/sys/windows`).
+
+**Как.** `//go:build windows`-тест в соответствующих пакетах (зонды размещаются рядом с будущими шимами); запускается только на windows-ножке CI.
+
+**Критерии приёмки.** Windows-ножка зелёная; отрицательный результат любого зонда останавливает вход соответствующей фазы и переоткрывает её дизайн (например, шрифты через DirectWrite вместо GDI), а не «тихо» ослабляет тест.
+
+### T0.3. Канал browser-аргументов WebView2
+
+**Статус.** Выполнено (спайк по исходникам модулей, 2026-12-25). Решение: env-переменная `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` каналом не является — go-webview2 v1.0.22 безусловно перезаписывает её в `preventEnvAndRegistryOverrides` (`webviewloader/native_module.go`, `webviewloader/env_create.go`), а wails v2.16.0 заполняет `chromium.AdditionalBrowserArgs` только из `windows.Options` (`setupChromium`: `WebviewGpuIsDisabled` → `--disable-gpu` + собственный `--disable-features=…`). Беспатчевый канал — публичное `windows.Options.WebviewGpuIsDisabled` (→ `--disable-gpu`, бинарный on/off); произвольные browser-аргументы требуют патча Wails — отклонено. Рендер-эффект не проверялся — отложенная ручная валидация T3.3. Зафиксировано в `specs/domains/webview-gpu-policy.md` (Known Limitations + Extension Points).
+
+**Что.** Подтвердить механизм передачи GPU-политики в WebView2: wails v2.16.0 `windows.Options` **не содержит** поля для дополнительных аргументов браузера (проверено по исходникам модуля: `WebviewIsTransparent`, `WebviewUserDataPath`, `WebviewBrowserPath`, … — browser-аргументов нет). Кандидатные механизмы: env-переменная `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, которую читает WebView2 Loader при создании окружения (задокументированный механизм Microsoft), либо `CoreWebView2EnvironmentOptions.AdditionalBrowserArguments` (потребовал бы патча Wails).
+
+**Как.** Выполнено статически по исходникам закреплённых модулей (go-webview2 v1.0.22, wails v2.16.0) — зонд на windows-раннере не потребовался: загрузчик go-webview2 безусловно перезаписывает `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (`preventEnvAndRegistryOverrides`), так что env-канал исключён по построению, а wails v2.16.0 предлагает только `windows.Options.WebviewGpuIsDisabled`. Исходный план «зонд на windows-ножке / env как primary» снят.
+
+**Критерии приёмки.** Зафиксированное решение (беспатчевый `windows.Options.WebviewGpuIsDisabled`, env-канал исключён, патч Wails отклонён) — выполнено: решение записано в T3.3 и спеке `specs/domains/webview-gpu-policy.md` (Known Limitations + Extension Points).
+
+---
+
+## Фаза 1 — Windows: сохранность данных и предполётные проверки (+2 пропуска: R1, R2)
+
+### T1.1. `checkDiskSpace` на Windows (R1)
+
+**Что.** Заменить no-op-заглушку реальной проверкой свободного места: `GetDiskFreeSpaceEx` (доступно вызывающему — аналог `Bavail` unix-версии).
+
+**Привязки.** [core/toolmanager/manager_diskcheck_windows.go](core/toolmanager/manager_diskcheck_windows.go) (сейчас no-op), [core/toolmanager/manager_diskcheck_unix.go](core/toolmanager/manager_diskcheck_unix.go) (эталон семантики), вызов — [core/toolmanager/manager.go](core/toolmanager/manager.go) `checkDiskSpace(m.ToolsDir, 200*1024*1024, m.Logger)`.
+
+**Реализация.** Windows-шим вызывает `windows.GetDiskFreeSpaceEx` (обёртка `GetDiskFreeSpaceExW`, `golang.org/x/sys/windows`); семантика переносится один-в-один с unix: отсутствующий путь → `nil`; ошибка API → Warn «disk space check unavailable» + `nil` (best-effort); нехватка → ошибка. Формат сообщения `only %d MB free (need at least %d MB)` выносится из unix-файла в общую нетеговую функцию `diskSpaceShortageError` — текст один на все ОС, тестируется везде (P1).
+
+**Тесты и верификация.** Untagged table-test форматтера — везде. `manager_diskcheck_windows_test.go` (windows-CI): temp-каталог с `minFree=1` → `nil`; порог больше фактического → ошибка с каноническим текстом; несуществующий путь → `nil`.
+
+**Критерии приёмки.** Windows-ножка зелёная; поведение mac/linux не изменилось (только вынос форматтера); на заполненном диске ошибка возникает до скачивания, а не во время.
+
+**Риски.** UNC/длинные пути → ошибка API → best-effort Warn (как unix); не блокирует.
+
+### T1.2. Санитизация POSIX-имён архива сессии на Windows (R2)
+
+**Что.** Вместо warn-and-skip записей с `:`/`\` и DOS-reserved-именами — восстановление с санитизацией и отчётом переименований. Устраняет потерю данных при переносе архива между ОС.
+
+**Привязки.** [backend/sessionexport/archive.go](backend/sessionexport/archive.go): `entryNamePlatformLegal`, `platformForbiddenNameChars`, `windowsNameRules`, `windowsReservedDeviceNames`, класс warn-and-skip в `RestoreFiles` («entry … skipped: file name not supported on this platform»).
+
+**Реализация.** Чистая функция `sanitizeWindowsEntryName(name) (clean, reason)`: замена запрещённых символов на `_`; reserved device-имена (без учёта регистра и расширения) → префикс `_`; усечение завершающих точек/пробелов (специфика NTFS); коллизия с существующим файлом в целевом каталоге → суффикс `-1`, `-2`… перед расширением. Отчёт: результат `RestoreFiles` дополняется списком `{original, restored, reason}`, попадающим в лог и wire-ответ RPC; фронтенд показывает сводку «N записей восстановлены с переименованием». Легальные имена не меняются (обратная совместимость).
+
+**Тесты и верификация.** Untagged table-driven тесты санитайзера (все классы, case-варианты, коллизии через `t.TempDir`) — пишутся и отлаживаются на macOS. Windows-тегированная интеграция (windows-CI): архив, собранный с POSIX-легальными, но Windows-нелегальными именами, восстанавливается без пропусков, отчёт содержит все переименования. Vitest: сводка в UI restore с моком RPC.
+
+**Критерии приёмки.** Ни одна запись не пропускается молча на Windows; windows-ножка зелёная; wire-изменение сопровождено регенерацией wailsjs-биндингов.
+
+**Риски.** Изменение wire-ответа — держать аддитивным (новое поле), чтобы старый фронтенд не ломался.
+
+---
+
+## Фаза 2 — Шрифты: macOS нативно + Windows через CI (+4 пропуска: R3, R4 × 2 ОС)
+
+### T2.1. `ListFontFamilies` на macOS и Windows (R3)
+
+**Что.** Реальное перечисление установленных семейств шрифтов взамен заглушек-ошибок: пикеры шрифтов перестают деградировать (`Available=false`) вне Linux.
+
+**Привязки.** [backend/fontlist_linux.go](backend/fontlist_linux.go) (эталон, fc-list), [backend/fontlist_other.go](backend/fontlist_other.go) (заглушка `listFontFamilies`), RPC — [backend/frontend_api_system.go](backend/frontend_api_system.go) `ListFontFamilies` / `FontFamiliesResponse`; test-швы — [backend/frontend_api.go](backend/frontend_api.go) (~строки 130–134: package-var seams за `GetSystemFonts`/`ListFontFamilies`).
+
+**Реализация.** `fontlist_darwin.go`: CoreText через cgo — системная коллекция + family-имена; фильтр моно-шрифтов — по traits fixed-pitch. `fontlist_windows.go`: GDI `EnumFontFamiliesExW` (плоский C-API, собирается MinGW; приоритетный вариант), DirectWrite — альтернатива, если покрытия GDI недостаточно. Сортировка/дедупликация/моно-фильтрация — общая нетеговая функция поверх сырых списков (P1).
+
+**Тесты и верификация.** Darwin: реальные вызовы локально на dev-машине (нативно) и на macos-15 (утверждения: список непуст, mono-подмножество ⊆ полного, известные системные семейства присутствуют). Windows-тегированные тесты — на windows-ножке (зонд T0.2 уже подтвердил непустоту). Чистые тесты сортировки/фильтра — везде.
+
+**Критерии приёмки.** `FontFamiliesResponse.Available=true` на macOS и Windows; фронтенд-пикеры работают без изменений wire.
+
+**Риски.** DirectWrite через COM-vtable в cgo громоздок — GDI-путь снимает риск; при недостаточности GDI — зафиксировать решение в задаче.
+
+### T2.2. `GetSystemFonts` на macOS и Windows (R4)
+
+**Что.** Детект системных шрифтов рабочего стола (UI + моно) взамен заглушек: возвращает аффорданс «сбросить к системному шрифту» в Settings → Appearance.
+
+**Привязки.** [backend/systemfont_linux.go](backend/systemfont_linux.go) (эталон, gsettings), [backend/systemfont_other.go](backend/systemfont_other.go) (заглушка `readSystemFonts`), RPC — [backend/frontend_api_system.go](backend/frontend_api_system.go) `GetSystemFonts` / `SystemFontsResponse` (пустое семейство = «недоступно»).
+
+**Реализация.** `systemfont_darwin.go`: `CTFontCreateUIFontForLanguage` для системного и fixed-pitch UI-типов. `systemfont_windows.go`: `SystemParametersInfoW(SPI_GETNONCLIENTMETRICS)` → `lfMessageFont`; моно — реестр `HKCU\Console` (FaceName) с documented-fallback на дефолт консоли. Формат ответа и семантика «пусто = недоступно» — без изменений.
+
+**Тесты и верификация.** Как в T2.1: darwin — нативно + macos-15; windows — тегированные на windows-ножке (зонд T0.2); vitest — аффорданс появляется при непустом ответе (мок RPC) и скрыт при пустом.
+
+**Критерии приёмки.** `SystemFontsResponse` непуст на обеих ОС; аффорданс Appearance покрыт vitest; ручная проверка сброса на dev-машине (macOS) — нативно.
+
+**Риски.** Реестровый источник моно-шрифта консоли — консервативный fallback, задокументировать выбор.
+
+---
+
+## Фаза 3 — Windows: диагностика зависшего окна и стабильность webview (+3 пропуска: R5, R6, R7)
+
+### T3.1. Терминальный канал дампа диагностики без сигналов (R5)
+
+**Что.** Единый операторский рецепт «снять дамп зависшего окна» на всех ОС: на unix — SIGUSR1 (уже есть), на Windows — CLI-флаг `--dump-diagnostics`, сигналящий живому инстансу через именованный event.
+
+**Привязки.** [desktop/diagnostics_signal_unix.go](desktop/diagnostics_signal_unix.go) (`installDiagnosticsSignalHandler`, `dumpDiagnosticsOnSignal`, seam `diagnosticsDumpFn`), [desktop/diagnostics_signal_other.go](desktop/diagnostics_signal_other.go) (no-op), [desktop/diagnostics_signal.go](desktop/diagnostics_signal.go) (нетеговый стоп), writer — `FrontendAPILifecycle.WriteDiagnostics` (не ждёт backend-seed); PID живого инстанса — маркер `app.running.json` ([backend/crashlog/crashlog.go](backend/crashlog/crashlog.go), `runRecord.PID`); фронтенд — [frontend/src/components/settings/diagnosticsHint.ts](frontend/src/components/settings/diagnosticsHint.ts); спека — specs/domains/diagnostics.md.
+
+**Реализация.** `desktop/diagnostics_signal_windows.go`: listener-горутина `WaitForSingleObject` на именованном событии (имя фиксировано — single-instance lock гарантирует один живой инстанс; PID из `app.running.json` остаётся запасным механизмом, если мультиинстанс когда-либо разрешат) → общий дамп. CLI: разбор `--dump-diagnostics` в `main.go` **до** single-instance-гейта: `OpenEvent` → `SetEvent` → выход; инстанс не найден — понятная ошибка в stdout. Рефакторинг по P3: `dumpDiagnosticsOnSignal` + `diagnosticsDumpFn` переезжают из unix-файла в нетеговый `diagnostics_signal.go` (теперь на него ссылается и windows-файл — dead-code на исключённой платформе не возникает); unix-файл сохраняет только signal-механику. Спека diagnostics.md обновляется (там зафиксировано «всё остальное — в unix-файле по дизайну»; причина была именно в dead-code и снимается).
+
+**Тесты и верификация.** Untagged: парсинг CLI-флага (разбор вынесен в тестируемую функцию) — везде. Windows-тегированные (windows-CI, по образцу `diagnostics_signal_unix_test.go` с реальным сигналом): круг «listener взведён → `SetEvent` из второй горутины → seam записал вызов»; OpenEvent по отсутствующему событию → ошибка CLI. Vitest: матрица подсказки — macOS/Linux показывают рецепт SIGUSR1, Windows — CLI-команду, web-транспорт скрывает оба (расширение DiagnosticsSettings.test.tsx).
+
+**Критерии приёмки.** Рецепт есть на всех трёх ОС; windows-ножка зелёная; спека и hint обновлены.
+
+**Риски.** E2E «CLI-бинарь → живой инстанс» на CI тяжёл (нужен запущенный инстанс) — покрыть компонентно + ручной чек-лист Windows-машины.
+
+### T3.2. Частичный захват сырого stderr в crashlog (R6)
+
+**Что.** Частичный аналог unix-dup2 на Windows: ранний `SetStdHandle(STD_OUTPUT/STD_ERROR_HANDLE)` на хэндл crashlog-файла + `AttachConsole(ATTACH_PARENT_PROCESS)` при запуске из консоли — нативный вывод детей (WebView2, ONNX) попадает в crashlog. По определению кандидата — **частично**, полного аналога dup2 нет.
+
+**Привязки.** [backend/crashlog/redirect_unix.go](backend/crashlog/redirect_unix.go) (эталон dup2), [backend/crashlog/redirect_windows.go](backend/crashlog/redirect_windows.go) (текущее ограничение зафиксировано в комментарии); спека — specs/domains/crash-logging.md.
+
+**Реализация.** Порядок применения — до `wails.Run` в startup; операторский `SetStdHandle` не перезаписывать (аналог семантики env в NVIDIA-обходе). Остаточные ограничения (кэшированные fds C-runtime) — задокументировать в файле и спеке честно, как сейчас.
+
+**Тесты и верификация.** Windows-тегированные: переключение хэндла + запись через переоткрытый fd видна в файле. `AttachConsole` при консольном родителе на CI-bash-раннере недостоверно — ручная валидация (таблица отложенных). Untagged — нечего (шим системный); дизайн-текст — в спеке.
+
+**Критерии приёмки.** Crashlog на Windows содержит нативный stderr-хвост в меру ограничений; ограничения зафиксированы; windows-ножка зелёная.
+
+**Риски.** Не обещать паритет с unix: ценность — доказательная, не функциональная.
+
+### T3.3. GPU-политика webview на Windows (R7)
+
+**Что.** Операторский рычаг при GPU-отказах рендеринга WebView2 («чёрное/белое окно»): политика `auto/always/on-demand/never` передаётся в WebView2 беспатчевым каналом — `windows.Options.WebviewGpuIsDisabled` (→ `--disable-gpu`; env `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` каналом не является — решение T0.3).
+
+**Привязки.** [desktop/webview_gpu_policy.go](desktop/webview_gpu_policy.go) (`webviewGpuPolicyOptions` → `nil` при `goos != "linux"`; windows-ветка добавляется здесь), [backend/webview_gpu.go](backend/webview_gpu.go) (`DeriveWebviewGpuRun`, env-override, `webview_state.json` — уже кроссплатформенны), [backend/frontend_api_webview.go](backend/frontend_api_webview.go) (RPC, поле `LinuxOnly`), [core/webviewgpu/policy.go](core/webviewgpu/policy.go) (канонический enum); фронтенд — [frontend/src/components/settings/WebviewGpuPolicySettings.tsx](frontend/src/components/settings/WebviewGpuPolicySettings.tsx), гейт поиска `GENERAL_WEBVIEW_GPU_UNIT` в frontend/src/components/settings/search/settingsSearchUnits.ts, `linuxHost`-планбинг в SettingsModal; спека — specs/domains/webview-gpu-policy.md.
+
+**Реализация.** Механизм по решению T0.3: env-переменная `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` каналом не является — go-webview2 v1.0.22 перезаписывает её в `preventEnvAndRegistryOverrides` (`webviewloader/native_module.go`, `env_create.go`), а wails v2.16.0 заполняет `chromium.AdditionalBrowserArgs` только из `windows.Options` (`setupChromium`); беспатчевый канал — `windows.Options.WebviewGpuIsDisabled` → `--disable-gpu` (бинарный on/off), произвольные browser-аргументы требуют патча Wails (отклонено). Windows-ветка `webviewGpuPolicyOptions` выставляет `WebviewGpuIsDisabled` по чистой untagged-функции `webview2GpuDisabled(policy)`: `never → true`, `always`/`on-demand` → `false` (четырёхзначная политика на Windows сворачивается к бинарному выключателю — честно фиксируется в спеке и UI). macOS остаётся без регулятора (у WKWebView его нет — решение ревизии). Wire: `WebviewGpuPolicyInfo` получает availability-поле (P4) сохранением старого на переходный период; байндинги регенерируются. Фронтенд: гейты `isLinuxHost()` → RPC-availability в компоненте, поисковой юнит и SettingsModal.
+
+**Тесты и верификация.** Untagged: table-test маппинга `policy → WebviewGpuIsDisabled` (`webview2GpuDisabled`). Windows-тегированные: `webviewGpuPolicyOptions` на windows-ножке даёт `WebviewGpuIsDisabled: true` для `never` и `false` для `always`/`on-demand`. Vitest: секция рендерится при `available=true` на любом хосте (мок RPC); поиск настроек находит/не находит юнит по availability. Рендер-эффект `--disable-gpu` — отложенная ручная валидация (таблица отложенных).
+
+**Критерии приёмки.** Механизм зафиксирован спайком T0.3 (бинарный `WebviewGpuIsDisabled`, не env); UI доступен на Windows и скрыт на macOS данными, не хардкодом; авто-даунгрейд `WebviewGpuSourceAutoUnobserved` на Windows явно оговорён в спеке (наблюдаемость stderr после T3.2 — частичная; watchdog и релэунч остаются Linux-only).
+
+**Риски.** T0.3 закрыт: произвольные browser-аргументы требуют патча Wails — отклонено, поэтому Windows получает только бинарный выключатель `WebviewGpuIsDisabled` (`--disable-gpu`), без тонких настроек (`--disable-gpu-compositing` и т.п.); промежуточные уровни политики на Windows не обещаются. Патч Wails по образцу scripts/wails-darwin.py — самостоятельное решение вне этой задачи.
+
+---
+
+## Фаза 4 — Linux: замыкание advisory-каналов; меню на Linux и Windows (+3 пропуска: R8, R9 × 2 ОС)
+
+### T4.1. Storage-liveness-проба на Linux (R8)
+
+**Что.** Linux — единственная ОС, где проба «ведёт себя как локальное хранилище?» всегда молчит (нейтральный no-op `statfs_other.go`): закрыть её statfs-классификацией томов и синхрорутами.
+
+**Привязки.** [backend/storageprobe/storageprobe.go](backend/storageprobe/storageprobe.go) (`ProbeWorkspace`/`ProbeConfigDir`/`probe` над seam `statfsProbe`, `volumeClass`, `Finding`, `Kind*`), [backend/storageprobe/statfs_darwin.go](backend/storageprobe/statfs_darwin.go) (эталон: `statfsVolume` по MNT_LOCAL, `darwinSyncRoots` — iCloud/FileProvider-корни, `configDirFindings`, `pathutil.IsWithinPathFold`), [backend/storageprobe/statfs_other.go](backend/storageprobe/statfs_other.go) (нынешний no-op с обоснованием), [backend/storageprobe/statfs_windows.go](backend/storageprobe/statfs_windows.go) (Windows-эталон).
+
+**Реализация.** `statfs_linux.go`: `syscall.Statfs` на linux отдаёт `f_type` — сравнение с магиками сетевых ФС (NFS, CIFS/SMB, …) из нетеговой map с комментарием-источником (uapi `linux/magic.h`); отказ shelling-out сохраняется (обоснование в `statfs_other.go` остаётся в силе — syscall дешевле и не виснет). `configDirFindings` для Linux: контейнмент по аналогу `darwinSyncRoots` — консервативный набор домашних корней провайдеров синхронизации (Dropbox/OneDrive), выбор задокументировать: канонического «CloudStorage» на Linux нет. Альтернатива/дополнение: парсер `/proc/self/mountinfo` как чистая функция (fixture-тесты на macOS), вызываемая только из linux-шима — для FUSE-случаев, где `f_type` недостаточен. `statfs_other.go` сужается до `!darwin && !linux && !windows`.
+
+**Тесты и верификация.** Untagged: table-test map магиков; mountinfo-парсер на fixture-текстах (пишутся/отлаживаются на macOS); seam-фейки `statfsProbe` по образцу существующих storageprobe-тестов — везде. Linux-тегированные (linux-CI): `ProbeWorkspace("/")` и temp — без network-находок на локальных томах раннера.
+
+**Критерии приёмки.** Linux-ножки зелёные; на сетевом/синхронизируемом томе проба даёт находку (seam-тест); поведение mac/win не тронуто.
+
+**Риски.** Состав синхрорутов на Linux — advisory и консервативен; задокументированный компромисс, не регресс.
+
+### T4.2. Меню приложения на Linux и Windows (R9, ограниченно)
+
+**Что.** About-аффорданс системного меню (событие `app:open_settings` сейчас эмитится только на macOS) и Quit — на Linux/Windows; пунктам AppKit-модели (Hide Others/Show All) эквивалентов нет и не нужно.
+
+**Привязки.** [desktop/appmenu.go](desktop/appmenu.go) (платформонейтральный каркас `newApplicationMenu`/`buildAppMenu`, `EventAppOpenSettings`, `requestOpenSettings`, `appMenuQuit`), [desktop/appmenu_darwin.go](desktop/appmenu_darwin.go), [desktop/appmenu_other.go](desktop/appmenu_other.go) (`ApplicationMenu → nil`), взведение `main.go` `Menu: desktop.ApplicationMenu(app)`; потребитель — [frontend/src/hooks/useOpenSettings.ts](frontend/src/hooks/useOpenSettings.ts) (слушает на всех ОС уже сейчас).
+
+**Реализация.** `ApplicationMenu` на Linux/Windows возвращает меню из каркаса без darwin-пунктов: About (→ `requestOpenSettings`), Hide, Quit + стандартные Wails-роли. `buildAppMenu` параметризуется наличием darwin-хуков — чистая функция (P1). Конвенция (по M1): Windows — меню в окне приложения, включается по умолчанию; Linux — меню-бар не свойственен приложениям c0wrk-класса, включается конфиг-флагом (default off) — решение зафиксировать в спеке.
+
+**Тесты и верификация.** Untagged: конструирование меню (набор пунктов, отсутствие darwin-пунктов, обработчики) и `requestOpenSettings` → emit через seam — везде. Тегированные файлы-обёртки — компиляция на своих ножках. Фронтенд не меняется (`useOpenSettings` уже кросс-ОС). Визуальная часть — ручная валидация (таблица отложенных).
+
+**Критерии приёмки.** Событие `app:open_settings` эмитится на всех ОС; Windows-дефолт — меню с About; Linux-дефолт не меняет UX; все ножки зелёные.
+
+**Риски.** Визуальные/шорткатные аспекты не автоматизируемы — ручной чек-лист; конфиг-флаг Linux — новое поле конфигурации (config.example.yaml + спека).
+
+---
+
+## Фаза 5 — Флагман, часть 1: CoreML на macOS (+1 пропуск: R10-macOS)
+
+Реализуется и верифицируется **нативно на dev-машине** — единственная часть R10, доступная для прямой проверки в ходе разработки.
+
+### T5.1. Эмбеддер CoreML + конфигурация
+
+**Что.** Провайдер `coreml` в эмбеддере векторного индекса: явный выбор и рунга auto-лестницы на darwin.
+
+**Привязки.** [core/vectorindex/embedding/onnx.go](core/vectorindex/embedding/onnx.go): константы `ExecutionProvider{CPU,CUDA,OpenVINO,Auto}`, `normalizeExecutionProvider`, `buildSessionOptions`, `appendCUDAProvider` (эталон аппенда), авто-лестница NewEmbedder; [core/vectorindex/embedding/openvino.go](core/vectorindex/embedding/openvino.go) (эталон регистрации EP-библиотеки); валидация enum — [backend/config/config.go](backend/config/config.go) (~строки 2608–2615, `vector_index.execution_provider`).
+
+**Реализация.** `ExecutionProviderCoreML = "coreml"`; `appendCoreMLProvider` поверх `AppendExecutionProviderCoreMLV2` (биндинг v1.29.0 экспортирует — проверено; options-map по умолчанию пустая, MLComputeUnits — при потребности). Лестница auto становится per-ОС чистой функцией `providerLadder(goos)`: darwin → `[coreml]`, linux → `[cuda, openvino]`, windows → (после фазы 6) `[directml]` — нетеговая, table-test. Явный `coreml` на не-darwin — hard error (инвариант loud-failure, как у cuda/openvino). Config-enum расширяется значением; допустимость по ОС проверяется в рантайме NewEmbedder, не в валидации (конфиг переносим между машинами). Флейвор: по решению T0.1 — при CoreML в стоковой osx-библиотеке отдельный флейвор **не нужен**.
+
+**Тесты и верификация.** Untagged: normalize/ladder/config — везде. Env-gated интеграционный (`EMBEDDING_TEST_PROVIDER=coreml`): локально на dev-машине нативно — реальная CoreML-сессия, embedding round-trip, замер латентности через телеметрию (P5; на CI — громкий skip, CI-ножки не несут библиотеку). Graceful: auto при CPU-only библиотеке → WARN-даунгрейд (по образцу существующих auto-тестов embedder_test.go).
+
+**Критерии приёмки.** Индексация/поиск на dev-машине через CoreML подтверждены телеметрией; явный coreml вне darwin — громкая ошибка; все ножки зелёные.
+
+**Риски.** Если T0.1 выявил отсутствие EP в стоке — добавляется флейвор coreml (маркер-библиотека, T6.1 учитывает) — объём растёт, план фазы фиксирует это явно.
+
+### T5.2. RPC, перечисление устройств и UI
+
+**Что.** Settings → Search → Indexing на macOS: выбор провайдера/устройства вместо muted-примечания; `gpu_list` отдаёт coreml-устройство.
+
+**Привязки.** [core/vectorindex/embedding/gpu_list.go](core/vectorindex/embedding/gpu_list.go) (`ListGPUDevices`, `GPUDevice{Index,Name,Provider}`, семантика источников), RPC `ListVectorIndexGPUs` — [backend/frontend_api_vector.go](backend/frontend_api_vector.go); UI — [frontend/src/components/settings/VectorIndexSettings.tsx](frontend/src/components/settings/VectorIndexSettings.tsx) (`showControls = isLinuxHost()`); конфиг `vector_index.execution_provider` / `device_id`.
+
+**Реализация.** macOS-источник в `ListGPUDevices` — без внешних зондов: одна запись `Provider: "coreml"` (CoreML не экспонирует device-id; имя — информационное, из системных источников). Wire: ответ RPC/статуса дополняется `supported_providers` per-ОС (P4) — UI переключается с `isLinuxHost()` на данные. CoreML не требует `device_id` — UI валидирует выбор сообразно провайдеру.
+
+**Тесты и верификация.** Untagged: конструирование macOS-записи и merge-семантика источников; vitest: контролы рендерятся при `supported_providers` с coreml (мок RPC) на любом хосте, устройство не запрашивается для coreml. Выбор на dev-машине — ручная проверка нативно (персист + применение, телеметрия).
+
+**Критерии приёмки.** UI включён на macOS данными, а не хардкодом; выбор coreml персистится и применяется; все ножки зелёные; байндинги регенерированы.
+
+**Риски.** Минимальные: изменения аддитивны к wire.
+
+---
+
+## Фаза 6 — Флагман, часть 2: DirectML на Windows + дистрибуция (+1 пропуск: R10-Windows)
+
+Верифицируется CI-дисциплиной (чистое ядро — везде, шимы — windows-ножка), реальная GPU-сессия — отложенная ручная валидация.
+
+### T6.1. Флейвор `directml`
+
+**Что.** Расширение флейвор-системы апдейтера: Windows-инсталляция с DirectML-библиотекой обновляется одноимённым ассетом.
+
+**Привязки.** [core/updater/flavor.go](core/updater/flavor.go): `Flavor{CPU,CUDA13,OpenVINO}`, маркеры `libonnxruntime_providers_{cuda,openvino_plugin}.so`, `CurrentFlavor`/`flavorFor` (платформенный гейт `goos != "linux" || goarch != "amd64" → FlavorCPU`); спеки/ADR-046/ADR-089 — образец.
+
+**Реализация.** `FlavorDirectML = "directml"`; `flavorFor`: windows/amd64 + маркер `DirectML.dll` в дереве установки (основная `onnxruntime.dll` — dml-сборка; EP встроен, отдельного провайдер-плагина нет — потому маркером служит DirectML-библиотека). Ассет `c0wrk-desktop-windows-amd64-directml.zip` — по образцу linux cuda13/openvino; апдейтер выбирает одноимённый.
+
+**Тесты и верификация.** Untagged: table-test `flavorFor` (уже параметризован — P1) для всех goos/goarch/маркеров — везде.
+
+**Критерии приёмки.** Флейвор детектируется и выбирается на всех комбинациях; fail-closed семантика сохранена.
+
+**Риски.** Нет: ядро параметризовано.
+
+### T6.2. Сборка и дистрибуция DirectML
+
+**Что.** Рецепт fetch и артефакт релиза для Windows-флейвора — fail-closed вне windows/amd64.
+
+**Привязки.** Makefile (`fetch-onnx-gpu`/`fetch-onnx-openvino` — эталоны fail-closed), [scripts/fetch-onnx.ps1](scripts/fetch-onnx.ps1) + build.ps1 (Windows-путь сборки), `.github/workflows/release.yml` (job build-windows — артефакты), `.github/workflows/ci.yml` (smoke `make fetch-onnx-openvino` на linux-amd64 и fail-closed-проверка arm64 — образцы для новых шагов).
+
+**Реализация.** `scripts/fetch-onnx-directml.ps1` (пиннинг дайджестов: dml-сборка onnxruntime + `DirectML.dll` — по образцу существующих скриптов); Makefile-цель `fetch-onnx-directml` (на не-windows печатает ошибку и ничего не делает — зеркально arm64-поведению openvino); build.ps1 `build-dml`; release.yml публикует directml-артефакт в windows-джобе; CI: smoke-fetch шаг на windows-ножке (сегодня windows-ножка ONNX не скачивает — шаг добавляется явно, bounded по размеру) + fail-closed шаг на linux-ножке.
+
+**Тесты и верификация.** CI-шаги как тесты (реальный download + digest — по образцу openvino-smoke); syntax-check PowerShell-скриптов уже есть на windows-ножке.
+
+**Критерии приёмки.** Smoke зелёный на windows-ножке; fail-closed шаг зелёный на linux; артефакт публикуется в release.
+
+**Риски.** Размер скачивания в CI — bounded, зеркально openvino-smoke (~десятки MiB).
+
+### T6.3. Эмбеддер DirectML, перечисление и UI
+
+**Что.** Провайдер `directml` в эмбеддере: явный выбор и рунг auto-лестницы на windows; UI включается данными.
+
+**Привязки.** [core/vectorindex/embedding/onnx.go](core/vectorindex/embedding/onnx.go) (`providerLadder` из T5.1, `buildSessionOptions`), [core/vectorindex/embedding/gpu_list.go](core/vectorindex/embedding/gpu_list.go) (nvidia-smi-источник уже работает и на Windows; vulkaninfo — Linux), [frontend/src/components/settings/VectorIndexSettings.tsx](frontend/src/components/settings/VectorIndexSettings.tsx), конфиг enum.
+
+**Реализация.** `ExecutionProviderDirectML = "directml"`; `appendDirectMLProvider` поверх `AppendExecutionProviderDirectML(deviceID)` (биндинг v1.29.0 экспортирует — проверено). Лестница windows → `[directml]`; явный directml вне windows — hard error. Windows-источник `ListGPUDevices`: внешний зонд перечисления DX-адаптеров (PowerShell/`Get-CimInstance Win32_VideoController` либо DXGI) — парсер чистая функция + fixture-тесты на macOS (по образцу vulkan-парсера с шимами); записи NVIDIA от nvidia-smi на Windows не предлагаются как cuda (cuda-флейвор Windows вне плана) — UI фильтрует по `supported_providers`.
+
+**Тесты и верификация.** Untagged: ladder/normalize/parse/config — везде. Env-gated интеграционный (`EMBEDDING_TEST_PROVIDER=directml`): реальная сессия — на Windows-машине с directml-флейвором (отложенная ручная; WARP-программный адаптер — проверить при наличии машины: если поднимается, тест переносим на windows-CI). Vitest: UI windows-ветки моками. Graceful: auto без dml-библиотеки → WARN-даунгрейд (образец существующих тестов) — работает на любой ножке без библиотеки.
+
+**Критерии приёмки.** Все ножки зелёные; авто-лестница на windows даёт directml при наличии флейвора и CPU-fallback без него; выбор персистится.
+
+**Риски.** Реальная GPU-сессия не проверяема на dev-mac — полностью компенсируется чистым ядром + отложенной валидацией; если WARP-путь подтвердится — покрытие поднимется до windows-CI.
+
+### T6.4. Спеки, ADR и релизная документация
+
+**Что.** Решения фаз 5–6 фиксируются документацией по образцу существующих GPU-решений.
+
+**Привязки.** specs/decisions/046 (cuda-артефакт), 089 (openvino-флейвор), 045 — образцы ADR; specs/domains/ (vector-index), `config.example.yaml`, `docs/development/linux-feats-review.md` / `macos-feats-review.md`.
+
+**Реализация.** ADR coreml+directml: флейворы, лестницы per-ОС, маркеры; обновление доменных спек и config.example.yaml (`vector_index.execution_provider: coreml|directml`); финальная сверка с обоими review-документами.
+
+**Критерии приёмки.** Спеки согласованы с кодом; пример конфигурации перечисляет новые значения; повторная ревизия (см. ниже) сходится.
+
+---
+
+## Отложенные (ручные) валидации
+
+То, что невозможно проверить ни на dev-машине, ни на CI-ножке; каждая помечена в своей задаче и закрывается чек-листом на соответствующей ОС при первом доступе к машине:
+
+| Что | Почему недоступно | Где валидировать | Задача |
+| --- | --- | --- | --- |
+| Рендер-эффект GPU-политики (`WebviewGpuIsDisabled` → `--disable-gpu`) | нужен реальный WebView2-рантайм и окно | Windows-машина | T3.3 |
+| `AttachConsole` при консольном запуске | родитель CI-bash без терминала | Windows-машина | T3.2 |
+| Визуальное меню (раскладка, шорткаты) | нужен экран | Windows/Linux-машина | T4.2 |
+| E2E `--dump-diagnostics` → живой инстанс | нужен запущенный инстанс | Windows-машина | T3.1 |
+| Реальная DirectML-сессия на GPU | нужен directml-флейвор и адаптер | Windows-машина (WARP — попытаться на CI) | T6.3 |
+
+## Критерии завершения роадмапа
+
+1. Все R1–R10 закрыты на заявленных в матрице ОС — подтверждается **повторной ревизией** по методу обоих review-документов (источники инвентаризации перечислены в них): она должна показать, что из кандидатов средней/высокой ценности не осталось ни одного незакрытого «фича × ОС»-пропуска.
+2. Остаточная асимметрия между ОС ограничена пунктами «перенос нецелесообразен» и низкой ценности (перечислены в начале документа) — и только ими.
+3. Полный CI-матрикс зелёный на всех ножках; ни одна задача не закрыта при красном прогоне или с молчаливыми пропусками тестов.

@@ -8,7 +8,8 @@ Owns the in-app self-update: discovering a newer GitHub release for the running 
 
 - `core/updater/checker.go` — `Checker`/`Config`/`Result`: the GitHub `releases/latest` query, semver comparison, skip gate, and asset selection; `NewCheckerWithProxy` builds the proxy-aware client and every client is wrapped with `securehttp.SecureHTTPClient`
 - `core/updater/assets.go` — the supported platform/flavor matrix (`AssetNameFor`, `SelectAsset`, `CurrentPlatform`), kept in step with the release workflow by a matrix-sync test
-- `core/updater/flavor.go` — `CurrentFlavor`: the packaging flavor is read from marker libraries beside the executable at check time (never persisted)
+- `core/updater/flavor.go` — `CurrentFlavor`: the packaging flavor is read from marker libraries beside the executable at check time (never persisted); macOS has no separate flavor (the stock archive bundles CoreML)
+- `core/vectorindex/embedding/coreml_probe_test.go` — env-gated probe proving the pinned macOS ONNX Runtime archive carries the CoreML execution provider (the evidence for the single macOS flavor)
 - `core/updater/checksums.go` — `SHA256SUMS` parsing (`ParseChecksums`, `FindChecksum`)
 - `core/updater/verifier.go` — the `Verifier` seam and `SHA256Verifier` (constant-time, case-insensitive digest comparison, `ErrChecksumMismatch`)
 - `core/updater/downloader.go` — staged download of the asset plus its `SHA256SUMS`, progress throttling, atomic per-file writes, and the fail-closed "remove on any verification failure" rule
@@ -93,7 +94,7 @@ Availability is a three-way conjunction:
 2. **Skip** — the latest tag compared on canonical semver form must differ from `skipped_version`; `1.2.0` and `v1.2.0` are the same skip. An empty or missing skip suppresses nothing.
 3. **Asset** — the release must carry the archive for the running GOOS/GOARCH and packaging flavor; a missing asset is an error, not "no update".
 
-The platform matrix is `darwin/arm64`, `linux/amd64` (cpu, cuda13, openvino), `linux/arm64`, and `windows/amd64`, with the canonical archive name per entry. The flavor is detected at check time from the install tree beside the executable (`libonnxruntime_providers_cuda.so` → cuda13, `libonnxruntime_providers_openvino_plugin.so` → openvino); GPU flavors exist only on `linux/amd64`, CUDA wins if both markers are present, and every error or unknown platform degrades to `cpu`.
+The platform matrix is `darwin/arm64`, `linux/amd64` (cpu, cuda13, openvino), `linux/arm64`, and `windows/amd64`, with the canonical archive name per entry. The flavor is detected at check time from the install tree beside the executable (`libonnxruntime_providers_cuda.so` → cuda13, `libonnxruntime_providers_openvino_plugin.so` → openvino); GPU flavors exist only on `linux/amd64`, CUDA wins if both markers are present, and every error or unknown platform degrades to `cpu`. macOS has no separate flavor: the stock `darwin/arm64` archive (onnxruntime-osx-arm64-1.28.1) already bundles the CoreML execution provider, so a single macOS entry serves the matrix (evidence: `core/vectorindex/embedding/coreml_probe_test.go`).
 
 ### Download and Integrity
 
