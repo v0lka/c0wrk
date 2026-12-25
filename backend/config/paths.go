@@ -575,6 +575,10 @@ func SessionImagesDir(agentDir, projectID, sessionID string) string {
 	return filepath.Join(SessionDir(agentDir, projectID, sessionID), "images")
 }
 
+// ErrNotDirectory is the cause wrapped when a path that must be a directory
+// is occupied by a regular file or another non-directory entry.
+var ErrNotDirectory = errors.New("not a directory")
+
 // RemoveSessionArtifactsExceptWorkspace removes the session's on-disk
 // ARTIFACT state while keeping the per-session workspace: every entry of the
 // SessionDir (logs, LLM dumps, step dumps, images, plans, temp) is removed,
@@ -586,6 +590,15 @@ func SessionImagesDir(agentDir, projectID, sessionID string) string {
 // workspace is matched by its exact segment name.
 func RemoveSessionArtifactsExceptWorkspace(agentDir, projectID, sessionID string) error {
 	sessionDir := SessionDir(agentDir, projectID, sessionID)
+	// The not-a-directory probe runs BEFORE ReadDir: on Windows, ReadDir on
+	// a regular file fails with ENOTDIR, which the Windows syscall tables
+	// alias to ERROR_PATH_NOT_FOUND — an errno that satisfies
+	// errors.Is(err, os.ErrNotExist) — so the "already settled" branch
+	// below would swallow a file squatting on the SessionDir path as a
+	// clean no-op instead of surfacing the corruption.
+	if fi, statErr := os.Stat(sessionDir); statErr == nil && !fi.IsDir() {
+		return fmt.Errorf("read session directory %s: %w", sessionDir, ErrNotDirectory)
+	}
 	entries, err := os.ReadDir(sessionDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

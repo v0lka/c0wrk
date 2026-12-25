@@ -330,7 +330,18 @@ func (f *FrontendAPI) emitLegacyArchiveBlockedNote(info *session.SessionInfo, bi
 // segment. The settled re-run detector: a session whose artifacts are
 // already gone contributes nothing to the sweep's counts.
 func sessionArtifactsPresent(agentDir, projectID, sessionID string) (bool, error) {
-	entries, err := os.ReadDir(config.SessionDir(agentDir, projectID, sessionID))
+	dir := config.SessionDir(agentDir, projectID, sessionID)
+	// The not-a-directory probe runs BEFORE ReadDir: on Windows, ReadDir on
+	// a regular file fails with ENOTDIR, which the Windows syscall tables
+	// alias to ERROR_PATH_NOT_FOUND — an errno that satisfies
+	// errors.Is(err, os.ErrNotExist) — so the "settled" branch below would
+	// misread a file squatting on the dir path as a session with nothing
+	// left to migrate. A regular file there must be a per-session failure
+	// on every platform (the fail-soft contract the sweep pins).
+	if fi, statErr := os.Stat(dir); statErr == nil && !fi.IsDir() {
+		return false, fmt.Errorf("read session dir: %w", config.ErrNotDirectory)
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
