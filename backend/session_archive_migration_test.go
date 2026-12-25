@@ -504,6 +504,34 @@ func TestLegacyArchiveMigration_ShutdownContextStops(t *testing.T) {
 	}
 }
 
+// TestLegacyArchiveMigration_EnumerationFailureIsAnError pins the honesty
+// boundary of the consented run: a sweep that cannot even enumerate the
+// sessions fails with an explicit error the modal surfaces for an in-place
+// retry — never a zero-count "successful cleanup" for a run that could not
+// look. Nothing on disk is touched either way (the complement of the
+// shutdown stop above: same ListSessions failure, healthy app context).
+func TestLegacyArchiveMigration_EnumerationFailureIsAnError(t *testing.T) {
+	h := newWTHarness(t, wtFactory())
+	chat, _ := legacyArchivedChatSession(t, h)
+	chatImages := filepath.Join(config.SessionDir(h.agentDir, project.NoProjectID, chat.ID), "images")
+
+	// A closed store with a healthy app context: every enumeration fails
+	// while the app is NOT shutting down — a real store failure (SQLite
+	// busy/locked, an enumeration deadline), not the clean shutdown stop.
+	h.closeDB()
+
+	res, err := h.api.RunLegacyArchiveMigration()
+	if err == nil || !strings.Contains(err.Error(), "enumerate sessions") {
+		t.Fatalf("a failed enumeration must surface an explicit error, got res=%+v err=%v", res, err)
+	}
+	if res != nil {
+		t.Fatalf("a failed run must report no result, got %+v", res)
+	}
+	if _, statErr := os.Stat(chatImages); statErr != nil {
+		t.Fatalf("the failed run must not touch anything: %v", statErr)
+	}
+}
+
 // assertRowAndHistoryIntact pins the archive invariant on a migrated row:
 // the row survives with its archived flag and the message history is
 // verbatim.

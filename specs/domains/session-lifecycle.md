@@ -1231,9 +1231,11 @@ The frontend half: `hooks/useLegacyArchiveCleanup` (App root) pulls
 scan (`backend/frontend_api_archive_migration.go`) that counts the archived
 rows still holding SessionDir artifact entries (the sweep's settled-state
 detector, `sessionArtifactsPresent`) and skips live rows and in-memory
-sessions exactly as the run does; a failed pull is fail-soft (one Warn, the
-`backend:ready` retry covers the startup race). A non-zero count renders
-`components/layout/LegacyArchiveCleanupDialog` — the startup consent modal
+sessions exactly as the run does; a failed pull is fail-soft (one Error
+diagnostic on the frontend, the `backend:ready` retry covers the startup
+race — the backend's per-row probe failure stays a Warn). A non-zero
+count renders `components/layout/LegacyArchiveCleanupDialog` — the startup
+consent modal
 carrying the honest loss inventory of the single-session archive
 confirmation, a "Clean up now" action wired to `RunLegacyArchiveMigration`
 (the sweep's ONLY trigger), the run's result report
@@ -1251,9 +1253,13 @@ The sweep itself (`runLegacyArchiveMigration`,
 synchronously): single-flighted (a concurrent RPC call fails with an
 explicit "already running" error), idempotent (a settled re-run reports
 zeros and touches nothing), fail-soft per session (one Warn, the sweep
-continues, the next run retries), and stopped by a shutdown between
-sessions. Projects are out of scope — no project archive existed before
-ADR-169, so there is no legacy project state to migrate.
+continues, the next run retries), stopped by a shutdown between sessions,
+and failed by an enumeration error — a run that cannot even list the
+sessions returns an explicit error the modal surfaces for an in-place
+retry, because nothing was touched and a zero-count report would claim a
+successful cleanup that never looked. Projects are out of scope — no
+project archive existed before ADR-169, so there is no legacy project
+state to migrate.
 
 Per archived row, in order:
 

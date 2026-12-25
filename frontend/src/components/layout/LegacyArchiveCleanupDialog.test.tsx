@@ -288,4 +288,45 @@ describe('LegacyArchiveCleanupDialog — refused run', () => {
     expect(useLegacyArchiveCleanupStore.getState().phase).toBe('idle')
     expect(useLegacyArchiveCleanupStore.getState().dismissed).toBe(false)
   })
+
+  it('the checkbox + Not now in the error view persists the dismissal', () => {
+    renderDialog()
+    act(() => {
+      useLegacyArchiveCleanupStore.setState({ phase: 'error', error: 'legacy archive cleanup is already running' })
+    })
+    // The error view keeps the checkbox rendered and enabled: a user who
+    // gives up on the refused run must be able to opt out permanently, and
+    // the ticked box must not be dropped on close.
+    expect(checkbox().disabled).toBe(false)
+    act(() => {
+      checkbox().click()
+    })
+    clickButton('Not now')
+    const s = useLegacyArchiveCleanupStore.getState()
+    expect(s.phase).toBe('idle')
+    expect(s.dismissed).toBe(true)
+    expect(localStorage.getItem('c0wrk-legacy-archive-cleanup-dismissed')).not.toBeNull()
+  })
+
+  it('a tick from the consent view does not leak into the result view close', async () => {
+    apiMocks.run.mockResolvedValue({ migrated: 2, blocked: 0, failed: 0 })
+    renderDialog()
+    openModal(2)
+    act(() => {
+      checkbox().click()
+    })
+    await act(async () => {
+      button('Clean up now').click()
+    })
+    expect(useLegacyArchiveCleanupStore.getState().phase).toBe('done')
+    // The result view renders no checkbox, so its X close is plain: the
+    // pre-run tick cannot silently dismiss while invisible.
+    expect(document.querySelector('input[type="checkbox"]')).toBeNull()
+    const x = document.querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')
+    if (!x) throw new Error('dialog close button not found')
+    act(() => {
+      x.click()
+    })
+    expect(useLegacyArchiveCleanupStore.getState().dismissed).toBe(false)
+  })
 })

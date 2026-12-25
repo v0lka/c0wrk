@@ -46,9 +46,9 @@ interface LegacyArchiveCleanupState {
 interface LegacyArchiveCleanupActions {
   /** Pull the pure status scan and open the consent modal when there is
    *  work and the user has not dismissed it. Fail-soft: a failed pull logs
-   *  one diagnostic and leaves the modal closed — the `backend:ready`
-   *  retry covers the startup race, and a permanently failing RPC surfaces
-   *  through its own log, not a broken startup. */
+   *  one Error diagnostic and leaves the modal closed — the
+   *  `backend:ready` retry covers the startup race, and a permanently
+   *  failing RPC surfaces through its own log, not a broken startup. */
   pullStatus: () => Promise<void>
   /** Run the consented cleanup (the modal's confirm). From 'open' or the
    *  retryable 'error' phase only; the buttons are disabled while the RPC

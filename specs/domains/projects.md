@@ -223,14 +223,15 @@ commit-point discipline: a failed archive leaves the active marker intact).
 
 ### Legacy Archive Migration
 
-The startup migration sweep
-([session-lifecycle.md](session-lifecycle.md#legacy-archive-migration-startup-sweep))
-covers SESSION rows only: no project archive existed before ADR-169, so
-there is no legacy project state to migrate — a project archived under the
-current semantics is already at the end state by construction. The sweep
-never touches project rows; its dirty/locked-tree notice
-(`session_archive_migration_blocked`) names sessions and their trees, not
-projects.
+The legacy archive cleanup is opt-in
+([session-lifecycle.md](session-lifecycle.md#legacy-archive-migration-opt-in-consent-cleanup)):
+it never runs at startup — the user consents through the startup modal's
+explicit run RPC (ADR-170). The cleanup covers SESSION rows only: no
+project archive existed before ADR-169, so there is no legacy project state
+to migrate — a project archived under the current semantics is already at
+the end state by construction. The consented run never touches project
+rows; its dirty/locked-tree notice (`session_archive_migration_blocked`)
+names sessions and their trees, not projects.
 
 ## Invariants
 

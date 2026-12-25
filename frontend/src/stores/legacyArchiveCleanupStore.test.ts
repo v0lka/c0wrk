@@ -104,7 +104,13 @@ describe('legacyArchiveCleanupStore', () => {
     const s = useLegacyArchiveCleanupStore.getState()
     expect(s.phase).toBe('idle')
     expect(loggerSpies.error).toHaveBeenCalledTimes(1)
-    expect(loggerSpies.error.mock.calls[0][0]).toContain('legacy archive cleanup status')
+    // Assert on the spy, not on an indexed call tuple: noUncheckedIndexedAccess
+    // makes calls[0][0] possibly-undefined (TS2532), and the spy assertion also
+    // pins that the error object travels with the message.
+    expect(loggerSpies.error).toHaveBeenCalledWith(
+      expect.stringContaining('legacy archive cleanup status'),
+      expect.any(Error),
+    )
   })
 
   it('confirmCleanup runs the sweep and reports the result', async () => {

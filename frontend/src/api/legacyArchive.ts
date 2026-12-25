@@ -61,10 +61,11 @@ export async function getLegacyArchiveStatus(): Promise<LegacyArchiveStatus> {
 
 /**
  * Executes the consented cleanup and reports what it did. Rejection
- * propagation only — the refusal (a concurrent run's "already running", or
- * a per-session sweep failure) must reach the modal intact; the calling
- * store owns the error surface (and the single diagnostic per failed call,
- * if any), exactly like the archive/delete option wrappers.
+ * propagation only — the refusal (a concurrent run's "already running", a
+ * session-enumeration failure, or a per-session sweep failure) must reach
+ * the modal intact; the calling store owns the error surface (and the
+ * single diagnostic per failed call, if any), exactly like the
+ * archive/delete option wrappers.
  */
 export async function runLegacyArchiveCleanup(): Promise<LegacyArchiveCleanupResult> {
   const raw: unknown = await getApp().RunLegacyArchiveMigration()

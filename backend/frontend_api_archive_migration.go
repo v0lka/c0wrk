@@ -24,9 +24,12 @@ package backend
 //     `ArchiveSessionWithOptions` already does) and reports what it did.
 //     The sweep keeps its own contracts: single-flight (a concurrent call
 //     fails with an explicit error instead of a silent skip), idempotent,
-//     fail-soft per session, shutdown-resumable between sessions, and a
-//     dirty or locked tree is never touched — it stays in place with a
-//     visible `runtime_error` note for manual resolution.
+//     fail-soft per session, shutdown-resumable between sessions, an
+//     enumeration failure returns an explicit error instead of a zero-count
+//     success (nothing was touched — the modal surfaces the error for its
+//     in-place retry), and a dirty or locked tree is never touched — it
+//     stays in place with a visible `runtime_error` note for manual
+//     resolution.
 //
 // See specs/decisions/170-legacy-archive-cleanup-opt-in.md,
 // specs/decisions/169-archive-delete-semantics.md (D7) and
@@ -111,7 +114,10 @@ func (f *FrontendAPI) GetLegacyArchiveMigrationStatus() (*LegacyArchiveMigration
 // work is what ArchiveSessionWithOptions already does on the RPC path, and
 // the modal keeps its buttons disabled until the promise settles. A
 // concurrent second call fails with an explicit error (the single-flight
-// flag the engine's guard owns) rather than silently reporting zeros.
+// flag the engine's guard owns) rather than silently reporting zeros, and a
+// session-enumeration failure fails the run the same way (mirroring
+// GetLegacyArchiveMigrationStatus): nothing was touched, so a zero-count
+// report would lie — the modal surfaces the error for an in-place retry.
 func (f *FrontendAPI) RunLegacyArchiveMigration() (*LegacyArchiveMigrationResult, error) {
 	f.seedAcquire()
 	if f.store == nil {
@@ -122,7 +128,10 @@ func (f *FrontendAPI) RunLegacyArchiveMigration() (*LegacyArchiveMigrationResult
 	}
 	defer f.releaseLegacyArchiveMigration()
 
-	res := f.runLegacyArchiveMigration()
+	res, err := f.runLegacyArchiveMigration()
+	if err != nil {
+		return nil, err
+	}
 	return &LegacyArchiveMigrationResult{
 		Migrated: res.migrated,
 		Blocked:  res.blocked,

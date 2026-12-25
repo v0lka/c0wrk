@@ -43,12 +43,15 @@ export function LegacyArchiveCleanupDialog() {
 
   const noun = candidates === 1 ? 'session' : 'sessions'
   const running = phase === 'running'
-  // Escape/outside-close consults the checkbox only from the consent view
-  // (where it renders); a completed run closes plain, and a running sweep
-  // cannot be dismissed at all.
+  // Escape/outside-close consults the checkbox wherever it renders: the
+  // consent view AND the error view keep it, so a user who gives up on a
+  // refused or failed run can still opt out permanently — a ticked box must
+  // never be silently dropped. The result view renders no checkbox, so it
+  // closes plain (a pre-run tick cannot dismiss invisibly), and a running
+  // sweep cannot be dismissed at all.
   const requestClose = () => {
     if (running) return
-    close(phase === 'open' ? neverAgain : false)
+    close(phase === 'done' ? false : neverAgain)
   }
 
   return (

@@ -17,7 +17,10 @@ package backend
 // stays single-flight, idempotent (a second run finds everything settled and
 // reports zeros), and fail-soft PER SESSION (one session's failure is a Warn
 // and the sweep continues; a partially failed or interrupted run leaves
-// candidates > 0, so the modal offers itself again on the next launch).
+// candidates > 0, so the modal offers itself again on the next launch). An
+// enumeration failure is the one fail-soft exception short of a shutdown:
+// nothing was touched, so the run returns an explicit error the consent
+// modal surfaces for an in-place retry — never a zero-count "success".
 //
 // Per archived row the sweep: purges the SessionDir artifacts through the
 // archive purge primitive (`config.RemoveSessionArtifactsExceptWorkspace`,
@@ -86,16 +89,26 @@ type legacyArchiveMigrationResult struct {
 // the consent entry point, frontend_api_archive_migration.go), so this core
 // runs on an already-seeded, uncontended API. A shutdown (the app context
 // ending) stops the sweep between sessions; the next consented run resumes
-// it, idempotently. Unexported: the RPC (and the in-package tests through
-// it) is the only caller.
-func (f *FrontendAPI) runLegacyArchiveMigration() legacyArchiveMigrationResult {
+// it, idempotently. An enumeration failure returns an error instead: nothing
+// was touched, so a zero-count report would claim a successful cleanup that
+// never looked at the sessions — the RPC surfaces the error for the modal's
+// in-place retry. Unexported: the RPC (and the in-package tests through it)
+// is the only caller.
+func (f *FrontendAPI) runLegacyArchiveMigration() (legacyArchiveMigrationResult, error) {
 	ctx, cancel := context.WithTimeout(f.ctx(), sessionStoreOpTimeout)
 	sessions, err := f.store.ListSessions(ctx)
 	cancel()
 	if err != nil {
-		f.log().Warn("legacy archive migration: cannot enumerate sessions; retrying on the next launch",
-			"error", err)
-		return legacyArchiveMigrationResult{}
+		// A shutdown is the one clean stop, not a failure — the next
+		// consented run resumes the sweep idempotently. Anything else (a
+		// store failure, an enumeration deadline) is an explicit error:
+		// zeros would misreport a successful no-op cleanup for a run that
+		// could not look, mirroring the status scan's refusal.
+		if f.ctx().Err() != nil {
+			f.log().Debug("legacy archive migration stopped: app shutting down")
+			return legacyArchiveMigrationResult{}, nil //nolint:nilerr // a shutdown is the clean stop, not a run failure
+		}
+		return legacyArchiveMigrationResult{}, fmt.Errorf("enumerate sessions: %w", err)
 	}
 
 	var res legacyArchiveMigrationResult
@@ -105,7 +118,7 @@ func (f *FrontendAPI) runLegacyArchiveMigration() legacyArchiveMigrationResult {
 		}
 		if f.ctx().Err() != nil {
 			f.log().Debug("legacy archive migration stopped: app shutting down")
-			return res
+			return res, nil //nolint:nilerr // a shutdown is the clean stop, not a run failure
 		}
 		migrated, blocked, err := f.migrateLegacyArchivedSession(sessions[i].ID)
 		if err != nil {
@@ -127,7 +140,7 @@ func (f *FrontendAPI) runLegacyArchiveMigration() legacyArchiveMigrationResult {
 			"trees_kept_for_manual_resolution", res.blocked,
 			"failed", res.failed)
 	}
-	return res
+	return res, nil
 }
 
 // tryAcquireLegacyArchiveMigration takes the cleanup's single-flight flag.
