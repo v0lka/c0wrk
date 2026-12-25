@@ -81,7 +81,7 @@ func TestFixedAutoRetrySeconds(t *testing.T) {
 }
 
 // TestFixedAutoRetryHiddenKimiKnobDrop pins what became of the old
-// "hidden interval" load gate under the ADR-169 unconfigured-singleton
+// "hidden interval" load gate under the ADR-171 unconfigured-singleton
 // drop: a singleton carrying ONLY auto_retry_seconds (no credential, no
 // models) is not materialized as an instance, so an out-of-range value can
 // no longer fail the load — validate() never sees it. The knob warning

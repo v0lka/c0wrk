@@ -75,4 +75,4 @@ The `chatgpt` provider gains a second authentication mode — `llm.chatgpt.auth.
 
 ## Historical Note
 
-2026-12-22 — [ADR-169](169-typed-named-provider-instances.md) turned `llm.chatgpt` into a map of named instances: the config keys named above are now per-instance (`llm.chatgpt.<instance>.api_key`, `llm.chatgpt.<instance>.auth.mode`), the pre-map singleton record migrates to the instance named `chatgpt`, and the keychain record moved from the bare `providerauth:chatgpt` key to the per-instance `providerauth:chatgpt:<instance>`.
+2026-12-22 — [ADR-171](171-typed-named-provider-instances.md) turned `llm.chatgpt` into a map of named instances: the config keys named above are now per-instance (`llm.chatgpt.<instance>.api_key`, `llm.chatgpt.<instance>.auth.mode`), the pre-map singleton record migrates to the instance named `chatgpt`, and the keychain record moved from the bare `providerauth:chatgpt` key to the per-instance `providerauth:chatgpt:<instance>`.

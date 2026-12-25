@@ -475,7 +475,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	// The shadowing ride-through: a compatible record shadowed under the
 	// persisted config is invisible to the settings draft (the draft map is
 	// name-keyed), so this request cannot address it — a replacement that
-	// omits it must not delete it (ADR-169 keeps the record byte-for-byte
+	// omits it must not delete it (ADR-171 keeps the record byte-for-byte
 	// until the typed instance is removed or renamed; the ride-through also
 	// makes that removal restore the record into the now-unshadowed
 	// enumeration). Entries the request names explicitly are addressed

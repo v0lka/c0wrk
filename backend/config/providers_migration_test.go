@@ -710,7 +710,7 @@ func TestUnmarshalYAML_MapShapeRoundTrip(t *testing.T) {
 // ambiguous-singleton diagnosis: a section carrying the singleton fields
 // alongside a key the singleton shape does not define fails the load with
 // an error naming the section, the offending key and the map-form remedy.
-// Before ADR-169 the non-strict decode silently ignored such fields, so a
+// Before ADR-171 the non-strict decode silently ignored such fields, so a
 // pre-migration file is the likeliest source of this shape — and decoding
 // it as the map form would surface only "cannot unmarshal !!str into
 // config.AnthropicConfig", naming neither.
@@ -1060,7 +1060,7 @@ func TestIsLegacyProviderSection_AuthValuesAreScalars(t *testing.T) {
 // a mapping), so the load fails naming the section and the key even though
 // the section carries no singleton fields — decoding it as the map form
 // would surface only "cannot unmarshal !!str into config.KimiConfig",
-// naming neither, and the pre-ADR-169 decode silently ignored the key
+// naming neither, and the pre-ADR-171 decode silently ignored the key
 // outright.
 func TestMigrateLegacyProviders_StrayScalarNamesTheKey(t *testing.T) {
 	for _, tc := range []struct{ name, section, key, record string }{
@@ -1108,7 +1108,7 @@ func TestMigrateLegacyProviders_MapFormUnknownKeyMappingStillLoads(t *testing.T)
 
 // The unconfigured-singleton rule (migrateLegacyProviders): a rewritten
 // singleton carrying no credential, no enabled models and no subscription
-// oauth mode is the pre-ADR-169 default record the operator never filled
+// oauth mode is the pre-ADR-171 default record the operator never filled
 // in — NO typed instance is materialized for it, the user creates the
 // provider themselves once it is needed. The tests below drive the real
 // load pipeline: a pristine drop is silent, a knob-only drop warns, and a

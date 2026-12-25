@@ -226,7 +226,7 @@ func TestUpdateLLMConfig_NameConflictShadowsCompatibleWithWarning(t *testing.T) 
 // shadowing ride-through: the settings draft hides a shadowed compatible
 // record (the flat draft map is name-keyed), so the debounced full-form save
 // replaces every section map WITHOUT it — the replacement must not delete
-// the record the shadowing contract keeps byte-for-byte (ADR-169). The
+// the record the shadowing contract keeps byte-for-byte (ADR-171). The
 // warning stays live after the save.
 func TestUpdateLLMConfig_FullFormSaveKeepsShadowedCompatibleRecord(t *testing.T) {
 	f, _, path := newTestAPI(t)

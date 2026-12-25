@@ -260,7 +260,7 @@ func providerAuthShapeError(section string, node *yaml.Node) error {
 // auth record) standing alongside map-form instance records named like
 // singleton fields: decoding such a section as the map form cannot work
 // faithfully, and the YAML error that would surface instead names neither
-// the section nor the offending key — before ADR-169 the non-strict decode
+// the section nor the offending key — before ADR-171 the non-strict decode
 // silently ignored such fields, so a migrated config file is the likeliest
 // source. nil when the section carries no singleton fields and every
 // unknown key holds a mapping (a pure map-form section — the decode
@@ -474,7 +474,7 @@ func quotedNameList(keys []string) string {
 //
 // The legacy singletons were already rewritten at decode; only their
 // warnings remain. A rewritten singleton that carries no credential, no
-// enabled models and no subscription oauth mode is the pre-ADR-169 default
+// enabled models and no subscription oauth mode is the pre-ADR-171 default
 // record the operator never filled in: its same-named typed instance is
 // dropped instead of materialized — the user creates the provider
 // themselves once it is needed — silently when the record was pristine,
@@ -500,7 +500,7 @@ func migrateLegacyProviders(cfg *Config) []string {
 
 	// The unconfigured-singleton rule, per rewritten section (canonical
 	// order): a record with no credential, no enabled models and no
-	// subscription oauth mode is the pre-ADR-169 default the operator never
+	// subscription oauth mode is the pre-ADR-171 default the operator never
 	// filled in — no typed instance is materialized for it, the user
 	// creates the provider themselves once it is needed. A pristine drop is
 	// silent; non-default knobs warn (nothing the operator wrote disappears
@@ -603,7 +603,7 @@ func migrateLegacyProviders(cfg *Config) []string {
 // rewritten section's own-named instance. Configured — a credential, an
 // enabled model, or (chatgpt / kimi) a subscription oauth mode — keeps the
 // instance; the caller emits the ordinary migration warning. Unconfigured
-// is the pre-ADR-169 default record the operator never filled in: the
+// is the pre-ADR-171 default record the operator never filled in: the
 // instance is deleted from the section map (in memory only — the first
 // save persists the map shape without it), and the caller warns only when
 // knobSummary names a non-default knob (D6: a pristine drop is silent). A
@@ -775,7 +775,7 @@ func DefaultModelShadowPinWarnings(c *LLMConfig) []string {
 // included — so a full-replacement save (UpdateLLMConfig's five section
 // maps) cannot name it: dropping it would silently delete operator data the
 // shadowing contract keeps byte-for-byte until the typed instance is removed
-// or renamed (ADR-169). The copy is the exact persisted record; an entry the
+// or renamed (ADR-171). The copy is the exact persisted record; an entry the
 // request DOES name under the same key is addressed normally and replaces it.
 func (c *LLMConfig) CarryShadowedCompatible(prev *LLMConfig) {
 	if c == nil || prev == nil {
