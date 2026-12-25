@@ -673,8 +673,8 @@ func (f *FrontendAPI) syncProviderBuilderSeam() {
 	f.configMu.RLock()
 	var chatgptOAuth, kimiOAuth map[string]struct{}
 	if f.config != nil {
-		chatgptOAuth = oauthModeNames(f.config.LLM.ChatGPT, func(c config.ChatGPTConfig) string { return c.Auth.Mode }, config.ChatGPTAuthModeOAuth)
-		kimiOAuth = oauthModeNames(f.config.LLM.Kimi, func(c config.KimiConfig) string { return c.Auth.Mode }, config.KimiAuthModeOAuth)
+		chatgptOAuth = oauthModeNames(f.config.LLM.ChatGPT, func(c config.ChatGPTConfig) string { return c.Auth.Mode })
+		kimiOAuth = oauthModeNames(f.config.LLM.Kimi, func(c config.KimiConfig) string { return c.Auth.Mode })
 	}
 	f.configMu.RUnlock()
 	sources := make(map[string]llm.TokenSource, len(chatgptOAuth)+len(kimiOAuth))
@@ -707,9 +707,16 @@ func (f *FrontendAPI) syncProviderBuilderSeam() {
 }
 
 // oauthModeNames collects the section's instance names whose auth mode is
-// the family's subscription mode (each caller passes its own family's
-// oauth constant, mirroring oauthVanishNames).
-func oauthModeNames[V any](m map[string]V, authMode func(V) string, oauthMode string) map[string]struct{} {
+// the subscription mode (mirroring oauthVanishNames). Unlike
+// oauthVanishNames, the helper takes no per-family constant: both families
+// spell their subscription mode with the same "oauth" literal
+// (config.ChatGPTAuthModeOAuth and config.KimiAuthModeOAuth), and this
+// classification deliberately leans on that — ChatGPTAuthModeOAuth
+// compares both sections' auth modes. oauthVanishNames threads each
+// caller's own constant precisely so its classification never leans on
+// the equality; if the two literals ever diverge, oauthModeNames must
+// split per family the same way.
+func oauthModeNames[V any](m map[string]V, authMode func(V) string) map[string]struct{} {
 	out := make(map[string]struct{}, len(m))
 	for name, v := range m {
 		if authMode(v) == config.ChatGPTAuthModeOAuth {

@@ -86,7 +86,10 @@ llm:
     # names across all five provider sections) used in composite model ids —
     # "anthropic/claude-sonnet-4-20250514" below. A config written in the
     # retired singleton shape (api_key/models directly under `anthropic:`) is
-    # migrated to the same-named instance at load. The same-name rule across
+    # migrated to the same-named instance at load. A section carries ONE
+    # shape: singleton fields cannot stand beside instance records (even
+    # records named like singleton fields) — the load fails naming both
+    # halves (ADR-170). The same-name rule across
     # sections (ADR-169): a compatible entry (openai_compatible /
     # anthropic_compatible) whose name equals a typed instance's name is
     # SHADOWED by the typed instance (typed priority) — the record stays in

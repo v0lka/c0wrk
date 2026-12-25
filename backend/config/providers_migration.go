@@ -98,10 +98,12 @@ func unwrapAliasNode(node *yaml.Node) *yaml.Node {
 // It returns the rewritten section names in canonical order; nil when the
 // document already uses the map shape. It returns an error when a provider
 // section mixes singleton fields with keys the singleton shape does not
-// define: decoding such a section as the map form cannot work (a scalar
-// under an unknown key is not an instance record) and the unmarshal error
-// that would surface instead names neither the section nor the key. A
-// top-level auth key holding a non-mapping value is diagnosed first
+// define, or with map-form instance records named like singleton fields:
+// decoding such a section as the map form cannot work faithfully (a scalar
+// under an unknown key is not an instance record; a mixed record-named
+// entry turns the singleton half into garbage instances) and the unmarshal
+// error that would surface instead names neither the section nor the key.
+// A top-level auth key holding a non-mapping value is diagnosed first
 // (providerAuthShapeError): the wrapped singleton would hand it to the
 // auth struct's decode, which fails naming neither the section nor the
 // key — and an anthropic section loses the key outright.
@@ -253,33 +255,55 @@ func providerAuthShapeError(section string, node *yaml.Node) error {
 // ambiguousLegacyProviderError reports the load-stopping error for a
 // provider section that carries singleton fields the singleton shape does
 // not fully cover (an unknown top-level key or unknown keys inside the
-// auth record), or a merge key whose anchor cannot produce instance
-// records (mergeProducesInstanceRecords): decoding it as the map form
-// cannot work, and the YAML error that would surface instead names neither
+// auth record), a merge key whose anchor cannot produce instance
+// records (mergeProducesInstanceRecords), or singleton fields (or the
+// auth record) standing alongside map-form instance records named like
+// singleton fields: decoding such a section as the map form cannot work
+// faithfully, and the YAML error that would surface instead names neither
 // the section nor the offending key — before ADR-169 the non-strict decode
 // silently ignored such fields, so a migrated config file is the likeliest
 // source. nil when the section carries no singleton fields and every
 // unknown key holds a mapping (a pure map-form section — the decode
-// proceeds and validate() owns its errors); an unknown key holding a
-// scalar or sequence is diagnosed regardless, since no legal map-form
-// entry can hold a non-mapping value and the decode error would name
-// neither the section nor the key.
+// proceeds and validate() owns its errors; a mapping-only entry named like
+// a singleton field is the documented degenerate instance); an unknown key
+// holding a scalar or sequence is diagnosed regardless, since no legal
+// map-form entry can hold a non-mapping value and the decode error would
+// name neither the section nor the key. A section carrying singleton
+// fields therefore never returns nil: a fully singleton-named mixed
+// section load-stops naming both halves, and a non-scalar value under a
+// known auth key load-stops naming the key.
 func ambiguousLegacyProviderError(section string, node *yaml.Node) error {
 	node = unwrapAliasNode(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
 	var unknownTop, unknownAuth, strayScalar []string
+	// singletonFields names the singleton-shaped halves in document order
+	// (scalar/sequence fields, plus "auth" once its record carries a known
+	// key); recordKeys names the singleton-keyed entries carrying map-form
+	// instance records; nonScalarAuthKeys names the auth record's KNOWN
+	// keys whose values are not scalars.
+	var singletonFields, recordKeys, nonScalarAuthKeys []string
+	var namedAuth bool
 	hasSingleton := false
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode, valueNode := node.Content[i], unwrapAliasNode(node.Content[i+1])
 		switch {
 		case keyNode.Value == "auth" && valueNode.Kind == yaml.MappingNode:
 			for j := 0; j+1 < len(valueNode.Content); j += 2 {
-				if legacyProviderAuthKeys[valueNode.Content[j].Value] {
-					hasSingleton = true
-				} else {
+				if !legacyProviderAuthKeys[valueNode.Content[j].Value] {
 					unknownAuth = append(unknownAuth, valueNode.Content[j].Value)
+					continue
+				}
+				if !namedAuth {
+					// Name the auth record among the singleton fields at
+					// its document position (its first known key claims it).
+					singletonFields = append(singletonFields, "auth")
+					namedAuth = true
+				}
+				hasSingleton = true
+				if unwrapAliasNode(valueNode.Content[j+1]).Kind != yaml.ScalarNode {
+					nonScalarAuthKeys = append(nonScalarAuthKeys, valueNode.Content[j].Value)
 				}
 			}
 		case legacyProviderSectionKeys[keyNode.Value]:
@@ -287,7 +311,10 @@ func ambiguousLegacyProviderError(section string, node *yaml.Node) error {
 			// record (an instance literally named e.g. "api_key"), not a
 			// singleton field.
 			if valueNode.Kind != yaml.MappingNode {
+				singletonFields = append(singletonFields, keyNode.Value)
 				hasSingleton = true
+			} else {
+				recordKeys = append(recordKeys, keyNode.Value)
 			}
 		case keyNode.Value == "<<":
 			// yaml.v3 resolves a section-level merge whose anchor holds
@@ -336,7 +363,25 @@ func ambiguousLegacyProviderError(section string, node *yaml.Node) error {
 			"llm.%s.auth carries unknown %s %s; %s",
 			section, keyWord(len(unknownAuth)), quotedNameList(unknownAuth), singletonAuthFieldsNote(section))
 	}
-	return nil
+	// Every remaining key is singleton-named, yet the section failed
+	// isLegacyProviderSection — the only remaining ways are singleton
+	// fields (or the auth record) standing alongside map-form instance
+	// records named like singleton fields, or a known auth key carrying a
+	// non-scalar. The map decode cannot represent either faithfully: the
+	// singleton half decodes into garbage instances whose inner keys the
+	// non-strict decode silently drops (the auth record's mode vanishes,
+	// the operator's subscription mode is lost), a scalar singleton field
+	// fails its instance-record decode naming neither the section nor the
+	// key, and a non-scalar auth value is silently dropped the same way.
+	// Load-stop naming both halves instead.
+	if len(recordKeys) > 0 {
+		return fmt.Errorf(
+			"llm.%s carries the singleton fields %s alongside map-form instance records named like singleton fields %s; a section is either the one singleton record or a map of instance records — write the instances as llm.%s.<name>: records, one mapping per instance",
+			section, quotedNameList(singletonFields), quotedNameList(recordKeys), section)
+	}
+	return fmt.Errorf(
+		"llm.%s.auth carries a mapping or sequence under %s; no legal shape carries records under the singleton auth keys — write the instances as llm.%s.<name>: records, one mapping per instance",
+		section, quotedNameList(nonScalarAuthKeys), section)
 }
 
 // mergeProducesInstanceRecords reports whether the merge key's value node

@@ -855,6 +855,115 @@ func TestMigrateLegacyProviders_AnthropicMappingAuthWithSingletonFields(t *testi
 	}
 }
 
+// TestMigrateLegacyProviders_MixedSingletonAndRecordsLoadStops pins the
+// mixed-section diagnosis: the singleton auth record standing beside a
+// map-form instance record named like a singleton field fails
+// isLegacyProviderSection, but it used to pass the classifier silently —
+// the map decode materialized TWO garbage instances ("auth" carrying an
+// unknown "mode" key the non-strict decode drops, and the record-named
+// entry), and the operator's subscription mode vanished without a
+// warning. The load now fails naming both halves and the one-shape
+// remedy; a mapping-only entry named like a singleton field stays the
+// legal map form.
+func TestMigrateLegacyProviders_MixedSingletonAndRecordsLoadStops(t *testing.T) {
+	doc := `llm:
+  chatgpt:
+    auth:
+      mode: oauth
+    models:
+      main:
+        api_key: "chatgpt-key"
+        models: ["gpt-5"]
+`
+	_, err := LoadWithResult(writeConfigYAML(t, doc))
+	if err == nil {
+		t.Fatal("LoadWithResult succeeded, want the mixed-section error")
+	}
+	for _, want := range []string{"llm.chatgpt", `"auth"`, `"models"`, "either the one singleton record or a map of instance records", "llm.chatgpt.<name>"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("load error %q does not mention %q", err, want)
+		}
+	}
+
+	// The same record-named entry WITHOUT singleton fields is the legal
+	// map form: an instance literally named "models" whose record decodes
+	// like any instance record.
+	legal := `llm:
+  default_model: "other/m"
+  openai_compatible:
+    other:
+      base_url: "https://other.example/v1"
+      api_key: "other-key"
+      models: ["m"]
+  chatgpt:
+    models:
+      api_key: "chatgpt-key"
+      models: ["gpt-5"]
+`
+	result, err := LoadWithResult(writeConfigYAML(t, legal))
+	if err != nil {
+		t.Fatalf("LoadWithResult failed on the map-form instance named models: %v", err)
+	}
+	if inst, ok := result.Config.LLM.ChatGPT["models"]; !ok || inst.APIKey != "chatgpt-key" {
+		t.Fatalf("the map-form instance named models did not survive: %+v", result.Config.LLM.ChatGPT)
+	}
+}
+
+// TestMigrateLegacyProviders_ScalarFieldBesideRecordsNamesBothHalves pins
+// the scalar-field half of the mixed-section diagnosis: a scalar
+// singleton field beside a map-form record named like a singleton field
+// used to surface only the generic decode error ("cannot unmarshal !!str
+// into config.KimiConfig" — a scalar cannot be an instance record),
+// naming neither the section nor the key; the load now fails naming both
+// singleton halves.
+func TestMigrateLegacyProviders_ScalarFieldBesideRecordsNamesBothHalves(t *testing.T) {
+	doc := `llm:
+  kimi:
+    api_key: "moonshot-key"
+    models:
+      main:
+        api_key: "moonshot-key"
+        models: ["m"]
+`
+	_, err := LoadWithResult(writeConfigYAML(t, doc))
+	if err == nil {
+		t.Fatal("LoadWithResult succeeded, want the mixed-section error")
+	}
+	for _, want := range []string{"llm.kimi", `"api_key"`, `"models"`, "llm.kimi.<name>"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("load error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// TestMigrateLegacyProviders_NonScalarUnderKnownAuthKeyLoadStops pins the
+// auth-record half of the terminal diagnosis: a mapping or sequence under
+// a KNOWN singleton auth key is a shape no provider form represents — the
+// singleton auth record holds only scalars, and the map form names
+// instances at the section's top level, not inside the auth record.
+// Before the terminal load-stop such a section decoded into a garbage
+// instance literally named "auth" whose non-scalar the non-strict decode
+// silently dropped.
+func TestMigrateLegacyProviders_NonScalarUnderKnownAuthKeyLoadStops(t *testing.T) {
+	for _, tc := range []struct{ name, section, value string }{
+		{"chatgpt mapping under mode", "chatgpt", "\n        main:\n          api_key: \"k\"\n          models: [\"m\"]"},
+		{"kimi sequence under mode", "kimi", "[global]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := "llm:\n  " + tc.section + ":\n    auth:\n      mode: " + tc.value + "\n"
+			_, err := LoadWithResult(writeConfigYAML(t, doc))
+			if err == nil {
+				t.Fatal("LoadWithResult succeeded, want the auth-record error")
+			}
+			for _, want := range []string{"llm." + tc.section + ".auth", `"mode"`, "llm." + tc.section + ".<name>"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("load error %q does not mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 // TestMigrateLegacyProviders_MergeKeySingletonNamesTheMerge pins the
 // merge-key diagnosis: a merge key anchoring singleton-shaped fields into
 // a provider section cannot produce instance records (its values are
