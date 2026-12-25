@@ -623,6 +623,28 @@ func TestValidateProviderInstanceNames(t *testing.T) {
 		}
 	})
 
+	t.Run("case-variant typed names fail", func(t *testing.T) {
+		src := `llm:
+  default_model: "Work/m"
+  kimi:
+    Work:
+      api_key: "k"
+      models: ["m"]
+    work:
+      api_key: "k2"
+      models: ["m"]
+`
+		_, err := LoadWithResult(writeConfigYAML(t, src))
+		if err == nil {
+			t.Fatal("typed instance names differing only in case must fail validation")
+		}
+		for _, want := range []string{`differ only in case`, `"Work"`, `"work"`, "llm.kimi"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want it to mention %q", err, want)
+			}
+		}
+	})
+
 	t.Run("compatible duplicate across sections fails", func(t *testing.T) {
 		src := `llm:
   default_model: "anthropic/m"

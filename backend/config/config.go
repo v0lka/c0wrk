@@ -2137,6 +2137,29 @@ func ValidateProviderInstanceNames(c *LLMConfig) error {
 		}
 		return nil
 	}
+	// Case-folded uniqueness among the typed instances: exact-match
+	// distinct names like "Work" and "work" are legal per the pattern, but
+	// the per-instance artifacts derived from the name — the keychain
+	// secret-key suffix and the kimi region-rejection marker file — collide
+	// on case-insensitive filesystems (macOS APFS, Windows NTFS), and a
+	// region rejection on one instance would then delete the sibling's
+	// keychain credential at its next restore. A case-variant pair is
+	// rejected as the user mistake it almost certainly is.
+	caseSeen := make(map[string]struct{ section, name string }, len(c.Anthropic)+len(c.ChatGPT)+len(c.Kimi))
+	for _, section := range sections {
+		for _, name := range section.names {
+			lower := strings.ToLower(name)
+			if first, dup := caseSeen[lower]; dup && first.name != name {
+				// An exact duplicate falls through to the claim pass below,
+				// which reports it with its own message.
+				return fmt.Errorf(
+					"provider instance names %q and %q differ only in case (llm.%s.%s and llm.%s.%s); instance names must be unique ignoring case — the keychain records and region-rejection markers derived from a name collide on case-insensitive filesystems",
+					first.name, name, first.section, first.name, section.yamlKey, name,
+				)
+			}
+			caseSeen[lower] = struct{ section, name string }{section.yamlKey, name}
+		}
+	}
 	for _, section := range sections {
 		if err := claim(section.yamlKey, section.names, false); err != nil {
 			return err
