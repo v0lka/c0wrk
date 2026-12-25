@@ -64,9 +64,10 @@ func TestCoreMLProbe_SkipReason(t *testing.T) {
 //
 // Env-gated integration test with no build tag: on every host that is not
 // macOS, or without EMBEDDING_TEST_LIBRARY_PATH, it skips loudly with the
-// reason. On a dev Mac run:
+// reason. On a dev Mac run (relative asset paths resolve against the module
+// root, so this works from any directory):
 //
-//	EMBEDDING_TEST_LIBRARY_PATH=$(pwd)/.cache/libonnxruntime.dylib \
+//	EMBEDDING_TEST_LIBRARY_PATH=.cache/libonnxruntime.dylib \
 //	  go test ./core/vectorindex/embedding -run TestCoreMLProbe -v
 func TestCoreMLProbe_StockDarwinLibraryHasCoreML(t *testing.T) {
 	libPath := os.Getenv("EMBEDDING_TEST_LIBRARY_PATH")
@@ -162,8 +163,8 @@ func miniIdentityModel() []byte {
 
 	// TypeProto { tensor_type { elem_type: FLOAT, shape { dim { dim_value: 2 } } } }
 	tensorType := pbConcat(
-		pbVarintField(1, floatElemType),             // TypeProto.Tensor.elem_type
-		pbBytesField(2, pbVarintField(1, dimValue)), // TypeProto.Tensor.shape -> TensorShapeProto.dim -> Dimension.dim_value
+		pbVarintField(1, floatElemType),                              // TypeProto.Tensor.elem_type
+		pbBytesField(2, pbBytesField(1, pbVarintField(1, dimValue))), // TypeProto.Tensor.shape -> TensorShapeProto.dim -> Dimension.dim_value
 	)
 	typeProto := pbBytesField(1, tensorType) // TypeProto.tensor_type
 	valueInfo := func(name string) []byte {

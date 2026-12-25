@@ -64,7 +64,7 @@
 - `backend/webview_gpu_watchdog.go` — `NewWebviewGpuWatchdog` (`if goos != "linux" { return nil }` — watchdog никогда не взводится), `newWebviewGpuWatchdog`, `gpuDmabufFailureSignatures`, `GpuRelaunchWaitEnvVar`, `WaitForGpuRelaunchHandover`, `GpuRelaunchHandoverBudget`.
 - `backend/webview_gpu_watchdog_relaunch_linux.go` — `relaunchDetachedSelf` (Setsid-отдельный ребёнок).
 - `backend/webview_gpu_watchdog_relaunch_other.go` (`//go:build !linux`) — заглушка: `errors.New("webview GPU watchdog relaunch is Linux-only")`.
-- Взведение в хосте: `main.go` (env `C0WRK_GPU_RELAUNCH_WAIT_LOCK` → `WaitForGpuRelaunchHandover` до single-instance-гейта; `ApplyWebviewGpuCrashFallback` и `webviewgpu.ApplyNvidiaExplicitSyncWorkaround` на старте; `Linux: desktop.WebviewGpuPolicyOptions(...)` в Wails-опциях), `desktop/webview_gpu_watchdog.go` (адаптер хоста `NewWebviewGpuWatchdogHost`), `desktop/app.go` (поле `webviewGpuWatchdog`, взводится на DomReady), `backend/frontend_api.go:663` — снимок запуска `DeriveWebviewGpuRun`.
+- Взведение в хосте: `main.go` (env `C0WRK_GPU_RELAUNCH_WAIT_LOCK` → `WaitForGpuRelaunchHandover` до single-instance-гейта; `ApplyWebviewGpuCrashFallback` и `webviewgpu.ApplyNvidiaExplicitSyncWorkaround` на старте; `Linux: desktop.WebviewGpuPolicyOptions(...)` в Wails-опциях), `desktop/webview_gpu_watchdog.go` (адаптер хоста `NewWebviewGpuWatchdogHost`), `desktop/app.go` (поле `webviewGpuWatchdog`, взводится на DomReady), `backend/frontend_api.go:672` — снимок запуска `DeriveWebviewGpuRun`.
 - Спека: `specs/domains/webview-gpu-policy.md`.
 
 **Поведение по ОС.**

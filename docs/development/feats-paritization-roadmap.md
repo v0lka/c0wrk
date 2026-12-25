@@ -1,6 +1,6 @@
 # Роадмап паритизации функциональных возможностей между ОС
 
-Снимок репозитория: коммит `566b811a` (merge PR #347). Источники требований — разделы «Кандидаты на перенос на другие ОС» из [linux-feats-review.md](linux-feats-review.md) и [macos-feats-review.md](macos-feats-review.md) (оба документа в рабочем дереве, не закоммичены). Целевые ОС: **Linux** (amd64/arm64), **macOS** (arm64), **Windows** (amd64).
+Снимок репозитория: коммит `566b811a` (merge PR #347). Источники требований — разделы «Кандидаты на перенос на другие ОС» из [linux-feats-review.md](linux-feats-review.md) и [macos-feats-review.md](macos-feats-review.md). Целевые ОС: **Linux** (amd64/arm64), **macOS** (arm64), **Windows** (amd64).
 
 ## Назначение
 
