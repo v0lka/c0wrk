@@ -106,14 +106,54 @@ func unwrapAliasNode(node *yaml.Node) *yaml.Node {
 // A top-level auth key holding a non-mapping value is diagnosed first
 // (providerAuthShapeError): the wrapped singleton would hand it to the
 // auth struct's decode, which fails naming neither the section nor the
-// key — and an anthropic section loses the key outright.
+// key — and an anthropic section loses the key outright. An llm-level
+// merge key (`<<`) is expanded before the scan: the merge feeds the plain
+// decode the anchor mapping's own nodes, so singleton-shaped provider
+// sections inside the anchor must be classified and rewritten in place or
+// they reach the decode unwrapped and die with raw type errors naming
+// neither the section nor the merge key.
 func rewriteLegacyProviderSections(node *yaml.Node) ([]string, error) {
-	if node == nil || node.Kind != yaml.MappingNode {
+	return rewriteLegacyProviderSectionsNode(node, map[*yaml.Node]bool{})
+}
+
+// rewriteLegacyProviderSectionsNode is the recursive body of
+// rewriteLegacyProviderSections. visited guards alias cycles (a
+// self-referencing anchor is pathological but must not loop forever): an
+// anchor already walked is skipped — its pairs were rewritten by the
+// first visit, and the shared nodes make the rewrite visible to every
+// later reference.
+func rewriteLegacyProviderSectionsNode(node *yaml.Node, visited map[*yaml.Node]bool) ([]string, error) {
+	if node == nil || node.Kind != yaml.MappingNode || visited[node] {
 		return nil, nil
 	}
+	visited[node] = true
 	var migrated map[string]bool
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode, valueNode := node.Content[i], unwrapAliasNode(node.Content[i+1])
+		if keyNode.Value == "<<" {
+			// yaml.v3's merge rules: the merge value is a mapping (literal
+			// or alias) or a sequence of mappings merged in order; anything
+			// else is the decode's own error, unchanged from before the
+			// typed schema.
+			merged := []*yaml.Node{valueNode}
+			if valueNode.Kind == yaml.SequenceNode {
+				merged = valueNode.Content
+			}
+			for _, entry := range merged {
+				entry = unwrapAliasNode(entry)
+				names, err := rewriteLegacyProviderSectionsNode(entry, visited)
+				if err != nil {
+					return nil, err
+				}
+				for _, name := range names {
+					if migrated == nil {
+						migrated = make(map[string]bool, 1)
+					}
+					migrated[name] = true
+				}
+			}
+			continue
+		}
 		if !slices.Contains(legacyProviderSectionOrder, keyNode.Value) {
 			continue
 		}
@@ -194,11 +234,16 @@ func isLegacyProviderSection(node *yaml.Node) bool {
 // the wrapped singleton's auth decode naming neither the section nor the
 // key (an anthropic section loses the key outright — its singleton record
 // has no auth field), and an anthropic auth mapping alongside singleton
-// fields is dropped by the same wrap decode. nil when every top-level auth
-// value survives its section's shape: a mapping under auth is the
-// chatgpt/kimi singleton auth record, or a legal map-form instance named
-// "auth" (the only auth shape an anthropic section without singleton
-// fields may carry).
+// fields is dropped by the same wrap decode. A YAML-null auth (`auth:`
+// empty, `auth: null`/`~`, an alias to a null anchor) is not a violation:
+// it is an unset key that decoded to the zero auth record before the typed
+// schema — and still does inside a map-form instance record — so refusing
+// it would break a previously-loading hand-edited config with a message
+// that misdescribes the input ("holds a scalar or sequence" — nothing is
+// held). nil when every top-level auth value survives its section's shape:
+// a mapping under auth is the chatgpt/kimi singleton auth record, or a
+// legal map-form instance named "auth" (the only auth shape an anthropic
+// section without singleton fields may carry).
 func providerAuthShapeError(section string, node *yaml.Node) error {
 	node = unwrapAliasNode(node)
 	if node == nil || node.Kind != yaml.MappingNode {
@@ -222,6 +267,12 @@ func providerAuthShapeError(section string, node *yaml.Node) error {
 		}
 	}
 	if authValue == nil {
+		return nil
+	}
+	if authValue.Kind == yaml.ScalarNode && authValue.Tag == "!!null" {
+		// An unambiguous unset, not a shape violation — let the wrapped
+		// singleton decode produce the zero auth record, as it does for a
+		// map-form instance record.
 		return nil
 	}
 	switch section {
