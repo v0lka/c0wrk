@@ -601,6 +601,7 @@ export function InspectSessionArchive(arg1) {
 export function InterruptWait(arg1) {
   return window['go']['desktop']['App']['InterruptWait'](arg1);
 }
+
 export function Lifecycle() {
   return window['go']['desktop']['App']['Lifecycle']();
 }

@@ -310,6 +310,7 @@ export function InitTrayHost():Promise<void>;
 export function InspectSessionArchive(arg1:string):Promise<backend.SessionArchiveInspect>;
 
 export function InterruptWait(arg1:string):Promise<boolean>;
+
 export function Lifecycle():Promise<backend.FrontendAPILifecycle>;
 
 export function ListAgents():Promise<Array<backend.AgentDescriptorDTO>>;
