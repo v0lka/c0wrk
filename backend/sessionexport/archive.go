@@ -340,27 +340,41 @@ func countSteps(tasks []TaskSnapshot) int {
 	return n
 }
 
-// platformForbiddenNameChars holds the filename characters this platform
-// cannot write (Windows forbids colons and backslashes in names; POSIX
-// filesystems accept both). Such names are not zip-slip — they stay
+// platformForbiddenNameChars holds the printable filename characters this
+// platform cannot write (Windows forbids the full Win32 reserved set
+// `<>:"|?*\`; POSIX filesystems accept all of them). The C0 control bytes
+// 0x00–0x1F are Win32-forbidden as well but live outside this string as
+// their own range check — see isControlNameRune — so the set stays
+// printable and reviewable. Such names are not zip-slip — they stay
 // contained on every platform — so they are the warning class, not the
-// refusal class: an entry carrying one is skipped at restore with a warning
+// refusal class: an entry carrying one warns at open ("will be renamed on
+// import") and restores under its sanitized name with a rename report
 // instead of poisoning the whole archive (an archive exported on POSIX may
 // legitimately carry a file named report_10:30.md). A variable only so the
 // platform-class tests can exercise the Windows rule on any OS; production
 // never writes it.
 var platformForbiddenNameChars = func() string {
 	if runtime.GOOS == "windows" {
-		return `\:`
+		return `<>:"|?*\`
 	}
 	return ""
 }()
 
 // windowsNameRules reports whether this build runs on Windows, where the
-// DOS device names cannot be written as files. A variable like
+// DOS device names cannot be written as files and the C0 control bytes
+// cannot appear in names (both entryNamePlatformLegal checks sit behind
+// this gate — POSIX writes both). A variable like
 // platformForbiddenNameChars so the platform-class tests exercise the rule
 // deterministically on any OS; production never writes it.
 var windowsNameRules = runtime.GOOS == "windows"
+
+// isControlNameRune reports whether r is a C0 control byte (0x00–0x1F) —
+// Win32 forbids the whole range in filename components while POSIX accepts
+// it, so the check belongs to the Windows name rules and stays out of the
+// printable platformForbiddenNameChars set. NUL is already the refusal
+// class in validateEntryName, but the range check stays total; DEL (0x7F)
+// is outside the range and remains writable.
+func isControlNameRune(r rune) bool { return r < 0x20 }
 
 // windowsReservedDeviceNames are the DOS device names a Windows filesystem
 // cannot write as a file's last path component — os.OpenFile("workspace/NUL")
@@ -380,7 +394,8 @@ var windowsReservedDeviceNames = map[string]struct{}{
 }
 
 // entryNamePlatformLegal reports whether name only uses characters this
-// platform can put in a filename and carries no device name this platform
+// platform can put in a filename (on Windows: none of the forbidden
+// printables, no C0 control byte) and carries no device name this platform
 // cannot write as a file.
 func entryNamePlatformLegal(name string) bool {
 	if strings.ContainsAny(name, platformForbiddenNameChars) {
@@ -388,6 +403,9 @@ func entryNamePlatformLegal(name string) bool {
 	}
 	if !windowsNameRules {
 		return true
+	}
+	if strings.IndexFunc(name, isControlNameRune) >= 0 {
+		return false
 	}
 	last := name
 	if i := strings.LastIndexByte(name, '/'); i >= 0 {
@@ -405,8 +423,12 @@ func entryNamePlatformLegal(name string) bool {
 // slash-relative path — into a path the current platform can write, rule by
 // rule and component by component:
 //
-//   - every platformForbiddenNameChars character becomes '_'
-//     (`report_10:30.md` → `report_10_30.md` under the Windows rule set);
+//   - every platformForbiddenNameChars character — on Windows the printable
+//     Win32 reserved set `<>:"|?*\` — and every C0 control byte (0x00–0x1F)
+//     becomes '_', all under the one "forbidden filename characters"
+//     reason (`report_10:30.md` → `report_10_30.md`, `what?.md` →
+//     `what_.md`, `report\x01.md` → `report_.md` under the Windows rule
+//     set);
 //   - trailing dots and spaces are truncated (`foo. ` → `foo`) — Win32
 //     silently strips them on create, so keeping them would write the file
 //     under a name the archive no longer reports;
@@ -437,9 +459,10 @@ func sanitizeWindowsEntryName(rel string) (clean, reason string) {
 	)
 	parts := strings.Split(rel, "/")
 	for i, comp := range parts {
-		if strings.ContainsAny(comp, platformForbiddenNameChars) {
+		if strings.ContainsAny(comp, platformForbiddenNameChars) ||
+			strings.IndexFunc(comp, isControlNameRune) >= 0 {
 			comp = strings.Map(func(r rune) rune {
-				if strings.ContainsRune(platformForbiddenNameChars, r) {
+				if strings.ContainsRune(platformForbiddenNameChars, r) || isControlNameRune(r) {
 					return '_'
 				}
 				return r
@@ -501,8 +524,9 @@ const maxCollisionSuffixAttempts = 1000
 
 // validateEntryName enforces the zip-slip guard: relative slash-separated
 // paths only, no traversal or empty components, no NUL. Platform-hostile
-// filename characters (`:`/`\` on Windows) are the separate warning class —
-// see entryNamePlatformLegal. Returns the cleaned name.
+// filename characters (the Win32 reserved set plus the C0 control range on
+// Windows) are the separate warning class — see entryNamePlatformLegal.
+// Returns the cleaned name.
 func validateEntryName(name string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("%w: empty entry name", ErrEntryName)

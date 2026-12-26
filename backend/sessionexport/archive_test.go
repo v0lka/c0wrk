@@ -322,6 +322,19 @@ func patchPlatformForbiddenNameChars(t *testing.T, chars string) {
 	t.Cleanup(func() { platformForbiddenNameChars = old })
 }
 
+// patchWindowsNameRules pins the Windows-rules seam for the duration of the
+// test — the same pattern as patchPlatformForbiddenNameChars — so the
+// two-pass dispatch (which entries take the sanitizer) is deterministic on
+// any host: a test describing the POSIX split pins false even when the host
+// really runs Windows, and a test describing the Windows-everything
+// dispatch pins true even when it runs on POSIX.
+func patchWindowsNameRules(t *testing.T, v bool) {
+	t.Helper()
+	old := windowsNameRules
+	windowsNameRules = v
+	t.Cleanup(func() { windowsNameRules = old })
+}
+
 // writePlatformHostileArchive builds a minimal archive whose workspace/
 // subtree carries the two names a Windows filesystem cannot write.
 func writePlatformHostileArchive(t *testing.T) []byte {
@@ -419,6 +432,11 @@ func TestPlatformHostileNamesRenamedOnRestore(t *testing.T) {
 // files, byte-for-byte, with no warnings — the export-as-is round trip.
 func TestPlatformHostileNamesImportOnPosix(t *testing.T) {
 	patchPlatformForbiddenNameChars(t, "")
+	// The dispatch must run the POSIX split on any host: with the real
+	// Windows rules a Windows host would send every entry through the
+	// sanitizer pass and the colon entry would die in the Lstat occupancy
+	// probe instead of restoring verbatim.
+	patchWindowsNameRules(t, false)
 	data := writePlatformHostileArchive(t)
 
 	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
@@ -429,6 +447,13 @@ func TestPlatformHostileNamesImportOnPosix(t *testing.T) {
 		if strings.Contains(w, "cannot write") {
 			t.Fatalf("POSIX platform must not warn about colon/backslash names: %v", a.Warnings())
 		}
+	}
+	if runtime.GOOS == "windows" {
+		// The patched rules lie about this platform: a real Windows write
+		// of a colon/backslash name cannot land verbatim (a colon is NTFS
+		// stream syntax, a backslash a separator), so the restore half of
+		// this test is POSIX-only by construction.
+		t.Skip("restore assertions are POSIX-only; the patched rules do not change the host")
 	}
 
 	root := t.TempDir()
@@ -457,13 +482,159 @@ func TestPlatformHostileNamesImportOnPosix(t *testing.T) {
 	}
 }
 
+// TestControlByteNamesImportVerbatimOnPosix pins the POSIX half of the
+// control-byte rule: a filesystem that accepts C0 control bytes in
+// filenames (only NUL is refused, by validateEntryName) round-trips such
+// names byte-for-byte — the open-time control check stays Windows-gated,
+// so no warning and no rename — the counterpart of the Windows-rules
+// mapping pinned in TestWin32ForbiddenCharactersRenamedOnRestore.
+func TestControlByteNamesImportVerbatimOnPosix(t *testing.T) {
+	patchPlatformForbiddenNameChars(t, "")
+	patchWindowsNameRules(t, false)
+	data := writeRawArchive(t, [][2]string{
+		{ManifestFileName, `{"schema_version":1,"counts":{}}`},
+		{"workspace/report\x01\x02.md", "control"},
+	})
+	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	if len(a.Warnings()) != 0 {
+		t.Fatalf("POSIX platform must not warn about control-byte names: %v", a.Warnings())
+	}
+	if runtime.GOOS == "windows" {
+		// The patched rules lie about this platform: a real Windows write
+		// of a control-byte name cannot land verbatim, so the restore half
+		// of this test is POSIX-only by construction.
+		t.Skip("restore assertions are POSIX-only; the patched rules do not change the host")
+	}
+
+	root := t.TempDir()
+	restored, renamed, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+	if err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	if restored != 1 || len(warnings) != 0 || len(renamed) != 0 {
+		t.Fatalf("restored = %d, warnings = %v, renamed = %v, want the entry restored verbatim", restored, warnings, renamed)
+	}
+	// The control bytes are literal filename bytes on POSIX; the name stays
+	// out of filepath.Join's arguments — gocritic misreads the \x escapes as
+	// path separators — the same dodge as the backslash name in the test
+	// above.
+	sep := string(filepath.Separator)
+	name := WorkspaceDirName + sep + "report\x01\x02.md"
+	got, err := os.ReadFile(filepath.Join(root, name))
+	if err != nil || string(got) != "control" {
+		t.Fatalf("restored file %s missing or wrong body: %q / %v", name, got, err)
+	}
+}
+
+// TestWin32ForbiddenCharactersRenamedOnRestore pins the full Win32
+// forbidden-character coverage end to end: beyond the historical
+// colon/backslash pair, the printable reserved set (<, >, ", |, ?, *) and
+// the C0 control bytes 0x00–0x1F are sanitized to '_', restored
+// collision-free against a pre-existing sanitized target and reported in
+// the rename report — the POSIX→Windows transfer keeps every such entry
+// instead of losing it to an unwritable-name skip. Both seams are pinned
+// (the forbidden set to the Windows value, the Windows rules on) so the
+// dispatch and the rule set are the production Windows ones on any host.
+func TestWin32ForbiddenCharactersRenamedOnRestore(t *testing.T) {
+	patchPlatformForbiddenNameChars(t, `<>:"|?*\`)
+	patchWindowsNameRules(t, true)
+	data := writeRawArchive(t, [][2]string{
+		{ManifestFileName, `{"schema_version":1,"counts":{}}`},
+		{"workspace/what?.md", "question"},         // sanitizes to what_.md — collides with the filesystem
+		{"workspace/less<than.txt", "angle"},       // sanitizes to less_than.txt
+		{`workspace/say"hi.txt`, "quote"},          // sanitizes to say_hi.txt
+		{"workspace/pipe|.md", "pipe"},             // sanitizes to pipe_.md
+		{"workspace/star*.txt", "star"},            // sanitizes to star_.txt
+		{"workspace/report\x01\x02.md", "control"}, // sanitizes to report__.md
+		{"workspace/plain.txt", "plain"},           // Windows-legal: pass 2, sanitizes to itself, no rename
+	})
+	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("Win32-forbidden characters must not refuse the archive: %v", err)
+	}
+	// %q escapes the control bytes, so the expected warning text is built
+	// the same way the warning itself formats the name.
+	for _, name := range []string{
+		`"workspace/what?.md"`, `"workspace/less<than.txt"`,
+		fmt.Sprintf("%q", "workspace/report\x01\x02.md"),
+	} {
+		found := false
+		for _, w := range a.Warnings() {
+			if strings.Contains(w, name) && strings.Contains(w, "renamed on import") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("open-time warning for %s missing: %v", name, a.Warnings())
+		}
+	}
+
+	root := t.TempDir()
+	dst := filepath.Join(root, WorkspaceDirName)
+	// A pre-existing sanitized name is the collision source for the class.
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatalf("mkdir dst: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "what_.md"), []byte("pre-existing"), 0o644); err != nil {
+		t.Fatalf("seed what_.md: %v", err)
+	}
+
+	restored, renamed, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: dst})
+	if err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	if restored != 7 || len(warnings) != 0 {
+		t.Fatalf("restored=%d warnings=%v, want 7 entries restored without warnings", restored, warnings)
+	}
+	for file, want := range map[string]string{
+		"what_.md":      "pre-existing",
+		"what_-1.md":    "question",
+		"less_than.txt": "angle",
+		"say_hi.txt":    "quote",
+		"pipe_.md":      "pipe",
+		"star_.txt":     "star",
+		"report__.md":   "control",
+		"plain.txt":     "plain",
+	} {
+		body, err := os.ReadFile(filepath.Join(dst, file))
+		if err != nil || string(body) != want {
+			t.Fatalf("file %s = %q / %v, want %q", file, body, err, want)
+		}
+	}
+	wantRenames := map[string]string{
+		"workspace/what?.md":          "workspace/what_-1.md; forbidden filename characters; collision with an existing name",
+		"workspace/less<than.txt":     "workspace/less_than.txt; forbidden filename characters",
+		`workspace/say"hi.txt`:        "workspace/say_hi.txt; forbidden filename characters",
+		"workspace/pipe|.md":          "workspace/pipe_.md; forbidden filename characters",
+		"workspace/star*.txt":         "workspace/star_.txt; forbidden filename characters",
+		"workspace/report\x01\x02.md": "workspace/report__.md; forbidden filename characters",
+	}
+	if len(renamed) != len(wantRenames) {
+		t.Fatalf("rename report = %v, want %d entries", renamed, len(wantRenames))
+	}
+	for _, r := range renamed {
+		want, ok := wantRenames[r.Original]
+		if !ok {
+			t.Fatalf("unexpected rename report entry: %+v", r)
+		}
+		if got := r.Restored + "; " + r.Reason; got != want {
+			t.Fatalf("rename %q → %q (%q), want %q", r.Original, r.Restored, r.Reason, want)
+		}
+	}
+}
+
 // TestSanitizeWindowsEntryName pins the sanitizer's rule set table-driven:
-// every class (forbidden characters, reserved device names, trailing dots/
-// spaces), case variants of the device match, multi-rule names, and the
-// unsalvageable component class. The forbidden-character set is patched to
-// the Windows value so the rules run deterministically on any OS.
+// every class (the full Win32 forbidden printables, the C0 control range,
+// reserved device names, trailing dots/spaces), case variants of the device
+// match, multi-rule names, and the unsalvageable component class. The
+// forbidden-character set is patched to the Windows value (`<>:"|?*\`) so
+// the rules run deterministically on any OS; the control range needs no
+// patch — the sanitizer maps it unconditionally.
 func TestSanitizeWindowsEntryName(t *testing.T) {
-	patchPlatformForbiddenNameChars(t, `\:`)
+	patchPlatformForbiddenNameChars(t, `<>:"|?*\`)
 	for _, tc := range []struct {
 		name       string
 		in         string
@@ -475,6 +646,13 @@ func TestSanitizeWindowsEntryName(t *testing.T) {
 		{"dotfile is not an extension", ".hidden", ".hidden", ""},
 		{"colon becomes underscore", "report_10:30.md", "report_10_30.md", "forbidden filename characters"},
 		{"backslash becomes underscore", `weird\name.txt`, "weird_name.txt", "forbidden filename characters"},
+		{"angle brackets become underscore", "a<b>c.txt", "a_b_c.txt", "forbidden filename characters"},
+		{"double quote becomes underscore", `say"hi.txt`, "say_hi.txt", "forbidden filename characters"},
+		{"pipe becomes underscore", "a|b.txt", "a_b.txt", "forbidden filename characters"},
+		{"question mark becomes underscore", "what?.md", "what_.md", "forbidden filename characters"},
+		{"asterisk becomes underscore", "star*.txt", "star_.txt", "forbidden filename characters"},
+		{"control bytes become underscore", "report\x01\x02.md", "report__.md", "forbidden filename characters"},
+		{"control byte beside a forbidden char", "wha?t\x01.md", "wha_t_.md", "forbidden filename characters"},
 		{"forbidden characters in every component", "a:b/c:d.txt", "a_b/c_d.txt", "forbidden filename characters"},
 		{"device name with extension", "NUL.txt", "_NUL.txt", "Windows reserved device name"},
 		{"device name lowercase", "nul", "_nul", "Windows reserved device name"},
@@ -537,6 +715,11 @@ func TestCollisionSuffix(t *testing.T) {
 // even though it precedes it in zip order.
 func TestSanitizedRestoreCollisions(t *testing.T) {
 	patchPlatformForbiddenNameChars(t, `\:`)
+	// The pass-1/pass-2 split must be the POSIX split on any host: with the
+	// real Windows rules every entry would take pass 2 in zip order, the
+	// legal a_1.txt would no longer restore first, and the collision
+	// expectations below would invert.
+	patchWindowsNameRules(t, false)
 	data := writeRawArchive(t, [][2]string{
 		{ManifestFileName, `{"schema_version":1,"counts":{}}`},
 		{"workspace/a:1.txt", "hostile-a"},  // sanitizes to a_1.txt — collides with pass 1
@@ -1558,9 +1741,7 @@ func TestWindowsReservedDeviceNamesRenamedOnRestore(t *testing.T) {
 	}
 
 	t.Run("windows rules rename on restore", func(t *testing.T) {
-		old := windowsNameRules
-		windowsNameRules = true
-		t.Cleanup(func() { windowsNameRules = old })
+		patchWindowsNameRules(t, true)
 		data := writeArchive(t)
 
 		a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
@@ -1621,9 +1802,7 @@ func TestWindowsReservedDeviceNamesRenamedOnRestore(t *testing.T) {
 	})
 
 	t.Run("posix rules import verbatim", func(t *testing.T) {
-		old := windowsNameRules
-		windowsNameRules = false
-		t.Cleanup(func() { windowsNameRules = old })
+		patchWindowsNameRules(t, false)
 		data := writeArchive(t)
 
 		a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
