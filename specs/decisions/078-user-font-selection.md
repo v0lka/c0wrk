@@ -4,8 +4,11 @@
 
 Accepted — **amended by [ADR-171](./171-multi-os-font-probes.md)**: decision 1's `!linux` stubs
 are narrowed to `!linux && !darwin && !windows` — both probes gained real macOS (CoreText) and
-Windows (GDI / user32 + registry) readers; the wire contract, the RPC surface, the test seams
-and the frontend are untouched.
+Windows (GDI / user32 + registry) readers. Decision 3's parsing clause is amended too: the
+per-family Pango parse moved from the RPC into the Linux reader (`parseGnomeFontPair` inside
+`readSystemFonts`), so every reader returns final family names and the RPC copies them onto
+the wire verbatim. The wire contract, the RPC surface, the test seams and the frontend are
+untouched.
 
 ## Context
 
@@ -60,3 +63,16 @@ Both RPCs (`GetSystemFonts`, `ListFontFamilies` in `backend/frontend_api_system.
 
 - [domains/frontend/fonts.md](../domains/frontend/fonts.md) — the feature domain spec this decision underpins
 - [domains/fonts.md](../domains/fonts.md) — the installed-family enumeration pipeline (`fc-list` parsing) behind `ListFontFamilies`
+
+## Amendment (decision 3's parsing clause moved into the Linux reader — 2026-12-26)
+
+Decision 3 above spells the parse as RPC work — `GetSystemFonts` "parses each description
+independently (`parseGnomeFontName`)". Since 2026-12-26 ([ADR-171](./171-multi-os-font-probes.md),
+per the amendment recorded in this record's Status) the parse runs in the Linux reader:
+`readSystemFonts` resolves the two `org.gnome.desktop.interface` keys through
+`parseGnomeFontPair`, which runs the per-description `parseGnomeFontName` on each key
+independently — an unparsable value still empties only its own family — and `GetSystemFonts`
+copies the resolved pair onto the wire verbatim; the wire contract, the RPC surface, the test
+seams and the frontend are untouched. The rest of Decision 3 (no availability flag; the empty
+string as the wire's "not detected"; detection as candidate discovery, not a mode) stands
+unchanged.

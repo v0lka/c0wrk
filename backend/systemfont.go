@@ -16,25 +16,25 @@ var pangoStyleKeywords = map[string]struct{}{
 	"Thin":    {},
 }
 
-// systemFontPair carries the two desktop font families behind the detection
-// RPC: on Linux the raw GVariant font descriptions from
-// org.gnome.desktop.interface (both parsed by parseGnomeFontName,
-// independently); on macOS and Windows the FINAL family names the platform
-// reader resolved (CoreText family names, the message-font face, the console
-// face or its fallback) — a family name carries no Pango size/style suffix,
-// so parseGnomeFontName passes them through unchanged. See
-// specs/domains/frontend/fonts.md.
+// systemFontPair carries the two FINAL desktop font families behind the
+// detection RPC, as every platform reader resolves them: on Linux the
+// org.gnome.desktop.interface font descriptions parsed by parseGnomeFontPair
+// (in the reader, independently per key); on macOS and Windows the family
+// names the platform reader resolved (CoreText family names, the
+// message-font face, the console face or its fallback). The RPC copies the
+// pair onto the wire verbatim. See specs/domains/frontend/fonts.md.
 type systemFontPair struct {
-	UI   string // Linux: org.gnome.desktop.interface font-name; macOS/Windows: final UI family
-	Mono string // Linux: org.gnome.desktop.interface monospace-font-name; macOS/Windows: final mono family
+	UI   string // Linux: parsed font-name; macOS/Windows: the resolved final UI family
+	Mono string // Linux: parsed monospace-font-name; macOS/Windows: the resolved final mono family
 }
 
 // parseGnomeFontName extracts the font FAMILY from the raw gsettings value — a Pango
 // font description ('Noto Sans 11', 'DejaVu Sans Bold 10', shared by both keys): strips
 // the GVariant quoting, the trailing point size and style keywords; ok is false when no
-// family survives; the point size is dropped — c0wrk owns its type scale. The macOS and
-// Windows readers return final family names, which carry no Pango size/style suffix, so
-// the same parser passes them through unchanged. See specs/domains/frontend/fonts.md.
+// family survives; the point size is dropped — c0wrk owns its type scale. The Linux
+// reader runs it on each key's raw description through parseGnomeFontPair; the macOS
+// and Windows readers never produce Pango descriptions. See
+// specs/domains/frontend/fonts.md.
 func parseGnomeFontName(raw string) (family string, ok bool) {
 	s := strings.TrimSpace(raw)
 	if len(s) >= 2 {
@@ -63,6 +63,23 @@ func parseGnomeFontName(raw string) (family string, ok bool) {
 		return "", false
 	}
 	return strings.Join(fields, " "), true
+}
+
+// parseGnomeFontPair resolves both raw gsettings font descriptions into final
+// family names, each parsed by parseGnomeFontName independently: an
+// unparsable value empties only its own family — the other still crosses the
+// wire. Called by the Linux reader on the two org.gnome.desktop.interface
+// keys; the pair it returns is what the RPC copies onto the wire verbatim.
+// See specs/domains/frontend/fonts.md.
+func parseGnomeFontPair(ui, mono string) systemFontPair {
+	var pair systemFontPair
+	if family, ok := parseGnomeFontName(ui); ok {
+		pair.UI = family
+	}
+	if family, ok := parseGnomeFontName(mono); ok {
+		pair.Mono = family
+	}
+	return pair
 }
 
 // isFontSizeToken reports whether tok is a plain decimal ("11", "10.5") — the shape

@@ -38,12 +38,16 @@ func TestWindowsConsoleMonoFamily(t *testing.T) {
 	}
 }
 
-// TestSystemFontFamiliesPassThroughParser pins the macOS/Windows half of the
-// detection contract: the platform readers return FINAL family names, which
-// carry no Pango size/style suffix, so the RPC's shared parser
-// (parseGnomeFontName) returns every one of them unchanged — the reader
-// output and the wire families stay identical by construction.
-func TestSystemFontFamiliesPassThroughParser(t *testing.T) {
+// TestGetSystemFontsCopiesReaderFamiliesVerbatim pins the construction rule
+// of the detection contract: every platform reader returns FINAL family
+// names and the RPC copies them onto the wire verbatim — no parser sits
+// between the reader and the wire, so the wire families equal the reader
+// output by construction. The table includes the forms a Pango-style parser
+// would silently rename (a trailing plain or dotted decimal, a trailing
+// style keyword — the legacy Windows message face "MS Shell Dlg 2",
+// weight-suffixed faces): they must cross unchanged. Untagged so the
+// construction is pinned on every build target.
+func TestGetSystemFontsCopiesReaderFamiliesVerbatim(t *testing.T) {
 	families := []string{
 		".AppleSystemUIFont",   // macOS kCTFontUIFontSystem resolution (hidden system family)
 		".AppleSystemUIFontSF", // the SF spelling some macOS builds report
@@ -53,11 +57,24 @@ func TestSystemFontFamiliesPassThroughParser(t *testing.T) {
 		"Cascadia Mono",        // Windows 11 console face
 		"Cascadia Code",
 		"Courier New",
+		// The forms a Pango-style parser would strip the trailing token
+		// from: the legacy Windows message font face, real weight-suffixed
+		// families, a dotted-decimal-suffixed name — none of them may be
+		// renamed on the wire.
+		"MS Shell Dlg 2",         // legacy Windows message font (trailing plain decimal)
+		"Noto Sans 10.5",         // trailing dotted decimal
+		"Segoe UI Light",         // trailing Pango style keyword
+		"Franklin Gothic Medium", // trailing Pango style keyword
 	}
 	for _, family := range families {
-		got, ok := parseGnomeFontName(family)
-		if !ok || got != family {
-			t.Errorf("parseGnomeFontName(%q) = (%q, %v), want (%q, true) — a platform family name must pass through the parser unchanged", family, got, ok, family)
+		f := &FrontendAPI{readSystemFontsFn: func() (systemFontPair, error) {
+			return systemFontPair{UI: family, Mono: family}, nil
+		}}
+		f.seedPublished.Store(true)
+		resp := f.GetSystemFonts()
+		if resp.UIFamily != family || resp.MonoFamily != family {
+			t.Errorf("GetSystemFonts() with reader pair %q returned (%q, %q), want the family verbatim on both sides",
+				family, resp.UIFamily, resp.MonoFamily)
 		}
 	}
 }

@@ -5,8 +5,12 @@
 Accepted. Amends [ADR-078](./078-user-font-selection.md) decision 1 — the `!linux` stubs behind
 both font probes narrow to `!linux && !darwin && !windows`: `readSystemFonts` and
 `listFontFamilies` gained real macOS (CoreText) and Windows (GDI / user32 + registry) readers.
-The wire contract, the RPC surface, the test seams and the frontend are untouched; the Linux
-readers stand exactly as ADR-078 specified; the rest of ADR-078's five decisions are unaffected.
+It also amends decision 3's parsing clause: the Pango parsing moved from the RPC into the Linux
+reader, so every reader returns final family names and the RPC copies them onto the wire
+verbatim. The wire contract, the RPC surface, the test seams and the frontend are untouched;
+the Linux read mechanism — the `gsettings` exec, its compile-time argv, 3 s per key — stands
+exactly as ADR-078 specified, the parse's move into `readSystemFonts` (the amendment above)
+being the one Linux-side change; the rest of ADR-078's five decisions are unaffected.
 
 ## Context
 
@@ -162,3 +166,24 @@ layout regression fails every host's test run, not only the windows CI leg.
   (per-OS readers, the pass-through rule, the two documented risks) and the picker affordance
 - [../contracts/desktop-frontend.md](../contracts/desktop-frontend.md) — the unchanged RPC
   surface both probes serve
+
+## Amendment (decision 1's RPC-parser clause — the RPC copies the pair verbatim — 2026-12-26)
+
+Decision 1's sentence "The macOS and Windows readers return FINAL family names, so the RPC
+parser `parseGnomeFontName` passes them through unchanged (pinned by an untagged pass-through
+table)" no longer describes the code. Since 2026-12-26 — the decision-3 amendment of
+[ADR-078](./078-user-font-selection.md) recorded in this record's Status — the Pango parse runs
+in the Linux reader: `readSystemFonts` calls `parseGnomeFontPair`, which runs the
+per-description `parseGnomeFontName` on each key independently, so every reader returns final
+family names and the RPC copies the pair onto the wire verbatim. The pin table is now the
+untagged verbatim-copy table (`TestGetSystemFontsCopiesReaderFamiliesVerbatim`,
+`backend/systemfont_fallback_test.go`), grown to include the trailing-decimal and
+style-keyword forms a parser would silently rename. The together-or-not-at-all rule, the
+in-process reader shape and everything else in Decision 1 stand unchanged.
+
+## Historical Note (2026-12-26)
+
+The Related entries above are decision-time pointers whose successor states are: "decision 1's
+stub clause is the amended part" — the amended set now also carries decision 3's parsing
+clause (the Status amendment above); "the pass-through rule" — the detection contract's rule is
+now named the verbatim-copy rule ([domains/frontend/fonts.md](../domains/frontend/fonts.md)).

@@ -62,8 +62,9 @@ func windowsMessageFontFamily() (string, error) {
 }
 
 // windowsConsoleFaceName reads the per-user console face (HKCU\Console
-// FaceName — the face the console host and Windows Terminal seed their
-// default from); every failure and an empty value return "" — the caller
+// FaceName — the face the classic console host, conhost, uses by default;
+// Windows Terminal never reads this value, it carries its own font
+// settings); every failure and an empty value return "" — the caller
 // resolves the fallback. Errors are deliberately swallowed: a missing value
 // is the normal never-customized case, not a detection failure.
 func windowsConsoleFaceName() string {

@@ -4,6 +4,7 @@ package backend
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -46,6 +47,16 @@ func winFontEnumCallback() uintptr {
 		winFontEnumProc = syscall.NewCallback(func(lf *LOGFONTW, _, _, _ uintptr) uintptr {
 			name := windows.UTF16ToString(lf.LfFaceName[:])
 			if name == "" {
+				return 1
+			}
+			// DEFAULT_CHARSET also enumerates the vertical-writing variants
+			// of CJK families — records whose lfFaceName starts with '@'
+			// ('@MS Gothic', '@SimSun', ...). The '@' form is a GDI
+			// enumeration artifact, not an installed family a picker can
+			// offer (the webview never resolves the '@' spelling), so the
+			// entry is skipped here — the same filter wxWidgets and Java
+			// apply to GDI enumeration — and never reaches fontEntry.
+			if strings.HasPrefix(name, "@") {
 				return 1
 			}
 			winFontEnumSink = append(winFontEnumSink, fontEntry{

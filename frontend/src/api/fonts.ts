@@ -31,7 +31,8 @@ export { MAX_FONT_NAME_LENGTH }
  *  needs: the family names only. Point sizes and style tokens stay behind —
  *  c0wrk owns its type scale (14px base + the UI Scale setting) and applies
  *  weight/slant through CSS. A null family means "not detected here" — a
- *  normal outcome on non-GNOME desktops and non-Linux platforms. */
+ *  normal outcome when the platform reader resolved nothing (e.g. a
+ *  non-GNOME desktop on Linux). */
 export interface SystemFontFamilies {
   uiFamily: string | null
   monoFamily: string | null
@@ -46,9 +47,10 @@ export interface SystemFontsResponseWire {
 }
 
 /** Wire shape of the backend's FontFamiliesResponse (json-tagged fields).
- *  `available: false` means the enumeration mechanism is unavailable (no
- *  fontconfig) — never "zero fonts" (that is `available: true, families:
- *  []`). `families` is never null on the wire. */
+ *  `available: false` means the enumeration mechanism is unavailable (the
+ *  platform reader failed — e.g. no fontconfig on Linux) — never "zero
+ *  fonts" (that is `available: true, families: []`). `families` is never
+ *  null on the wire. */
 export interface FontFamiliesResponseWire {
   available: boolean
   families: string[]
@@ -96,11 +98,12 @@ export function isFontFamiliesResponse(v: unknown): v is FontFamiliesResponseWir
 }
 
 /**
- * Fetch the desktop environment's UI and monospace font families. Resolves
- * with null per family that was not detected (empty wire value — non-GNOME
- * desktops and non-Linux platforms; a normal outcome, never logged). Throws
- * TypeError on a malformed response and re-throws backend errors after
- * logging them.
+ * Fetch the desktop environment's UI and monospace font families through
+ * the per-OS reader (gsettings on Linux, CoreText on macOS, user32 +
+ * registry on Windows). Resolves with null per family that was not detected
+ * (empty wire value — a reader that resolved nothing, e.g. a non-GNOME
+ * desktop; a normal outcome, never logged). Throws TypeError on a malformed
+ * response and re-throws backend errors after logging them.
  */
 export async function getSystemFonts(): Promise<SystemFontFamilies> {
   try {
@@ -121,14 +124,15 @@ export async function getSystemFonts(): Promise<SystemFontFamilies> {
 
 /**
  * Enumerate the installed font families. With `monospace` the backend
- * narrows the listing to the families fontconfig tags as monospace
- * (`fc-list :mono`) — the monospace picker's data source; `false` enumerates
- * every installed family (the interface picker's). Returns [] when the
- * enumeration mechanism is unavailable (`available=false` — no fontconfig
- * here; a normal outcome, not an error — nothing is logged) and for a
- * successful fontless listing. Names are sanitized; entries that sanitize to
- * nothing are dropped. Throws TypeError on a malformed response and
- * re-throws backend errors after logging them.
+ * narrows the listing to the families the platform tags as fixed-pitch
+ * (fontconfig's `:mono` pattern on Linux, the CoreText mono trait on macOS,
+ * GDI's FIXED_PITCH bit on Windows) — the monospace picker's data source;
+ * `false` enumerates every installed family (the interface picker's).
+ * Returns [] when the enumeration mechanism is unavailable (`available=false`
+ * — the platform reader failed; a normal outcome, not an error — nothing is
+ * logged) and for a successful fontless listing. Names are sanitized;
+ * entries that sanitize to nothing are dropped. Throws TypeError on a
+ * malformed response and re-throws backend errors after logging them.
  */
 export async function listFontFamilies(monospace: boolean): Promise<string[]> {
   try {
