@@ -141,11 +141,6 @@ func TestParse(t *testing.T) {
 			wantErr: "unknown argument: --bogus",
 		},
 		{
-			name:    "unknown flag",
-			args:    []string{"--bogus"},
-			wantErr: "unknown argument: --bogus",
-		},
-		{
 			name:    "unknown positional",
 			args:    []string{"serve"},
 			wantErr: "unknown argument: serve",

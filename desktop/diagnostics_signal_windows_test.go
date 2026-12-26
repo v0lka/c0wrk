@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -16,6 +17,23 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"golang.org/x/sys/windows"
 )
+
+// useTestDiagnosticsEventName points the channel under test at a per-test
+// unique event name instead of the fixed production one, so the suite never
+// collides with a live c0wrk instance (which owns the fixed name: a
+// CreateEvent on it returns ERROR_ALREADY_EXISTS, while OpenEvent succeeds).
+// The default is restored after the test's own cleanups — t.Cleanup is LIFO,
+// so a handler stop registered after this call joins its loop first, and the
+// listener never observes the restore.
+func useTestDiagnosticsEventName(t *testing.T) string {
+	t.Helper()
+	name := fmt.Sprintf(`Local\c0wrk-diagnostics-test-%d-%s`,
+		os.Getpid(), strings.ReplaceAll(t.Name(), "/", "-"))
+	orig := diagnosticsEventName
+	diagnosticsEventName = name
+	t.Cleanup(func() { diagnosticsEventName = orig })
+	return name
+}
 
 // signalDiagnosticsEvent performs the CLI side of the contract from a second
 // goroutine: open the named event with EVENT_MODIFY_STATE — exactly what the
@@ -68,6 +86,7 @@ func awaitEventDump(t *testing.T, calls <-chan string) {
 // and the release is idempotent, joins the loop, and clears the recorded
 // stop — the App-level twin of the SIGUSR1 loop's contract.
 func TestDiagnosticsEventHandler_RoundTripSetEventToDump(t *testing.T) {
+	useTestDiagnosticsEventName(t)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	a := &App{FrontendAPI: backend.NewFrontendAPI(backend.FrontendAPIConfig{
 		Logger: quiet,
@@ -107,9 +126,13 @@ func TestDiagnosticsEventHandler_RoundTripSetEventToDump(t *testing.T) {
 
 // TestDiagnosticsEventHandler_AppWritesBundleOnSetEvent pins the AC end to
 // end: the App-level handler turns a CLI-side SetEvent into the SAME bundle
-// the RPC writes — a 0600 file under <agentDir>/diagnostics/ with the EVENT
+// the RPC writes — a file under <agentDir>/diagnostics/ with the EVENT
 // trigger and the goroutine section — through the backend's non-RPC writer.
+// The writer's 0600 create mode is pinned by the untagged contract test
+// (backend/frontend_api_diagnostics_test.go); Windows files carry no POSIX
+// permission bits, so here the bundle is only asserted writable.
 func TestDiagnosticsEventHandler_AppWritesBundleOnSetEvent(t *testing.T) {
+	useTestDiagnosticsEventName(t)
 	agentDir := t.TempDir()
 	// Both loggers discard: the handler's success record goes to the App
 	// logger, the writer's to the FrontendAPI's — neither belongs in the
@@ -154,8 +177,12 @@ func TestDiagnosticsEventHandler_AppWritesBundleOnSetEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat bundle: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("bundle permissions = %v, want 0600", info.Mode().Perm())
+	// Windows files carry no POSIX permission bits: os.Stat derives the mode
+	// from FILE_ATTRIBUTE_READONLY (0444 when set, else 0666), and the
+	// writer's 0600 create never sets that attribute. Pin only what the
+	// platform can report — the bundle must not be read-only.
+	if info.Mode().Perm()&0o200 == 0 {
+		t.Errorf("bundle is read-only (mode %v), want a writable file (the 0600 create never sets the read-only attribute)", info.Mode().Perm())
 	}
 	raw, err := os.ReadFile(res.Path)
 	if err != nil {
@@ -172,14 +199,15 @@ func TestDiagnosticsEventHandler_AppWritesBundleOnSetEvent(t *testing.T) {
 // TestRequestDiagnosticsDump_MissingInstance pins the CLI's failure shape:
 // with no live instance the event name does not resolve, OpenEvent fails,
 // and the dispatch reports an actionable error naming the event instead of a
-// silent success. Runs after the armed-handler tests released theirs — the
-// named object disappears with its last handle, so nothing can linger.
+// silent success. The per-test unique name guarantees no instance owns it,
+// so the test is deterministic even on a machine with a live c0wrk.
 func TestRequestDiagnosticsDump_MissingInstance(t *testing.T) {
+	name := useTestDiagnosticsEventName(t)
 	err := requestDiagnosticsDump()
 	if err == nil {
 		t.Fatal("requestDiagnosticsDump succeeded without a live instance")
 	}
-	if !strings.Contains(err.Error(), diagnosticsEventName) {
-		t.Errorf("the missing-instance error does not name the event %q: %v", diagnosticsEventName, err)
+	if !strings.Contains(err.Error(), name) {
+		t.Errorf("the missing-instance error does not name the event %q: %v", name, err)
 	}
 }

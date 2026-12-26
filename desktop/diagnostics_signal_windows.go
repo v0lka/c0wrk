@@ -18,7 +18,12 @@ import (
 // The name is fixed on purpose: the single-instance lock (ADR-075) keeps
 // exactly one live app process, so one listener owns the name — a
 // PID-qualified spelling would need the CLI to discover the PID first.
-const diagnosticsEventName = `Local\c0wrk-diagnostics-dump`
+//
+// It is a variable only so the windows tests can substitute a per-test
+// unique name (the same seam pattern as diagnosticsDumpFn) and stay
+// deterministic on a machine with a live c0wrk instance; production never
+// overrides the fixed default.
+var diagnosticsEventName = `Local\c0wrk-diagnostics-dump`
 
 // installDiagnosticsSignalHandler arms the Windows half of the on-demand
 // dump recipe: it creates the named auto-reset, initially-nonsignaled event

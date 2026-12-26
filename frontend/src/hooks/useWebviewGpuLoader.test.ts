@@ -4,14 +4,18 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 // --- Mock the backend boundary so tests never touch the Wails runtime ---
-const { getPolicyMock, onGlobalEventMock } = vi.hoisted(() => ({
+const { getPolicyMock, setPolicyMock, onGlobalEventMock } = vi.hoisted(() => ({
   getPolicyMock: vi.fn<() => Promise<unknown>>(),
+  // The module's full runtime surface: applySetting (the store's write path)
+  // would otherwise hit an undefined export through this mock factory.
+  setPolicyMock: vi.fn<(setting: string) => Promise<unknown>>(),
   // Typed to the real onGlobalEvent() signature (event name + handler).
   onGlobalEventMock: vi.fn((_name: string, _handler: () => void) => () => {}),
 }))
 
 vi.mock('@/api/webview', () => ({
   getWebviewGpuPolicy: getPolicyMock,
+  setWebviewGpuPolicy: setPolicyMock,
 }))
 vi.mock('@/api/runtime', () => ({ onGlobalEvent: onGlobalEventMock }))
 vi.mock('@/lib/logger', () => ({

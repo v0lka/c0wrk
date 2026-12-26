@@ -11,8 +11,8 @@ import type { DiagnosticsDump } from '@/types/models'
  * and build facts, sessions with their live-work flags, projects, MCP
  * servers, the skill/agent catalog, the per-root vector registry) under
  * ~/.c0wrk/diagnostics/ as a 0600 file and returns where it landed. Works in
- * No Project too. Nothing is collected automatically — this RPC and the
- * SIGUSR1 handler are the only writers (specs/domains/diagnostics.md).
+ * No Project too. Nothing is collected automatically — the on-demand writer
+ * set and its invariants live in specs/domains/diagnostics.md.
  */
 export async function dumpDiagnostics(): Promise<DiagnosticsDump> {
   try {
