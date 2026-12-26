@@ -310,15 +310,22 @@ func TestGoalLoopTurns_CarryRequestWaitInterrupter(t *testing.T) {
 type ivRecordingExec struct {
 	mu  sync.Mutex
 	saw map[string]*coretools.WaitInterrupter
+	// declare, when non-nil, routes declare_verification dispatches through
+	// the real verdict tool so the pass's context sink records the outcome —
+	// the recorder itself only observes the dispatch contexts.
+	declare *coretools.DeclareVerificationTool
 }
 
-func (e *ivRecordingExec) Execute(ctx context.Context, name string, _ json.RawMessage) (sdktools.ToolResult, error) {
+func (e *ivRecordingExec) Execute(ctx context.Context, name string, args json.RawMessage) (sdktools.ToolResult, error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.saw == nil {
 		e.saw = make(map[string]*coretools.WaitInterrupter)
 	}
 	e.saw[name] = coretools.WaitInterrupterFrom(ctx)
+	e.mu.Unlock()
+	if name == "declare_verification" && e.declare != nil {
+		return e.declare.Execute(ctx, args)
+	}
 	return sdktools.ToolResult{Content: "ok:" + name}, nil
 }
 
@@ -339,10 +346,12 @@ func (e *ivRecordingExec) sawIV(name string) *coretools.WaitInterrupter {
 // subagentCtx), so its own tool contexts — a parked wait included — must carry
 // NO interrupter even though the caller handed it goal-loop deps that had one.
 func TestDefaultGoalVerifier_StripsWaitInterrupter(t *testing.T) {
-	exec := &ivRecordingExec{}
+	exec := &ivRecordingExec{declare: coretools.NewDeclareVerificationTool()}
 	caller := &mockLLMCaller{responses: []*llm.ChatResponse{
 		assistantToolCall("v1", "wait", `{"seconds":300}`),
-		executorFinishResponse("no verdict declared"),
+		assistantToolCall("v2", "declare_verification",
+			`{"confirmed":true,"reason":"clean","evidence":[{"type":"command","ref":"go test ./...","summary":"ok"}]}`),
+		executorFinishResponse("verified"),
 	}}
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		LLM:            caller,
@@ -383,7 +392,7 @@ func TestDefaultGoalVerifier_StripsWaitInterrupter(t *testing.T) {
 		t.Fatalf("defaultGoalVerifier returned error: %v", err)
 	}
 	if outcome == nil {
-		t.Fatal("expected a non-nil outcome (the no-verdict reject fallback)")
+		t.Fatal("expected a non-nil outcome (the declared verdict)")
 	}
 	if got := exec.sawIV("wait"); got != nil {
 		t.Fatalf("the verifier's wait context carried %T, want nil — its waits must stay non-interruptible", got)
