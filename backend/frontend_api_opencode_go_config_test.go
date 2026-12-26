@@ -15,7 +15,7 @@ func TestOpenCodeGoRejectsCaseDistinctSettings(t *testing.T) {
 	f, _, path := newTestAPI(t)
 	t.Setenv("C0WRK_TEST_GO_URL", "https://opencode.ai/inference/go/openai/v1")
 	req := LLMFullConfigRequest{OpenAICompatible: map[string]ProviderConfigRequest{
-		provider: {BaseURL: "${C0WRK_TEST_GO_URL}", APIKey: "fixture-key", Models: []string{"Model"}},
+		provider: {BaseURL: "${C0WRK_TEST_GO_URL}", APIKey: "fixture-key", Models: &[]string{"Model"}},
 	}}
 	if err := f.UpdateLLMConfig(req); err != nil {
 		t.Fatalf("enable Model: %v", err)
@@ -30,7 +30,7 @@ func TestOpenCodeGoRejectsCaseDistinctSettings(t *testing.T) {
 	}
 
 	entry := req.OpenAICompatible[provider]
-	entry.Models = []string{"Model", "model"}
+	entry.Models = &[]string{"Model", "model"}
 	req.OpenAICompatible[provider] = entry
 	if err := f.UpdateLLMConfig(req); err == nil || !strings.Contains(err.Error(), "case-insensitive protocol lookup") {
 		t.Errorf("enable Model and model: got %v, want case collision", err)

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { listProviderModels } from '@/api/mcp'
-import { isOpenAICompatibleProvider } from '@/lib/llm-providers'
+import { compatibleTransport, isCompatibleSection } from '@/lib/llm-providers'
 import type { ProviderConfig } from './useLLMConfig'
 import type { ModelMetadataInfo } from '@/types/models'
 
@@ -42,8 +42,14 @@ export function useModelFetch(activeProvider: string, providerConfigs: Record<st
     const hasRequiredCredentials = useMemo(() => {
         if (!activeProvider || !providerConfigs[activeProvider]) return false
         const config = providerConfigs[activeProvider]
-        const needsBaseUrl = isOpenAICompatibleProvider(activeProvider, config.type)
-        const needsApiKey = true
+        const needsBaseUrl = isCompatibleSection(config.section)
+        // A compatible provider's API key is OPTIONAL — the add form promises
+        // "optional for local servers" (Ollama/LM Studio need none) and the
+        // backend lists a keyless draft fine; a missing key on a remote
+        // endpoint surfaces as an honest fetch error instead. A typed
+        // instance needs a key only in api_key mode: an oauth-mode
+        // subscription authenticates through its keychain token source.
+        const needsApiKey = !needsBaseUrl && config.auth_mode !== 'oauth'
         if (needsBaseUrl && !config.base_url) return false
         if (needsApiKey && !config.api_key) return false
         return true
@@ -74,7 +80,10 @@ export function useModelFetch(activeProvider: string, providerConfigs: Record<st
                 provider: activeProvider,
                 api_key: config.api_key,
                 base_url: config.base_url || undefined,
-                type: config.type,
+                // The transport matters only for compatible providers; typed
+                // instances leave it empty so the backend derives it from the
+                // addressed instance.
+                type: compatibleTransport(config.section),
                 tls_fingerprint: config.tls_fingerprint,
             })
             if (myId !== fetchIdRef.current) return

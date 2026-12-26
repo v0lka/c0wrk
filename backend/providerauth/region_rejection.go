@@ -13,15 +13,22 @@ type regionRejection struct {
 	Region string `json:"region"`
 }
 
-func regionRejectionPath(agentDir string) (string, error) {
+// regionRejectionPath returns the marker file for one kimi instance: the
+// pre-instances shared path when instance is empty (legacy profiles),
+// otherwise the instance-scoped path — whose helper validates the instance
+// segment fail-closed (KimiAuthRegionInstanceRejectionPath).
+func regionRejectionPath(agentDir, instance string) (string, error) {
 	if agentDir == "" {
 		return "", errors.New("providerauth: AgentDir is required for region rejection")
 	}
-	return config.KimiAuthRegionRejectionPath(agentDir), nil
+	if instance == "" {
+		return config.KimiAuthRegionRejectionPath(agentDir), nil
+	}
+	return config.KimiAuthRegionInstanceRejectionPath(agentDir, instance)
 }
 
-func writeRegionRejection(agentDir, region string) error {
-	path, err := regionRejectionPath(agentDir)
+func writeRegionRejection(agentDir, instance, region string) error {
+	path, err := regionRejectionPath(agentDir, instance)
 	if err != nil {
 		return err
 	}
@@ -35,8 +42,18 @@ func writeRegionRejection(agentDir, region string) error {
 	return nil
 }
 
-func readRegionRejection(agentDir string) (region string, rejected bool, err error) {
-	path, err := regionRejectionPath(agentDir)
+// errRegionRejectionCorrupt marks a region-rejection marker that exists but
+// cannot be used: truncated, non-JSON, or carrying no region. The marker is
+// advisory (it only forces a re-auth on the next region mismatch) and is
+// written non-atomically with os.WriteFile during restore, so a crash
+// mid-write leaves exactly such a file on disk. Per the load doctrine an
+// UNUSABLE record degrades recoverably instead of failing construction —
+// the manager's load() treats this error class as a fail-closed rejection
+// (sign out + clear the credential), never as a construction failure.
+var errRegionRejectionCorrupt = errors.New("providerauth: region rejection marker is corrupt")
+
+func readRegionRejection(agentDir, instance string) (region string, rejected bool, err error) {
+	path, err := regionRejectionPath(agentDir, instance)
 	if err != nil {
 		return "", false, err
 	}
@@ -49,16 +66,19 @@ func readRegionRejection(agentDir string) (region string, rejected bool, err err
 	}
 	var rejection regionRejection
 	if err := json.Unmarshal(data, &rejection); err != nil {
-		return "", false, fmt.Errorf("providerauth: decoding region rejection: %w", err)
+		// Single-line detail (%s of the text, not a wrapped chain): the
+		// message lands verbatim in the loadWarning UI surface, where a
+		// two-line errors.Join text would render split.
+		return "", false, fmt.Errorf("%w: decoding region rejection failed (%s)", errRegionRejectionCorrupt, err.Error())
 	}
 	if rejection.Region == "" {
-		return "", false, errors.New("providerauth: region rejection carries no region")
+		return "", false, fmt.Errorf("%w: the marker carries no region", errRegionRejectionCorrupt)
 	}
 	return rejection.Region, true, nil
 }
 
-func clearRegionRejection(agentDir string) error {
-	path, err := regionRejectionPath(agentDir)
+func clearRegionRejection(agentDir, instance string) error {
+	path, err := regionRejectionPath(agentDir, instance)
 	if err != nil {
 		return err
 	}

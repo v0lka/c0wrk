@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/v0lka/fl1nt/llm"
 )
@@ -113,7 +114,13 @@ func subscriptionModelsErrorSnippet(body []byte) string {
 		return "(empty response body)"
 	}
 	if len(snippet) > 200 {
-		return snippet[:200] + "…"
+		cut := snippet[:200]
+		// Trim a possibly split trailing rune so the user-facing error stays
+		// valid UTF-8 (the loop is bounded: a rune is at most 4 bytes).
+		for cut != "" && !utf8.ValidString(cut) {
+			cut = cut[:len(cut)-1]
+		}
+		return cut + "…"
 	}
 	return snippet
 }

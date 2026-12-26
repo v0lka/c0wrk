@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,6 +53,12 @@ type fakeChatGPTManager struct {
 	// assert the manager's outbound client rides the current proxy.
 	lastPushedClient *http.Client
 	pushedClients    int
+
+	// signOutHook, when set, runs before the default SignOut behavior,
+	// outside the fake's lock — tests re-enter other FrontendAPI paths
+	// from inside the cascade window (e.g. a configMu-only persisting
+	// writer flushing the candidate to disk mid-rollback).
+	signOutHook func()
 
 	signInCalls  int
 	signOutErr   error
@@ -107,6 +114,12 @@ func (m *fakeChatGPTManager) SignIn(ctx context.Context, opener providerauth.Bro
 }
 
 func (m *fakeChatGPTManager) SignOut() error {
+	m.mu.Lock()
+	hook := m.signOutHook
+	m.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.signOutCalls++
@@ -174,20 +187,7 @@ func (r *authEventRecorder) emit(name string, args ...any) {
 // synchronize instead of asserting immediately.
 func (r *authEventRecorder) waitForState(t *testing.T, state string) ChatGPTAuthEventData {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		r.mu.Lock()
-		for _, e := range r.events {
-			if e.name == EventChatGPTAuthState && e.data.State == state {
-				r.mu.Unlock()
-				return e.data
-			}
-		}
-		r.mu.Unlock()
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s event %q; captured: %v", EventChatGPTAuthState, state, r.states())
-	return ChatGPTAuthEventData{}
+	return r.waitForInstanceState(t, "", state)
 }
 
 // states lists the captured chatgpt_auth:state states in order.
@@ -203,6 +203,42 @@ func (r *authEventRecorder) states() []string {
 	return out
 }
 
+// waitForInstanceState waits until one event of the given instance and
+// state was captured, then returns it — the two-instance tests must not
+// confuse one instance's transition with another's. An empty instance
+// matches any instance (waitForState's original contract).
+func (r *authEventRecorder) waitForInstanceState(t *testing.T, instance, state string) ChatGPTAuthEventData {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		r.mu.Lock()
+		for _, e := range r.events {
+			if e.name == EventChatGPTAuthState && e.data.State == state && (instance == "" || e.data.Instance == instance) {
+				r.mu.Unlock()
+				return e.data
+			}
+		}
+		r.mu.Unlock()
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s event (instance %q state %q); captured: %v",
+		EventChatGPTAuthState, instance, state, r.instanceStates())
+	return ChatGPTAuthEventData{}
+}
+
+// instanceStates lists "instance:state" pairs in capture order.
+func (r *authEventRecorder) instanceStates() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, 0, len(r.events))
+	for _, e := range r.events {
+		if e.name == EventChatGPTAuthState {
+			out = append(out, e.data.Instance+":"+e.data.State)
+		}
+	}
+	return out
+}
+
 // newChatGPTAuthTestAPI builds a FrontendAPI with a mock builder, a payload
 // event recorder and a chatgpt-capable default model config, mirroring
 // newTestAPI but with the emit/appCtx callbacks the auth surface needs.
@@ -212,7 +248,7 @@ func newChatGPTAuthTestAPI(t *testing.T) (*FrontendAPI, *mockBuilder, *authEvent
 	cfg := &config.Config{}
 	config.ApplyDefaults(cfg)
 	cfg.LLM.DefaultModel = "chatgpt/gpt-5.5"
-	cfg.LLM.ChatGPT.Models = []string{"gpt-5.5"}
+	cfg.LLM.ChatGPT = map[string]config.ChatGPTConfig{"chatgpt": {Models: []string{"gpt-5.5"}}}
 
 	rec := &authEventRecorder{}
 	mock := &mockBuilder{}
@@ -234,8 +270,63 @@ func newChatGPTAuthTestAPI(t *testing.T) (*FrontendAPI, *mockBuilder, *authEvent
 // InitChatGPTAuth path, minus the keychain.
 func installChatGPTManager(t *testing.T, f *FrontendAPI, m *fakeChatGPTManager) {
 	t.Helper()
-	f.chatgptAuth.newManagerFn = func() (chatGPTAuthManager, error) { return m, nil }
+	f.chatgptAuths.ensure("chatgpt").newManagerFn = func() (chatGPTAuthManager, error) { return m, nil }
 	f.Lifecycle().InitChatGPTAuth()
+}
+
+// setChatGPTOAuthMode flips the fixture instance's auth mode to oauth — the
+// posture of a subscription user, which the seam-publishing tests need
+// (only oauth-mode instances enter the builder seam map).
+func setChatGPTOAuthMode(t *testing.T, f *FrontendAPI) {
+	t.Helper()
+	f.configMu.Lock()
+	inst := f.config.LLM.ChatGPT["chatgpt"]
+	inst.Auth.Mode = config.ChatGPTAuthModeOAuth
+	f.config.LLM.ChatGPT["chatgpt"] = inst
+	f.configMu.Unlock()
+}
+
+// TestStartChatGPTSignIn_RefusesAResolvedStateTheSaveDropped pins the start
+// guard: the state an RPC resolved just before a config save dropped the
+// instance must not launch a flow — the manager would write its keychain
+// record for an instance the config no longer carries, and a re-created
+// same-named instance would resurrect the orphaned account. The
+// interleaving is driven directly on startProviderSignIn with the
+// production guard closure: the RPC path re-resolves (and would recover)
+// through the registry re-ensure.
+func TestStartChatGPTSignIn_RefusesAResolvedStateTheSaveDropped(t *testing.T) {
+	f, _, rec := newChatGPTAuthTestAPI(t)
+	m := &fakeChatGPTManager{}
+	installChatGPTManager(t, f, m)
+
+	state := f.chatgptAuths.ensure("chatgpt")
+	f.configMu.Lock()
+	delete(f.config.LLM.ChatGPT, "chatgpt")
+	f.configMu.Unlock()
+	f.syncProviderAuthRegistries()
+
+	_, err := f.startProviderSignIn(state, f.chatGPTAuthDescriptor("chatgpt"), f.chatGPTAuthOwned("chatgpt", state))
+	if err == nil || !strings.Contains(err.Error(), "no longer a live configuration entry") {
+		t.Fatalf("start of a dropped instance: err = %v, want the removed-instance refusal", err)
+	}
+	m.mu.Lock()
+	calls := m.signInCalls
+	m.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("the dropped instance's flow ran SignIn %d times, want 0", calls)
+	}
+	state.mu.Lock()
+	inFlight := state.inFlight
+	state.mu.Unlock()
+	if inFlight {
+		t.Fatal("the refused start left the state in flight")
+	}
+	rec.mu.Lock()
+	events := len(rec.events)
+	rec.mu.Unlock()
+	if events != 0 {
+		t.Fatalf("the refused start emitted %d events, want 0", events)
+	}
 }
 
 // --- StartChatGPTSignIn ---
@@ -249,7 +340,7 @@ func TestStartChatGPTSignIn_ReturnsURLForTheFrontendToOpen(t *testing.T) {
 	m := &fakeChatGPTManager{}
 	installChatGPTManager(t, f, m)
 
-	resp, err := f.StartChatGPTSignIn()
+	resp, err := f.StartChatGPTSignIn("chatgpt")
 	if err != nil {
 		t.Fatalf("StartChatGPTSignIn: %v", err)
 	}
@@ -284,10 +375,11 @@ func TestStartChatGPTSignIn_ReturnsURLForTheFrontendToOpen(t *testing.T) {
 // RPC reflects the signed-in state.
 func TestStartChatGPTSignIn_SuccessMirrorsSeamAndRebuilds(t *testing.T) {
 	f, mock, rec := newChatGPTAuthTestAPI(t)
+	setChatGPTOAuthMode(t, f)
 	m := &fakeChatGPTManager{}
 	installChatGPTManager(t, f, m)
 
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("StartChatGPTSignIn: %v", err)
 	}
 	// The seam + rebuild run on the background run's success tail — wait
@@ -299,17 +391,14 @@ func TestStartChatGPTSignIn_SuccessMirrorsSeamAndRebuilds(t *testing.T) {
 	if sets == 0 {
 		t.Fatal("the subscription seam was never pushed after a successful sign-in")
 	}
-	if seam.ProviderName != chatGPTProviderName {
-		t.Fatalf("seam provider = %q, want %q", seam.ProviderName, chatGPTProviderName)
-	}
-	if seam.TokenSource == nil {
-		t.Fatal("seam carries no token source after a successful sign-in")
+	if seam.TokenSources["chatgpt"] == nil {
+		t.Fatal("seam carries no token source for instance \"chatgpt\" after a successful sign-in")
 	}
 	if mock.rebuildRouterCallsSnapshot() == 0 {
 		t.Fatal("the router was not rebuilt after a successful sign-in")
 	}
 
-	st := f.GetChatGPTAuthStatus()
+	st := f.GetChatGPTAuthStatus("chatgpt")
 	if !st.SignedIn {
 		t.Fatal("status reports signed out after a successful sign-in")
 	}
@@ -337,7 +426,7 @@ func TestStartChatGPTSignIn_FailureRecordsError(t *testing.T) {
 	}}
 	installChatGPTManager(t, f, m)
 
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("StartChatGPTSignIn: %v", err)
 	}
 	failure := rec.waitForState(t, chatgptAuthEventError)
@@ -345,14 +434,14 @@ func TestStartChatGPTSignIn_FailureRecordsError(t *testing.T) {
 		t.Fatalf("error event = %q, want %q", failure.Error, boom.Error())
 	}
 
-	st := f.GetChatGPTAuthStatus()
+	st := f.GetChatGPTAuthStatus("chatgpt")
 	if st.SignedIn {
 		t.Fatal("status reports signed in after a failed sign-in")
 	}
 	if st.LastError != boom.Error() {
 		t.Fatalf("status last_error = %q, want the failure cause", st.LastError)
 	}
-	if seam, _ := mock.lastSubscriptionSeam(); seam.TokenSource != nil {
+	if seam, _ := mock.lastSubscriptionSeam(); len(seam.TokenSources) != 0 {
 		t.Fatal("the subscription seam carries a live source although the run failed")
 	}
 
@@ -360,7 +449,7 @@ func TestStartChatGPTSignIn_FailureRecordsError(t *testing.T) {
 	m.mu.Lock()
 	m.signInHook = nil
 	m.mu.Unlock()
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("second StartChatGPTSignIn after a failure: %v", err)
 	}
 	rec.waitForState(t, chatgptAuthEventSuccess)
@@ -377,9 +466,9 @@ func TestStartChatGPTSignIn_EarlyFailureRefusesTheRPC(t *testing.T) {
 		return nil, boom
 	}}
 	installChatGPTManager(t, f, m)
-	f.chatgptAuth.signInStartTimeoutOverride = time.Hour // prove the refusal is the early path, not the timeout
+	f.chatgptAuths.ensure("chatgpt").signInStartTimeoutOverride = time.Hour // prove the refusal is the early path, not the timeout
 
-	_, err := f.StartChatGPTSignIn()
+	_, err := f.StartChatGPTSignIn("chatgpt")
 	if err == nil {
 		t.Fatal("StartChatGPTSignIn succeeded although the flow failed before presenting a URL")
 	}
@@ -391,9 +480,9 @@ func TestStartChatGPTSignIn_EarlyFailureRefusesTheRPC(t *testing.T) {
 		t.Fatalf("error event = %q, want %q", failure.Error, boom.Error())
 	}
 
-	f.chatgptAuth.mu.Lock()
-	inFlight := f.chatgptAuth.inFlight
-	f.chatgptAuth.mu.Unlock()
+	f.chatgptAuths.ensure("chatgpt").mu.Lock()
+	inFlight := f.chatgptAuths.ensure("chatgpt").inFlight
+	f.chatgptAuths.ensure("chatgpt").mu.Unlock()
 	if inFlight {
 		t.Fatal("the busy gate stayed held after an early failure")
 	}
@@ -416,10 +505,10 @@ func TestStartChatGPTSignIn_RefusesSecondRunWhileInFlight(t *testing.T) {
 	}}
 	installChatGPTManager(t, f, m)
 
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("first StartChatGPTSignIn: %v", err)
 	}
-	_, err := f.StartChatGPTSignIn()
+	_, err := f.StartChatGPTSignIn("chatgpt")
 	if err == nil {
 		t.Fatal("a second sign-in was accepted while one was in flight")
 	}
@@ -428,7 +517,7 @@ func TestStartChatGPTSignIn_RefusesSecondRunWhileInFlight(t *testing.T) {
 	}
 
 	// Cancel the in-flight run and confirm the gate frees up.
-	if err := f.CancelChatGPTSignIn(); err != nil {
+	if err := f.CancelChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("CancelChatGPTSignIn: %v", err)
 	}
 	rec.waitForState(t, chatgptAuthEventCancelled)
@@ -445,10 +534,10 @@ func TestStartChatGPTSignIn_StartTimeoutRefusesAndCancels(t *testing.T) {
 		return nil, ctx.Err()
 	}}
 	installChatGPTManager(t, f, m)
-	f.chatgptAuth.signInStartTimeoutOverride = 30 * time.Millisecond
+	f.chatgptAuths.ensure("chatgpt").signInStartTimeoutOverride = 30 * time.Millisecond
 
 	start := time.Now()
-	_, err := f.StartChatGPTSignIn()
+	_, err := f.StartChatGPTSignIn("chatgpt")
 	if err == nil {
 		t.Fatal("StartChatGPTSignIn succeeded although no URL arrived")
 	}
@@ -475,27 +564,28 @@ func TestCancelChatGPTSignIn_QuietOutcome(t *testing.T) {
 	}}
 	installChatGPTManager(t, f, m)
 
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("StartChatGPTSignIn: %v", err)
 	}
-	if err := f.CancelChatGPTSignIn(); err != nil {
+	if err := f.CancelChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("CancelChatGPTSignIn: %v", err)
 	}
 	rec.waitForState(t, chatgptAuthEventCancelled)
 
-	st := f.GetChatGPTAuthStatus()
+	st := f.GetChatGPTAuthStatus("chatgpt")
 	if st.LastError != "" {
 		t.Fatalf("a requested cancellation recorded last_error = %q, want none", st.LastError)
 	}
 
 	// Idempotent: cancelling with nothing in flight succeeds.
-	if err := f.CancelChatGPTSignIn(); err != nil {
+	if err := f.CancelChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("idle CancelChatGPTSignIn: %v", err)
 	}
 }
 
 func TestChatGPTSignInSuccessWinsRequestedCancellation(t *testing.T) {
 	f, mock, rec := newChatGPTAuthTestAPI(t)
+	setChatGPTOAuthMode(t, f)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	m := &fakeChatGPTManager{}
@@ -517,17 +607,17 @@ func TestChatGPTSignInSuccessWinsRequestedCancellation(t *testing.T) {
 		return result, nil
 	}
 	installChatGPTManager(t, f, m)
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatal(err)
 	}
 	<-entered
-	if err := f.CancelChatGPTSignIn(); err != nil {
+	if err := f.CancelChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
 	rec.waitForState(t, chatgptAuthEventSuccess)
 	seam, _ := mock.lastSubscriptionSeam()
-	if seam.TokenSource == nil {
+	if seam.TokenSources["chatgpt"] == nil {
 		t.Fatal("successful sign-in left the builder without its token source")
 	}
 	if mock.rebuildRouterCallsSnapshot() == 0 {
@@ -547,13 +637,13 @@ func TestCleanupCancelsAnInFlightSignIn(t *testing.T) {
 	}}
 	installChatGPTManager(t, f, m)
 
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("StartChatGPTSignIn: %v", err)
 	}
 	f.Lifecycle().Cleanup()
 	rec.waitForState(t, chatgptAuthEventCancelled)
 
-	st := f.GetChatGPTAuthStatus()
+	st := f.GetChatGPTAuthStatus("chatgpt")
 	if st.LastError != "" {
 		t.Fatalf("a shutdown cancellation recorded last_error = %q, want none", st.LastError)
 	}
@@ -569,10 +659,10 @@ func TestGetChatGPTAuthStatus_UnavailableSubsystem(t *testing.T) {
 	f, _, _ := newChatGPTAuthTestAPI(t)
 	captureAPIDiagnostic(t, f, "ChatGPT subscription auth unavailable", "error", "no Secret Service reachable")
 	boom := errors.New("providerauth: reading \"providerauth:chatgpt\" from the OS keychain: no Secret Service reachable")
-	f.chatgptAuth.newManagerFn = func() (chatGPTAuthManager, error) { return nil, boom }
+	f.chatgptAuths.ensure("chatgpt").newManagerFn = func() (chatGPTAuthManager, error) { return nil, boom }
 	f.Lifecycle().InitChatGPTAuth()
 
-	st := f.GetChatGPTAuthStatus()
+	st := f.GetChatGPTAuthStatus("chatgpt")
 	if st.SignedIn {
 		t.Fatal("status reports signed in although the subsystem failed to construct")
 	}
@@ -583,10 +673,10 @@ func TestGetChatGPTAuthStatus_UnavailableSubsystem(t *testing.T) {
 		t.Fatalf("last_error = %q, want the construction cause", st.LastError)
 	}
 
-	if _, err := f.StartChatGPTSignIn(); err == nil || !strings.Contains(err.Error(), "unavailable") {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err == nil || !strings.Contains(err.Error(), "unavailable") {
 		t.Fatalf("StartChatGPTSignIn refusal = %v, want the unavailable cause", err)
 	}
-	if err := f.SignOutChatGPT(); err == nil || !strings.Contains(err.Error(), "unavailable") {
+	if err := f.SignOutChatGPT("chatgpt"); err == nil || !strings.Contains(err.Error(), "unavailable") {
 		t.Fatalf("SignOutChatGPT refusal = %v, want the unavailable cause", err)
 	}
 }
@@ -603,7 +693,7 @@ func TestChatGPTRPCsDuringRestoreWindowNameTheTransientState(t *testing.T) {
 
 	unblock := make(chan struct{})
 	enteredKeychainRead := make(chan struct{})
-	f.chatgptAuth.newManagerFn = func() (chatGPTAuthManager, error) {
+	f.chatgptAuths.ensure("chatgpt").newManagerFn = func() (chatGPTAuthManager, error) {
 		// Signal entry AFTER InitChatGPTAuth has published restoring=true
 		// (the flag write precedes this call in the same goroutine), so the
 		// test's RPC below deterministically observes the window.
@@ -624,15 +714,15 @@ func TestChatGPTRPCsDuringRestoreWindowNameTheTransientState(t *testing.T) {
 
 	// The restore is blocked inside newManagerFn: the mutating RPCs refuse
 	// with the TRANSIENT wording, not the not-initialized claim.
-	if _, err := f.StartChatGPTSignIn(); err == nil ||
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err == nil ||
 		!strings.Contains(err.Error(), "still reading the OS keychain") {
 		t.Fatalf("StartChatGPTSignIn during the restore window = %v, want the transient still-reading refusal", err)
 	}
-	if err := f.SignOutChatGPT(); err == nil ||
+	if err := f.SignOutChatGPT("chatgpt"); err == nil ||
 		!strings.Contains(err.Error(), "still reading the OS keychain") {
 		t.Fatalf("SignOutChatGPT during the restore window = %v, want the transient still-reading refusal", err)
 	}
-	if _, err := f.FetchChatGPTModels(); err == nil ||
+	if _, err := f.FetchChatGPTModels("chatgpt"); err == nil ||
 		!strings.Contains(err.Error(), "still reading the OS keychain") {
 		t.Fatalf("FetchChatGPTModels during the restore window = %v, want the transient still-reading refusal", err)
 	}
@@ -646,7 +736,7 @@ func TestChatGPTRPCsDuringRestoreWindowNameTheTransientState(t *testing.T) {
 
 	// After the restore concludes the same RPC proceeds past the nil-manager
 	// refusal (the fake is signed out, so the sign-in RPC returns its URL).
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("StartChatGPTSignIn after the restore concluded: %v", err)
 	}
 }
@@ -658,14 +748,16 @@ func TestGetChatGPTAuthStatus_ReportsConfiguredMode(t *testing.T) {
 	m := &fakeChatGPTManager{}
 	installChatGPTManager(t, f, m)
 
-	if got := f.GetChatGPTAuthStatus().Mode; got != config.ChatGPTAuthModeAPIKey {
+	if got := f.GetChatGPTAuthStatus("chatgpt").Mode; got != config.ChatGPTAuthModeAPIKey {
 		t.Fatalf("default mode = %q, want api_key", got)
 	}
 
 	f.configMu.Lock()
-	f.config.LLM.ChatGPT.Auth.Mode = config.ChatGPTAuthModeOAuth
+	inst := f.config.LLM.ChatGPT["chatgpt"]
+	inst.Auth.Mode = config.ChatGPTAuthModeOAuth
+	f.config.LLM.ChatGPT["chatgpt"] = inst
 	f.configMu.Unlock()
-	if got := f.GetChatGPTAuthStatus().Mode; got != config.ChatGPTAuthModeOAuth {
+	if got := f.GetChatGPTAuthStatus("chatgpt").Mode; got != config.ChatGPTAuthModeOAuth {
 		t.Fatalf("oauth mode = %q, want oauth", got)
 	}
 }
@@ -680,14 +772,14 @@ func TestSignOutChatGPT_WithdrawsSeamAndIsIdempotent(t *testing.T) {
 	m := &fakeChatGPTManager{}
 	installChatGPTManager(t, f, m)
 
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("StartChatGPTSignIn: %v", err)
 	}
 	// Wait for the success tail so the sign-out below observes the signed-in
 	// seam rather than racing the background run.
 	rec.waitForState(t, chatgptAuthEventSuccess)
 
-	if err := f.SignOutChatGPT(); err != nil {
+	if err := f.SignOutChatGPT("chatgpt"); err != nil {
 		t.Fatalf("SignOutChatGPT: %v", err)
 	}
 	m.mu.Lock()
@@ -703,12 +795,12 @@ func TestSignOutChatGPT_WithdrawsSeamAndIsIdempotent(t *testing.T) {
 	if seam.ProviderName != "" || seam.TokenSource != nil || len(seam.TokenSources) != 0 {
 		t.Fatalf("seam after sign-out = %+v, want no token sources", seam)
 	}
-	if st := f.GetChatGPTAuthStatus(); st.SignedIn {
+	if st := f.GetChatGPTAuthStatus("chatgpt"); st.SignedIn {
 		t.Fatal("status reports signed in after sign-out")
 	}
 
 	// Idempotent.
-	if err := f.SignOutChatGPT(); err != nil {
+	if err := f.SignOutChatGPT("chatgpt"); err != nil {
 		t.Fatalf("second SignOutChatGPT: %v", err)
 	}
 }
@@ -729,10 +821,10 @@ func TestSignOutChatGPT_CancelsAndJoinsAnInFlightSignIn(t *testing.T) {
 	m.signOutErr = nil
 	installChatGPTManager(t, f, m)
 
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("StartChatGPTSignIn: %v", err)
 	}
-	if err := f.SignOutChatGPT(); err != nil {
+	if err := f.SignOutChatGPT("chatgpt"); err != nil {
 		t.Fatalf("SignOutChatGPT during an in-flight run: %v", err)
 	}
 	rec.waitForState(t, chatgptAuthEventCancelled)
@@ -761,16 +853,17 @@ func TestSignOutChatGPT_CancelsAndJoinsAnInFlightSignIn(t *testing.T) {
 // --- InitChatGPTAuth restore ---
 
 // TestInitChatGPTAuth_RestoreMirrorsSeamRebuildsOnlyInOAuth pins the startup
-// restore matrix: the seam is mirrored for EVERY restored state (it is
-// inert in api_key mode — only SubscriptionAuth-marked entries consume it —
-// and guarantees a later mode switch to oauth picks the credentials up),
-// while the router REBUILD happens only when an account was restored AND
-// the config selects oauth mode.
+// restore matrix: the builder seam carries one TokenSources entry per
+// restored oauth-mode instance that is signed in, while the router REBUILD
+// happens only when an account was restored AND the config selects oauth
+// mode.
 func TestInitChatGPTAuth_RestoreMirrorsSeamRebuildsOnlyInOAuth(t *testing.T) {
 	t.Run("signed in + oauth restores the seam", func(t *testing.T) {
 		f, mock, _ := newChatGPTAuthTestAPI(t)
 		f.configMu.Lock()
-		f.config.LLM.ChatGPT.Auth.Mode = config.ChatGPTAuthModeOAuth
+		inst := f.config.LLM.ChatGPT["chatgpt"]
+		inst.Auth.Mode = config.ChatGPTAuthModeOAuth
+		f.config.LLM.ChatGPT["chatgpt"] = inst
 		f.configMu.Unlock()
 		m := &fakeChatGPTManager{signedIn: true,
 			identity:  &providerauth.Identity{Email: "user@example.com", ChatGPTAccountID: "acct-123"},
@@ -781,7 +874,7 @@ func TestInitChatGPTAuth_RestoreMirrorsSeamRebuildsOnlyInOAuth(t *testing.T) {
 		if sets == 0 {
 			t.Fatal("the restore never pushed the subscription seam")
 		}
-		if seam.ProviderName != chatGPTProviderName || seam.TokenSource == nil {
+		if seam.TokenSources["chatgpt"] == nil {
 			t.Fatalf("restored seam = %+v, want the live chatgpt source", seam)
 		}
 		if got := mock.rebuildRouterCallsSnapshot(); got == 0 {
@@ -789,21 +882,22 @@ func TestInitChatGPTAuth_RestoreMirrorsSeamRebuildsOnlyInOAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("signed in + api_key mode mirrors the inert seam but rebuilds nothing", func(t *testing.T) {
+	t.Run("signed in + api_key mode publishes no source and rebuilds nothing", func(t *testing.T) {
 		f, mock, _ := newChatGPTAuthTestAPI(t)
 		m := &fakeChatGPTManager{signedIn: true}
 		installChatGPTManager(t, f, m)
 
-		// The seam IS mirrored (mode-independent): a later switch to oauth
-		// through UpdateLLMConfig rebuilds the router and must find the live
-		// source installed — otherwise the switch leaves the account
-		// signed-in on the surface but every request failing.
+		// Only oauth-mode instances enter the seam map: the router consults
+		// a source solely for SubscriptionAuth-marked entries, and a later
+		// switch to oauth goes through UpdateLLMConfig, which re-syncs the
+		// seam from the live registry right before its rebuild — the
+		// restored credential is picked up there, not here.
 		seam, sets := mock.lastSubscriptionSeam()
 		if sets == 0 {
 			t.Fatal("the restore never pushed the subscription seam")
 		}
-		if seam.ProviderName != chatGPTProviderName || seam.TokenSource == nil {
-			t.Fatalf("restored seam = %+v, want the live chatgpt source (inert until the mode flips)", seam)
+		if len(seam.TokenSources) != 0 {
+			t.Fatalf("restored seam = %+v, want no sources while the config keeps api_key mode", seam)
 		}
 		if got := mock.rebuildRouterCallsSnapshot(); got != 0 {
 			t.Fatal("the router was rebuilt although the config keeps api_key mode")
@@ -813,7 +907,9 @@ func TestInitChatGPTAuth_RestoreMirrorsSeamRebuildsOnlyInOAuth(t *testing.T) {
 	t.Run("signed out + oauth mirrors the empty seam and rebuilds nothing", func(t *testing.T) {
 		f, mock, _ := newChatGPTAuthTestAPI(t)
 		f.configMu.Lock()
-		f.config.LLM.ChatGPT.Auth.Mode = config.ChatGPTAuthModeOAuth
+		inst := f.config.LLM.ChatGPT["chatgpt"]
+		inst.Auth.Mode = config.ChatGPTAuthModeOAuth
+		f.config.LLM.ChatGPT["chatgpt"] = inst
 		f.configMu.Unlock()
 		m := &fakeChatGPTManager{}
 		installChatGPTManager(t, f, m)
@@ -824,7 +920,7 @@ func TestInitChatGPTAuth_RestoreMirrorsSeamRebuildsOnlyInOAuth(t *testing.T) {
 		if sets == 0 {
 			t.Fatal("the restore never pushed the subscription seam")
 		}
-		if seam.TokenSource != nil {
+		if len(seam.TokenSources) != 0 {
 			t.Fatalf("restored seam = %+v, want no live source while signed out", seam)
 		}
 		if got := mock.rebuildRouterCallsSnapshot(); got != 0 {
@@ -845,7 +941,7 @@ func TestGetChatGPTModelPreset_PinsNamesAndOrder(t *testing.T) {
 
 	f, mock, _ := newChatGPTAuthTestAPI(t)
 	// With no registry wired the entries carry names only (fail-soft).
-	resp := f.GetChatGPTModelPreset()
+	resp := f.GetChatGPTModelPreset("chatgpt")
 	if len(resp.Models) != len(want) {
 		t.Fatalf("preset length = %d, want %d", len(resp.Models), len(want))
 	}
@@ -869,7 +965,7 @@ func TestGetChatGPTModelPreset_PinsNamesAndOrder(t *testing.T) {
 			t.Errorf("preset model %q resolves with context window %d", name, meta.ContextWindow)
 		}
 	}
-	enriched := f.GetChatGPTModelPreset()
+	enriched := f.GetChatGPTModelPreset("chatgpt")
 	for _, entry := range enriched.Models {
 		if entry.ContextWindow <= 0 {
 			t.Errorf("preset entry %q carries no context window with the registry wired", entry.Name)
@@ -880,47 +976,53 @@ func TestGetChatGPTModelPreset_PinsNamesAndOrder(t *testing.T) {
 // --- Auth-mode round-trip (GetConfig / UpdateLLMConfig) ---
 
 // TestChatGPTAuthMode_RoundTrip covers the config surface: GetConfig reports
-// the effective mode (empty stored value normalized to api_key), nil keeps
-// the persisted mode, a valid value applies and persists, and anything else
-// is rejected without touching state.
+// the effective mode per instance (empty stored value normalized to api_key),
+// nil keeps the persisted mode, a valid value applies and persists, and
+// anything else is rejected without touching state.
 func TestChatGPTAuthMode_RoundTrip(t *testing.T) {
 	f, _, _ := newChatGPTAuthTestAPI(t)
 
+	authModeReq := func(mode *string) LLMFullConfigRequest {
+		return LLMFullConfigRequest{ChatGPT: map[string]ProviderConfigRequest{
+			"chatgpt": {Models: &[]string{"gpt-5.5"}, AuthMode: mode},
+		}}
+	}
+
 	// Default (empty stored mode) reads as api_key on the wire.
-	if got := f.GetConfig().LLM.ChatGPT.AuthMode; got != config.ChatGPTAuthModeAPIKey {
+	if got := f.GetConfig().LLM.ChatGPT["chatgpt"].AuthMode; got != config.ChatGPTAuthModeAPIKey {
 		t.Fatalf("default auth_mode = %q, want api_key", got)
 	}
 
 	// nil keeps the persisted mode (debounced partial saves).
 	apiKey := config.ChatGPTAuthModeAPIKey
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{ChatGPT: &ProviderConfigRequest{AuthMode: nil}}); err != nil {
+	if err := f.UpdateLLMConfig(authModeReq(nil)); err != nil {
 		t.Fatalf("nil auth_mode update: %v", err)
 	}
-	if got := f.GetConfig().LLM.ChatGPT.AuthMode; got != config.ChatGPTAuthModeAPIKey {
+	if got := f.GetConfig().LLM.ChatGPT["chatgpt"].AuthMode; got != config.ChatGPTAuthModeAPIKey {
 		t.Fatalf("after nil update auth_mode = %q, want unchanged api_key", got)
 	}
 
 	// oauth applies, persists and round-trips; no secret appears anywhere.
 	oauth := config.ChatGPTAuthModeOAuth
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{ChatGPT: &ProviderConfigRequest{AuthMode: &oauth}}); err != nil {
+	if err := f.UpdateLLMConfig(authModeReq(&oauth)); err != nil {
 		t.Fatalf("oauth update: %v", err)
 	}
-	if got := f.GetConfig().LLM.ChatGPT.AuthMode; got != config.ChatGPTAuthModeOAuth {
+	if got := f.GetConfig().LLM.ChatGPT["chatgpt"].AuthMode; got != config.ChatGPTAuthModeOAuth {
 		t.Fatalf("auth_mode after oauth update = %q, want oauth", got)
 	}
 	persisted, err := config.Load(f.configPath)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	if persisted.LLM.ChatGPT.Auth.Mode != config.ChatGPTAuthModeOAuth {
-		t.Fatalf("persisted mode = %q, want oauth", persisted.LLM.ChatGPT.Auth.Mode)
+	if persisted.LLM.ChatGPT["chatgpt"].Auth.Mode != config.ChatGPTAuthModeOAuth {
+		t.Fatalf("persisted mode = %q, want oauth", persisted.LLM.ChatGPT["chatgpt"].Auth.Mode)
 	}
 
 	// Back to api_key explicitly.
-	if err := f.UpdateLLMConfig(LLMFullConfigRequest{ChatGPT: &ProviderConfigRequest{AuthMode: &apiKey}}); err != nil {
+	if err := f.UpdateLLMConfig(authModeReq(&apiKey)); err != nil {
 		t.Fatalf("api_key update: %v", err)
 	}
-	if got := f.GetConfig().LLM.ChatGPT.AuthMode; got != config.ChatGPTAuthModeAPIKey {
+	if got := f.GetConfig().LLM.ChatGPT["chatgpt"].AuthMode; got != config.ChatGPTAuthModeAPIKey {
 		t.Fatalf("auth_mode after api_key update = %q, want api_key", got)
 	}
 
@@ -929,15 +1031,15 @@ func TestChatGPTAuthMode_RoundTrip(t *testing.T) {
 	// key auth while the operator believes subscription auth is on.
 	for _, bad := range []string{"", "OAuth", "subscription"} {
 		mode := bad
-		before := f.GetConfig().LLM.ChatGPT.AuthMode
-		err := f.UpdateLLMConfig(LLMFullConfigRequest{ChatGPT: &ProviderConfigRequest{AuthMode: &mode}})
+		before := f.GetConfig().LLM.ChatGPT["chatgpt"].AuthMode
+		err := f.UpdateLLMConfig(authModeReq(&mode))
 		if err == nil {
 			t.Fatalf("auth_mode %q was accepted", bad)
 		}
 		if !strings.Contains(err.Error(), "auth_mode") {
 			t.Fatalf("rejection for %q = %v, want it to name auth_mode", bad, err)
 		}
-		if after := f.GetConfig().LLM.ChatGPT.AuthMode; after != before {
+		if after := f.GetConfig().LLM.ChatGPT["chatgpt"].AuthMode; after != before {
 			t.Fatalf("a rejected update changed auth_mode from %q to %q", before, after)
 		}
 	}
@@ -949,6 +1051,7 @@ func TestChatGPTAuthMode_RoundTrip(t *testing.T) {
 // response struct — mirroring the embedded surface's signature contract.
 func TestChatGPTAuth_RpcSignatures(t *testing.T) {
 	errType := reflect.TypeOf((*error)(nil)).Elem()
+	stringType := reflect.TypeOf("")
 	respType := reflect.TypeOf((*ChatGPTSignInResponse)(nil))
 	statusType := reflect.TypeOf(ChatGPTAuthStatusResponse{})
 	presetType := reflect.TypeOf(ChatGPTModelPresetResponse{})
@@ -958,12 +1061,12 @@ func TestChatGPTAuth_RpcSignatures(t *testing.T) {
 		in   []reflect.Type
 		out  []reflect.Type
 	}{
-		{name: "StartChatGPTSignIn", out: []reflect.Type{respType, errType}},
-		{name: "CancelChatGPTSignIn", out: []reflect.Type{errType}},
-		{name: "GetChatGPTAuthStatus", out: []reflect.Type{statusType}},
-		{name: "SignOutChatGPT", out: []reflect.Type{errType}},
-		{name: "GetChatGPTModelPreset", out: []reflect.Type{presetType}},
-		{name: "FetchChatGPTModels", out: []reflect.Type{presetType, errType}},
+		{name: "StartChatGPTSignIn", in: []reflect.Type{stringType}, out: []reflect.Type{respType, errType}},
+		{name: "CancelChatGPTSignIn", in: []reflect.Type{stringType}, out: []reflect.Type{errType}},
+		{name: "GetChatGPTAuthStatus", in: []reflect.Type{stringType}, out: []reflect.Type{statusType}},
+		{name: "SignOutChatGPT", in: []reflect.Type{stringType}, out: []reflect.Type{errType}},
+		{name: "GetChatGPTModelPreset", in: []reflect.Type{stringType}, out: []reflect.Type{presetType}},
+		{name: "FetchChatGPTModels", in: []reflect.Type{stringType}, out: []reflect.Type{presetType, errType}},
 	}
 	api := reflect.TypeOf(&FrontendAPI{})
 	for _, tc := range cases {
@@ -1049,9 +1152,9 @@ func TestFetchChatGPTModels_LiveCatalog(t *testing.T) {
 	f, m, mock := signedInChatGPTAPI(t)
 	m.tokenExtraHeaders = map[string]string{"ChatGPT-Account-Id": "acct-123"}
 	mock.registry = llm.NewModelRegistry(nil)
-	f.chatgptAuth.modelsBaseURLOverride = srv.URL
+	f.chatgptAuths.ensure("chatgpt").modelsBaseURLOverride = srv.URL
 
-	resp, err := f.FetchChatGPTModels()
+	resp, err := f.FetchChatGPTModels("chatgpt")
 	if err != nil {
 		t.Fatalf("FetchChatGPTModels: %v", err)
 	}
@@ -1148,9 +1251,9 @@ func TestFetchChatGPTModels_RidesConfiguredProxy(t *testing.T) {
 	f.config.Proxy.URL = proxySrv.URL
 	f.config.Proxy.BypassList = []string{}
 	f.configMu.Unlock()
-	f.chatgptAuth.modelsBaseURLOverride = origin.URL
+	f.chatgptAuths.ensure("chatgpt").modelsBaseURLOverride = origin.URL
 
-	if _, err := f.FetchChatGPTModels(); err != nil {
+	if _, err := f.FetchChatGPTModels("chatgpt"); err != nil {
 		t.Fatalf("FetchChatGPTModels through the proxy: %v", err)
 	}
 
@@ -1191,7 +1294,7 @@ func TestInitChatGPTAuth_RestorePicksUpProxyChangeFromTheWindow(t *testing.T) {
 	enteredKeychainRead := make(chan struct{})
 	unblock := make(chan struct{})
 	f, _, _ := newChatGPTAuthTestAPI(t)
-	f.chatgptAuth.newManagerFn = func() (chatGPTAuthManager, error) {
+	f.chatgptAuths.ensure("chatgpt").newManagerFn = func() (chatGPTAuthManager, error) {
 		close(enteredKeychainRead)
 		<-unblock
 		return m, nil
@@ -1273,8 +1376,8 @@ func TestFetchChatGPTModels_ClientVersionPin(t *testing.T) {
 	// And the wire request carries exactly the pin.
 	srv, rec := newChatGPTCatalogServer(t, http.StatusOK, `{"models":[]}`)
 	f, _, _ := signedInChatGPTAPI(t)
-	f.chatgptAuth.modelsBaseURLOverride = srv.URL
-	if _, err := f.FetchChatGPTModels(); err != nil {
+	f.chatgptAuths.ensure("chatgpt").modelsBaseURLOverride = srv.URL
+	if _, err := f.FetchChatGPTModels("chatgpt"); err != nil {
 		t.Fatalf("FetchChatGPTModels: %v", err)
 	}
 	if want := chatGPTModelsPath + "?client_version=" + chatGPTCatalogClientVersion; rec.pathQuery != want {
@@ -1290,8 +1393,8 @@ func TestFetchChatGPTModels_ClientVersionPin(t *testing.T) {
 func TestFetchChatGPTModels_EmptyCatalogPassesThrough(t *testing.T) {
 	srv, _ := newChatGPTCatalogServer(t, http.StatusOK, `{"models":[]}`)
 	f, _, _ := signedInChatGPTAPI(t)
-	f.chatgptAuth.modelsBaseURLOverride = srv.URL
-	resp, err := f.FetchChatGPTModels()
+	f.chatgptAuths.ensure("chatgpt").modelsBaseURLOverride = srv.URL
+	resp, err := f.FetchChatGPTModels("chatgpt")
 	if err != nil {
 		t.Fatalf("FetchChatGPTModels: %v (an empty catalog is a valid answer)", err)
 	}
@@ -1306,8 +1409,8 @@ func TestFetchChatGPTModels_EmptyCatalogPassesThrough(t *testing.T) {
 func TestFetchChatGPTModels_Refusals(t *testing.T) {
 	t.Run("no manager", func(t *testing.T) {
 		f, _, _ := newChatGPTAuthTestAPI(t)
-		f.chatgptAuth.initError = "keychain unavailable"
-		_, err := f.FetchChatGPTModels()
+		f.chatgptAuths.ensure("chatgpt").initError = "keychain unavailable"
+		_, err := f.FetchChatGPTModels("chatgpt")
 		if err == nil || !strings.Contains(err.Error(), "unavailable") {
 			t.Fatalf("err = %v, want the unavailable refusal", err)
 		}
@@ -1315,7 +1418,7 @@ func TestFetchChatGPTModels_Refusals(t *testing.T) {
 	t.Run("signed out", func(t *testing.T) {
 		f, _, _ := newChatGPTAuthTestAPI(t)
 		installChatGPTManager(t, f, &fakeChatGPTManager{})
-		_, err := f.FetchChatGPTModels()
+		_, err := f.FetchChatGPTModels("chatgpt")
 		if err == nil || !strings.Contains(err.Error(), "sign in") {
 			t.Fatalf("err = %v, want the sign-in refusal", err)
 		}
@@ -1329,8 +1432,8 @@ func TestFetchChatGPTModels_BackendFailures(t *testing.T) {
 	t.Run("unauthorized", func(t *testing.T) {
 		srv, _ := newChatGPTCatalogServer(t, http.StatusUnauthorized, `{"error":{"message":"token expired"}}`)
 		f, _, _ := signedInChatGPTAPI(t)
-		f.chatgptAuth.modelsBaseURLOverride = srv.URL
-		_, err := f.FetchChatGPTModels()
+		f.chatgptAuths.ensure("chatgpt").modelsBaseURLOverride = srv.URL
+		_, err := f.FetchChatGPTModels("chatgpt")
 		if err == nil || !strings.Contains(err.Error(), "401") || !strings.Contains(err.Error(), "token expired") {
 			t.Fatalf("err = %v, want it to name the 401 and the body snippet", err)
 		}
@@ -1338,8 +1441,8 @@ func TestFetchChatGPTModels_BackendFailures(t *testing.T) {
 	t.Run("bad payload", func(t *testing.T) {
 		srv, _ := newChatGPTCatalogServer(t, http.StatusOK, `<html>login page</html>`)
 		f, _, _ := signedInChatGPTAPI(t)
-		f.chatgptAuth.modelsBaseURLOverride = srv.URL
-		_, err := f.FetchChatGPTModels()
+		f.chatgptAuths.ensure("chatgpt").modelsBaseURLOverride = srv.URL
+		_, err := f.FetchChatGPTModels("chatgpt")
 		if err == nil || !strings.Contains(err.Error(), "decoding the catalog") {
 			t.Fatalf("err = %v, want the decoding refusal", err)
 		}
@@ -1384,7 +1487,7 @@ func TestStartChatGPTSignIn_SuccessWithoutIdentity(t *testing.T) {
 	}
 	installChatGPTManager(t, f, m)
 
-	if _, err := f.StartChatGPTSignIn(); err != nil {
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err != nil {
 		t.Fatalf("StartChatGPTSignIn: %v", err)
 	}
 	success := rec.waitForState(t, chatgptAuthEventSuccess)
@@ -1393,7 +1496,7 @@ func TestStartChatGPTSignIn_SuccessWithoutIdentity(t *testing.T) {
 	}
 	// The status reflects the signed-in state with empty identity fields
 	// (providerAuthIdentityField is nil-safe there too).
-	st := f.GetChatGPTAuthStatus()
+	st := f.GetChatGPTAuthStatus("chatgpt")
 	if !st.SignedIn {
 		t.Fatal("status reports signed out after a nil-identity sign-in")
 	}
@@ -1465,72 +1568,118 @@ func TestInitChatGPTAuth_RestoreEmitsSuccessCorrection(t *testing.T) {
 	}
 }
 
-// TestInitChatGPTAuth_RestoreSkipsCorrectionDuringInFlightSignIn pins the
-// mid-flow guard: a restore that concludes while an interactive sign-in is
-// already running must NOT emit its success correction — the flow's pending
-// event has the panel in the busy posture, a restore-success would clear it
-// prematurely, and the flow's own terminal event re-reads the authoritative
-// snapshot anyway.
-func TestInitChatGPTAuth_RestoreSkipsCorrectionDuringInFlightSignIn(t *testing.T) {
+// TestInitChatGPTAuth_ReInitWithInstalledManagerIsANoOp pins the restore
+// short-circuit: a second InitChatGPTAuth over a state whose manager is
+// already installed must NOT reconstruct the manager (newManagerFn stays
+// unconsulted), re-emit any event, or swap the live account — init and
+// config-save syncs call restore interchangeably, so a repeated init is a
+// pure no-op for every already-restored instance.
+func TestInitChatGPTAuth_ReInitWithInstalledManagerIsANoOp(t *testing.T) {
 	f, _, rec := newChatGPTAuthTestAPI(t)
 
-	// Block the interactive flow AFTER its pending event, so the restore
-	// runs while inFlight is true.
-	flowReleased := make(chan struct{})
-	signInStarted := make(chan struct{})
-	m := &fakeChatGPTManager{
-		signInHook: func(ctx context.Context, opener providerauth.BrowserOpener) (*providerauth.SignInResult, error) {
-			if err := opener(defaultSignInURL); err != nil {
-				return nil, err
-			}
-			close(signInStarted)
-			<-flowReleased
-			expiry := time.Now().Add(time.Hour).UTC()
-			return &providerauth.SignInResult{
-				Tokens:   &providerauth.Tokens{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: expiry},
-				Identity: &providerauth.Identity{Email: "new@example.com", ChatGPTAccountID: "acct-new"},
-			}, nil
-		},
-	}
-	installChatGPTManager(t, f, m)
-
-	if _, err := f.StartChatGPTSignIn(); err != nil {
-		t.Fatalf("StartChatGPTSignIn: %v", err)
-	}
-	<-signInStarted
-	rec.waitForState(t, chatgptAuthEventPending)
-
-	// The restore concludes mid-flow: signed in, but NO success correction
-	// may be emitted while the flow is in flight. The restore runs through
-	// the REAL InitChatGPTAuth path with newManagerFn re-pointed at the
-	// signed-in fake — a direct manager-field assignment would be OVERWRITTEN
-	// by newManagerFn's return value before the emit decision runs, leaving
-	// the signed-out fake published and the whole emit block trivially
-	// skipped (the guard never even consulted).
-	restored := &fakeChatGPTManager{
+	constructed := 0
+	first := &fakeChatGPTManager{
 		signedIn: true,
-		identity: &providerauth.Identity{Email: "restored@example.com", ChatGPTAccountID: "acct-restore"},
-		expiresAt: func() time.Time {
-			return time.Now().Add(2 * time.Hour).UTC()
-		}(),
+		identity: &providerauth.Identity{Email: "first@example.com", ChatGPTAccountID: "acct-1"},
 	}
-	f.chatgptAuth.mu.Lock()
-	f.chatgptAuth.newManagerFn = func() (chatGPTAuthManager, error) { return restored, nil }
-	f.chatgptAuth.mu.Unlock()
+	installChatGPTManager(t, f, first)
+	before := rec.states()
+
+	// A re-init whose construction seam points at a DIFFERENT signed-in
+	// fake: the short-circuit must keep it unconsulted — otherwise the
+	// installed account would be silently replaced and a spurious success
+	// correction emitted.
+	f.chatgptAuths.ensure("chatgpt").mu.Lock()
+	f.chatgptAuths.ensure("chatgpt").newManagerFn = func() (chatGPTAuthManager, error) {
+		constructed++
+		return &fakeChatGPTManager{
+			signedIn: true,
+			identity: &providerauth.Identity{Email: "replacement@example.com", ChatGPTAccountID: "acct-2"},
+		}, nil
+	}
+	f.chatgptAuths.ensure("chatgpt").mu.Unlock()
 	f.Lifecycle().InitChatGPTAuth()
 
-	// Give the (synchronous) restore a moment; only the flow's own events
-	// may exist. pending is expected; a restore-success is not.
-	time.Sleep(50 * time.Millisecond)
+	if constructed != 0 {
+		t.Errorf("the re-init reconstructed the manager %d time(s); an installed manager must short-circuit the restore", constructed)
+	}
+	if got := rec.states(); !slices.Equal(got, before) {
+		t.Errorf("re-init emitted events: before %v, after %v — an already-restored state must be silent", before, got)
+	}
+	if st := f.GetChatGPTAuthStatus("chatgpt"); !st.SignedIn || st.Email != "first@example.com" {
+		t.Errorf("status after re-init = %+v, want the originally restored first@example.com account", st)
+	}
+}
+
+// TestDispatchSignInTerminal_StaleEpochDoesNotOwnTheInstance pins the flow
+// dispatch's epoch guard: a lifecycle transition (region rebind, sign-out, a
+// newer sign-in) that observed inFlight==false in the goroutine's wake
+// proceeds WITHOUT joining runDone and owns the instance's terminal state —
+// so a dispatch whose epoch moved must not re-sync the seam for a replaced
+// manager, write its lastError over the transition's cleared state, or emit
+// its terminal event behind the transition's own. The current-epoch error
+// branch is exercised for contrast: it writes and emits.
+func TestDispatchSignInTerminal_StaleEpochDoesNotOwnTheInstance(t *testing.T) {
+	f, _, rec := newChatGPTAuthTestAPI(t)
+	installChatGPTManager(t, f, &fakeChatGPTManager{})
+	state := f.chatgptAuths.ensure("chatgpt")
+	desc := f.chatGPTAuthDescriptor("chatgpt")
+
+	state.mu.Lock()
+	state.flowEpoch = 5
+	state.lastError = "previous instance error"
+	state.mu.Unlock()
+
+	result := &providerauth.SignInResult{
+		Tokens:   &providerauth.Tokens{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer"},
+		Identity: &providerauth.Identity{Email: "stale@example.com"},
+	}
+
+	// Stale epoch on the success branch: a no-op — no seam/router churn for
+	// a manager that is no longer this flow's, no event.
+	f.dispatchSignInTerminal(state, desc, 4, result, nil, false, false)
 	for _, s := range rec.states() {
 		if s == chatgptAuthEventSuccess {
-			t.Fatalf("restore emitted a success correction while a sign-in is in flight; states so far: %v", rec.states())
+			t.Fatal("a stale-epoch dispatch emitted a success event over the owning transition")
+		}
+	}
+	state.mu.Lock()
+	got := state.lastError
+	state.mu.Unlock()
+	if got != "previous instance error" {
+		t.Errorf("stale dispatch touched lastError: %q", got)
+	}
+
+	// Stale epoch on the error branch: the dead flow's error must not stain
+	// the instance that the transition now owns.
+	f.dispatchSignInTerminal(state, desc, 4, nil, errors.New("stale flow failed"), false, false)
+	state.mu.Lock()
+	got = state.lastError
+	state.mu.Unlock()
+	if got != "previous instance error" {
+		t.Errorf("stale error dispatch wrote lastError: %q", got)
+	}
+	for _, s := range rec.states() {
+		if s == chatgptAuthEventError {
+			t.Fatal("a stale-epoch dispatch emitted an error event")
 		}
 	}
 
-	// Release the flow; its own terminal event arrives normally.
-	close(flowReleased)
-	rec.waitForState(t, chatgptAuthEventSuccess)
+	// The current epoch owns the terminal: the error branch writes and emits.
+	flowErr := errors.New("flow failed")
+	f.dispatchSignInTerminal(state, desc, 5, nil, flowErr, false, false)
+	if got := f.GetChatGPTAuthStatus("chatgpt").LastError; got != flowErr.Error() {
+		t.Errorf("current-epoch error dispatch lastError = %q, want %q", got, flowErr.Error())
+	}
+	found := false
+	for _, s := range rec.states() {
+		if s == chatgptAuthEventError {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("current-epoch error dispatch emitted no error event")
+	}
 }
 
 // TestInitChatGPTAuth_PanickingKeychainReadDoesNotWedgeRestoring pins the
@@ -1541,7 +1690,7 @@ func TestInitChatGPTAuth_RestoreSkipsCorrectionDuringInFlightSignIn(t *testing.T
 func TestInitChatGPTAuth_PanickingKeychainReadDoesNotWedgeRestoring(t *testing.T) {
 	f, _, _ := newChatGPTAuthTestAPI(t)
 	captureAPIDiagnostic(t, f, "ChatGPT subscription auth unavailable", "error", "keyring: native crash")
-	f.chatgptAuth.newManagerFn = func() (chatGPTAuthManager, error) {
+	f.chatgptAuths.ensure("chatgpt").newManagerFn = func() (chatGPTAuthManager, error) {
 		panic("keyring: native crash")
 	}
 	f.Lifecycle().InitChatGPTAuth()
@@ -1549,7 +1698,7 @@ func TestInitChatGPTAuth_PanickingKeychainReadDoesNotWedgeRestoring(t *testing.T
 	// The flag is cleared and the panic is recorded as the construction
 	// failure; the RPC refusal is the permanent unavailable one (naming the
 	// panic), never the transient still-reading one.
-	if _, err := f.StartChatGPTSignIn(); err == nil ||
+	if _, err := f.StartChatGPTSignIn("chatgpt"); err == nil ||
 		!strings.Contains(err.Error(), "keychain backend panicked") ||
 		strings.Contains(err.Error(), "still reading the OS keychain") {
 		t.Fatalf("StartChatGPTSignIn after a panicking keychain read = %v, want the unavailable refusal naming the panic (not the transient wording)", err)

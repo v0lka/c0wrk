@@ -45,8 +45,8 @@ afterEach(async () => {
   document.body.innerHTML = ''
 })
 
-function renderSection(authMode: 'api_key' | 'oauth' = 'oauth', beforeSignIn?: () => Promise<void>): void {
-  act(() => root.render(<KimiAuthSection authMode={authMode} onAuthModeChange={() => {}} beforeSignIn={beforeSignIn} />))
+function renderSection(authMode: 'api_key' | 'oauth' = 'oauth', beforeSignIn?: () => Promise<void>, instance = 'kimi'): void {
+  act(() => root.render(<KimiAuthSection instance={instance} authMode={authMode} onAuthModeChange={() => {}} beforeSignIn={beforeSignIn} />))
 }
 
 async function settleStatus(): Promise<void> {
@@ -60,6 +60,43 @@ function buttonByText(text: string): HTMLButtonElement {
   if (!button) throw new Error(`button ${text} not found`)
   return button as HTMLButtonElement
 }
+
+describe('KimiAuthSection per-instance addressing', () => {
+  it('addresses its status and sign-in RPCs to its own instance', async () => {
+    spies.startKimiSignIn.mockResolvedValue({ auth_url: 'https://auth.example/kimi' })
+    renderSection('oauth')
+    await settleStatus()
+    expect(spies.getKimiAuthStatus).toHaveBeenCalledWith('kimi')
+
+    await act(async () => {
+      buttonByText('Sign in with Kimi').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await spies.startKimiSignIn.mock.results[spies.startKimiSignIn.mock.results.length - 1]!.value.catch(() => undefined)
+    })
+    expect(spies.startKimiSignIn).toHaveBeenCalledWith('kimi')
+  })
+
+  it('ignores another instance’s flow transitions', async () => {
+    spies.startKimiSignIn.mockResolvedValue({ auth_url: 'https://auth.example/kimi' })
+    renderSection('oauth')
+    await settleStatus()
+    await act(async () => {
+      buttonByText('Sign in with Kimi').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await spies.startKimiSignIn.mock.results[spies.startKimiSignIn.mock.results.length - 1]!.value.catch(() => undefined)
+    })
+    expect(container.textContent).toContain('Waiting for browser')
+
+    // The sibling instance signed in — THIS panel stays busy.
+    act(() => { authStateHandler!({ state: 'success', instance: 'cn' }) })
+    expect(container.textContent).toContain('Waiting for browser')
+
+    // The matching instance's success clears it.
+    spies.getKimiAuthStatus.mockResolvedValue({ signed_in: true, mode: 'oauth', in_flight: false })
+    act(() => { authStateHandler!({ state: 'success', instance: 'kimi' }) })
+    await settleStatus()
+    expect(container.textContent).not.toContain('Waiting for browser')
+    expect(container.textContent).toContain('Signed in with Kimi')
+  })
+})
 
 describe('KimiAuthSection', () => {
   it('renders Kimi-specific auth controls without subscription UI in api_key mode', async () => {

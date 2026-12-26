@@ -137,7 +137,11 @@ func (f *FrontendAPI) experimentalFeaturesEnabled() bool {
 	return f.config != nil && f.config.Experimental.Enabled
 }
 
-// buildLLMResponse constructs the sanitized ConfigLLMResponse from config.
+// buildLLMResponse constructs the sanitized ConfigLLMResponse from config:
+// every instance of every provider section, keyed by instance name (the
+// frontend sorts the keys at load). API keys are masked; auth_mode /
+// auth_region carry the effective values (empty stored values read as
+// api_key / global).
 func (f *FrontendAPI) buildLLMResponse() ConfigLLMResponse {
 	resp := ConfigLLMResponse{
 		DefaultModel: f.config.LLM.DefaultModel,
@@ -150,28 +154,47 @@ func (f *FrontendAPI) buildLLMResponse() ConfigLLMResponse {
 		// published as the single source of truth (ADR-065,
 		// specs/decisions/065-auto-resend-retryable-errors.md).
 		AutoRetryMaxSeconds: config.MaxAutoRetrySeconds(),
-		Anthropic: ConfigProviderFull{
-			AutoRetrySeconds: f.config.LLM.Anthropic.AutoRetrySeconds,
-			APIKey:           maskAPIKey(f.config.LLM.Anthropic.APIKey),
-			Models:           f.config.LLM.Anthropic.Models,
-		},
-		ChatGPT: ConfigProviderFull{
-			AutoRetrySeconds: f.config.LLM.ChatGPT.AutoRetrySeconds,
-			APIKey:           maskAPIKey(f.config.LLM.ChatGPT.APIKey),
-			Models:           f.config.LLM.ChatGPT.Models,
-			AuthMode:         chatGPTAuthModeOrAPIKey(f.config.LLM.ChatGPT.Auth.Mode),
-		},
-		Kimi: ConfigProviderFull{
-			AutoRetrySeconds: f.config.LLM.Kimi.AutoRetrySeconds,
-			APIKey:           maskAPIKey(f.config.LLM.Kimi.APIKey),
-			Models:           f.config.LLM.Kimi.Models,
-			AuthMode:         kimiAuthModeOrAPIKey(f.config.LLM.Kimi.Auth.Mode),
-			AuthRegion:       kimiAuthRegionOrGlobal(f.config.LLM.Kimi.Auth.Region),
-		},
+		Anthropic:           make(map[string]ConfigProviderFull, len(f.config.LLM.Anthropic)),
+		ChatGPT:             make(map[string]ConfigProviderFull, len(f.config.LLM.ChatGPT)),
+		Kimi:                make(map[string]ConfigProviderFull, len(f.config.LLM.Kimi)),
 		OpenAICompatible:    make(map[string]ConfigProviderFull, len(f.config.LLM.OpenAICompatible)),
 		AnthropicCompatible: make(map[string]ConfigProviderFull, len(f.config.LLM.AnthropicCompatible)),
 	}
+	for name, inst := range f.config.LLM.Anthropic {
+		resp.Anthropic[name] = ConfigProviderFull{
+			AutoRetrySeconds: inst.AutoRetrySeconds,
+			APIKey:           maskAPIKey(inst.APIKey),
+			Models:           inst.Models,
+		}
+	}
+	for name, inst := range f.config.LLM.ChatGPT {
+		resp.ChatGPT[name] = ConfigProviderFull{
+			AutoRetrySeconds: inst.AutoRetrySeconds,
+			APIKey:           maskAPIKey(inst.APIKey),
+			Models:           inst.Models,
+			AuthMode:         chatGPTAuthModeOrAPIKey(inst.Auth.Mode),
+		}
+	}
+	for name, inst := range f.config.LLM.Kimi {
+		resp.Kimi[name] = ConfigProviderFull{
+			AutoRetrySeconds: inst.AutoRetrySeconds,
+			APIKey:           maskAPIKey(inst.APIKey),
+			Models:           inst.Models,
+			AuthMode:         kimiAuthModeOrAPIKey(inst.Auth.Mode),
+			AuthRegion:       kimiAuthRegionOrGlobal(inst.Auth.Region),
+		}
+	}
+	// A compatible record shadowed by a typed instance of the same name is
+	// hidden from every provider enumeration — the settings draft included
+	// (the CarryShadowedCompatible contract): a full-replacement save cannot
+	// name it, so a record served here would let the UI delete it while the
+	// ride-through silently resurrects it on the next load — a UI ghost.
+	// Serve only the effective names.
+	shadowed := f.config.LLM.ShadowedCompatibleNames()
 	for name, cfg := range f.config.LLM.OpenAICompatible {
+		if shadowed[name] {
+			continue
+		}
 		resp.OpenAICompatible[name] = ConfigProviderFull{
 			APIKey:           maskAPIKey(cfg.APIKey),
 			BaseURL:          cfg.BaseURL,
@@ -182,6 +205,9 @@ func (f *FrontendAPI) buildLLMResponse() ConfigLLMResponse {
 		}
 	}
 	for name, cfg := range f.config.LLM.AnthropicCompatible {
+		if shadowed[name] {
+			continue
+		}
 		resp.AnthropicCompatible[name] = ConfigProviderFull{
 			APIKey:           maskAPIKey(cfg.APIKey),
 			BaseURL:          cfg.BaseURL,
@@ -275,6 +301,18 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	previous := f.config.LLM
 	candidate := previous
 
+	// Auth enum values the request applies EXPLICITLY (non-nil pointers),
+	// collected during the section build for the strict sorted pass — the
+	// RPC rejects even "" (the load path reads an absent mode as api_key,
+	// but a wire-sent empty value is a draft bug, not a default).
+	type authEnumRequest struct {
+		section string // "chatgpt" | "kimi"
+		name    string
+		field   string // "auth_mode" | "auth_region"
+		value   string
+	}
+	var explicitAuth []authEnumRequest
+
 	// An empty default_model means "leave it unchanged": debounced partial
 	// updates use that sentinel while the initial setup has no default yet.
 	if req.DefaultModel != "" {
@@ -282,13 +320,26 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	}
 
 	if req.Anthropic != nil {
-		candidate.Anthropic.AutoRetrySeconds = resolveAutoRetrySeconds(req.Anthropic.AutoRetrySeconds, candidate.Anthropic.AutoRetrySeconds, true)
-		if req.Anthropic.Models != nil {
-			candidate.Anthropic.Models = req.Anthropic.Models
+		// Full replacement of the section: every request entry overwrites
+		// the persisted instance under its key; instances left out are
+		// deleted. Per-entry merge rules (resolveTypedAPIKey and the
+		// pointer-sentinel helpers): a masked wire key keeps the key stored
+		// under the same name — and under a fresh name nothing is kept, the
+		// placeholder itself is never persisted; pointer-nil knobs keep the
+		// persisted values; output_token_reserve has no wire form at all —
+		// it survives from the persisted instance.
+		newMap := make(map[string]config.AnthropicConfig, len(req.Anthropic))
+		for name, aReq := range req.Anthropic {
+			existing, exists := previous.Anthropic[name]
+			apiKey := resolveTypedAPIKey(aReq.APIKey, existing.APIKey, exists)
+			newMap[name] = config.AnthropicConfig{
+				APIKey:             apiKey,
+				Models:             resolveModels(aReq.Models, existing.Models, exists),
+				OutputTokenReserve: existing.OutputTokenReserve,
+				AutoRetrySeconds:   resolveAutoRetrySeconds(aReq.AutoRetrySeconds, existing.AutoRetrySeconds, exists),
+			}
 		}
-		if req.Anthropic.APIKey != "" && req.Anthropic.APIKey != maskedAPIKey {
-			candidate.Anthropic.APIKey = req.Anthropic.APIKey
-		}
+		candidate.Anthropic = newMap
 	}
 	if req.OpenAICompatible != nil {
 		newMap := make(map[string]config.OpenAICompatibleConfig, len(req.OpenAICompatible))
@@ -296,8 +347,17 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 			apiKey := ocReq.APIKey
 			outputReserve := 0
 			existing, exists := candidate.OpenAICompatible[name]
+			// The masked placeholder is never persisted under a FRESH name:
+			// there is no old key to keep, so the mask — a UI round-trip of
+			// another instance's redacted key — degrades to an empty key and
+			// the renamed instance asks the UI for its key again (the same
+			// resolveTypedAPIKey contract the typed sections apply). Under an
+			// EXISTING name the mask keeps the persisted key, as below.
+			if apiKey == maskedAPIKey {
+				apiKey = ""
+			}
 			if exists {
-				if apiKey == maskedAPIKey || apiKey == "" {
+				if apiKey == "" {
 					apiKey = existing.APIKey
 				}
 				outputReserve = existing.OutputTokenReserve
@@ -305,7 +365,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 			newMap[name] = config.OpenAICompatibleConfig{
 				APIKey:             apiKey,
 				BaseURL:            ocReq.BaseURL,
-				Models:             ocReq.Models,
+				Models:             resolveModels(ocReq.Models, existing.Models, exists),
 				TLSFingerprint:     resolveTLSFingerprint(ocReq.TLSFingerprint, existing.TLSFingerprint, exists),
 				OutputTokenReserve: outputReserve,
 				AutoRetrySeconds:   resolveAutoRetrySeconds(ocReq.AutoRetrySeconds, existing.AutoRetrySeconds, exists),
@@ -320,8 +380,15 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 			apiKey := acReq.APIKey
 			outputReserve := 0
 			existing, exists := candidate.AnthropicCompatible[name]
+			// Same masked-placeholder rule as openai_compatible above: never
+			// persisted under a fresh name (degrades to empty — the renamed
+			// instance asks the UI for its key again), keeps the persisted
+			// key under an existing name.
+			if apiKey == maskedAPIKey {
+				apiKey = ""
+			}
 			if exists {
-				if apiKey == maskedAPIKey || apiKey == "" {
+				if apiKey == "" {
 					apiKey = existing.APIKey
 				}
 				outputReserve = existing.OutputTokenReserve
@@ -329,7 +396,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 			newMap[name] = config.AnthropicCompatibleConfig{
 				APIKey:             apiKey,
 				BaseURL:            acReq.BaseURL,
-				Models:             acReq.Models,
+				Models:             resolveModels(acReq.Models, existing.Models, exists),
 				TLSFingerprint:     resolveTLSFingerprint(acReq.TLSFingerprint, existing.TLSFingerprint, exists),
 				OutputTokenReserve: outputReserve,
 				AutoRetrySeconds:   resolveAutoRetrySeconds(acReq.AutoRetrySeconds, existing.AutoRetrySeconds, exists),
@@ -339,52 +406,55 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		candidate.AnthropicCompatible = newMap
 	}
 	if req.ChatGPT != nil {
-		candidate.ChatGPT.AutoRetrySeconds = resolveAutoRetrySeconds(req.ChatGPT.AutoRetrySeconds, candidate.ChatGPT.AutoRetrySeconds, true)
-		if req.ChatGPT.Models != nil {
-			candidate.ChatGPT.Models = req.ChatGPT.Models
-		}
-		if req.ChatGPT.APIKey != "" && req.ChatGPT.APIKey != maskedAPIKey {
-			candidate.ChatGPT.APIKey = req.ChatGPT.APIKey
-		}
-		if req.ChatGPT.AuthMode != nil {
-			switch mode := *req.ChatGPT.AuthMode; mode {
-			case config.ChatGPTAuthModeAPIKey, config.ChatGPTAuthModeOAuth:
-				candidate.ChatGPT.Auth.Mode = mode
-			default:
-				f.configMu.Unlock()
-				return fmt.Errorf("invalid LLM configuration: chatgpt auth_mode must be %q or %q, got %q",
-					config.ChatGPTAuthModeAPIKey, config.ChatGPTAuthModeOAuth, mode)
+		// Full replacement of the section (see the anthropic block for the
+		// merge rules); a nil AuthMode keeps the persisted mode, an applied
+		// value lands verbatim and is enum-checked by the strict pass below
+		// — never committed on rejection.
+		newMap := make(map[string]config.ChatGPTConfig, len(req.ChatGPT))
+		for name, cReq := range req.ChatGPT {
+			existing, exists := previous.ChatGPT[name]
+			apiKey := resolveTypedAPIKey(cReq.APIKey, existing.APIKey, exists)
+			inst := config.ChatGPTConfig{
+				APIKey:             apiKey,
+				Models:             resolveModels(cReq.Models, existing.Models, exists),
+				Auth:               existing.Auth,
+				OutputTokenReserve: existing.OutputTokenReserve,
+				AutoRetrySeconds:   resolveAutoRetrySeconds(cReq.AutoRetrySeconds, existing.AutoRetrySeconds, exists),
 			}
+			if cReq.AuthMode != nil {
+				inst.Auth.Mode = *cReq.AuthMode
+				explicitAuth = append(explicitAuth, authEnumRequest{"chatgpt", name, "auth_mode", *cReq.AuthMode})
+			}
+			newMap[name] = inst
 		}
+		candidate.ChatGPT = newMap
 	}
 	if req.Kimi != nil {
-		candidate.Kimi.AutoRetrySeconds = resolveAutoRetrySeconds(req.Kimi.AutoRetrySeconds, candidate.Kimi.AutoRetrySeconds, true)
-		if req.Kimi.Models != nil {
-			candidate.Kimi.Models = req.Kimi.Models
-		}
-		if req.Kimi.APIKey != "" && req.Kimi.APIKey != maskedAPIKey {
-			candidate.Kimi.APIKey = req.Kimi.APIKey
-		}
-		if req.Kimi.AuthMode != nil {
-			switch mode := *req.Kimi.AuthMode; mode {
-			case config.KimiAuthModeAPIKey, config.KimiAuthModeOAuth:
-				candidate.Kimi.Auth.Mode = mode
-			default:
-				f.configMu.Unlock()
-				return fmt.Errorf("invalid LLM configuration: kimi auth_mode must be %q or %q, got %q",
-					config.KimiAuthModeAPIKey, config.KimiAuthModeOAuth, mode)
+		// Full replacement of the section (see the anthropic block); nil
+		// AuthMode / AuthRegion keep the persisted values, applied values
+		// land verbatim for the strict enum pass below.
+		newMap := make(map[string]config.KimiConfig, len(req.Kimi))
+		for name, kReq := range req.Kimi {
+			existing, exists := previous.Kimi[name]
+			apiKey := resolveTypedAPIKey(kReq.APIKey, existing.APIKey, exists)
+			inst := config.KimiConfig{
+				APIKey:             apiKey,
+				Models:             resolveModels(kReq.Models, existing.Models, exists),
+				Auth:               existing.Auth,
+				OutputTokenReserve: existing.OutputTokenReserve,
+				AutoRetrySeconds:   resolveAutoRetrySeconds(kReq.AutoRetrySeconds, existing.AutoRetrySeconds, exists),
 			}
-		}
-		if req.Kimi.AuthRegion != nil {
-			switch region := *req.Kimi.AuthRegion; region {
-			case config.KimiRegionGlobal, config.KimiRegionMainlandCN:
-				candidate.Kimi.Auth.Region = region
-			default:
-				f.configMu.Unlock()
-				return fmt.Errorf("invalid LLM configuration: kimi auth_region must be %q or %q, got %q",
-					config.KimiRegionGlobal, config.KimiRegionMainlandCN, region)
+			if kReq.AuthMode != nil {
+				inst.Auth.Mode = *kReq.AuthMode
+				explicitAuth = append(explicitAuth, authEnumRequest{"kimi", name, "auth_mode", *kReq.AuthMode})
 			}
+			if kReq.AuthRegion != nil {
+				inst.Auth.Region = *kReq.AuthRegion
+				explicitAuth = append(explicitAuth, authEnumRequest{"kimi", name, "auth_region", *kReq.AuthRegion})
+			}
+			newMap[name] = inst
 		}
+		candidate.Kimi = newMap
 	}
 
 	// llm.service_models (ADR-131): the nil-map sentinel mirrors the load
@@ -402,6 +472,79 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		candidate.ServiceModels = cleaned
 	}
 
+	// The shadowing ride-through: a compatible record shadowed under the
+	// persisted config is invisible to the settings draft (the draft map is
+	// name-keyed), so this request cannot address it — a replacement that
+	// omits it must not delete it (ADR-171 keeps the record byte-for-byte
+	// until the typed instance is removed or renamed; the ride-through also
+	// makes that removal restore the record into the now-unshadowed
+	// enumeration). Entries the request names explicitly are addressed
+	// normally and still replace their records.
+	candidate.CarryShadowedCompatible(&previous)
+
+	// Typed-instance name contract: the pattern and the cross-section
+	// uniqueness rule — the exact gate Load enforces (the exported single
+	// source; Save persists without validate, so this boundary must pass
+	// through here). A collision with a compatible entry is NOT an error:
+	// the typed instance shadows it (typed-beats-compatible), and the live
+	// conflict is reported into configLoadErrors after the save succeeds.
+	if err := config.ValidateProviderInstanceNames(&candidate); err != nil {
+		f.configMu.Unlock()
+		return fmt.Errorf("invalid LLM configuration: %w", err)
+	}
+
+	// Per-instance auth enums. The STRICT pass covers the values the
+	// request applies explicitly — the closed sets with no empty-string
+	// escape hatch, checked in fixed section order (chatgpt modes, then
+	// kimi mode+region, names sorted within a section) so with several
+	// invalid values the error always names the same one. The candidate-wide
+	// pass behind it re-checks every persisted value against the load-time
+	// sets (where an absent mode reads as api_key) as a cheap backstop. A
+	// rejected candidate never commits.
+	slices.SortStableFunc(explicitAuth, func(a, b authEnumRequest) int {
+		if c := strings.Compare(a.section, b.section); c != 0 {
+			// "chatgpt" sorts before "kimi" — the fixed section order.
+			return c
+		}
+		if c := strings.Compare(a.name, b.name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.field, b.field)
+	})
+	for _, e := range explicitAuth {
+		if err := checkAuthEnum(e.section, e.name, e.field, e.value); err != nil {
+			f.configMu.Unlock()
+			return fmt.Errorf("invalid LLM configuration: %w", err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(candidate.ChatGPT)) {
+		mode := candidate.ChatGPT[name].Auth.Mode
+		switch mode {
+		case "", config.ChatGPTAuthModeAPIKey, config.ChatGPTAuthModeOAuth:
+		default:
+			f.configMu.Unlock()
+			return fmt.Errorf("invalid LLM configuration: chatgpt instance %q auth_mode %q is not valid; must be one of: %s, %s",
+				name, mode, config.ChatGPTAuthModeAPIKey, config.ChatGPTAuthModeOAuth)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(candidate.Kimi)) {
+		inst := candidate.Kimi[name]
+		switch inst.Auth.Mode {
+		case "", config.KimiAuthModeAPIKey, config.KimiAuthModeOAuth:
+		default:
+			f.configMu.Unlock()
+			return fmt.Errorf("invalid LLM configuration: kimi instance %q auth_mode %q is not valid; must be one of: %s, %s",
+				name, inst.Auth.Mode, config.KimiAuthModeAPIKey, config.KimiAuthModeOAuth)
+		}
+		switch inst.Auth.Region {
+		case "", config.KimiRegionGlobal, config.KimiRegionMainlandCN:
+		default:
+			f.configMu.Unlock()
+			return fmt.Errorf("invalid LLM configuration: kimi instance %q auth_region %q is not valid; must be one of: %s, %s",
+				name, inst.Auth.Region, config.KimiRegionGlobal, config.KimiRegionMainlandCN)
+		}
+	}
+
 	// A first-run config has no default until setup finishes; once one
 	// exists, every candidate must still resolve. Validate before committing
 	// so a dangling replacement cannot change any state.
@@ -416,22 +559,46 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	// timeout_class (ADR-071) before anything is committed — the same bounds
 	// Load enforces; this RPC is a trust boundary for arbitrary callers, and
 	// an invalid value would only fail at the next Load (whole-config rollback).
-	// Fixed entries are checked in a fixed order (anthropic, chatgpt, kimi —
-	// the allProviderEntries sequence) so several invalid values always name
-	// the same one, like the sorted compatible loops below.
-	for _, p := range []struct {
+	// Typed instances are checked in a fixed order (anthropic, chatgpt, kimi —
+	// names sorted within each section, the allProviderEntries sequence) so
+	// several invalid values always name the same one, like the sorted
+	// compatible loops below.
+	type retryEntry struct {
 		name    string
 		seconds int
-	}{
-		{"anthropic", candidate.Anthropic.AutoRetrySeconds},
-		{"chatgpt", candidate.ChatGPT.AutoRetrySeconds},
-		{"kimi", candidate.Kimi.AutoRetrySeconds},
-	} {
+	}
+	fixedRetry := make([]retryEntry, 0, len(candidate.Anthropic)+len(candidate.ChatGPT)+len(candidate.Kimi))
+	for _, name := range slices.Sorted(maps.Keys(candidate.Anthropic)) {
+		fixedRetry = append(fixedRetry, retryEntry{"anthropic." + name, candidate.Anthropic[name].AutoRetrySeconds})
+	}
+	for _, name := range slices.Sorted(maps.Keys(candidate.ChatGPT)) {
+		fixedRetry = append(fixedRetry, retryEntry{"chatgpt." + name, candidate.ChatGPT[name].AutoRetrySeconds})
+	}
+	for _, name := range slices.Sorted(maps.Keys(candidate.Kimi)) {
+		fixedRetry = append(fixedRetry, retryEntry{"kimi." + name, candidate.Kimi[name].AutoRetrySeconds})
+	}
+	for _, p := range fixedRetry {
 		if p.seconds < 0 || p.seconds > config.MaxAutoRetrySeconds() {
 			f.configMu.Unlock()
 			return fmt.Errorf("invalid LLM configuration: %q auto_retry_seconds must be within [0, %d], got %d",
 				p.name, config.MaxAutoRetrySeconds(), p.seconds)
 		}
+	}
+	// A shadowed compatible record is inert — hidden from every enumeration
+	// exactly like the load gate hides it (allProviderEntries) — and the
+	// carry above may have re-inserted a hand-edited record the settings
+	// draft cannot even render. Skip it here so invisible data never blocks
+	// every save; it is validated again once the record becomes visible.
+	shadowedCompatible := candidate.ShadowedCompatibleNames()
+	// A rejected record the persisted config still hides behind a typed
+	// instance can only be reached by hand — the draft cannot render it —
+	// so the rejection names the remedy directly.
+	previousShadowed := previous.ShadowedCompatibleNames()
+	remedy := func(name string) string {
+		if previousShadowed[name] {
+			return "; the record is currently hidden behind the typed instance of the same name — fix or remove it in config.yaml first"
+		}
+		return ""
 	}
 	// Sort openai_compatible keys for deterministic order — map iteration is
 	// randomized, so with several invalid entries the error must still name
@@ -442,11 +609,14 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	}
 	sort.Strings(openaiNames)
 	for _, name := range openaiNames {
+		if shadowedCompatible[name] {
+			continue
+		}
 		oc := candidate.OpenAICompatible[name]
 		if oc.AutoRetrySeconds < 0 || oc.AutoRetrySeconds > config.MaxAutoRetrySeconds() {
 			f.configMu.Unlock()
-			return fmt.Errorf("invalid LLM configuration: openai_compatible %q auto_retry_seconds must be within [0, %d], got %d",
-				name, config.MaxAutoRetrySeconds(), oc.AutoRetrySeconds)
+			return fmt.Errorf("invalid LLM configuration: openai_compatible %q auto_retry_seconds must be within [0, %d], got %d%s",
+				name, config.MaxAutoRetrySeconds(), oc.AutoRetrySeconds, remedy(name))
 		}
 		// The shared validator applies the full timeout_class rule (enum plus
 		// its provider-name constraints) — the one gate Load and this
@@ -454,7 +624,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		// (specs/decisions/071-adaptive-llm-request-budgets.md D3).
 		if err := config.ValidateProviderTimeoutClass(name, oc.TimeoutClass); err != nil {
 			f.configMu.Unlock()
-			return fmt.Errorf("invalid LLM configuration: %w", err)
+			return fmt.Errorf("invalid LLM configuration: %w%s", err, remedy(name))
 		}
 	}
 	// Sort anthropic_compatible keys for deterministic order (as above).
@@ -464,15 +634,18 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	}
 	sort.Strings(anthropicNames)
 	for _, name := range anthropicNames {
+		if shadowedCompatible[name] {
+			continue
+		}
 		ac := candidate.AnthropicCompatible[name]
 		if ac.AutoRetrySeconds < 0 || ac.AutoRetrySeconds > config.MaxAutoRetrySeconds() {
 			f.configMu.Unlock()
-			return fmt.Errorf("invalid LLM configuration: anthropic_compatible %q auto_retry_seconds must be within [0, %d], got %d",
-				name, config.MaxAutoRetrySeconds(), ac.AutoRetrySeconds)
+			return fmt.Errorf("invalid LLM configuration: anthropic_compatible %q auto_retry_seconds must be within [0, %d], got %d%s",
+				name, config.MaxAutoRetrySeconds(), ac.AutoRetrySeconds, remedy(name))
 		}
 		if err := config.ValidateProviderTimeoutClass(name, ac.TimeoutClass); err != nil {
 			f.configMu.Unlock()
-			return fmt.Errorf("invalid LLM configuration: %w", err)
+			return fmt.Errorf("invalid LLM configuration: %w%s", err, remedy(name))
 		}
 	}
 
@@ -481,17 +654,126 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		return fmt.Errorf("invalid LLM configuration: %w", err)
 	}
 
-	kimiRegionChanged := kimiAuthRegionOrGlobal(previous.Kimi.Auth.Region) != candidate.Kimi.Auth.Region
+	// Per-instance subscription cascade: when an instance's oauth usage
+	// vanishes under the candidate — the instance removed, or its auth mode
+	// flipped away from oauth — its keychain credential, in-memory flow and
+	// registry entry would be orphaned; cascade a sign-out (fail →
+	// whole-save rollback). Kimi instances that keep their oauth mode but
+	// change their effective region rebind instead (destroy + reauthorize
+	// under the new region); a cascaded instance needs neither.
+	chatgptCascades := oauthVanishNames(previous.ChatGPT, candidate.ChatGPT, func(c config.ChatGPTConfig) string { return c.Auth.Mode }, config.ChatGPTAuthModeOAuth)
+	kimiCascades := oauthVanishNames(previous.Kimi, candidate.Kimi, func(c config.KimiConfig) string { return c.Auth.Mode }, config.KimiAuthModeOAuth)
+	type kimiRegionRebind struct{ instance, region string }
+	var kimiRebinds []kimiRegionRebind
+	for _, name := range slices.Sorted(maps.Keys(candidate.Kimi)) {
+		if _, existed := previous.Kimi[name]; !existed {
+			// A brand-new instance restores under its configured region in
+			// the post-save registry sync; there is no old region to
+			// re-authorize away.
+			continue
+		}
+		if kimiAuthModeOrAPIKey(candidate.Kimi[name].Auth.Mode) != config.KimiAuthModeOAuth {
+			continue
+		}
+		if kimiAuthRegionOrGlobal(previous.Kimi[name].Auth.Region) == kimiAuthRegionOrGlobal(candidate.Kimi[name].Auth.Region) {
+			continue
+		}
+		kimiRebinds = append(kimiRebinds, kimiRegionRebind{
+			instance: name,
+			region:   kimiAuthRegionOrGlobal(candidate.Kimi[name].Auth.Region),
+		})
+	}
+
+	// persistRollback re-persists the restored config while configMu is
+	// still held. The cascade and rebind windows below DROP configMu, and
+	// several persisting writers take configMu but NOT saveMu
+	// (UpdateSearchSettings, UpdateVectorIndexSettings, SetModelConfig,
+	// UpdateExperimentalFeatures) — one of them running inside a window
+	// flushes the candidate to disk. The rollback must heal that window:
+	// memory is restored at each failure site and disk is overwritten with
+	// the restored state — otherwise the process ends with memory=previous,
+	// file=candidate, and a removed or re-typed oauth instance resurrects
+	// at the next restart with its keychain/state alignment diverged from
+	// the config.
+	persistRollback := func() error {
+		if err := config.Save(f.config, f.configPath); err != nil {
+			return fmt.Errorf("failed to persist the rolled-back LLM config: %w", err)
+		}
+		return nil
+	}
+
 	f.config.LLM = candidate
-	if kimiRegionChanged {
+	for _, name := range chatgptCascades {
 		f.configMu.Unlock()
-		if err := f.rebindKimiAuthRegion(candidate.Kimi.Auth.Region); err != nil {
-			f.configMu.Lock()
-			f.config.LLM = previous
-			f.configMu.Unlock()
-			return err
+		var err error
+		if state, ok := f.chatgptAuths.lookup(name); ok {
+			err = f.cascadeProviderSignOut(state, f.chatGPTAuthDescriptor(name))
 		}
 		f.configMu.Lock()
+		if err != nil {
+			f.config.LLM = previous
+			rollbackErr := persistRollback()
+			f.configMu.Unlock()
+			cascadeErr := fmt.Errorf("signing out the ChatGPT subscription instance %q: %w", name, err)
+			if rollbackErr != nil {
+				return errors.Join(cascadeErr, rollbackErr)
+			}
+			return cascadeErr
+		}
+	}
+	for _, name := range kimiCascades {
+		f.configMu.Unlock()
+		var err error
+		if state, ok := f.kimiAuths.lookup(name); ok {
+			err = f.cascadeProviderSignOut(state, f.kimiAuthDescriptor(name))
+		}
+		f.configMu.Lock()
+		if err != nil {
+			f.config.LLM = previous
+			rollbackErr := persistRollback()
+			f.configMu.Unlock()
+			cascadeErr := fmt.Errorf("signing out the Kimi subscription instance %q: %w", name, err)
+			if rollbackErr != nil {
+				return errors.Join(cascadeErr, rollbackErr)
+			}
+			return cascadeErr
+		}
+	}
+	completedRebinds := make([]kimiRegionRebind, 0, len(kimiRebinds))
+	for _, rebind := range kimiRebinds {
+		f.configMu.Unlock()
+		err := f.rebindKimiAuthRegion(rebind.instance, rebind.region)
+		f.configMu.Lock()
+		if err != nil {
+			f.config.LLM = previous
+			// Heal the unlocked window FIRST, under configMu: the disk state
+			// is the restart source of truth, so a crash between this
+			// persist and the manager restores below leaves a consistent
+			// (previous-region) config; the reverse order would leave the
+			// candidate on disk.
+			rollbackErrs := []error{fmt.Errorf("rebinding the Kimi subscription instance %q: %w", rebind.instance, err)}
+			if persistErr := persistRollback(); persistErr != nil {
+				rollbackErrs = append(rollbackErrs, persistErr)
+			}
+			f.configMu.Unlock()
+			// Mirror the persist-failure restore: the rebinds that already
+			// completed moved their managers to the NEW region while the
+			// rolled-back config says the previous one — leaving them
+			// misaligned would send the next sign-in to the wrong issuer
+			// and get the credential rejected at the next start.
+			// Restore EVERY completed rebind — abandoning the rest at the
+			// first failure would leave those managers on the new region
+			// under the rolled-back config — and report every failure.
+			restoreErrs := make([]error, 0, len(completedRebinds))
+			for _, done := range completedRebinds {
+				prevRegion := kimiAuthRegionOrGlobal(previous.Kimi[done.instance].Auth.Region)
+				if rollbackErr := f.rebindKimiAuthRegion(done.instance, prevRegion); rollbackErr != nil {
+					restoreErrs = append(restoreErrs, fmt.Errorf("restoring the Kimi subscription instance %q: %w", done.instance, rollbackErr))
+				}
+			}
+			return errors.Join(append(rollbackErrs, restoreErrs...)...)
+		}
+		completedRebinds = append(completedRebinds, rebind)
 	}
 
 	// Republish the auto-retry snapshot BEFORE the persist, under configMu:
@@ -508,6 +790,10 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	// Persist under configMu so a failed write restores the prior state before
 	// any reader observes the candidate; the config-updated event waits for
 	// success — a failed update must be indistinguishable from a rejection.
+	// A completed subscription cascade is NOT rolled back: the keyring
+	// credential is already deleted and cannot be restored — the rolled-back
+	// config keeps the oauth instance and the operator signs in again (the
+	// same accepted loss a failed save after a region rebind carries).
 	if err := config.Save(f.config, f.configPath); err != nil {
 		f.config.LLM = previous
 		if f.app != nil {
@@ -516,12 +802,17 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		}
 		f.configMu.Unlock()
 		persistErr := fmt.Errorf("failed to persist LLM config: %w", err)
-		if kimiRegionChanged {
-			if rollbackErr := f.rebindKimiAuthRegion(kimiAuthRegionOrGlobal(previous.Kimi.Auth.Region)); rollbackErr != nil {
-				return errors.Join(persistErr, fmt.Errorf("restoring Kimi auth after the failed save: %w", rollbackErr))
+		// Restore EVERY rebind and report every failure — abandoning the
+		// rest at the first failure would leave those managers on the new
+		// region under the rolled-back config.
+		restoreErrs := make([]error, 0, len(kimiRebinds))
+		for _, rebind := range kimiRebinds {
+			prevRegion := kimiAuthRegionOrGlobal(previous.Kimi[rebind.instance].Auth.Region)
+			if rollbackErr := f.rebindKimiAuthRegion(rebind.instance, prevRegion); rollbackErr != nil {
+				restoreErrs = append(restoreErrs, fmt.Errorf("restoring the Kimi subscription instance %q: %w", rebind.instance, rollbackErr))
 			}
 		}
-		return persistErr
+		return errors.Join(append([]error{persistErr}, restoreErrs...)...)
 	}
 
 	// Capture the provisioning guard here — after the unlock, f.config must
@@ -533,9 +824,16 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	// --- Heavy work below runs OUTSIDE configMu (readers stay responsive) ---
 	// saveMu is still held, so concurrent UpdateLLMConfig calls are serialized.
 
-	// Clear any config load errors since settings are now valid
+	// The settings are valid now, so the load-error channel is rebuilt from
+	// the live state — the persistent-condition warnings (shadowing,
+	// web-access exposure, MCP timeouts) survive; see
+	// rebuildLoadWarningsLocked for the heal/drop rationale. The MCP-timeout
+	// half matters here specifically: this save re-persists the raw invalid
+	// duration verbatim (normalizeMCPTimeouts leaves it untouched), so
+	// dropping the warning would hide an active misconfiguration until the
+	// next restart.
 	f.configMu.Lock()
-	f.configLoadErrors = nil
+	f.rebuildLoadWarningsLocked()
 	f.configMu.Unlock()
 
 	// Ensure No Project exists now that the app is usable (deferred during
@@ -549,8 +847,10 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 			f.log().Warn("failed to ensure No Project after config update", "error", err)
 		}
 		// Emit backend:ready only when No Project was just created: the
-		// frontend auto-selects the first project then, landing first-run
-		// users in CHAT mode without disrupting an active project.
+		// frontend reloads its project list then. It does NOT auto-enter
+		// No Project — its startup fallback deliberately lands a fresh
+		// install in the CODE create-project dialog (CHAT stays one toggle
+		// away in the sidebar) — and an active project is never disrupted.
 		if err == nil && created {
 			if projects, pErr := f.projectManager.ListProjects(); pErr == nil {
 				f.emitEvent(EventBackendReady, projects)
@@ -565,13 +865,14 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 	// rolled back, while readers stay shared (no convoy) and the core calls
 	// never re-enter FrontendAPI (no deadlock).
 	if b := f.builder(); b != nil {
-		// An auth-mode switch to oauth must sync the builder's
-		// subscription-auth seam to the LIVE manager before the rebuild —
-		// toBuilderConfigLocked carries no OAuth token source, so without
-		// this the router would serve the signed-out stand-in.
+		// The per-instance auth registries are aligned with the saved
+		// config BEFORE the rebuild, and the builder's subscription-auth
+		// seam is republished from all instances: toBuilderConfigLocked
+		// carries no OAuth token sources, so without this the router would
+		// serve the signed-out stand-in for every oauth-mode instance.
 		// See specs/domains/llm-providers.md (ChatGPT Subscription Auth).
-		f.syncProviderBuilderSeam(&f.chatgptAuth, chatGPTProviderName)
-		f.syncProviderBuilderSeam(&f.kimiAuth, "kimi")
+		f.syncProviderAuthRegistries()
+		f.syncProviderBuilderSeam()
 		f.configMu.RLock()
 		fresh := f.toBuilderConfigLocked()
 		b.RebuildJudge(fresh)
@@ -580,9 +881,78 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		if rebuildErr != nil {
 			f.log().Warn("failed to rebuild LLM router after config update", "error", rebuildErr)
 		}
+	} else {
+		f.syncProviderAuthRegistries()
 	}
 
 	return nil
+}
+
+// syncProviderAuthRegistries aligns both per-instance auth registries with
+// the just-saved config: instances the section no longer carry conclude any
+// in-flight sign-in (bounded cancel-and-join — a flow completing after the
+// state left the registry would write its keychain record and emit a
+// terminal event for an instance the config no longer carries; oauth-mode
+// removals were already cascaded out above) and leave their registries, and
+// every configured instance gets a state — ones new since the last sync get
+// an independent keychain restore. Runs under saveMu, outside configMu;
+// restoreProviderAuthState skips already-restored states, and a restore
+// failure degrades to the state's initError (the status RPC names it) —
+// it never fails the already-committed save.
+func (f *FrontendAPI) syncProviderAuthRegistries() {
+	f.configMu.RLock()
+	var chatgptNames, kimiNames []string
+	if f.config != nil {
+		chatgptNames = slices.Sorted(maps.Keys(f.config.LLM.ChatGPT))
+		kimiNames = slices.Sorted(maps.Keys(f.config.LLM.Kimi))
+	}
+	f.configMu.RUnlock()
+
+	dropVanished := func(states *providerAuthStates, names []string, displayName string) {
+		for _, st := range states.all() {
+			if slices.Contains(names, st.instance) {
+				continue
+			}
+			// Owning transition (see flowEpoch): the drop takes the
+			// instance's terminal ownership — a cancelled flow that outlives
+			// the bounded join must not land its dispatch for an instance
+			// the config no longer carries.
+			st.mu.Lock()
+			st.flowEpoch++
+			st.mu.Unlock()
+			// Conclude the flow BEFORE the registry drops the state — see
+			// the sync comment. No SignOut here: oauth-mode removals were
+			// cascaded (sign-out included) by the save, while deleting a
+			// non-oauth instance deliberately keeps its credential on disk.
+			f.cancelProviderAuthFlow(st, displayName, "registry drop proceeded")
+			states.remove(st.instance)
+		}
+	}
+	dropVanished(&f.chatgptAuths, chatgptNames, "ChatGPT")
+	dropVanished(&f.kimiAuths, kimiNames, "Kimi")
+	for _, name := range chatgptNames {
+		st := f.chatgptAuths.ensure(name)
+		// Refresh the captured auth mode: the sync runs after every save,
+		// so a mid-restore mode flip leaves the restore's vanish branch the
+		// mode the config actually carried, not the pre-flip one.
+		mode := f.chatGPTAuthDescriptor(name).authMode()
+		st.mu.Lock()
+		st.authMode = mode
+		st.mu.Unlock()
+		f.restoreProviderAuthState(st, f.chatGPTAuthDescriptor(name), func() bool {
+			return f.chatgptAuths.owns(name, st)
+		})
+	}
+	for _, name := range kimiNames {
+		st := f.kimiAuths.ensure(name)
+		mode := f.kimiAuthDescriptor(name).authMode()
+		st.mu.Lock()
+		st.authMode = mode
+		st.mu.Unlock()
+		f.restoreProviderAuthState(st, f.kimiAuthDescriptor(name), func() bool {
+			return f.kimiAuths.owns(name, st)
+		})
+	}
 }
 
 // UpdateSearchSettings updates search configuration.
@@ -862,14 +1232,18 @@ func (f *FrontendAPI) UpdateProxySettings(settings ProxySettingsRequest) error {
 		}
 	}
 
-	// Both auth managers' token-endpoint clients ride the same effective
+	// Every auth instance's token-endpoint client rides the same effective
 	// proxy, even when the rebuild above failed. Nil managers are skipped.
-	f.chatgptAuth.mu.Lock()
-	f.pushProviderManagerProxyClientLocked(&f.chatgptAuth)
-	f.chatgptAuth.mu.Unlock()
-	f.kimiAuth.mu.Lock()
-	f.pushProviderManagerProxyClientLocked(&f.kimiAuth)
-	f.kimiAuth.mu.Unlock()
+	for _, state := range f.chatgptAuths.all() {
+		state.mu.Lock()
+		f.pushProviderManagerProxyClientLocked(state)
+		state.mu.Unlock()
+	}
+	for _, state := range f.kimiAuths.all() {
+		state.mu.Lock()
+		f.pushProviderManagerProxyClientLocked(state)
+		state.mu.Unlock()
+	}
 
 	if rebuildErr != nil {
 		return fmt.Errorf("proxy rebuild failed: %w", rebuildErr)
@@ -1583,11 +1957,14 @@ func (f *FrontendAPI) modelProfilesStore() (custom []config.ModelProfile, storeP
 
 // applyModelProfilesChange is the post-mutation tail shared by the profile
 // CRUD/select methods (callers hold configMu, after a successful write):
-// clear stale load warnings, emit config:updated, rebuild the router, refresh
-// the session manager's snapshot. See specs/domains/model-profiles.md.
+// rebuild the load-warning channel from the live config (profile mutations
+// heal no persistent condition, so wiping the channel would hide active
+// shadowing / web-access / MCP-timeout warnings), emit config:updated,
+// rebuild the router, refresh the session manager's snapshot. See
+// specs/domains/model-profiles.md.
 func (f *FrontendAPI) applyModelProfilesChange() {
 	f.seedAcquire()
-	f.configLoadErrors = nil
+	f.rebuildLoadWarningsLocked()
 	f.emitConfigUpdated()
 	// Recompute the cached effective gate GetConfig serves (runs under
 	// configMu.Lock) so the UI's goal-mode block tracks the change.
@@ -2130,6 +2507,22 @@ func resolveTLSFingerprint(requested *string, persisted string, providerExists b
 	return ""
 }
 
+// resolveModels applies the pointer sentinel for the per-provider models
+// list: nil keeps the persisted list (a debounced partial save must not
+// silently drop it — validate() resolves default_model against these
+// lists, so a dropped list fails the whole save with an unrelated pin
+// error); non-nil REPLACES it — an explicit [] clears the list. Same
+// contract as resolveTLSFingerprint.
+func resolveModels(requested *[]string, persisted []string, providerExists bool) []string {
+	if requested != nil {
+		return *requested
+	}
+	if providerExists {
+		return persisted
+	}
+	return nil
+}
+
 // resolveAutoRetrySeconds applies the pointer sentinel for the per-provider
 // auto-retry interval (ADR-065): nil keeps the persisted value; non-nil
 // applies verbatim (explicit 0 disables). See specs/domains/llm-providers.md.
@@ -2155,6 +2548,53 @@ func resolveTimeoutClass(requested *string, persisted string, providerExists boo
 		return persisted
 	}
 	return ""
+}
+
+// resolveTypedAPIKey applies the masked-key keep rule to one typed instance
+// entry: a masked wire key keeps the key stored under the SAME name (the
+// debounced full-form save sends the mask for every configured provider —
+// under a new name there is nothing to keep, and the placeholder itself is
+// never persisted, so a renamed instance asks the UI for its key again);
+// an empty wire key on an existing entry keeps the persisted key. Anything
+// else applies verbatim.
+func resolveTypedAPIKey(requested, persisted string, exists bool) string {
+	switch {
+	case requested == maskedAPIKey:
+		if exists {
+			return persisted
+		}
+		return ""
+	case requested == "" && exists:
+		return persisted
+	default:
+		return requested
+	}
+}
+
+// checkAuthEnum validates one auth knob a request applies EXPLICITLY
+// (non-nil AuthMode/AuthRegion pointer): the closed sets with no
+// empty-string escape hatch — an absent mode reads as api_key at load, but
+// a wire-sent empty value is a draft bug, not a default. Shared wording
+// with the candidate-wide backstop pass in UpdateLLMConfig.
+func checkAuthEnum(section, name, field, value string) error {
+	var allowed []string
+	switch {
+	case section == "chatgpt" && field == "auth_mode":
+		allowed = []string{config.ChatGPTAuthModeAPIKey, config.ChatGPTAuthModeOAuth}
+	case section == "kimi" && field == "auth_mode":
+		allowed = []string{config.KimiAuthModeAPIKey, config.KimiAuthModeOAuth}
+	case section == "kimi" && field == "auth_region":
+		allowed = []string{config.KimiRegionGlobal, config.KimiRegionMainlandCN}
+	default:
+		return fmt.Errorf("unknown auth field %q on %s instance %q", field, section, name)
+	}
+	for _, v := range allowed {
+		if value == v {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s instance %q %s %q is not valid; must be one of: %s",
+		section, name, field, value, strings.Join(allowed, ", "))
 }
 
 // applyListProviderModelsOverrides merges draft credentials from the settings
@@ -2196,8 +2636,18 @@ func applyListProviderModelsOverrides(cfg *core.BuilderConfig, req ListProviderM
 	tlsFingerprint := resolveTLSFingerprint(req.TLSFingerprint, existing.TLSFingerprint, exists)
 
 	if !exists && baseURL == "" {
+		// Frontend contract: typed instances leave the request type empty
+		// (the transport is derived from the addressed instance) while
+		// compatible drafts always send the explicit transport — so an
+		// unknown provider with no type is an unsaved TYPED instance, which
+		// has no base URL to set. Point at saving instead; the base-URL
+		// advice only fits a named compatible provider.
+		if req.Type == "" {
+			return fmt.Errorf("unknown provider: %s (save the provider before fetching models)", req.Provider)
+		}
 		// Fixed providers are always present in ToBuilderConfig; reaching here
-		// means a named compatible provider that has not been saved yet.
+		// with an explicit transport means a named compatible provider that
+		// has not been saved yet.
 		return fmt.Errorf("unknown provider: %s (set a base URL to fetch models before saving)", req.Provider)
 	}
 
@@ -2426,8 +2876,12 @@ func (f *FrontendAPI) SetModelConfig(model string, req ModelConfigRequest) error
 		return fmt.Errorf("failed to persist model config: %w", err)
 	}
 
-	// Clear any config load errors since settings are now valid.
-	f.configLoadErrors = nil
+	// This save heals no persistent condition — the model-override section
+	// is untouched by shadowing, web-access and MCP-timeout state — so the
+	// load-warning channel is REBUILT from the live config, not wiped: a
+	// wholesale nil would silently hide active warnings (an exposure
+	// warning is security-relevant) until the next restart.
+	f.rebuildLoadWarningsLocked()
 
 	// Rebuild the LLM router so the new override takes effect for new sessions.
 	if b := f.builder(); b != nil {
@@ -2452,6 +2906,30 @@ func (f *FrontendAPI) persistConfig() error {
 	// serves has already changed (specs/contracts/event-catalog.md).
 	f.emitConfigUpdated()
 	return err
+}
+
+// rebuildLoadWarningsLocked recomputes the configLoadErrors channel from the
+// live config after a successful save. The channel carries exactly the
+// persistent-condition warnings — conditions a settings save does NOT heal:
+// a compatible record shadowed by a typed instance (the hidden record stays
+// in the config), a service-models pin targeting such a shadowed provider
+// (kept, still resolves), a default_model pin targeting such a shadowed
+// provider and still resolving (kept — silently re-aimed at the typed
+// instance, same attention-needed advisory), a non-loopback web-access bind
+// (stays enabled with the exposure warning) and an invalid MCP timeout
+// duration (deliberately left untouched; the builder adapter resolves it).
+// One-time migration and normalization warnings legitimately drop for the
+// full-config saves: the save persisted their rewritten values; the
+// profile-store-only tails normalize in memory (the next full save heals
+// the disk), so their drop is at worst temporary. Callers must hold
+// configMu for writing.
+func (f *FrontendAPI) rebuildLoadWarningsLocked() {
+	rebuilt := config.ProviderShadowingWarnings(&f.config.LLM)
+	rebuilt = append(rebuilt, config.ServiceModelsShadowPinWarnings(&f.config.LLM)...)
+	rebuilt = append(rebuilt, config.DefaultModelShadowPinWarnings(&f.config.LLM)...)
+	rebuilt = append(rebuilt, config.WebAccessLoadWarnings(f.config.WebAccess, f.config.Experimental.Enabled)...)
+	rebuilt = append(rebuilt, config.MCPTimeoutWarnings(f.config)...)
+	f.configLoadErrors = rebuilt
 }
 
 // emitConfigUpdated notifies the frontend of a config mutation. Dispatched on

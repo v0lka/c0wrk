@@ -1,7 +1,14 @@
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, useEffect } from 'react'
 import { useLLMConfig } from './useLLMConfig'
 import { Plus, Sparkles, X } from 'lucide-react'
-import { FIXED_PROVIDERS } from '@/lib/llm-providers'
+import {
+  PROVIDER_LABELS,
+  PROVIDER_SECTIONS,
+  instanceLabel,
+  isCompatibleSection,
+  type FixedProviderKey,
+  type ProviderSection,
+} from '@/lib/llm-providers'
 import { useExperimentalStore } from '@/stores/experimentalStore'
 import type { ModelRef } from '@/lib/modelId'
 import { Input } from '@/components/ui/input'
@@ -19,30 +26,49 @@ import { HighlightedText } from './search/HighlightedText'
 // Provider name validation
 // ---------------------------------------------------------------------------
 
-// Names a user-created compatible provider may never take: the fixed providers
-// own their top-level config keys. (The retired local model's `embedded` key
-// is NOT reserved any more — the config loader removes the record the removed
-// feature generated only behind the legacy config section, the one proof the
-// generator produced it, so a provider of the operator's own under that key is
-// an ordinary compatible provider, whatever its models.)
-const RESERVED_NAMES = new Set<string>(FIXED_PROVIDERS)
+// Names a compatible provider may never take: a record under a typed
+// family's id would be shadowed by the typed instance of the same name the
+// moment one exists (typed beats compatible), so the family id stays
+// reserved for COMPATIBLE adds — except `kimi`: a compatible record named
+// kimi is the documented legacy shape (a pre-rename Kimi lived in
+// openai_compatible), so it may be created and is shadowed like any other
+// name clash. Typed instances may legitimately carry their own family's id
+// (the legacy migrated record does exactly that). The retired local model's
+// `embedded` key is NOT reserved any more (ADR-163) — a provider under it is
+// an ordinary compatible provider.
+const RESERVED_NAMES = new Set<string>(['anthropic', 'chatgpt'])
 
 /** Regex: must start with a letter, then letters / digits / underscores / hyphens. */
 const PROVIDER_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/
 
+/**
+ * Display label of every provider section: the add-form's Type entries and
+ * the "New <label> provider" heading. The typed families reuse the family
+ * labels; the compatible sections carry their transport label (the values
+ * the former in-form "API type" dropdown offered — that choice is now part
+ * of the section).
+ */
+const SECTION_LABELS: Record<ProviderSection, string> = {
+  anthropic: PROVIDER_LABELS.anthropic,
+  chatgpt: PROVIDER_LABELS.chatgpt,
+  kimi: PROVIDER_LABELS.kimi,
+  openai_compatible: 'OpenAI-compatible',
+  anthropic_compatible: 'Anthropic-compatible',
+}
+
 interface AddFormErrors {
   name?: string
   baseUrl?: string
-  apiKey?: string
 }
 
 function validateProviderName(
   name: string,
   existingNames: Set<string>,
+  reserved: boolean,
 ): string | null {
   const trimmed = name.trim()
   if (!trimmed) return 'Name is required.'
-  if (RESERVED_NAMES.has(trimmed)) return `"${trimmed}" is a reserved name.`
+  if (reserved && RESERVED_NAMES.has(trimmed)) return `"${trimmed}" is a reserved name.`
   if (existingNames.has(trimmed)) return `A provider named "${trimmed}" already exists.`
   if (!PROVIDER_NAME_RE.test(trimmed)) {
     return 'Name must start with a letter and contain only a-z, A-Z, 0-9, _, -.'
@@ -57,18 +83,34 @@ function validateProviderName(
 export function LLMSettings({
   onSettingsSaved,
   onDefaultModelChange,
+  onLLMLoadStateChange,
+  onSaveErrorChange,
+  onSaveControls,
 }: {
   onSettingsSaved?: () => void
   onDefaultModelChange?: (model: string) => void
+  /** Close-gate input for SettingsModal: 'pending' until the config load
+   *  settles, 'loaded' on success, 'failed' when it could not be loaded (the
+   *  draft default is then unknown, not empty). */
+  onLLMLoadStateChange?: (state: 'pending' | 'loaded' | 'failed') => void
+  /** Reports the last failed save's backend message (null after a
+   *  successful save) so the host's close gate can warn before an
+   *  unsaved-draft discard. */
+  onSaveErrorChange?: (message: string | null) => void
+  /** Hands the host a synchronous discard handle (the explicit-discard
+   *  close must cancel the retained/queued save snapshot and arm the
+   *  discard flag in the same commit, not race the dialog's
+   *  exit-animation unmount); revoked with null on unmount. */
+  onSaveControls?: (controls: { beginDiscard: () => void } | null) => void
 }) {
   const {
     defaultModel,
     providerConfigs,
     autoRetryMaxSeconds,
-    openaiCompatibleProviderNames,
-    anthropicCompatibleProviderNames,
+    providerGroups,
     serviceModels,
     isLoading,
+    beginDiscard,
     flushPendingSave,
     setDefaultModel,
     updateProviderConfig,
@@ -76,9 +118,44 @@ export function LLMSettings({
     addProvider,
     deleteProvider,
     setServiceModel,
-  } = useLLMConfig(onSettingsSaved, onDefaultModelChange)
+  } = useLLMConfig(onSettingsSaved, onDefaultModelChange, onSaveErrorChange)
 
   const [expandedProviders, setExpandedProviders] = useState<Set<string>>(new Set())
+
+  // Hand the host a synchronous discard handle (cancels the retained/queued
+  // save snapshot and arms the discard flag so the exit-animation window
+  // cannot re-persist a discarded change — all in the same commit as the
+  // discard click, not racing the dialog's exit-animation unmount); revoke
+  // on unmount — the snapshot is gone with this component.
+  useEffect(() => {
+    onSaveControls?.({ beginDiscard })
+    return () => onSaveControls?.(null)
+  }, [onSaveControls, beginDiscard])
+
+  // Identity-stable: the auth flow's `api` memo keys on this callback, so a
+  // fresh closure per render would re-run the status RPC and re-arm the
+  // auth-state subscription on every keystroke that re-renders this panel.
+  const flushBeforeSignIn = useCallback(async () => {
+    // A flush cancelled by the default-validity gate must not let the
+    // sign-in proceed against the stale persisted config (a freshly added
+    // instance would be unknown to the backend); surface the gate honestly
+    // in the auth section's error state instead. A REJECTED flush (failed
+    // save) aborts too, but without re-reporting the failure — the host's
+    // banner already carries it from the save choke point.
+    const flushed = await flushPendingSave().catch(() => 'failed')
+    if (flushed === 'failed') {
+      throw new Error('The provider configuration save failed — resolve the error banner above before signing in')
+    }
+    if (flushed === 'held') {
+      throw new Error('Unsaved provider changes need a valid default model before sign-in — pick an enabled model first')
+    }
+  }, [flushPendingSave])
+
+  // Derived load state for the host's close gate (see onLLMLoadStateChange).
+  const llmLoadState = isLoading ? 'pending' : autoRetryMaxSeconds === undefined ? 'failed' : 'loaded'
+  useEffect(() => {
+    onLLMLoadStateChange?.(llmLoadState)
+  }, [llmLoadState, onLLMLoadStateChange])
 
   // The experimental switch gates the service-model block below. Read
   // reactively so flipping the switch in Settings hides/reveals within the
@@ -93,44 +170,67 @@ export function LLMSettings({
   const { matchesUnit } = useSettingsSearch()
 
   // --- Add-provider form state -------------------------------------------
-  const [showAddForm, setShowAddForm] = useState(false)
+  // `null` = closed; otherwise the Type — the section the new provider lands
+  // in ('openai_compatible' is the default). A typed family creates a named
+  // instance of itself; a compatible section fixes the transport with the
+  // section (the former in-form "API type" choice).
+  const [addFormSection, setAddFormSection] = useState<ProviderSection | null>(null)
   const [addFormName, setAddFormName] = useState('')
   const [addFormBaseUrl, setAddFormBaseUrl] = useState('')
-  const [addFormApiKey, setAddFormApiKey] = useState('')
-  // Transport type for the new compatible provider: 'openai' (default) or 'anthropic'.
-  const [addFormType, setAddFormType] = useState<'openai' | 'anthropic'>('openai')
   const [addFormErrors, setAddFormErrors] = useState<AddFormErrors>({})
-  const [addFormSubmitting, setAddFormSubmitting] = useState(false)
+
+  // True while the selected Type is one of the two compatible sections —
+  // the only sections with a base URL, a TLS pin and the fixed-name
+  // reservation.
+  const compatibleSection = addFormSection !== null && isCompatibleSection(addFormSection)
 
   const resetAddForm = useCallback(() => {
-    setShowAddForm(false)
+    setAddFormSection(null)
     setAddFormName('')
     setAddFormBaseUrl('')
-    setAddFormApiKey('')
-    setAddFormType('openai')
     setAddFormErrors({})
   }, [])
 
-  // All compatible provider names (both transports) for uniqueness validation.
-  const allCompatibleNames = useMemo(
-    () => new Set([...openaiCompatibleProviderNames, ...anthropicCompatibleProviderNames]),
-    [openaiCompatibleProviderNames, anthropicCompatibleProviderNames],
+  const openAddForm = useCallback(() => {
+    setAddFormSection('openai_compatible')
+    setAddFormName('')
+    setAddFormBaseUrl('')
+    setAddFormErrors({})
+  }, [])
+
+  // Uniqueness runs over the FLAT namespace of all instances — typed
+  // instances and compatible providers share one name space (the backend's
+  // ValidateProviderInstanceNames enforces the same rule).
+  const allInstanceNames = useMemo(
+    () => new Set(Object.keys(providerConfigs)),
+    [providerConfigs],
   )
 
   const handleAddProvider = useCallback(() => {
-    const nameErr = validateProviderName(addFormName, allCompatibleNames)
+    if (addFormSection === null) return
+    const nameErr = validateProviderName(addFormName, allInstanceNames, compatibleSection)
     const errors: AddFormErrors = {}
     if (nameErr) errors.name = nameErr
+    // A compatible provider's key is optional, its base URL is not: an
+    // empty-URL record would persist unusable (Fetch gated, nothing to
+    // dial), so the add form refuses it up front. Typed families talk to
+    // their vendor endpoints and carry no URL at all.
+    if (compatibleSection && !addFormBaseUrl.trim()) {
+      errors.baseUrl = 'A base URL is required for compatible providers (for example http://localhost:11434/v1)'
+    }
     setAddFormErrors(errors)
     if (Object.keys(errors).length > 0) return
 
-    setAddFormSubmitting(true)
     const name = addFormName.trim()
     addProvider(name, {
-      api_key: addFormApiKey,
-      base_url: addFormBaseUrl,
+      // Creation fixes only type + name (+ the base URL for a compatible
+      // section) — how the provider authenticates is chosen afterwards in
+      // its accordion (subscription / OAuth vs API key), so a new provider
+      // starts with no key at all.
+      api_key: '',
+      base_url: compatibleSection ? addFormBaseUrl : '',
       models: [],
-      type: addFormType,
+      section: addFormSection,
       // A new provider starts with standard CA verification; the pin is set
       // afterwards in its accordion (ADR-054).
       tls_fingerprint: '',
@@ -138,13 +238,12 @@ export function LLMSettings({
     // Expand the new provider immediately.
     setExpandedProviders((prev) => new Set(prev).add(name))
     resetAddForm()
-    setAddFormSubmitting(false)
   }, [
+    addFormSection,
+    compatibleSection,
     addFormName,
     addFormBaseUrl,
-    addFormApiKey,
-    addFormType,
-    allCompatibleNames,
+    allInstanceNames,
     addProvider,
     resetAddForm,
   ])
@@ -169,8 +268,16 @@ export function LLMSettings({
     for (const p of Object.keys(providerConfigs)) {
       const cfg = providerConfigs[p]
       if (cfg) {
+        // Typed instances group under their instance label (bare account
+        // name; the legacy family-named instance reads as the family
+        // label); compatible entries keep their config key.
+        const family: FixedProviderKey | undefined =
+          cfg.section === 'anthropic' || cfg.section === 'chatgpt' || cfg.section === 'kimi'
+            ? cfg.section
+            : undefined
+        const label = family ? instanceLabel(family, p) : undefined
         for (const m of cfg.models) {
-          result.push({ name: m, provider: p })
+          result.push({ name: m, provider: p, providerLabel: label })
         }
       }
     }
@@ -252,26 +359,35 @@ export function LLMSettings({
         />
       )}
 
-      {/* Add compatible provider — kept above the accordions it creates so the
-          "add a remote endpoint" action still sits with the model selection
-          rather than at the very bottom of the section. */}
-      <div className="flex flex-col gap-3">
-        {!showAddForm && (
+      {/* Add-provider action — one button for all five sections, kept above
+          the accordions it creates so the "add a provider" action still sits
+          with the model selection rather than at the very bottom of the
+          section. The form's Type dropdown picks the section: a typed family
+          adds a NAMED instance of itself, a compatible section fixes the
+          transport along with the section. No corpus units: creation stays
+          reachable under any query. */}
+      {/* While the form is closed the block IS the button row (the placement
+          contract: the block sits directly after the service-models block
+          and directly before the provider groups). */}
+      <div className={addFormSection !== null ? 'flex flex-col gap-3' : 'flex flex-wrap gap-2'}>
+        {!addFormSection && (
           <Button
             variant="outline"
             size="sm"
-            className="self-start gap-2"
-            onClick={() => setShowAddForm(true)}
+            className="gap-2"
+            onClick={openAddForm}
           >
             <Plus className="h-4 w-4" />
-            Add compatible provider
+            Add Provider
           </Button>
         )}
 
-        {showAddForm && (
+        {addFormSection !== null && (
           <div className="rounded-lg border p-4">
             <div className="mb-3 flex items-center justify-between">
-              <h4 className="text-sm font-medium">New compatible provider</h4>
+              <h4 className="text-sm font-medium">
+                {`New ${SECTION_LABELS[addFormSection]} provider`}
+              </h4>
               <Button
                 variant="ghost"
                 size="icon"
@@ -284,28 +400,31 @@ export function LLMSettings({
             </div>
 
             <div className="flex flex-col gap-3">
-              {/* Transport type */}
+              {/* Type — first field, above every other input: the section the
+                  new provider lands in. A typed family's endpoint family IS
+                  its section; a compatible section speaks its transport (the
+                  former in-form "API type" choice is folded in here). */}
               <div className="flex flex-col gap-1">
-                <label className="text-xs text-muted-foreground">API type</label>
+                <label className="text-xs text-muted-foreground">Type</label>
                 <Combobox
-                  ariaLabel="API type"
-                  value={addFormType}
-                  onChange={(v) => setAddFormType(v as 'openai' | 'anthropic')}
-                  options={[
-                    { value: 'openai', label: 'OpenAI-compatible' },
-                    { value: 'anthropic', label: 'Anthropic-compatible' },
-                  ]}
+                  ariaLabel="Type"
+                  value={addFormSection}
+                  onChange={(v) => {
+                    setAddFormSection(v as ProviderSection)
+                    // Field set and validation rules are section-dependent
+                    // (base URL requirement, reserved-name rule), so a Type
+                    // switch drops the previous section's stale errors.
+                    setAddFormErrors({})
+                  }}
+                  options={PROVIDER_SECTIONS.map((s) => ({ value: s, label: SECTION_LABELS[s] }))}
                 />
-                <p className="text-xs text-muted-foreground">
-                  Choose the API protocol spoken by the custom endpoint
-                </p>
               </div>
 
               {/* Name */}
               <div className="flex flex-col gap-1">
                 <label className="text-xs text-muted-foreground">Name</label>
                 <Input
-                  placeholder="e.g. deepseek"
+                  placeholder={compatibleSection ? 'e.g. deepseek' : 'e.g. work'}
                   value={addFormName}
                   onChange={(e) => setAddFormName(e.target.value)}
                   className="h-9 text-sm"
@@ -315,28 +434,26 @@ export function LLMSettings({
                 )}
               </div>
 
-              {/* Base URL */}
-              <div className="flex flex-col gap-1">
-                <label className="text-xs text-muted-foreground">Base URL</label>
-                <Input
-                  placeholder={addFormType === 'anthropic' ? 'https://my-anthropic-proxy.example.com' : 'http://localhost:1234'}
-                  value={addFormBaseUrl}
-                  onChange={(e) => setAddFormBaseUrl(e.target.value)}
-                  className="h-9 text-sm"
-                />
-              </div>
+              {/* Base URL — compatible sections only; typed families talk
+                  to their vendor endpoints. */}
+              {compatibleSection && (
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs text-muted-foreground">Base URL</label>
+                  <Input
+                    placeholder={addFormSection === 'anthropic_compatible' ? 'https://my-anthropic-proxy.example.com' : 'http://localhost:1234'}
+                    value={addFormBaseUrl}
+                    onChange={(e) => setAddFormBaseUrl(e.target.value)}
+                    className="h-9 text-sm"
+                  />
+                  {addFormErrors.baseUrl && (
+                    <span className="text-xs text-destructive">{addFormErrors.baseUrl}</span>
+                  )}
+                </div>
+              )}
 
-              {/* API Key */}
-              <div className="flex flex-col gap-1">
-                <label className="text-xs text-muted-foreground">API Key</label>
-                <Input
-                  type={addFormApiKey.startsWith('${') ? 'text' : 'password'}
-                  placeholder="Enter API key (optional for local servers)"
-                  value={addFormApiKey}
-                  onChange={(e) => setAddFormApiKey(e.target.value)}
-                  className="h-9 text-sm"
-                />
-              </div>
+              {/* No API Key field: creation fixes only type + name — how the
+                  provider authenticates (subscription / OAuth vs API key)
+                  is configured afterwards in its accordion. */}
 
               {/* Actions */}
               <div className="flex items-center gap-2 pt-1">
@@ -344,7 +461,6 @@ export function LLMSettings({
                   size="sm"
                   title="Add Provider"
                   onClick={handleAddProvider}
-                  disabled={addFormSubmitting}
                 >
                   Add Provider
                 </Button>
@@ -361,16 +477,20 @@ export function LLMSettings({
         )}
       </div>
 
-      {/* Fixed Provider Accordions */}
+      {/* Typed provider groups — one accordion per named instance of each
+          family's config map. The per-instance subscription (oauth) wiring
+          lives in FixedProviderForms; an empty family renders no group here
+          (its Add button above is the creation affordance). */}
       <FixedProviderForms
         providerConfigs={providerConfigs}
         expandedProviders={expandedProviders}
         onToggle={toggleExpanded}
         onConfigChange={updateProviderConfig}
         onToggleModel={toggleModel}
+        onDelete={deleteProvider}
         defaultModel={defaultModel}
         autoRetryMaxSeconds={autoRetryMaxSeconds}
-        beforeSignIn={flushPendingSave}
+        beforeSignIn={flushBeforeSignIn}
       />
 
       {/* Compatible provider groups — each transport type gathered under one
@@ -381,7 +501,7 @@ export function LLMSettings({
       {matchesUnit('llm:openai-compatible-providers') && (
         <CompatibleProviderGroup
           heading="OpenAI-compatible providers"
-          providerNames={openaiCompatibleProviderNames}
+          providerNames={new Set(providerGroups.openai_compatible)}
           providerConfigs={providerConfigs}
           expandedProviders={expandedProviders}
           onToggle={toggleExpanded}
@@ -396,7 +516,7 @@ export function LLMSettings({
       {matchesUnit('llm:anthropic-compatible-providers') && (
         <CompatibleProviderGroup
           heading="Anthropic-compatible providers"
-          providerNames={anthropicCompatibleProviderNames}
+          providerNames={new Set(providerGroups.anthropic_compatible)}
           providerConfigs={providerConfigs}
           expandedProviders={expandedProviders}
           onToggle={toggleExpanded}

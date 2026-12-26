@@ -7,20 +7,30 @@ import (
 	"github.com/v0lka/c0wrk/backend/providerauth"
 )
 
+// setKimiConfig replaces the fixture's kimi section with a single instance
+// named "kimi".
+func setKimiConfig(cfg *config.Config, inst config.KimiConfig) {
+	cfg.LLM.Kimi = map[string]config.KimiConfig{"kimi": inst}
+}
+
 func TestToBuilderConfigKimiAuthModes(t *testing.T) {
 	cfg := subscriptionAuthFixture()
-	cfg.LLM.Kimi = config.KimiConfig{APIKey: "moonshot-key", Models: []string{"kimi-k3"}}
+	setKimiConfig(cfg, config.KimiConfig{APIKey: "moonshot-key", Models: []string{"kimi-k3"}})
 
 	for _, mode := range []string{"", config.KimiAuthModeAPIKey} {
-		cfg.LLM.Kimi.Auth.Mode = mode
+		inst := cfg.LLM.Kimi["kimi"]
+		inst.Auth.Mode = mode
+		cfg.LLM.Kimi["kimi"] = inst
 		got := ToBuilderConfig(cfg, config.PredefinedModelProfiles()).LLM.ProviderConfigs["kimi"]
 		if got.SubscriptionAuth || got.BaseURL != config.KimiAPIKeyBaseURL || got.APIKey != "moonshot-key" || got.ProviderType != "openai" {
 			t.Errorf("api_key mode %q entry = %+v", mode, got)
 		}
 	}
 
-	cfg.LLM.Kimi.Auth.Mode = config.KimiAuthModeOAuth
-	cfg.LLM.Kimi.Models = []string{"k3"}
+	inst := cfg.LLM.Kimi["kimi"]
+	inst.Auth.Mode = config.KimiAuthModeOAuth
+	inst.Models = []string{"k3"}
+	cfg.LLM.Kimi["kimi"] = inst
 	got := ToBuilderConfig(cfg, config.PredefinedModelProfiles()).LLM.ProviderConfigs["kimi"]
 	if !got.SubscriptionAuth || got.BaseURL != providerauth.Kimi().APIBaseURL {
 		t.Errorf("oauth entry = %+v, want marker and pinned endpoint", got)
@@ -33,27 +43,56 @@ func TestToBuilderConfigKimiAuthModes(t *testing.T) {
 	}
 }
 
-func TestKimiLegacyCompatibleProviderPreissueCoexistence(t *testing.T) {
+// TestToBuilderConfig_KimiInstancesMixedModes is the multi-instance AC: an
+// api_key instance carries KimiAPIKeyBaseURL and no marker, an oauth
+// instance carries the regional coding endpoint and the marker, and both
+// coexist under their own names at the same time.
+func TestToBuilderConfig_KimiInstancesMixedModes(t *testing.T) {
+	cfg := subscriptionAuthFixture()
+	cfg.LLM.Kimi = map[string]config.KimiConfig{
+		"kimi-platform": {
+			APIKey: "moonshot-key", Models: []string{"kimi-k3"},
+			Auth: config.KimiAuthConfig{Mode: config.KimiAuthModeAPIKey},
+		},
+		"kimi-coding": {
+			APIKey: "sub-key", Models: []string{"k3"},
+			Auth: config.KimiAuthConfig{Mode: config.KimiAuthModeOAuth},
+		},
+	}
+
+	got := ToBuilderConfig(cfg, config.PredefinedModelProfiles()).LLM.ProviderConfigs
+
+	if entry := got["kimi-platform"]; entry.SubscriptionAuth || entry.BaseURL != config.KimiAPIKeyBaseURL || entry.APIKey != "moonshot-key" {
+		t.Errorf("api_key instance entry = %+v, want no marker and the platform endpoint", entry)
+	}
+	if entry := got["kimi-coding"]; !entry.SubscriptionAuth || entry.BaseURL != providerauth.Kimi().APIBaseURL {
+		t.Errorf("oauth instance entry = %+v, want the marker and the regional coding endpoint", entry)
+	}
+}
+
+// TestKimiTypedInstanceOwnsNameOverCompatible pins the upgraded
+// pre-issue-coexistence shape: a user who had a legacy compatible "kimi"
+// record before the typed section existed keeps that record in the YAML,
+// but the typed instance now owns the name — the compatible entry is
+// shadowed out of the enumeration, so exactly one kimi entry (the typed
+// one) reaches the builder.
+func TestKimiTypedInstanceOwnsNameOverCompatible(t *testing.T) {
 	tests := []struct {
-		name            string
-		openAI          bool
-		anthropic       bool
-		wantType        string
-		wantLegacyCount int
-		wantBaseURL     string
-		wantAPIKey      string
+		name      string
+		openAI    bool
+		anthropic bool
 	}{
-		{name: "openai", openAI: true, wantType: "openai", wantLegacyCount: 1, wantBaseURL: "https://openai.legacy.test/v1", wantAPIKey: "legacy-openai-key"},
-		{name: "anthropic", anthropic: true, wantType: "anthropic", wantLegacyCount: 1, wantBaseURL: "https://anthropic.legacy.test", wantAPIKey: "legacy-anthropic-key"},
-		{name: "both", openAI: true, anthropic: true, wantType: "openai", wantLegacyCount: 2, wantBaseURL: "https://anthropic.legacy.test", wantAPIKey: "legacy-anthropic-key"},
+		{name: "openai", openAI: true},
+		{name: "anthropic", anthropic: true},
+		{name: "both", openAI: true, anthropic: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := subscriptionAuthFixture()
-			cfg.LLM.Kimi = config.KimiConfig{
+			setKimiConfig(cfg, config.KimiConfig{
 				APIKey: "fixed-key", Models: []string{"fixed-model"},
 				Auth: config.KimiAuthConfig{Mode: config.KimiAuthModeOAuth},
-			}
+			})
 			cfg.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{}
 			cfg.LLM.AnthropicCompatible = map[string]config.AnthropicCompatibleConfig{}
 			if tt.openAI {
@@ -67,32 +106,44 @@ func TestKimiLegacyCompatibleProviderPreissueCoexistence(t *testing.T) {
 				}
 			}
 
-			var legacy []config.ProviderWithModels
+			// The compatible records stay persisted in their sections —
+			// shadowing hides them from the enumeration, not from the YAML.
+			if tt.openAI {
+				if _, ok := cfg.LLM.OpenAICompatible["kimi"]; !ok {
+					t.Fatal("openai_compatible kimi record vanished from its section")
+				}
+			}
+			if tt.anthropic {
+				if _, ok := cfg.LLM.AnthropicCompatible["kimi"]; !ok {
+					t.Fatal("anthropic_compatible kimi record vanished from its section")
+				}
+			}
+
+			var kimiEntries []config.ProviderWithModels
 			for _, provider := range cfg.LLM.GetAllProviderConfigs() {
-				if provider.Name == "kimi" {
-					legacy = append(legacy, provider)
+				if provider.Name != "kimi" {
+					continue
 				}
-				if provider.Name == "kimi" && len(provider.Models) == 1 && provider.Models[0] == "fixed-model" {
-					t.Errorf("fixed Kimi entry shadows a legacy-compatible config: %+v", provider)
+				kimiEntries = append(kimiEntries, provider)
+				if provider.APIKey == "legacy-openai-key" || provider.APIKey == "legacy-anthropic-key" ||
+					provider.BaseURL == "https://openai.legacy.test/v1" || provider.BaseURL == "https://anthropic.legacy.test" {
+					t.Errorf("shadowed compatible kimi record reached the enumeration: %+v", provider)
 				}
 			}
-			if len(legacy) != tt.wantLegacyCount {
-				t.Fatalf("legacy entries = %d, want %d: %+v", len(legacy), tt.wantLegacyCount, legacy)
+			if len(kimiEntries) != 1 {
+				t.Fatalf("kimi entries = %d, want exactly the typed instance: %+v", len(kimiEntries), kimiEntries)
 			}
-			if legacy[0].ProviderType != tt.wantType {
-				t.Errorf("first legacy provider type = %q, want %q", legacy[0].ProviderType, tt.wantType)
+			if kimiEntries[0].ProviderType != "openai" || kimiEntries[0].APIKey != "fixed-key" {
+				t.Errorf("typed kimi entry = %+v, want the typed instance's mapping", kimiEntries[0])
 			}
 
 			got := ToBuilderConfig(cfg, config.PredefinedModelProfiles()).LLM.ProviderConfigs["kimi"]
-			if got.ProviderType != tt.wantType || got.BaseURL != tt.wantBaseURL || got.APIKey != tt.wantAPIKey {
-				t.Errorf("adapter legacy entry = %+v", got)
-			}
-			if got.SubscriptionAuth {
-				t.Errorf("legacy entry was marked as fixed OAuth: %+v", got)
+			if !got.SubscriptionAuth || got.APIKey != "fixed-key" || got.BaseURL != providerauth.Kimi().APIBaseURL {
+				t.Errorf("adapter kimi entry = %+v, want the typed oauth instance mapping", got)
 			}
 			for _, model := range got.Models {
-				if model == "fixed-model" {
-					t.Errorf("fixed models overwrote legacy models: %+v", got.Models)
+				if model == "legacy-openai-model" || model == "legacy-anthropic-model" {
+					t.Errorf("shadowed compatible model leaked into the entry: %+v", got.Models)
 				}
 			}
 		})
@@ -109,10 +160,10 @@ func TestToBuilderConfigKimiRegions(t *testing.T) {
 	} {
 		t.Run(tc.region, func(t *testing.T) {
 			cfg := subscriptionAuthFixture()
-			cfg.LLM.Kimi = config.KimiConfig{
+			setKimiConfig(cfg, config.KimiConfig{
 				APIKey: "moonshot-key", Models: []string{"k3"},
 				Auth: config.KimiAuthConfig{Mode: config.KimiAuthModeOAuth, Region: tc.region},
-			}
+			})
 			got := ToBuilderConfig(cfg, config.PredefinedModelProfiles()).LLM.ProviderConfigs["kimi"]
 			if !got.SubscriptionAuth || got.BaseURL != tc.baseURL {
 				t.Errorf("OAuth region entry = %+v, want base URL %q", got, tc.baseURL)

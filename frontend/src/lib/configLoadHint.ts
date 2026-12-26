@@ -67,10 +67,23 @@ export function compositeDefaultModelHint(
     }
     const suggestions: string[] = []
     if (llm) {
+      // Every section is a name→instance map; enumerate in the backend's
+      // allProviderEntries order (typed families first, then the compatible
+      // maps) so a name carried by several sections suggests the effective
+      // (typed) one first.
       const candidates: Array<{ name: string; models?: string[] }> = [
-        { name: 'anthropic', models: llm.anthropic?.models },
-        { name: 'chatgpt', models: llm.chatgpt?.models },
-        { name: 'kimi', models: llm.kimi?.models },
+        ...Object.entries(llm.anthropic ?? {}).map(([name, p]) => ({
+          name,
+          models: p?.models,
+        })),
+        ...Object.entries(llm.chatgpt ?? {}).map(([name, p]) => ({
+          name,
+          models: p?.models,
+        })),
+        ...Object.entries(llm.kimi ?? {}).map(([name, p]) => ({
+          name,
+          models: p?.models,
+        })),
         ...Object.entries(llm.openai_compatible ?? {}).map(([name, p]) => ({
           name,
           models: p?.models,
@@ -81,10 +94,12 @@ export function compositeDefaultModelHint(
         })),
       ]
       // A provider name can collide across the candidate sources (e.g. an
-      // openai_compatible entry keyed "anthropic" shadows the built-in
-      // "anthropic" section above) and would emit an identical suggestion
-      // twice — a duplicate banner line and a duplicate React key. First
-      // source wins; track emitted names in a Set.
+      // openai_compatible entry keyed "anthropic" under a typed
+      // "anthropic" instance — the typed-first enumeration above suggests
+      // the effective record and the compatible shadow would emit an
+      // identical suggestion twice: a duplicate banner line and a
+      // duplicate React key). First source wins; track emitted names in a
+      // Set.
       const seenNames = new Set<string>()
       for (const candidate of candidates) {
         if (seenNames.has(candidate.name)) {

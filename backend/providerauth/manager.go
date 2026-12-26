@@ -106,6 +106,12 @@ type TokenManager struct {
 	refreshErr     error
 	refreshErrSeq  uint64
 	refreshSeq     uint64
+
+	// commitGuard, when armed, is consulted under mu immediately before a
+	// sign-in's keychain commit; a non-nil error refuses the commit (nothing
+	// written, nothing to roll back). The subscription-auth host re-arms it
+	// at every sign-in start — see SetCommitGuard.
+	commitGuard func() error
 }
 
 // Compile-time assertion that TokenManager satisfies fl1nt/llm's TokenSource.
@@ -157,28 +163,69 @@ func NewTokenManager(cfg ManagerConfig) (*TokenManager, error) {
 	return m, nil
 }
 
+// secretKey resolves the profile's SecretStore key, failing closed on an
+// instance name that violates the provider-instance name contract
+// (Profile.secretKey). Every store access goes through it, so a contract
+// violation surfaces as the operation's error, never as an unvalidated key.
+func (m *TokenManager) secretKey() (string, error) {
+	return m.profile.secretKey()
+}
+
 // load restores persisted credentials. The secret is refresh-token-only
 // (persistedAuth), so a restored manager refreshes on its first Token call.
 // A FAILING store is a construction error (every later operation would fail
 // the same way); an UNUSABLE record only starts the manager signed out with
 // loadWarning set — recoverable in-app.
 func (m *TokenManager) load() error {
+	if err := m.migrateLegacySecretKey(); err != nil {
+		return err
+	}
 	if m.profile.Region != "" {
-		rejectedRegion, rejected, err := readRegionRejection(m.agentDir)
+		rejectedRegion, rejected, err := m.readRegionRejection()
 		if err != nil {
-			return err
+			if !errors.Is(err, errRegionRejectionCorrupt) {
+				return err
+			}
+			// The advisory marker exists but cannot be used (truncated or
+			// region-less — a crash mid-write leaves exactly such a file,
+			// the marker is written non-atomically). Failing construction
+			// would brick every auth RPC behind a hand-delete of the file,
+			// so per the load doctrine an UNUSABLE record degrades
+			// recoverably. Fail closed: treat the marker as rejected — sign
+			// out and clear the stored credential, completing the
+			// interrupted rejection, with the corruption named in the
+			// warning.
+			m.loadWarning = fmt.Sprintf(
+				"providerauth: stored %s region-rejection marker is corrupt (%v); sign in again to replace the credentials",
+				m.profile.ProviderID, err)
+			key, kerr := m.secretKey()
+			if kerr != nil {
+				return kerr
+			}
+			if derr := m.store.Delete(key); derr != nil && !errors.Is(derr, ErrSecretNotFound) {
+				return fmt.Errorf("providerauth: clearing credentials behind a corrupt region-rejection marker: %w", derr)
+			}
+			return nil
 		}
 		if rejected {
 			m.loadWarning = fmt.Sprintf(
 				"providerauth: stored %s credentials from region %q were rejected; sign in again to replace them",
 				m.profile.ProviderID, rejectedRegion)
-			if err := m.store.Delete(m.profile.secretKey()); err != nil && !errors.Is(err, ErrSecretNotFound) {
+			key, kerr := m.secretKey()
+			if kerr != nil {
+				return kerr
+			}
+			if err := m.store.Delete(key); err != nil && !errors.Is(err, ErrSecretNotFound) {
 				return fmt.Errorf("providerauth: clearing region-rejected credentials: %w", err)
 			}
 			return nil
 		}
 	}
-	raw, err := m.store.Get(m.profile.secretKey())
+	key, kerr := m.secretKey()
+	if kerr != nil {
+		return kerr
+	}
+	raw, err := m.store.Get(key)
 	if errors.Is(err, ErrSecretNotFound) {
 		return nil
 	}
@@ -211,6 +258,93 @@ func (m *TokenManager) load() error {
 	return nil
 }
 
+// migrateLegacySecretKey moves the pre-instances keychain record
+// ("providerauth:<provider>") into this manager's instance-scoped key the
+// first time the scoped key is empty. Only the provider's default instance
+// ("chatgpt"/"kimi") is the legacy record's heir — any other instance
+// starts from a clean slate instead of inheriting another instance's
+// credential. A failed cleanup after a successful copy fails the restore:
+// the stale copy must not linger with a live refresh token inside it, and
+// the next restore retries the delete.
+func (m *TokenManager) migrateLegacySecretKey() error {
+	if !m.profile.legacyInstance() {
+		return nil
+	}
+	scoped, err := m.profile.secretKey()
+	if err != nil {
+		return err
+	}
+	legacy := m.profile.legacySecretKey()
+	if _, err := m.store.Get(scoped); err != nil {
+		if !errors.Is(err, ErrSecretNotFound) {
+			return err
+		}
+	} else {
+		// The scoped record exists (already migrated, or a fresh sign-in
+		// landed first): a leftover legacy copy is stale — best-effort
+		// cleanup, never a restore failure.
+		if derr := m.store.Delete(legacy); derr != nil && !errors.Is(derr, ErrSecretNotFound) {
+			m.logger.Warn("providerauth: stale legacy keychain record could not be removed",
+				"key", legacy, "error", derr)
+		}
+		return nil
+	}
+	raw, err := m.store.Get(legacy)
+	if errors.Is(err, ErrSecretNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := m.store.Set(scoped, raw); err != nil {
+		return err
+	}
+	if err := m.store.Delete(legacy); err != nil && !errors.Is(err, ErrSecretNotFound) {
+		return fmt.Errorf("providerauth: removing the legacy keychain record after the migration copy: %w", err)
+	}
+	m.logger.Info("providerauth: legacy keychain record migrated to the instance-scoped key",
+		"from", legacy, "to", scoped)
+	return nil
+}
+
+// readRegionRejection reads this instance's durable rejection marker. The
+// provider's default instance ("kimi") also honors the pre-instances shared
+// marker — the one such record a pre-upgrade build could have written — and
+// removes it once consumed so the legacy artifact never re-fires. A corrupt
+// shared marker is removed too (best effort, logged): load() turns it into
+// a fail-closed sign-out, but unlike the scoped path nothing else ever
+// deletes the shared file — persist and SignOut clear only this instance's
+// own marker — so a leftover corrupt copy would sign the default instance
+// out again on every restart and no re-sign-in could ever stick.
+func (m *TokenManager) readRegionRejection() (region string, rejected bool, err error) {
+	region, rejected, err = readRegionRejection(m.agentDir, m.profile.Instance)
+	if err != nil || rejected || !m.profile.legacyInstance() {
+		return region, rejected, err
+	}
+	region, rejected, err = readRegionRejection(m.agentDir, "")
+	if err != nil {
+		if !errors.Is(err, errRegionRejectionCorrupt) {
+			return "", false, err
+		}
+		// Remove the poison before load() completes the interrupted
+		// rejection behind it; a failed removal is logged, not fatal — the
+		// sign-out below still proceeds, and the next restore retries the
+		// removal.
+		if cerr := clearRegionRejection(m.agentDir, ""); cerr != nil {
+			m.logger.Warn("providerauth: corrupt legacy region-rejection marker could not be removed",
+				"error", cerr)
+		}
+		return "", false, err
+	}
+	if !rejected {
+		return "", false, nil
+	}
+	if cerr := clearRegionRejection(m.agentDir, ""); cerr != nil {
+		return "", false, cerr
+	}
+	return region, true, nil
+}
+
 func (m *TokenManager) credentialRegionMatches(persistedRegion string) bool {
 	if m.profile.Region == "" {
 		return true
@@ -225,13 +359,17 @@ func (m *TokenManager) rejectCredentialRegion(persistedRegion string) error {
 	if persistedRegion == "" {
 		persistedRegion = KimiRegionGlobal
 	}
-	if err := writeRegionRejection(m.agentDir, persistedRegion); err != nil {
+	if err := writeRegionRejection(m.agentDir, m.profile.Instance, persistedRegion); err != nil {
 		return err
 	}
 	m.loadWarning = fmt.Sprintf(
 		"providerauth: stored %s credentials belong to region %q, but region %q is selected; sign in again to authorize the selected region",
 		m.profile.ProviderID, persistedRegion, m.profile.Region)
-	if err := m.store.Delete(m.profile.secretKey()); err != nil && !errors.Is(err, ErrSecretNotFound) {
+	key, kerr := m.secretKey()
+	if kerr != nil {
+		return kerr
+	}
+	if err := m.store.Delete(key); err != nil && !errors.Is(err, ErrSecretNotFound) {
 		return fmt.Errorf("providerauth: clearing mismatched regional credentials: %w", err)
 	}
 	return nil
@@ -356,6 +494,25 @@ func (m *TokenManager) Token(ctx context.Context) (llm.BearerToken, error) {
 	}
 }
 
+// SetCommitGuard arms the per-sign-in commit guard: SignIn consults it under
+// the state lock immediately before the keychain commit and refuses the
+// commit on a non-nil error — nothing is written, nothing to roll back. The
+// subscription-auth host re-arms it at every sign-in start with a closure
+// pinning that flow's ownership (its flow epoch, the registry entry and the
+// live config membership), so a flow that outlives its ownership window —
+// cancelled with a join whose bounded wait expired, its instance re-signed-
+// out or dropped — cannot land its keychain write even if it reaches the
+// commit point; the host's terminal dispatch already suppresses such a
+// flow's event, and this suppresses the persist the event would have
+// reported. A nil guard (never armed) commits unconditionally. Re-arming
+// cannot race an in-flight SignIn: the host refuses a new start while one
+// is in flight, and SignIn consults the guard only inside its own run.
+func (m *TokenManager) SetCommitGuard(guard func() error) {
+	m.mu.Lock()
+	m.commitGuard = guard
+	m.mu.Unlock()
+}
+
 // SignIn runs the browser OAuth flow and persists the minimal secret
 // (persistedAuth). The flow runs WITHOUT the manager lock — Token callers
 // keep getting answers during the interactive sign-in — and the store write
@@ -389,6 +546,12 @@ func (m *TokenManager) SignIn(ctx context.Context, opener BrowserOpener) (*SignI
 	}
 
 	m.mu.Lock()
+	if m.commitGuard != nil {
+		if err := m.commitGuard(); err != nil {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("providerauth: the sign-in was superseded before its credentials could be persisted: %w", err)
+		}
+	}
 	prevTokens, prevIdentity := m.tokens, m.identity
 	prevWarning := m.loadWarning
 	m.tokens = result.Tokens
@@ -438,8 +601,12 @@ func (m *TokenManager) SignIn(ctx context.Context, opener BrowserOpener) (*SignI
 // rollbackStoreLocked re-persists (or deletes) the record to match the
 // already-restored in-memory credentials. Caller holds m.mu.
 func (m *TokenManager) rollbackStoreLocked() error {
+	key, err := m.secretKey()
+	if err != nil {
+		return err
+	}
 	if m.tokens == nil {
-		err := m.store.Delete(m.profile.secretKey())
+		err := m.store.Delete(key)
 		if errors.Is(err, ErrSecretNotFound) {
 			return nil
 		}
@@ -464,21 +631,30 @@ func (m *TokenManager) SignOut() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.generation++
-	err := m.store.Delete(m.profile.secretKey())
+	key, kerr := m.secretKey()
+	if kerr != nil {
+		return kerr
+	}
+	err := m.store.Delete(key)
 	if err != nil && !errors.Is(err, ErrSecretNotFound) {
 		// The delete failed: the record — and the load warning describing
 		// it — must survive; the manager stays signed in.
 		return err
 	}
-	if m.profile.Region != "" {
-		if err := clearRegionRejection(m.agentDir); err != nil {
-			return err
-		}
-	}
-	// The record is gone (or never existed): its warning is obsolete.
+	// The record is gone (or never existed): the manager is signed out from
+	// this point. The in-memory state clears BEFORE the marker cleanup so a
+	// failed cleanup cannot leave a signed-in manager whose next refresh
+	// would resurrect the deleted keychain record via a re-persist — the
+	// only residue is the marker file itself, finished by a retried
+	// sign-out or the next sign-in.
 	m.loadWarning = ""
 	m.tokens = nil
 	m.identity = nil
+	if m.profile.Region != "" {
+		if err := clearRegionRejection(m.agentDir, m.profile.Instance); err != nil {
+			return err
+		}
+	}
 	m.logger.Info("provider sign-out complete", "provider", m.profile.ProviderID)
 	return nil
 }
@@ -702,9 +878,13 @@ func (m *TokenManager) persistLocked() error {
 		return fmt.Errorf("providerauth: encoding %s credentials: %w", m.profile.ProviderID, err)
 	}
 	if m.profile.Region != "" {
-		if err := clearRegionRejection(m.agentDir); err != nil {
+		if err := clearRegionRejection(m.agentDir, m.profile.Instance); err != nil {
 			return err
 		}
 	}
-	return m.store.Set(m.profile.secretKey(), string(data))
+	key, err := m.secretKey()
+	if err != nil {
+		return err
+	}
+	return m.store.Set(key, string(data))
 }

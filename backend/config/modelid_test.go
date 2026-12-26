@@ -61,7 +61,7 @@ func TestResolveDefaultModelProvider_Composite(t *testing.T) {
 func TestResolveDefaultModelProvider_CompositeUnknownProvider(t *testing.T) {
 	cfg := LLMConfig{
 		DefaultModel: "ghost/gpt-4",
-		Anthropic:    AnthropicConfig{Models: []string{"gpt-4"}},
+		Anthropic:    map[string]AnthropicConfig{"anthropic": {Models: []string{"gpt-4"}}},
 	}
 	if _, _, err := cfg.ResolveDefaultModelProvider(); err == nil {
 		t.Error("expected error for composite default_model with unknown provider")
@@ -74,7 +74,7 @@ func TestResolveDefaultModelProvider_CompositeUnknownProvider(t *testing.T) {
 func TestResolveDefaultModelProvider_BareRejected(t *testing.T) {
 	cfg := LLMConfig{
 		DefaultModel: "claude-3-haiku",
-		Anthropic:    AnthropicConfig{APIKey: "k", Models: []string{"claude-3-haiku"}},
+		Anthropic:    map[string]AnthropicConfig{"anthropic": {APIKey: "k", Models: []string{"claude-3-haiku"}}},
 	}
 	_, _, err := cfg.ResolveDefaultModelProvider()
 	if err == nil {

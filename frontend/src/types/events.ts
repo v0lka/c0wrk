@@ -1190,6 +1190,10 @@ export interface SubscriptionAuthEventData {
     | 'success' // The provider accepted and persisted fresh credentials.
     | 'error' // The sign-in failed with an actionable error.
     | 'cancelled' // Cancellation, sign-out or region change invalidated the flow.
+  /** The typed instance (the config llm.chatgpt / llm.kimi map key) whose
+   *  flow transitioned. Per-instance consumers filter on it; absent on
+   *  payloads from builds before multi-instance support. */
+  readonly instance?: string
   readonly auth_url?: string
   readonly email?: string
   /** ChatGPT account identity; absent for providers without one. */
@@ -1200,6 +1204,17 @@ export interface SubscriptionAuthEventData {
 
 export type ChatGPTAuthEventData = SubscriptionAuthEventData
 export type KimiAuthEventData = SubscriptionAuthEventData
+
+/** True when `data` targets `instance`. The event names its instance
+ *  explicitly, so a signed-in transition of one instance must not flip
+ *  another instance's Settings panel; a payload without the field (an
+ *  older build) stays matched by every consumer. */
+export function subscriptionAuthEventTargets(
+  data: SubscriptionAuthEventData,
+  instance: string,
+): boolean {
+  return data.instance === undefined || data.instance === instance
+}
 
 export interface GlobalEventMap {
   readonly 'startup_error': { readonly message: string; readonly error: string; readonly error_code?: string }
@@ -2357,7 +2372,7 @@ const SUBSCRIPTION_AUTH_EVENT_STATES: ReadonlySet<string> = new Set([
 export function isSubscriptionAuthEventData(d: unknown): d is SubscriptionAuthEventData {
   if (!isObj(d)) return false
   if (typeof d.state !== 'string' || !SUBSCRIPTION_AUTH_EVENT_STATES.has(d.state)) return false
-  for (const key of ['auth_url', 'email', 'account_id', 'expires_at', 'error'] as const) {
+  for (const key of ['auth_url', 'email', 'account_id', 'expires_at', 'error', 'instance'] as const) {
     if (key in d && d[key] !== undefined && typeof d[key] !== 'string') return false
   }
   return true

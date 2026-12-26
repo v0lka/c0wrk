@@ -175,6 +175,11 @@ export function SettingsModal() {
   const matchesAny = useCallback((ids: readonly string[]) => ids.some(matchesUnit), [matchesUnit])
   const noSettingsMatch = query.trim() !== '' && matchedTabList.length === 0
 
+  // The LLM tab's last save rejection (surfaced by LLMSettings): the draft
+  // diverges from the persisted config while it is set. Declared before the
+  // open-transition effect below, which arms the warn gate from it.
+  const [llmSaveError, setLlmSaveError] = useState<string | null>(null)
+
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       refreshBanner()
@@ -184,13 +189,28 @@ export function SettingsModal() {
       // remounts on open and its loadConfig reports the effective default via
       // onDefaultModelChange, repopulating this before the user can act.
       setCurrentDefaultModel('')
+      setCloseBlockCause('no-default')
+      // The seen/consumed counters reset with the session, EXCEPT when a
+      // save failure carried over from the previous session (reported after
+      // close by the unmount flush and kept for visibility): it must WARN
+      // on the fresh session's first close instead of falling through the
+      // stale-error arm straight into the discard branch — a silent discard
+      // there would cancel a legitimate pending edit of THIS session.
+      saveFailConsumedRef.current = 0
+      saveFailSeenRef.current = llmSaveError ? 1 : 0
+      // The gate arms' discard flag re-arms with the session too: a fresh
+      // open always warns on its first blocked close.
+      gateDiscardArmedRef.current = false
+      // The LLM tab's load state resets with it: a fresh open re-derives it
+      // from the remounted LLMSettings' load.
+      setLlmLoadState('pending')
     } else if (!open && prevOpenRef.current) {
       // A fresh open must start from an empty search box, so the query dies
       // with the dialog rather than surviving into the next open.
       setQuery('')
     }
     prevOpenRef.current = open
-  }, [open, refreshBanner])
+  }, [open, refreshBanner, llmSaveError])
 
   // While a query narrows the nav, a filtered-out active tab moves to the
   // first tab the query still reaches; a query reaching nothing leaves the
@@ -201,12 +221,22 @@ export function SettingsModal() {
     if (firstMatched !== undefined) setActiveTab(firstMatched)
   }, [matchedTabList, activeTab, setActiveTab])
 
+  const [llmLoadState, setLlmLoadState] = useState<'pending' | 'loaded' | 'failed'>('pending')
+  // Which blocking arm tripped the close guard — the banner must not claim
+  // "not configured" when a default exists and the change is merely held.
+  const [closeBlockCause, setCloseBlockCause] = useState<'no-default' | 'held-change' | 'save-failed'>('no-default')
+
   const handleDefaultModelChange = useCallback((model: string) => {
     setCurrentDefaultModel(model)
-    if (model) {
+    if (model && closeBlockCause !== 'save-failed') {
       setCloseBlocked(false)
+      // The remedy (a valid default) unlocked the close: disarm the gate
+      // arms' discard flag too — a stale armed flag would let the FIRST
+      // close of a LATER held-change episode silently discard instead of
+      // warning first.
+      gateDiscardArmedRef.current = false
     }
-  }, [])
+  }, [closeBlockCause])
 
   const handleSettingsSaved = useCallback(() => {
     refreshBanner()
@@ -223,9 +253,69 @@ export function SettingsModal() {
     }
   }, [currentDefaultModel, refreshBanner])
 
+  // How many save rejections the host has seen vs how many the warn-once
+  // gate has consumed: a new rejection (seen > consumed) re-arms the warning
+  // even without an intervening successful save, and identical-text
+  // rejections still get their own cycle (keyed on count, not message).
+  // llmSaveError persists across dialog sessions (cleared only by a
+  // successful save or an explicit discard) so a failure reported after
+  // close is visible on the next open.
+  const saveFailSeenRef = useRef(0)
+  const saveFailConsumedRef = useRef(0)
+  // The held-change/no-default arms mirror the save-failed arm's warn-once
+  // contract: the first close explains and blocks, the second is the
+  // explicit discard. Without it, an arm whose remedy is unsatisfiable (no
+  // enabled model left to pick) would trap the app behind a modal veto.
+  const gateDiscardArmedRef = useRef(false)
+  const saveControlsRef = useRef<{ beginDiscard: () => void } | null>(null)
+  const handleSaveControls = useCallback((controls: { beginDiscard: () => void } | null) => {
+    saveControlsRef.current = controls
+  }, [])
+  const handleSaveErrorReport = useCallback((message: string | null) => {
+    setLlmSaveError(message)
+    if (message !== null) saveFailSeenRef.current += 1
+  }, [])
+
   const handleOpenChange = useCallback(async (isOpen: boolean) => {
     if (!isOpen) {
-      // Fast path: if local UI state already has a model, allow close immediately.
+      // The LLM tab failed to load its config: the draft default is UNKNOWN,
+      // not empty — the held-change block below cannot distinguish them, so
+      // fail open (mirroring the probe-error fail-open below) and keep the
+      // failure state's "reopen the settings dialog to retry" instruction
+      // followable.
+      if (llmLoadState === 'failed') {
+        setCloseBlocked(false)
+        closeSettings()
+        return
+      }
+      // A surfaced save rejection means the draft diverges from the
+      // persisted config: warn once per distinct rejection (the host's
+      // save-failed banner above shows the standing error), then let the
+      // next close act as the explicit discard (which arms the sync
+      // discard handle).
+      if (llmSaveError) {
+        if (saveFailConsumedRef.current < saveFailSeenRef.current) {
+          saveFailConsumedRef.current = saveFailSeenRef.current
+          setCloseBlockCause('save-failed')
+          setCloseBlocked(true)
+          setActiveTab('llm')
+          setQuery('')
+          return
+        }
+        setCloseBlockCause('save-failed')
+        // The explicit discard arms the sync discard handle in the same
+        // commit (cancels the retained retry snapshot AND disables all
+        // later queue/flush attempts, so the dialog's exit-animation window
+        // cannot re-persist the discarded change) and clears the persistent
+        // error banner.
+        saveControlsRef.current?.beginDiscard()
+        setLlmSaveError(null)
+        setCloseBlocked(false)
+        closeSettings()
+        return
+      }
+      // Fast path: the draft default is non-empty — allow close immediately.
+      // An empty draft default takes the guarded path below.
       if (currentDefaultModel) {
         setCloseBlocked(false)
         closeSettings()
@@ -237,7 +327,29 @@ export function SettingsModal() {
       setCheckingClose(true)
       try {
         const hasDefault = await hasDefaultModel()
-        if (!hasDefault) {
+        // Block when no persisted default exists, or when the LLM tab HAS
+        // loaded and its draft reports no default — the latter means the
+        // dialog holds an unpersisted deletion/toggle that closing would
+        // silently discard. A pending load (the LLM tab never visited) keeps
+        // the pre-existing probe verdict: the draft is unknown, not held.
+        if (!hasDefault || (llmLoadState === 'loaded' && !currentDefaultModel)) {
+          // An honest banner per arm: nothing configured anywhere vs a held
+          // unsaved change the close would discard. The second close is the
+          // explicit discard — both arms are safe to discard (a held change
+          // can never persist without a valid default: the backend rejects
+          // it; the no-default arm means nothing is configured anywhere) —
+          // otherwise an unsatisfiable remedy would trap the app behind the
+          // modal veto.
+          const cause = hasDefault && llmLoadState === 'loaded' && !currentDefaultModel ? 'held-change' : 'no-default'
+          if (gateDiscardArmedRef.current) {
+            gateDiscardArmedRef.current = false
+            setCloseBlockCause(cause)
+            setCloseBlocked(false)
+            closeSettings()
+            return
+          }
+          gateDiscardArmedRef.current = true
+          setCloseBlockCause(cause)
           setCloseBlocked(true)
           setActiveTab('llm')
           // The forced tab must land on a visible nav entry: a live query
@@ -246,6 +358,7 @@ export function SettingsModal() {
           setQuery('')
           return
         }
+        gateDiscardArmedRef.current = false
       } catch {
         // If config is unavailable, allow close.
       } finally {
@@ -255,7 +368,7 @@ export function SettingsModal() {
       setCloseBlocked(false)
       closeSettings()
     }
-  }, [closeSettings, currentDefaultModel, setActiveTab])
+  }, [closeSettings, currentDefaultModel, llmLoadState, llmSaveError, setActiveTab])
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -287,7 +400,26 @@ export function SettingsModal() {
         {closeBlocked && (
           <div className="flex items-start gap-2 rounded-md bg-destructive/10 border border-destructive/20 p-3 text-sm">
             <AlertTriangle className="h-4 w-4 text-destructive flex-shrink-0 mt-0.5" />
-            <span className="text-destructive font-medium">Default model is not configured.</span>
+            <span className="text-destructive font-medium">
+              {closeBlockCause === 'held-change'
+                ? 'The default model is unset or no longer valid — pick an enabled model, or click Close again to discard unsaved changes.'
+                : closeBlockCause === 'save-failed'
+                  ? 'The LLM configuration could not be saved — review the error above, or click Close again to discard unsaved changes.'
+                  : 'Default model is not configured. Configure a provider and pick a model, or click Close again to skip onboarding.'}
+            </span>
+          </div>
+        )}
+
+        {/* A save rejection's standing surface: reported while the dialog is
+            closed (unmount flush) it persists here across sessions, and it
+            stays visible during a save-failed close block — the warn banner
+            says "review the error above", so the message must be on screen
+            in the blocked state too. Cleared only by a successful save or
+            the explicit discard. */}
+        {llmSaveError && (
+          <div className="flex items-start gap-2 rounded-md bg-destructive/10 border border-destructive/20 p-3 text-sm">
+            <AlertTriangle className="h-4 w-4 text-destructive flex-shrink-0 mt-0.5" />
+            <span className="text-destructive">Saving the LLM configuration failed: {llmSaveError}</span>
           </div>
         )}
 
@@ -475,7 +607,7 @@ export function SettingsModal() {
                 </TabsContent>
 
                 <TabsContent value="llm" className={TAB_CONTENT_CLASS}>
-                  <LLMSettings onSettingsSaved={handleSettingsSaved} onDefaultModelChange={handleDefaultModelChange} />
+                  <LLMSettings onSettingsSaved={handleSettingsSaved} onDefaultModelChange={handleDefaultModelChange} onLLMLoadStateChange={setLlmLoadState} onSaveErrorChange={handleSaveErrorReport} onSaveControls={handleSaveControls} />
                 </TabsContent>
 
                 <TabsContent value="model-profiles" className={TAB_CONTENT_CLASS}>

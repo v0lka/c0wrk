@@ -72,3 +72,7 @@ The `chatgpt` provider gains a second authentication mode — `llm.chatgpt.auth.
 - **Verify the ID token signature locally (JWKS fetch + validation).** Rejected: the ID token arrives directly from the token endpoint over TLS — verifying the issuer's signature on a value obtained from the issuer proves nothing further, and the JWKS fetch adds a moving part and a failure mode for zero trust gain.
 - **Full incremental streaming into the host pipeline.** Deferred: it changes the `Provider`/caller contract across sp4rk and c0wrk (and is the ADR-071 D13′ prerequisite). Buffered streaming delivers the subscription endpoint today without touching that contract; real delta delivery is a separate feature if it is ever wanted.
 - **A dedicated provider type for the Codex backend.** Rejected: the endpoint is OpenAI Responses-shaped; a marked existing `openai`-type entry with a token source and a pinned base URL reuses the whole existing path (protocol dispatch, model registry, budget wiring) instead of forking it.
+
+## Historical Note
+
+2026-12-22 — [ADR-171](171-typed-named-provider-instances.md) turned `llm.chatgpt` into a map of named instances: the config keys named above are now per-instance (`llm.chatgpt.<instance>.api_key`, `llm.chatgpt.<instance>.auth.mode`), the pre-map singleton record migrates to the instance named `chatgpt`, and the keychain record moved from the bare `providerauth:chatgpt` key to the per-instance `providerauth:chatgpt:<instance>`.
