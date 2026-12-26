@@ -5,7 +5,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -86,6 +89,221 @@ func TestConfigToGatewayConfig_EmptyServersMap(t *testing.T) {
 	gw := configToGatewayConfig(&BuilderConfig{})
 	if len(gw.Servers) != 0 {
 		t.Errorf("gateway servers = %v, want empty for an empty builder config", gw.Servers)
+	}
+}
+
+// TestComposeStdioPATH pins the pure PATH composition behind
+// mcp.path_extensions: no extensions yields "" (the caller then leaves Env
+// untouched), entries keep their order and join with the platform separator,
+// and an empty base never leaves a trailing separator (which POSIX reads as
+// the current directory).
+func TestComposeStdioPATH(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	cases := []struct {
+		name       string
+		extensions []string
+		base       string
+		want       string
+	}{
+		{"nil extensions", nil, "/usr/bin", ""},
+		{"empty extensions", []string{}, "/usr/bin", ""},
+		{"nil extensions, empty base", nil, "", ""},
+		{"single", []string{"/opt/node/bin"}, "/usr/bin", "/opt/node/bin" + sep + "/usr/bin"},
+		{"multiple keep order", []string{"/a", "/b"}, "/usr/bin", "/a" + sep + "/b" + sep + "/usr/bin"},
+		{"empty base, no trailing separator", []string{"/a", "/b"}, "", "/a" + sep + "/b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := composeStdioPATH(tc.extensions, tc.base); got != tc.want {
+				t.Errorf("composeStdioPATH(%q, %q) = %q, want %q", tc.extensions, tc.base, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestConfigToGatewayConfig_PathExtensions pins the mcp.path_extensions
+// projection: every stdio entry — explicit transport or the empty default —
+// gets the extensions prepended in order before the inherited PATH; a
+// per-server Env.PATH replaces the process PATH as the base (an explicitly
+// empty one confines the server to the extensions); the source Env map is
+// never mutated; an HTTP entry is untouched; the command is forwarded
+// verbatim — fl1nt's stdio factory resolves a bare name against the
+// composed child PATH at dial time, so a config-time rewrite would only
+// freeze an earlier environment; and with no extensions the Env map is
+// passed through as the very same map.
+func TestConfigToGatewayConfig_PathExtensions(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	// The inherited base is passed through verbatim — composeStdioPATH never
+	// re-joins the base's own components — so the process PATH the test
+	// installs must be spelled with the platform separator too (';' on
+	// Windows, where a ':'-joined base would survive verbatim and never
+	// match the expectation built with sep).
+	t.Setenv("PATH", "/usr/bin"+sep+"/bin")
+	ext := []string{"/ext/first", "/ext/second"}
+	wantInherited := strings.Join([]string{"/ext/first", "/ext/second", "/usr/bin", "/bin"}, sep)
+
+	perServerEnv := map[string]string{"FOO": "bar", "PATH": "/custom/bin"}
+	httpEnv := map[string]string{"PATH": "/keep/bin"}
+	cfg := &BuilderConfig{
+		MCP: BuilderMCPConfig{
+			PathExtensions: ext,
+			Servers: map[string]BuilderMCPServer{
+				"explicit-stdio":  {Transport: "stdio", Command: "a"},
+				"default-stdio":   {Command: "b"},
+				"per-server-path": {Transport: "stdio", Command: "c", Env: perServerEnv},
+				"empty-path":      {Transport: "stdio", Command: "d", Env: map[string]string{"PATH": ""}},
+				"path-bearing":    {Transport: "stdio", Command: "/opt/bin/tool"},
+				"http":            {Transport: "http", URL: "https://example.com/mcp", Env: httpEnv},
+			},
+		},
+	}
+
+	gw := configToGatewayConfig(cfg)
+
+	for _, name := range []string{"explicit-stdio", "default-stdio"} {
+		if got := gw.Servers[name].Env["PATH"]; got != wantInherited {
+			t.Errorf("%s: PATH = %q, want %q (extensions prepended before the inherited PATH)", name, got, wantInherited)
+		}
+	}
+
+	// A per-server PATH is the base instead of the process PATH; the other
+	// variables survive the clone.
+	perServer := gw.Servers["per-server-path"]
+	if want := "/ext/first" + sep + "/ext/second" + sep + "/custom/bin"; perServer.Env["PATH"] != want {
+		t.Errorf("per-server-path: PATH = %q, want %q (per-server PATH as the base)", perServer.Env["PATH"], want)
+	}
+	if perServer.Env["FOO"] != "bar" {
+		t.Errorf("per-server-path: FOO = %q, want %q preserved", perServer.Env["FOO"], "bar")
+	}
+
+	// An explicitly empty per-server PATH is honored as the base: extensions
+	// only, nothing inherited.
+	if want := "/ext/first" + sep + "/ext/second"; gw.Servers["empty-path"].Env["PATH"] != want {
+		t.Errorf("empty-path: PATH = %q, want %q (explicit empty PATH confines the server)", gw.Servers["empty-path"].Env["PATH"], want)
+	}
+
+	// The operator's Env map is never mutated.
+	if perServerEnv["PATH"] != "/custom/bin" {
+		t.Errorf("source srv.Env[PATH] mutated: %q, want %q", perServerEnv["PATH"], "/custom/bin")
+	}
+
+	// The command is forwarded verbatim — bare or path-bearing: fl1nt's
+	// stdio command factory resolves a bare name against the child's own
+	// PATH at dial time (fl1nt tools/mcp/stdio_path.go), and a config-time
+	// rewrite would freeze the app's launch environment into the entry,
+	// so the projection must never touch the command. fl1nt's suite owns
+	// the spawn proof itself.
+	for name, want := range map[string]string{
+		"explicit-stdio":  "a",
+		"default-stdio":   "b",
+		"per-server-path": "c",
+		"empty-path":      "d",
+		"path-bearing":    "/opt/bin/tool",
+	} {
+		if got := gw.Servers[name].Command; got != want {
+			t.Errorf("%s: Command = %q, want %q verbatim (dial-time resolution belongs to fl1nt)", name, got, want)
+		}
+	}
+
+	// An HTTP entry has no process environment: its Env is the same map,
+	// untouched.
+	httpEntry := gw.Servers["http"]
+	if httpEntry.Env["PATH"] != "/keep/bin" {
+		t.Errorf("http: PATH = %q, want %q untouched", httpEntry.Env["PATH"], "/keep/bin")
+	}
+	if reflect.ValueOf(httpEntry.Env).Pointer() != reflect.ValueOf(httpEnv).Pointer() {
+		t.Error("http: Env must be passed through as the same map, not cloned")
+	}
+
+	// Zero regression: with no extensions the stdio Env is the very same map
+	// and no PATH is injected.
+	plainEnv := map[string]string{"FOO": "bar"}
+	plain := configToGatewayConfig(&BuilderConfig{MCP: BuilderMCPConfig{
+		Servers: map[string]BuilderMCPServer{"plain": {Transport: "stdio", Command: "a", Env: plainEnv}},
+	}})
+	if _, ok := plain.Servers["plain"].Env["PATH"]; ok {
+		t.Error("no extensions must not inject PATH")
+	}
+	if reflect.ValueOf(plain.Servers["plain"].Env).Pointer() != reflect.ValueOf(plainEnv).Pointer() {
+		t.Error("no extensions must pass srv.Env through as the same map")
+	}
+
+	// A nil Env with extensions yields a non-nil map carrying only PATH.
+	nilEnv := configToGatewayConfig(&BuilderConfig{MCP: BuilderMCPConfig{
+		PathExtensions: ext,
+		Servers:        map[string]BuilderMCPServer{"nil-env": {Command: "a"}},
+	}})
+	if got := nilEnv.Servers["nil-env"].Env["PATH"]; got != wantInherited {
+		t.Errorf("nil-env: PATH = %q, want %q", got, wantInherited)
+	}
+	if len(nilEnv.Servers["nil-env"].Env) != 1 {
+		t.Errorf("nil-env: Env = %v, want exactly one entry (PATH)", nilEnv.Servers["nil-env"].Env)
+	}
+}
+
+// TestStdioPATHKey pins the PATH-variable lookup behind mcp.path_extensions
+// on both platform semantics: an exact "PATH" key everywhere, and — Windows
+// matches environment names case-insensitively — any case-variant spelling
+// there (`Path` is the process-typical one). On Unix a `Path` key is NOT the
+// PATH variable and must not be picked up as one.
+func TestStdioPATHKey(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		goos string
+		want string
+		ok   bool
+	}{
+		{"unix exact", map[string]string{"PATH": "/a"}, "darwin", "PATH", true},
+		{"unix Path is not PATH", map[string]string{"Path": "/a"}, "darwin", "PATH", false},
+		{"unix absent", map[string]string{"FOO": "bar"}, "linux", "PATH", false},
+		{"windows Path", map[string]string{"Path": "/a"}, "windows", "Path", true},
+		{"windows PATH", map[string]string{"PATH": "/a"}, "windows", "PATH", true},
+		{"windows lowercase", map[string]string{"path": "/a"}, "windows", "path", true},
+		{"windows absent", nil, "windows", "PATH", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			key, ok := stdioPATHKey(tc.env, tc.goos)
+			if ok != tc.ok || (ok && key != tc.want) {
+				t.Errorf("stdioPATHKey(%v, %q) = (%q, %v), want (%q, %v)", tc.env, tc.goos, key, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// TestConfigToGatewayConfig_PathExtensionsWindowsCaseVariant pins the Windows
+// spelling hazard: a per-server Env carrying the process-typical `Path` key
+// is the base, the composed value overwrites that same key in place, and no
+// second case-variant spelling is added — two of them would let exec's
+// case-insensitive environment dedup (which keeps the last occurrence)
+// resolve the child's PATH by Go's random map iteration order. CI's windows
+// leg runs this; other platforms only compile it.
+func TestConfigToGatewayConfig_PathExtensionsWindowsCaseVariant(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only: exercises the case-insensitive PATH variable spelling")
+	}
+	env := map[string]string{"FOO": "bar", "Path": `C:\tools\bin`}
+	cfg := &BuilderConfig{MCP: BuilderMCPConfig{
+		PathExtensions: []string{`C:\ext\bin`},
+		Servers:        map[string]BuilderMCPServer{"srv": {Transport: "stdio", Command: "a", Env: env}},
+	}}
+
+	gw := configToGatewayConfig(cfg)
+	srv := gw.Servers["srv"]
+	if want := `C:\ext\bin` + string(os.PathListSeparator) + `C:\tools\bin`; srv.Env["Path"] != want {
+		t.Errorf("srv.Env[Path] = %q, want %q (extensions prepended to the per-server Path, same key kept)", srv.Env["Path"], want)
+	}
+	if srv.Env["FOO"] != "bar" {
+		t.Errorf("srv.Env[FOO] = %q, want preserved", srv.Env["FOO"])
+	}
+	for k := range srv.Env {
+		if k != "Path" && k != "FOO" {
+			t.Errorf("srv.Env has stray key %q — a second case-variant PATH spelling must never be added", k)
+		}
+	}
+	if len(srv.Env) != 2 {
+		t.Errorf("srv.Env = %v, want exactly {FOO, Path}", srv.Env)
 	}
 }
 

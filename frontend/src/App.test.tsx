@@ -12,8 +12,10 @@
 // duplicate the listeners.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { runNativeDialog } from '@/api/nativeDialog'
 import { StrictMode, act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { Dialog } from 'radix-ui'
 
 // Mutable session id so a test can mount the App with no active session.
 const control = vi.hoisted(() => ({ sessionId: null as string | null }))
@@ -96,11 +98,17 @@ vi.mock('@/components/ToolInstallSplash', async () => {
 vi.mock('@/components/UpdateToast', () => ({ UpdateToast: () => null }))
 vi.mock('@/components/GitConfigRiskToast', () => ({ GitConfigRiskToast: () => null }))
 vi.mock('@/components/ExitConfirmDialog', () => ({ ExitConfirmDialog: () => null }))
+vi.mock('@/components/layout/LegacyArchiveCleanupDialog', () => ({ LegacyArchiveCleanupDialog: () => null }))
 vi.mock('@/components/research/ResearchEventBridge', () => ({ ResearchEventBridge: () => null }))
 
 // --- lifecycle hooks: pure side-effect hosts, stubbed to no-ops ---
 vi.mock('@/hooks/useUpdateChecker', () => ({ useUpdateChecker: () => {} }))
 vi.mock('@/hooks/useExitGuard', () => ({ useExitGuard: () => {} }))
+// The legacy archive cleanup status pull (ADR-170); its own behavior is
+// covered by hooks/useLegacyArchiveCleanup.test.ts. Stubbed here so the App
+// mount does not pull @/api/legacyArchive (→ the wails bridge) into this
+// audio-unlock-only suite.
+vi.mock('@/hooks/useLegacyArchiveCleanup', () => ({ useLegacyArchiveCleanup: () => {} }))
 vi.mock('@/hooks/useGitFocusRefresh', () => ({ useGitFocusRefresh: () => {} }))
 // Mounted at the App root (beside useVectorIndexStatus); its own behavior is
 // covered by hooks/useGitFocusSync.test.tsx. Stubbed here so the App mount
@@ -255,6 +263,55 @@ describe('App — audio unlock wiring', () => {
 
     await unmount()
   })
+})
+
+it('keeps one file notice accessible while a modal is open and clears it on completion', async () => {
+  __resetSoundModule()
+  runtimeEvents.reset()
+  const unmount = await mountApp(null)
+  let finish!: (path: string) => void
+  const pending = new Promise<string>((resolve) => { finish = resolve })
+  const first = runNativeDialog(() => pending, '')
+  const notice = () => document.querySelectorAll('[role="status"]')
+  const modal = createRoot(document.createElement('div'))
+  let remaining: string | null | undefined
+  try {
+    await act(async () => { runtimeEvents.emit('backend:ready') })
+    const region = notice()[0]
+    if (!region) throw new Error('Missing file status region before the dialog opens')
+    expect(region.textContent).toBe('')
+    await act(async () => {
+      modal.render(
+        <Dialog.Root open>
+          <Dialog.Portal>
+            <Dialog.Content aria-describedby={undefined}>
+              <Dialog.Title>Create project</Dialog.Title>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>,
+      )
+    })
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    await act(async () => {
+      await runNativeDialog(async () => 'unexpected', '')
+      await runNativeDialog(async () => 'unexpected', '')
+    })
+    expect(notice()).toHaveLength(1)
+    expect(notice()[0]).toBe(region)
+    expect(region.closest('[aria-hidden="true"]')).toBeNull()
+    expect(region.getAttribute('aria-live')).toBe('polite')
+    expect(region.textContent).toBe('Another file operation is in progress. Try again when it finishes.')
+  } finally {
+    await act(async () => {
+      finish('/work/file')
+      await first
+    })
+    remaining = notice()[0]?.textContent
+    await act(async () => { modal.unmount() })
+    await unmount()
+    __resetSoundModule()
+  }
+  expect(remaining).toBe('')
 })
 
 describe('App — tool-install splash recovery (GetToolInstallStatus snapshot)', () => {

@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -235,6 +236,27 @@ func readRootRefs(storageRoot string) (refs map[string]rootRef, ok bool) {
 		refs[key] = r
 	}
 	return refs, true
+}
+
+// RootRefWorkspaceRoots returns the workspace roots recorded by the ownership
+// markers under storageRoot's refs/ directory (ADR-104 stage 5), sorted. It is
+// the reverse lookup a caller uses to learn which roots a shared store still
+// remembers (the dead-worktree GC enumerates tree names from them). A missing
+// refs/, or an unreadable or foreign marker — readRootRefs' conservative
+// whole-set refusal — yields nil: nothing trustworthy to enumerate.
+func RootRefWorkspaceRoots(storageRoot string) []string {
+	refs, ok := readRootRefs(storageRoot)
+	if !ok {
+		return nil
+	}
+	roots := make([]string, 0, len(refs))
+	for _, r := range refs {
+		if r.Root != "" {
+			roots = append(roots, r.Root)
+		}
+	}
+	slices.Sort(roots)
+	return roots
 }
 
 // corpusIdentity classifies a store-key identity (the pre-collectionName

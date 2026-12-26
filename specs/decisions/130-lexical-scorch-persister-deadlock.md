@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted — amended by [ADR-167](./167-lexical-scorch-error-storm-terminal-state.md) for the async-error storm terminal state (the persister options and the sub-threshold logging are unchanged; a storm or a background panic now closes the writer, marks the directory and rebuilds on the next open).
 
 ## Context
 
@@ -46,3 +46,19 @@ The options ride every writer OPEN, never the persisted index meta: meta values 
 - [ADR-104](104-content-addressed-vector-store.md) — the store architecture whose lexical leg this configures.
 - [workspace.md](../domains/workspace.md) — Vector Index (Pass Liveness: the stall watchdog that surfaces, never interrupts).
 - `core/vectorindex/lexical/index.go` — `scorchOptions`, the registered async-error sink.
+
+## Historical Note
+
+2026-12-23 — successor state for the option set the Decision enumerates; the
+decision above is unchanged.
+
+- The async-error callback name named in Decision also rides the CREATE
+  config, as [ADR-167](./167-lexical-scorch-error-storm-terminal-state.md)
+  requires: it is a plain string that round-trips the persisted index meta
+  losslessly, so a freshly created — and every storm-rebuilt (ADR-167 §4) —
+  index carries a background-error sink from birth instead of none at all.
+  The persister options still ride only the writer OPEN, exactly as decided
+  (`scorchOptions` in `core/vectorindex/lexical/scorch_options.go`); the
+  create config (`createScorchOptions`) is the one string key, so a newly
+  created index's meta carries `asyncErrorCallbackName` and pre-existing
+  on-disk indexes are untouched.

@@ -257,6 +257,20 @@ func WorktreeEmbeddingCachePath(agentDir, projectID, name string) (string, error
 	return filepath.Join(storage, "embedding_cache"), nil
 }
 
+// LegacyWorktreeEmbeddingCacheDir returns the pre-containment-fix per-tree
+// cache CONTAINER — the `-worktrees` sibling of the checkout's cache dir.
+// Nothing derives a live cache root from it; the dead-worktree GC
+// (backend/vector_dead_worktrees.go) enumerates its entries as recorded
+// tree names and removes the empty container once no live tree references
+// it (ADR-165).
+func LegacyWorktreeEmbeddingCacheDir(agentDir, projectID string) string {
+	if projectID == "" {
+		return ""
+	}
+	projectCache := ProjectEmbeddingCachePath(agentDir, projectID)
+	return filepath.Join(filepath.Dir(projectCache), filepath.Base(projectCache)+"-worktrees")
+}
+
 // LegacyWorktreeEmbeddingCachePath returns the pre-containment-fix per-tree
 // cache location — a sibling of the checkout's cache dir that
 // core/vectorindex always refused, so entries there were never read or
@@ -269,11 +283,7 @@ func LegacyWorktreeEmbeddingCachePath(agentDir, projectID, name string) (string,
 	if err := ValidateManagedWorktreeName(name); err != nil {
 		return "", err
 	}
-	return filepath.Join(
-		filepath.Dir(ProjectEmbeddingCachePath(agentDir, projectID)),
-		filepath.Base(ProjectEmbeddingCachePath(agentDir, projectID))+"-worktrees",
-		name,
-	), nil
+	return filepath.Join(LegacyWorktreeEmbeddingCacheDir(agentDir, projectID), name), nil
 }
 
 // WorkspaceSegment is the workspace directory name ("Workspace" under the
@@ -359,27 +369,6 @@ func ModelsDir(agentDir string) string {
 	return filepath.Join(agentDir, "models")
 }
 
-// RuntimesDir returns the embedded-LLM inference-runtime root; deliberately
-// a sibling of ToolsDir, never a child — <toolsDir>/bin goes on the agent's
-// PATH and the inference runtime must not become agent-invokable (ADR-066
-// D3, ASI05).
-func RuntimesDir(agentDir string) string {
-	return filepath.Join(agentDir, core.EmbeddedRuntimesRelativePath)
-}
-
-// EmbeddedModelDir returns the embedded-LLM GGUF weights dir, a dedicated
-// subdirectory of ModelsDir so removing the embedded model never touches the
-// flat embedding-model files resolved by desktop/startup.go.
-func EmbeddedModelDir(agentDir string) string {
-	return filepath.Join(agentDir, core.EmbeddedModelRelativePath)
-}
-
-// EmbeddedMLXModelDir returns the mtplx engine's pinned MLX weight-pack
-// root, separate from the llama GGUF root so scoped removals stay scoped.
-func EmbeddedMLXModelDir(agentDir string) string {
-	return filepath.Join(agentDir, core.EmbeddedMLXModelRelativePath)
-}
-
 // ToolsDir returns the managed external tools directory (~/.c0wrk/tools/).
 func ToolsDir(agentDir string) string {
 	return filepath.Join(agentDir, "tools")
@@ -458,9 +447,12 @@ func GitConfigSnapshotsDir(agentDir string) string {
 }
 
 // DiagnosticsDir stores on-demand diagnostic bundles the user explicitly
-// collected from the UI (the vector-index "Collect diagnostics" action) —
-// evidence the user asked for, never automatic output; lazily created by the
-// writer. Files carry a UTC timestamp in the name and are owned by the user.
+// collected: the app-level bundle (the Settings → General "Collect
+// diagnostics" action, the DumpDiagnostics RPC, or SIGUSR1 — see
+// specs/domains/diagnostics.md) and the vector-index "Collect diagnostics"
+// action. Evidence the user asked for, never automatic output; lazily created
+// by the writer (0755). Files carry a UTC timestamp in the name, are written
+// 0600 and are owned by the user.
 func DiagnosticsDir(agentDir string) string {
 	return filepath.Join(agentDir, "diagnostics")
 }
@@ -581,6 +573,49 @@ func SessionPlansDir(agentDir, projectID, sessionID string) string {
 // processed image attachments (resized base64-encoded copies and thumbnails).
 func SessionImagesDir(agentDir, projectID, sessionID string) string {
 	return filepath.Join(SessionDir(agentDir, projectID, sessionID), "images")
+}
+
+// ErrNotDirectory is the cause wrapped when a path that must be a directory
+// is occupied by a regular file or another non-directory entry.
+var ErrNotDirectory = errors.New("not a directory")
+
+// RemoveSessionArtifactsExceptWorkspace removes the session's on-disk
+// ARTIFACT state while keeping the per-session workspace: every entry of the
+// SessionDir (logs, LLM dumps, step dumps, images, plans, temp) is removed,
+// except the workspace subdirectory (NoProjectWorkspaceSegment) a CHAT
+// session carries — the one piece of session state the database cannot
+// rebuild, so ARCHIVE keeps it (ADR-169 D6) while deletion removes the whole
+// SessionDir. A missing SessionDir is a settled no-op. Containment is
+// structural: only direct children of the SessionDir are considered, and the
+// workspace is matched by its exact segment name.
+func RemoveSessionArtifactsExceptWorkspace(agentDir, projectID, sessionID string) error {
+	sessionDir := SessionDir(agentDir, projectID, sessionID)
+	// The not-a-directory probe runs BEFORE ReadDir: on Windows, ReadDir on
+	// a regular file fails with ENOTDIR, which the Windows syscall tables
+	// alias to ERROR_PATH_NOT_FOUND — an errno that satisfies
+	// errors.Is(err, os.ErrNotExist) — so the "already settled" branch
+	// below would swallow a file squatting on the SessionDir path as a
+	// clean no-op instead of surfacing the corruption.
+	if fi, statErr := os.Stat(sessionDir); statErr == nil && !fi.IsDir() {
+		return fmt.Errorf("read session directory %s: %w", sessionDir, ErrNotDirectory)
+	}
+	entries, err := os.ReadDir(sessionDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // already settled: archive is idempotent on disk state
+		}
+		return fmt.Errorf("read session directory %s: %w", sessionDir, err)
+	}
+	var firstErr error
+	for _, entry := range entries {
+		if entry.Name() == NoProjectWorkspaceSegment {
+			continue // the surviving CHAT workspace (ADR-169 D6)
+		}
+		if rmErr := os.RemoveAll(filepath.Join(sessionDir, entry.Name())); rmErr != nil && firstErr == nil {
+			firstErr = fmt.Errorf("remove session artifact %s: %w", entry.Name(), rmErr)
+		}
+	}
+	return firstErr
 }
 
 // --- No-Project paths --------------------------------------------------------

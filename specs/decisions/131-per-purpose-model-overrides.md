@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — amends [ADR-028](028-session-pinned-judge.md) decision 2: the
+Accepted — superseded in part by [163](./163-embedded-llm-removed.md) (decision 4, the advisory embedded gates, is void; the rest of the section stands) — amends [ADR-028](028-session-pinned-judge.md) decision 2: the
 strict judge's model resolution gains an opt-in, config-level exception (a
 resolved `llm.service_models.judge` pin serves judge calls). The judge pin
 ADR-028 removed was a **per-session** pin tracking session state; this ADR

@@ -47,8 +47,8 @@ const GENERIC_PROFILE_ID = 'generic'
  * explicit select, Hide dismisses until the suggested profile changes (a
  * default-model switch) or the app restarts. Neither the profile actions nor
  * this master toggle ever touch the experimental-features switch: that lives on
- * the General tab and gates the E2S execution mode, the embedded local model's
- * frontend surfaces and the Session Statistics block.
+ * the General tab and gates the E2S execution mode, the web-access sidecar and
+ * the Session Statistics block.
  */
 export function ModelProfilesSettings() {
   // Settings search: the master switch and the Active profile block gate on
@@ -182,8 +182,8 @@ export function ModelProfilesSettings() {
    * Master switch (config.yaml model_profiles.enabled): persist + apply, then reload the
    * catalog so the profile UI reflects the new state. On failure the error is
    * surfaced and the toggle reverts. This NEVER touches the experimental-features
-   * switch — that gates the E2S execution mode, the embedded model's frontend
-   * surfaces and the Session Statistics block, and is owned by the General tab.
+   * switch — that gates the E2S execution mode, the web-access sidecar and the
+   * Session Statistics block, and is owned by the General tab.
    */
   const handleToggleEnabled = async (next: boolean) => {
     if (busy) return
@@ -268,8 +268,8 @@ export function ModelProfilesSettings() {
 
   // Master toggle (config.yaml model_profiles.enabled): the first element, always visible.
   // It gates the whole profile UI below. This is NOT the experimental-features
-  // switch, which gates the E2S execution mode, the embedded model's frontend
-  // surfaces and the Session Statistics block, and lives on the General tab.
+  // switch, which gates the E2S execution mode, the web-access sidecar and the
+  // Session Statistics block, and lives on the General tab.
   const masterToggle = (
     <div className="flex flex-col gap-2 p-4 rounded-lg border border-border bg-card/50">
       <Toggle

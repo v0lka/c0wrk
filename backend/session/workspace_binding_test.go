@@ -265,9 +265,10 @@ func TestWorkspaceBindingValidation(t *testing.T) {
 
 // TestWorkspaceBindingSharedTree pins the shared managed-worktree semantics:
 // several sessions bind to the SAME tree (same derived workspace path), and
-// CountManagedWorktreeSessions reports the co-owners — archived rows included
-// (an archived session can be unarchived and executes in its tree again) and
-// other-project rows included (tree names are globally unique, and a
+// CountManagedWorktreeSessions reports the LIVE co-owners — archived rows
+// excluded (an archived row holds no tree claim, ADR-169 D2: archiving drops
+// the claim, so the last live owner's archive or deletion releases the tree)
+// and other-project rows included (tree names are globally unique, and a
 // repository registered as several projects binds one tree across those
 // project rows); a different tree name never counts.
 func TestWorkspaceBindingSharedTree(t *testing.T) {
@@ -298,21 +299,21 @@ func TestWorkspaceBindingSharedTree(t *testing.T) {
 		exclude string
 		want    int
 	}{
-		{exclude: "session-a", want: 1},
+		{exclude: "session-a", want: 0},
 		{exclude: "session-b", want: 1},
-		{exclude: "missing", want: 2},
+		{exclude: "missing", want: 1},
 	} {
 		got, err := s.CountManagedWorktreeSessions(ctx, "shared", tc.exclude)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got != tc.want {
-			t.Fatalf("count(exclude=%s) = %d, want %d (archived co-owners count)", tc.exclude, got, tc.want)
+			t.Fatalf("count(exclude=%s) = %d, want %d (archived co-owners hold no claim)", tc.exclude, got, tc.want)
 		}
 	}
 	// A binding from ANOTHER project counts too: tree names are globally
 	// unique, and a repository registered as two projects binds the same
-	// tree from both rows — every binding must hold the tree open (a
+	// tree from both rows — every LIVE binding must hold the tree open (a
 	// project-scoped count would let one project's last-owner deletion
 	// release a tree the other still executes in).
 	insertTestProject(t, s.db, "other-project")
@@ -328,8 +329,8 @@ func TestWorkspaceBindingSharedTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != 3 {
-		t.Fatalf("cross-project co-owner must count: got = %d, want 3", got)
+	if got != 2 {
+		t.Fatalf("cross-project live co-owner must count: got = %d, want 2", got)
 	}
 	// A different tree name never counts.
 	if got, err := s.CountManagedWorktreeSessions(ctx, "other-tree", ""); err != nil || got != 0 {

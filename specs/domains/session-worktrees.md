@@ -19,11 +19,11 @@ git RPC, the worktree listing and deletion RPCs, and the pinned-branch refusal) 
 
 - `core/workspace/worktrees.go` — the safe git-worktree primitive service: `ListWorktrees` (strict porcelain parsing, main/managed/external classification), `AddWorktree`/`RecreateWorktree`/`RemoveWorktree`/`PruneWorktrees` with per-repo serialization, branch-occupancy validation, structural path validation and the explicit failure taxonomy; installs the `/.worktrees/` exclusion into the common dir's `info/exclude`
 - `backend/worktrees/owner.go` — `Owner`: the backend ownership coordinator (`ProvisionNewBranch`/`ProvisionBranch`/`Recreate`/`Release`/`List`/`Inspect`); every path constructed/validated through centralized config helpers; existing identities resolve independently of the creation root, managed-only mutation, release never deletes branches
-- `backend/frontend_api_worktrees.go` — the Git lifecycle owner driving the coordinator from the session flows: `bindSessionWorkspace` (ADR-091's send-time binding — freshness/re-bind guards → provision-or-adopt dispatch → atomic fresh-window persist → terminal stop → eviction, compensated on runtime/DB failure), the `WorkspaceEnsurer` installed on the session manager (restore validation + recreation warning), `forkManagedSession` (new tree at source committed HEAD), and the deletion protocol (`DeleteSessionWithOptions`, `SessionDeleteBlockedError`), plus the tree-data resurrection guard (`cleanupReleasedTreeVectorData`, ADR-104 stage 5 — guards both the session-release and `DeleteWorktree` paths)
+- `backend/frontend_api_worktrees.go` — the Git lifecycle owner driving the coordinator from the session flows: `bindSessionWorkspace` (ADR-091's send-time binding — freshness/re-bind guards → provision-or-adopt dispatch → atomic fresh-window persist → terminal stop → eviction, compensated on runtime/DB failure), the `WorkspaceEnsurer` installed on the session manager (restore validation + recreation warning), `forkManagedSession` (new tree at source committed HEAD), the deletion protocol (`DeleteSessionWithOptions`, `SessionDeleteBlockedError`) and the archive protocol (`ArchiveSessionWithOptions`, ADR-169 D2: same pre-flight, the archived flag as the owner-claim drop inside the critical section), plus the tree-data resurrection guard (`cleanupReleasedTreeVectorData`, ADR-104 stage 5 — guards the session-release, session-archive and `DeleteWorktree` paths)
 - `core/pathsegments.go` — `WorktreesRelativePath` (the shared `.worktrees` segment constant)
 - `backend/session/workspace_binding.go` — `WorkspaceKind`, `WorkspaceBinding`, `WorkspaceEnsurer`, `NormalizeWorkspaceBinding`, `SessionDraft`/`NewSessionDraft`, context DTOs (`ProjectContext`, `GitPanelTarget`, `SessionContexts`)
 - `backend/session/workspace_context.go` — `ResolveSessionContexts` (execution workspace vs Git-panel target)
-- `backend/session/persistence_binding.go` — `sessions.workspace_binding` migration, the shared-tree index migration (UNIQUE → plain `idx_session_managed_workspace`) and `CountManagedWorktreeSessions` (the release refcount), binding encode/decode, shared binding columns for list/load queries
+- `backend/session/persistence_binding.go` — `sessions.workspace_binding` migration, the shared-tree index migration (UNIQUE → plain `idx_session_managed_workspace`) and `CountManagedWorktreeSessions` (the release refcount — LIVE rows only, archived rows excluded per ADR-169 D2), binding encode/decode, shared binding columns for list/load queries
 - `backend/session/persistence.go` — binding-aware `SaveSession`/`LoadSession`/`ListSessions*`; immutable-identity upsert
 - `backend/session/persistence_fork.go` — `ForkSessionWithBinding` (managed fork requires a new tree + derived branch)
 - `backend/session/manager.go` — `CreateSessionFromDraft` (commit a prepared workspace), `SetWorkspaceEnsurer` + the restore-time ensure inside `getOrRestoreSession`'s single-flight, `HasSession` (non-restoring existence), binding-aware lazy restore and `WorkspacePathFor`
@@ -31,7 +31,8 @@ git RPC, the worktree listing and deletion RPCs, and the pinned-branch refusal) 
 - `backend/config/paths.go` — `NewManagedWorktreesDir`, `WorktreePathInContainer`, `ManagedWorktreeNameFromPath`/`ManagedWorktreeNameFromPathProject`, `ManagedWorktreeLegacyPath`, `ManagedWorktreeRootForPath`, legacy `ManagedWorktreesDir`/`ManagedWorktreePath`, and project-deletion preflight
 - `backend/frontend_api_git_focus.go` — the Git-panel focus model: `SetGitPanelFocus`/`GetGitPanelFocus`/`ListProjectWorktrees` RPCs, `resolveGitFocusRoot` (the focus resolution behind `resolveGitRepoRoot`), owning-session metadata, the pinned-branch guard (`ErrPinnedWorktreeBranch`, `refusePinnedBranchSwitch`), the fail-soft vector-registry re-point every accepted focus move carries (`focusVectorRoots` → `ApplyFocus`), and `DeleteWorktree` (removes any linked tree of the active project with the session-release cleanup contract)
 - `backend/frontend_api_git.go` — `CreateBranchInWorktree`, the Git-panel RPC that births a branch and its managed tree atomically from a base ref (through `worktrees.Owner.ProvisionNewBranch`), never switching or consulting the focus
-- `backend/frontend_api_vector.go` — vector-index RPC surface (`SearchVectorStore`/`GetVectorIndexStatus`/`ReindexVectorIndex`, all routed to the Git-panel FOCUS root), focus-target resolution (`resolveVectorIndexTarget` — the project switch resolves the saved session's tree; managed trees route onto the PROJECT's shared store, ADR-104), release cleanup (`deleteWorktreeVectorIndex`: registry release → the tree's shared-store overlay + ownership marker + legacy per-tree storage + cache)
+- `backend/frontend_api_vector.go` — vector-index RPC surface (`SearchVectorStore`/`GetVectorIndexStatus`/`ReindexVectorIndex`, all routed to the Git-panel FOCUS root), focus-target resolution (`resolveVectorIndexTarget` — the project switch resolves the saved session's tree; managed trees route onto the PROJECT's shared store, ADR-104), release cleanup (`deleteWorktreeVectorIndex`: registry release → the tree's shared-store overlay + ownership marker + legacy per-tree storage + cache, for every on-disk spelling the tree was known under, returning the bytes it freed — the primitive both the release paths and the dead-worktree GC run)
+- `backend/vector_dead_worktrees.go` — the dead-worktree GC (ADR-165): `gcDeadWorktreeVectorIndexes` enumerates a project's recorded tree names (the legacy storage/cache containers plus the shared store's ownership records `refs/root_*.ref`), derives every path spelling (`worktreeTreeSpellings`), keeps any tree with a live or unprobeable spelling and runs the release cleanup for the rest; triggered by `sweepDeadWorktreeVectorIndexes` on the real-switch seam and by `runStartupDeadWorktreeGC` (every registered project) through the desktop adapter `StartVectorDeadWorktreeGCBackground`, both under one single-flight flag
 - `backend/vector_roots.go` — the per-root registry (ADR-081): one `vectorindex.Manager` per workspace root (single-flight creation, LRU-bounded live set with the focus pinned), agent-side routing by the executor context's workspace root, `ApplyFocus`/`LeaveFocus`, `Release`/`ReleaseProject`/`ShutdownAll`, and `Application.buildVectorRouter` (the shared search closures)
 - `core/vectorindex/git.go` — `resolveGitDir` follows a linked worktree's `.git` pointer file to the private git directory that owns HEAD, so the vector index's branch monitoring works inside managed trees; `backend/config/paths.go` `ManagedWorktreeNameFromPath`/`WorktreeVectorIndexPath` derive the per-tree index storage
 - `frontend/src/lib/gitFocus.ts` + `frontend/src/hooks/useGitFocusSync.ts` — the frontend side: serialized/supersede-guarded focus applies and the follow-the-session effect (project/session switches and the active session's send-time-bind transition move the focus to the active session's execution workspace); the hook is mounted once at the App root (beside `useVectorIndexStatus`) — the Git panel lives only while the git tab is active, and the follow must also run on chat-area session switches with any other tab open
@@ -203,9 +204,10 @@ worktree of the project legally share one cache: a session tree is 99-100%
 identical to its branch point, and the fresh tree's first index pass reuses
 those already-computed embeddings directly, re-running ONNX inference only
 for genuinely new content. Nothing copies synchronously before the RPC
-returns; the frontend's immediate focus move builds the tree's manager over
-the same shared store the checkout's manager already uses, warm by
-construction. The legacy per-tree cache roots
+returns; the frontend's immediate focus move only moves the status source
+(ADR-164 follow-up: the manager is built on demand by the next routed request
+or by the deferred focus build) over the same shared store the checkout's
+manager uses. The legacy per-tree cache roots
 (`config.WorktreeEmbeddingCachePath` and its pre-containment-fix variant)
 survive only as cleanup targets — release drops them alongside the tree's
 overlay (see [Release](#release-deletion)).
@@ -233,7 +235,10 @@ discriminator, so the warning renders as a chat row and persists across
 reloads) stating that uncommitted changes that existed only in the missing
 tree could not be recovered. Identity lookup
 never invents a path, and a managed restore never falls back to the project
-checkout (no ensurer configured ⇒ fail closed). Once restored, the session's
+checkout (no ensurer configured ⇒ fail closed). Unarchive rides this exact
+mechanism (ADR-169 D2): archive released the tree (the branch kept), and the
+unarchived session's next open recreates the tree from the pinned branch with
+the same data-loss warning. Once restored, the session's
 search tools route through the executor context to its own tree's manager —
 created on demand by the per-root registry
 ([Vector Index routing](workspace.md#vector-index), [ADR-081](../decisions/081-vector-per-root-registry.md)) — so a
@@ -252,7 +257,8 @@ deleting session's own store row on the shared path — step 3), in this order:
 3. count the tree's remaining owners
    (`CountManagedWorktreeSessions`, excluding the deleting session) and
    remove the deleting session's OWN row when others remain: while any other
-   row — live or archived — still binds the tree, the release is SKIPPED
+   LIVE row still binds the tree (an archived row holds no claim —
+   ADR-169 D2), the release is SKIPPED
    (the tree and its uncommitted work stay for the remaining sessions, so
    the confirmations below are never reached) and the deleting session's row
    is removed right there — a concurrent co-owner deletion must observe it
@@ -280,7 +286,7 @@ rolls itself back (see Creation), and of two simultaneous co-owner
 deletions the second always observes the first's row gone and releases.
 
 The blocked refusal is a user-facing decision point, not a dead end: the
-frontend parks it (`useSessionActions.blockedDelete` — the refused session
+frontend parks it (`useSessionActions.blockedAction` — the refused session
 first, then every group member still pending; a group keeps its branch-name
 label) and `SessionDeleteBlockedDialog` — mounted on both session-list
 surfaces (`SessionList`, `SessionSelector`) — names the parked session(s),
@@ -291,8 +297,11 @@ reason, and offers both consents as explicit checkboxes
 refusal named. Confirm retries the whole parked set through
 `DeleteSessionWithOptions` carrying exactly the ticked flags — a renewed
 refusal refreshes the park in place (new reason/option, remaining ids), any
-other failure surfaces inline while the set stays parked and retryable, and
-cancel/dismiss releases the park deleting nothing.
+other failure surfaces inline while the remaining set stays parked and
+retryable (shrunk to the failed member and the rest — succeeded members
+leave the park, so a retry never re-issues the RPC for a member that
+already succeeded: the archive retry is a toggle, and re-issuing it would
+silently un-archive), and cancel/dismiss releases the park deleting nothing.
 
 A tree that is no longer linked is already gone (nothing to do); a tree
 classified non-managed (main/external/foreign) is NEVER removed. Deletion
@@ -300,12 +309,49 @@ never resurrects: `Manager.DeleteSession` operates only on in-memory sessions
 (the RPC gates on `Manager.HasSession`), so no restore can re-provision a
 tree the pre-flight just released; store-only sessions release their tree via
 the same pre-flight and finish through the store-only fallback. The branch is
-never deleted (primitive-level invariant). Archiving a session retains its
-tree and branch untouched. This release protocol is triggered by SESSION
-deletion only; the Git panel's `DeleteWorktree`
+never deleted (primitive-level invariant).
+
+**Archive releases too (ADR-169 D2).** `FrontendAPI.ArchiveSession`/
+`ArchiveSessionWithOptions` run the same pre-flight for the ARCHIVE gesture:
+decide the block first (a dirty tree without `confirm_uncommitted_loss`, a
+locked tree without `unlock_locked_tree` → `*SessionDeleteBlockedError`,
+session/tree/branch fully intact and retryable — the retry carries the
+consents through `ArchiveSessionWithOptions`), then join the running task,
+stop the terminal, and run the [count LIVE owners → flip the row archived →
+release] protocol inside the same `managedTreeMu` critical section. The
+archived flag IS the owner-claim drop: on the shared path (other live rows
+remain) the flip alone lands — the tree and its uncommitted work stay for
+the remaining sessions, and no blocking decision is ever reached; on the
+last-live-owner path the release runs first and the flip lands only on
+success, so a blocked release leaves the row live and the archive
+retryable. Two simultaneous archives of the last two live owners net one
+release: the second's count observes the first's flip. Unarchive is the
+flag flip — the session's next open re-creates the tree from the pinned
+branch through the [restore](#restore) mechanism, with its data-loss
+warning intact. The released tree's vector data is cleaned through the same
+resurrection-guarded path as deletion
+(`cleanupReleasedTreeVectorData`). This release protocol is triggered by
+SESSION deletion, session archive, and the legacy archive cleanup — the
+opt-in consent sweep (ADR-170) that releases the tree of a pre-ADR-169
+archived row once no live owner binds it (same critical section, same
+re-count; see
+[session-lifecycle.md](session-lifecycle.md) § Legacy Archive Migration). The
+Git panel's `DeleteWorktree`
 ([Git-panel focus model](#git-panel-focus-model)) is a separate, explicit
 worktree-removal path that may delete any linked tree — including a managed
 one with bound sessions — on direct user confirmation.
+
+Both paths clean the tree's vector state synchronously. A tree that leaves
+through neither — `git worktree remove` in a terminal, `git worktree prune`,
+an older build — is collected by the dead-worktree sweep
+([ADR-165](../decisions/165-dead-worktree-vector-index-gc.md),
+`backend/vector_dead_worktrees.go`): it runs on the next real switch to the
+project and once after startup for every project, treats a tree as dead only
+when none of its on-disk spellings exists (any live spelling, or an
+unprobeable one, keeps it), and runs the same release cleanup
+(`deleteWorktreeVectorIndex`) with the per-spelling resurrection guard.
+Only derived data is at stake, so the sweep takes no lifecycle lock: a tree
+re-created inside the cleanup's probe→remove gap indexes from scratch.
 
 ### Fork
 
@@ -345,7 +391,18 @@ frontend (useGitFocusSync, mounted at the App root)  backend
 - `SetGitPanelFocus("")` resets to the default; a non-empty path is validated
   against the live `git worktree list` of the active project (checkout,
   managed tree, or external linked tree — foreign paths fail with
-  `ErrWorktreeNotLinked`) and stores the canonical entry path.
+  `ErrWorktreeNotLinked`; the lookup compares locations, not spellings —
+  `FindWorktree` → `pathutil.SamePath`, so a target in the project's
+  registered casing or through a symlinked parent matches git's on-disk
+  listing entry) and stores the canonical entry path — EXCEPT that the main
+  checkout stores the project's REGISTERED checkout path: the session
+  bindings and the frontend's event keying carry that form, so the
+  session-default re-apply round-trips instead of missing by exact compare
+  and leaving the panel on a focus no active session owned. `GetGitPanelFocus`
+  reports that same registered path for the main checkout (whatever legacy
+  spelling a pre-fix stored focus carries), and the listing's `IsFocus` flag
+  compares against it as a LOCATION (`pathutil.SamePath`: canonical-form
+  equality, read-only — no case fold, no probe file).
 - The follow sync's third trigger — the send-time-bind re-apply: the hook
   also subscribes to the session list and re-applies the session default
   when the ACTIVE session's `workspace_binding` TRANSITIONS (in practice
@@ -369,10 +426,12 @@ frontend (useGitFocusSync, mounted at the App root)  backend
   (`focusVectorRoots` → `ApplyFocus`): a non-empty focus lands on the
   canonical tree path, and the empty reset lands on the project checkout —
   deliberately NOT `LeaveFocus` (the visible index identity follows the
-  checkout instead of going blank). Fail-soft, mirroring the project-switch
-  vector setup: a root the registry cannot focus (manager factory still
-  unwired in the startup race, unresolvable root) logs Warn and never fails
-  the git RPC. `GetVectorIndexStatus`/`SearchVectorStore`/
+  checkout instead of going blank). Fail-soft: `ApplyFocus` can fail only on
+  an empty root (the git-panel caller logs `Warn` "vector focus unavailable
+  for git panel target" on that error and never fails the git RPC). An
+  unwired manager factory or an unresolvable root is handled by the deferred
+  build fire path: the skip is logged at `Debug` and `SetFactory` re-arms the
+  parked focus when the factory lands. `GetVectorIndexStatus`/`SearchVectorStore`/
   `ReindexVectorIndex` and the `vector_index:status` stream carry only the
   focused root, so after a session starts its tree's indexing progress is
   what the status bar reflects.
@@ -552,15 +611,17 @@ root follows the active session" protocol, [ADR-099](../decisions/099-research-r
   `WHERE` identity comparison).
 - A managed tree may be bound by SEVERAL sessions (ADR-082 shared trees);
   `idx_session_managed_workspace` is a plain lookup index, and the tree is
-  released only when its last bound row is deleted
+  released only when its last LIVE bound row is deleted or archived
   (`CountManagedWorktreeSessions`) — and exactly then: the deletion protocol
   [count co-owners → own-row removal → release] runs inside the shared
   critical section, so simultaneous deletions of the last two owners release
   exactly once instead of both skipping and orphaning the tree. The count is
-  archived rows included, and NOT scoped by project: tree names are
-  UUID-derived and globally unique, so a repository registered as several
-  projects binds the same tree across those project rows, and every binding
-  must hold it open.
+  archived rows excluded (ADR-169 D2: an archived row holds no tree claim —
+  the last live owner's archive releases the tree; the archived row
+  unarchives through the pinned-branch restore) and NOT scoped by project:
+  tree names are UUID-derived and globally unique, so a repository
+  registered as several projects binds the same tree across those project
+  rows, and every live binding must hold it open.
 - A committed binding always names a tree that existed at commit time: the
   adoption's [persist binding → re-validate tree] and the release's
   [count co-owners → remove tree] pairs share one critical section
@@ -592,8 +653,10 @@ root follows the active session" protocol, [ADR-099](../decisions/099-research-r
   back to the project checkout when the tree is gone.
 - A `SetGitPanelFocus` move re-points the per-root vector registry focus
   (the empty reset targets the checkout, not `LeaveFocus`) and is fail-soft:
-  a vector-side focus failure is logged at Warn and never fails the git RPC;
-  the `vector_index:status` stream and the vector RPCs follow the panel.
+  an empty focus root is logged at `Warn` and never fails the git RPC; an
+  unwired factory or an unresolvable root is deferred to the build fire path
+  (`Debug`), re-armed by `SetFactory`; the `vector_index:status` stream and
+  the vector RPCs follow the panel.
 - Branch-switching RPCs (`CheckoutBranch`, `CreateBranch`,
   `CheckoutRemoteBranch`, rename of the pinned branch) fail with
   `ErrPinnedWorktreeBranch` while the Git panel is focused on a managed
@@ -645,6 +708,18 @@ root follows the active session" protocol, [ADR-099](../decisions/099-research-r
   `WorktreeEmbeddingCachePath`, cleanup-only); a newly provisioned tree
   never gets a per-tree cache. Project deletion removes every
   worktree root together with the project root.
+- A tree removed OUTSIDE the app's removal paths (git CLI, `git worktree
+  prune`, an older build) is garbage-collected by the dead-worktree sweep
+  (ADR-165, `backend/vector_dead_worktrees.go`): on the next real switch to
+  its project and once after startup for every project, a recorded tree
+  name whose EVERY on-disk spelling is gone — legacy checkout-local under
+  the stored and the canonical root, project-scoped under the current
+  `git.worktrees_root` and the default base — runs the same release
+  cleanup. Liveness is filesystem truth: a tree with ANY live spelling, or
+  an unprobeable one, is never touched (a project-scoped live tree's legacy
+  path never exists — probing only `ManagedWorktreePath` would collect it),
+  and the primitive re-probes every spelling at cleanup time. The legacy
+  cache container `embedding_cache-worktrees` goes once no entry remains.
 - A tool-call path argument resolving inside a managed worktree container
   (`<root>/.worktrees`) reachable from the session's own roots escalates as
   the canonical hard reason `managed_worktree_traversal`
@@ -674,7 +749,13 @@ At provisioning, existing operator/system prefixes of the base are resolved.
 Project/container/tree descendants remain real directories, and the concrete
 container is outside (and does not contain) the repository checkout. Each new
 container carries an owner-only `.c0wrk-worktree-repository` regular-file
-marker identifying its canonical repository. Classification of arbitrary
+marker identifying its canonical repository (written in `pathutil.CanonicalPath`
+form — symlink-resolved, on-disk letter case). Both the marker comparison and
+the legacy-container comparison use `pathutil.SamePath`, so a repository root
+arriving in either letter-case spelling of a case-insensitive filesystem (the
+project's registered casing vs git's on-disk one) recognizes its marked and
+legacy containers; a marker naming a different repository is still refused.
+Classification of arbitrary
 git-listed trees uses that marker (with the legacy container), not current
 config, so orphan adoption, focus pinning, and vector routing still recognize
 old containers after config changes. Markers survive tree deletion to permit
@@ -694,7 +775,7 @@ CHAT workspaces remain `~/.c0wrk/projects/__no_project__/<id>/workspace`.
 
 ## Extension Points
 
-- Frontend UI for the managed lifecycle: the send-time branch selection is landed — the chat toolbar's workspace selector (`SessionWorkspaceSelector`) offers `local` and `branch…` while the active session is FRESH, and the BranchPicker's pick mode records a picked existing branch, a drafted new branch (+ start point), or a picked remote-tracking branch (create-branch request from the remote ref) into `sessionWorkspaceStore`; provisioning runs at the session's FIRST send via `SendMessage`'s `workspace` argument with no in-place checkout (ADR-091), and the blocked-deletion refusal has its confirmation surface — `SessionDeleteBlockedDialog` on both session-list surfaces retrying through `DeleteSessionWithOptions` (see [Release](#release-deletion)). Remaining consumer work: rendering of the `service` (`phase: "orchestration"`) recreation warning (the chat row rendering itself is live; a dedicated visual treatment may follow). The RPC protocol is complete.
+- Frontend UI for the managed lifecycle: the send-time branch selection is landed — the chat toolbar's workspace selector (`SessionWorkspaceSelector`) offers `local` and `branch…` while the active session is FRESH, and the BranchPicker's pick mode records a picked existing branch, a drafted new branch (+ start point), or a picked remote-tracking branch (create-branch request from the remote ref) into `sessionWorkspaceStore`; provisioning runs at the session's FIRST send via `SendMessage`'s `workspace` argument with no in-place checkout (ADR-091), and the blocked-deletion refusal has its confirmation surface — `SessionDeleteBlockedDialog` on both session-list surfaces retrying through `DeleteSessionWithOptions` (see [Release](#release-deletion)); the blocked-ARCHIVE refusal returns the same typed error and lands on the SAME kind-aware surface — the parked state's `kind` picks the dialog copy and the retry RPC (`ArchiveSessionWithOptions`, ADR-169 D2). Remaining consumer work: rendering of the `service` (`phase: "orchestration"`) recreation warning (the chat row rendering itself is live; a dedicated visual treatment may follow). The RPC protocol is complete.
 - Git panel: the focus model is landed — `SetGitPanelFocus`/
   `GetGitPanelFocus`/`ListProjectWorktrees` with the worktree switcher
   (BranchPicker + BranchDropdown) and the

@@ -3,7 +3,7 @@ import { getConfig } from '@/api/config'
 import { normalizeChatGPTAuthMode, normalizeKimiAuthRegion } from '@/api/auth'
 import { logger } from '@/lib/logger'
 import { useProxyDraftStore, isProxyEffective } from '@/stores/proxyDraftStore'
-import { FIXED_PROVIDERS, isBackendOwnedProvider, type CompatibleType } from '@/lib/llm-providers'
+import { FIXED_PROVIDERS, type CompatibleType } from '@/lib/llm-providers'
 import { compositeModelId, isCompositeModelId, decomposeCompositeModelId } from '@/lib/modelId'
 import type { ChatGPTAuthMode, ConfigProviderFull } from '@/types/models'
 import { useLLMConfigSave } from './useLLMConfigSave'
@@ -60,9 +60,10 @@ interface UseLLMConfigResult {
      *  debounced full-form save as every other LLM field. */
     setServiceModel: (key: string, model: string | null) => void
     /** Names of providers loaded from the openai_compatible map (non-fixed
-     *  providers) that the settings dialog may EDIT. Backend-owned generated
-     *  records (`embedded`) are absent: they stay in `providerConfigs` as a
-     *  model source but render no accordion. Drives the accordion list and the
+     *  providers) that the settings dialog may EDIT. Every entry of that map
+     *  is operator-owned and renders an accordion — the key `embedded` is no
+     *  longer reserved (ADR-163), a provider under it is an ordinary
+     *  compatible provider. Drives the accordion list and the
      *  add-provider uniqueness check. */
     openaiCompatibleProviderNames: Set<string>
     /** Names of providers loaded from the anthropic_compatible map. */
@@ -269,21 +270,10 @@ export function useLLMConfig(onSettingsSaved?: () => void, onDefaultModelChange?
                 }
 
                 // Load openai_compatible providers from the map.
-                //
-                // The backend-owned `embedded` record IS loaded into
-                // providerConfigs — the default-model picker is built from it
-                // and the composite default `embedded/Bonsai 2 27B` must
-                // validate — but it is NOT registered as an editable compatible
-                // provider. It has no editor: base_url, api_key and the model
-                // list are regenerated from the authoritative `embedded_llm`
-                // state on every load and save, so anything typed into an
-                // accordion for it would be silently discarded.
                 if (ocProviders && typeof ocProviders === 'object') {
                     for (const [name, cfg] of Object.entries(ocProviders)) {
                         configs[name] = toProviderConfig(cfg, 'openai', name)
-                        if (!isBackendOwnedProvider(name)) {
-                            openaiNames.add(name)
-                        }
+                        openaiNames.add(name)
                     }
                 }
 

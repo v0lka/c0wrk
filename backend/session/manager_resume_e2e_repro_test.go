@@ -164,6 +164,21 @@ func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
 					sawComplete = true
 				}
 				if e.Type == "agent_metrics" {
+					// agent_metrics is the settle signal ONLY if the session is
+					// already free: deactivateSessionTask must precede every
+					// terminal event (specs/domains/session-lifecycle.md).
+					// Otherwise the next send lands as a live interjection of
+					// the run that just ended — and on the failure path is
+					// stranded with no follow-up — which is the flake this
+					// test used to surface on loaded runners.
+					if sess, ok := mgr.sessionByID(info.ID); ok {
+						sess.mu.Lock()
+						active := sess.active
+						sess.mu.Unlock()
+						if active {
+							t.Fatalf("agent_metrics (finish=%v) observed while the session is still active: the settle signal is not trustworthy", e.Data)
+						}
+					}
 					if wantError != sawError {
 						t.Fatalf("settled with sawError=%v, want %v", sawError, wantError)
 					}

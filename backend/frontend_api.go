@@ -100,17 +100,15 @@ type FrontendAPI struct {
 	gitStatusCache       *gitSnapshotCache[map[string]GitStatusEntry, GitStatusEntry]
 	gitStatusLiteCache   *gitSnapshotCache[map[string]GitStatusEntry, GitStatusEntry]
 	gitIgnoredFlagsCache *gitSnapshotCache[map[string]bool, bool]
-	// gitBgWG tracks the detached background git refreshes and ignore-ready
-	// deliveries; backend.JoinGitBackground drains it during teardown while
-	// gitBgStopped stops admitting new ones. gitBgMu pairs the stopped check
-	// with WaitGroup.Add so an admission can never race the shutdown Wait
-	// (Add after Wait returned would leak the goroutine past the join).
+	// gitBgWG tracks the detached background git refreshes behind
+	// GetGitStatus / GetGitStatusLite / ListDirectory; backend.JoinGitBackground
+	// drains it during teardown while gitBgStopped stops admitting new ones.
+	// gitBgMu pairs the stopped check with WaitGroup.Add so an admission can
+	// never race the shutdown Wait (Add after Wait returned would leak the
+	// goroutine past the join).
 	gitBgMu      sync.Mutex
 	gitBgWG      sync.WaitGroup
 	gitBgStopped atomic.Bool
-	// ignoreDeliveryPending dedupes the per-root workspace:ignore_ready
-	// deliveries (one waiting goroutine per root at a time).
-	ignoreDeliveryPending sync.Map
 	// gitStatusFn / gitStatusLiteFn / gitIgnoredFlagsFn are test seams
 	// overriding the workspace git helpers; nil in production, where the real
 	// workspace functions run.
@@ -193,11 +191,21 @@ type FrontendAPI struct {
 	toolInstallTotal   int64
 
 	// Project
-	projectManager    *project.Manager
-	agentDir          string
-	activeProjectID   string
-	activeProjectPath string
-	activeProjectMu   sync.RWMutex
+	projectManager *project.Manager
+	agentDir       string
+	// diagnosticsPreSeedDir is the diagnostics output directory resolved
+	// before Init runs (Phase 0 of desktop Startup computes it and hands it
+	// over through FrontendAPILifecycle.SetDiagnosticsAgentDir before the
+	// SIGUSR1 handler is armed), so a signal arriving during the startup
+	// window can still write a bundle. NOT a seed field: written once before
+	// the signal goroutine exists (ordered by creation) and read only on the
+	// pre-seed signal path; once the seed is published the seed field
+	// agentDir (read under configMu, behind the seedPublished edge) is
+	// authoritative. See specs/domains/diagnostics.md.
+	diagnosticsPreSeedDir string
+	activeProjectID       string
+	activeProjectPath     string
+	activeProjectMu       sync.RWMutex
 
 	// Git-panel focus target (ADR-080's GitPanelTarget consumption): the
 	// worktree every git RPC operates on; empty = the project checkout. Set
@@ -305,36 +313,14 @@ type FrontendAPI struct {
 	researchRootsMu sync.Mutex
 	researchRootMus map[string]*sync.Mutex
 
-	// Skill cache (invalidated on project switch). The key is the whole
-	// discovery SET (SkillDirsForWorkspace), not one directory: a project whose
-	// detected SDD framework contributes different directories must re-scan.
-	skillCache            []SkillDescriptorDTO
-	skillCacheGen         uint64 // atomic — bumped to invalidate
-	skillCacheGenSnapshot uint64
-	skillCacheDirsKey     string
-	skillCacheMu          sync.Mutex
+	// Skill discovery is served by the capability catalog (ADR-168,
+	// core/capcatalog.go): one read-only manager per discovery set, shared
+	// across sessions, invalidated per directory by its own watcher. The
+	// backend holds no listing cache of its own.
 
-	// Skill directory watchers monitor global skill dirs (outside any
-	// workspace) so the autocomplete / ListSkills cache stays fresh without
-	// an app restart; workspace-local skills ride the workspace watcher above.
-	skillWatchers   []*workspace.Watcher
-	skillWatchersMu sync.Mutex
-
-	// Agent cache (invalidated on project switch). Mirrors the skill cache
-	// for Subagent Profile (AGENT.md) discovery.
-	agentCache            []AgentDescriptorDTO
-	agentCacheGen         uint64 // atomic — bumped to invalidate
-	agentCacheGenSnapshot uint64
-	agentCacheProjectDir  string
-	agentCacheMu          sync.Mutex
-
-	// Agent directory watchers monitor global Subagent Profile dirs (outside
-	// any workspace). Mirrors skillWatchers.
-	agentWatchers   []*workspace.Watcher
-	agentWatchersMu sync.Mutex
-
-	// Command cache (invalidated on project switch). Mirrors the skill cache
-	// for custom command template discovery (ADR-096).
+	// Command cache (invalidated on project switch). The skill and agent
+	// listings are served by the capability catalog; commands are scanned
+	// by the backend alone.
 	commandCache            []CommandDescriptorDTO
 	commandCacheGen         uint64 // atomic — bumped to invalidate
 	commandCacheGenSnapshot uint64
@@ -347,7 +333,10 @@ type FrontendAPI struct {
 	commandDirs []string
 
 	// Command directory watchers monitor global command dirs (outside any
-	// workspace). Mirrors skillWatchers.
+	// workspace). Commands keep the backend's own pre-catalog shape (ADR-096;
+	// outside the capability catalog's scope — ADR-168): one watcher per
+	// EXISTING directory, started at Init, so a directory created later stays
+	// unwatched until an app restart.
 	commandWatchers   []*workspace.Watcher
 	commandWatchersMu sync.Mutex
 
@@ -366,6 +355,32 @@ type FrontendAPI struct {
 	// duplicate work (the skip is silent; the running sweep reads fresh git
 	// state anyway).
 	pruneStaleBranchesInFlight atomic.Bool
+
+	// deadWorktreeGCInFlight single-flights the dead-worktree vector GC
+	// (sweepDeadWorktreeVectorIndexes on the switch seam,
+	// runStartupDeadWorktreeGC after startup — vector_dead_worktrees.go,
+	// ADR-165). deadWorktreeGCStateMu guards the flag together with the
+	// channel the startup sweep waits on: the switch trigger skips when a
+	// sweep is in flight, while the startup run — the only trigger that
+	// covers every registered project — waits for the in-flight sweep to
+	// release the flag instead of being dropped.
+	deadWorktreeGCStateMu  sync.Mutex
+	deadWorktreeGCInFlight bool
+	deadWorktreeGCDone     chan struct{}
+
+	// deadWorktreeGCWaitHook, when set (tests only), runs right before the
+	// startup sweep parks on the single-flight flag, so a test can prove
+	// deterministically that the sweep is waiting before it releases the flag.
+	deadWorktreeGCWaitHook func()
+
+	// legacyArchiveMigrationInFlight single-flights the legacy archived-session
+	// cleanup (runLegacyArchiveMigration — session_archive_migration.go, the
+	// consent RPC RunLegacyArchiveMigration as amended by ADR-170). The RPC is
+	// the only trigger, and a contended call surfaces there as the explicit
+	// "already running" refusal (no waiter channel, unlike the dead-worktree
+	// GC's two triggers). legacyArchiveMigrationMu guards the flag.
+	legacyArchiveMigrationMu       sync.Mutex
+	legacyArchiveMigrationInFlight bool
 
 	// purgeBranchLaunchFn is a test seam (nil in production) overriding the
 	// launch of the detached delete-triggered branch purge; tests swap it for
@@ -412,12 +427,6 @@ type FrontendAPI struct {
 	updateMu              sync.Mutex
 	lastCheckResult       *updater.Result
 	downloadedArchivePath string
-
-	// Embedded local-model subsystem state: storage layout, the
-	// core/embeddedllm supervisor and installer, the cached manifest
-	// snapshot, the in-flight-install flag. Value field with its own two
-	// mutexes, lazily constructed — see frontend_api_embedded.go.
-	embedded embeddedLLMState
 
 	// Independent subscription-auth states restored by the shared lifecycle.
 	chatgptAuth chatgptAuthState
@@ -472,33 +481,6 @@ type FrontendAPI struct {
 	// accessor. Test-only seam substituting a fake appBuilder so config/MCP
 	// mutations are verifiable without the real router or gateway.
 	builderOverride appBuilder
-
-	// Embedded-context refresh state. The /props context read-back lands the
-	// corrected llm.models window while Server.Load is on the request path,
-	// where a SYNCHRONOUS router rebuild is forbidden (see
-	// specs/domains/embedded-llm.md); the persist instead schedules
-	// rebuildAfterEmbeddedConfigChange on its own goroutine.
-	// embeddedRefreshScheduled owns the single-flight window and
-	// embeddedRefreshDirty records a change that landed mid-refresh, so the
-	// loop reruns once more and no correction is lost between loads. Both
-	// guarded by embeddedRefreshMu.
-	embeddedRefreshMu        sync.Mutex
-	embeddedRefreshScheduled bool
-	embeddedRefreshDirty     bool
-	embeddedRefreshDispatch  func(func())
-
-	// displayWindowPush, when non-nil (tests), replaces the default
-	// session-manager fan-out of the corrected display context window (the
-	// pushDisplayContextWindow path — see specs/domains/embedded-llm.md).
-	// Production leaves it nil.
-	displayWindowPush func(model string, window int)
-
-	// activeSessionCount reports how many sessions carry live background work
-	// — the agent-idle seam the embedded service gate waits on (see
-	// specs/domains/embedded-llm.md, wired by installServiceLLMGate). Nil
-	// (tests, headless embedding) reads as "no agent is running", keeping the
-	// gate inert.
-	activeSessionCount func() int
 }
 
 // TerminalManager is the interface for the terminal subsystem.
@@ -574,23 +556,6 @@ type FrontendAPIConfig struct {
 // NewFrontendAPI creates a new FrontendAPI with the given configuration.
 func NewFrontendAPI(cfg FrontendAPIConfig) *FrontendAPI {
 	return (&FrontendAPI{}).Lifecycle().Init(cfg)
-}
-
-// installServiceLLMGate routes the session manager's one-shot service LLM
-// requests (session title generation, follow-up prompt suggestions — each
-// threading its own service-model kind) through the embedded readiness gate.
-// Installed unconditionally — the gate costs one config read for providers
-// that are always listening; it is a method because the manager is built
-// inside NewApplication before any FrontendAPI exists, and an unobservable
-// wiring line silently goes missing. See specs/domains/embedded-llm.md.
-func (f *FrontendAPI) installServiceLLMGate() {
-	if f.appCell() == nil {
-		return
-	}
-	if m := f.app.Manager(); m != nil {
-		f.activeSessionCount = func() int { return len(m.ActiveSessions()) }
-		m.SetServiceLLMGate(f.serviceEmbeddedGateBackground)
-	}
 }
 
 // warnIfSeedDirUndiscovered warns at startup when the compiled-in global
@@ -717,8 +682,7 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 	// lock-respecting conversion: the factory runs on Wails call goroutines,
 	// concurrently with Settings saves that mutate f.config's maps IN PLACE
 	// under configMu, so it must convert under the same lock instead of
-	// ranging the live maps unlocked. toBuilderConfigLocked also attaches the
-	// embedded loader seam (inert while nothing is installed).
+	// ranging the live maps unlocked.
 	//
 	// The wiring MUST happen inside this critical section, BEFORE the
 	// seedPublished store below: an early CreateSession between the store and
@@ -759,9 +723,26 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 	// See specs/decisions/070-git-semantic-trust.md (spawn-path recheck).
 	gittrust.SetDriftHandler(f.onGitTrustDrift)
 
+	// Collapse differently-spelled duplicate trust records (ADR-158) BEFORE
+	// the first mirror, so the registry and every later recheck see one
+	// record per repository. Fail-soft.
+	f.dedupeTrustedGitRepos()
+
+	// Rewrite records whose semantic fingerprint predates the path-free
+	// identity (the SHA-256 of the path-bearing snapshot) BEFORE the first
+	// mirror: that old identity is one no live scan can reproduce, so the
+	// first raw-eligible spawn would evict every such trust at once. Fail-soft.
+	f.migratePathBearingSemanticFingerprints()
+
 	// Mirror the trusted-repo list into the process-wide git trust registry
 	// (core/gittrust) — fail-closed when config is nil or the list is empty.
 	f.syncGitTrustRegistry()
+
+	// Install the capability catalog's change handler BEFORE anything can arm
+	// a directory watcher: seedGlobalPacks (below) invalidates the c0wrk-owned
+	// pack directories, which registers them and arms their watchers — an
+	// event observed while the handler is still nil would be dropped.
+	f.installCapabilityChangeHandler()
 
 	// Reconcile the c0wrk-owned packs in the GLOBAL agent directories with
 	// their sidebar surface gates BEFORE the directory watchers are created,
@@ -779,32 +760,29 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 		seedAgentsDir = config.AgentsDir(cfg.AgentDir)
 	}
 
-	// Start watchers for global skill directories (those outside any
-	// workspace). Changes invalidate the skill cache and emit skills:changed
-	// so the frontend autocomplete refreshes without an app restart.
+	// Register the global skill/agent directories with the capability
+	// catalog (watched from startup when they exist; project and framework
+	// directories follow on first lookup). A watched change emits
+	// skills:changed / agents:changed so the frontend refreshes without an
+	// app restart.
+	var skillDirs, agentDirs []string
 	if cfg.Config != nil && len(cfg.Config.Skills.Dirs) > 0 {
-		dirs := resolveCatalogDirs(cfg.Config.Skills.Dirs, cfg.AgentDir, config.ExpandEnvVars, f.logger)
-		f.startSkillsWatchers(dirs)
-		warnIfSeedDirUndiscovered(f.logger, "skills", seedSkillsDir, dirs)
-	} else {
-		warnIfSeedDirUndiscovered(f.logger, "skills", seedSkillsDir, nil)
+		skillDirs = resolveCatalogDirs(cfg.Config.Skills.Dirs, cfg.AgentDir, config.ExpandEnvVars, f.logger)
 	}
-
-	// Start watchers for global Subagent Profile directories. Mirrors the
-	// skill watchers: changes invalidate the agent cache and emit
-	// agents:changed so the frontend autocomplete refreshes.
+	warnIfSeedDirUndiscovered(f.logger, "skills", seedSkillsDir, skillDirs)
 	if cfg.Config != nil && len(cfg.Config.Agents.Dirs) > 0 {
-		dirs := resolveCatalogDirs(cfg.Config.Agents.Dirs, cfg.AgentDir, config.ExpandEnvVars, f.logger)
-		f.startAgentsWatchers(dirs)
-		warnIfSeedDirUndiscovered(f.logger, "agents", seedAgentsDir, dirs)
-	} else {
-		warnIfSeedDirUndiscovered(f.logger, "agents", seedAgentsDir, nil)
+		agentDirs = resolveCatalogDirs(cfg.Config.Agents.Dirs, cfg.AgentDir, config.ExpandEnvVars, f.logger)
 	}
+	warnIfSeedDirUndiscovered(f.logger, "agents", seedAgentsDir, agentDirs)
+	f.startCapabilityWatchers(skillDirs, agentDirs)
 
-	// Start watchers for global custom command directories (ADR-096). Mirrors
-	// the skill watchers: changes invalidate the command cache and emit
-	// commands:changed. The resolved list also seeds ListCommands's discovery
-	// — the backend owns command scanning (core never consumes commands).
+	// Start watchers for global custom command directories (ADR-096) — the
+	// backend's own startup-only watchers: commands stay out of the capability
+	// catalog (ADR-168), so unlike skills/agents a command directory created
+	// after startup is not picked up until an app restart. Changes invalidate
+	// the command cache and emit commands:changed. The resolved list also
+	// seeds ListCommands's discovery — the backend owns command scanning
+	// (core never consumes commands).
 	if cfg.Config != nil && len(cfg.Config.Commands.Dirs) > 0 {
 		dirs := resolveCatalogDirs(cfg.Config.Commands.Dirs, cfg.AgentDir, config.ExpandEnvVars, f.logger)
 		f.setCommandBaseDirs(dirs)
@@ -812,8 +790,6 @@ func (l *FrontendAPILifecycle) Init(cfg FrontendAPIConfig) *FrontendAPI {
 	} else {
 		f.setCommandBaseDirs(nil)
 	}
-
-	f.installServiceLLMGate()
 
 	// Wire the managed-worktree lifecycle owner into the session manager's
 	// lazy restore: managed sessions fail closed (never fall back to the
@@ -911,10 +887,13 @@ const switchLockTimeout = 5 * time.Second
 // switchSectionTimeout bounds how long a switch may HOLD switchMu once
 // acquired: the section runs a SEQUENCE of soft-failing ops, so per-op store
 // deadlines alone would let holds stack under a saturated machine — every
-// store round-trip in it derives from one ctx carrying this deadline. Two
-// waits are deliberately NOT derived from it: createSessionForProject's
-// deadline-less orchestrator build (pre-checked; may hold past this) and the
-// vector leg's ManagerForRoot eviction-drain wait (vectorRootsEvictWait).
+// store round-trip in it derives from one ctx carrying this deadline. The
+// only wait inside the section not derived from it is createSessionForProject's
+// deadline-less orchestrator build (pre-checked; may hold past this): the
+// vector leg flips the status source and arms the deferred build without
+// building, and the LRU-eviction drain wait it used to pay now belongs to the
+// routed-request / deferred-build path (refreshFocusStatus → ManagerForRoot),
+// which holds no switchMu.
 // Overruns still surface as a WARN at switchHeldWarnThreshold, letting the
 // next bounded acquireSwitchLock recover the UI.
 const switchSectionTimeout = 30 * time.Second
@@ -1035,10 +1014,9 @@ func (l *FrontendAPILifecycle) Cleanup() {
 	}
 	f.watcherMu.Unlock()
 	cleanupStep("workspaceWatcherClose")
-	f.closeSkillsWatchers()
-	f.closeAgentsWatchers()
+	f.closeCapabilityWatchers()
 	f.closeCommandsWatchers()
-	cleanupStep("skillAgentWatchersClose")
+	cleanupStep("capabilityWatchersClose")
 	if f.store != nil {
 		if err := f.store.Close(); err != nil {
 			f.log().Error("failed to close session store", "error", err)

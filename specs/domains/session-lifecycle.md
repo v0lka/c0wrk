@@ -10,7 +10,7 @@ Manages the lifecycle of user sessions: creation, message handling, task executi
 - `backend/session/manager_execution.go` — SendMessage (incl. the live-send branch + `ErrPausePending` pausing-window rejection), CancelTask execution flows
 - `core/tools/declare_plan.go` — `declare_plan` tool (`present` / `await_approval` modes); under ADR-012 plan review is a Conductor-invoked tool, not a pipeline stage
 - `backend/events.go` — `EventPlanApprovalResponse` constant (frontend → backend plan-approval decision event)
-- `backend/config/paths.go` — centralized path functions (single source of truth for ~/.c0wrk/ directory structure); codec-extension model for session artifacts (`SessionArtifactExtension`, `SessionArtifactAlgorithmsInProbeOrder`, `SessionLogPathFor`/`SessionDumpPathFor`)
+- `backend/config/paths.go` — centralized path functions (single source of truth for ~/.c0wrk/ directory structure); codec-extension model for session artifacts (`SessionArtifactExtension`, `SessionArtifactAlgorithmsInProbeOrder`, `SessionLogPathFor`/`SessionDumpPathFor`); `RemoveSessionArtifactsExceptWorkspace` (the archive purge: SessionDir artifacts minus the surviving CHAT workspace, ADR-169 D6)
 - `backend/config/session_artifacts.go` — the `session_artifacts.compression` config section ([ADR-121](../decisions/121-session-artifact-compression.md)): closed enum none|gzip|zstd, zstd window bounds 10..27, fail-soft load normalization + fail-closed save gate
 - `github.com/v0lka/fl1nt/appendcodec` — append-safe gzip/zstd codec layer behind the session artifacts (Flush-per-record durable writes, `DetectMagic` sniffing, same-descriptor TOCTOU-safe opens)
 - `github.com/v0lka/c0wrk/core/conductor/step_dump_tracker.go` — StepDumpTracker (per-step LLM dump file management; takes the configured codec via `WithCodec`/`WithCodecWindowLog`)
@@ -23,7 +23,10 @@ Manages the lifecycle of user sessions: creation, message handling, task executi
 - `backend/session/manager_promote.go` — `Manager.EvictSession` (in-memory drop without fs changes, single-flight-aware) and `Manager.MoveSessionStorage`/`UndoMoveSessionStorage` (the two-hop rename move of the session directory + workspace lift, best-effort rollback)
 - `backend/frontend_api_session_promote.go` — `FrontendAPI.PromoteSessionToProject`: guards, internal project creation, terminal stop → evict → move → store tx, pointer swap, fail-soft `git init`, compensation
 - `frontend/src/components/layout/PromoteSessionDialog.tsx` + `frontend/src/api/sessions.ts` (`promoteSessionToProject`) — the chat-side promotion UX (ADR-less; see § Session Promotion)
-- `backend/frontend_api_worktrees.go` — the Git lifecycle owner RPC surface for managed sessions (ADR-080/ADR-091): `SendMessage`'s send-time workspace binding (`bindSessionWorkspace`: provision/adopt → persist inside the fresh window → evict → lazily restore, compensated on failure), the restore `WorkspaceEnsurer` installed on the manager, `ForkSession`'s managed branch, and the `DeleteSession`/`DeleteSessionWithOptions` tree-release protocol
+- `backend/frontend_api_worktrees.go` — the Git lifecycle owner RPC surface for managed sessions (ADR-080/ADR-091): `SendMessage`'s send-time workspace binding (`bindSessionWorkspace`: provision/adopt → persist inside the fresh window → evict → lazily restore, compensated on failure), the restore `WorkspaceEnsurer` installed on the manager, `ForkSession`'s managed branch, and the `DeleteSession`/`DeleteSessionWithOptions`/`ArchiveSessionWithOptions` tree-release protocols
+- `backend/session_archive_migration.go` — the legacy archive cleanup engine (ADR-169 D7 as amended by ADR-170): the sweep core (`runLegacyArchiveMigration` — SessionDir artifact purge with the workspace kept, ownerless-clean-tree release, dirty/locked-tree skip with the `session_archive_migration_blocked` note) executed ONLY through the consent RPC; see § Legacy Archive Migration
+- `backend/frontend_api_archive_migration.go` — the opt-in RPC surface (ADR-170): `GetLegacyArchiveMigrationStatus` (the pure scan driving the startup consent modal) and `RunLegacyArchiveMigration` (the sweep's only trigger, synchronous, single-flighted with an explicit already-running refusal)
+- `frontend/src/hooks/useLegacyArchiveCleanup.ts` + `frontend/src/stores/legacyArchiveCleanupStore.ts` + `frontend/src/components/layout/LegacyArchiveCleanupDialog.tsx` + `frontend/src/api/legacyArchive.ts` — the frontend half: the mount/`backend:ready` status pull, the modal's state machine with the persisted "don't show again" dismissal, the consent dialog with the honest loss copy, and the RPC wrappers
 - `backend/session/workspace_binding.go` — typed immutable `WorkspaceBinding` (`local` / `managed_worktree` / nil for CHAT), `NormalizeWorkspaceBinding`, `SessionDraft` (the internal identity seam behind `Manager.CreateSession` and managed forks); see [session-worktrees.md](session-worktrees.md)
 - `frontend/src/stores/sessionWorkspaceStore.ts` — the chat-side pending-choice state (ADR-091): a transient per-fresh-session `choices` map plus the single-slot `consumingFor` consumption window; cleared when the send settles (success consumes the choice; a bind refusal re-arms it)
 - `frontend/src/components/chat/SessionWorkspaceSelector.tsx` — the chat toolbar's workspace selector: interactive `local` / `branch…` while the ACTIVE session is FRESH (confirmed-empty transcript, no task), the preparing hint while a send consumes the choice, and the read-only pinned display for an existing session
@@ -338,10 +341,11 @@ the running task (`CancelTask` cancels and waits, so the task's final writes
 are visible to the dirty recheck), stop the session terminal (its shell's
 cwd lives inside the tree), then run the [count remaining owners → own-row
 removal → release] protocol (`CountManagedWorktreeSessions`; while another
-row — live or archived — still binds the tree, the release is skipped and the
-deleting session's own row is removed inside the same critical section, so a
-concurrent co-owner deletion observes it gone and performs the release —
-two simultaneous deletions of the last two owners can never both skip; the
+LIVE row still binds the tree — an archived row holds no claim, ADR-169 D2 —
+the release is skipped and the deleting session's own row is removed inside
+the same critical section, so a concurrent co-owner deletion observes it
+gone and performs the release — two simultaneous deletions of the last two
+owners can never both skip; the
 [count → release] protocol shares the critical section with the adoption
 commit, so a binding committed concurrently is either counted or rolled back
 — ADR-082), then release
@@ -361,7 +365,9 @@ never removed. The branch is never deleted. Deletion never resurrects:
 `Manager.DeleteSession` operates only on in-memory sessions (`HasSession`
 gates the RPC path; store-only sessions go through the store fallback), so a
 restore can never re-provision a tree the pre-flight just released.
-Archiving retains the tree and branch untouched.
+Archiving runs the same pre-flight and releases the tree too — see
+[Session Archival](#session-archival) and
+[session-worktrees.md](session-worktrees.md) (§ Release).
 
 ### Session Activity Semantics
 
@@ -682,6 +688,27 @@ User responds (frontend emits plan_approval_response):
 
 There is **no dedicated plan-review RPC** (no `ApprovePlan`/`RejectPlan`): the decision flows back through the `plan_approval_response` event (`backend/events.go` `EventPlanApprovalResponse`) into the pending-approval resolver on the desktop `App`. Plan files are written to the session-scoped plans dir (`~/.c0wrk/projects/<pid>/<sid>/plans/`); previous plan files are not deleted on a revise/abandon — they remain as history.
 
+**The reviewer's surface.** The pending `plan_review` card offers Approve, Request Changes, Abandon, and **Open in viewer**. The viewer opens the rendered Markdown. Selecting text reveals **Comment** by the selection. The draft captures the quote, and saving displays the comment with the corresponding step or introduction. A selection spanning steps anchors to its first step. The step key is the explicit id when available and `step-N` otherwise. A comment outside a step uses the plan-level anchor. Commenting leaves the file untouched. Saved comments can be edited or deleted in the viewer and in the Request Changes form. The form lists the comments in submission order. While a saved comment is being edited in either surface for that plan, the form blocks sending by button and Enter. Saving, cancelling, or closing the editor releases the shared edit lock.
+
+The ephemeral `planNotesStore` ([stores.md](frontend/stores.md)) keeps a separate entry for each plan path. Switching to another plan and adding comments there preserves the original plan's comments. A card reads only the entry for its `plan_path`. A successful local response emit or a `hitl_resolved` broadcast clears the resolved entry. The response uses `emitChecked`, so an unavailable local transport leaves the review open with its comments for retry.
+
+**The assembled feedback.** `assemblePlanFeedback` (`frontend/src/lib/planFeedback.ts`) builds the `feedback` payload of `plan_approval_response`. With no notes it is the textarea text verbatim (the historical free-form form). With at least one note it is a structured document:
+
+```
+Plan review feedback: 2 notes + general remark
+
+General remark:
+<the textarea text, verbatim>
+
+Notes:
+- step-1 / whole_step — quote: «selected snippet»
+  the note text
+- step-2 / whole_step — quote: «another snippet»
+  the note text
+```
+
+The first line counts the notes and states whether a General remark block follows; the remark block embeds the textarea text verbatim and is omitted when it is blank (whitespace-only counts as blank). Plan-level quotes carry the label `Plan`. Step note entries are ordered by the plan's step order, then whole_step → What → Where → How → Acceptance Criteria, then insertion order. Quotes are single-line (whitespace runs collapse to one space) and soft-capped at 300 characters plus an ellipsis; a blank quote renders as `no quote`. The note text rides verbatim, indented two spaces, so multi-line notes stay inside their list entry. Send (button or Enter) activates when the general text is non-empty or at least one note exists; a successful emit — and approve / abandon — clears the notes, while a failed emit keeps them for a retry.
+
 ### Task Resumption
 
 Resume reconstructs the full prior ReAct trajectory from the task store and
@@ -717,8 +744,18 @@ User clicks "Resume" (after task_failed_resumable)
           ├─ prepareTaskMCP: load durable server names, snapshot current modes once,
           │   and overwrite mention/gate context (empty values included);
           │   any load/write failure stops here with ErrMCPAuthorizationState
+          ├─ attachCapabilitySnapshots, then enrichAgentContext: the auto-mode
+          │   subagent roster plus the task's persisted requested subagents
+          │   (LoadAgentMentions, re-filtered by mentionedAgentsForTask against
+          │   the fresh snapshot) — the resumed Conductor sees the same
+          │   "## Available Subagents" / "## Requested Subagents" sections as the
+          │   original run; a load failure is logged and resumes without them
           ├─ resumePausedWork → resumeUnits: settle plan/delegate auto-resume wave
           │   using that prepared gate (before any main-loop branch or LLM turn)
+          │   (the wave relaunches units directly through the launcher, so it
+          │   carries runConductor's launcher context itself: the BB-backed
+          │   stores, the agent resolver and the model-override validator — a
+          │   resumed `agent:` unit resolves its Subagent Profile)
           ├─ IF a resumable E2S checkpoint exists:
           │   └─ resumeE2SLoop — consume prepared names outside model-controlled Σ
           ├─ IF goalState != nil && !goalState.Status.IsTerminal():
@@ -749,7 +786,7 @@ pause (`agent.ErrPaused`) is a clean checkpoint: the task persists as paused
 
 #### Task trajectory persistence
 
-`RunConductor` (`core/conductor.go`) wraps the in-memory `trajectoryHolder` in `compositeTrajectoryStore`: the holder serves the reflect tool synchronously, and every `Sync` additionally persists a full-snapshot upsert of the trajectory to the task DB — best-effort and non-blocking (at most one write outstanding; a `Sync` landing while a write is in flight is dropped, the next completed `Sync` carries a fresher snapshot; a final synchronous `Flush` after the ReAct loop stops persists the last state even when the final `Sync` was dropped).
+`RunConductor` (`core/conductor.go`) wraps the in-memory `trajectoryHolder` in `compositeTrajectoryStore`: the holder serves the reflect tool synchronously, and every `Sync` additionally persists a full-snapshot upsert of the trajectory to the task DB — best-effort and non-blocking (at most one write outstanding; a `Sync` landing while a write is in flight is dropped, the next completed `Sync` carries a fresher snapshot; a final synchronous `Flush` after the ReAct loop stops persists the last state even when the final `Sync` was dropped). A **paused** run's result carries the executor's pending tail — appended after the executor's last loop-top `Sync` (ADR-160 §2) — so before that flush `RunConductor` syncs the paused result's steps into the holder (only when the result is longer than the holder; the holder stays length-monotonic): the persisted checkpoint a production `Resume` reloads ends with the pending step, never one step before the model's interrupted decision.
 
 The holder's sync guard is **length-monotonic**: any sync shorter than what is already held is ignored. Subagent executors get their own holders (`subagentCtx` detaches the parent's — see [delegation.md](orchestration/delegation.md#subagent-context-narrowing)), so under normal wiring only the parent conductor syncs here; the guard is defense in depth against a mis-wired foreign executor (a resumed seed narrower than the held trajectory) erasing the task checkpoint — guarding empty syncs alone would not suffice, since a first non-empty single-step foreign sync would still shrink it.
 
@@ -863,9 +900,10 @@ On resume paths (goal `resumeGoalLoop` and plain `Resume`) image blocks are
 re-derived EVERY turn from the ORIGINAL request (`imageBlocksForRequest`,
 `core/orchestrator_goal.go` / `core/orchestrator.go`): the helper matches by
 exact content against the recorded history, and the history holds only the
-original user message (the wave summary / fallback note never enter stored
-history) — the key must be the original request (`bb.GetOriginalRequest`),
-otherwise a resumed image-bearing task loses its images.
+original user message (nothing the resume adds to the task message — the
+user's own nudge, never a system note — enters stored history) — the key must
+be the original request (`bb.GetOriginalRequest`), otherwise a resumed
+image-bearing task loses its images.
 
 #### Unified recovery ledger
 
@@ -887,11 +925,60 @@ verifier's units survive a restart. The same ledger is surfaced to the UI as the
 
 The wave is the system-driven half of the pause invariant: everything paused
 settles formally before the resumed task's first LLM call, with no model
-decision involved. Its outcome contract (see `resumePausedWork`): a pause
-signal re-tripped mid-wave checkpoints cleanly (`pausedAgain=true`, no LLM
-call); wave wiring failures return as errors and the caller falls through;
-subagent failures surface in their results — the wave summary is factual data
-for the resumed task, never instructions.
+decision involved, and its outcomes are returned **by id** for the pending
+step's substitution ([ADR-160](../decisions/160-pause-resume-continuity-execution-tree.md) §1–§2,
+`core/orchestrator_pending.go`). Its outcome contract (see
+`resumePausedWork` / `resumeUnits`):
+
+- **Pending-step substitution.** The checkpoint's pending step — the
+  interrupted `delegate`/`execute_plan`/wait call the executor's pause arm
+  recorded with no observation — receives the settled outcome as its real
+  observation BEFORE the ContextManager is seeded and before the trajectory is
+  persisted, so the model, the stored history and every later reader see the
+  same substituted step: `delegate` → the same `buildDelegateToolResult` over
+  the settled delegations (call order; `Status: completed` / `Status: failed`),
+  `execute_plan` → the plan arm's per-step report (`buildExecutePlanResult`),
+  `wait_for_one` / `wait_for_all` → re-executed against a registry seeded
+  with the settled delegations (pure waits over registry state — nothing to
+  substitute), the plain wall-clock `wait` → the neutral interrupted result
+  like any other tool (its timer is never re-run inside Resume — that would
+  re-pay up to the 600 s clamp before the first LLM call, unobservable to
+  the pause), any other tool → the neutral *interrupted before completion,
+  side effects possible* fact about the tool. The resumed Conductor's own
+  delegation registry is seeded with the wave's settled units too
+  (`tools.SeedSettledDelegations` from `RunConductor`), so a `wait_for_*` on
+  a pre-pause async id resolves even when no pending call named it. A
+  re-delegating parent's own checkpoint gets
+  the same treatment: the children the deeper wave groups settled — and the
+  ones already terminal before the pause, replayed into the by-parent view
+  (`childrenByParent` over the terminal-seeded outcomes) — are
+  substituted into ITS pending `delegate`/wait step before it relaunches
+  (`substituteCheckpointPending`), never appended to its task text. The
+  parent's next prompt therefore contains `delegate` + `Status: completed`
+  exactly as if the call had returned, and **no text about the pause or the
+  resume exists in the model's context**: no `## Auto-resumed …` summaries, no
+  fallback note, no resume reference in the nudge heading. The substituted
+  observation keeps the tool's untrusted stamp (ASI07).
+- **Pause re-tripped mid-wave** (`pausedAgain=true`): a clean checkpoint, no
+  LLM call, the in-flight units re-checkpointed and the pending step
+  preserved untouched for the next resume (no substitution runs).
+- **Failures.** A subagent failure surfaces as the substituted `Status: failed`
+  result of the pending step — never as a wave error, never as a system note.
+  Wave wiring failures for a task with nothing to reconstruct stay
+  best-effort (logged, the caller falls through). A **reconstruction that is
+  impossible** — a task id with no settled unit, an unparseable call, a plan
+  arm that produced nothing — is an **explicit resumable error**
+  (`tools.ErrPendingReconstruction`, which the session manager surfaces as
+  `task_failed_resumable` with the cause), and the persisted checkpoint is
+  left untouched — never a silent placeholder or a fallback to a summary.
+- **Legacy checkpoints** (written before the pending marker existed) carry no
+  pending step: a completed `delegate`/`execute_plan` step whose observation
+  is the retired pause prose is converted in place (pending, no observation,
+  the model's thought and action kept), and a checkpoint without the step at
+  all has it **synthesized from the ledger specs** — the `delegate` arguments
+  are rebuildable from the relaunchable top-level units' `Spec`, and a paused
+  plan-step unit means an `execute_plan` call was in flight — so a pre-ADR
+  paused task resumes with the same continuity.
 
 `recordResumeOutcome` appends **only the assistant side** of the resumed
 execution to the in-memory conversation history — no user/assistant pair is
@@ -931,13 +1018,15 @@ events were already emitted and persisted, and re-announcing them would
 duplicate completed plan-step blocks with retry badges (the emitter's
 per-session dedupe sets start empty after an app relaunch, which is why a
 same-process resume masked the bug while a post-restart resume exposed it).
-Consistently, the wave summary omits pre-wave successful steps:
-`resumePausedWork` snapshots `preWaveSuccess` before `launcher.Execute` and
-skips those steps when writing summary lines, so a resume does not grow the
-task message with one factually wrong "settled by the system" line per
-completed step. A genuinely FAILED step's re-run still opens a legitimate
-retry block, and a forced re-run via `execute_plan` with explicit `step_ids`
-still shows as retry — only durable successes are silenced.
+Consistently, a pre-wave successful step is never re-run or re-announced by
+the substitution either: when the checkpoint's pending `execute_plan` step is
+completed with the plan arm's report, the arm's skip branch lists that step as
+`completed` BY ITS EARLIER RESULT (no LLM call is served for it) — exactly the
+live report's shape — and there is no summary layer that could grow the task
+message with one factually wrong "settled by the system" line per completed
+step. A genuinely FAILED step's re-run still opens a legitimate retry block,
+and a forced re-run via `execute_plan` with explicit `step_ids` still shows as
+retry — only durable successes are silenced.
 
 #### Continuing an interrupted task with a new message
 
@@ -1085,6 +1174,124 @@ Once it expires the loop abandons the remaining persistence workers with a WARN
 (from the second pass on it words them "late-registered"; a first-pass abort —
 the join consumed the whole budget — keeps the plain wording).
 
+### Session Archival
+
+Archive = everything lives in the database + a clean disk; delete = everything,
+irreversibly ([ADR-169](../decisions/169-archive-delete-semantics.md)).
+`FrontendAPI.ArchiveSession`/`ArchiveSessionWithOptions` toggle the archived
+flag; the ARCHIVE direction is a full teardown, in this order:
+
+1. the managed-worktree release pre-flight runs BEFORE any session state is
+   touched — the same [join the running task → stop the terminal → count LIVE
+   owners → release] protocol as deletion (a dirty or locked tree blocks with
+   `*SessionDeleteBlockedError`; the retry carries the consents through
+   `ArchiveSessionWithOptions` — see
+   [session-worktrees.md](session-worktrees.md) § Release);
+2. the session's PTY stops (nobody may keep a shell open in a read-only
+   session) — the pre-flight already stopped it for managed trees;
+3. `Manager.ArchiveSession` runs the shared teardown primitive
+   (`teardownSession`, extracted from `DeleteSession`): cancel + join the
+   running task and any in-flight compaction (flagged via `deleting`, so the
+   compaction flow's auto-resume cannot resurrect the session), close the
+   orchestrator/per-step-dump/log/LLM-dump handles, evict the session from
+   memory, stop its blackboard persistence workers, purge file-tracker state,
+   and remove the SessionDir ARTIFACTS — logs, LLM dumps, step dumps, images,
+   plans, temp — through `config.RemoveSessionArtifactsExceptWorkspace`,
+   which keeps the per-session `workspace/` subdirectory a CHAT session
+   carries: the one disk state the database cannot rebuild (ADR-169 D6);
+   the unfinished task is discarded right after the join
+   (`CancelUnfinishedTask` — an archived session keeps no resumable state);
+4. the store row survives with `archived=1` (the manager flips it under its
+   lock-fixed captured target — #114; the RPC applies its own captured target
+   last, the same value in every sane interleave). Store-only sessions
+   (never opened this run) skip the manager leg and get their disk artifacts
+   purged directly from the row's ProjectID. The events: `session_archived`
+   from the manager leg, `sessions:changed` from the RPC.
+
+Unarchive is the flag flip ONLY (`archived=0`): messages, tasks, facts,
+review state and bookmarks come back verbatim; the artifact directories
+(logs, dumps, steps, temp, images) are recreated lazily on the next open or
+send — the restore path already owns their creation; a managed tree is
+recreated from the pinned branch with the data-loss warning; the CHAT
+workspace never needed recreation (it survived on disk). The session
+metadata RPCs gate on `HasSession` (§ Read-Path Restore Policy), so the
+archive/unarchive toggle itself never resurrects an evicted session.
+Deletion keeps its stricter contract — the whole SessionDir, `workspace/`
+included (§ Invariants).
+
+### Legacy Archive Migration (Opt-In Consent Cleanup)
+
+Sessions archived before ADR-169 flipped only the database flag and left the
+entire disk footprint live. Bringing those rows to the current semantics is
+a bulk cleanup that is **opt-in** (ADR-170, amending ADR-169 D7): the sweep
+never runs at startup — users who archived under the old version never saw
+the new archive dialog's warning, so nothing is deleted until they consent.
+
+The frontend half: `hooks/useLegacyArchiveCleanup` (App root) pulls
+`GetLegacyArchiveMigrationStatus` on mount and on `backend:ready` — a PURE
+scan (`backend/frontend_api_archive_migration.go`) that counts the archived
+rows still holding SessionDir artifact entries (the sweep's settled-state
+detector, `sessionArtifactsPresent`) and skips live rows and in-memory
+sessions exactly as the run does; a failed pull is fail-soft (one Error
+diagnostic on the frontend, the `backend:ready` retry covers the startup
+race — the backend's per-row probe failure stays a Warn). A non-zero
+count renders `components/layout/LegacyArchiveCleanupDialog` — the startup
+consent modal
+carrying the honest loss inventory of the single-session archive
+confirmation, a "Clean up now" action wired to `RunLegacyArchiveMigration`
+(the sweep's ONLY trigger), the run's result report
+(`migrated`/`blocked`/`failed`), an in-place retry for a refused or failed
+run, and the "Don't show again" checkbox persisted in
+`legacyArchiveCleanupStore` (`c0wrk-legacy-archive-cleanup-dismissed`,
+localStorage — the backend never consults it; without the explicit run RPC
+nothing is deleted). A plain "Not now" leaves the modal to re-offer itself
+on the next launch while candidates > 0; a successful run settles the count
+to zero and the modal never returns; an interrupted or partially failed run
+leaves candidates > 0, so the next launch offers the cleanup again.
+
+The sweep itself (`runLegacyArchiveMigration`,
+`backend/session_archive_migration.go`, executed by the RPC
+synchronously): single-flighted (a concurrent RPC call fails with an
+explicit "already running" error), idempotent (a settled re-run reports
+zeros and touches nothing), fail-soft per session (one Warn, the sweep
+continues, the next run retries), stopped by a shutdown between sessions,
+and failed by an enumeration error — a run that cannot even list the
+sessions returns an explicit error the modal surfaces for an in-place
+retry, because nothing was touched and a zero-count report would claim a
+successful cleanup that never looked. Projects are out of scope — no
+project archive existed before ADR-169, so there is no legacy project
+state to migrate.
+
+Per archived row, in order:
+
+1. the row is re-loaded fresh (the enumeration may be stale — a session the
+   user unarchived or deleted in the meantime owns its state again), and a
+   session live in manager memory is skipped outright: archive evicts, only
+   a mutating user-intent entry point restores, so an in-memory session is
+   one the user is actively using;
+2. a managed binding releases its tree when no LIVE row binds it anymore
+   (ADR-169 D2 — the archived row holds no claim), through the same protocol
+   as the archive RPC: live-owner count, dirty/locked probe, release inside
+   the `managedTreeMu` critical section with a re-count, then the
+   released-tree vector cleanup — the branch is always kept. The count is
+   taken WITHOUT self-exclusion, so the `archived = 0` filter doubles as the
+   concurrency guard: a row the user unarchived mid-sweep counts as the live
+   owner it now is and pins its own tree;
+3. a dirty or locked tree is skipped — the cleanup never discards
+   uncommitted work — with ONE visible `runtime_error` toast per tree
+   (`error_code: session_archive_migration_blocked`), naming the session,
+   the tree, the branch and the manual resolution: the Git panel's
+   `DeleteWorktree`, or unarchive-then-archive through the interactive
+   protocol. The note fires on every cleanup run that still encounters the
+   tree (a run that settles the row no longer sees it); with no automatic
+   sweep there is no automatic re-fire, and the tree stays visible in the
+   Git panel's worktree list — the durable surface for manual resolution;
+4. the SessionDir artifacts are purged through
+   `config.RemoveSessionArtifactsExceptWorkspace` (the CHAT `workspace/`
+   kept) for every archived row — including the ones whose tree was kept,
+   which still migrate their session state; only the tree stays for manual
+   resolution.
+
 ### Read-Path Restore Policy (Memory-Only Lookups)
 
 Read-path restore policy: status/metrics/display lookups resolve sessions via
@@ -1161,7 +1368,7 @@ User clicks "Resume" (optionally with model/reasoning-effort overrides)
           └─ orchestrator.Resume → resumeGoalLoop (goal task) or plain Conductor
 ```
 
-`ResumeSession(sessionID, modelOverride, reasoningEffort, nudge)` delegates to `ResumeTask`. The optional `nudge` is injected as a trailing user message into the first resumed turn (one-shot). An empty nudge resumes silently from the checkpoint. On the Conductor path the nudge rides on the reconstructed task message — under the "User follow-up on resume" heading, ahead of the auto-resume wave summary — and threads into every subagent the wave relaunches BEFORE wave work (the Conductor itself sees it only at its first LLM call, after the wave). On the goal-loop path it lands as the final user message next to the pending tool result (`PendingUserInterjection`). `session_resumed` clears the UI's paused state (complementary to `session_paused`).
+`ResumeSession(sessionID, modelOverride, reasoningEffort, nudge)` delegates to `ResumeTask`. The optional `nudge` is injected as a trailing user message into the first resumed turn (one-shot). An empty nudge resumes silently from the checkpoint. On the Conductor path the nudge rides on the reconstructed task message — under the neutral `## User follow-up` heading (the user's own words, never a system note about the resume; the wave's outcomes reach the model only through the substituted pending step, never ahead of the nudge) — and threads into every subagent the wave relaunches BEFORE wave work under the same heading (the Conductor itself sees it only at its first LLM call, after the wave). On the goal-loop path it lands as the final user message next to the pending tool result (`PendingUserInterjection`). `session_resumed` clears the UI's paused state (complementary to `session_paused`).
 
 **Nudge-resume (sending a message into a paused session):**
 
@@ -1218,6 +1425,7 @@ Invariants and edge cases:
 - **Completion with leftovers**: when the task finishes successfully without delivering a queued message, the epilogue takes the leftovers atomically (`TakeLiveUserMessages` under the same lock that flipped `active=false`) and launches a follow-up continuation task carrying them (joined with `\n\n`). The message was already persisted/rendered at send time, so the follow-up re-enters the send path in "presented" mode (no duplicate `message_received`, no title regen).
 - **Pause/resumable outcome**: leftovers stay queued; the resumed request drains them at its first step boundary.
 - **Race-freedom**: queueing happens under `session.mu` while `active=true`; the epilogue's take happens under the same mutex as the `active=false` flip — a send racing the completion either joins the follow-up (queued before the flip) or starts a normal task (observed `active=false`), never both.
+- **Terminal events follow the flip**: on EVERY normal terminal path — success, pause, each failure outcome (`error` → `agent_metrics(failed)` → `task_failed_resumable`, on the fresh-send, continue-interrupted and `ResumeTask` paths alike) and the plain user cancel (`task_cancelled` → `agent_metrics(cancelled)`) — `deactivateSessionTask` runs BEFORE the terminal events (`manager_execution.go`; `deactivateSessionTask`'s doc comment is the contract). A consumer reacting to any of them — the frontend unlocking the input, a Resume click on the banner, a test using `agent_metrics` as its settle signal — therefore already observes `active == false`, and the send or resume it issues is a fresh entry, never a live interjection of the run that just ended. Before this ordering a send landing between a failed run's `agent_metrics` and the deferred deactivation was classified live and — the failure epilogue keeping the queue (`liveActionNone`) — stayed stranded with no follow-up run to deliver it; it surfaced as a cross-platform test flake (the macOS, linux/amd64 and linux/arm64 CI legs within one week) and is pinned by `TestTerminalEventsObserveInactiveSession` and `TestSendInsideFailureWindowIsFreshNotLive`. Exceptions, by design: the forced-terminate path does not deactivate (the goroutine really is still running — see § Stuck cancel), and under shutdown nothing is discarded and the task stays `in_progress`/resumable.
 - **Scope**: live delivery applies to the session's main Conductor run only (normal path, resume, every goal-loop turn). Subagent executors never receive live messages.
 - **Parked-wait break**: the enqueue interrupts a wait the running request is parked in ([ADR-136](../decisions/136-wait-tools.md)) — queue FIRST, interrupt SECOND, so the wait tools' interrupted result ("Interrupted: the user sent a message. Not an error — the message follows as the next user message.") is true when the model reads it. No parked wait (and no request in flight) makes the interrupt a false-returning no-op; boundary delivery itself is unchanged (FIFO, one message per boundary).
 - **Text-only**: attachments, `/goal`/`/goal:N` requests, and `/skill`/`/agent`/`/server` references are rejected on the live path (they are task-start concerns); the user is asked to wait for pause/completion.
@@ -1330,10 +1538,11 @@ User clicks Fork (GitFork icon) in SessionSelector on a session item
           │   + task_delegations (lets a Resume rebuild paused subagents)
           │   + task_mcp_mentions (server names copied under the new task ID;
           │     subsequent additions and deletion are independent of the source)
-          │   (task_units, session_bookmarks, prompt_suggestions and
-          │    answer_presentations are NOT copied — a fork's tasks carry no
-          │    unit-ledger rows, and the fork starts with no bookmarks, no
-          │    prompt suggestions and no answer presentations)
+          │   (task_units, task_agent_mentions, session_bookmarks,
+          │    prompt_suggestions and answer_presentations are NOT copied — a
+          │    fork's tasks carry no unit-ledger rows and no requested-subagent
+          │    directive, and the fork starts with no bookmarks, no prompt
+          │    suggestions and no answer presentations)
           ├─ cloneReview(src, new) on the same tx (review_state + review_comments)
           └─ Commit (any error rolls back the whole fork; source untouched)
   → Frontend: sessionStore.addSession(forked) + selectSession(forked.id, forked.project_id)
@@ -1452,7 +1661,7 @@ Two flows stop a PTY whose session SURVIVES the stop — session promotion, and 
 
 Single-session transfer to a plain ZIP archive and back, gated fail-closed on `experimental.enabled` on every RPC. Decision record: [ADR-143](../decisions/143-session-export-import.md); RPC surface: [contracts/desktop-frontend.md](../contracts/desktop-frontend.md) (§ Session Transfer). Implementation: `backend/sessionexport/` (archive format + guards), `backend/session/export_source.go` / `backend/session/import_dest.go` (store reads/transactional write), `backend/review/persistence_transfer.go` (review buffer), `backend/frontend_api_session_transfer.go` + `desktop/session_transfer.go` (RPCs + native dialogs).
 
-**Snapshot = fork parity + opt-in extras.** The archive always carries exactly the table set `ForkSession` copies — `session_messages`, `tasks` (+ `task_steps`, `task_facts`, `task_attachments`, `task_trajectory`, `task_goal_state`, `task_e2s_state`, `task_delegations`, `task_mcp_mentions`), `session_work_directories`, and the review clone — plus the session's on-disk `images/` store behind an opt-in checkbox (default on). `terminal_commands`, `session_bookmarks`, `prompt_suggestions`, and the DEBUG `dumps/` subtree (copied verbatim, never recompressed) are each opt-in, default off. `task_units` never exports. Message metadata carries no task-id references (enforced by a repository test — if a future persister writes one, import must grow a remap), which is what lets import mint fresh task ids while copying message rows verbatim, exactly like fork.
+**Snapshot = fork parity + opt-in extras.** The archive always carries exactly the table set `ForkSession` copies — `session_messages`, `tasks` (+ `task_steps`, `task_facts`, `task_attachments`, `task_trajectory`, `task_goal_state`, `task_e2s_state`, `task_delegations`, `task_mcp_mentions`), `session_work_directories`, and the review clone — plus the session's on-disk `images/` store behind an opt-in checkbox (default on). `terminal_commands`, `session_bookmarks`, `prompt_suggestions`, and the DEBUG `dumps/` subtree (copied verbatim, never recompressed) are each opt-in, default off. `task_units` and `task_agent_mentions` never export. Message metadata carries no task-id references (enforced by a repository test — if a future persister writes one, import must grow a remap), which is what lets import mint fresh task ids while copying message rows verbatim, exactly like fork.
 
 **Archive layout.** A ZIP: `manifest.json` (schema version with unknown-major refusal and higher-minor warning, app version, exported-at, source project name, session summary, per-table counts, options used), `session.json`, one JSON/JSONL file per table (`tasks.json` entries carry no steps — steps live only in `task_steps.jsonl`, correlated by source task id), and optional `images/` + `dumps/` subtrees mirrored byte-for-byte.
 
@@ -1477,6 +1686,7 @@ Persisted in SQLite (`~/.c0wrk/database.db`) — schema defined in `backend/sess
 - `task_attachments` — task_id, attachments (JSON-marshaled `[]conductor.Attachment`), updated_at
 - `task_trajectory` — task_id, steps (JSON), updated_at (persisted ReAct trajectory for resume)
 - `task_mcp_mentions` — task_id, server_name (PRIMARY KEY (task_id, server_name), task FK ON DELETE CASCADE); additive migration, monotonic name union, ordered load, independent fork copies; task/session deletion cascades rows
+- `task_agent_mentions` — task_id, agent_name (PRIMARY KEY (task_id, agent_name), task FK ON DELETE CASCADE); the subagents the task's LATEST request /-mentioned, replaced on every send to the task (a send without mentions clears it) and re-applied on resume; additive migration; NOT copied by fork and therefore not exported (forks only take finished tasks; an imported task resumes without the directive); task/session deletion cascades rows
 - `task_goal_state` — task_id, goal_state (JSON), updated_at (goal-mode state for resume; see [goal-mode.md](goal-mode.md))
 - `task_e2s_state` — task_id, e2s_state (JSON), updated_at (the E2S Σ plus bookkeeping, persisted after every applied state patch so an interrupted run resumes with the restored Σ; see [e2s.md](e2s.md))
 - `task_delegations` — task_id, delegation_id, parent_id, depth, spec, created_at (PRIMARY KEY (task_id, delegation_id); durable delegation specs, merged with the unit ledger on resume for pre-ledger tasks)
@@ -1731,6 +1941,8 @@ operator intent (the boundary is the fully resolved root).
   recheck-dirty release with explicit confirmation; see § Session Execution
   Workspace Binding), and deletion never resurrects: `Manager.DeleteSession`
   refuses sessions that are not live in memory instead of restoring them.
+  Archival keeps the per-session CHAT workspace and removes only the
+  SessionDir artifacts (§ Session Archival) — the two gestures stay crisp.
 - Task-owned MCP server names accumulate monotonically in durable state and survive restart; legacy state is empty, fork copies are independent and task/session deletion cascades mention rows
 - Every send/resume prepares durable MCP intent and one current mode snapshot — projected through the session's chat/code context — before task work, including the plan/delegate auto-resume wave; `ErrMCPAuthorizationState` preserves the task for retry without memory or fresh-task fallback
 - Session state survives app restart (SQLite persistence)
@@ -1752,7 +1964,9 @@ operator intent (the boundary is the fully resolved root).
 - Startup restores the exact last active context: `useProjectLoader` reopens the `last_active_project_id` from `app_state` when the project still exists (including `__no_project__` → CHAT), otherwise falls back to the most recently active real project (CODE-first), then to the Create Project dialog; No Project is never auto-selected by the fallback, and a failed restore RPC never blocks startup
 - User messages are persisted after the authoritative dispatch, not on receive: the `is_nudge` flag is written only once the live-send/fresh classification is known, and a rejected send (pause window, goal gate, attachment gate) never reaches the store
 - Archived sessions are read-only history: `ErrSessionArchived` is the session-manager choke point's refusal for `SendMessage`, `ResumeTask` and `CompactSessionContext` until the session is unarchived. The same choke point rejects all three with a "session … is being deleted" error once `session.deleting` is set, so a teardown racing the compaction flow's auto-resume launches no ghost task
-- Archiving a session that is running or has an unfinished task first cancels the running task and discards the unfinished task, so an archived session is a clean read-only snapshot. The session temp directory is removed once the task goroutine settles; if cancellation does not settle within `stopTimeout`, the archived flag still flips and the temp directory removal is deferred until the goroutine actually finishes (never racing a still-running tool call).
+- Archiving a session that is running or has an unfinished task first joins and settles the running task, discards the unfinished task, and tears the session down to the database row: memory eviction, blackboard/file-tracker/PTY teardown, and the SessionDir artifact purge (workspace kept — § Session Archival, ADR-169 D6). The task goroutine join is bounded by `stopTimeout` exactly like deletion's; a session whose task cannot settle within the budget is still archived and evicted, with the join timeout warned
+- An archived session is fully recoverable from the database: the row survives with `archived=1` and unarchive is the flag flip; artifact directories are recreated lazily on the next open or send, a managed tree from its pinned branch (with the recreation warning), and the CHAT `workspace/` survives on disk untouched across the whole cycle
+- The legacy archive cleanup is opt-in (ADR-170, amending ADR-169 D7): the sweep NEVER runs at startup — a pure status scan (`GetLegacyArchiveMigrationStatus`, counting archived rows with artifacts present, live/in-memory rows skipped) drives a startup consent modal, and only the explicit `RunLegacyArchiveMigration` RPC (single-flight, idempotent, fail-soft per session) brings pre-ADR-169 archived rows to the current semantics; a dirty/locked tree is never touched and stays with a visible note per cleanup run, and the "don't show again" dismissal is frontend-persisted (the backend never consults it) (§ Legacy Archive Migration)
 - Task state is checkpointed on each step completion (enables resume)
 - Cancellation is cooperative (executor checks context at each iteration)
 - An unfinished `in_progress` or `failed` task is continued by the next user
@@ -1844,8 +2058,8 @@ operator intent (the boundary is the fully resolved root).
   `task_goal_state` preserves the forked task's goal history and
   `task_e2s_state` its Σ snapshot) with freshly generated identifiers in a
   single atomic transaction, so the fork shares no rows with the original;
-  `task_units`, `session_bookmarks`, `prompt_suggestions` and
-  `answer_presentations` stay with the source. A fork with any unfinished (`in_progress`, `paused` or `failed`)
+  `task_units`, `task_agent_mentions`, `session_bookmarks`,
+  `prompt_suggestions` and `answer_presentations` stay with the source. A fork with any unfinished (`in_progress`, `paused` or `failed`)
   task is rejected by `FrontendAPI.ForkSession` (backend guard) and the
   frontend fork button is disabled preemptively via `has_unfinished_task`
   plus the live active status.
@@ -1946,10 +2160,11 @@ operator intent (the boundary is the fully resolved root).
 - Picker and native-drop paths share `useStageAttachments`; native `files:dropped` supplies filesystem paths while HTML5 drag/drop is limited to overlay state and navigation suppression.
 - One PTY is active per session ID; session/project switches preserve it, `StartTerminal` reattaches, and only explicit stop/restart or application shutdown terminates it.
 - A `plan_review_ready` event (emitted by `declare_plan` await_approval) is persisted to `session_messages` (role `plan_review`) so it reappears in history after a restart; the pending plan approval is also surfaced via `GetPendingActions` (`desktop/pending_actions.go` `PlanApprovals`)
+- Goal-mode rows are content rows: every event→role mapping in `backend/session/event_persister.go` lands a row the frontend's history load re-renders — the proposal and suggestion pending cards (roles `goal_proposal` / `goal_suggestion`, patched resolved by the desktop resolvers), the goal-state snapshots (role `goal_status`), the verdict cards (role `goal_verdict` — `met`, `not_met` and `blocked` alike, ADR-161 D5) and the phase-marker timeline (role `goal_phase` — `derivation_started` … `goal_resumed`, ADR-161 D6); only `goal_progress` stays transient. The import's known-role vocabulary (`backend/session/import_dest.go` `knownMessageRoles`) names every one of them, so an archive carrying them imports verbatim with no unknown-role warning, and a role the persister does not map falls through to `event_unknown` with a logged schema-drift warning rather than a silent drop.
 - Plan files live at `~/.c0wrk/projects/<pid>/<sid>/plans/` (written by `declare_plan`); previous plan files are not deleted when the Conductor revises (request_changes) or abandons
 - `DeleteSession` closes all per-step dump files via `Orchestrator.Cleanup()` before closing the session-level log and dump files
 - An existing session artifact (session log, session dump, per-step dump) always continues its own codec: opens probe the candidate extensions, sniff the first existing file's magic and append in kind — a config flip never rewrites history, and every acknowledged record is a decodable prefix on disk ([ADR-121](../decisions/121-session-artifact-compression.md))
-- `Shutdown` marks shutdown before cancellation, waits for active task goroutines, then converts every still-`in_progress` active task to a persisted `paused` checkpoint; already failed/completed tasks retain their terminal state. Before that, after cancelling its context, it joins manager-owned background goroutines (async ignore-resolver builds, deferred session temp-dir removals, best-effort title generation) via the background tracker and stops the persistence worker of every blackboard the manager built or restored — both bounded by one shared `stopTimeout` budget, with late spawn attempts refused so callers fall back or skip the work. It also closes all per-step dump files for every session via `Orchestrator.Cleanup()` before closing session resources.
+- `Shutdown` marks shutdown before cancellation, waits for every live task goroutine — joined through `session.done`, a handle that outlives the session's `active` flip: a deactivated session's goroutine is still running its completion epilogue (agent metrics, prompt suggestions, the completion-persistence check and the stale-task sweep — store lookups), so `deactivateSessionTask` keeps the handle and the goroutine itself releases it on exit (`releaseTaskGoroutine`); clearing it at the flip let `Shutdown` return with the tail in flight, racing the store close ("sql: database is closed"). Pinned by `TestDeactivateSessionTask_KeepsDoneUntilGoroutineExits` and `TestManager_Shutdown_JoinsDeactivatedTaskGoroutine`. Then it converts every still-`in_progress` active task to a persisted `paused` checkpoint; already failed/completed tasks retain their terminal state. Before that, after cancelling its context, it joins manager-owned background goroutines (async ignore-resolver builds, deferred session temp-dir removals, best-effort title generation) via the background tracker and stops the persistence worker of every blackboard the manager built or restored — both bounded by one shared `stopTimeout` budget, with late spawn attempts refused so callers fall back or skip the work. It also closes all per-step dump files for every session via `Orchestrator.Cleanup()` before closing session resources.
 - Pending attachments are flushed into the blackboard exactly once on `SendMessage`: the session manager snapshots and clears `session.pendingAttachments`, then passes them via `HandleOptions.PendingAttachments` (both HandleMessage calls in `SendMessage` receive the same snapshot)
 
 ## Configuration

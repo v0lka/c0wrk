@@ -336,6 +336,19 @@ type Manager struct {
 	// coalescing late-arriving changes into a single final run.
 	indexing atomic.Bool
 
+	// indexingPasses counts the indexing passes in flight — the authority
+	// behind Indexing() (ADR-164): the project init from SwitchProject's
+	// synchronous launch until its background pass settles, a
+	// debounce-armed incremental pass, a git-monitor branch switch and a
+	// Reindex. Each launcher takes a count before its pass can run and
+	// drops it when the pass goroutine returns, so the counter never reads
+	// zero while a pass an eviction would cancel is in flight. The
+	// store-migration sweep is replay-safe hygiene (canceled by an
+	// eviction, replayed by the next attach) and is deliberately NOT
+	// counted. Guarded by atomics only: the per-root registry reads it
+	// under its own lock, so it must never take a manager lock.
+	indexingPasses atomic.Int64
+
 	logger    *slog.Logger
 	telemetry *Telemetry
 
@@ -753,6 +766,12 @@ func (m *Manager) SwitchProject(projectID, workspacePath, vectorIndexFullPath st
 	if !m.addInitWork() {
 		return ErrManagerShutdown
 	}
+	// The init counts as indexing work from THIS point — synchronously with
+	// the launch, so a reader that meets the manager in the per-root
+	// registry (the LRU's eviction, ADR-164) never observes an
+	// about-to-index manager as idle. initProject owns the drop on every
+	// exit that does not hand the count on to its background pass.
+	m.indexingPasses.Add(1)
 	go m.initProject(initCtx, projectID, workspacePath, vectorIndexFullPath, embeddingCachePath, cbs)
 
 	return nil
@@ -768,6 +787,18 @@ func (m *Manager) SwitchProject(projectID, workspacePath, vectorIndexFullPath st
 // clear "no collection" error.
 func (m *Manager) initProject(ctx context.Context, projectID, workspacePath, vectorIndexFullPath, embeddingCachePath string, cbs ProjectCallbacks) {
 	defer m.initWG.Done()
+
+	// SwitchProject counted this init as in-flight indexing work
+	// (Indexing, ADR-164). Every exit below that does NOT hand the count
+	// to the background pass goroutine — a cancellation, an init-fatal
+	// failure, a monitor that never started — must drop it, or the manager
+	// would read "indexing" for the rest of its life.
+	passHandedOff := false
+	defer func() {
+		if !passHandedOff {
+			m.indexingPasses.Add(-1)
+		}
+	}()
 
 	// INVARIANT: every mutating step below is preceded by a ctx check (or,
 	// for a step that cannot be pre-empted once entered, immediately followed
@@ -950,8 +981,13 @@ func (m *Manager) initProject(ctx context.Context, projectID, workspacePath, vec
 	// Start background indexing; tracked by indexingWG so Shutdown can join
 	// it (bounded) before service.Close().
 	m.indexingWG.Add(1)
+	// The pass outlives initProject, so it takes over the init's indexing
+	// count (Indexing): the hand-off below disables the init's deferred drop
+	// and the goroutine's own defer releases the count when it returns.
+	passHandedOff = true
 	go func() {
 		defer m.indexingWG.Done()
+		defer m.indexingPasses.Add(-1)
 		col := m.service.GetCollection()
 		viewMode := m.service.CorpusEnabled()
 		var idxErr error
@@ -1072,6 +1108,19 @@ func (m *Manager) StorageRoot() string {
 	return m.storageRoot
 }
 
+// Indexing reports whether the manager has an indexing pass in flight: the
+// project init (the snapshot attach / corpus build and its background full
+// or incremental pass), a debounce-armed incremental pass, a git-monitor
+// branch switch, or a Reindex (ADR-164). The per-root LRU registry spares
+// an indexing manager from eviction while an idle one exists, because the
+// eviction's Shutdown cancels the very context the pass runs under and
+// would discard a corpus build or a pass in progress. The store-migration
+// sweep is replay-safe hygiene and does not count. Lock-free and safe to
+// call from any goroutine, including under the registry's lock.
+func (m *Manager) Indexing() bool {
+	return m != nil && m.indexingPasses.Load() > 0
+}
+
 // installGitMonitor publishes gitMon unless the init context was cancelled
 // between the last unlocked check and this publication (same check-to-publish
 // atomicity as publishInitState). An uninstalled monitor is stopped before
@@ -1103,7 +1152,18 @@ func (m *Manager) NotifyFileChange() {
 	m.mu.RLock()
 	idx := m.indexer
 	ws := m.workspacePath
+	svc := m.service
 	m.mu.RUnlock()
+
+	// The query-time .aiignore gate caches its resolver per root
+	// (vectorindex/aiignore.go); a file change may have edited or added an
+	// .aiignore, so the next search rebuilds the gate against the current
+	// files. This runs before the breaker check below: the gate's freshness
+	// is a search-correctness concern, independent of whether indexing is
+	// suspended.
+	if svc != nil {
+		svc.InvalidateAIIgnore()
+	}
 
 	if idx == nil || ws == "" {
 		return
@@ -1262,6 +1322,10 @@ func (m *Manager) runIncrementalGuarded() {
 		m.logger.Info("incremental indexing skipped: manager shutting down")
 		return
 	}
+	// The pass is in flight from here until the Done below (Indexing,
+	// ADR-164): the per-root LRU must not evict this manager mid-pass while
+	// an idle one can go.
+	m.indexingPasses.Add(1)
 	if idxErr := idx.IndexIncremental(ctx, ws); idxErr != nil {
 		if !incrementalPassIsVerdict(ctx, idxErr) {
 			// Superseded or displaced: a project switch or shutdown cancelled
@@ -1281,6 +1345,7 @@ func (m *Manager) runIncrementalGuarded() {
 		m.recordIncrementalPassSuccess()
 	}
 	m.indexing.Store(false)
+	m.indexingPasses.Add(-1)
 	m.indexingWG.Done()
 }
 
@@ -1769,6 +1834,9 @@ func (m *Manager) handleBranchSwitch(ctx context.Context, indexer *Indexer, work
 		return
 	}
 	defer m.indexingWG.Done()
+	// In flight until the switch's pass returns (Indexing, ADR-164).
+	m.indexingPasses.Add(1)
+	defer m.indexingPasses.Add(-1)
 
 	fullPass, bsErr := indexer.HandleBranchSwitch(ctx, workspacePath, newBranch)
 	if bsErr != nil {
@@ -1840,8 +1908,13 @@ func (m *Manager) reindex(ctx context.Context, repairStorage, repairWorkspace st
 		indexCancel()
 		return errors.New("vector index manager is shutting down; reindex refused")
 	}
+	// The repair pass counts as indexing work from the launch until its
+	// goroutine returns (Indexing, ADR-164) — the count is registered before
+	// the goroutine can run, so there is no idle window in between.
+	m.indexingPasses.Add(1)
 	go func() {
 		defer m.indexingWG.Done()
+		defer m.indexingPasses.Add(-1)
 		// notifyRepairFailure publishes the terminal outcome of a FAILED
 		// repair exactly like initProject's init-fatal paths: by the time a
 		// repair fails, its own progress callbacks have already reported a

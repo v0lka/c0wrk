@@ -152,23 +152,6 @@ func ApplyDefaults(cfg *Config) {
 		cfg.LLM.Kimi.Auth.Region = KimiRegionGlobal
 	}
 
-	// Embedded LLM idle-unload defaults; pointers so explicit YAML is
-	// respected. The rest of the section is app-written install state (its
-	// zero values ARE the not-installed defaults).
-	if cfg.EmbeddedLLM.AutoUnload.Enabled == nil {
-		autoUnload := true
-		cfg.EmbeddedLLM.AutoUnload.Enabled = &autoUnload
-	}
-	if cfg.EmbeddedLLM.AutoUnload.Minutes == nil {
-		minutes := EmbeddedLLMDefaultAutoUnloadMinutes
-		cfg.EmbeddedLLM.AutoUnload.Minutes = &minutes
-	}
-
-	// embedded_llm.tuning is deliberately NOT seeded: pointer knobs keep
-	// "never wrote this" distinct from "wrote auto" (and from an explicit
-	// 0/false); materializing defaults would collapse that on the first save.
-	// The zero TuningConfig IS the all-Auto default. See TuningConfig.
-
 	// Executor defaults
 	if cfg.Executor.MaxRetries == 0 {
 		cfg.Executor.MaxRetries = 2
@@ -456,7 +439,8 @@ func ApplyDefaults(cfg *Config) {
 	}
 
 	// Shutdown hard-teardown watchdog — the last-resort exit bound; 60 s sits
-	// above the embedded model's ~46 s worst-case stop ceiling.
+	// well above the cumulative teardown ceiling the shutdown sequence
+	// recomputes from its bounded steps (core/shutdown/shutdown.go).
 	if cfg.Shutdown.HardDeadline == 0 {
 		cfg.Shutdown.HardDeadline = 60
 	}

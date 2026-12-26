@@ -206,10 +206,19 @@ main.go:
   └─ wails.Run(options.App{  // no StartHidden — see the race note above
        OnStartup:  app.Startup,
        OnDomReady: app.DomReady,   → showWindow() — post-window-setup guarantee
-       OnShutdown: app.Shutdown, ...})
+       OnShutdown: app.Shutdown,
+       Menu: desktop.ApplicationMenu(app),  // darwin: custom app menu (appmenu_darwin.go) —
+       // "About c0wrk" emits app:open_settings and the frontend opens Settings on its
+       // About tab; nil on other platforms → Wails' default menu
+       Mac: &mac.Options{},  // darwin: non-nil is load-bearing — a nil Mac greys
+       ...})                 // out the green zoom/fullscreen button (wails#5519)
   ↓
 Phase 0: resolve agent directory
 Phase 1: shell env + logger (<50ms)
+  └─ a.installDiagnosticsSignalHandler() — SIGUSR1 → on-demand diagnostics bundle,
+     armed BEFORE Phase 2 on purpose so a hung first-run install still answers
+     the signal (the writer degrades its sections until the seed is published;
+     specs/domains/diagnostics.md); released at the end of Shutdown
 Phase 2: config + tools (parallel, up to 3-10 min on first run)
   │
   ├─ config.ResolveAndLoad() — YAML parse + env expansion + defaults

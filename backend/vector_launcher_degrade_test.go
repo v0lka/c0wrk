@@ -270,7 +270,7 @@ func TestVectorLauncher_OnProviderDegrade_PreRecordWindowLeavesInitInCharge(t *t
 // With a live collection a failed pass deliberately keeps reporting "ready"
 // (search still answers from the existing index); the unavailable/suspended
 // verdicts belong to the trip/no-collection paths and are pinned on virtual
-// time in core/vectorindex (ADR-122). This test proves the backend seam —
+// time in core/vectorindex (ADR-124). This test proves the backend seam —
 // manager + recorded embedder facts + toast — tell one coherent story.
 func TestVectorLauncher_GPUErrorChain_HonestStatusThroughDegradeAndBackoff(t *testing.T) {
 	recorder := &launcherEmitRecorder{}
@@ -358,7 +358,7 @@ func TestVectorLauncher_GPUErrorChain_HonestStatusThroughDegradeAndBackoff(t *te
 	// data: the next pass reaches the embedder only after the backed-off
 	// window (floor-checked below), never at debounce speed. The exact
 	// 5s→10s→…→cap schedule and the breaker's suspension run on virtual
-	// time in core/vectorindex's ADR-122 tests.
+	// time in core/vectorindex's ADR-124 tests.
 	quietBefore := double.calls.Load()
 	if err := os.WriteFile(filepath.Join(root, "backoff.go"), []byte("package main\n\nfunc backoff() {}\n"), 0o644); err != nil {
 		t.Fatalf("write backoff file: %v", err)

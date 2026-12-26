@@ -84,6 +84,7 @@ function itemOfEveryKind(): DisplayItem[] {
     { kind: 'goal_proposal', message: msg('goal_proposal', 'goal proposed'), condition: 'tests pass', verify: 'go test', verification_mode: 'executable' },
     { kind: 'goal_suggestion', message: { ...msg('goal_suggestion', 'try goal mode'), metadata: { resolved: false, request_id: 'gs-1' } }, reason: 'fits goal mode' },
     { kind: 'goal_verdict', message: msg('goal_verdict', 'verdict'), verdict: 'not_met', attempt: 1, reason: 'claim rejected' },
+    { kind: 'goal_phase', message: msg('goal_phase', '{"kind":"goal_phase"}'), phase: 'verification_started', turn: 2, attempt: 1, resumed: false },
   ]
 }
 
@@ -132,6 +133,7 @@ describe('extractFields', () => {
       ['goal_proposal', []],
       ['goal_suggestion', ['reason']],
       ['goal_verdict', ['reason']],
+      ['goal_phase', ['label']],
     ]
     const items = itemOfEveryKind()
     for (const [kind, fieldIds] of expected) {
@@ -139,7 +141,21 @@ describe('extractFields', () => {
       expect(item, `missing builder for kind ${kind}`).toBeDefined()
       expect(extractFields(item!).map((f) => f.id), `field ids for ${kind}`).toEqual(fieldIds)
     }
-    expect(expected).toHaveLength(24)
+    expect(expected).toHaveLength(25)
+  })
+
+  it('goal_phase corpus text is exactly the rendered marker label (goalPhaseLabel)', () => {
+    // The marker's one visible line is goalPhaseLabel's output; the corpus
+    // must count that same string so a match can light its mark — never the
+    // message content (the persister's payload JSON on the reload path).
+    const marker: DisplayItem = {
+      kind: 'goal_phase',
+      message: msg('goal_phase', '{"kind":"goal_phase","phase":"verification_started"}'),
+      phase: 'verification_started', turn: 3, attempt: 2, resumed: true, mode: 'executable', pass_mode: 're_derivation',
+    }
+    expect(extractFields(marker)).toEqual([{ id: 'label', text: 'Verification started — attempt 2 (resumed)' }])
+    const derivation: DisplayItem = { kind: 'goal_phase', message: msg('goal_phase', ''), phase: 'derivation_started', turn: 0 }
+    expect(extractFields(derivation)).toEqual([{ id: 'label', text: 'Deriving the goal' }])
   })
 
   // The approval panel renders the plan body only while the review is
@@ -884,7 +900,7 @@ describe('buildSearchCorpus', () => {
   })
 
   /** The kind→category truth: kept as a shared table so the partition test
-   *  below can regroup it without duplicating 24 entries. */
+   *  below can regroup it without duplicating 25 entries. */
   const KIND_CATEGORY_TABLE: ReadonlyArray<[string, SearchCategory]> = [
     ['user', 'messages'],
     ['assistant', 'messages'],
@@ -909,6 +925,7 @@ describe('buildSearchCorpus', () => {
     ['plan_review', 'system'],
     ['goal_proposal', 'system'],
     ['goal_verdict', 'system'],
+    ['goal_phase', 'system'],
     ['goal_suggestion', 'system'],
   ]
 
@@ -920,7 +937,7 @@ describe('buildSearchCorpus', () => {
       expect(item, `missing builder for kind ${kind}`).toBeDefined()
       expect(categoryOf(item!.kind), `category for ${kind}`).toBe(category)
     }
-    expect(expected).toHaveLength(24)
+    expect(expected).toHaveLength(25)
   })
 
   it('categories partition the kind table (every checkbox non-empty, no overlaps)', () => {
@@ -941,7 +958,7 @@ describe('buildSearchCorpus', () => {
     // classification is total — no block type is left without a checkbox.
     const kinds = KIND_CATEGORY_TABLE.map(([k]) => k)
     expect(new Set(kinds).size, 'no kind in two categories').toBe(kinds.length)
-    expect(kinds).toHaveLength(24)
+    expect(kinds).toHaveLength(25)
   })
 
   it('corpus entries carry their block-type category', () => {

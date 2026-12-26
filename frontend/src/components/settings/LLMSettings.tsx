@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react'
 import { useLLMConfig } from './useLLMConfig'
 import { Plus, Sparkles, X } from 'lucide-react'
-import { excludeEmbeddedModel, EMBEDDED_PROVIDER_NAME, FIXED_PROVIDERS } from '@/lib/llm-providers'
+import { FIXED_PROVIDERS } from '@/lib/llm-providers'
 import { useExperimentalStore } from '@/stores/experimentalStore'
 import type { ModelRef } from '@/lib/modelId'
 import { Input } from '@/components/ui/input'
@@ -10,7 +10,6 @@ import { Combobox } from '@/components/ui/combobox'
 import { ModelPickerMenu } from '@/components/ui/ModelPickerMenu'
 import { FixedProviderForms } from './providers/FixedProviderForms'
 import { CompatibleProviderGroup } from './providers/CompatibleProviderGroup'
-import { EmbeddedLLMSettings } from './EmbeddedLLMSettings'
 import { ServiceModelsSettings } from './ServiceModelsSettings'
 import { SettingHint } from './SettingHint'
 import { useSettingsSearch } from './search/SettingsSearchContext'
@@ -20,14 +19,13 @@ import { HighlightedText } from './search/HighlightedText'
 // Provider name validation
 // ---------------------------------------------------------------------------
 
-// Names a user-created compatible provider may never take. The fixed providers
-// own their top-level config keys, and `embedded` is the backend-owned key the
-// installed local model is generated under — reserving it statically (rather
-// than deriving it from the loaded provider sets) is what keeps the name
-// rejected while the model is NOT installed, when no `embedded` record exists
-// to collide with and a later SyncEmbeddedProvider would silently delete the
-// user's provider.
-const RESERVED_NAMES = new Set<string>([...FIXED_PROVIDERS, EMBEDDED_PROVIDER_NAME])
+// Names a user-created compatible provider may never take: the fixed providers
+// own their top-level config keys. (The retired local model's `embedded` key
+// is NOT reserved any more — the config loader removes the record the removed
+// feature generated only behind the legacy config section, the one proof the
+// generator produced it, so a provider of the operator's own under that key is
+// an ordinary compatible provider, whatever its models.)
+const RESERVED_NAMES = new Set<string>(FIXED_PROVIDERS)
 
 /** Regex: must start with a letter, then letters / digits / underscores / hyphens. */
 const PROVIDER_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/
@@ -82,11 +80,9 @@ export function LLMSettings({
 
   const [expandedProviders, setExpandedProviders] = useState<Set<string>>(new Set())
 
-  // The experimental switch is the embedded local model's frontend
-  // availability gate: it hides the EmbeddedLLMSettings block below and drops
-  // the model's entries from the default-model picker. Read reactively so
-  // flipping the switch in Settings hides/reveals within the same session
-  // without a reload (the same contract as the E2S gate).
+  // The experimental switch gates the service-model block below. Read
+  // reactively so flipping the switch in Settings hides/reveals within the
+  // same session without a reload (the same contract as the E2S gate).
   const experimentalEnabled = useExperimentalStore((s) => s.enabled)
 
   // Settings search: each section gates on its corpus unit. The add-provider
@@ -178,11 +174,8 @@ export function LLMSettings({
         }
       }
     }
-    // The experimental gate drops the backend-generated `embedded` record's
-    // models from the picker while the switch is off (the draft still carries
-    // the record whenever the local model is installed).
-    return excludeEmbeddedModel(result, experimentalEnabled)
-  }, [providerConfigs, experimentalEnabled])
+    return result
+  }, [providerConfigs])
 
   if (isLoading) {
     return (
@@ -244,26 +237,12 @@ export function LLMSettings({
         </div>
       )}
 
-      {/* Embedded LLM — the pinned local model's whole lifecycle (install,
-          per-component progress, remove, load/unload, auto unload) inside a
-          collapsed-by-default collapsible shell. It LEADS the provider
-          section: running fully local is the primary offering, so the block
-          sits directly under the default-model field. Gated by the
-          experimental switch (frontend-only gate): with the switch off the
-          block is not mounted and the model's entries stay out of the
-          default-model picker above. The search unit is DOUBLE-gated — the
-          corpus marks it experimental too, so a query cannot reach it while
-          the switch is off, and the render gate here keeps the section
-          hidden even when a stale match slips through. */}
-      {experimentalEnabled && matchesUnit('llm:embedded-llm') && <EmbeddedLLMSettings />}
-
-      {/* Service-model overrides (ADR-131) — the SAME experimental gate as the
-          embedded block above. Honest end-to-end: while the switch is off the
-          backend adapter drops llm.service_models from every BuilderConfig,
-          so a block rendered then would advertise pins that resolve nothing.
-          The pins are part of the useLLMConfig draft, so edits save through
-          the standard debounced full-form save. Carries the same corpus-side
-          experimental gate as the embedded unit. */}
+      {/* Service-model overrides (ADR-131) — gated by the experimental switch.
+          Honest end-to-end: while the switch is off the backend adapter drops
+          llm.service_models from every BuilderConfig, so a block rendered then
+          would advertise pins that resolve nothing. The pins are part of the
+          useLLMConfig draft, so edits save through the standard debounced
+          full-form save. Carries the same corpus-side experimental gate. */}
       {experimentalEnabled && matchesUnit('llm:service-models') && (
         <ServiceModelsSettings
           models={allEnabledModels}
@@ -273,10 +252,9 @@ export function LLMSettings({
         />
       )}
 
-      {/* Add compatible provider — kept BELOW the Embedded block (and above the
-          accordions it creates) so the "add a remote endpoint" action still
-          sits with the model selection rather than at the very bottom of the
-          section. */}
+      {/* Add compatible provider — kept above the accordions it creates so the
+          "add a remote endpoint" action still sits with the model selection
+          rather than at the very bottom of the section. */}
       <div className="flex flex-col gap-3">
         {!showAddForm && (
           <Button

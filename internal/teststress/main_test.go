@@ -44,11 +44,14 @@ func TestResultsCoverage(t *testing.T) {
 func TestConsumeAndReport(t *testing.T) {
 	events := []testEvent{
 		{Action: "run", Test: required[0]},
-		{Action: "output", Test: required[0], Output: "    install_test.go:42: concurrent writer lost update\n"},
+		{Action: "output", Test: required[0], Output: "    builder_mcp_test.go:88: reconfigure reader observed a torn client\n"},
 		{Action: "fail", Test: required[0]},
-		{Action: "run", Test: required[1]},
-		{Action: "pass", Test: required[1]},
-		{Action: "output", Test: required[1], Output: "--- PASS: passing noise must stay buffered\n"},
+		// A passing test need not be a required one: report() buffers by test
+		// name, so this pins the same "passing output stays silent" contract
+		// without assuming a second entry in required.
+		{Action: "run", Test: "TestStressPassingNoise"},
+		{Action: "pass", Test: "TestStressPassingNoise"},
+		{Action: "output", Test: "TestStressPassingNoise", Output: "--- PASS: passing noise must stay buffered\n"},
 		{Action: "output", Test: "", Output: "WARNING: DATA RACE\n"},
 		{Action: "fail", Test: ""},
 		{Action: "run", Test: "TestStressSkipped"},
@@ -71,7 +74,7 @@ func TestConsumeAndReport(t *testing.T) {
 	report := r.report()
 	for _, want := range []string{
 		required[0] + " failed or was skipped:",
-		"install_test.go:42: concurrent writer lost update",
+		"builder_mcp_test.go:88: reconfigure reader observed a torn client",
 		"package-level failure or skip:",
 		"WARNING: DATA RACE",
 		"TestStressSkipped failed or was skipped:",

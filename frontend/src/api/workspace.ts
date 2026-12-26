@@ -129,8 +129,8 @@ export async function readFile(filePath: string): Promise<string> {
 
 /** Tri-state existence verdict for one candidate path: `missing` is a
  *  definitive no (the probe may move to the next candidate), `exists` is a
- *  definitive yes (even when ReadFile would refuse the file — too large, a
- *  directory, permission), and `unknown` is everything else (RPC failure,
+ *  definitive yes (even when ReadFile would refuse the file — a directory,
+ *  permission), and `unknown` is everything else (RPC failure,
  *  malformed response) — never evidence of absence. */
 export type PathExistence = 'missing' | 'exists' | 'unknown'
 
@@ -206,9 +206,10 @@ export async function readImageAsDataURL(filePath: string): Promise<string> {
  * `data:` URL (base64-encoded) for the file viewer's document tab — the
  * document twin of `readImageAsDataURL`: same uncontained RPC (invoked only
  * on an explicit user open, never during automatic rendering) and same string
- * validation at the boundary. The backend owns the fail-closed extension gate
- * and the 64 MiB cap, so an unsupported extension or an oversized file comes
- * back as an actionable error rather than bytes.
+ * validation at the boundary. The backend owns the fail-closed extension gate,
+ * so an unsupported extension comes back as an actionable error rather than
+ * bytes. No byte cap is imposed (ADR-157) — the rendering engines own their
+ * size limits.
  */
 export async function readDocumentAsDataURL(filePath: string): Promise<string> {
   try {

@@ -125,7 +125,7 @@ describe('useModelProfilesGate', () => {
         essential_tools_enabled: true,
         active_profile: 'generic',
         resolved_profile_id: 'generic',
-        suggested_profile_id: 'bonsai.2-27b',
+        suggested_profile_id: 'qwen3.8-27b',
       }),
     )
 
@@ -137,7 +137,7 @@ describe('useModelProfilesGate', () => {
       essentialToolsEnabled: true,
       activeProfileId: 'generic',
       resolvedProfileId: 'generic',
-      suggestedProfileId: 'bonsai.2-27b',
+      suggestedProfileId: 'qwen3.8-27b',
       loaded: true,
     })
     expect(rendered.blocked).toBe(true)
@@ -297,7 +297,7 @@ describe('useModelProfilesGate', () => {
         enabled: true,
         essential_tools_enabled: true,
         active_profile: 'generic',
-        suggested_profile_id: 'bonsai.2-27b',
+        suggested_profile_id: 'qwen3.8-27b',
       }),
     )
 
@@ -306,23 +306,24 @@ describe('useModelProfilesGate', () => {
     expect(useModelProfilesGateStore.getState().loaded).toBe(true)
 
     // backend:ready refreshes identity even after a good mount response.
-    // The retired dashed spelling with its alias-resolved counterpart is the
-    // shape a dev-era config produces: verbatim and resolved ids DIVERGE.
+    // The backend reports the stored id verbatim and the id it resolved to as
+    // two separate fields; a config whose stored spelling differs from the
+    // resolved one is the shape where verbatim and resolved ids DIVERGE.
     configMocks.getConfig.mockResolvedValue(
       makeConfig(true, {
         enabled: true,
         essential_tools_enabled: true,
-        active_profile: 'bonsai-2-27b',
-        resolved_profile_id: 'bonsai.2-27b',
-        suggested_profile_id: 'bonsai.2-27b',
+        active_profile: 'qwen3-8-27b',
+        resolved_profile_id: 'qwen3.8-27b',
+        suggested_profile_id: 'qwen3.8-27b',
       }),
     )
     fireBackendReady()
     await flushMicrotasks()
     expect(configMocks.getConfig).toHaveBeenCalledTimes(2)
     expect(useModelProfilesGateStore.getState()).toMatchObject({
-      activeProfileId: 'bonsai-2-27b',
-      resolvedProfileId: 'bonsai.2-27b',
+      activeProfileId: 'qwen3-8-27b',
+      resolvedProfileId: 'qwen3.8-27b',
     })
 
     // config:updated is a REFRESH trigger: it re-reads the config even after
@@ -405,7 +406,7 @@ describe('useModelProfilesGate', () => {
         enabled: true,
         essential_tools_enabled: true,
         active_profile: 'generic',
-        suggested_profile_id: 'bonsai.2-27b',
+        suggested_profile_id: 'qwen3.8-27b',
       }),
     )
     renderHook()
@@ -421,7 +422,7 @@ describe('useModelProfilesGate', () => {
       enabled: true,
       essentialToolsEnabled: true,
       activeProfileId: 'generic',
-      suggestedProfileId: 'bonsai.2-27b',
+      suggestedProfileId: 'qwen3.8-27b',
       loaded: true,
     })
     expect(rendered.blocked).toBe(true)
@@ -441,7 +442,7 @@ describe('useModelProfilesGate', () => {
         makeConfig(true, {
           enabled: true,
           essential_tools_enabled: true,
-          active_profile: 'bonsai.2-27b',
+          active_profile: 'qwen3.8-27b',
           suggested_profile_id: null,
         }),
       )
@@ -455,7 +456,7 @@ describe('useModelProfilesGate', () => {
           enabled: true,
           essential_tools_enabled: true,
           active_profile: 'generic',
-          suggested_profile_id: 'bonsai.2-27b',
+          suggested_profile_id: 'qwen3.8-27b',
         }),
       )
       await pending
@@ -463,7 +464,7 @@ describe('useModelProfilesGate', () => {
     await flushMicrotasks()
     expect(configMocks.getConfig).toHaveBeenCalledTimes(2)
     expect(useModelProfilesGateStore.getState()).toMatchObject({
-      activeProfileId: 'bonsai.2-27b',
+      activeProfileId: 'qwen3.8-27b',
       suggestedProfileId: null,
     })
   })

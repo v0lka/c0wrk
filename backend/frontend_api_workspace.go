@@ -5,12 +5,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"mime"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/epilande/go-devicons"
 	"github.com/v0lka/fl1nt/ignore"
@@ -281,15 +281,17 @@ func (f *FrontendAPI) GetGitStatusLite(dirPath string) (map[string]GitStatusEntr
 
 // ReadFile returns any agent-surfaced file (uncontained, via
 // resolveReadablePath). safeio refuses non-regular files — a leftover FIFO
-// would hang this synchronous RPC forever — and the maxViewerFileSize cap
-// bounds the one-JSON-string IPC payload.
+// would hang this synchronous RPC forever — and imposes no byte cap: the file
+// viewer must not shrink the size limits of the engines that render its
+// formats (silurus, iwork-preview, pdf.js, mermaid), so this reader is
+// deliberately unbounded and those engines own their own limits and errors.
 func (f *FrontendAPI) ReadFile(filePath string) (string, error) {
 	absPath, err := f.resolveReadablePath(filePath)
 	if err != nil {
 		return "", err
 	}
 
-	content, err := readCappedFile(absPath, maxViewerFileSize)
+	content, err := readRegularFile(absPath)
 	if err != nil {
 		return "", err
 	}
@@ -301,8 +303,8 @@ func (f *FrontendAPI) ReadFile(filePath string) (string, error) {
 // resolveReadablePath semantics (uncontained, line anchor stripped — the
 // same domain the link click's viewer open reads in). It exists for the
 // distinction a ReadFile-based probe cannot offer: "missing" advances the
-// link probe to the next candidate, while "exists but unreadable" (too
-// large, a directory, permission) must WIN so the viewer surfaces the
+// link probe to the next candidate, while "exists but unreadable"
+// (a directory, permission) must WIN so the viewer surfaces the
 // actionable error instead of a silently substituted same-named file. A
 // dangling symlink is Exists=false; any other stat failure is an error.
 // Contract: specs/contracts/desktop-frontend.md (StatPath).
@@ -321,42 +323,20 @@ func (f *FrontendAPI) StatPath(filePath string) (PathStat, error) {
 	return PathStat{Exists: true, IsDir: info.IsDir()}, nil
 }
 
-// readCappedFile rejects oversized files BEFORE reading (no whole-file
-// buffer) and still reads through safeio (non-regular refusal).
-func readCappedFile(absPath string, maxSize int64) ([]byte, error) {
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to stat file: %w", err)
-	}
-	if info.Size() > maxSize {
-		return nil, fmt.Errorf("file too large (%d bytes, max %d bytes) — open it in an external editor instead", info.Size(), maxSize)
-	}
-	data, err := safeio.ReadFile(absPath)
+// readRegularFile reads a regular file with NO byte cap, through safeio so a
+// FIFO or other non-regular target is refused instead of hanging the RPC.
+//
+// safeio.ReadFile carries its own 10 MiB DefaultMaxFileSize; passing
+// math.MaxInt64 to ReadFileLimited is the explicit "no cap" form (readLimited
+// skips the LimitReader when limit == math.MaxInt64). The viewer's size
+// policy belongs to the rendering engines, never to this transport.
+func readRegularFile(absPath string) ([]byte, error) {
+	data, err := safeio.ReadFileLimited(absPath, math.MaxInt64)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
-	// The file may have grown between the stat and the read (an appended
-	// log): enforce the cap against what was actually buffered.
-	if int64(len(data)) > maxSize {
-		return nil, fmt.Errorf("file too large (%d bytes, max %d bytes) — open it in an external editor instead", len(data), maxSize)
-	}
 	return data, nil
 }
-
-// maxDataURLSize caps data-URL payloads at 8 MiB — one base64 string over
-// the IPC channel must never be unbounded.
-const maxDataURLSize = 8 << 20
-
-// maxViewerFileSize caps the ReadFile RPC at the same 8 MiB — same
-// one-JSON-string IPC constraint as the data-URL path.
-const maxViewerFileSize = maxDataURLSize
-
-// maxDocumentDataURLSize caps document data-URL payloads at 64 MiB of RAW
-// bytes: documents are the heavy payload class the webview renders natively,
-// and base64 inflates the payload 4:3 over the one-JSON-string IPC channel
-// (~85 MiB of JSON) — the price a document tab is allowed to pay once, on an
-// explicit user open, never during auto-render.
-const maxDocumentDataURLSize = 64 << 20
 
 // imageMimeByExt pins image MIMEs the OS registry may not know — the
 // octet-stream fallback would make the webview refuse to paint them.
@@ -405,21 +385,14 @@ func mimeByExtension(path string) string {
 }
 
 // readFileAsDataURL returns absPath as a data URL (RFC 2397) with the given
-// mimeType, rejecting files larger than maxSize before reading. The caller
-// owns the MIME resolution: image paths use mimeByExtension, the document
-// path passes its pinned map value.
-func readFileAsDataURL(absPath, mimeType string, maxSize int64) (string, error) {
-	info, err := os.Stat(absPath)
+// mimeType. There is deliberately no byte cap here: the rendering engine that
+// consumes the bytes owns its size policy and error reporting, and c0wrk must
+// not shrink it. The caller owns the MIME resolution: image paths use
+// mimeByExtension, the document path passes its pinned map value.
+func readFileAsDataURL(absPath, mimeType string) (string, error) {
+	data, err := readRegularFile(absPath)
 	if err != nil {
-		return "", fmt.Errorf("failed to stat file: %w", err)
-	}
-	if info.Size() > maxSize {
-		return "", fmt.Errorf("file too large (%d bytes, max %d bytes) — open it in an external editor instead", info.Size(), maxSize)
-	}
-
-	data, err := safeio.ReadFile(absPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to read file: %w", err)
+		return "", err
 	}
 
 	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
@@ -435,19 +408,19 @@ func (f *FrontendAPI) ReadFileAsDataURL(filePath string) (string, error) {
 		return "", err
 	}
 
-	return readFileAsDataURL(absPath, mimeByExtension(absPath), maxDataURLSize)
+	return readFileAsDataURL(absPath, mimeByExtension(absPath))
 }
 
 // ReadImageAsDataURL is the image tab's display counterpart with the OPPOSITE
 // containment: resolveReadablePath — uncontained, like ReadFile. Safe because
-// it fires only on an explicit user open, never during auto-render. Same
-// maxDataURLSize cap.
+// it fires only on an explicit user open, never during auto-render. Like
+// ReadFile, no byte cap is imposed.
 func (f *FrontendAPI) ReadImageAsDataURL(filePath string) (string, error) {
 	absPath, err := f.resolveReadablePath(filePath)
 	if err != nil {
 		return "", err
 	}
-	return readFileAsDataURL(absPath, mimeByExtension(absPath), maxDataURLSize)
+	return readFileAsDataURL(absPath, mimeByExtension(absPath))
 }
 
 // ReadDocumentAsDataURL is the document viewer's byte-delivery counterpart to
@@ -458,8 +431,8 @@ func (f *FrontendAPI) ReadImageAsDataURL(filePath string) (string, error) {
 // Two differences from the image path: the extension gate is fail-closed —
 // only documentMimeByExt extensions are admitted, and a non-document
 // extension is an error naming the supported set, never a generic binary
-// path; and the cap is maxDocumentDataURLSize (64 MiB), because documents are
-// the heavy payload class the webview renders natively.
+// path; and there is no byte cap — the PDF/Office/ODF/iWork rendering engines
+// own their own size limits and errors.
 func (f *FrontendAPI) ReadDocumentAsDataURL(filePath string) (string, error) {
 	absPath, err := f.resolveReadablePath(filePath)
 	if err != nil {
@@ -472,7 +445,7 @@ func (f *FrontendAPI) ReadDocumentAsDataURL(filePath string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unsupported document type %q — supported extensions: .pdf, .docx, .xlsx, .pptx, .odt, .ods, .odp, .pages, .numbers, .key", filepath.Ext(absPath))
 	}
-	return readFileAsDataURL(absPath, mimeType, maxDocumentDataURLSize)
+	return readFileAsDataURL(absPath, mimeType)
 }
 
 // GetFileDiff returns the unified diff of uncommitted changes for one file
@@ -547,11 +520,11 @@ func (f *FrontendAPI) GetFileDiff(filePath string) (string, error) {
 // .git excluded), flags .gitignore/.aiignore hits for subdued rendering, and
 // attaches icons (specs/domains/workspace.md). Both flag signals are bounded:
 // git's verdict is one batched check-ignore over the listed entries, and the
-// resolver join gives up after ignoreResolverJoinTimeout — a not-yet-ready
-// walk ships the listing without .aiignore flags and workspace:ignore_ready
-// delivers them when it lands. A git failure degrades to flag-less entries —
-// only containment violations and an unreadable directory are fatal, so a
-// broken repo never blanks the tree.
+// .aiignore verdict comes from the session Manager's lazy per-root resolver
+// (O(1) construction — no tree walk on the listing path). A failure of
+// either signal degrades to flag-less entries — only containment violations
+// and an unreadable directory are fatal, so a broken repo never blanks the
+// tree.
 func (f *FrontendAPI) ListDirectory(dirPath string, recursive bool) ([]FileNode, error) {
 	f.activeProjectMu.RLock()
 	projectPath := f.activeProjectPath
@@ -626,16 +599,6 @@ func listScope(recursive bool) string {
 	return ignoreScopeFlat
 }
 
-// ignoreResolverJoinTimeout bounds ListDirectory's wait on a not-yet-built
-// ignore resolver: fast trees build within it (flags on the first listing),
-// huge trees return unflagged and pick the flags up via workspace:ignore_ready.
-const ignoreResolverJoinTimeout = 300 * time.Millisecond
-
-// ignoreDeliveryTimeout bounds the background goroutine that waits for a
-// resolver build to land before emitting workspace:ignore_ready — generous on
-// purpose (huge-root walks run minutes), finite so the goroutine always exits.
-const ignoreDeliveryTimeout = 5 * time.Minute
-
 // applyIgnoreFlags flags the listed nodes per git and .aiignore. Git's verdict
 // is one batched check-ignore over the listed paths (O(entries), no walk),
 // cached per (root, dir, scope) and revalidated synchronously when stale.
@@ -680,16 +643,12 @@ func (f *FrontendAPI) applyIgnoreFlags(nodes []FileNode, absRoot, absDir, scope 
 }
 
 // applyResolverFlags layers the .aiignore rules (and, outside a git repo, the
-// full ignore verdict) from the session Manager's per-root resolver — the
-// cache one walk per root shares with the agent path (injectIgnoreChecker).
-// The join is bounded: a not-ready walk returns ready=false and schedules the
-// workspace:ignore_ready delivery instead of holding the listing open for a
-// minutes-long tree walk.
+// full ignore verdict) from the session Manager's lazy per-root resolver — the
+// same resolver the agent path shares (injectIgnoreChecker). Construction is
+// O(1) (no root walk), so the listing itself carries the flags; a resolver
+// the manager cannot build only drops this signal.
 func (f *FrontendAPI) applyResolverFlags(nodes []FileNode, absRoot string, isRepo bool) {
-	r, ready := f.ignoreResolverWithin(absRoot)
-	if !ready {
-		f.scheduleIgnoreDelivery(absRoot)
-	}
+	r := f.workspaceIgnoreResolver(absRoot)
 	if r == nil {
 		return
 	}
@@ -708,74 +667,27 @@ func (f *FrontendAPI) applyResolverFlags(nodes []FileNode, absRoot string, isRep
 	}
 }
 
-// ignoreResolverWithin joins the workspace root's cached resolver for at most
-// ignoreResolverJoinTimeout. With the session manager wired the build runs in
-// its tracked background goroutine (a miss starts one and waits briefly); the
-// direct-build fallback keeps tests without a manager on the old behavior.
-func (f *FrontendAPI) ignoreResolverWithin(root string) (*ignore.Resolver, bool) {
+// workspaceIgnoreResolver returns the workspace root's ignore resolver from
+// the session Manager (built on first use, kept for the manager lifetime,
+// shared with the agent path); without a manager it builds one directly for
+// the listing. nil when no resolver can be built — the caller ships the
+// listing without resolver-derived flags.
+func (f *FrontendAPI) workspaceIgnoreResolver(root string) *ignore.Resolver {
 	if f.app != nil {
 		if mgr := f.app.Manager(); mgr != nil {
-			return mgr.IgnoreResolverWithin(root, ignoreResolverJoinTimeout)
+			r, err := mgr.IgnoreResolver(root)
+			if err != nil {
+				f.log().Debug("failed to build workspace ignore resolver; listing without .aiignore flags", "root", root, "error", err)
+				return nil
+			}
+			return r
 		}
 	}
 	r, err := ignore.NewResolverContext(f.ctx(), root)
-	return r, err == nil
-}
-
-// scheduleIgnoreDelivery emits workspace:ignore_ready once root's resolver
-// build lands, so the tree refetches with .aiignore flags applied. One
-// delivery per root at a time (the pending map CAS); the goroutine joins the
-// same build every other surface waits on and is bounded by both
-// ignoreDeliveryTimeout and the tracked WaitGroup.
-func (f *FrontendAPI) scheduleIgnoreDelivery(root string) {
-	if root == "" || f.app == nil || f.app.Manager() == nil {
-		return
+	if err != nil {
+		return nil
 	}
-	if _, loaded := f.ignoreDeliveryPending.LoadOrStore(root, struct{}{}); loaded {
-		return
-	}
-	// trackGitBg pairs the stopped check with WaitGroup.Add under the
-	// admission mutex — a bare check-then-Add here could race
-	// JoinGitBackground's Wait and leak the delivery past the shutdown join.
-	if !f.trackGitBg(func() {
-		defer f.ignoreDeliveryPending.Delete(root)
-		ctx, cancel := context.WithTimeout(context.Background(), ignoreDeliveryTimeout)
-		defer cancel()
-		r, err := f.app.Manager().IgnoreResolverFor(ctx, root)
-		if err != nil || r == nil {
-			// Build failed or teardown won: the next expand schedules anew.
-			return
-		}
-		if f.emitEvent != nil {
-			f.emitEvent(EventWorkspaceIgnoreReady, root)
-		}
-	}) {
-		f.ignoreDeliveryPending.Delete(root)
-	}
-}
-
-// prewarmIgnoreResolver starts the manager's tracked background resolver
-// build for root, so the first file-tree expand joins an in-flight build
-// instead of paying the full-tree walk synchronously.
-func (f *FrontendAPI) prewarmIgnoreResolver(root string) {
-	if f.app == nil {
-		return
-	}
-	if mgr := f.app.Manager(); mgr != nil {
-		mgr.PrewarmIgnoreResolver(root)
-	}
-}
-
-// invalidateIgnoreResolversOverlapping drops cached ignore resolvers that
-// overlap root, the tree a freshly created watcher now covers: edits made
-// while it was unwatched never reached InvalidateIgnoreCache.
-func (f *FrontendAPI) invalidateIgnoreResolversOverlapping(root string) {
-	if f.app == nil {
-		return
-	}
-	if mgr := f.app.Manager(); mgr != nil {
-		mgr.InvalidateIgnoreCacheOverlapping(root)
-	}
+	return r
 }
 
 // WatchDirectory re-scopes the watcher to the requested workspace root (the
@@ -808,9 +720,6 @@ func (f *FrontendAPI) WatchDirectory(dirPath string) error {
 		if err := f.reScopeNoProjectWatcher(absDir); err != nil {
 			return err
 		}
-		// ListDirectory resolves ignore rules against the project root, so
-		// prewarm that root, not the session workspace subtree.
-		f.prewarmIgnoreResolver(absRoot)
 		return nil
 	}
 	// CODE mode: renderer-supplied path must belong to this project (active
@@ -897,14 +806,6 @@ func (f *FrontendAPI) WatchDirectory(dirPath string) error {
 		f.activeProjectMu.Unlock()
 	}
 
-	// Prewarm the ignore-resolver cache for the root the file tree lists
-	// against, so the first expand joins an in-flight build instead of paying
-	// the full-tree walk synchronously.
-	prewarmRoot := absRoot
-	if managed {
-		prewarmRoot = managedRoot
-	}
-	f.prewarmIgnoreResolver(prewarmRoot)
 	return nil
 }
 

@@ -66,17 +66,29 @@ export function VectorSearchResults({ isSearchMode }: VectorSearchResultsProps) 
       </div>
     );
   }
-  if (status.state === "idle") {
-    return (
-      <div className="flex-1 flex items-center justify-center">
-        <p className="text-xs text-muted-foreground">Select a project to search</p>
-      </div>
-    );
-  }
+  // The spinner comes before the placeholders: a search in flight on an
+  // on-demand `idle` root blocks while the backend builds the index and the
+  // status stays on `idle` until the manager publishes — the idle copy must
+  // not swallow the in-flight state.
   if (isLoading) {
     return (
       <div className="flex-1 flex items-center justify-center">
         <Loader2 className="size-4 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+  if (status.state === "idle" && entries.length === 0) {
+    // The backend's on-demand idle (ADR-164 follow-up — it carries the focus
+    // generation) is a focused root whose index is not built yet: the first
+    // search builds it. The store's pre-RPC default has no focus at all.
+    // Non-empty entries (hits that landed before the first status push) fall
+    // through to the list instead of being hidden behind this placeholder.
+    const message = status.focus_generation === undefined
+      ? "Select a project to search"
+      : "Index not built yet — search to build it";
+    return (
+      <div className="flex-1 flex items-center justify-center">
+        <p className="text-xs text-muted-foreground">{message}</p>
       </div>
     );
   }

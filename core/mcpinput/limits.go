@@ -6,7 +6,7 @@
 // same figures — a bound at only one of the two layers is one an operator
 // can walk around by hand-editing config.yaml. (The package's own bounds
 // live next to their subject.) Every ceiling is an OVERFLOW or absurdity
-// guard, not a tuning opinion, in the spirit of core/embeddedllm/limits.go.
+// guard, not a tuning opinion.
 // See specs/decisions/151-mrtr-elicitation-hitl.md and
 // specs/decisions/152-mcp-tasks.md.
 package mcpinput

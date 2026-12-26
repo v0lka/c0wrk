@@ -16,18 +16,12 @@
 // documents the join.
 
 import type { SettingsSearchUnit } from '@/lib/settingsSearch'
+import { SETTINGS_TABS } from '@/stores/settingsStore'
 
-/** The settings modal's tab ids (`TabsTrigger` values), in nav order. */
-export const SETTINGS_SEARCH_TAB_IDS = [
-  'general',
-  'appearance',
-  'llm',
-  'model-profiles',
-  'search',
-  'capabilities',
-  'security',
-  'about',
-] as const
+/** The settings modal's tab ids (`TabsTrigger` values), in nav order — an
+ *  alias of the store's SETTINGS_TABS (the single runtime source of the tab
+ *  set), kept under its corpus-local name for the search units. */
+export const SETTINGS_SEARCH_TAB_IDS = SETTINGS_TABS
 
 export type SettingsSearchTabId = (typeof SETTINGS_SEARCH_TAB_IDS)[number]
 
@@ -88,6 +82,10 @@ export const GENERAL_PROXY_URL_UNIT: CorpusUnit = { id: 'general:proxy-url', tab
 export const GENERAL_PROXY_BYPASS_LIST_UNIT: CorpusUnit = { id: 'general:proxy-bypass-list', tab: 'general', title: 'Bypass List', description: 'Comma-separated hosts that bypass the proxy' }
 export const GENERAL_PROXY_TLS_CERT_DIR_UNIT: CorpusUnit = { id: 'general:proxy-tls-cert-dir', tab: 'general', title: 'TLS Certificate Directory', description: 'Directory containing .pem/.crt files to trust (added to system CA pool).' }
 export const GENERAL_WEB_ACCESS_UNIT: CorpusUnit = { id: 'general:web-access', tab: 'general', title: 'Web Access', description: "Serve this app's UI to a browser from a local sidecar", gates: { experimentalEnabled: true, webTransport: false } }
+// The Diagnostics block sits right after Log Level: the two observability
+// controls group together. A support action, ungated (the RPC writes on
+// every host/transport, No Project included).
+export const GENERAL_DIAGNOSTICS_UNIT: CorpusUnit = { id: 'general:diagnostics', tab: 'general', title: 'Diagnostics', description: 'Write a diagnostics bundle (goroutine stacks, sessions, MCP servers, vector roots) to ~/.c0wrk/diagnostics/ for a bug report; SIGUSR1 writes the same bundle on macOS/Linux' }
 
 // — Appearance —
 export const APPEARANCE_THEME_UNIT: CorpusUnit = { id: 'appearance:theme', tab: 'appearance', title: 'Theme', description: '' }
@@ -99,10 +97,19 @@ export const APPEARANCE_TABS_UNIT: CorpusUnit = { id: 'appearance:tabs', tab: 'a
 export const ABOUT_UPDATES_UNIT: CorpusUnit = { id: 'about:updates', tab: 'about', title: 'Updates', description: '' }
 export const ABOUT_CHECK_AUTOMATICALLY_UNIT: CorpusUnit = { id: 'about:check-automatically', tab: 'about', title: 'Check automatically', description: '' }
 
+// — Capabilities —
+// The Executable PATH block inside the MCP Servers section; it renders the
+// MCPPathExtensionsEditor's own heading and one-line description verbatim.
+export const CAPABILITIES_MCP_PATH_UNIT: CorpusUnit = { id: 'capabilities:mcp-path', tab: 'capabilities', title: 'Executable PATH', description: 'Directories prepended to the PATH of every stdio MCP server process' }
+
 export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
   // — General —
   GENERAL_EXPERIMENTAL_UNIT,
   GENERAL_LOG_LEVEL_UNIT,
+  // Sits right after Log Level in the modal — the two observability
+  // controls group together (what the app logs, and how to capture its
+  // state on demand).
+  GENERAL_DIAGNOSTICS_UNIT,
   GENERAL_SOUND_NOTIFICATIONS_UNIT,
   GENERAL_SYSTEM_NOTIFICATIONS_UNIT,
   GENERAL_TRAY_UNIT,
@@ -135,10 +142,8 @@ export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
 
   // — LLM —
   { id: 'llm:default-model', tab: 'llm', title: 'Default Model', description: 'Used for every request without a per-message model override' },
-  // Mirrors LLMSettings' `{experimentalEnabled && <EmbeddedLLMSettings />}` render guard.
-  { id: 'llm:embedded-llm', tab: 'llm', title: 'Embedded LLM', description: 'Run the pinned Bonsai 2 27B model locally as the "embedded" provider', gates: { experimentalEnabled: true } },
   // Mirrors LLMSettings' `{experimentalEnabled && <ServiceModelsSettings />}` render guard —
-  // the same gate as the embedded block, not a general-availability surface.
+  // an experimental surface, not a general-availability one.
   { id: 'llm:service-models', tab: 'llm', title: 'Service models', description: 'Route individual one-shot service calls to a dedicated model', gates: { experimentalEnabled: true } },
   // The fixed-provider accordions and the two compatible-provider group
   // headings; each renders only its label, so all five are description-less.
@@ -190,6 +195,10 @@ export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
   // runtime data (installed agents/skills/servers), not corpus material.
   { id: 'capabilities:subagents', tab: 'capabilities', title: 'Subagents', description: '' },
   { id: 'capabilities:mcp-servers', tab: 'capabilities', title: 'MCP Servers', description: '' },
+  // Rendered inside the MCP Servers section, directly under its heading —
+  // so it follows that unit here to keep the declaration order aligned with
+  // the render.
+  CAPABILITIES_MCP_PATH_UNIT,
   { id: 'capabilities:skills', tab: 'capabilities', title: 'Skills', description: '' },
 
   // — Security —

@@ -27,15 +27,17 @@ export function AppendToGitignore(arg1:string):Promise<void>;
 
 export function ApplyUpdate():Promise<void>;
 
+export function ArchiveProject(arg1:string):Promise<void>;
+
 export function ArchiveSession(arg1:string):Promise<void>;
+
+export function ArchiveSessionWithOptions(arg1:string,arg2:backend.SessionDeleteOptions):Promise<void>;
 
 export function AttachFileContent(arg1:string,arg2:string,arg3:string,arg4:Array<number>):Promise<Array<session.AttachmentInfo>>;
 
 export function AttachFiles(arg1:string,arg2:Array<string>):Promise<Array<session.AttachmentInfo>>;
 
 export function CancelChatGPTSignIn():Promise<void>;
-
-export function CancelEmbeddedLLMInstall():Promise<void>;
 
 export function CancelGoal(arg1:string,arg2:string):Promise<backend.GoalDecisionResult>;
 
@@ -121,6 +123,8 @@ export function DiscardChanges(arg1:string):Promise<void>;
 
 export function DownloadUpdate():Promise<void>;
 
+export function DumpDiagnostics():Promise<backend.DiagnosticsDump>;
+
 export function DumpVectorIndexDiagnostics():Promise<backend.VectorIndexDiagnosticsDump>;
 
 export function EmitSessionEvent(arg1:session.Event):Promise<void>;
@@ -183,10 +187,6 @@ export function GetDiffStat(arg1:string):Promise<workspace.DiffStat>;
 
 export function GetDiffStats():Promise<Record<string, workspace.DiffStat>>;
 
-export function GetEmbeddedLLMStatus():Promise<backend.EmbeddedLLMStatus>;
-
-export function GetEmbeddedLLMTuning():Promise<backend.EmbeddedLLMTuningDTO>;
-
 export function GetFileDiff(arg1:string):Promise<string>;
 
 export function GetFileDiffHunks(arg1:string):Promise<Array<workspace.HunkDiffInfo>>;
@@ -213,9 +213,13 @@ export function GetLastActiveProjectID():Promise<string>;
 
 export function GetLastUpdateCheck():Promise<backend.UpdateInfo>;
 
+export function GetLegacyArchiveMigrationStatus():Promise<backend.LegacyArchiveMigrationStatus>;
+
 export function GetLogLevel():Promise<string>;
 
 export function GetMCPMentionableServers():Promise<Array<backend.MCPMentionableServer>>;
+
+export function GetMCPPathExtensions():Promise<Array<string>>;
 
 export function GetMCPServers():Promise<Record<string, config.MCPServerConfig>>;
 
@@ -305,10 +309,7 @@ export function InitTrayHost():Promise<void>;
 
 export function InspectSessionArchive(arg1:string):Promise<backend.SessionArchiveInspect>;
 
-export function InstallEmbeddedLLM():Promise<void>;
-
 export function InterruptWait(arg1:string):Promise<boolean>;
-
 export function Lifecycle():Promise<backend.FrontendAPILifecycle>;
 
 export function ListAgents():Promise<Array<backend.AgentDescriptorDTO>>;
@@ -341,8 +342,6 @@ export function ListThemes():Promise<Array<backend.ThemeDTO>>;
 
 export function ListVectorIndexGPUs():Promise<Array<backend.GPUDeviceResponse>>;
 
-export function LoadEmbeddedLLM():Promise<void>;
-
 export function Merge(arg1:string):Promise<void>;
 
 export function MigrateResearchRoots(arg1:string):Promise<backend.ResearchStatusDTO>;
@@ -366,8 +365,6 @@ export function PickSessionArchive():Promise<string>;
 export function PickStudyDocument():Promise<string>;
 
 export function PinSession(arg1:string):Promise<void>;
-
-export function ProbeEmbeddedLLMDevices():Promise<backend.EmbeddedLLMDevicesDTO>;
 
 export function PromoteSessionToProject(arg1:string,arg2:string):Promise<project.ProjectInfo>;
 
@@ -401,8 +398,6 @@ export function ReindexVectorIndex():Promise<void>;
 
 export function RemoveAttachment(arg1:string,arg2:string):Promise<void>;
 
-export function RemoveEmbeddedLLM(arg1:string):Promise<void>;
-
 export function RemoveHardenGitRepo(arg1:string):Promise<void>;
 
 export function RemoveTrustedGitRepo(arg1:string):Promise<void>;
@@ -432,6 +427,8 @@ export function ResumeTask(arg1:string,arg2:string,arg3:string):Promise<void>;
 export function RevealInFileManager(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function RunBackgroundUpdateCheck():Promise<void>;
+
+export function RunLegacyArchiveMigration():Promise<backend.LegacyArchiveMigrationResult>;
 
 export function RunPaperLiterature(arg1:string,arg2:string):Promise<backend.PaperLiteratureDTO>;
 
@@ -472,10 +469,6 @@ export function SetActiveResearch(arg1:string,arg2:string):Promise<backend.Resea
 export function SetActiveSDD(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SetAnswerPresentationEnabled(arg1:boolean):Promise<void>;
-
-export function SetEmbeddedLLMAutoUnload(arg1:boolean,arg2:number):Promise<void>;
-
-export function SetEmbeddedLLMTuning(arg1:backend.EmbeddedLLMTuningRequest):Promise<void>;
 
 export function SetGitPanelFocus(arg1:string):Promise<void>;
 
@@ -567,8 +560,6 @@ export function TerminalResize(arg1:string,arg2:number,arg3:number):Promise<void
 
 export function TrustGitRepo(arg1:string):Promise<void>;
 
-export function UnloadEmbeddedLLM():Promise<void>;
-
 export function UnstageAll():Promise<void>;
 
 export function UnstageFile(arg1:string):Promise<void>;
@@ -584,6 +575,8 @@ export function UpdateHypothesis(arg1:string,arg2:string,arg3:string,arg4:backen
 export function UpdateIndexingSettings(arg1:backend.IndexingSettingsRequest):Promise<void>;
 
 export function UpdateLLMConfig(arg1:backend.LLMFullConfigRequest):Promise<void>;
+
+export function UpdateMCPPathExtensions(arg1:Array<string>):Promise<void>;
 
 export function UpdateMCPServers(arg1:Record<string, config.MCPServerConfig>):Promise<void>;
 

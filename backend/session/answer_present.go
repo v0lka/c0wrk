@@ -162,7 +162,6 @@ func (m *Manager) GenerateAnswerPresentationForAnswer(ctx context.Context, sessi
 	enabled := m.answerPresentEnabled
 	store := m.sessionStore
 	serviceLLMTimeout := m.serviceLLMTimeout
-	serviceLLMGate := m.serviceLLMGate
 	m.mu.RUnlock()
 	if !enabled {
 		return nil, errors.New("answer presentation is disabled")
@@ -186,15 +185,6 @@ func (m *Manager) GenerateAnswerPresentationForAnswer(ctx context.Context, sessi
 		return nil, errors.New("answer presentation: the answer was not found")
 	}
 
-	// Readiness gate before the budget (ADR-066 D13): the embedded model's
-	// cold load exceeds the service timeout, so arming it first would spend
-	// the budget on the load. A gate failure is a visible, actionable error
-	// here.
-	if serviceLLMGate != nil {
-		if err := serviceLLMGate(ctx, string(core.ServiceKindAnswerPresent)); err != nil {
-			return nil, fmt.Errorf("answer presentation: the model is not ready: %w", err)
-		}
-	}
 	callCtx, cancel := context.WithTimeout(ctx, serviceLLMTimeout)
 	defer cancel()
 

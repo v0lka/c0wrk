@@ -211,6 +211,146 @@ func TestDeleteProject(t *testing.T) {
 	}
 }
 
+// TestArchivedMigration_IdempotentDefaultsZero upgrades a PRE-archive
+// database (the projects table as it existed before ADR-169 D1) through
+// NewSQLiteProjectStore and pins both migration properties: the column is
+// added with existing rows reading archived=0 (an upgrade never archives
+// anyone), and re-running the constructor succeeds (idempotent — the
+// columnExists guard must skip the ALTER on the second pass).
+func TestArchivedMigration_IdempotentDefaultsZero(t *testing.T) {
+	db := openTestDB(t)
+	defer func() { _ = db.Close() }()
+
+	// The pre-archive schema: no archived column.
+	preArchive := `
+	CREATE TABLE projects (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		workspace_path TEXT NOT NULL,
+		is_external BOOLEAN NOT NULL DEFAULT 0,
+		created_at TIMESTAMP NOT NULL,
+		last_active_at TIMESTAMP
+	);`
+	if _, err := db.ExecContext(context.Background(), preArchive); err != nil {
+		t.Fatalf("create pre-archive schema: %v", err)
+	}
+	seed := `INSERT INTO projects (id, name, workspace_path, is_external, created_at)
+		VALUES ('legacy-1', 'Legacy', '/tmp/legacy', 0, '2024-01-01T00:00:00Z')`
+	if _, err := db.ExecContext(context.Background(), seed); err != nil {
+		t.Fatalf("seed legacy row: %v", err)
+	}
+
+	store, err := NewSQLiteProjectStore(db)
+	if err != nil {
+		t.Fatalf("first NewSQLiteProjectStore (migration): %v", err)
+	}
+	loaded, err := store.LoadProject(context.Background(), "legacy-1")
+	if err != nil {
+		t.Fatalf("load legacy project: %v", err)
+	}
+	if loaded == nil {
+		t.Fatal("legacy project must survive the migration")
+	}
+	if loaded.Archived {
+		t.Error("an existing project must not become archived by the migration")
+	}
+
+	// Idempotency: a second constructor run over the migrated table succeeds.
+	if _, err := NewSQLiteProjectStore(db); err != nil {
+		t.Fatalf("second NewSQLiteProjectStore (idempotency): %v", err)
+	}
+}
+
+// TestArchiveProject_FlagRoundTrip pins the store-level toggle: the targeted
+// UPDATE flips the flag both ways and both read paths (LoadProject,
+// ListProjects) observe it.
+func TestArchiveProject_FlagRoundTrip(t *testing.T) {
+	store, _, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	proj := ProjectInfo{
+		ID:            "archive-rt",
+		Name:          "Archive Round Trip",
+		WorkspacePath: "/tmp/archive-rt",
+		CreatedAt:     time.Now().Format(time.RFC3339),
+	}
+	if err := store.SaveProject(context.Background(), proj); err != nil {
+		t.Fatalf("save project: %v", err)
+	}
+
+	if err := store.ArchiveProject(context.Background(), proj.ID, true); err != nil {
+		t.Fatalf("archive project: %v", err)
+	}
+	loaded, err := store.LoadProject(context.Background(), proj.ID)
+	if err != nil || loaded == nil {
+		t.Fatalf("load archived project: %v %v", loaded, err)
+	}
+	if !loaded.Archived {
+		t.Error("LoadProject must report archived=true after the flip")
+	}
+
+	if err := store.ArchiveProject(context.Background(), proj.ID, false); err != nil {
+		t.Fatalf("unarchive project: %v", err)
+	}
+	projects, err := store.ListProjects(context.Background())
+	if err != nil {
+		t.Fatalf("list projects: %v", err)
+	}
+	var found *ProjectInfo
+	for i := range projects {
+		if projects[i].ID == proj.ID {
+			found = &projects[i]
+		}
+	}
+	if found == nil {
+		t.Fatal("ListProjects must include the unarchived project")
+	}
+	if found.Archived {
+		t.Error("ListProjects must report archived=false after unarchive")
+	}
+}
+
+// TestSaveProject_NeverClobbersArchivedFlag pins the lost-update guard: the
+// archived column's only writer is the targeted ArchiveProject UPDATE, so a
+// full-row SaveProject from a stale (pre-archive) snapshot cannot resurrect
+// or un-archive a project — the research-pin RPCs save full rows exactly
+// that way.
+func TestSaveProject_NeverClobbersArchivedFlag(t *testing.T) {
+	store, _, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	proj := ProjectInfo{
+		ID:            "clobber-guard",
+		Name:          "Clobber Guard",
+		WorkspacePath: "/tmp/clobber",
+		CreatedAt:     time.Now().Format(time.RFC3339),
+	}
+	if err := store.SaveProject(context.Background(), proj); err != nil {
+		t.Fatalf("save project: %v", err)
+	}
+	if err := store.ArchiveProject(context.Background(), proj.ID, true); err != nil {
+		t.Fatalf("archive project: %v", err)
+	}
+
+	// Stale full-row save: the snapshot predates the flip (Archived=false).
+	stale := proj
+	stale.Name = "Clobber Guard Renamed"
+	if err := store.SaveProject(context.Background(), stale); err != nil {
+		t.Fatalf("stale full-row save: %v", err)
+	}
+
+	loaded, err := store.LoadProject(context.Background(), proj.ID)
+	if err != nil || loaded == nil {
+		t.Fatalf("load project: %v %v", loaded, err)
+	}
+	if !loaded.Archived {
+		t.Error("a full-row save from a stale snapshot must not un-archive the project")
+	}
+	if loaded.Name != "Clobber Guard Renamed" {
+		t.Errorf("the upsert must still update the row's own columns, got name %q", loaded.Name)
+	}
+}
+
 func TestRenameProject(t *testing.T) {
 	store, _, cleanup := setupTestStore(t)
 	defer cleanup()

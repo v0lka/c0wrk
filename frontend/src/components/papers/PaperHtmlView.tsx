@@ -43,11 +43,7 @@ import { isExternalUrl } from '@/lib/localFileLink'
 import { EXTERNAL_SRC_RE, candidateImagePaths } from '@/lib/markdownImageResolve'
 import { readFileAsDataURL } from '@/api/workspace'
 import { openExternalURL } from '@/api/runtime'
-import {
-  PAPER_HTML_MAX_BYTES,
-  paperHtmlByteLength,
-  sanitizePaperHtml,
-} from '@/lib/paperHtmlSanitize'
+import { sanitizePaperHtml } from '@/lib/paperHtmlSanitize'
 
 // --- Anchors -----------------------------------------------------------------
 
@@ -298,8 +294,7 @@ export interface PaperHtmlViewProps {
 
 /**
  * Sanitized static renderer for a paper's `paper.html`. Memoized on its props
- * so an unchanged document short-circuits before the (cached) parse; content
- * over the size cap renders an explicit message instead of the tree.
+ * so an unchanged document short-circuits before the (cached) parse.
  */
 export const PaperHtmlView = memo(
   function PaperHtmlView({ content, className, baseFilePath, workspaceRoot, pendingAnchor }: PaperHtmlViewProps) {
@@ -308,19 +303,15 @@ export const PaperHtmlView = memo(
       () => createPaperHtmlComponents(baseFilePath, workspaceRoot),
       [baseFilePath, workspaceRoot],
     )
-    const oversize = useMemo(
-      () => paperHtmlByteLength(content) > PAPER_HTML_MAX_BYTES,
-      [content],
-    )
     const body = useMemo(() => {
-      if (oversize || content === '') return null
+      if (content === '') return null
       return toJsxRuntime(sanitizePaperHtml(content), {
         components,
         jsx,
         jsxs,
         Fragment,
       })
-    }, [oversize, content, components])
+    }, [content, components])
 
     // Reveal a resolved anchor: scroll it into view and flash a transient
     // highlight. The timer is cleared on re-run/unmount so the classes never
@@ -342,18 +333,6 @@ export const PaperHtmlView = memo(
       }
     }, [pendingAnchor])
 
-    if (oversize) {
-      const mib = paperHtmlByteLength(content) / (1024 * 1024)
-      return (
-        <div
-          data-testid="paper-html-oversize"
-          className="px-3 py-4 text-center text-xs text-muted-foreground"
-        >
-          This paper's HTML is too large to render in-app ({mib.toFixed(1)} MB; the limit is{' '}
-          {PAPER_HTML_MAX_BYTES / (1024 * 1024)} MB). Open the file in a browser instead.
-        </div>
-      )
-    }
     if (body === null) return null
     return (
       <div

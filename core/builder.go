@@ -21,7 +21,6 @@ import (
 	"github.com/openai/openai-go/option"
 
 	"github.com/v0lka/c0wrk/core/conductor"
-	"github.com/v0lka/c0wrk/core/embeddedllm"
 	sdkagent "github.com/v0lka/c0wrk/core/executor"
 	coreprompts "github.com/v0lka/c0wrk/core/prompts"
 	"github.com/v0lka/c0wrk/core/reflector"
@@ -119,12 +118,12 @@ type OrchestratorBuilder struct {
 	// because one reads the operator DSL and the other does not.
 	sddCatalog func(workspacePath string) []sdd.Framework
 
-	// embeddedLLM is the builder-level embedded-model seam: the default applied to every
-	// router built without a per-build Loader — the per-session factory has no path to the
-	// supervisor (SetEmbeddedLLM, specs/domains/embedded-llm.md). Guarded by b.mu.
-	embeddedLLM BuilderEmbeddedLLMConfig
-
-	// subscriptionAuth: builder-level subscription-auth seam, same pattern as embeddedLLM
+	// capCatalog serves every skill/agent discovery entry point with
+	// per-set cached read-only managers (ADR-168). Nil — a zero-value builder,
+	// as in most tests — means the legacy path: scan on every call. Guarded by
+	// b.mu; set once at startup before the first Build.
+	capCatalog *CapabilityCatalog
+	// subscriptionAuth: builder-level subscription-auth seam
 	// (SetSubscriptionTokenSource); without it cached routers run signed-out. Guarded by b.mu.
 	subscriptionAuth BuilderSubscriptionAuthConfig
 
@@ -730,13 +729,18 @@ func (b *OrchestratorBuilder) Build(
 	loggedLLM := sdkagent.NewLoggingLLMCaller(trackingCaller, cfg.LLM.DefaultProviderName(), logger)
 	loggedLLM = sdkagent.NewDumpCaller(loggedLLM, dumpWriter, logger)
 
-	// Per-session SkillManager: project-local .agents/skills is always prepended (highest
-	// priority) — built per-session since workspaces differ. The SDD framework
-	// catalog is keyed on the project checkout, not this execution workspace.
+	// Session skill manager: the session's discovery SET (SkillDirsForWorkspace —
+	// project-local .agents/skills first, then the detected SDD framework's
+	// dirs, then the shared base dirs; the framework catalog is keyed on the
+	// project checkout, not this execution workspace) resolves to the set's
+	// SHARED read-only catalog manager (ADR-168). A scan-per-build manager
+	// exists only on the no-catalog path (tests, builders wired without one).
 	sessionSkillMgr := b.buildSessionSkillManager(workspacePath, sddCheckoutPath, logger)
 
-	// Per-session AgentManager: mirrors the skill manager for Subagent Profiles
-	// (project-local .agents/agents prepended; nil-safe when no agent dirs are configured).
+	// Session agent manager: the agent half of the same funnel over
+	// AgentDirsForWorkspace (project-local .agents/agents prepended; nil-safe
+	// when no agent dirs are configured) — also the shared read-only catalog
+	// instance when a catalog is wired.
 	sessionAgentMgr := b.buildSessionAgentManager(workspacePath, logger)
 
 	// Per-session ToolRegistry clone: runtime policy mutations must not leak across
@@ -1453,29 +1457,6 @@ func dedupeModelNames(names []string) []string {
 	return result
 }
 
-// SetEmbeddedLLM installs (or, with a zero value, withdraws) the builder-level
-// embedded-model seam applied to every router built without a per-build Loader — the
-// net for per-session routers built where the supervisor is out of scope
-// (specs/domains/embedded-llm.md). It rebuilds nothing: follow with RebuildRouter;
-// per-session routers pick it up at their next build.
-func (b *OrchestratorBuilder) SetEmbeddedLLM(cfg BuilderEmbeddedLLMConfig) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.embeddedLLM = cfg
-}
-
-// embeddedSeam resolves the effective embedded seam for one router build — an
-// explicit per-build Loader wins, else the builder-level default
-// (specs/domains/embedded-llm.md). buildRouter is the single construction point.
-func (b *OrchestratorBuilder) embeddedSeam(cfg *BuilderConfig) BuilderEmbeddedLLMConfig {
-	if cfg.EmbeddedLLM.Loader != nil && cfg.EmbeddedLLM.ProviderName != "" {
-		return cfg.EmbeddedLLM
-	}
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	return b.embeddedLLM
-}
-
 // SetSubscriptionTokenSource installs or withdraws one provider's builder-level
 // subscription source. The historical zero value withdraws ChatGPT, the only
 // provider that existed when that form was introduced. TokenSources replaces
@@ -1636,12 +1617,28 @@ func (b *OrchestratorBuilder) GetBaseSkillDirs() []string {
 	return append([]string(nil), b.baseSkillDirs...)
 }
 
+// SetCapabilityCatalog routes every skill/agent discovery entry point through
+// c: per-set cached read-only managers, invalidated per directory by c's own
+// watchers. Nil restores the scan-per-call behavior.
+func (b *OrchestratorBuilder) SetCapabilityCatalog(c *CapabilityCatalog) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.capCatalog = c
+}
+
+// CapabilityCatalog returns the wired catalog, or nil when discovery scans
+// directly.
+func (b *OrchestratorBuilder) CapabilityCatalog() *CapabilityCatalog {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.capCatalog
+}
+
 // GetSkillDescriptors returns lightweight skill descriptors for an explicit
-// discovery SET — the frontend ListSkills API's path, avoiding a full
-// SkillManager per call. dirs is the complete ordered set (see
-// SkillDirsForWorkspace): project-local .agents/skills, the detected SDD
-// framework's skill directories, then the shared base dirs. An empty set falls
-// back to the shared base dirs, so a caller with no workspace still sees them.
+// discovery SET — the frontend ListSkills API's path. dirs is the complete
+// ordered set (see SkillDirsForWorkspace); an empty set falls back to the
+// shared base dirs, so a caller with no workspace still sees them. Served by
+// the capability catalog when one is wired, scanned per call otherwise.
 func (b *OrchestratorBuilder) GetSkillDescriptors(dirs []string) []skills.SkillDescriptor {
 	scanDirs := dedupeSkillDirs(dirs)
 	if len(scanDirs) == 0 {
@@ -1654,7 +1651,9 @@ func (b *OrchestratorBuilder) GetSkillDescriptors(dirs []string) []skills.SkillD
 		return nil
 	}
 
-	// Rebuilt on demand; the FrontendAPI layer caches between calls.
+	if c := b.CapabilityCatalog(); c != nil {
+		return c.SkillDescriptors(scanDirs)
+	}
 	sm := skills.NewSkillManager(scanDirs, b.log())
 	if err := sm.Scan(); err != nil {
 		b.log().Warn("GetSkillDescriptors scan failed", "error", err, "dirs", scanDirs)
@@ -1664,7 +1663,7 @@ func (b *OrchestratorBuilder) GetSkillDescriptors(dirs []string) []skills.SkillD
 
 // SetAgentDirs sets the base (shared) Subagent Profile discovery directories;
 // paths must already be absolute and expanded. The project-local directory is
-// prepended automatically in GetAgentDescriptors — do NOT include it here.
+// prepended automatically in AgentDirsForWorkspace — do NOT include it here.
 func (b *OrchestratorBuilder) SetAgentDirs(dirs []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1679,27 +1678,37 @@ func (b *OrchestratorBuilder) GetBaseAgentDirs() []string {
 	return append([]string(nil), b.baseAgentDirs...)
 }
 
-// GetAgentDescriptors returns lightweight Subagent Profile descriptors from the shared
-// base dirs plus an optional project-local agent directory — the frontend ListAgents
-// API's path; mirrors GetSkillDescriptors.
-func (b *OrchestratorBuilder) GetAgentDescriptors(projectAgentDir string) []agents.AgentDescriptor {
+// AgentDirsForWorkspace returns the ordered Subagent Profile discovery set for
+// one workspace — <ws>/.agents/agents, then the shared base dirs — the
+// counterpart of SkillDirsForWorkspace; "" (CHAT mode) yields the base dirs.
+func (b *OrchestratorBuilder) AgentDirsForWorkspace(workspacePath string) []string {
 	b.mu.RLock()
 	baseDirs := append([]string(nil), b.baseAgentDirs...)
 	b.mu.RUnlock()
-
 	dirs := make([]string, 0, len(baseDirs)+1)
-	if projectAgentDir != "" {
-		dirs = append(dirs, projectAgentDir)
+	if workspacePath != "" {
+		dirs = append(dirs, filepath.Join(workspacePath, AgentsRelativePath))
 	}
 	dirs = append(dirs, baseDirs...)
+	return dedupeSkillDirs(dirs)
+}
 
-	if len(dirs) == 0 {
+// GetAgentDescriptors returns lightweight Subagent Profile descriptors for an
+// explicit discovery set (AgentDirsForWorkspace), served by the capability
+// catalog when one is wired and scanned per call otherwise. Unlike
+// GetSkillDescriptors there is no base-dir fallback: an empty set returns
+// nil.
+func (b *OrchestratorBuilder) GetAgentDescriptors(dirs []string) []agents.AgentDescriptor {
+	scanDirs := dedupeSkillDirs(dirs)
+	if len(scanDirs) == 0 {
 		return nil
 	}
-
-	am := agents.NewAgentManager(dirs, b.log())
+	if c := b.CapabilityCatalog(); c != nil {
+		return c.AgentDescriptors(scanDirs)
+	}
+	am := agents.NewAgentManager(scanDirs, b.log())
 	if err := am.Scan(); err != nil {
-		b.log().Warn("GetAgentDescriptors scan failed", "error", err, "dirs", dirs)
+		b.log().Warn("GetAgentDescriptors scan failed", "error", err, "dirs", scanDirs)
 	}
 	return am.List()
 }
@@ -1726,10 +1735,7 @@ func (b *OrchestratorBuilder) ResolveSkillResourcePath(workspacePath, skillName,
 		return "", errors.New("no skill directories configured")
 	}
 
-	sm := skills.NewSkillManager(dirs, b.log())
-	if err := sm.Scan(); err != nil {
-		b.log().Warn("ResolveSkillResourcePath scan failed", "error", err, "dirs", dirs)
-	}
+	sm := b.skillManagerFor(dirs, b.log())
 
 	skillDir, ok := sm.SkillPath(skillName)
 	if !ok {
@@ -1742,55 +1748,65 @@ func (b *OrchestratorBuilder) ResolveSkillResourcePath(workspacePath, skillName,
 	return skills.SafeResolvePath(context.TODO(), skillDir, relPath)
 }
 
-// buildSessionSkillManager constructs a per-session SkillManager over the
+// skillManagerFor is the one skill-discovery funnel: the catalog's shared
+// read-only manager for dirs when one is wired, a fresh scan otherwise.
+// agentManagerFor mirrors it. The catalog logs scan diagnostics on its own
+// logger; the per-session logger only reaches the legacy path. With a catalog
+// the returned manager is shared by every session over the set and MUST NOT
+// be Scan()ed (ADR-168) — the catalog owns its lifecycle.
+func (b *OrchestratorBuilder) skillManagerFor(dirs []string, logger *slog.Logger) *skills.SkillManager {
+	if c := b.CapabilityCatalog(); c != nil {
+		return c.SkillManager(dirs)
+	}
+	sm := skills.NewSkillManager(dirs, logger)
+	if err := sm.Scan(); err != nil {
+		b.warnScan(logger, "skill scan failed", err, dirs)
+	}
+	return sm
+}
+
+func (b *OrchestratorBuilder) agentManagerFor(dirs []string, logger *slog.Logger) *agents.AgentManager {
+	if c := b.CapabilityCatalog(); c != nil {
+		return c.AgentManager(dirs)
+	}
+	am := agents.NewAgentManager(dirs, logger)
+	if err := am.Scan(); err != nil {
+		b.warnScan(logger, "agent scan failed", err, dirs)
+	}
+	return am
+}
+
+func (b *OrchestratorBuilder) warnScan(logger *slog.Logger, msg string, err error, dirs []string) {
+	if logger != nil {
+		logger.Warn(msg, "error", err, "dirs", dirs)
+		return
+	}
+	b.log().Warn(msg, "error", err, "dirs", dirs)
+}
+
+// buildSessionSkillManager returns the session's SkillManager over the
 // session's full discovery set — the project's .agents/skills, the detected SDD
 // framework's skill directories (e.g. .claude/skills) and the shared base dirs
 // (SkillDirsForWorkspace), so a skill installed outside .agents/skills is
-// activatable by name. Scan errors log and never abort startup.
+// activatable by name. With a catalog the manager is the set's shared
+// read-only instance (ADR-168); scan errors log and never abort startup.
 func (b *OrchestratorBuilder) buildSessionSkillManager(workspacePath, sddCheckoutPath string, logger *slog.Logger) *skills.SkillManager {
 	dirs := b.skillDirsForWorkspace(workspacePath, sddCheckoutPath, logger)
 	if len(dirs) == 0 {
 		return nil
 	}
-
-	sm := skills.NewSkillManager(dirs, logger)
-	if err := sm.Scan(); err != nil {
-		if logger != nil {
-			logger.Warn("session skill scan failed", "error", err, "dirs", dirs)
-		} else {
-			b.log().Warn("session skill scan failed", "error", err, "dirs", dirs)
-		}
-	}
-	return sm
+	return b.skillManagerFor(dirs, logger)
 }
 
-// buildSessionAgentManager constructs a per-session AgentManager — mirrors
-// buildSessionSkillManager for Subagent Profiles (.agents/agents prepended; scan errors
-// log, never abort startup).
+// buildSessionAgentManager returns the session's AgentManager over
+// AgentDirsForWorkspace (.agents/agents prepended); mirrors
+// buildSessionSkillManager.
 func (b *OrchestratorBuilder) buildSessionAgentManager(workspacePath string, logger *slog.Logger) *agents.AgentManager {
-	b.mu.RLock()
-	baseDirs := append([]string(nil), b.baseAgentDirs...)
-	b.mu.RUnlock()
-
-	dirs := make([]string, 0, len(baseDirs)+1)
-	if workspacePath != "" {
-		dirs = append(dirs, filepath.Join(workspacePath, AgentsRelativePath))
-	}
-	dirs = append(dirs, baseDirs...)
-
+	dirs := b.AgentDirsForWorkspace(workspacePath)
 	if len(dirs) == 0 {
 		return nil
 	}
-
-	am := agents.NewAgentManager(dirs, logger)
-	if err := am.Scan(); err != nil {
-		if logger != nil {
-			logger.Warn("session agent scan failed", "error", err, "dirs", dirs)
-		} else {
-			b.log().Warn("session agent scan failed", "error", err, "dirs", dirs)
-		}
-	}
-	return am
+	return b.agentManagerFor(dirs, logger)
 }
 
 // activeSkillPathResolver resolves a skill name to its directory via the ActiveSkills
@@ -1941,10 +1957,9 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 
 	// Build provider entries in a deterministic order (matching backend/config
 	// allProviderEntries) so the first provider is predictable.
-	embedded := b.embeddedSeam(cfg)
 	subscription := b.subscriptionAuthSeam(cfg)
 	// Adaptive request budget (specs/decisions/071-adaptive-llm-request-budgets.md):
-	// budget RoundTripper on top of the pin, beneath the ensure-loaded gate.
+	// budget RoundTripper on top of the TLS pin.
 	budget := budgetWiringFromConfig(cfg, budgetTable)
 	providers := make([]llm.ProviderEntry, 0, len(cfg.LLM.ProviderConfigs))
 	// Non-nil exactly when the proxy is effective (proxy.BuildClient rule); the bypass
@@ -1952,7 +1967,7 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	bypass := proxy.NewBypassMatcher(cfg.Proxy.BypassList)
 	goSessionID := openCodeGoSessionFromContext(ctx)
 	makeEntry := func(name string, pc BuilderProviderConfig) llm.ProviderEntry {
-		entry := providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, embedded, budget, subscription, cfg.ExpandEnvVars, b.log(), b)
+		entry := providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, budget, subscription, cfg.ExpandEnvVars, b.log(), b)
 		configureOpenCodeGoEntry(&entry, llmClient, pc.SubscriptionAuth, goSessionID)
 		return entry
 	}
@@ -2320,8 +2335,7 @@ func budgetWire(pc BuilderProviderConfig, overrides map[string]BuilderModelOverr
 }
 
 // attachBudgetClient wraps one entry's dial client with the adaptive budget RoundTripper
-// — on TOP of the TLS pin, UNDER the embedded ensure-loaded gate, so the armed deadline
-// never covers the cold-load wait (specs/decisions/071-adaptive-llm-request-budgets.md).
+// — on TOP of the TLS pin (specs/decisions/071-adaptive-llm-request-budgets.md).
 // Kill-switch off → untouched; enabled → an EXPLICIT client cloned from the pin path or
 // the shared client (a plain nil would fall back to a transport-less
 // RouterConfig.HTTPClient), with Client.Timeout = 0 — the transport's always-arm is the
@@ -2344,7 +2358,7 @@ func (w llmBudgetWiring) attachBudgetClient(
 		// entry on the router-level fallback — the pre-adaptive posture.
 		return client
 	}
-	class := llmbudget.Classify(name, baseURL, timeoutClass)
+	class := llmbudget.Classify(baseURL, timeoutClass)
 	clone := *base
 	clone.Timeout = 0
 	clone.Transport = llmbudget.NewTransport(base.Transport, llmbudget.TransportOptions{
@@ -2363,20 +2377,15 @@ func (w llmBudgetWiring) attachBudgetClient(
 // providerEntryFromConfig builds one llm.ProviderEntry from a provider's BuilderConfig
 // slice. Client resolution order is fixed: TLS pin (a nil is load-bearing — the SDK then
 // falls back to RouterConfig.HTTPClient with the proxy transport and the long LLM
-// timeout, specs/decisions/054-per-provider-tls-pinning.md), then the adaptive budget,
-// then the embedded ensure-loaded decoration (embedding first would hand llmtls a
-// wrapper transport that cannot hold a tls.Config).
-//
-// The embedded guard is the ONLY writer of ReasoningWire/OmitReasoningHistory
-// (specs/domains/embedded-llm.md); subscription auth resolves through the subscription
-// seam (specs/domains/llm-providers.md).
+// timeout, specs/decisions/054-per-provider-tls-pinning.md), then the adaptive budget.
+// Subscription auth resolves through the subscription seam
+// (specs/domains/llm-providers.md).
 func providerEntryFromConfig(
 	name string,
 	pc BuilderProviderConfig,
 	sharedClient *http.Client,
 	proxyClient *http.Client,
 	bypass proxy.BypassMatcher,
-	embedded BuilderEmbeddedLLMConfig,
 	budget llmBudgetWiring,
 	subscription BuilderSubscriptionAuthConfig,
 	expand func(string) string,
@@ -2390,20 +2399,6 @@ func providerEntryFromConfig(
 	// from the operator override and the resolved loopback shape of base_url.
 	client = budget.attachBudgetClient(client, sharedClient, name, resolvedBase,
 		pc.TimeoutClass, budgetWire(pc, budget.overrides), logger)
-	reasoningWire := llm.ReasoningWireVendorDefault
-	omitReasoningHistory := false
-	if embedded.guards(name) {
-		// The cold-model entry's client starts the server before the request; the clone
-		// keeps the long LLM timeout, and under the budget wiring Timeout is already 0 —
-		// no fixed post-readiness cap is added (specs/domains/embedded-llm.md).
-		client = embeddedllm.EnsureLoadedClient(client, sharedClient, embedded.Loader, embedded.LoadWaitTimeout, logger)
-		// The embedded server reads enable_thinking ONLY from chat_template_kwargs; a
-		// top-level field is silently ignored.
-		reasoningWire = llm.ReasoningWireChatTemplateKwargs
-		// The same template rejects the reasoning_content history echo —
-		// a template that doesn't know the variable fails the whole request.
-		omitReasoningHistory = true
-	}
 	tokenSource, requireStreaming := subscriptionAuthEntry(name, pc, subscription, builder)
 	return llm.ProviderEntry{
 		Name:         name,
@@ -2412,10 +2407,6 @@ func providerEntryFromConfig(
 		BaseURL:      resolvedBase,
 		Models:       pc.Models,
 		HTTPClient:   client,
-		// Zero value for non-embedded providers: the vendor-default top-level
-		// spelling stays right for LM Studio/vLLM/Ollama on the same loopback.
-		ReasoningWire:        reasoningWire,
-		OmitReasoningHistory: omitReasoningHistory,
 		// Subscription auth: the token source's per-request credentials override the
 		// static APIKey, so a lingering config key can never act as a silent fallback.
 		// RequireStreaming marks streaming-only entries.
@@ -2789,7 +2780,7 @@ func (b *OrchestratorBuilder) unregisterSessionModelRegistry(reg *llm.ModelRegis
 
 // UpdateModelOverrides pushes config-derived tier-1 model metadata into every live
 // per-session model registry — the model-registry counterpart of the security push
-// (specs/domains/embedded-llm.md). Applies as an upsert; the builder-cached pair is
+// (specs/domains/llm-providers.md). Applies as an upsert; the builder-cached pair is
 // untouched (RebuildRouter replaces it — the backend pairs the two calls).
 func (b *OrchestratorBuilder) UpdateModelOverrides(cfg *BuilderConfig) {
 	overrides := modelOverridesFromConfig(cfg)

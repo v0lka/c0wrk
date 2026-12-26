@@ -3,7 +3,6 @@ package core
 import (
 	"time"
 
-	"github.com/v0lka/c0wrk/core/embeddedllm"
 	"github.com/v0lka/c0wrk/core/tools"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/proxy"
@@ -29,10 +28,6 @@ type BuilderConfig struct {
 	ToolLimits    BuilderToolLimitsConfig
 	Timeouts      BuilderTimeoutsConfig
 	Proxy         proxy.Config
-
-	// EmbeddedLLM wires the embedded model's ensure-loaded transport into the
-	// router build (zero value = no embedded supervisor; see the type below).
-	EmbeddedLLM BuilderEmbeddedLLMConfig
 
 	// SubscriptionAuth wires provider-keyed subscription token sources into
 	// marked router entries (zero value = builder defaults; see the type below).
@@ -262,8 +257,8 @@ type BuilderProviderConfig struct {
 	// llm.models output_limit still wins. See specs/domains/llm-providers.md.
 	OutputTokenReserve int
 	// TimeoutClass is the llm.<provider>.timeout_class override for the
-	// adaptive request budget: "local" | "remote" (empty = infer; the
-	// reserved "embedded" entry's class is fixed). See specs/domains/llm-providers.md.
+	// adaptive request budget: "local" | "remote" (empty = infer).
+	// See specs/domains/llm-providers.md.
 	TimeoutClass string
 	// SubscriptionAuth marks a ChatGPT or Kimi entry for browser-OAuth
 	// credentials; set only by ToBuilderConfig in oauth mode. With the marker
@@ -552,6 +547,15 @@ type BuilderMCPConfig struct {
 	Servers        map[string]BuilderMCPServer
 	DefaultWorkDir string
 
+	// PathExtensions are directories prepended to the PATH of every stdio
+	// server process (mcp.path_extensions), in order, so a managed runtime
+	// (nvm's node) wins over the inherited system binary. Command is
+	// forwarded verbatim: fl1nt resolves a bare command against the composed
+	// child PATH at dial time, and expands ${VAR} entries when the gateway
+	// (re)configures the server. Empty leaves every server's Env untouched.
+	// Spec: specs/domains/capabilities.md (PATH extensions).
+	PathExtensions []string
+
 	// MRTR configures the multi round-trip elicitation channel
 	// (mcp.mrtr, SEP-2322): Enabled gates the elicitation seam the
 	// ElicitationFunc carrier (the builder field) installs on the gateway;
@@ -794,47 +798,6 @@ type BuilderTimeoutsConfig struct {
 	// true lets a positive LLMRequestTimeout act as a fixed override while 0
 	// defers to the adaptive budgets. See specs/domains/llm-providers.md.
 	AdaptiveBudgetEnabled bool
-}
-
-// ---------------------------------------------------------------------------
-// Embedded LLM
-// ---------------------------------------------------------------------------
-
-// BuilderEmbeddedLLMConfig carries the embedded local model's runtime seam into
-// the router build: the provider entry named ProviderName gets an
-// embeddedllm.EnsureLoadedTransport on its ProviderEntry.HTTPClient (a request
-// to an idle-unloaded model transparently starts it; a completed response
-// restarts the idle budget) and is the only entry built with
-// llm.ReasoningWireChatTemplateKwargs (the pinned llama.cpp fork reads
-// enable_thinking exclusively from chat_template_kwargs). This is the
-// PER-BUILD form; OrchestratorBuilder also holds one as its default
-// (SetEmbeddedLLM) so per-session routers — whose BuilderConfig is converted
-// where the supervisor is unreachable — still get the seam. See
-// specs/domains/llm-providers.md and specs/domains/embedded-llm.md.
-type BuilderEmbeddedLLMConfig struct {
-	// ProviderName is the router entry the transport guards (backend-injected;
-	// deliberately not hardcoded — an unset name guards nothing).
-	ProviderName string
-
-	// Loader is the supervisor seam; nil disables the transport. In production
-	// it is backend.embeddedLoaderRef — resolved lazily at call time because
-	// the router is built before the embedded subsystem exists and the
-	// per-session conversion holds the backend config lock (taking the
-	// subsystem's lock there would invert the documented lock order).
-	// See specs/domains/embedded-llm.md.
-	Loader embeddedllm.Loader
-
-	// LoadWaitTimeout bounds one request's wait for a cold load;
-	// <= 0 → embeddedllm.DefaultLoadWaitTimeout.
-	LoadWaitTimeout time.Duration
-}
-
-// guards reports whether the ensure-loaded transport applies to the provider
-// entry named name. Both halves are required: a loader with no name would guard
-// nothing, and a name with no loader must not install a pass-through wrapper
-// that shadows the router-level client for no reason.
-func (c BuilderEmbeddedLLMConfig) guards(name string) bool {
-	return c.Loader != nil && c.ProviderName != "" && c.ProviderName == name
 }
 
 // BuilderSubscriptionAuthConfig carries subscription-auth token sources into

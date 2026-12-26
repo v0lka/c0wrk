@@ -15,6 +15,7 @@ import (
 	wailslogger "github.com/wailsapp/wails/v2/pkg/logger"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
 
 	"github.com/v0lka/c0wrk/backend"
 	"github.com/v0lka/c0wrk/backend/config"
@@ -294,11 +295,27 @@ func mainImpl() int {
 		// (on-demand; never-fallback when the watchdog persisted one or this
 		// run's stderr is unobservable). Nil on macOS/Windows.
 		Linux: desktop.WebviewGpuPolicyOptions(agentDir, stderrObserved, slog.Default()),
+		// macOS: a NON-NIL Mac block is load-bearing, not decoration. Wails
+		// v2's darwin window.go derives `zoomable` from Mac.DisableZoom only
+		// inside `if Mac != nil`; a nil Mac leaves it at its zero value and
+		// WailsContext.m then explicitly disables NSWindowZoomButton — the
+		// green traffic-light button greys out, so native fullscreen is
+		// reachable only through Window → Full Screen and leaving it needs
+		// the menu or Mission Control (wails#5519). An empty block changes
+		// nothing else: every other Mac setting keeps its zero-value default.
+		Mac: &mac.Options{},
+		// macOS-only application menu (desktop/appmenu_darwin.go): replaces
+		// the Wails default App-menu role so "About c0wrk" emits
+		// app:open_settings to the frontend instead of Wails' hardcoded
+		// NSAlert popup (which mac.Options.About used to feed — that data
+		// is gone). ApplicationMenu returns nil on other platforms, leaving
+		// options.Menu unset so Wails keeps building its default menu.
+		Menu: desktop.ApplicationMenu(app),
 		// Single instance (issue #98, ADR-075): a LaunchServices-triggered
 		// second open must relay to THIS instance and exit, never boot a
-		// full second app over the same SQLite DB, embedded-LLM supervisor
-		// and watchers. The relay focuses the existing window; the
-		// notification's session routing is not recoverable on this path.
+		// full second app over the same SQLite DB and watchers. The relay
+		// focuses the existing window; the notification's session routing is
+		// not recoverable on this path.
 		SingleInstanceLock: desktop.SingleInstanceOptions(app),
 		OnStartup:          app.Startup,
 		OnDomReady:         app.DomReady,

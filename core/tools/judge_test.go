@@ -1819,9 +1819,6 @@ func TestJudgeReasoningTierOff(t *testing.T) {
 	}{
 		// Qwen 3.8+: the binary disable spelling.
 		{"qwen38", "provA/qwen3.8-max", "Off"},
-		// Catalog-family alias (name-based detection cannot resolve it): the
-		// built-in catalog must supply the qwen family.
-		{"bonsai alias", "provA/Bonsai 2 27B", "Off"},
 		// Model-specific options decide whether Off disables or degrades.
 		{"openai off", "provA/gpt-5.6", "none"},
 		{"codex degrade", "provA/gpt-5.3-codex", "low"},

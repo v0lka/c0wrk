@@ -20,7 +20,6 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core/gittrust"
 	"github.com/v0lka/c0wrk/core/workspace"
-
 	"github.com/v0lka/fl1nt/safeio"
 )
 
@@ -137,8 +136,17 @@ func (f *FrontendAPI) trustedGitRepoEntryFor(path string) (config.TrustedGitRepo
 // same repository as one of the probe candidates: SYMMETRIC across every
 // trust-key form of BOTH sides (workspace.TrustProbePaths), so any legacy
 // spelling matches a root query and vice versa — what keeps the trust⊥harden
-// exclusion, idempotency loops, and removals sound. It may walk symlinks;
-// keep it off hot loops' inner iterations.
+// exclusion, idempotency loops, and removals sound. The canonical forms
+// TrustProbePaths produces carry the on-disk letter case for every EXISTING
+// root, so a record in the user's casing and a probe arriving in git's
+// casing meet on one form on a case-insensitive filesystem with an EXACT
+// comparison; there is deliberately no letter-case fold on top — a root
+// whose canonical form could not be derived (a vanished root, an unreadable
+// ancestor) has no on-disk case to recover and matches only its exact
+// lexical form (fail-closed), and a fold would mean probing the
+// filesystem's case-sensitivity (DetectCaseInsensitive creates a file)
+// per candidate on the git-operation goroutines onGitTrustDrift runs from.
+// It may walk symlinks; keep it off hot loops' inner iterations.
 func trustEntryMatchesPath(entryPath string, candidates []string) bool {
 	for _, form := range workspace.TrustProbePaths(entryPath) {
 		for _, c := range candidates {
@@ -189,8 +197,9 @@ func (f *FrontendAPI) readGitConfigSnapshot(fingerprint string) ([]byte, error) 
 
 // syncGitTrustRegistry mirrors security.trusted_git_repos into the
 // process-wide core/gittrust registry the spawn layer consults before raw
-// git (ADR-034). Entries register under their REPOSITORY TRUST ROOT because
-// the registry matches strings exactly — a legacy worktree-keyed entry must
+// git (ADR-034). Entries register under their REPOSITORY TRUST ROOT — the
+// registry canonicalizes a spelling (symlinks, on-disk letter case) but
+// never a worktree→root relation, so a legacy worktree-keyed entry must
 // register the main root; an unresolvable pointer chain mirrors verbatim
 // (the form degraded probes still reach). Each entry carries the semantic
 // fingerprint the trust decision was bound to (ADR-070), which the spawn
@@ -212,6 +221,123 @@ func (f *FrontendAPI) syncGitTrustRegistry() {
 		entries = append(entries, gittrust.Entry{Root: registered, SemanticFingerprint: r.SemanticFingerprint})
 	}
 	gittrust.ReplaceEntries(entries)
+}
+
+// dedupeTrustedGitRepos collapses trusted_git_repos records that denote the
+// SAME repository under different spellings — the residue of the letter-case
+// aliasing ADR-158 closed (a root trusted from a worktree recorded the
+// git-spelled root beside the user-spelled one already in the list). Run
+// once at startup before the first registry mirror. Fail-soft: a list that
+// cannot be persisted is logged and left as found, and the canonical
+// comparisons (trustEntryMatchesPath) keep honoring every remaining record
+// either way. Among duplicates the record with a verifiable semantic
+// fingerprint wins over one without, then the first occurrence; a dropped
+// record's content-addressed snapshots stay on disk (harmless, and shared
+// by fingerprint with the survivor when the identities agree).
+func (f *FrontendAPI) dedupeTrustedGitRepos() {
+	f.configMu.Lock()
+	defer f.configMu.Unlock()
+	if f.config == nil {
+		return
+	}
+	entries := f.config.Security.TrustedGitRepos
+	kept := make([]config.TrustedGitRepo, 0, len(entries))
+	dropped := 0
+	for _, candidate := range entries {
+		probes := workspace.TrustProbePaths(candidate.Path)
+		dup := -1
+		for i, k := range kept {
+			if trustEntryMatchesPath(k.Path, probes) {
+				dup = i
+				break
+			}
+		}
+		if dup < 0 {
+			kept = append(kept, candidate)
+			continue
+		}
+		if kept[dup].SemanticFingerprint == "" && candidate.SemanticFingerprint != "" {
+			kept[dup] = candidate
+		}
+		dropped++
+	}
+	if dropped == 0 {
+		return
+	}
+	f.config.Security.TrustedGitRepos = kept
+	f.log().Warn("trusted git repositories: collapsed duplicate records naming one repository under different spellings",
+		"dropped", dropped, "kept", len(kept))
+	if err := f.persistConfig(); err != nil {
+		f.log().Warn("failed to persist the deduplicated trusted git repositories", "error", err)
+	}
+}
+
+// migratePathBearingSemanticFingerprints rewrites trusted_git_repos records
+// whose semantic fingerprint was computed by the pre-path-free scheme — the
+// SHA-256 of the PATH-BEARING SemanticSnapshot — into the path-free identity
+// SemanticFingerprint() computes now. Run once at startup, after
+// dedupeTrustedGitRepos and BEFORE the first registry mirror: a record left
+// in the old format registers an identity no live scan can reproduce, so the
+// first raw-eligible spawn would evict the trust and the recheck would warn
+// with an EMPTY diff — a wave of false "trust revoked" on upgrade. The
+// identity is recovered from the STORED semantic snapshot, never by
+// re-scanning (the trust stays bound to the bytes the user reviewed): the
+// snapshot re-renders into the path-free projection, and when that hashes
+// differently from the recorded fingerprint, the semantic snapshot is stored
+// under the new name and the record updated. A missing or corrupted snapshot
+// is left untouched — the existing fail-closed path (recheckTrustedGitRepo's
+// "(trust unverifiable)" / drift branches) owns it at the next open. An
+// already path-free record (a re-run, or one written by this build) hashes
+// back to its own fingerprint and changes nothing; a v1 record (empty
+// identity) stays with migrateTrustedGitRepoRecord. The list is persisted
+// once, under configMu, only when something moved.
+func (f *FrontendAPI) migratePathBearingSemanticFingerprints() {
+	f.configMu.Lock()
+	defer f.configMu.Unlock()
+	if f.config == nil {
+		return
+	}
+	migrated := 0
+	for i := range f.config.Security.TrustedGitRepos {
+		entry := &f.config.Security.TrustedGitRepos[i]
+		if entry.SemanticFingerprint == "" {
+			continue
+		}
+		stored, err := f.readGitConfigSnapshot(entry.SemanticFingerprint)
+		if err != nil {
+			continue
+		}
+		fingerprint, semantic, err := workspace.SemanticFingerprintFromSnapshot(stored, f.log())
+		if err != nil {
+			continue
+		}
+		if fingerprint == entry.SemanticFingerprint {
+			continue
+		}
+		// Old-scheme content address: the pre-path-free fingerprint WAS the
+		// SHA-256 of the stored semantic bytes, so a file that no longer
+		// hashes to its name is corrupted (or was never an old-format
+		// snapshot) — its content must not be carried into a new identity.
+		if sum := sha256.Sum256(stored); hex.EncodeToString(sum[:]) != entry.SemanticFingerprint {
+			continue
+		}
+		if err := f.writeGitConfigSnapshot(fingerprint, semantic); err != nil {
+			f.log().Warn("failed to store the path-free git-config semantic snapshot", "path", entry.Path, "error", err)
+			continue
+		}
+		entry.SemanticFingerprint = fingerprint
+		migrated++
+	}
+	if migrated == 0 {
+		return
+	}
+	// Persisted UNDER configMu (review [103]): config.Save's yaml.Marshal
+	// ranges the live config maps — marshalling outside the lock races a
+	// concurrent Settings save into a fatal concurrent map access.
+	if err := f.persistConfig(); err != nil {
+		f.log().Warn("failed to persist the trusted git repositories migrated to the path-free identity", "error", err)
+	}
+	f.log().Info("trusted git repositories: migrated semantic fingerprints to the path-free identity", "migrated", migrated)
 }
 
 // GetTrustedGitRepos returns the trusted repository roots as a defensive

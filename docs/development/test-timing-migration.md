@@ -17,22 +17,19 @@ The user-approved scope is **bounded_increment: finish the first stage, not the 
 | Session runtime timestamps | Scoped fixed Date for stale snapshot ordering, original streaming/label/paused checks. |
 | Vector debounce / overlap / cancel | Exact virtual debounce−1ns/deadline and stop-before-deadline; instance-local timer factory keeps real filesystem/storage integration. Pass A entry/release/done, overlap re-arm and pass B completion; both new files, exactly two incremental embeds, peak concurrency exactly one. Shutdown/join precedes fixture cleanup. |
 | Vector memory-scavenge | Immutable instance-local Service dependency instead of shared mutable hook; late scavenge isolation of two live instances. Full/incremental/no-op gates, eviction/contentless sidecars retained. Owner Shutdown before storage close. |
-| Embedded spawner publication | Count/configured-child publish under one mutex; configure-entry/release/completion plus positive watchdogs and joined cleanup. |
 | Conductor limits | In-process synctest, three exact two-entrant waves, individual release barriers, active/peak and full worker drain; peak must equal cap. |
 | Auto-fetch timer/reconfiguration | Exact virtual interval/reset/disable/re-arm, immutable config snapshots, cancellation/done join; No Project zero git-event assertion. Real git funnel stays outside bubble. |
 | Coherence/project/session timestamps | Set and stat fixture mtime with Chtimes; exact ring cap. Real SQLite round-trip uses fixed old timestamp and parsed strictly later update, no sleep. |
 | Session service gate/title eligibility | In-memory caller samples full budget at entry after virtual gate; tracked-worker join. Real named-session no-call assertion after Shutdown. |
 | Auth UI / OAuth / CodeMirror | Await actual mount/event/mutation RPCs in async act; subscription cleanup/effect drain. Scoped scheduler/Date, exact cooldown boundaries, pending/settled completion, exact intentional diagnostic assertion. |
-| Embedded idle/transport/stop P1 | Isolated virtual timer/budget/grace boundaries; real HTTP load/probe/body entry/release/completion. First readiness probe establishes publication; cancel/Load join and failed-stop handle retention precede cleanup. Other download/budget consumers remain P2. |
 | Unix terminal no-exit-on-Stop/StopAll | Real PTY output callback entry is held while explicit teardown completes. Release → per-session readDone (including callbacks) → no onExit/no ended-marker assertions. Cleanup releases first, joins reader, reaps shell, then removes fixture dir. Positive watchdogs only fail hangs. No public Stop callback-join change; Windows ConPTY is not claimed migrated. |
 
 ## Default / stress boundary
 
-Only two reviewed probabilistic tests carry the `TestStress*` prefix:
+Only one reviewed probabilistic test carries the `TestStress*` prefix:
 
 | Stress test | Work / assertions | Default coverage preserved |
 | --- | --- | --- |
-| `TestStressWriteManifestConcurrentWriters` | Real 8 writers × 25 writes, WaitGroup join, one coherent surviving record and no leftover temporary files. Interleavings remain probabilistic. | `TestManifestPromotionFaults`: first success/transient success/exhaustion/permanent failure, exact backoff/attempts, old record preservation and temp cleanup. Atomic replacement and Windows classifier/held-handle tests remain default. |
 | `TestStressReconfigureMCPProxyClient` | Simultaneous bounded reconfigure reader and locked client writer loops; exactly 1000 completed rounds each, join before gateway cleanup. No 200ms scheduler dwell. `-race` observes real scheduling, not guaranteed overlap. | Real HTTP reconfigure/start lock-release and config mapping regressions remain default. The old churn started after the initial proxy snapshot at HTTP entry; the new loops repeatedly exercise reads as well as writes. Remaining MCP admission/publish migrations remain debt. |
 
 **SQLite classification:** `backend/database_test.go` checks pool size and pragmas on distinct checked-out connections, WAL committed snapshots while a write transaction is held, and the single-connection negative control. These are controlled OS integration checks, not probabilistic hammer stress; they stay default. `BenchmarkReadsDuringOpenWrite` is an explicit throughput benchmark, not test acceptance. Other parallel-publication/SQLite consumers have not been blanket categorized or declared deterministic.
@@ -40,13 +37,13 @@ Only two reviewed probabilistic tests carry the `TestStress*` prefix:
 Commands and failure semantics:
 
 - `make test` = `make test-go` (`go test -count=1 -v -skip '^TestStress' ./...`) + frontend. Raw `go test ./...` still includes stress; no build tags or runtime skips were introduced.
-- `make test-stress` / Windows `go run ./internal/teststress` runs `go test -race -count=20 -shuffle=on -json -timeout=8m -run '^TestStress' ./core ./core/embeddedllm`. Live JSON output and exact per-test run/pass summaries are required. Nonzero subprocess exit, any fail/skip event, missing or excess counts fail; 20 is a fixed repetition count, not retry-to-green.
+- `make test-stress` / Windows `go run ./internal/teststress` runs `go test -race -count=20 -shuffle=on -json -timeout=8m -run '^TestStress' ./core`. Live JSON output and exact per-test run/pass summaries are required. Nonzero subprocess exit, any fail/skip event, missing or excess counts fail; 20 is a fixed repetition count, not retry-to-green.
 - All CI legs (Linux amd64/arm64, macOS, Windows) have a separate required stress step, with `!cancelled()` so a default failure does not suppress stress evidence; no continue-on-error. Category AST guard checks exact names/paths and Make/CI drivers; runner self-tests reject missing/incomplete/extra/skip/fail coverage.
 
 ## Remaining P2 (not approved exceptions)
 
 - **Admission/publish/join:** builder MCP/config reconfigure, conductor trajectory/todo, vector queued/reset/open/publish, frontend auth/config/MCP/startup, persistent blackboard, session compaction/resume/sendmessage events, desktop startup/event helpers. Replace scheduler opportunities with acknowledgements and completion channels; release before join.
-- **Cancellation/budget:** updater checker/downloader, embedded range downloads, builder budget/embedded gate, llmbudget transport, e2s/shared delayed callers. Retain real transfer/cancellation coverage; virtualize only isolated in-process arithmetic/timers, not whole network/filesystem fixtures.
+- **Cancellation/budget:** updater checker/downloader, builder budget, llmbudget transport, e2s/shared delayed callers. Retain real transfer/cancellation coverage; virtualize only isolated in-process arithmetic/timers, not whole network/filesystem fixtures.
 - **TS flush:** GitFileEntry; AttachmentChips/ModelCombobox; FileTreeContextMenu/ProjectSelector; paper/research hooks and panels; LLM/model-profile/security/theme/UI-scale/vector/provider settings; combobox/chat/autonomy/sound families. Await the specific operation, not arbitrary Promise.resolve repetition.
 - **OS positive-event integration:** fsnotify/workspace/project/research/skills/paper watchers, FIFO/nonregular gitconfig, writing-open probe retry, clipboard/remaining PTY/ConPTY/Linux notifications/window activation, SQLite consumers. Keep real kernel/transport coverage; positive watchdogs diagnose hangs, negative sampling needs explicit lifecycle/barrier or narrowly named OS sampling contract.
 - **Other contention/publication:** category audit remains bounded to the named tests above. Repeated successful runs are not branch coverage or a blanket approval of other concurrent tests.

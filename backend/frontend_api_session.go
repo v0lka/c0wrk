@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/v0lka/c0wrk/backend/config"
+	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
 )
@@ -248,14 +249,104 @@ func (f *FrontendAPI) ListSessions() ([]session.SessionInfo, error) {
 
 // ListAllSessions returns sessions across ALL projects, ordered pinned first
 // then by effective activity — the data source for the cross-project activity
-// indicator. An uninitialized manager yields an empty slice, not an error, so
-// the UI can call this unconditionally during startup.
+// indicator. Sessions of ARCHIVED projects are excluded (ADR-169 D5): the
+// project's read-only sessions are nobody's live activity; they return when
+// the project is unarchived. An uninitialized manager yields an empty slice,
+// not an error, so the UI can call this unconditionally during startup.
 func (f *FrontendAPI) ListAllSessions() ([]session.SessionInfo, error) {
 	if f.appCell() == nil || f.app.Manager() == nil {
 		return []session.SessionInfo{}, nil
 	}
 
-	return f.app.Manager().ListSessionsAll()
+	sessions, err := f.app.Manager().ListSessionsAll()
+	if err != nil {
+		return nil, err
+	}
+	if len(sessions) == 0 {
+		return sessions, nil
+	}
+	archived, err := f.archivedProjectIDSet()
+	if err != nil {
+		// Fail-open with a warning: the filter is presentational, the typed
+		// send gate stays authoritative, and hiding live sessions behind a
+		// transient project-list read failure would be worse.
+		f.log().Warn("failed to load projects for the archived-project session filter", "error", err)
+		return sessions, nil
+	}
+	if len(archived) == 0 {
+		return sessions, nil
+	}
+	filtered := make([]session.SessionInfo, 0, len(sessions))
+	for _, s := range sessions {
+		if _, isArchived := archived[s.ProjectID]; isArchived {
+			continue
+		}
+		filtered = append(filtered, s)
+	}
+	return filtered, nil
+}
+
+// archivedProjectIDSet returns the set of archived project IDs from a fresh
+// project-list read; an empty set when the project manager is unavailable.
+func (f *FrontendAPI) archivedProjectIDSet() (map[string]struct{}, error) {
+	if f.projectManager == nil {
+		return map[string]struct{}{}, nil
+	}
+	projects, err := f.projectManager.ListProjects()
+	if err != nil {
+		return nil, err
+	}
+	archived := make(map[string]struct{}, len(projects))
+	for _, p := range projects {
+		if p.Archived {
+			archived[p.ID] = struct{}{}
+		}
+	}
+	return archived, nil
+}
+
+// rejectSendToArchivedProject returns the typed read-only refusal
+// (project.ErrProjectArchived) when the session belongs to an archived
+// project — the project-level sibling of the manager's ErrSessionArchived
+// choke point (ADR-169 D5). The session's project resolves WITHOUT restoring
+// anything (in-memory identity first, then the store row); an unresolvable
+// session (unknown id) or an unreadable project row fails OPEN — the
+// manager's own not-found/live-send gates own those failures, and a
+// transient store read must not invent a refusal.
+func (f *FrontendAPI) rejectSendToArchivedProject(sessionID string) error {
+	if f.projectManager == nil {
+		return nil
+	}
+	projectID := ""
+	if f.appCell() != nil && f.app.Manager() != nil {
+		if pid, ok := f.app.Manager().SessionProjectID(sessionID); ok {
+			projectID = pid
+		}
+	}
+	if projectID == "" && f.store != nil {
+		ctx, cancel := f.storeOpCtx()
+		info, err := f.store.LoadSession(ctx, sessionID)
+		cancel()
+		if err == nil && info != nil {
+			projectID = info.ProjectID
+		}
+	}
+	// No Project is never archivable; unknown sessions fall through to the
+	// manager's own not-found refusal.
+	if projectID == "" || projectID == project.NoProjectID {
+		return nil
+	}
+	p, err := f.projectManager.GetProject(projectID)
+	if err != nil {
+		f.log().Warn("failed to load project for the archived-project send gate",
+			"session_id", sessionID, "project_id", projectID, "error", err)
+		return nil
+	}
+	if p == nil || !p.Archived {
+		return nil
+	}
+	return fmt.Errorf("%w: session %q belongs to project %q",
+		project.ErrProjectArchived, sessionID, p.Name)
 }
 
 // RenameSession changes session name.
@@ -282,25 +373,115 @@ func (f *FrontendAPI) RenameSession(id, name string) error {
 	return nil
 }
 
-// ArchiveSession archives/unarchives a session.
+// ArchiveSession archives/unarchives a session. Archiving is a teardown
+// (ADR-169 D6): the managed worktree releases through the deletion pre-flight
+// (a dirty or locked tree blocks with *SessionDeleteBlockedError — retry via
+// ArchiveSessionWithOptions), the running task is joined, the unfinished task
+// discarded, the PTY stopped, the session evicted from memory, and the
+// SessionDir artifacts removed — the per-session CHAT workspace survives.
+// Unarchiving is the flag flip: artifact directories (and a managed tree
+// from its pinned branch) are recreated lazily on the next open/send.
+// See specs/domains/session-lifecycle.md, specs/domains/session-worktrees.md.
 func (f *FrontendAPI) ArchiveSession(id string) error {
+	return f.ArchiveSessionWithOptions(id, SessionDeleteOptions{})
+}
+
+// ArchiveSessionWithOptions archives/unarchives a session carrying the
+// user's explicit consent decisions for its managed worktree: the managed
+// pre-flight (join the running task → stop the terminal → count live owners
+// → release) runs BEFORE any session state is removed, so a blocked archive
+// leaves session, tree, and branch fully intact and retryable — exactly the
+// DeleteSessionWithOptions contract, applied to the archive gesture
+// (ADR-169 D2). See specs/domains/session-worktrees.md (§ Release).
+func (f *FrontendAPI) ArchiveSessionWithOptions(id string, opts SessionDeleteOptions) error {
 	if f.appCell() == nil || f.app.Manager() == nil {
 		return errors.New("session manager not initialized")
 	}
 	manager := f.app.Manager()
-	// HasSession, not the restoring GetSession — see RenameSession above.
-	if manager.HasSession(id) {
-		if err := manager.ArchiveSession(id); err != nil {
-			return fmt.Errorf("failed to archive session: %w", err)
-		}
-	}
+
+	// The store row carries everything the RPC needs: the toggle target —
+	// fixed ONCE here, from the surviving state, so concurrent duplicates
+	// read the same pre-state and apply the same idempotent flip (#114) —
+	// plus the managed binding for the release pre-flight and the ProjectID
+	// the store-only disk purge needs. A read failure degrades to the
+	// manager-only path (tolerant, like deletion's): no pre-flight, no
+	// direct store flip — the manager's own best-effort flip is the safety
+	// net there.
+	var info *session.SessionInfo
 	if f.store != nil {
 		ctx, cancel := f.storeOpCtx()
-		info, err := f.store.LoadSession(ctx, id)
-		if err == nil && info != nil {
-			if err := f.store.ArchiveSession(ctx, id, !info.Archived); err != nil {
-				f.log().Error("failed to archive session in store", "error", err)
+		if loaded, err := f.store.LoadSession(ctx, id); err == nil {
+			info = loaded
+		} else {
+			f.log().Warn("failed to load session for archive", "session_id", id, "error", err)
+		}
+		cancel()
+	}
+	if info == nil && !manager.HasSession(id) {
+		return fmt.Errorf("session not found: %s", id)
+	}
+
+	archiving := true
+	if info != nil {
+		archiving = !info.Archived
+	}
+
+	if archiving && info != nil {
+		// The managed-worktree release pre-flight (join the running task →
+		// stop the terminal → count live owners → release, inside the
+		// adoption↔deletion critical section) runs BEFORE any session state
+		// is touched: a dirty or locked tree fails with the typed block and
+		// the archive is retryable with the consent options.
+		released, repoRoot, err := f.prepareManagedTreeArchive(context.Background(), info, opts)
+		if err != nil {
+			return err
+		}
+		if released {
+			f.cleanupReleasedTreeVectorData(repoRoot, info.ProjectID,
+				info.WorkspaceBinding.WorktreeName, info.WorkspaceBinding.WorkspacePath)
+		}
+	}
+
+	if archiving {
+		// Every archive stops the session's PTY — an archived session is
+		// read-only, nobody can keep a shell open in it (the pre-flight
+		// above already stopped it for managed trees; this covers the rest).
+		f.stopSessionTerminal(id)
+
+		// HasSession, not the restoring GetSession — see RenameSession above;
+		// restoring here would re-provision a tree the pre-flight just
+		// released. The manager call tears the session down: join the task,
+		// discard the unfinished task, evict from memory, purge the
+		// SessionDir artifacts (workspace kept), flip the flag, emit.
+		if manager.HasSession(id) {
+			if err := manager.ArchiveSession(id); err != nil {
+				return fmt.Errorf("failed to archive session: %w", err)
 			}
+		} else if info != nil {
+			// Store-only session (never opened this run): nothing in memory
+			// to evict — clean its disk artifacts directly; the workspace
+			// survives.
+			if err := config.RemoveSessionArtifactsExceptWorkspace(f.agentDir, info.ProjectID, id); err != nil {
+				f.log().Warn("failed to remove session artifacts on archive", "session_id", id, "error", err)
+			}
+		}
+	} else if manager.HasSession(id) {
+		// Unarchive is the flag flip only: the row returns as history; the
+		// next open/send lazily restores the artifact directories (and a
+		// managed tree from its pinned branch, with the recreation warning).
+		if err := manager.ArchiveSession(id); err != nil {
+			return fmt.Errorf("failed to unarchive session: %w", err)
+		}
+	}
+
+	// Apply the captured target to the store row: the authoritative flip for
+	// the store-only path, the idempotent last write of the same target for
+	// the manager path (the manager already flipped best-effort under its
+	// own lock-fixed capture).
+	if f.store != nil && info != nil {
+		ctx, cancel := f.storeOpCtx()
+		if err := f.store.ArchiveSession(ctx, id, archiving); err != nil {
+			f.log().Error("failed to archive session in store", "session_id", id, "error", err)
 		}
 		cancel()
 	}
@@ -398,6 +579,13 @@ func (f *FrontendAPI) SendMessage(id, text string, activeSkills, activeAgents, a
 	}
 	if f.appCell() == nil || f.app.Manager() == nil {
 		return errors.New("session manager not initialized - check startup logs for LLM router or configuration errors")
+	}
+	// Read-only gate for archived PROJECTS (ADR-169 D5): a session of an
+	// archived project refuses the send BEFORE any side effect — no
+	// workspace binding (which would provision a tree), no activity bump,
+	// no persisted message, no task.
+	if err := f.rejectSendToArchivedProject(id); err != nil {
+		return err
 	}
 	// Send-time workspace binding (the fresh window): provisioning and
 	// adoption failures reject the send BEFORE any state is touched — no
@@ -591,6 +779,13 @@ func (f *FrontendAPI) CancelTask(id string) error {
 func (f *FrontendAPI) ResumeTask(id, modelOverride, reasoningEffort string) error {
 	if f.appCell() == nil || f.app.Manager() == nil {
 		return errors.New("session manager not initialized")
+	}
+	// Read-only gate for archived PROJECTS (ADR-169 D5): resuming a task of
+	// an archived project's session is a mutation of a read-only entity —
+	// the same typed refusal the send path applies, before the manager
+	// restores the session and rebuilds its execution state.
+	if err := f.rejectSendToArchivedProject(id); err != nil {
+		return err
 	}
 	if f.goalResumeBlockedByModelProfiles(id) {
 		return errors.New("goal mode is unavailable while the Model Profiles essential-tools profile is active — the paused goal cannot be resumed; disable the Model Profiles profile or its essential-tools narrowing to resume it")

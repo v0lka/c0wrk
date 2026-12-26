@@ -1,5 +1,8 @@
 import type { ProjectInfo, VectorIndexStatus, PasteKind, CompactionAvailability } from '@/types/models'
 import { isObj, has, isArrayOf } from '@/types/guards'
+// Tab id + runtime guard come from the settings store — the single runtime
+// source of the tab set (no cycle: that store imports zustand only).
+import { isSettingsTab, type SettingsTab } from '@/stores/settingsStore'
 // Type-only + guard import from the answer-present API module (no import
 // cycle: that module reads types/guards and lib/logger only). The row type
 // and its boundary guard are shared by the RPC envelope and the session
@@ -606,9 +609,13 @@ export interface GoalStatusData {
    *  Evidence). Present whenever a verdict is declared; absent otherwise. */
   readonly evidence?: readonly GoalEvidence[]
   /** Outcome of the independent verifier on the most recent "met" attempt:
-   *  "confirmed", "rejected", "blocked", or "off" (blocked = the verifier
-   *  judged the goal unachievable as formulated; the loop halts
-   *  resumable-blocked). Absent when no verification ran. */
+   *  "confirmed", "rejected", "blocked", "off", or "no_verifier" (blocked =
+   *  the verifier judged the goal unachievable as formulated; the loop halts
+   *  resumable-blocked. "off" = `goal_loop.verification: off`; "no_verifier" =
+   *  the defensive nil-seam path — met on the report's word like "off", never
+   *  a confirmation that did not happen. Neither verifier-less marker has a
+   *  verdict card, so the "Goal met" status notice stays for them, ADR-161
+   *  D5). Absent when no verification ran. */
   readonly verification?: string
   /** The independent verifier's reason for confirming the goal (present only
    *  when verification === 'confirmed'). */
@@ -640,12 +647,14 @@ export interface GoalStatusData {
  *  message (its own dedicated session event; the persister stores it as a
  *  chat row with role goal_verdict so it survives a restart). The `text`
  *  field carries the same message the goal loop injects into the next
- *  iteration's conversation context. verdict "not_met" = a rejection (the
- *  loop retries); "blocked" = the verifier judged the goal unachievable as
- *  formulated (the loop halts resumable-blocked). */
+ *  iteration's conversation context (for `met`, the confirmation message,
+ *  which is not injected — the loop ends on met). verdict "met" = confirmed
+ *  (the loop terminates as met); "not_met" = a rejection (the loop retries);
+ *  "blocked" = the verifier judged the goal unachievable as formulated (the
+ *  loop halts resumable-blocked). */
 export interface GoalVerdictData {
   readonly kind: 'goal_verdict'
-  readonly verdict: 'not_met' | 'blocked'
+  readonly verdict: 'met' | 'not_met' | 'blocked'
   /** The iteration whose finish report the verdict adjudicates. */
   readonly attempt: number
   /** The goal's turn count at the verdict. */
@@ -664,6 +673,56 @@ export interface GoalVerdictData {
   readonly evidence?: readonly GoalEvidence[]
   /** The full verdict message (reason + evidence references) — chat content. */
   readonly text: string
+}
+
+/** The `phase` values of the `goal_phase` event — one marker per phase ENTRY
+ *  of the goal loop, emitted by the backend at the loop's own transition
+ *  points (ADR-161 D6) and never synthesized by the frontend. */
+export type GoalPhaseName =
+  | 'derivation_started'
+  | 'turn_started'
+  | 'turn_continued'
+  | 'claim_submitted'
+  | 'verification_started'
+  | 'goal_paused'
+  | 'goal_resumed'
+
+/** Payload of the `goal_phase` session event — a dedicated event type (NOT a
+ *  `service` phase) marking ONE phase entry of the goal loop: exactly one
+ *  event per entry. Mirrors core/orchestrator_goal.go emitGoalPhase. The
+ *  identity keys (`kind`/`phase`/`turn`/`created_at`/`condition`) are written
+ *  last by the backend and are never overridden by the phase-specific fields.
+ *  Persisted as a chat row with role `goal_phase` (content = this JSON, like
+ *  `goal_status`) so the timeline survives a restart. */
+export interface GoalPhaseData {
+  readonly kind: 'goal_phase'
+  readonly phase: GoalPhaseName
+  /** The loop's turn counter at the entry (0 for derivation, before any turn). */
+  readonly turn: number
+  /** The goal run's Unix-millisecond identity stamp (GoalState.CreatedAt —
+   *  minted WITH the derivation marker, so every marker of the run shares it
+   *  and the approved goal state carries the same one). */
+  readonly created_at?: number
+  /** Ties the marker to its run; empty on the derivation marker (no goal
+   *  state exists yet). */
+  readonly condition?: string
+  /** `turn_started` only: the iteration is the remediation iteration after a
+   *  rejection (it threads the fix directive). */
+  readonly remediation?: boolean
+  /** 1-based ordinal of the entry within its adjudication: `claim_submitted`
+   *  = the claim's number in the run; `verification_started` = the pass's
+   *  attempt within THIS adjudication (fresh = 1, +1 per retry and resume).
+   *  Together with `phase`/`turn`/`created_at` it is a deterministic marker-id
+   *  input (goalPhaseMarkerId), so a live marker merges with its persisted
+   *  twin on reload instead of duplicating. */
+  readonly attempt?: number
+  /** `verification_started` only: the pass's resolved verification mode. */
+  readonly mode?: string
+  /** `verification_started` only: the pass's resolved shape. */
+  readonly pass_mode?: string
+  /** `verification_started` only: whether the pass continues an earlier
+   *  attempt (a retry from its checkpoint or a resumed pass). */
+  readonly resumed?: boolean
 }
 
 /**
@@ -951,10 +1010,15 @@ export interface SessionEventMap {
   readonly goal_proposal: GoalProposalData
   readonly goal_status: GoalStatusData
   readonly goal_progress: GoalProgressData
-  /** The independent verifier rejected a "met" claim: a persistent verdict
-   *  message (persisted as role goal_verdict) carrying the full feedback the
-   *  next goal iteration also receives as conversation context. */
+  /** The independent verifier's verdict on a "met" claim: a persistent
+   *  verdict message (persisted as role goal_verdict) — `met` (confirmed),
+   *  `not_met` (rejected, the loop retries) or `blocked` — carrying the full
+   *  feedback the next goal iteration also receives as conversation context. */
   readonly goal_verdict: GoalVerdictData
+  /** Goal-loop phase entry marker (derivation / turn / claim / verification /
+   *  pause / resume): a persistent timeline row (role goal_phase) rendered as
+   *  a compact pinned marker outside the collapsible work blocks. */
+  readonly goal_phase: GoalPhaseData
   /** Goal-mode suggestion offer: the post-routing gate judged the fresh task
    *  obviously goal-suited and blocks until the user answers. */
   readonly goal_suggestion: GoalSuggestionData
@@ -1023,6 +1087,16 @@ export interface ExitRequestedData {
    *  still waiting, so a cancelled-then-retried quit after its window
    *  degrades to a plain quit context. */
   readonly update_pending?: boolean
+}
+
+/** Payload of the global `app:open_settings` event. Emitted by the native
+ *  app menu's Settings item (desktop/appmenu.go openSettingsPayload — the
+ *  menu bar lives outside the webview, so this event is the only path it
+ *  has to the dialog): `tab` names the Settings tab to open (the About
+ *  entry targets the version/version-check card). Mirrors the Go payload
+ *  field-for-field. */
+export interface OpenSettingsData {
+  readonly tab: SettingsTab
 }
 
 /** Payload of the global `notification_clicked` event (system-notification
@@ -1108,95 +1182,6 @@ export interface GitConfigRiskData {
   readonly diff?: string
 }
 
-// --- Embedded local-model event payloads ---
-//
-// Mirror the backend DTOs in backend/frontend_api_embedded.go (snake_case JSON
-// keys). Both events are GLOBAL (bare names, not session-scoped): the embedded
-// model belongs to the machine, not to a conversation. See
-// specs/contracts/event-catalog.md and specs/domains/embedded-llm.md.
-
-/** The artifact one `embedded_llm:install_progress` update belongs to. `cudart`
- *  is the paired Windows CUDA DLL archive; `mmproj` is the vision projector.
- *  The mtplx engine reports its own vocabulary instead: `python` (managed
- *  CPython), `wheels` (the closed wheel set) and `pack` (the MLX weight pack,
- *  vision tower and MTP head included). */
-export type EmbeddedLLMComponent =
-  | 'runtime'
-  | 'cudart'
-  | 'model'
-  | 'mmproj'
-  | 'python'
-  | 'wheels'
-  | 'pack'
-
-/** The stage of one component during an install. A component walks
- *  downloading → verifying → (extracting → signing for runtime archives) →
- *  done, with exactly one `done`. */
-export type EmbeddedLLMStage = 'downloading' | 'verifying' | 'extracting' | 'signing' | 'done'
-
-/** Payload of the global `embedded_llm:install_progress` event: one component's
- *  one stage. `bytes_done`/`bytes_total` describe that component's own transfer
- *  and are both 0 for the non-transfer stages (verifying, extracting, signing,
- *  done), where a byte count would be a lie. Mirrors backend
- *  EmbeddedLLMProgressData. */
-export interface EmbeddedLLMInstallProgressData {
-  readonly component: EmbeddedLLMComponent
-  readonly stage: EmbeddedLLMStage
-  readonly bytes_done: number
-  readonly bytes_total: number
-}
-
-/** Payload of the global `embedded_llm:state` event: the supervision state of
- *  the local model plus the install record a status indicator shows. Fires on
- *  every observable transition, once at startup after the manifest restore, and
- *  after an install, a removal or an auto-unload policy change.
- *
- *  `installed` means "the runtime and the weights are on disk and verified" —
- *  it does NOT imply resident; `loaded` does. `packing` is the ternary
- *  quantization on disk ("PQ2_0" | "PTQ1_0"), `backend` the accelerator the
- *  runtime was provisioned for ("metal", "cuda-12.4", "cuda-12.8", "cuda-13.3",
- *  "rocm", "vulkan", "cpu"); both are empty when nothing is installed.
- *  `context_size` is the RAM-tiered context frozen in the manifest. The two
- *  error fields are split by surface: `error` is the supervisor's own message
- *  and only while the state is `error` — the status-bar indicator renders it,
- *  so install failures never land there; `install_error` is the operator-
- *  friendly cause of the last failed install run, a Settings-only surface (a
- *  resumable transfer failure never reaches it — the backend retries those
- *  silently). Mirrors backend EmbeddedLLMStateData. */
-export interface EmbeddedLLMStateData {
-  readonly installed: boolean
-  readonly loading: boolean
-  readonly loaded: boolean
-  readonly packing: string
-  readonly backend: string
-  readonly port: number
-  readonly context_size: number
-  readonly auto_unload_minutes: number
-  readonly error: string
-  readonly install_error: string
-}
-
-/** Payload of the global `embedded_llm:notice` event: one non-terminal
- *  supervisor finding — a warning about the launch the embedded LLM is
- *  making, NOT a state transition (the state machine's own verdict still
- *  travels through `embedded_llm:state`). Current producer: the load-time
- *  pre-flight that compares freshly measured free accelerator memory with the
- *  launch's projected device footprint — a shortfall is reported, the plan is
- *  unchanged (budgets price total capacity). Mirrors backend
- *  EmbeddedLLMNoticeData. */
-export interface EmbeddedLLMNoticeData {
-  /** The closed finding vocabulary from core ("low_free_device_memory"), so
-   *  rendering keys on it instead of parsing Message. */
-  readonly kind: string
-  /** The complete, renderable human sentence — the same text the supervisor
-   *  logged at Warn. */
-  readonly message: string
-  /** The free accelerator memory measured over exactly the pool the plan
-   *  prices (MiB). */
-  readonly free_device_mib: number
-  /** The plan's projected device footprint (MiB). */
-  readonly expected_device_mib: number
-}
 
 /** One secret-free subscription-auth flow transition. */
 export interface SubscriptionAuthEventData {
@@ -1249,11 +1234,6 @@ export interface GlobalEventMap {
     readonly research_scoped?: boolean
     readonly paths?: readonly string[]
   }
-  /** A workspace root's ignore resolver build landed after a listing shipped
-   *  without .aiignore flags (the bounded resolver join gave up on a
-   *  still-running walk). Payload: the workspace root the flags are ready
-   *  for — consumers reload only when it matches their active root. */
-  readonly 'workspace:ignore_ready': string
   /** RESEARCH mutation for a project: the active R-NNN switched
    *  (`SetActiveResearch`), a research project was deleted (`DeleteResearch`),
    *  or a pre-rename `<workspace>/.research` root was migrated to the
@@ -1286,6 +1266,13 @@ export interface GlobalEventMap {
   readonly 'project:created': ProjectInfo
   readonly 'project:deleted': string
   readonly 'project:renamed': { readonly id: string; readonly name: string }
+  /** A project was archived or unarchived (backend `ArchiveProject`, the
+   *  ADR-169 D1 toggle). Carries the project id and the flag's new value —
+   *  consumers apply the delta directly to the project store (the archived
+   *  badge and the ARCHIVED section). Both directions pair with a
+   *  `sessions:changed` emission: archiving evicts the sessions from memory
+   *  (rows survive), unarchive returns them. */
+  readonly 'project:archived': { readonly id: string; readonly archived: boolean }
   readonly 'session:renamed': { readonly id: string; readonly name: string }
   readonly 'project:switched': ProjectInfo
   /** Dangerous git config detected in a newly opened project or added work
@@ -1300,18 +1287,6 @@ export interface GlobalEventMap {
    *  builder's WaitMCPStartup) so the settings dialog can refresh its
    *  transient "Starting…" placeholder without polling. No payload. */
   readonly 'mcp:ready': void
-  /** Embedded local-model install progress: one component's one stage
-   *  (runtime, cudart, model, mmproj × downloading, verifying, extracting,
-   *  signing, done). Emitted by the background install run started by
-   *  InstallEmbeddedLLM (backend/frontend_api_embedded.go). */
-  readonly 'embedded_llm:install_progress': EmbeddedLLMInstallProgressData
-  /** Embedded local-model supervision state. Emitted on every observable
-   *  transition, once at startup after the manifest restore, and after an
-   *  install, a removal or an auto-unload policy change. */
-  readonly 'embedded_llm:state': EmbeddedLLMStateData
-  /** Embedded local-model non-terminal supervisor finding (a launch warning,
-   *  not a transition). Emitted by the load-time free-memory pre-flight. */
-  readonly 'embedded_llm:notice': EmbeddedLLMNoticeData
   /** ChatGPT subscription sign-in flow transition (pending → success |
    *  error | cancelled). Emitted by the background flow started with
    *  StartChatGPTSignIn; sign-out emits nothing. */
@@ -1324,6 +1299,9 @@ export interface GlobalEventMap {
    *  confirms through the ConfirmExit RPC. Emitted by the close guard
    *  (desktop/exit_guard.go, Wails OnBeforeClose). */
   readonly 'app:exit_requested': ExitRequestedData
+  /** Settings dialog requested from the native app menu (desktop/
+   *  appmenu.go openSettingsPayload). `tab` names the tab to open. */
+  readonly 'app:open_settings': OpenSettingsData
   /** Self-update lifecycle: a newer release is available. Payload is the
    *  check result (UpdateInfo). Emitted by CheckForUpdates. */
   readonly 'update:available': UpdateInfoData
@@ -2065,6 +2043,32 @@ export function isGoalVerdictData(d: unknown): d is GoalVerdictData {
 }
 
 /**
+ * Guard for a goal_phase payload — one goal-loop phase-entry marker, emitted
+ * as its own dedicated session event and persisted as a chat row (role
+ * goal_phase). `phase` and `turn` are the required identity inputs of the
+ * deterministic marker id (goalPhaseMarkerId); the optional phase-specific
+ * fields validate when present (a malformed one rejects the payload rather
+ * than degrading the marker id), and an unknown `phase` string is accepted —
+ * the marker renders a readable fallback label, never a dropped timeline
+ * entry, when a newer backend adds a phase this build predates.
+ */
+export function isGoalPhaseData(d: unknown): d is GoalPhaseData {
+  if (!isObj(d)) return false
+  if (typeof d.phase !== 'string' || d.phase.length === 0) return false
+  if (typeof d.turn !== 'number') return false
+  if (d.kind !== undefined && d.kind !== 'goal_phase') return false
+  if (d.created_at !== undefined && typeof d.created_at !== 'number') return false
+  if (d.condition !== undefined && typeof d.condition !== 'string') return false
+  if (d.remediation !== undefined && typeof d.remediation !== 'boolean') return false
+  if (d.attempt !== undefined && typeof d.attempt !== 'number') return false
+  for (const key of ['mode', 'pass_mode'] as const) {
+    if (d[key] !== undefined && typeof d[key] !== 'string') return false
+  }
+  if (d.resumed !== undefined && typeof d.resumed !== 'boolean') return false
+  return true
+}
+
+/**
  * Guard for a memory_read payload — facts restored from the agent's
  * persistent memory (blackboard) at task start.
  */
@@ -2245,6 +2249,15 @@ export function isExitRequestedData(d: unknown): d is ExitRequestedData {
   )
 }
 
+/** Guard for an `app:open_settings` payload (native app menu → Settings
+ *  dialog). Strict: `tab` must be a known tab id — the dialog has no
+ *  fallback view for an unknown one, so an unrecognized id (e.g. an older
+ *  backend naming a tab this frontend removed) is reported and dropped at
+ *  the boundary (useOpenSettings) instead of opening a blank tab. */
+export function isOpenSettingsData(d: unknown): d is OpenSettingsData {
+  return isObj(d) && isSettingsTab(d.tab)
+}
+
 /** Guard for a `notification_clicked` payload (system-notification
  *  activation). All three fields are required strings — the backend emits
  *  empty routing ids for unattributed banners, and the consumer's
@@ -2331,57 +2344,6 @@ export function isToolManagerProgressData(d: unknown): d is ToolManagerProgressD
     (d.tools_total === undefined || typeof d.tools_total === 'number')
 }
 
-
-// --- Embedded local-model event type guards ---
-
-const VALID_EMBEDDED_LLM_COMPONENTS: ReadonlySet<string> = new Set([
-  'runtime', 'cudart', 'model', 'mmproj', 'python', 'wheels', 'pack',
-])
-const VALID_EMBEDDED_LLM_STAGES: ReadonlySet<string> = new Set([
-  'downloading', 'verifying', 'extracting', 'signing', 'done',
-])
-
-/** Guard for an `embedded_llm:install_progress` payload. The component and the
- *  stage are closed vocabularies owned by core/embeddedllm — an unknown value
- *  is dropped rather than rendered as a mystery row. `packing`/`backend` of the
- *  state payload are deliberately NOT enumerated here: they are informational
- *  display strings, and a newly pinned backend must not make the state event
- *  fail validation. */
-export function isEmbeddedLLMInstallProgressData(d: unknown): d is EmbeddedLLMInstallProgressData {
-  if (!isObj(d)) return false
-  if (typeof d.component !== 'string' || !VALID_EMBEDDED_LLM_COMPONENTS.has(d.component)) return false
-  if (typeof d.stage !== 'string' || !VALID_EMBEDDED_LLM_STAGES.has(d.stage)) return false
-  return typeof d.bytes_done === 'number' && typeof d.bytes_total === 'number'
-}
-
-/** Guard for an `embedded_llm:state` payload. Every field is always present in
- *  the backend DTO (no omitempty), so a payload missing one of them is not a
- *  state event this UI knows how to render. */
-export function isEmbeddedLLMStateData(d: unknown): d is EmbeddedLLMStateData {
-  if (!isObj(d)) return false
-  if (typeof d.installed !== 'boolean') return false
-  if (typeof d.loading !== 'boolean') return false
-  if (typeof d.loaded !== 'boolean') return false
-  if (typeof d.packing !== 'string') return false
-  if (typeof d.backend !== 'string') return false
-  if (typeof d.port !== 'number') return false
-  if (typeof d.context_size !== 'number') return false
-  if (typeof d.auto_unload_minutes !== 'number') return false
-  if (typeof d.error !== 'string') return false
-  return typeof d.install_error === 'string'
-}
-
-/** Guard for an `embedded_llm:notice` payload. `kind` is deliberately NOT
- *  enumerated: it is core's closed finding vocabulary, but a new finding kind
- *  must not make the event fail validation before the vocabulary reaches this
- *  file — the message renders fine on its own. */
-export function isEmbeddedLLMNoticeData(d: unknown): d is EmbeddedLLMNoticeData {
-  if (!isObj(d)) return false
-  if (typeof d.kind !== 'string') return false
-  if (typeof d.message !== 'string') return false
-  if (typeof d.free_device_mib !== 'number') return false
-  return typeof d.expected_device_mib === 'number'
-}
 
 /** The four shared subscription-auth payload states. */
 const SUBSCRIPTION_AUTH_EVENT_STATES: ReadonlySet<string> = new Set([

@@ -83,7 +83,7 @@ func TestRunConductor_RequestedAgentsSelectFullBand(t *testing.T) {
 			})
 			ctx := WithUserAgents(WithComplexity(WithDomain(t.Context(), "general"), 1), tc.userAgents)
 			availableTools := createTestRegistryWithDelegate(t).ListFiltered(nil)
-			if _, err := o.runConductor(ctx, "hello", conductor.NewMapBlackboard(), availableTools, t.TempDir(), nil, nil, nil, "", "", false); err != nil {
+			if _, err := o.runConductor(ctx, "hello", conductor.NewMapBlackboard(), availableTools, t.TempDir(), nil, nil, nil, nil, "", "", false); err != nil {
 				t.Fatalf("runConductor: %v", err)
 			}
 			if got := strings.Contains(captured, "No checklist, delegate, or plan needed."); got != tc.wantSimple {

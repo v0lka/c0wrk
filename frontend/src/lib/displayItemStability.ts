@@ -179,6 +179,23 @@ export function areDisplayItemsEqual(a: DisplayItem, b: DisplayItem): boolean {
         goalEvidenceEqual(ia.evidence, ib.evidence)
       )
     }
+    case 'goal_phase': {
+      // The marker's whole render derives from the message identity plus the
+      // structured phase fields (label ← phase/turn/attempt/remediation/resumed
+      // through goalPhaseLabel); the mode fields ride along for completeness.
+      const ia = a as Extract<DisplayItem, { kind: 'goal_phase' }>
+      const ib = b as typeof ia
+      return (
+        ia.message === ib.message &&
+        ia.phase === ib.phase &&
+        ia.turn === ib.turn &&
+        ia.attempt === ib.attempt &&
+        ia.remediation === ib.remediation &&
+        ia.resumed === ib.resumed &&
+        ia.mode === ib.mode &&
+        ia.pass_mode === ib.pass_mode
+      )
+    }
     case 'tool': {
       const ia = a as ToolItem
       const ib = b as ToolItem

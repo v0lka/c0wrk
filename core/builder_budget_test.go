@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/v0lka/c0wrk/core/embeddedllm"
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/llmbudget"
 	"github.com/v0lka/fl1nt/llmtls"
@@ -23,7 +22,7 @@ import (
 
 // This file pins the wiring of the adaptive per-model LLM request budget
 // (ADR-071) into providerEntryFromConfig: the budget RoundTripper sits on TOP
-// of the llmtls pin and BENEATH the embedded ensure-loaded gate, the entry
+// of the llmtls pin, the entry
 // clones carry Client.Timeout = 0 (arming is the budget transport's job), the
 // kill-switch-off posture is byte-for-byte the pre-ADR-071 shape, and the
 // per-session BudgetTable is the one shared by the session's UsageTracker
@@ -124,7 +123,7 @@ func TestProviderEntryFromConfig_AdaptiveDisabledLeavesEntriesUntouched(t *testi
 		TLSFingerprint: pinFixture,
 	}
 	entry := providerEntryFromConfig("selfhosted", pc, shared, nil, proxy.BypassMatcher{},
-		BuilderEmbeddedLLMConfig{}, llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
+		llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 	if entry.HTTPClient == nil {
 		t.Fatal("HTTPClient = nil, want the pinned client")
 	}
@@ -138,7 +137,7 @@ func TestProviderEntryFromConfig_AdaptiveDisabledLeavesEntriesUntouched(t *testi
 	// No pin → the load-bearing nil (the SDK falls back to the router client).
 	plain := BuilderProviderConfig{ProviderType: "openai", BaseURL: "https://api.example.com/v1", Models: []string{"m"}}
 	entry = providerEntryFromConfig("chatgpt", plain, shared, nil, proxy.BypassMatcher{},
-		BuilderEmbeddedLLMConfig{}, llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
+		llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 	if entry.HTTPClient != nil {
 		t.Errorf("HTTPClient = %T, want nil (kill-switch off must not materialize a client)", entry.HTTPClient)
 	}
@@ -158,7 +157,7 @@ func TestProviderEntryFromConfig_AdaptiveWrapsPinUnderBudget(t *testing.T) {
 	}
 	control := llmtls.RouterEntryClient(llmtls.ZeroDialPolicy, shared, pc.TLSFingerprint, nil)
 	entry := providerEntryFromConfig("selfhosted", pc, shared, nil, proxy.BypassMatcher{},
-		BuilderEmbeddedLLMConfig{}, adaptiveWiring(llmbudget.NewBudgetTable(), 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
+		adaptiveWiring(llmbudget.NewBudgetTable(), 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 
 	if entry.HTTPClient == nil {
 		t.Fatal("HTTPClient = nil, want the budget-wrapped pinned client")
@@ -191,7 +190,7 @@ func TestProviderEntryFromConfig_AdaptiveNilPathClonesSharedClient(t *testing.T)
 	shared := buildLLMHTTPClient(proxyClient, 600)
 	plain := BuilderProviderConfig{ProviderType: "openai", BaseURL: "https://api.example.com/v1", Models: []string{"m"}}
 	entry := providerEntryFromConfig("chatgpt", plain, shared, proxyClient, proxy.BypassMatcher{},
-		BuilderEmbeddedLLMConfig{}, adaptiveWiring(llmbudget.NewBudgetTable(), 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
+		adaptiveWiring(llmbudget.NewBudgetTable(), 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 
 	if entry.HTTPClient == nil {
 		t.Fatal("HTTPClient = nil, want an explicit clone (nil would lose the budget arming)")
@@ -210,41 +209,6 @@ func TestProviderEntryFromConfig_AdaptiveNilPathClonesSharedClient(t *testing.T)
 		t.Errorf("transport beneath the budget = %T, want the shared proxy transport %T",
 			bt.Base(), shared.Transport)
 	}
-}
-
-// slowLoader is a fakeEmbeddedLoader whose Load takes `delay` — a stand-in for
-// a cold weight load the request budget must NOT be charged with (D13).
-type slowLoader struct {
-	fakeEmbeddedLoader
-	delay time.Duration
-}
-
-func (l *slowLoader) Load(ctx context.Context) error {
-	time.Sleep(l.delay)
-	return l.fakeEmbeddedLoader.Load(ctx)
-}
-
-// trainedTable returns a table whose fit is rank-sufficient and exact: every
-// sample satisfies duration = 0.5s/token·in + 0.4s/token·out with in and out
-// deliberately NOT proportional (a proportional pair is rank-deficient and
-// drops the estimator to its percentile rung). The p85 pricing sees ratio 1
-// for every sample, so the rates survive pricing unchanged.
-func trainedTable(t *testing.T) *llmbudget.BudgetTable {
-	t.Helper()
-	table := llmbudget.NewBudgetTable()
-	samples := []struct {
-		in, out int
-		d       time.Duration
-	}{
-		{1000, 500, 700 * time.Second},
-		{2000, 250, 1100 * time.Second},
-		{500, 1000, 650 * time.Second},
-		{1500, 750, 1050 * time.Second},
-	}
-	for _, s := range samples {
-		table.Ingest("m", s.in, s.out, s.d)
-	}
-	return table
 }
 
 // budgetBody builds a chat-completions-shaped request body of ~3000 bytes, so
@@ -268,102 +232,6 @@ func budgetBody(t *testing.T) []byte {
 	return body
 }
 
-// The embedded entry under an adaptive budget trained past 600 s must NOT be
-// capped by the fixed post-readiness budget the ensure-loaded gate used to
-// arm: the wiring zeroes the entry clone's Timeout, so the gate arms nothing
-// and the budget transport below arms the trained deadline — AFTER the gate,
-// so a cold load is never charged to it (D13).
-//
-// The trained budget here is ~909.6 s (0.5·1000 + 0.4·1024, embedded class
-// ceiling 1800 s). The assertions, all read off the spy beneath the budget
-// wrapper:
-//
-//   - the armed deadline is ≈ the trained budget, NOT 600 s — a failed
-//     suppression would leave the gate's fixed 600 s as the only deadline
-//     (the budget transport skips arming when one exists);
-//   - the arming moment sits ≈ the load delay after request start — the cold
-//     load stayed outside the budget (D13).
-func TestProviderEntryFromConfig_AdaptiveEmbeddedNotCappedAtFixedBudget(t *testing.T) {
-	const loadDelay = 5 * time.Second
-	table := trainedTable(t)
-	loader := &slowLoader{delay: loadDelay}
-	embedded := BuilderEmbeddedLLMConfig{
-		ProviderName:    "embedded",
-		Loader:          loader,
-		LoadWaitTimeout: 30 * time.Second,
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"choices":[]}`))
-	}))
-	defer srv.Close()
-
-	// The pre-adaptive shared client: the fixed 600 s budget the legacy
-	// posture carried, with a spy beneath it to observe the hand-off. Under
-	// the wiring the entry clone drops the fixed budget and the spy lands
-	// directly beneath the budget wrapper (gate → budget → spy → dial).
-	spy := &budgetSpyTransport{}
-	shared := &http.Client{Timeout: 600 * time.Second, Transport: spy}
-	pc := BuilderProviderConfig{ProviderType: "openai", BaseURL: srv.URL, Models: []string{"m"}}
-	entry := providerEntryFromConfig("embedded", pc, shared, nil, proxy.BypassMatcher{},
-		embedded, adaptiveWiring(table, 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
-
-	// Outermost = the ensure-loaded gate; the budget transport beneath it.
-	if _, ok := entry.HTTPClient.Transport.(*embeddedllm.EnsureLoadedTransport); !ok {
-		t.Fatalf("Transport = %T, want the ensure-loaded gate outermost", entry.HTTPClient.Transport)
-	}
-
-	// The budget the resolver computes for exactly this request — computed
-	// through the same table the wiring handed the transport.
-	body := budgetBody(t)
-	expectedBudget := table.ResolveDeadline(llmbudget.ResolverInput{
-		Class:           llmbudget.Classify("embedded", srv.URL, ""),
-		Key:             "m",
-		BodyBytes:       len(body),
-		AdaptiveEnabled: true,
-	})
-	if expectedBudget <= 600*time.Second {
-		t.Fatalf("expected trained budget %v must exceed the legacy 600 s for this scenario to mean anything", expectedBudget)
-	}
-
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	start := time.Now()
-	resp, err := entry.HTTPClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.ReadAll(resp.Body)
-
-	armedAt, deadline, hasDeadline := spy.observed()
-	if !hasDeadline {
-		t.Fatal("the request handed down carried no deadline — the stalled-upstream invariant is lost")
-	}
-	budget := deadline.Sub(armedAt)
-	if budget <= 650*time.Second {
-		t.Errorf("armed budget = %v, want ≈ the trained budget %v (a ~600 s budget means the fixed post-readiness arming was NOT suppressed)", budget, expectedBudget)
-	}
-	if budget > expectedBudget+2*time.Second {
-		t.Errorf("armed budget = %v, want ≈ %v (the class ceiling must not be exceeded)", budget, expectedBudget)
-	}
-	// D13: the deadline was armed only once the model was resident —
-	// armedAt ≈ start + load, so (deadline − start) ≈ load + budget and NOT
-	// ≈ budget (which would mean the load was charged to the request).
-	gap := deadline.Sub(start)
-	if gap < loadDelay+expectedBudget-time.Second || gap > loadDelay+expectedBudget+time.Second {
-		t.Errorf("deadline armed %v after request start, want ≈ load(%v) + budget(%v) — the cold load must stay outside the budget (D13)",
-			gap, loadDelay, expectedBudget)
-	}
-	if loads, _ := loader.counts(); loads != 1 {
-		t.Errorf("loader loads = %d, want 1", loads)
-	}
-}
-
 // A caller that owns its deadline — the one-shot service path
 // (serviceLLMRequestTimeout) — must pass through the budget transport without
 // a second arming: with the table untrained the transport would otherwise
@@ -379,7 +247,7 @@ func TestProviderEntryFromConfig_AdaptiveSkipsArmingWhenCallerOwnsDeadline(t *te
 	shared := &http.Client{Timeout: 600 * time.Second, Transport: spy}
 	entry := providerEntryFromConfig("chatgpt",
 		BuilderProviderConfig{ProviderType: "openai", BaseURL: srv.URL, Models: []string{"m"}},
-		shared, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{},
+		shared, nil, proxy.BypassMatcher{},
 		adaptiveWiring(llmbudget.NewBudgetTable(), 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -416,7 +284,7 @@ func TestProviderEntryFromConfig_AdaptiveGlobalOverrideIsFixed(t *testing.T) {
 	shared := &http.Client{Timeout: 600 * time.Second, Transport: spy}
 	entry := providerEntryFromConfig("chatgpt",
 		BuilderProviderConfig{ProviderType: "openai", BaseURL: srv.URL, Models: []string{"m"}},
-		shared, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{},
+		shared, nil, proxy.BypassMatcher{},
 		adaptiveWiring(llmbudget.NewBudgetTable(), 120*time.Second), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/chat/completions",
@@ -454,7 +322,7 @@ func TestProviderEntryFromConfig_AdaptiveSharesTheSessionTable(t *testing.T) {
 	table := llmbudget.NewBudgetTable()
 	entry := providerEntryFromConfig("chatgpt",
 		BuilderProviderConfig{ProviderType: "openai", BaseURL: srv.URL, Models: []string{"m"}},
-		shared, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{},
+		shared, nil, proxy.BypassMatcher{},
 		adaptiveWiring(table, 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 
 	do := func(body []byte) {
@@ -488,7 +356,7 @@ func TestProviderEntryFromConfig_AdaptiveSharesTheSessionTable(t *testing.T) {
 	// same ~3000-byte body the expectation is computed from.
 	body := budgetBody(t)
 	expected := table.ResolveDeadline(llmbudget.ResolverInput{
-		Class:           llmbudget.Classify("chatgpt", srv.URL, ""),
+		Class:           llmbudget.Classify(srv.URL, ""),
 		Key:             "m",
 		BodyBytes:       len(body),
 		AdaptiveEnabled: true,

@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { SessionDeleteBlockedDialog } from './SessionDeleteBlockedDialog'
-import type { BlockedSessionDelete } from '@/hooks/useSessionActions'
+import type { BlockedSessionAction } from '@/hooks/useSessionActions'
 import type { SessionDeleteOptionsUI } from '@/types/api'
 
 let onConfirm: (options: SessionDeleteOptionsUI) => void
@@ -11,8 +11,9 @@ let onCancel: () => void
 let root: Root
 let container: HTMLDivElement
 
-function makeBlocked(overrides: Partial<BlockedSessionDelete> = {}): BlockedSessionDelete {
+function makeBlocked(overrides: Partial<BlockedSessionAction> = {}): BlockedSessionAction {
   return {
+    kind: 'delete',
     sessionIds: ['s-abc12345'],
     sessionName: 'my session',
     reason: 'worktree has uncommitted changes: "s-abc12345" (branch main)',
@@ -21,7 +22,7 @@ function makeBlocked(overrides: Partial<BlockedSessionDelete> = {}): BlockedSess
   }
 }
 
-function renderBlocked(blocked: BlockedSessionDelete | null, error: string | null = null): void {
+function renderBlocked(blocked: BlockedSessionAction | null, error: string | null = null): void {
   act(() => {
     root.render(
       <SessionDeleteBlockedDialog blocked={blocked} error={error} onConfirm={onConfirm} onCancel={onCancel} />,
@@ -166,5 +167,41 @@ describe('SessionDeleteBlockedDialog', () => {
     renderBlocked(blocked, 'context deadline exceeded')
     expect(checkbox('session-delete-discard-checkbox').checked).toBe(true)
     expect(checkbox('session-delete-unlock-checkbox').checked).toBe(true)
+  })
+})
+
+describe('SessionDeleteBlockedDialog — archive variant (ADR-169 D2)', () => {
+  it('renders the archive title and copy for a parked archive refusal', () => {
+    renderBlocked(makeBlocked({ kind: 'archive' }))
+    expect(document.body.textContent).toContain('Session archive blocked')
+    expect(document.body.textContent).toContain('Archiving was refused')
+    // The honest loss inventory: the tree is RELEASED (not deleted), the
+    // sessions/history/branches stay.
+    expect(document.body.textContent).toContain('restoring a session')
+    expect(document.body.textContent).toContain('recreates its tree from the branch')
+    expect(document.body.textContent).not.toContain('from disk')
+  })
+
+  it('confirms with an Archive button (not Delete)', () => {
+    renderBlocked(makeBlocked({ kind: 'archive', option: 'unlock_locked_tree' }))
+    const archive = buttonByText('Archive')
+    expect(archive).toBeDefined()
+    expect(buttonByText('Delete')).toBeUndefined()
+    act(() => {
+      archive!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(onConfirm).toHaveBeenCalledWith({ confirmUncommittedLoss: false, unlockLockedTree: true })
+  })
+
+  it('wording the unlock consent for archiving', () => {
+    renderBlocked(makeBlocked({ kind: 'archive', option: 'unlock_locked_tree' }))
+    const unlockRow = document.body.querySelector('[data-testid="session-delete-unlock-row"]')
+    expect(unlockRow!.textContent).toContain('archiving refuses while it stays locked')
+  })
+
+  it('wording the discard consent for archiving (release, not removal)', () => {
+    renderBlocked(makeBlocked({ kind: 'archive', option: 'confirm_uncommitted_loss' }))
+    const discardRow = document.body.querySelector('[data-testid="session-delete-discard-row"]')
+    expect(discardRow!.textContent).toContain('restoring recreates it from the branch')
   })
 })

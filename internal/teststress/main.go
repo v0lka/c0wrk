@@ -21,7 +21,6 @@ const repetitions = 20
 
 var required = []string{
 	"TestStressReconfigureMCPProxyClient",
-	"TestStressWriteManifestConcurrentWriters",
 }
 
 // testEvent is the consumed subset of the `go test -json` event stream. The
@@ -123,7 +122,7 @@ func (r *results) dumpFailures() {
 func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "test", "-race", "-count=20", "-shuffle=on", "-json", "-timeout=8m", "-run", "^TestStress", "./core", "./core/embeddedllm")
+	cmd := exec.CommandContext(ctx, "go", "test", "-race", "-count=20", "-shuffle=on", "-json", "-timeout=8m", "-run", "^TestStress", "./core")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {

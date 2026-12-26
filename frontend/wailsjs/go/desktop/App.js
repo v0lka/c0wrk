@@ -34,8 +34,16 @@ export function ApplyUpdate() {
   return window['go']['desktop']['App']['ApplyUpdate']();
 }
 
+export function ArchiveProject(arg1) {
+  return window['go']['desktop']['App']['ArchiveProject'](arg1);
+}
+
 export function ArchiveSession(arg1) {
   return window['go']['desktop']['App']['ArchiveSession'](arg1);
+}
+
+export function ArchiveSessionWithOptions(arg1, arg2) {
+  return window['go']['desktop']['App']['ArchiveSessionWithOptions'](arg1, arg2);
 }
 
 export function AttachFileContent(arg1, arg2, arg3, arg4) {
@@ -48,10 +56,6 @@ export function AttachFiles(arg1, arg2) {
 
 export function CancelChatGPTSignIn() {
   return window['go']['desktop']['App']['CancelChatGPTSignIn']();
-}
-
-export function CancelEmbeddedLLMInstall() {
-  return window['go']['desktop']['App']['CancelEmbeddedLLMInstall']();
 }
 
 export function CancelGoal(arg1, arg2) {
@@ -222,6 +226,10 @@ export function DownloadUpdate() {
   return window['go']['desktop']['App']['DownloadUpdate']();
 }
 
+export function DumpDiagnostics() {
+  return window['go']['desktop']['App']['DumpDiagnostics']();
+}
+
 export function DumpVectorIndexDiagnostics() {
   return window['go']['desktop']['App']['DumpVectorIndexDiagnostics']();
 }
@@ -346,14 +354,6 @@ export function GetDiffStats() {
   return window['go']['desktop']['App']['GetDiffStats']();
 }
 
-export function GetEmbeddedLLMStatus() {
-  return window['go']['desktop']['App']['GetEmbeddedLLMStatus']();
-}
-
-export function GetEmbeddedLLMTuning() {
-  return window['go']['desktop']['App']['GetEmbeddedLLMTuning']();
-}
-
 export function GetFileDiff(arg1) {
   return window['go']['desktop']['App']['GetFileDiff'](arg1);
 }
@@ -406,12 +406,20 @@ export function GetLastUpdateCheck() {
   return window['go']['desktop']['App']['GetLastUpdateCheck']();
 }
 
+export function GetLegacyArchiveMigrationStatus() {
+  return window['go']['desktop']['App']['GetLegacyArchiveMigrationStatus']();
+}
+
 export function GetLogLevel() {
   return window['go']['desktop']['App']['GetLogLevel']();
 }
 
 export function GetMCPMentionableServers() {
   return window['go']['desktop']['App']['GetMCPMentionableServers']();
+}
+
+export function GetMCPPathExtensions() {
+  return window['go']['desktop']['App']['GetMCPPathExtensions']();
 }
 
 export function GetMCPServers() {
@@ -590,14 +598,9 @@ export function InspectSessionArchive(arg1) {
   return window['go']['desktop']['App']['InspectSessionArchive'](arg1);
 }
 
-export function InstallEmbeddedLLM() {
-  return window['go']['desktop']['App']['InstallEmbeddedLLM']();
-}
-
 export function InterruptWait(arg1) {
   return window['go']['desktop']['App']['InterruptWait'](arg1);
 }
-
 export function Lifecycle() {
   return window['go']['desktop']['App']['Lifecycle']();
 }
@@ -662,10 +665,6 @@ export function ListVectorIndexGPUs() {
   return window['go']['desktop']['App']['ListVectorIndexGPUs']();
 }
 
-export function LoadEmbeddedLLM() {
-  return window['go']['desktop']['App']['LoadEmbeddedLLM']();
-}
-
 export function Merge(arg1) {
   return window['go']['desktop']['App']['Merge'](arg1);
 }
@@ -712,10 +711,6 @@ export function PickStudyDocument() {
 
 export function PinSession(arg1) {
   return window['go']['desktop']['App']['PinSession'](arg1);
-}
-
-export function ProbeEmbeddedLLMDevices() {
-  return window['go']['desktop']['App']['ProbeEmbeddedLLMDevices']();
 }
 
 export function PromoteSessionToProject(arg1, arg2) {
@@ -782,10 +777,6 @@ export function RemoveAttachment(arg1, arg2) {
   return window['go']['desktop']['App']['RemoveAttachment'](arg1, arg2);
 }
 
-export function RemoveEmbeddedLLM(arg1) {
-  return window['go']['desktop']['App']['RemoveEmbeddedLLM'](arg1);
-}
-
 export function RemoveHardenGitRepo(arg1) {
   return window['go']['desktop']['App']['RemoveHardenGitRepo'](arg1);
 }
@@ -844,6 +835,10 @@ export function RevealInFileManager(arg1, arg2, arg3) {
 
 export function RunBackgroundUpdateCheck() {
   return window['go']['desktop']['App']['RunBackgroundUpdateCheck']();
+}
+
+export function RunLegacyArchiveMigration() {
+  return window['go']['desktop']['App']['RunLegacyArchiveMigration']();
 }
 
 export function RunPaperLiterature(arg1, arg2) {
@@ -924,14 +919,6 @@ export function SetActiveSDD(arg1, arg2, arg3) {
 
 export function SetAnswerPresentationEnabled(arg1) {
   return window['go']['desktop']['App']['SetAnswerPresentationEnabled'](arg1);
-}
-
-export function SetEmbeddedLLMAutoUnload(arg1, arg2) {
-  return window['go']['desktop']['App']['SetEmbeddedLLMAutoUnload'](arg1, arg2);
-}
-
-export function SetEmbeddedLLMTuning(arg1) {
-  return window['go']['desktop']['App']['SetEmbeddedLLMTuning'](arg1);
 }
 
 export function SetGitPanelFocus(arg1) {
@@ -1114,10 +1101,6 @@ export function TrustGitRepo(arg1) {
   return window['go']['desktop']['App']['TrustGitRepo'](arg1);
 }
 
-export function UnloadEmbeddedLLM() {
-  return window['go']['desktop']['App']['UnloadEmbeddedLLM']();
-}
-
 export function UnstageAll() {
   return window['go']['desktop']['App']['UnstageAll']();
 }
@@ -1148,6 +1131,10 @@ export function UpdateIndexingSettings(arg1) {
 
 export function UpdateLLMConfig(arg1) {
   return window['go']['desktop']['App']['UpdateLLMConfig'](arg1);
+}
+
+export function UpdateMCPPathExtensions(arg1) {
+  return window['go']['desktop']['App']['UpdateMCPPathExtensions'](arg1);
 }
 
 export function UpdateMCPServers(arg1) {

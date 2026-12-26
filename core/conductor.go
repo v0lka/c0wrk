@@ -387,6 +387,13 @@ type conductorDeps struct {
 	// (WithResumeSteps) on resume; nil = fresh start (conductor.md).
 	resumeSteps []agent.Step
 
+	// resumeSettled: the resume wave's by-id view of the units it settled or
+	// replayed (ADR-160 §2), seeded into this run's delegation registry as
+	// already-terminal entries (tools.SeedSettledDelegations) so a wait on a
+	// pre-pause delegation id resolves instead of "unknown delegation id".
+	// nil/empty = nothing to seed (fresh start).
+	resumeSettled tools.SettledByID
+
 	// resumedWithPlan seeds continuable: resume of a task whose approved plan
 	// has unreached steps — no re-declare (conductor.md).
 	resumedWithPlan bool
@@ -451,6 +458,15 @@ type conductorDeps struct {
 	// nudge: one-shot resume nudge delivered as the final user message of the
 	// next LLM call; empty on fresh tasks.
 	nudge string
+
+	// finishGuard, when non-nil, is a host finish predicate COMPOSED with the
+	// engine Conductor's pending-async guard (conductor.ConductorConfig.
+	// FinishGuard — the join check first, this one after it). The goal
+	// verifier's pass installs its no-verdict gate here (ADR-161 §1): finish
+	// is accepted only once the pass holds a declared verdict. nil = the join
+	// guard alone (every other run). Main executor only — a subagent's finish
+	// is not a verdict and never consults it.
+	finishGuard func(context.Context) error
 }
 
 // conductorLauncher implements tools.DelegationLauncher by building a fresh
@@ -1622,6 +1638,20 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 	var resumeSteps []agent.Step
 	if cp, ok := l.pausedCheckpoint(t.ID); ok {
 		resumeSteps = append([]agent.Step(nil), cp.Steps...)
+		// The checkpoint's pending tail — a re-delegating parent's own
+		// interrupted delegate/wait call — gets its real observation from the
+		// children the resume wave settled before this launch (published on
+		// the wave context under this unit's id), so the relaunched parent
+		// continues PAST the call instead of re-deciding it (ADR-160 §2). An
+		// ordinary conductor relaunch carries no pending step (no-op).
+		isUntrusted := func(name string) bool {
+			return l.deps.toolRegistry != nil && l.deps.toolRegistry.IsToolUntrusted(name)
+		}
+		substituted, err := substituteCheckpointPending(ctx, t.ID, resumeSteps, isUntrusted)
+		if err != nil {
+			return subagent.SubAgentTask{}, err
+		}
+		resumeSteps = substituted
 	}
 
 	// Subagents inherit the Conductor's routing domain/complexity → compaction strategy.
@@ -2617,7 +2647,7 @@ func conductorGuidanceForComplexity(complexity int, agentsRequested bool) string
 			"## Conductor Guidance\n" +
 			"You are the Conductor: you own this task end-to-end. You decide whether this task needs a plan.\n\n" +
 			"Planning is RECOMMENDED (not required) when complexity is high (>3) OR when the task decomposes into ordered steps — call declare_plan with mode=await_approval so the user signs off before any implementation, then execute_plan runs the steps in dependency-ordered parallel waves after approval. Use mode=present (display-only) only for low-stakes progress-shaping. Otherwise handle it plan-less: proceed inline, or delegate coherent units to subagents. The decision is yours — weigh whether user sign-off or parallelism genuinely helps before planning.\n\n" +
-			"Every plan task MUST declare depends_on — list the prerequisite task ids whose output, artifacts, or decisions it consumes, or declare an explicit [] (empty array) for a task with no dependencies; omitting the field fails validation. A spurious edge only serializes; a missing edge runs the steps in parallel.\n\n" +
+			"Every plan task MUST declare depends_on — list the prerequisite task ids whose output, artifacts, or decisions it consumes, or declare an explicit [] (empty array) for a task with no dependencies; omitting the field fails validation. A spurious (transitively implied) edge is dropped at publish; a missing edge runs the steps in parallel.\n\n" +
 			"If you go plan-less, you MUST build a checklist (update_checklist with an empty step_id) at the start and report progress on each item as you complete it.\n\n" +
 			"You MAY call delegate to break coherent units of work into isolated subagents — to keep your context lean or to parallelize work. Each delegate also builds its own checklist and reports progress. delegate does NOT require a plan. When a named subagent fits the work (see the \"Available Subagents\" section), target it via delegate(agent: \"name\") so the work runs with that agent's specialty and tool budget. If the user named specific subagents via /-mentions (see \"Requested Subagents\"), you MUST delegate the corresponding work to those agents rather than handling it inline.\n\n" +
 			"When the trajectory looks wrong, call reflect.\n\n" +
@@ -2648,6 +2678,11 @@ func RunConductor(
 	deps.lifecycle = inlineLifecycle
 
 	registry := tools.NewDelegationRegistry()
+	// Seed the resume wave's settled units (conductorDeps.resumeSettled,
+	// ADR-160 §2); a re-delegation of such an id is still refused by the
+	// delegate duplicate guard (validateDelegationTasks lets replayable ids
+	// reach it).
+	tools.SeedSettledDelegations(registry, deps.resumeSettled)
 	// verify-on-edit is suppressed for specialized passes (verify-on-edit.md).
 	// MUST precede the launcher: deps are held by VALUE, so a later suppression
 	// would leave subagent executors armed.
@@ -2793,6 +2828,7 @@ func RunConductor(
 		ToolCallTimeoutExemptTools: deps.toolCallTimeoutExempt,
 		VerifyOnEdit:               deps.verifyOnEdit,
 		VerifyOnEditMaxOutputChars: deps.verifyOnEditMaxOutputChars,
+		FinishGuard:                deps.finishGuard,
 	}
 
 	var events agent.Events = &agent.NoopEvents{}
@@ -2818,9 +2854,30 @@ func RunConductor(
 		inlineLifecycle.completeAll(success, errMsg)
 	}
 
+	// A paused result carries the executor's PENDING tail, appended after
+	// its last loop-top Sync — so the holder (and the flush below) would
+	// persist a trajectory without it and a production Resume would reload a
+	// checkpoint missing the model's interrupted decision (ADR-160 §2). Sync
+	// it at this single funnel (both executor arms); length-guarded because
+	// the holder is length-monotonic. See session-lifecycle.md ("Task
+	// Resumption", composite store).
+	if result != nil && pausedRun(err, result) && len(result.Steps) > len(trajHolder.Steps()) {
+		trajStore.Sync(result.Steps)
+	}
 	// Final flush: the loop has ended, so drain in-flight writes and persist
 	// the checkpoint synchronously (the last Sync is likeliest dropped).
 	trajStore.Flush()
+	// An ISOLATED run's partial trajectory is its container's resume
+	// checkpoint (ADR-160 §3). The executor returns NO result when its LLM
+	// call errors (or the context is cancelled), so the steps it completed
+	// before the failure live only in the holder — mirror them into the
+	// container here, or the goal verifier's bounded retry and a later resume
+	// would continue an errored pass from nothing (ADR-161 §1). A run that
+	// returned its steps (a verdict, a step-budget exit, a cooperative pause)
+	// is checkpointed by the pass itself and is left alone.
+	if deps.unitSink != nil && (result == nil || len(result.Steps) == 0) {
+		deps.unitSink.checkpointPass(trajHolder.Steps())
+	}
 	return result, err
 }
 
@@ -2849,9 +2906,12 @@ func adaptContextFactory(cf ContextManagerFactory) conductor.ContextManagerFacto
 // runConductor assembles conductorDeps from the orchestrator's fields and
 // delegates to RunConductor (HandleMessage + Resume). conversationHistory is
 // the prior dialogue (nil on Resume); forceCompactionStrategy and
-// resumedWithPlan thread the one-shot resume requests (see their deps docs).
-func (o *Orchestrator) runConductor(ctx context.Context, message string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, resumeSteps []agent.Step, contentBlocks []llm.ContentBlock, nudge, forceCompactionStrategy string, resumedWithPlan bool) (*conductor.ExecutionResult, error) {
+// resumedWithPlan thread the one-shot resume requests (see their deps docs);
+// resumeSettled is the resume wave's by-id view seeded into the run's
+// delegation registry (nil on a fresh task — see conductorDeps.resumeSettled).
+func (o *Orchestrator) runConductor(ctx context.Context, message string, bb conductor.Blackboard, availableTools []sdktools.ToolDescriptor, plansDir string, conversationHistory []llm.Message, resumeSteps []agent.Step, resumeSettled tools.SettledByID, contentBlocks []llm.ContentBlock, nudge, forceCompactionStrategy string, resumedWithPlan bool) (*conductor.ExecutionResult, error) {
 	deps := o.buildConductorDeps(conversationHistory, resumeSteps)
+	deps.resumeSettled = resumeSettled
 	deps.contentBlocks = contentBlocks
 	deps.nudge = nudge
 	deps.forceCompactionStrategy = forceCompactionStrategy

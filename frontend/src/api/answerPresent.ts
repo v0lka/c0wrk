@@ -6,8 +6,8 @@
 // - getAnswerPresentations — the restore read path, fail-open (null on any
 //   failure: a null must never reject into a render path);
 // - generateAnswerPresentation — the manual "Format" / "Reformat" trigger:
-//   THROWS on failure (the caller must surface it — the config gate, the
-//   embedded warm-up, or the generation pass failed);
+//   THROWS on failure (the caller must surface it — the config gate refused,
+//   the answer could not be loaded, or the generation pass failed);
 // - setAnswerPresentationEnabled — the Settings toggle: THROWS;
 // - saveAnswerArtifactHTML — save the composed standalone HTML document to
 //   a file through the native save dialog (path or null on cancel);
@@ -16,6 +16,7 @@
 //   null on cancel.
 
 import { getApp } from './runtime'
+import { runNativeDialog } from './nativeDialog'
 import { logger } from '@/lib/logger'
 import { isObj } from '@/types/guards'
 
@@ -180,7 +181,7 @@ export async function getAnswerPresentations(
 /**
  * The MANUAL trigger (the card's "Format" / "Reformat" action): one
  * synchronous generation pass for the addressed final answer. Throws on
- * failure — a disabled gate, an embedded-model warm-up failure, or a failed
+ * failure — a disabled gate, an answer that could not be loaded, or a failed
  * pass must surface to the caller. Never call this from a render path.
  */
 export async function generateAnswerPresentation(
@@ -229,7 +230,7 @@ export async function saveAnswerArtifactHTML(
 ): Promise<string | null> {
   try {
     const app = getApp()
-    const result = await app.SaveAnswerArtifactHTML(answerId, themeId)
+    const result = await runNativeDialog<string>(() => app.SaveAnswerArtifactHTML(answerId, themeId), '')
     if (typeof result !== 'string') {
       throw new Error('saveAnswerArtifactHTML: backend returned a non-string path')
     }
@@ -251,7 +252,7 @@ export async function saveAnswerArtifactExport(
 ): Promise<string | null> {
   try {
     const app = getApp()
-    const result = await app.SaveAnswerArtifactExport(format, payload)
+    const result = await runNativeDialog<string>(() => app.SaveAnswerArtifactExport(format, payload), '')
     if (typeof result !== 'string') {
       throw new Error('saveAnswerArtifactExport: backend returned a non-string path')
     }

@@ -138,6 +138,10 @@ vi.mock('@/api/skills', () => ({
 vi.mock('@/api/capabilities', () => ({
   getCapabilityModes: capMocks.getCapabilityModes,
   updateCapabilityModes: vi.fn(async () => undefined),
+  // MCPSettings also loads/saves the mcp.path_extensions list for the
+  // Executable PATH block; an empty list keeps that block inert here.
+  getMCPPathExtensions: vi.fn(async () => []),
+  updateMCPPathExtensions: vi.fn(async () => undefined),
 }))
 vi.mock('@/api/mcp', () => ({
   getMCPStatus: capMocks.getMCPStatus,
@@ -635,6 +639,31 @@ describe('SettingsModal General tab: prompt suggestions gate', () => {
     const section = sidebarHeader!.closest('div.flex.flex-col')
     expect(section).not.toBeNull()
     expect(section!.parentElement!.className).toContain('space-y-6')
+  })
+})
+
+describe('SettingsModal General tab: diagnostics block', () => {
+  it('renders the Diagnostics block right after Log Level, ungated', async () => {
+    // The two observability controls group together: the block follows the
+    // Log Level block inside the General stack, on every host/transport
+    // (no experimental or platform gate — the RPC works in No Project too).
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    const block = document.body.querySelector<HTMLElement>('[data-testid="diagnostics-settings"]')
+    expect(block).not.toBeNull()
+    expect(block!.textContent).toContain('Diagnostics')
+    expect(block!.querySelector('button[data-testid="diagnostics-collect"]')).not.toBeNull()
+
+    const stack = block!.closest('div.space-y-6')
+    expect(stack).not.toBeNull()
+    const children = Array.from(stack!.children)
+    const logLevelIdx = children.findIndex((el) => el.textContent?.includes('Log Level'))
+    expect(logLevelIdx).toBeGreaterThanOrEqual(0)
+    expect(children.indexOf(block!)).toBe(logLevelIdx + 1)
   })
 })
 
@@ -1138,6 +1167,28 @@ describe('SettingsModal settings search', () => {
     expect(document.body.querySelectorAll('mark')).toHaveLength(0)
     expect(bannerText()).toContain('Experimental Features')
     expect(bannerText()).toContain('Play a tone when a task finishes, needs your input, or fails')
+  })
+
+  it('highlights a match inside the Diagnostics description', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // 'goroutine' lives in the diagnostics unit's description only; the block
+    // renders that corpus string through HighlightedText, so its <p> carries a
+    // <mark> (the plain-string interpolation this replaces showed none).
+    await typeSearch('goroutine')
+    await flush()
+
+    const block = document.body.querySelector<HTMLElement>('[data-testid="diagnostics-settings"]')
+    expect(block).not.toBeNull()
+    const description = block!.querySelector('p')
+    expect(description).not.toBeNull()
+    const mark = description!.querySelector('mark')
+    expect(mark).not.toBeNull()
+    expect(mark!.textContent).toBe('goroutine')
   })
 
   it('highlights matched titles and descriptions inside the content blocks', async () => {

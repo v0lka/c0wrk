@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/v0lka/c0wrk/backend/config"
+	"github.com/v0lka/fl1nt/pathutil"
 	"github.com/v0lka/fl1nt/safeio"
 )
 
@@ -158,17 +159,19 @@ func (m *Manager) CreateProject(name, externalPath string) (*ProjectInfo, error)
 		// Canonicalize before persisting (external branch does the same):
 		// security containment and the git worktree primitives compare
 		// stored paths against RESOLVED forms, so a path through a symlinked
-		// ancestor would silently diverge from both.
-		resolved, err := filepath.EvalSymlinks(info.WorkspacePath)
-		if err != nil {
-			return nil, fmt.Errorf("cannot resolve internal workspace symlinks: %w", err)
-		}
-		info.WorkspacePath = resolved
+		// ancestor would silently diverge from both — and on a
+		// case-insensitive filesystem the stored spelling must be the
+		// on-disk one, or the user's casing never matches what git reports.
+		info.WorkspacePath = pathutil.CanonicalPath(info.WorkspacePath)
 	} else {
-		// External project: canonicalize (absolute, cleaned, resolved)
-		// before persisting — containment compares stored roots against
-		// resolved tool inputs, so a non-canonical root silently fails the
-		// match (mirrors AddWorkDirectory).
+		// External project: canonicalize (absolute, cleaned, symlink-
+		// resolved, on-disk-cased) before persisting — containment compares
+		// stored roots against resolved tool inputs, and git (worktree
+		// listings, .git pointers) reports the on-disk letter case, so a
+		// stored root in any other spelling silently fails those matches
+		// (ADR-158). Work directories are a separate store and still keep
+		// the symlink-resolved form in the caller's letter case
+		// (resolveWorkDirPath).
 		abs, err := filepath.Abs(externalPath)
 		if err != nil {
 			return nil, fmt.Errorf("cannot resolve external workspace path: %w", err)
@@ -177,11 +180,7 @@ func (m *Manager) CreateProject(name, externalPath string) (*ProjectInfo, error)
 		if _, err := os.Stat(abs); err != nil {
 			return nil, fmt.Errorf("external path does not exist: %w", err)
 		}
-		resolved, err := filepath.EvalSymlinks(abs)
-		if err != nil {
-			return nil, fmt.Errorf("cannot resolve external workspace symlinks: %w", err)
-		}
-		info.WorkspacePath = resolved
+		info.WorkspacePath = pathutil.CanonicalPath(abs)
 		info.IsExternal = true
 	}
 
@@ -257,6 +256,38 @@ func (m *Manager) RenameProject(id, name string) error {
 	ctx, cancel := m.opCtx()
 	defer cancel()
 	return m.store.RenameProject(ctx, id, name)
+}
+
+// ArchiveProject sets or clears the project's archived flag (ADR-169 D1).
+// The manager owns ONLY the flag: the disk sweep, session eviction, terminal
+// stops, and vector release belong to the RPC layer (FrontendAPI.
+// ArchiveProject), mirroring the DeleteProject split. The caller captures
+// the toggle target from a fresh row read and passes it explicitly, so
+// concurrent duplicates apply the same idempotent flip (#114) instead of
+// double-toggling. The No Project pseudo-project is never archivable.
+func (m *Manager) ArchiveProject(id string, archived bool) error {
+	if id == NoProjectID {
+		return errors.New("cannot archive the No Project pseudo-project")
+	}
+	if err := m.checkReady(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	ctx, cancel := m.opCtx()
+	defer cancel()
+	proj, err := m.store.LoadProject(ctx, id)
+	if err != nil {
+		return fmt.Errorf("failed to load project for archive: %w", err)
+	}
+	if proj == nil {
+		return fmt.Errorf("project %q not found", id)
+	}
+	if err := m.store.ArchiveProject(ctx, id, archived); err != nil {
+		return fmt.Errorf("failed to archive project: %w", err)
+	}
+	return nil
 }
 
 // ListProjects returns all projects ordered by last activity.

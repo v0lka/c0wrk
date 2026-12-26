@@ -257,10 +257,9 @@ func (s *platformNotificationState) send(options wailsRuntime.NotificationOption
 // The dial, match registration and capability probe run WITHOUT s.mu: they
 // are deadline-less D-Bus round trips, and holding the state mutex across
 // them would let a daemon that accepts the socket but never answers park it
-// indefinitely — wedging the pump's takePending and Shutdown's teardown
-// (which runs BEFORE stopEmbeddedLLM, so a stall there skips the
-// embedded-model stop and orphans the detached llama-server). Only the
-// fast-path check, the publish and the icon resolution take the lock;
+// indefinitely — wedging the pump's takePending and stalling Shutdown's
+// cleanupNotifications teardown, and with it every step that follows. Only
+// the fast-path check, the publish and the icon resolution take the lock;
 // sendSerial keeps at most one dial in flight, and an interleaved teardown
 // turns the publish into a refused send via the generation guard.
 func (s *platformNotificationState) ensureDial(dispatch func(wailsRuntime.NotificationResult), log *slog.Logger) (dbusDialer, string, error) {

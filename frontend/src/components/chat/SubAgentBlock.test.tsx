@@ -143,7 +143,7 @@ describe('SubAgentBlock', () => {
   it('shows the badge when the pinned model differs from the session model', () => {
     useChatStore.setState({
       sessionTokens: {
-        'sess-1': { total_input_tokens: 1, total_output_tokens: 1, model: 'bonsai-2-27b', family: 'bonsai' },
+        'sess-1': { total_input_tokens: 1, total_output_tokens: 1, model: 'claude-sonnet', family: 'anthropic' },
       },
     })
     render(makeSub({ status: 'running', model: 'qwen3.8-27b' }))

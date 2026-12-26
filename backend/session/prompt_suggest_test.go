@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/v0lka/c0wrk/backend/project"
@@ -20,8 +19,7 @@ import (
 // the outcome gate on emitTaskComplete (full/partial fire, cancelled/paused/
 // failed/aborted never do), the is_nudge-free generation input with the final
 // answer supplemented past the persister race, the 10-session project window,
-// the session-scoped event, the zero-cost disabled posture, and the
-// readiness-gate ordering shared with the title path.
+// the session-scoped event, and the zero-cost disabled posture.
 
 // suggestionTestStore is a captureStore with the suggestion-path methods
 // wired: per-session transcripts, a per-project session list, and recorded
@@ -198,15 +196,6 @@ func TestPromptSuggestionsOutcomeGate(t *testing.T) {
 			mgr, rec := newPromptSuggestManager(t, store, caller)
 			const id = "gate-session"
 			suggestTestSession(mgr, id, project.NoProjectID)
-			mgr.SetServiceLLMGate(func(_ context.Context, kind string) error {
-				if want := string(core.ServiceKindPromptSuggest); kind != want {
-					t.Errorf("gate kind = %q, want %q", kind, want)
-				}
-				if tc.wantPasses == 0 {
-					t.Error("the readiness gate ran for a non-triggering outcome")
-				}
-				return nil
-			})
 			if tc.completion != "full" {
 				captureManagerDiagnostics(t, mgr, warningDiagnostic("degraded task completion without resumable safety net",
 					map[string]string{"session": id, "completion": tc.completion}))
@@ -501,10 +490,6 @@ func TestPromptSuggestionsDisabledCostsNothing(t *testing.T) {
 			mgr, rec := newPromptSuggestManager(t, store, caller)
 			mgr.SetPromptSuggestionsEnabled(false)
 			suggestTestSession(mgr, "sess-1", "proj-1")
-			mgr.SetServiceLLMGate(func(context.Context, string) error {
-				t.Error("the readiness gate ran for a disabled feature")
-				return nil
-			})
 			if tc.status == conductor.ExecutionStatusPartial {
 				captureManagerDiagnostics(t, mgr, warningDiagnostic("degraded task completion without resumable safety net",
 					map[string]string{"session": "sess-1", "completion": "partial"}))
@@ -544,106 +529,6 @@ func TestPromptSuggestionsDisabledCostsNothing(t *testing.T) {
 		}
 		if got := rec.ofType("prompt_suggestions"); len(got) != 0 {
 			t.Errorf("prompt_suggestions events = %d, want 0 without a generator", len(got))
-		}
-	})
-}
-
-// TestPromptSuggestionsGateFailureSkipsGeneration is the fail-closed half: a
-// model that cannot be loaded must not be sent a request, and nothing is
-// persisted or announced.
-func TestPromptSuggestionsGateFailureSkipsGeneration(t *testing.T) {
-	gateErr := errors.New("the embedded model could not be loaded")
-	store := newSuggestionTestStore()
-	caller := newRecordingSuggestCaller()
-	mgr, rec := newPromptSuggestManager(t, store, caller)
-	suggestTestSession(mgr, "sess-1", project.NoProjectID)
-	mgr.SetServiceLLMGate(func(context.Context, string) error { return gateErr })
-
-	mgr.emitTaskComplete("sess-1", &core.HandleResult{
-		Output: "out",
-		Status: conductor.ExecutionStatusSuccess,
-	}, nil)
-	mgr.Shutdown()
-
-	if got := caller.callCount(); got != 0 {
-		t.Errorf("generation passes = %d, want 0 after a failed gate", got)
-	}
-	if got := store.saveCount(); got != 0 {
-		t.Errorf("store saves = %d, want 0 after a failed gate", got)
-	}
-	if got := rec.ofType("prompt_suggestions"); len(got) != 0 {
-		t.Errorf("prompt_suggestions events = %d, want 0 after a failed gate", len(got))
-	}
-}
-
-// TestServiceLLMGateRunsBeforePromptSuggestionRequest is the ordering
-// property, shared with the title path: the gate completes before the LLM
-// call is issued, and the call's own budget is armed only afterwards — so a
-// slow load cannot spend it.
-func TestServiceLLMGateRunsBeforePromptSuggestionRequest(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		// In-memory state only: no factory, no dump handles, no real transport.
-		mgr := NewManager(nil, func(Event) {}, "")
-		const id = "suggest-session"
-		mgr.mu.Lock()
-		mgr.sessions[id] = &Session{ID: id, ProjectID: project.NoProjectID}
-		mgr.mu.Unlock()
-		mgr.SetServiceLLMTimeout(testServiceLLMBudget)
-		mgr.SetSessionStore(newSuggestionTestStore())
-		caller := newRecordingSuggestCaller()
-		order := &orderLog{}
-		caller.onCall = func() { order.record("prompt_suggest request") }
-		mgr.SetPromptSuggestionsGenerator(NewPromptSuggestGenerator(caller))
-		entered, release := make(chan struct{}), make(chan struct{})
-		var releaseOnce sync.Once
-		defer func() {
-			releaseOnce.Do(func() { close(release) })
-			synctest.Wait()
-			mgr.Shutdown()
-		}()
-		mgr.SetServiceLLMGate(func(ctx context.Context, _ string) error {
-			order.record("gate")
-			close(entered)
-			select {
-			case <-release:
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		})
-
-		mgr.maybeSpawnPromptSuggestions(id, &core.HandleResult{
-			Output: "out",
-			Status: conductor.ExecutionStatusSuccess,
-		})
-		synctest.Wait()
-		<-entered
-		time.Sleep(testGateDelay)
-		synctest.Wait()
-		if got := caller.callCount(); got != 0 {
-			t.Fatalf("calls before gate release = %d, want 0", got)
-		}
-		releaseOnce.Do(func() { close(release) })
-		synctest.Wait()
-		select {
-		case <-caller.firstDone:
-		default:
-			t.Fatal("prompt_suggest request missing after gate release")
-		}
-		if !mgr.bg.closeAndWait(mgr.stopTimeout) {
-			t.Fatal("prompt-suggestion worker did not join")
-		}
-		if got := order.snapshot(); len(got) != 2 || got[0] != "gate" || got[1] != "prompt_suggest request" {
-			t.Errorf("order = %v, want [gate, prompt_suggest request]", got)
-		}
-		caller.mu.Lock()
-		defer caller.mu.Unlock()
-		if caller.calls != 1 {
-			t.Errorf("calls = %d, want 1", caller.calls)
-		}
-		if !caller.hasDDL || !caller.live || caller.remaining != testServiceLLMBudget {
-			t.Errorf("request entry: deadline=%t live=%t remaining=%v, want true/true/%v",
-				caller.hasDDL, caller.live, caller.remaining, testServiceLLMBudget)
 		}
 	})
 }

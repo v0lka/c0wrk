@@ -6,7 +6,7 @@ import { CodeMirrorFileViewer } from '@/components/fileViewer/CodeMirrorFileView
 import { DiffHunkNavBar } from '@/components/fileViewer/DiffHunkNavBar'
 import { ImageFileViewer } from '@/components/fileViewer/ImageFileViewer'
 import { OfficeFileViewer, isOfficeDocumentKind } from '@/components/fileViewer/OfficeFileViewer'
-import { PlanEditor } from '@/components/fileViewer/PlanEditor'
+import { PlanReviewViewer } from '@/components/fileViewer/PlanReviewViewer'
 import { ReviewPage } from '@/components/review/ReviewPage'
 import { GitGraphPage } from '@/components/gitGraph/GitGraphPage'
 import { GIT_GRAPH_TAB_PATH } from '@/stores/gitPanelStore'
@@ -97,8 +97,7 @@ export function FileViewerContent() {
   // Research workspace: synthetic pseudo-path renders the hypothesis DAG with
   // an inline editable card instead of a raw file. Always available — RESEARCH
   // is not gated on the experimental-features switch (which gates the E2S
-  // execution mode, the embedded model's frontend surfaces and the Session
-  // Statistics block in Settings).
+  // execution mode and the Session Statistics block in Settings).
   if (activeFile === RESEARCH_TAB_PATH) {
     return <ResearchWorkspace />
   }
@@ -145,8 +144,13 @@ export function FileViewerContent() {
   // Image files render as a picture (with pan/zoom) rather than text. The
   // loader supplies `imageDataUrl`; checked BEFORE the binary branch because
   // image bytes also contain null bytes and would otherwise be reported as an
-  // unsupported format.
-  if (isImageFilePath(activeFile)) {
+  // unsupported format. Virtual tabs (`fileData.virtual`) are excluded: their
+  // path is a synthetic pseudo-path (e.g. a blackboard attachment
+  // `c0wrk:attachment/<id>/photo.png`) whose content is text supplied directly
+  // via `setFileContent`, never bytes fetched from disk — without the guard the
+  // extension match would route it here with no `imageDataUrl` and dead-end in
+  // the unsupported-format notice.
+  if (!fileData.virtual && isImageFilePath(activeFile)) {
     if (!fileData.imageDataUrl) {
       return (
         <div className="flex-1 flex items-center justify-center">
@@ -162,8 +166,11 @@ export function FileViewerContent() {
   // Also checked BEFORE the binary branch: document bytes contain null bytes,
   // and a successful `setFileDocument` read clears `isBinary` anyway —
   // without this branch a document would fall through to an empty CodeMirror
-  // view.
-  if (isDocumentFilePath(activeFile)) {
+  // view. Like the image branch, a virtual tab is excluded: a synthetic path
+  // is not a disk file and carries supplied text content, so an attachment
+  // whose original name ends in .pdf/.docx/... must render its markdown, not
+  // dead-end in the document branch with no `documentDataUrl`.
+  if (!fileData.virtual && isDocumentFilePath(activeFile)) {
     const kind = documentKind(activeFile)
     if (!fileData.documentDataUrl) {
       return (
@@ -224,16 +231,13 @@ export function FileViewerContent() {
     )
   }
 
-  // Plan files: render structured editor instead of plain markdown viewer
-  const isPlanFile = activeFile.includes('.c0wrk/plans/')
-  if (isPlanFile) {
-    // key={activeFile}: a plan→plan tab switch must REMOUNT the editor, not
-    // reconcile to the same instance — otherwise a pending 500 ms auto-save
-    // timer armed for plan A fires after the switch with the freshly
-    // re-targeted `path` prop and writes A's markdown over plan B (the
-    // remount's unmount flush instead saves A's edit to A, and B opens
-    // with a fresh baseline).
-    return <PlanEditor key={activeFile} content={fileData.content} path={activeFile} />
+  // Plan routing recognizes the two layouts in specs/domains/frontend/file-viewer.md.
+  const normalizedPath = activeFile.replace(/\\/g, '/')
+  const isSessionPlan = /(?:^|\/)\.c0wrk\/projects\/[^/]+\/[^/]+\/plans\//.test(normalizedPath)
+  const isLegacyPlan = /(?:^|\/)\.c0wrk\/plans\//.test(normalizedPath)
+  if (isSessionPlan || isLegacyPlan) {
+    // Remount to scope the selection and draft to the active plan.
+    return <PlanReviewViewer key={activeFile} content={fileData.content} path={activeFile} />
   }
 
   const hunks = fileData.hunks ?? EMPTY_HUNKS

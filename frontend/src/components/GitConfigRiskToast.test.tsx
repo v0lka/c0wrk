@@ -262,7 +262,7 @@ describe('GitConfigRiskToast', () => {
     act(() => useProjectStore.getState().setActiveProjectId('proj-a'))
     act(() => fire?.(DANGEROUS))
     expect(toast()).not.toBeNull()
-    act(() => fireSwitched?.({ id: 'proj-b', name: 'B', workspace_path: '/tmp/b' }))
+    act(() => fireSwitched?.({ id: 'proj-b', name: 'B', workspace_path: '/tmp/b', archived: false }))
     expect(toast()).toBeNull()
   })
 
@@ -270,7 +270,7 @@ describe('GitConfigRiskToast', () => {
     render()
     act(() => useProjectStore.getState().setActiveProjectId('proj-a'))
     act(() => fire?.(DANGEROUS))
-    act(() => fireSwitched?.({ id: 'proj-a', name: 'A', workspace_path: '/tmp/a' }))
+    act(() => fireSwitched?.({ id: 'proj-a', name: 'A', workspace_path: '/tmp/a', archived: false }))
     expect(toast()).not.toBeNull()
   })
 

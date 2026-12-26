@@ -8,9 +8,9 @@
 // a controlled input because React compares against its own value tracker — the
 // native setter has to be invoked explicitly for the `input` event to register.
 //
-// ONE copy on purpose (the same reason @/test/tuningTestHarness exists): "what
-// counts as an interaction a real user produces" must not be defined twice, or a
-// drifting copy silently weakens the contract the other suite pins.
+// ONE copy on purpose: "what counts as an interaction a real user produces"
+// must not be defined twice, or a drifting copy silently weakens the contract
+// another suite pins.
 //
 // Renderer-free and store-free — every function takes the element it acts on, so
 // a caller composes them into whatever gesture it means to express.

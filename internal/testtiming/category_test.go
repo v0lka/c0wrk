@@ -14,6 +14,25 @@ import (
 	"testing"
 )
 
+// quotedStressName matches a quoted `TestStress…` identifier in Go source.
+var quotedStressName = regexp.MustCompile(`"TestStress[A-Za-z0-9_]+"`)
+
+// stressNamesIn returns every distinct quoted `TestStress…` identifier in
+// source, in first-occurrence order.
+func stressNamesIn(source string) []string {
+	seen := make(map[string]struct{})
+	var names []string
+	for _, quoted := range quotedStressName.FindAllString(source, -1) {
+		name := strings.Trim(quoted, `"`)
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	return names
+}
+
 // TestCategoryContract keeps the explicit bounded stress inventory and drivers
 // in sync. No build tag or environment skip can make missing coverage green:
 // the runner additionally requires actual run/pass events on every CI OS.
@@ -24,8 +43,7 @@ func TestCategoryContract(t *testing.T) {
 	}
 	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 	want := map[string]string{
-		"TestStressReconfigureMCPProxyClient":      "core/builder_mcp_test.go",
-		"TestStressWriteManifestConcurrentWriters": "core/embeddedllm/install_test.go",
+		"TestStressReconfigureMCPProxyClient": "core/builder_mcp_test.go",
 	}
 	got := make(map[string]string)
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -80,6 +98,15 @@ func TestCategoryContract(t *testing.T) {
 	for name := range want {
 		if !strings.Contains(runner, `"`+name+`"`) {
 			t.Errorf("runner requires no events for %s", name)
+		}
+	}
+	// The reverse direction too: every stress name the runner requires must
+	// be a real catalog entry. A required name whose test was deleted (or
+	// renamed) would otherwise pass this guard and surface only as a 0/0
+	// coverage shortfall in `make test-stress`.
+	for _, name := range stressNamesIn(runner) {
+		if _, exists := want[name]; !exists {
+			t.Errorf("runner requires %s, which is not a stress test in the catalog; update category and required runner coverage together", name)
 		}
 	}
 	ci := read(".github/workflows/ci.yml")

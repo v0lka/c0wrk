@@ -12,6 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/v0lka/c0wrk/backend/config"
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 // setupTestManager creates a Manager backed by an in-memory SQLite store and a temp agent dir.
@@ -185,6 +186,48 @@ func TestManager_CreateProject_ExternalPathNotExist(t *testing.T) {
 	}
 }
 
+// TestManager_CreateProject_ExternalStoresOnDiskCase pins the letter-case
+// half of registration canonicalization: on a case-insensitive filesystem
+// the user may pick "…/flawgate" while the directory was created as
+// "…/Flawgate" — git reports the on-disk spelling in worktree listings and
+// .git pointers, so the stored root must be that spelling or every exact
+// comparison against git's output silently fails (the reported vector-index
+// "not a registered project checkout" and the worktree trust miss).
+func TestManager_CreateProject_ExternalStoresOnDiskCase(t *testing.T) {
+	if !pathutil.DetectCaseInsensitive(t.TempDir()) {
+		t.Skip("filesystem is case-sensitive: a differently-cased spelling denotes a different directory here")
+	}
+	mgr, _ := setupTestManager(t)
+	// CanonicalPath also resolves the temp root's symlink prefix (macOS
+	// /var → /private/var), so state the expectation in the resolved form.
+	resolvedTemp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	onDisk := filepath.Join(resolvedTemp, "Flawgate")
+	if err := os.MkdirAll(onDisk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	aliased := filepath.Join(filepath.Dir(onDisk), "fLAWGATE")
+
+	proj, err := mgr.CreateProject("Case Alias", aliased)
+	if err != nil {
+		t.Fatalf("CreateProject(case-aliased path): %v", err)
+	}
+	if proj.WorkspacePath != onDisk {
+		t.Errorf("WorkspacePath = %q, want the on-disk spelling %q", proj.WorkspacePath, onDisk)
+	}
+	// A second registration through the other spelling lands on the same
+	// stored root (no case-forked project rows).
+	twin, err := mgr.CreateProject("Case Twin", onDisk)
+	if err != nil {
+		t.Fatalf("CreateProject(on-disk path): %v", err)
+	}
+	if twin.WorkspacePath != proj.WorkspacePath {
+		t.Errorf("second registration = %q, want the same stored root %q", twin.WorkspacePath, proj.WorkspacePath)
+	}
+}
+
 func TestManager_DeleteProject_Internal(t *testing.T) {
 	mgr, agentDir := setupTestManager(t)
 
@@ -250,6 +293,55 @@ func TestManager_DeleteProject_NotFound(t *testing.T) {
 	err := mgr.DeleteProject("non-existent-id")
 	if err == nil {
 		t.Error("expected error when deleting non-existent project")
+	}
+}
+
+// TestManager_ArchiveProject_FlagToggle verifies the manager-level archive
+// toggle (ADR-169 D1): the flag flips both ways through the manager, an
+// unknown project refuses, and the No Project pseudo-project is never
+// archivable.
+func TestManager_ArchiveProject_FlagToggle(t *testing.T) {
+	mgr, agentDir := setupTestManager(t)
+
+	proj, err := mgr.CreateProject("Archivable", "")
+	if err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
+	}
+
+	if err := mgr.ArchiveProject(proj.ID, true); err != nil {
+		t.Fatalf("ArchiveProject failed: %v", err)
+	}
+	loaded, err := mgr.GetProject(proj.ID)
+	if err != nil || loaded == nil {
+		t.Fatalf("GetProject failed: %v %v", loaded, err)
+	}
+	if !loaded.Archived {
+		t.Error("project must read archived=true after the manager flip")
+	}
+
+	// Archiving keeps the internal workspace on disk (D3) — the manager
+	// owns only the flag.
+	if _, err := os.Stat(config.ProjectWorkspacePath(agentDir, proj.ID)); err != nil {
+		t.Errorf("internal Workspace/ must survive archiving: %v", err)
+	}
+
+	if err := mgr.ArchiveProject(proj.ID, false); err != nil {
+		t.Fatalf("unarchive failed: %v", err)
+	}
+	loaded, err = mgr.GetProject(proj.ID)
+	if err != nil || loaded == nil {
+		t.Fatalf("GetProject failed: %v %v", loaded, err)
+	}
+	if loaded.Archived {
+		t.Error("project must read archived=false after unarchive")
+	}
+
+	if err := mgr.ArchiveProject(NoProjectID, true); err == nil {
+		t.Error("the No Project pseudo-project must refuse archiving")
+	}
+
+	if err := mgr.ArchiveProject("non-existent-id", true); err == nil {
+		t.Error("an unknown project id must refuse archiving")
 	}
 }
 

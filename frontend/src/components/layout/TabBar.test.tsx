@@ -28,6 +28,7 @@ const NO_PROJECT: ProjectInfo = {
   workspace_path: '',
   is_external: false,
   is_no_project: true,
+  archived: false,
   created_at: '2026-01-01T00:00:00Z',
   last_active_at: '2026-01-01T00:00:00Z',
 }
@@ -38,6 +39,7 @@ const PROJ: ProjectInfo = {
   workspace_path: '/tmp/demo',
   is_external: false,
   is_no_project: false,
+  archived: false,
   created_at: '2026-01-01T00:00:00Z',
   last_active_at: '2026-01-01T00:00:00Z',
 }

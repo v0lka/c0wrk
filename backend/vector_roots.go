@@ -19,19 +19,30 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core/vectorindex"
+	"github.com/v0lka/fl1nt/pathutil"
 	sdktools "github.com/v0lka/fl1nt/tools"
 	"github.com/v0lka/fl1nt/tools/builtins"
 )
 
 // vectorRootsCapacity bounds the live per-root managers; the focus root is
-// pinned, least-recently-used others are shut down and reopen transparently
-// from their persisted state on the next search.
+// pinned, and beyond the cap IDLE managers are shut down
+// least-recently-used first (an indexing manager is spared while an idle one
+// exists — ADR-164; when every non-focus manager is indexing the oldest goes
+// anyway, logged). Evicted roots reopen transparently from their persisted
+// state on the next search.
 const vectorRootsCapacity = 4
 
 // vectorRootsEvictWait bounds the wait for an in-flight eviction's Shutdown
 // drain; it sits above the manager's own two 10 s grace periods. A registry
 // may override the bound through evictWait (tests only; 0 = this default).
 const vectorRootsEvictWait = 25 * time.Second
+
+// vectorFocusBuildDelay is how long a root stays focused before the deferred
+// focus build fills its index in (ADR-164 follow-up — on-demand indexing): a
+// burst of project switches re-arms ONE timer per process and builds nothing,
+// while a root that stays focused this long is built without waiting for the
+// first routed request. Tests shorten it through VectorRoots.focusBuildDelay.
+const vectorFocusBuildDelay = 10 * time.Second
 
 // errVectorStillLoading is the pre-init surface: the background ONNX init has
 // not produced the manager factory yet. Text is part of the semantic_search
@@ -64,6 +75,15 @@ var errVectorRestarting = errors.New("vector search is restarting (this root's i
 // shut down and will not build another manager.
 var errVectorShuttingDown = errors.New("vector search is shutting down")
 
+// errVectorIdle is the LOOKUP-ONLY status surface: the focus root is routable
+// and nothing is wrong, but no manager has been built for it yet — the index
+// comes from the next routed request (semantic_search, RAG hints, the UI
+// search) or from the deferred focus build. Only StatusManager returns it and
+// only the status RPC maps it (to the wire state "idle"); it never reaches a
+// tool, and it is deliberately NOT errVectorNoTarget: a no-target root can
+// never be built, an idle root is merely not built YET.
+var errVectorIdle = errors.New("vector index is not built yet for this root")
+
 // vectorRootEntry is one live per-root manager with its LRU bookkeeping.
 type vectorRootEntry struct {
 	mgr       *vectorindex.Manager
@@ -86,12 +106,13 @@ type VectorRoots struct {
 
 	statusEmitMu sync.Mutex // orders focus changes and event handoff; acquired before mu
 	mu           sync.Mutex
-	roots        map[string]*vectorRootEntry // key: canonical (filepath.Clean) root
-	// closing tracks in-flight LRU evictions: root → channel closed when the
-	// evicted manager's Shutdown has RETURNED. ManagerForRoot waits (bounded)
-	// on it before building a fresh manager, so single-flight-per-root holds
-	// across the eviction window — a reopen during the drain would otherwise
-	// build a second manager over the same chromem storage.
+	roots        map[string]*vectorRootEntry // key: canonicalRoot(root) — pathutil.CanonicalPath (cleaned, symlink-resolved, on-disk letter case)
+	// closing tracks in-flight LRU evictions: canonical root (the same
+	// canonicalRoot key as roots) → channel closed when the evicted manager's
+	// Shutdown has RETURNED. ManagerForRoot waits (bounded) on it before
+	// building a fresh manager, so single-flight-per-root holds across the
+	// eviction window — a reopen during the drain would otherwise build a
+	// second manager over the same chromem storage.
 	closing map[string]chan struct{}
 	// evictWait overrides vectorRootsEvictWait when positive. Tests only:
 	// the production bound sits above the manager's own grace periods and can
@@ -99,6 +120,18 @@ type VectorRoots struct {
 	evictWait       time.Duration
 	focus           string // canonical focus root; "" = none yet
 	focusGeneration uint64 // under mu; identifies the focused status source (specs/domains/frontend/loading-states.md)
+
+	// focusBuildTimer is THE deferred focus build — one per process (ADR-164
+	// follow-up): armed by ApplyFocus when the focus root changes (a same-root
+	// re-apply keeps the running timer — re-arming on every apply would
+	// postpone the build for as long as the user keeps re-applying the same
+	// focus) and re-armed by a fire that found the corpus-build slot busy,
+	// stopped by a cleared focus, Disable and ShutdownAll. Guarded by mu; nil
+	// while unarmed.
+	focusBuildTimer *time.Timer
+	// focusBuildDelay overrides vectorFocusBuildDelay when positive. Tests
+	// only: the production pause is a UX constant, not a correctness bound.
+	focusBuildDelay time.Duration
 
 	// factory builds a fresh manager wired to the process-global embedder; nil
 	// until the desktop background ONNX init succeeds. Once ready is closed
@@ -188,6 +221,11 @@ func (vr *VectorRoots) SetFactory(factory func() (*vectorindex.Manager, error), 
 	// registry is back on, so a previous Disable() no longer applies.
 	vr.disabled = false
 	vr.focusGeneration++
+	// The focus that was selected while nothing could be built (the startup
+	// race, or a focus parked through a disable) gets its deferred build now:
+	// the generation bump above retired any timer armed before the factory
+	// landed, so this is the one re-arm that keeps the promise.
+	vr.armFocusBuildLocked()
 	vr.unlockStatusTransition(true)
 }
 
@@ -223,25 +261,34 @@ func (vr *VectorRoots) readySettledLocked() bool {
 	}
 }
 
-// canonicalRoot normalizes a workspace root into the registry key. Clean keeps
-// trailing separators and dot segments from forking the map, and a
-// best-effort symlink resolution folds an aliased spelling of an EXISTING
-// root onto its physical form: a project opened through a symlinked (or
-// moved-behind-an-alias) parent must land on the same key as its real path —
-// otherwise the registry builds a second manager over the same storage and
-// the project lookup misses, surfacing as the "Index unavailable" state.
-// A root that does not exist yet keeps its lexical form (EvalSymlinks cannot
-// resolve it), which is exactly the pre-existing behavior the watcher and
-// pre-provision probes rely on.
+// canonicalRoot normalizes a workspace root into the registry key:
+// pathutil.CanonicalPath — lexically cleaned, symlink-resolved, and
+// re-spelled in the on-disk letter case. Each half closes one aliasing
+// family that would otherwise fork the registry:
+//
+//   - symlinks: a project opened through a symlinked (or
+//     moved-behind-an-alias) parent must land on the same key as its real
+//     path — otherwise the registry builds a second manager over the same
+//     storage and the project lookup misses, surfacing as the "Index
+//     unavailable" state.
+//   - letter case: on a case-insensitive filesystem (APFS, NTFS)
+//     EvalSymlinks preserves the caller's spelling, so a project row the
+//     user registered as "…/Flawgate" and the "…/flawgate" git reports
+//     (worktree listings, .git pointers) are the same directory spelled two
+//     ways. Without the re-spelling the two fork separate keys and the
+//     focus handed over by the Git panel's own listing fails the project
+//     lookup with "not a registered project checkout".
+//
+// A root that does not exist yet keeps its lexical tail (no on-disk case to
+// recover), which is exactly the pre-existing behavior the watcher and
+// pre-provision probes rely on. On a case-sensitive filesystem the
+// re-spelling is a no-op and the result is the symlink-resolved form as
+// before.
 func canonicalRoot(root string) string {
 	if root == "" {
 		return ""
 	}
-	clean := filepath.Clean(root)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return clean
+	return pathutil.CanonicalPath(root)
 }
 
 // ---------------------------------------------------------------------------
@@ -373,9 +420,19 @@ func (f *FrontendAPI) resolveRootPlan(ctx context.Context, root string) (project
 //
 // BOTH sides are compared in their resolved form (canonicalRoot), so a
 // project row spelling its checkout through a symlinked or aliased parent
-// still matches the physical root the app was handed, and its managed
-// worktrees stay recognizable (config.ManagedWorktreeNameFromPath receives
-// the resolved checkout and the resolved tree).
+// still matches the physical root the app was handed, its managed worktrees
+// stay recognizable (config.ManagedWorktreeNameFromPath receives the
+// resolved checkout and the resolved tree), and a row the user registered
+// as "…/Flawgate" matches the "…/flawgate" the Git panel's own listing
+// hands over on a case-insensitive filesystem — canonicalRoot re-spells
+// every existing component in its on-disk case, so the two spellings land
+// on one form. There is NO letter-case fold on top of that: a root whose
+// canonical form could not be derived (a vanished checkout, an unreadable
+// ancestor) has no on-disk case to recover and must NOT match a row by
+// spelling alone — fail-closed — and folding here would mean probing the
+// filesystem's case-sensitivity per routing decision (DetectCaseInsensitive
+// creates a file; resolveRootPlan runs from ManagerForRoot, ApplyFocus,
+// Release and the prune path).
 //
 // Several records can claim one root (a legacy alias row beside the
 // canonical one, or a duplicate registration). The pick is deterministic and
@@ -477,22 +534,31 @@ func projectActivityTime(raw string) time.Time {
 // VectorRoots.closing for the eviction window); the heavy init runs
 // asynchronously inside the manager.
 func (vr *VectorRoots) ManagerForRoot(ctx context.Context, root string) (*vectorindex.Manager, error) {
+	mgr, _, err := vr.managerForRoot(ctx, root)
+	return mgr, err
+}
+
+// managerForRoot is ManagerForRoot's implementation, also reporting whether it
+// CREATED the manager (false for an existing entry, including one a concurrent
+// caller created). The deferred focus build uses the flag to abandon a manager
+// it created for a root the focus has already left (ADR-164 D4).
+func (vr *VectorRoots) managerForRoot(ctx context.Context, root string) (*vectorindex.Manager, bool, error) {
 	root = canonicalRoot(root)
 	if root == "" {
-		return nil, errVectorNoTarget
+		return nil, false, errVectorNoTarget
 	}
 
 	vr.mu.Lock()
 	defer vr.mu.Unlock()
 	if vr.shutdown {
-		return nil, errVectorShuttingDown
+		return nil, false, errVectorShuttingDown
 	}
 	if vr.disabled {
-		return nil, errVectorDisabled
+		return nil, false, errVectorDisabled
 	}
 	if e, ok := vr.roots[root]; ok {
 		e.lastUsed = time.Now()
-		return e.mgr, nil
+		return e.mgr, false, nil
 	}
 	if ch, evicting := vr.closing[root]; evicting {
 		// An eviction of this root is still draining over the very storage a
@@ -503,49 +569,49 @@ func (vr *VectorRoots) ManagerForRoot(ctx context.Context, root string) (*vector
 		case <-ch:
 		case <-time.After(vr.evictWaitDuration()):
 			vr.mu.Lock()
-			return nil, fmt.Errorf("%w: %s", errVectorRestarting, root)
+			return nil, false, fmt.Errorf("%w: %s", errVectorRestarting, root)
 		}
 		vr.mu.Lock()
 		// Re-validate after reacquiring the lock: the wait may have raced a
 		// concurrent creator, a fresh eviction, or ShutdownAll.
 		if vr.shutdown {
-			return nil, errVectorShuttingDown
+			return nil, false, errVectorShuttingDown
 		}
 		if vr.disabled {
-			return nil, errVectorDisabled
+			return nil, false, errVectorDisabled
 		}
 		if e, ok := vr.roots[root]; ok {
 			e.lastUsed = time.Now()
-			return e.mgr, nil
+			return e.mgr, false, nil
 		}
 		if _, evicting = vr.closing[root]; evicting {
-			return nil, fmt.Errorf("%w: %s", errVectorRestarting, root)
+			return nil, false, fmt.Errorf("%w: %s", errVectorRestarting, root)
 		}
 	}
 	if vr.factory == nil {
 		if vr.readySettledLocked() {
-			return nil, errVectorUnavailable
+			return nil, false, errVectorUnavailable
 		}
-		return nil, errVectorStillLoading
+		return nil, false, errVectorStillLoading
 	}
 
 	projectID, storagePath, cachePath, err := vr.f.resolveRootPlan(ctx, root)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	mgr, err := vr.factory()
 	if err != nil {
-		return nil, fmt.Errorf("building vector index manager for %s: %w", root, err)
+		return nil, false, fmt.Errorf("building vector index manager for %s: %w", root, err)
 	}
 	err = mgr.SwitchProject(projectID, root, storagePath, vr.rootCallbacks(root, mgr), cachePath)
 	if err != nil {
 		mgr.Shutdown()
-		return nil, fmt.Errorf("initializing vector index for %s: %w", root, err)
+		return nil, false, fmt.Errorf("initializing vector index for %s: %w", root, err)
 	}
 	vr.roots[root] = &vectorRootEntry{mgr: mgr, projectID: projectID, lastUsed: time.Now()}
 	vr.evictLocked()
-	return mgr, nil
+	return mgr, true, nil
 }
 
 // evictWaitDuration is the bounded wait ManagerForRoot applies to an in-flight
@@ -557,36 +623,85 @@ func (vr *VectorRoots) evictWaitDuration() time.Duration {
 	return vectorRootsEvictWait
 }
 
-// evictLocked enforces vectorRootsCapacity: shut down the least-recently-used
-// non-focus managers beyond the cap. Shutdown is dispatched to a goroutine so
-// a search path never pays the drain; the goroutine's exit is that bounded
+// vectorEvictionCandidate is one non-focus manager the LRU may evict, with
+// the facts the victim choice needs: its LRU stamp and whether it has an
+// indexing pass in flight (Manager.Indexing).
+type vectorEvictionCandidate struct {
+	root     string
+	mgr      *vectorindex.Manager
+	used     time.Time
+	indexing bool
+}
+
+// popLRUVictim removes and returns the least-recently-used IDLE candidate
+// from candidates (ADR-164: an indexing manager is spared while an idle one
+// can go — the eviction's Shutdown would cancel its pass). When no idle
+// candidate remains it falls back to the least-recently-used candidate of
+// any kind and reports fellBack — the capacity bound still holds. ok is
+// false only for an empty slice.
+func popLRUVictim(candidates []vectorEvictionCandidate) (v vectorEvictionCandidate, rest []vectorEvictionCandidate, fellBack, ok bool) {
+	oldest := func(idleOnly bool) int {
+		idx := -1
+		for i, c := range candidates {
+			if idleOnly && c.indexing {
+				continue
+			}
+			if idx < 0 || c.used.Before(candidates[idx].used) {
+				idx = i
+			}
+		}
+		return idx
+	}
+	idx := oldest(true)
+	if idx < 0 {
+		fellBack = true
+		idx = oldest(false)
+	}
+	if idx < 0 {
+		return vectorEvictionCandidate{}, candidates, false, false
+	}
+	v = candidates[idx]
+	candidates = append(candidates[:idx], candidates[idx+1:]...)
+	return v, candidates, fellBack, true
+}
+
+// evictLocked enforces vectorRootsCapacity: shut down managers beyond the
+// cap, preferring IDLE ones (ADR-164) — the eviction's Shutdown cancels the
+// context an indexing pass runs under, discarding a corpus build or a pass
+// in progress, so an indexing manager is spared while any idle non-focus
+// manager exists. The focus root is pinned either way. Within the chosen
+// class the least-recently-used goes first; when every non-focus manager is
+// indexing the cap still holds — the oldest is evicted anyway, with an Info
+// line naming the fallback. Shutdown is dispatched to a goroutine so a
+// search path never pays the drain; the goroutine's exit is that bounded
 // Shutdown returning.
 func (vr *VectorRoots) evictLocked() {
 	overflow := len(vr.roots) - vectorRootsCapacity
 	if overflow <= 0 {
 		return
 	}
-	type victim struct {
-		root string
-		mgr  *vectorindex.Manager
-		used time.Time
-	}
-	candidates := make([]victim, 0, len(vr.roots))
+	candidates := make([]vectorEvictionCandidate, 0, len(vr.roots))
 	for root, e := range vr.roots {
 		if root == vr.focus {
 			continue
 		}
-		candidates = append(candidates, victim{root: root, mgr: e.mgr, used: e.lastUsed})
+		candidates = append(candidates, vectorEvictionCandidate{
+			root:     root,
+			mgr:      e.mgr,
+			used:     e.lastUsed,
+			indexing: e.mgr != nil && e.mgr.Indexing(),
+		})
 	}
-	for ; overflow > 0 && len(candidates) > 0; overflow-- {
-		oldest := 0
-		for i := range candidates {
-			if candidates[i].used.Before(candidates[oldest].used) {
-				oldest = i
-			}
+	for ; overflow > 0; overflow-- {
+		v, rest, fellBack, ok := popLRUVictim(candidates)
+		if !ok {
+			return
 		}
-		v := candidates[oldest]
-		candidates = append(candidates[:oldest], candidates[oldest+1:]...)
+		candidates = rest
+		if fellBack {
+			vr.f.log().Info("vector roots: every non-focus manager is indexing; evicting the least-recently-used one anyway",
+				"root", v.root, "capacity", vectorRootsCapacity)
+		}
 		delete(vr.roots, v.root)
 		// Park the root in the closing set until Shutdown has returned — see
 		// VectorRoots.closing for why "gone from the map" and "safe to
@@ -611,12 +726,12 @@ func (vr *VectorRoots) evictLocked() {
 
 // carryStatusReason reports whether a progress push must carry the manager's
 // recorded cause pair: every unavailable report explains itself (the
-// long-standing rule), and — ADR-122 — so does every push emitted while the
+// long-standing rule), and — ADR-124 — so does every push emitted while the
 // incremental circuit breaker's suspended verdict stands. A failing
 // branch-switch pass over a live collection ends in a terminal ready report
 // (the indexer's ready-vs-unavailable contract), and without the pair that
 // push would repaint the silent suspension as a bare, healthy ready in the
-// UI's event stream — exactly the surface ADR-122's wrapProgress gate
+// UI's event stream — exactly the surface ADR-124's wrapProgress gate
 // prevents on the stored status; this is its stream counterpart.
 func carryStatusReason(state vectorindex.IndexState, kind string) bool {
 	return state == vectorindex.IndexStateUnavailable ||
@@ -690,7 +805,7 @@ func (vr *VectorRoots) rootCallbacks(root string, mgr *vectorindex.Manager) vect
 					CurrentFile:  file,
 				}
 				// reasonOf is read for every push (not just unavailable ones): the
-				// carry decision needs the stored kind — the ADR-122 suspension
+				// carry decision needs the stored kind — the ADR-124 suspension
 				// rides even a terminal ready report, so the UI's event stream
 				// can never repaint the silent suspension as a bare, healthy
 				// ready.
@@ -730,28 +845,233 @@ func (vr *VectorRoots) rootCallbacks(root string, mgr *vectorindex.Manager) vect
 	}
 }
 
-// ApplyFocus moves the Git-panel focus root, ensures a manager exists for it,
-// and emits its current status snapshot so the UI stream re-syncs. The
+// ApplyFocus moves the Git-panel focus root — the STATUS source the
+// user-facing RPCs follow — and arms the deferred build. The root's manager
+// is NOT created here (ADR-164 follow-up, on-demand indexing): a burst of
+// project switches builds nothing, and the index comes from the next routed
+// request (semantic_search, RAG hints, the UI search — every one of them
+// goes through ManagerForRoot) or from the focus build that fires after
+// vectorFocusBuildDelay of the root staying focused. The timer is armed
+// under the same lock as the focus move, so the latest focus always owns the
+// one timer; a same-root re-apply keeps the running timer instead of
+// postponing the build. The fire path re-checks the generation under the
+// lock and re-asserts the focus after the manager is built, abandoning (and
+// shutting down) a manager built for a root the focus already left. The
 // outgoing focus manager stays running: a background session keeps searching
 // its own tree.
+//
+// ctx is kept for the callers' signature symmetry with the Git-panel focus
+// RPC; nothing here waits on it — the heavy work belongs to the fire path
+// (the application context) or to the routed request (the caller's own).
 func (vr *VectorRoots) ApplyFocus(ctx context.Context, root string) error {
+	_ = ctx
 	root = canonicalRoot(root)
 	if root == "" {
 		return errVectorNoTarget
 	}
-	return vr.refreshFocusStatus(ctx, root, vr.changeStatusFocus(root))
+	vr.statusEmitMu.Lock()
+	vr.mu.Lock()
+	changed := vr.setFocusLocked(root)
+	if changed || vr.focusBuildTimer == nil {
+		vr.armFocusBuildLocked()
+	}
+	vr.unlockStatusTransition(changed)
+	return nil
 }
 
+// armFocusBuildLocked (re)arms the one deferred focus build for the CURRENT
+// focus and generation, replacing any timer a previous focus left behind.
+// Caller holds vr.mu. Nothing is armed without a focus, or while the
+// registry is disabled or shutting down — Disable stops the timer and
+// SetFactory re-arms when a factory lands. A settled-dead embedder
+// (factory nil and ready closed) also arms nothing: the init failure is
+// already reported and a fire could only Warn about the same state.
+func (vr *VectorRoots) armFocusBuildLocked() {
+	vr.stopFocusBuildLocked()
+	if vr.focus == "" || vr.shutdown || vr.disabled {
+		return
+	}
+	if vr.factory == nil && vr.readySettledLocked() {
+		return
+	}
+	generation := vr.focusGeneration
+	delay := vr.focusBuildDelayDuration()
+	vr.focusBuildTimer = time.AfterFunc(delay, func() { vr.focusBuildFired(generation) })
+}
+
+// stopFocusBuildLocked disarms the deferred focus build. Caller holds vr.mu.
+func (vr *VectorRoots) stopFocusBuildLocked() {
+	if vr.focusBuildTimer != nil {
+		vr.focusBuildTimer.Stop()
+		vr.focusBuildTimer = nil
+	}
+}
+
+// focusBuildDelayDuration is the test override when set, the production
+// pause otherwise.
+func (vr *VectorRoots) focusBuildDelayDuration() time.Duration {
+	if vr.focusBuildDelay > 0 {
+		return vr.focusBuildDelay
+	}
+	return vectorFocusBuildDelay
+}
+
+// focusBuildFired is the deferred build's fire path. It re-validates under
+// mu: the generation identifies the focus the timer was armed for, so a fire
+// that raced a focus move, a cleared focus, Disable or ShutdownAll builds
+// nothing (one Debug line names the reason). A factory that has not landed
+// yet also builds nothing — SetFactory re-arms when it lands. The build then
+// declines while the process corpus-build slot is busy (another root's cold
+// build is in flight; a background build queued behind it would hold the
+// inference thread longer for a root the user may have left again) and
+// re-arms instead, so the root is built on the next quiet pause. Otherwise
+// the build is the ordinary ManagerForRoot path — single-flight per root,
+// the manager's own attach takes the slot — followed by the focus status
+// snapshot so the UI stream paints the pass it starts.
+func (vr *VectorRoots) focusBuildFired(generation uint64) {
+	vr.mu.Lock()
+	// Only the CURRENT arm's fire owns the handle: a stale fire (a timer
+	// that could not be stopped in time) must not drop the handle of the
+	// timer a newer focus armed, or that timer could never be stopped.
+	if vr.focusGeneration == generation {
+		vr.focusBuildTimer = nil
+	}
+	reason := ""
+	switch {
+	case vr.shutdown:
+		reason = "shutdown"
+	case vr.disabled:
+		reason = "disabled"
+	case vr.focus == "":
+		reason = "unfocused"
+	case vr.focusGeneration != generation:
+		reason = "stale-focus"
+	case vr.factory == nil && vr.readySettledLocked():
+		reason = "embedder unavailable"
+	case vr.factory == nil && !vr.readySettledLocked():
+		reason = "factory not ready"
+	}
+	if reason != "" {
+		root := vr.focus
+		vr.mu.Unlock()
+		vr.f.log().Debug("vector roots: deferred focus build skipped", "root", root, "reason", reason)
+		return
+	}
+	root := vr.focus
+	busy := vr.corpus.BuildSlotBusy()
+	if busy {
+		// Re-arm under the same lock the validation used, so a focus move
+		// landing between the probe and here still owns the timer.
+		vr.armFocusBuildLocked()
+	}
+	vr.mu.Unlock()
+	if busy {
+		vr.f.log().Debug("vector roots: deferred focus build deferred again — the corpus build slot is busy", "root", root)
+		return
+	}
+	if err := vr.refreshFocusStatus(vr.f.ctx(), root, generation); err != nil {
+		vr.f.log().Debug("vector roots: deferred focus build did not start", "root", root, "error", err)
+	}
+}
+
+// vectorWindowError reports whether a manager lookup failure is one of the
+// registry's self-resolving windows (the embedder still loading, an eviction
+// drain, a shutdown in progress) rather than a failure worth a Warn.
+func vectorWindowError(err error) bool {
+	return errors.Is(err, errVectorStillLoading) || errors.Is(err, errVectorRestarting) || errors.Is(err, errVectorShuttingDown)
+}
+
+// refreshFocusStatus builds (if needed) the manager for root and publishes the
+// focus status snapshot. When it CREATED the manager, it re-asserts the focus
+// afterwards: a focus move landing between the caller's validation and the
+// build must not leave a cold corpus build (and an LRU slot) on a root the
+// user has already left — the just-created manager is removed and shut down.
 func (vr *VectorRoots) refreshFocusStatus(ctx context.Context, root string, generation uint64) error {
-	mgr, err := vr.ManagerForRoot(ctx, root)
+	mgr, created, err := vr.managerForRoot(ctx, root)
 	if err != nil {
-		vr.f.log().Warn("vector roots: focus manager unavailable", "root", root, "error", err)
+		if vectorWindowError(err) {
+			vr.f.log().Debug("vector roots: focus manager not ready yet", "root", root, "error", err)
+		} else {
+			vr.f.log().Warn("vector roots: focus manager unavailable", "root", root, "error", err)
+		}
 		vr.emitStatusForVisit(root, generation, nil, vr.f.vectorIndexStatusFromRegistryError(err), nil)
 		return err
+	}
+	if created {
+		vr.mu.Lock()
+		moved := vr.focus != root || vr.focusGeneration != generation
+		var orphan *vectorindex.Manager
+		if moved {
+			if e := vr.roots[root]; e != nil && e.mgr == mgr {
+				delete(vr.roots, root)
+				orphan = mgr
+			}
+		}
+		vr.mu.Unlock()
+		if moved {
+			if orphan != nil {
+				orphan.Shutdown()
+			}
+			vr.f.log().Debug("vector roots: focus moved during the build; abandoning the root", "root", root)
+			return nil
+		}
 	}
 	st := vr.f.vectorIndexStatusFromManager(mgr)
 	vr.emitStatusForVisit(root, generation, mgr, st, mgr.Service().SearchStatus)
 	return nil
+}
+
+// StatusManager is the LOOKUP-ONLY manager read behind GetVectorIndexStatus:
+// the live manager for root when one exists, otherwise the registry's verdict
+// WITHOUT building — errVectorIdle when the root is routable and merely not
+// built yet, or the routing/registry error (a foreign root, a disabled or
+// shutting-down registry, an embedder still loading or settled dead, an
+// eviction drain). The status RPC must never be the thing that builds an
+// index: it rides every focus move and every push, so building here would
+// recreate the switch-builds-immediately behavior one RPC later and defeat
+// the deferred build entirely (ADR-164 follow-up). A hit refreshes the
+// entry's LRU recency like any other routed read.
+func (vr *VectorRoots) StatusManager(ctx context.Context, root string) (*vectorindex.Manager, error) {
+	root = canonicalRoot(root)
+	if root == "" {
+		return nil, errVectorNoTarget
+	}
+	vr.mu.Lock()
+	if vr.shutdown {
+		vr.mu.Unlock()
+		return nil, errVectorShuttingDown
+	}
+	if vr.disabled {
+		vr.mu.Unlock()
+		return nil, errVectorDisabled
+	}
+	if e, ok := vr.roots[root]; ok {
+		e.lastUsed = time.Now()
+		mgr := e.mgr
+		vr.mu.Unlock()
+		return mgr, nil
+	}
+	if _, evicting := vr.closing[root]; evicting {
+		vr.mu.Unlock()
+		return nil, fmt.Errorf("%w: %s", errVectorRestarting, root)
+	}
+	if vr.factory == nil {
+		settled := vr.readySettledLocked()
+		vr.mu.Unlock()
+		if settled {
+			return nil, errVectorUnavailable
+		}
+		return nil, errVectorStillLoading
+	}
+	vr.mu.Unlock()
+	// Routability without a build: a foreign root can never be built by any
+	// later request either, so it reports its cause NOW — an "idle" would
+	// promise a build no request can deliver. The one store read runs only
+	// on the not-built-yet path, never while a manager is live.
+	if _, _, _, err := vr.f.resolveRootPlan(ctx, root); err != nil {
+		return nil, err
+	}
+	return nil, errVectorIdle
 }
 
 // LeaveFocus clears the focus (No Project / CHAT mode: nothing is visible to
@@ -776,6 +1096,12 @@ func (vr *VectorRoots) setFocusLocked(root string) bool {
 	}
 	vr.focus = root
 	vr.focusGeneration++
+	// No focus, nothing to build later: a cleared focus (No Project, a
+	// released focus root) disarms the deferred build; a focus move to
+	// another root re-arms for the new one under this same lock.
+	if root == "" {
+		vr.stopFocusBuildLocked()
+	}
 	return true
 }
 
@@ -842,32 +1168,119 @@ func (vr *VectorRoots) liveRootsForTest() int {
 	return len(vr.roots)
 }
 
-// ManagerForCleanup returns a manager usable for persisted-storage cleanup
-// (DeleteProjectData is a plain fs operation, so ANY manager can run it): the
-// focus manager when live, any live manager otherwise, or a THROWAWAY one the
-// caller must Shutdown (disposable=true). Nil when nothing is available.
+// VectorRootsDiagnostics is a read-only snapshot of the per-root registry for
+// the app-level diagnostics bundle (specs/domains/diagnostics.md): the focus
+// root, the factory/disable/shutdown flags, every live manager with its
+// status, and the roots whose evicted manager is still draining. Nothing
+// here is a live handle — the snapshot is safe to marshal into a file.
+type VectorRootsDiagnostics struct {
+	Focus        string                  `json:"focus"`
+	FactoryReady bool                    `json:"factory_ready"`
+	Disabled     bool                    `json:"disabled"`
+	Shutdown     bool                    `json:"shutdown"`
+	Capacity     int                     `json:"capacity"`
+	Live         []VectorRootDiagnostics `json:"live"`
+	Closing      []string                `json:"closing"`
+	// Error records a bounded registry snapshot that did not settle in time
+	// (a vectorRootsMu hang): the section renders with empty collections.
+	Error string `json:"error,omitempty"`
+}
+
+// VectorRootDiagnostics is one live per-root manager's record.
+type VectorRootDiagnostics struct {
+	Root      string            `json:"root"`
+	ProjectID string            `json:"project_id"`
+	Focus     bool              `json:"focus"`
+	LastUsed  time.Time         `json:"last_used"`
+	Indexing  bool              `json:"indexing"`
+	Status    VectorIndexStatus `json:"status"`
+}
+
+// Diagnostics snapshots the registry. The bookkeeping is copied under mu;
+// each live manager's status is read AFTERWARDS, outside the registry lock —
+// a status read takes the manager's own locks, which must never be taken
+// under the registry's. A nil registry (never constructed) reports an empty,
+// non-nil snapshot.
+func (vr *VectorRoots) Diagnostics() VectorRootsDiagnostics {
+	if vr == nil {
+		return VectorRootsDiagnostics{Live: []VectorRootDiagnostics{}, Closing: []string{}}
+	}
+	type liveEntry struct {
+		rec VectorRootDiagnostics
+		mgr *vectorindex.Manager
+	}
+	vr.mu.Lock()
+	entries := make([]liveEntry, 0, len(vr.roots))
+	for root, e := range vr.roots {
+		entries = append(entries, liveEntry{rec: VectorRootDiagnostics{
+			Root:      root,
+			ProjectID: e.projectID,
+			Focus:     root == vr.focus,
+			LastUsed:  e.lastUsed,
+		}, mgr: e.mgr})
+	}
+	out := VectorRootsDiagnostics{
+		Focus:        vr.focus,
+		FactoryReady: vr.factory != nil || vr.readySettledLocked(),
+		Disabled:     vr.disabled,
+		Shutdown:     vr.shutdown,
+		Capacity:     vectorRootsCapacity,
+		Live:         make([]VectorRootDiagnostics, 0, len(entries)),
+		Closing:      make([]string, 0, len(vr.closing)),
+	}
+	for root := range vr.closing {
+		out.Closing = append(out.Closing, root)
+	}
+	vr.mu.Unlock()
+
+	slices.SortFunc(entries, func(a, b liveEntry) int { return cmp.Compare(a.rec.Root, b.rec.Root) })
+	slices.Sort(out.Closing)
+	for _, e := range entries {
+		rec := e.rec
+		// Indexing is the pass-counter flag the idle-first LRU reads
+		// (Manager.Indexing, lock-free), never a derivation from the wire
+		// status state (ADR-164 rejects that: the status is a UI projection
+		// with gaps and can hold a stale busy state).
+		rec.Indexing = e.mgr.Indexing()
+		if vr.f != nil {
+			st := vr.f.vectorIndexStatusFromManager(e.mgr)
+			vr.f.applyEmbedderInfo(&st)
+			rec.Status = st
+		} else {
+			// A literally constructed registry (tests): the manager's own
+			// status, without the backend's wire enrichment.
+			st := e.mgr.GetIndexStatus()
+			rec.Status = VectorIndexStatus{State: string(st.State), Phase: string(st.Phase), Branch: st.Branch}
+		}
+		out.Live = append(out.Live, rec)
+	}
+	return out
+}
+
+// ManagerForCleanup returns a LIVE manager usable for persisted-storage
+// cleanup (DeleteProjectData and the branch prunes are path-keyed operations
+// any manager can run): the focus manager when live, any live manager
+// otherwise, nil when nothing is live. It never builds a throwaway any more
+// (ADR-164 follow-up): under on-demand indexing a project switch leaves no
+// live manager, so a throwaway per cleanup would recreate the
+// switch-creates-a-manager behavior the decision removed — and a throwaway
+// has no live state over the storage root anyway (nothing was switched into
+// it): the callers route through a registry-only maintenance Service on an
+// enabled registry, while only the disabled registry uses the manager-free FS
+// forms. disposable is therefore always false; it stays in the signature for
+// the callers' shape.
 func (vr *VectorRoots) ManagerForCleanup() (mgr *vectorindex.Manager, disposable bool) {
 	vr.mu.Lock()
-	var live *vectorindex.Manager
+	defer vr.mu.Unlock()
+	if e, ok := vr.roots[vr.focus]; ok && e.mgr != nil {
+		return e.mgr, false
+	}
 	for _, e := range vr.roots {
-		live = e.mgr
-		break
+		if e.mgr != nil {
+			return e.mgr, false
+		}
 	}
-	factory := vr.factory
-	settled := vr.readySettledLocked()
-	vr.mu.Unlock()
-	if live != nil {
-		return live, false
-	}
-	if factory == nil || !settled {
-		return nil, false
-	}
-	m, err := factory()
-	if err != nil {
-		vr.f.log().Debug("vector roots: cleanup manager build failed", "error", err)
-		return nil, false
-	}
-	return m, true
+	return nil, false
 }
 
 // ManagerForContext is the agent-side routing primitive: it resolves the
@@ -910,7 +1323,10 @@ func (vr *VectorRoots) Release(root string) *vectorindex.Manager {
 	vr.mu.Lock()
 	e, ok := vr.roots[root]
 	delete(vr.roots, root)
-	changed := ok && vr.focus == root && vr.setFocusLocked("")
+	// Clear the focus on the root match regardless of a live entry: under
+	// on-demand focus the focused root has no manager, and a released tree
+	// must not stay the status source.
+	changed := vr.focus == root && vr.setFocusLocked("")
 	var closed chan struct{}
 	if ok {
 		// Park the root in the closing set around the Shutdown drain,
@@ -942,6 +1358,21 @@ func (vr *VectorRoots) Release(root string) *vectorindex.Manager {
 // ReleaseProject shuts down and forgets every manager belonging to projectID,
 // returning them for the caller's data cleanup.
 func (vr *VectorRoots) ReleaseProject(projectID string) []*vectorindex.Manager {
+	// The focus root may name a root of this project with no live manager
+	// entry (on-demand focus); resolve its project up front so the release can
+	// still clear it instead of leaving the focus dangling on a deleted tree.
+	focusRoot := ""
+	focusProjectID := ""
+	if vr.f != nil {
+		if r := vr.FocusRoot(); r != "" {
+			focusRoot = r
+			ctx, cancel := context.WithTimeout(vr.f.ctx(), sessionStoreOpTimeout)
+			if pid, _, _, err := vr.f.resolveRootPlan(ctx, r); err == nil {
+				focusProjectID = pid
+			}
+			cancel()
+		}
+	}
 	vr.statusEmitMu.Lock()
 	vr.mu.Lock()
 	var released []*vectorindex.Manager
@@ -970,6 +1401,11 @@ func (vr *VectorRoots) ReleaseProject(projectID string) []*vectorindex.Manager {
 		}
 		vr.closing[root] = closed
 		closing = append(closing, closingEntry{root: root, closed: closed})
+	}
+	if vr.focus != "" && vr.focus == focusRoot && focusProjectID == projectID {
+		if vr.setFocusLocked("") {
+			changed = true
+		}
 	}
 	vr.unlockStatusTransition(changed)
 	for i, mgr := range released {
@@ -1000,6 +1436,7 @@ func (vr *VectorRoots) ShutdownAll() {
 		return
 	}
 	vr.shutdown = true
+	vr.stopFocusBuildLocked()
 	managers := make([]*vectorindex.Manager, 0, len(vr.roots))
 	for root, e := range vr.roots {
 		managers = append(managers, e.mgr)
@@ -1053,6 +1490,7 @@ func (vr *VectorRoots) Disable() {
 	}
 	vr.disabled = true
 	vr.focusGeneration++
+	vr.stopFocusBuildLocked()
 	managers := make([]*vectorindex.Manager, 0, len(vr.roots))
 	for root, e := range vr.roots {
 		managers = append(managers, e.mgr)
@@ -1092,13 +1530,17 @@ func (vr *VectorRoots) Disabled() bool {
 // ReloadPolicy applies an indexing-policy change (exclude_patterns /
 // index_submodules / respect_gitignore / respect_aiignore) while indexing
 // stays enabled: every live manager is released — each one baked the
-// previous policy into its Indexer at SwitchProject — and the focus root's
-// manager is rebuilt immediately so the next (incremental) pass applies the
-// new policy and evicts files the new exclude set covers. Non-focus roots
-// pick the policy up when next routed to (their managers are built from the
-// live config by the factory). Roots whose Shutdown is still draining are
-// parked in the closing set exactly like an eviction, so a concurrent search
-// cannot rebuild a second manager over the same chromem storage.
+// previous policy into its Indexer at SwitchProject. When the focus root HAD a
+// live manager it is rebuilt immediately so the next (incremental) pass
+// applies the new policy and evicts files the new exclude set covers; when
+// the focus root was idle (no live manager) nothing is built — the deferred
+// focus build is armed so the policy applies on the next quiet pause, just as
+// the next routed request would build from the live config (ADR-164 D4: a
+// policy save is not an index creator). Non-focus roots pick the policy up
+// when next routed to (their managers are built from the live config by the
+// factory). Roots whose Shutdown is still draining are parked in the closing
+// set exactly like an eviction, so a concurrent search cannot rebuild a
+// second manager over the same chromem storage.
 func (vr *VectorRoots) ReloadPolicy(ctx context.Context) {
 	if vr == nil {
 		return
@@ -1109,7 +1551,8 @@ func (vr *VectorRoots) ReloadPolicy(ctx context.Context) {
 		vr.unlockStatusTransition(false)
 		return
 	}
-	changed := vr.roots[vr.focus] != nil
+	hadFocus := vr.roots[vr.focus] != nil
+	changed := hadFocus
 	if changed {
 		vr.focusGeneration++
 	}
@@ -1144,15 +1587,31 @@ func (vr *VectorRoots) ReloadPolicy(ctx context.Context) {
 	if len(released) > 0 {
 		vr.f.log().Info("vector roots: released live managers for an indexing-policy change", "count", len(released))
 	}
-	// Rebuild the focus root so the UI streams the fresh pass and the new
-	// policy takes effect without waiting for the next routed search. The
-	// factory snapshots the live config, so the rebuilt manager carries the
-	// policy that was just persisted.
-	if focus, generation := vr.statusFocus(); focus != "" {
-		if err := vr.refreshFocusStatus(ctx, focus, generation); err != nil {
-			vr.f.log().Warn("vector roots: focus rebuild after policy change failed", "root", focus, "error", err)
+	// Rebuild the focus root ONLY when it had a live manager: the UI streams
+	// the fresh pass and the new policy takes effect without waiting for the
+	// next routed search. The factory snapshots the live config, so the
+	// rebuilt manager carries the policy that was just persisted.
+	if hadFocus {
+		if focus, generation := vr.statusFocus(); focus != "" {
+			if err := vr.refreshFocusStatus(ctx, focus, generation); err != nil {
+				vr.f.log().Warn("vector roots: focus rebuild after policy change failed", "root", focus, "error", err)
+			}
 		}
+		return
 	}
+	// No manager was live for the focus root: an idle focus stays idle — a
+	// policy save must not create one (ADR-164 D4). Arm the deferred build so
+	// the new policy applies on the next quiet pause, and publish the
+	// generation-only invalidation so the status surface re-reads `idle`.
+	vr.statusEmitMu.Lock()
+	vr.mu.Lock()
+	emit := false
+	if vr.focus != "" {
+		vr.focusGeneration++
+		vr.armFocusBuildLocked()
+		emit = true
+	}
+	vr.unlockStatusTransition(emit)
 }
 
 // worktreeStorageNames lists the per-tree storage roots under a project

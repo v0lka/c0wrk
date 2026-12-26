@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/v0lka/fl1nt/tools/mcp"
@@ -153,6 +156,70 @@ func (b *OrchestratorBuilder) SetMCPWorkDir(path string) {
 // live in orchestrator_mcp.go next to their consumer.
 const mcpModeDisabled = "disabled"
 
+// mcpTransportStdio mirrors fl1nt's stdio transport name; the empty transport
+// resolves to it at dial time.
+const mcpTransportStdio = "stdio"
+
+// isStdioTransport reports whether the entry spawns a local process —
+// transport "stdio", or the empty default. An HTTP entry has no process
+// environment and is never given a PATH.
+func isStdioTransport(transport string) bool {
+	return transport == "" || transport == mcpTransportStdio
+}
+
+// composeStdioPATH prepends extensions to base with the platform PATH
+// separator. No extensions yields "" (the caller then leaves Env untouched);
+// an empty base never leaves a trailing separator, which POSIX reads as the
+// current directory.
+func composeStdioPATH(extensions []string, base string) string {
+	if len(extensions) == 0 {
+		return ""
+	}
+	joined := strings.Join(extensions, string(os.PathListSeparator))
+	if base == "" {
+		return joined
+	}
+	return joined + string(os.PathListSeparator) + base
+}
+
+// stdioPATHKey returns the key of env's PATH variable — the exact "PATH"
+// spelling everywhere, plus case-variant matches on Windows, which matches
+// environment names case-insensitively (`Path` is the process-typical
+// spelling there; on Unix a `Path` variable is NOT the PATH and must never
+// be picked up as one). With several spellings present on Windows the
+// returned one is unspecified. ok=false means no PATH variable is set in
+// env.
+func stdioPATHKey(env map[string]string, goos string) (key string, ok bool) {
+	if goos != "windows" {
+		_, ok := env["PATH"]
+		return "PATH", ok
+	}
+	for k := range env {
+		if strings.EqualFold(k, "PATH") {
+			return k, true
+		}
+	}
+	return "PATH", false
+}
+
+// setStdioPATH writes value as env's PATH variable under key. On Windows —
+// which matches environment names case-insensitively — every other
+// case-variant spelling of key is dropped first: leaving two (`PATH` and the
+// process-typical `Path`) would let exec's case-insensitive environment
+// dedup, which keeps the last occurrence, resolve the child's PATH by Go's
+// random map iteration order. When env carried several spellings to begin
+// with, which one becomes the survivor is unspecified — exactly one does.
+func setStdioPATH(env map[string]string, goos, key, value string) {
+	if goos == "windows" {
+		for k := range env {
+			if k != key && strings.EqualFold(k, key) {
+				delete(env, k)
+			}
+		}
+	}
+	env[key] = value
+}
+
 // mcpServerModesFromConfig projects per-server MCP capability modes into the
 // runtime map; both-empty entries are omitted (absent = auto). Dial rule and
 // canonical values: specs/domains/capabilities.md.
@@ -200,11 +267,40 @@ func configToGatewayConfig(cfg *BuilderConfig) mcp.GatewayConfig {
 		if srv.ChatMode == mcpModeDisabled && srv.CodeMode == mcpModeDisabled {
 			continue
 		}
+		env := srv.Env
+		if len(cfg.MCP.PathExtensions) > 0 && isStdioTransport(srv.Transport) {
+			// Clone so the operator's Env map is never mutated. A per-server
+			// PATH is the base exactly as the operator set it — even an
+			// explicitly empty one, which confines the server to the
+			// extensions alone; only an absent key inherits the process PATH.
+			env = maps.Clone(srv.Env)
+			if env == nil {
+				env = make(map[string]string, 1)
+			}
+			goos := runtime.GOOS
+			pathKey, hasBase := stdioPATHKey(srv.Env, goos)
+			var base string
+			if hasBase {
+				base = srv.Env[pathKey]
+			} else {
+				// os.Getenv matches variable names case-insensitively on
+				// Windows, so this finds the process `Path` there too.
+				base = os.Getenv("PATH")
+				pathKey = "PATH" // canonical spelling for a fresh key
+			}
+			setStdioPATH(env, goos, pathKey, composeStdioPATH(cfg.MCP.PathExtensions, base))
+			// The command is forwarded verbatim: fl1nt's stdio factory
+			// resolves a bare command name against the child's own PATH at
+			// dial time (tools/mcp/stdio_path.go in fl1nt) — the parent's
+			// exec.LookPath never sees the composed PATH, and dial-time
+			// resolution also re-runs on every (re)connect, so it tracks
+			// environment changes a config-time rewrite would have frozen.
+		}
 		entries[name] = mcp.ServerEntry{
 			Transport:   srv.Transport,
 			Command:     srv.Command,
 			Args:        srv.Args,
-			Env:         srv.Env,
+			Env:         env,
 			URL:         srv.URL,
 			Headers:     srv.Headers,
 			WorkDir:     srv.WorkDir,

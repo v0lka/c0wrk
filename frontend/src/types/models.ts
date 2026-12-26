@@ -6,6 +6,10 @@ export interface ProjectInfo {
   readonly workspace_path: string
   readonly is_external: boolean
   readonly is_no_project: boolean
+  /** ADR-169 D1: an archived project is read-only (its sessions refuse
+   *  sends and switches) while every database row survives verbatim — the
+   *  flag flip is the whole unarchive. */
+  readonly archived: boolean
   readonly created_at: string
   readonly last_active_at: string
 }
@@ -390,7 +394,7 @@ export interface VectorIndexStatus {
   current_file?: string
   branch?: string
   /**
-   * The pass phase the status describes. Also `''`: the ADR-122 circuit
+   * The pass phase the status describes. Also `''`: the ADR-124 circuit
    * breaker's trip push (and every pull until a reset) carries the EMPTY
    * phase — a suspension is a pipeline verdict, not a pass report, so no
    * phase applies (specs/contracts/event-catalog.md, `vector_index:status`).
@@ -528,6 +532,26 @@ export interface VectorIndexDiagnosticsDump {
   bytes: number
   /** The goroutine dump hit its 512 KiB cap. */
   truncated: boolean
+}
+
+/**
+ * Result of the app-level "Collect diagnostics" action (DumpDiagnostics):
+ * one on-demand diagnostics bundle the backend wrote to disk — the
+ * all-goroutine stack dump plus a JSON snapshot of the running app (process
+ * and build facts, sessions, projects, MCP servers, the skill/agent catalog,
+ * the per-root vector registry). Available in No Project too.
+ */
+export interface DiagnosticsDump {
+  /** The bundle file the backend wrote (~/.c0wrk/diagnostics/). */
+  path: string
+  /** The bundle size in bytes. */
+  bytes: number
+  /** The goroutine dump hit its 512 KiB cap. */
+  truncated: boolean
+  /** Which writer produced the bundle: "rpc" (this action) or "signal"
+   *  (the SIGUSR1 handler). Typed loosely so a future trigger stays a valid
+   *  response instead of failing the shape guard. */
+  trigger: string
 }
 
 /**
@@ -849,9 +873,8 @@ export interface ConfigSidebarPackResponse {
 }
 
 /** Experimental-features switch (all-or-nothing). Its gated surfaces are the
- *  E2S execution mode, the embedded local model's frontend surfaces and the
- *  Session Statistics block in Settings; Model Profiles is NOT gated by this
- *  switch. */
+ *  E2S execution mode and the Session Statistics block in Settings; Model
+ *  Profiles is NOT gated by this switch. */
 export interface ConfigExperimentalResponse {
   enabled: boolean
 }

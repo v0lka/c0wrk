@@ -272,33 +272,30 @@ func TestStatPath_Directory(t *testing.T) {
 	}
 }
 
-// TestStatPath_TooLargeStillExists is the probe contract's core: a file
-// beyond the viewer's read cap must report Exists=true, so link resolution
-// keeps the document-relative candidate and the viewer surfaces the "file
-// too large" error — instead of the probe mistaking it for missing and
-// silently opening a same-named workspace file.
-func TestStatPath_TooLargeStillExists(t *testing.T) {
+// TestStatPath_UnreadableStillExists is the probe contract's core: a path
+// that exists but ReadFile refuses (a directory is not a regular file) must
+// report Exists=true, so link resolution keeps the document-relative
+// candidate and the viewer surfaces the real error — instead of the probe
+// mistaking it for missing and silently opening a same-named workspace file.
+func TestStatPath_UnreadableStillExists(t *testing.T) {
 	tmpDir := t.TempDir()
 	f := &FrontendAPI{activeProjectPath: tmpDir}
 	f.seedPublished.Store(true)
 
-	bigPath := filepath.Join(tmpDir, "big.bin")
-	if err := os.WriteFile(bigPath, nil, 0o644); err != nil {
-		t.Fatalf("failed to create file: %v", err)
-	}
-	if err := os.Truncate(bigPath, maxViewerFileSize+1); err != nil {
-		t.Fatalf("failed to create oversized file: %v", err)
+	dirPath := filepath.Join(tmpDir, "sub")
+	if err := os.MkdirAll(dirPath, 0o755); err != nil {
+		t.Fatalf("failed to mkdir: %v", err)
 	}
 
-	if _, err := f.ReadFile(bigPath); err == nil || !strings.Contains(err.Error(), "too large") {
-		t.Fatalf("precondition: ReadFile must refuse the oversized file, got %v", err)
+	if _, err := f.ReadFile(dirPath); err == nil {
+		t.Fatal("precondition: ReadFile must refuse a directory")
 	}
-	stat, err := f.StatPath(bigPath)
+	stat, err := f.StatPath(dirPath)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !stat.Exists {
-		t.Error("expected Exists=true for an oversized (but present) file")
+		t.Error("expected Exists=true for a present-but-unreadable path")
 	}
 }
 
@@ -471,15 +468,23 @@ func TestReadFileAsDataURL_Contained(t *testing.T) {
 	}
 }
 
-func TestReadFileAsDataURL_TooLarge(t *testing.T) {
+// TestReadFileAsDataURL_NoSizeCap pins the removal of the byte cap: the
+// helper takes no limit argument and encodes the full file.
+func TestReadFileAsDataURL_NoSizeCap(t *testing.T) {
 	tmpDir := t.TempDir()
-	p := filepath.Join(tmpDir, "big.bin")
-	if err := os.WriteFile(p, make([]byte, 16), 0o644); err != nil {
+	p := filepath.Join(tmpDir, "payload.bin")
+	payload := make([]byte, 16)
+	if err := os.WriteFile(p, payload, 0o644); err != nil {
 		t.Fatalf("failed to write file: %v", err)
 	}
 
-	if _, err := readFileAsDataURL(p, "application/octet-stream", 8); err == nil {
-		t.Fatal("expected size-guard error for oversized file")
+	got, err := readFileAsDataURL(p, "application/octet-stream")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(payload)
+	if got != want {
+		t.Errorf("expected %q, got %q", want, got)
 	}
 }
 
@@ -625,49 +630,36 @@ func TestReadDocumentAsDataURL_LineAnchorStripped(t *testing.T) {
 	}
 }
 
-// TestReadDocumentAsDataURL_RejectsAboveCap pins the 64 MiB cap: the stat
-// rejects the oversized document before any read (the sparse truncate keeps
-// the test allocation-free), and the error carries the actionable
-// open-in-external-editor hint. The boundary itself (a file of exactly the
-// cap reads) is pinned at small scale through the shared helper.
-func TestReadDocumentAsDataURL_RejectsAboveCap(t *testing.T) {
+// TestReadDocumentAsDataURL_NoSizeCap pins that the document path imposes no
+// byte cap of its own: the rendering engines (pdf.js, iwork-preview,
+// @silurus/ooxml) own their size limits and errors. The helper therefore has
+// no size argument, and the read returns the full encoded payload.
+func TestReadDocumentAsDataURL_NoSizeCap(t *testing.T) {
 	tmpDir := t.TempDir()
 	f := &FrontendAPI{activeProjectPath: tmpDir}
 	f.seedPublished.Store(true)
 
-	if maxDocumentDataURLSize != 64<<20 {
-		t.Errorf("maxDocumentDataURLSize = %d, want the documented 64 MiB cap (%d)", maxDocumentDataURLSize, 64<<20)
-	}
-
-	big := filepath.Join(tmpDir, "big.pdf")
-	if err := os.WriteFile(big, nil, 0o644); err != nil {
-		t.Fatalf("failed to create file: %v", err)
-	}
-	if err := os.Truncate(big, maxDocumentDataURLSize+1); err != nil {
-		t.Fatalf("failed to create oversized file: %v", err)
-	}
-
-	_, err := f.ReadDocumentAsDataURL(big)
-	if err == nil || !strings.Contains(err.Error(), "too large") {
-		t.Fatalf("expected a file-too-large error, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "external editor") {
-		t.Errorf("expected the actionable open-externally hint, got %q", err)
-	}
-
-	// Boundary semantics at helper scale: a payload of exactly maxSize reads.
-	exact := filepath.Join(tmpDir, "exact.pdf")
+	exact := filepath.Join(tmpDir, "doc.pdf")
 	payload := []byte("0123456789abcdef")
 	if err := os.WriteFile(exact, payload, 0o644); err != nil {
 		t.Fatalf("failed to write file: %v", err)
 	}
-	got, err := readFileAsDataURL(exact, "application/pdf", int64(len(payload)))
+	got, err := f.ReadDocumentAsDataURL(exact)
 	if err != nil {
-		t.Fatalf("file of exactly the cap must read: %v", err)
+		t.Fatalf("unexpected error: %v", err)
 	}
 	want := "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(payload)
 	if got != want {
 		t.Errorf("expected %q, got %q", want, got)
+	}
+
+	// The shared helper takes no limit and encodes whatever it reads.
+	helperGot, err := readFileAsDataURL(exact, "application/pdf")
+	if err != nil {
+		t.Fatalf("helper must not cap: %v", err)
+	}
+	if helperGot != want {
+		t.Errorf("expected %q, got %q", want, helperGot)
 	}
 }
 
@@ -1517,28 +1509,30 @@ func TestWriteFile_RefusesCreateThroughDanglingSymlink(t *testing.T) {
 	}
 }
 
-// --- ReadFile: the 8 MiB viewer cap (#131) ---
+// --- ReadFile: no viewer size cap ---
 
-func TestReadFile_RejectsFileAboveViewerCap(t *testing.T) {
+func TestReadFile_ReadsBeyondLegacyCaps(t *testing.T) {
 	tmp := t.TempDir()
 	big := filepath.Join(tmp, "big.bin")
-	if err := os.WriteFile(big, make([]byte, maxViewerFileSize+1), 0o644); err != nil {
+	// Past the removed 8 MiB viewer cap AND safeio.ReadFile's 10 MiB default:
+	// the transport must stay unbounded so the rendering engines own the
+	// size policy.
+	const size = 12 << 20
+	if err := os.WriteFile(big, nil, 0o644); err != nil {
 		t.Fatalf("seed big file: %v", err)
+	}
+	if err := os.Truncate(big, size); err != nil {
+		t.Fatalf("truncate big file: %v", err)
 	}
 	f := &FrontendAPI{}
 	f.seedPublished.Store(true)
-	f.seedPublished.Store(true)
 
-	if _, err := f.ReadFile(big); err == nil || !strings.Contains(err.Error(), "too large") {
-		t.Fatalf("expected a file-too-large error, got %v", err)
+	got, err := f.ReadFile(big)
+	if err != nil {
+		t.Fatalf("ReadFile must not cap the viewer read: %v", err)
 	}
-
-	exact := filepath.Join(tmp, "exact.bin")
-	if err := os.WriteFile(exact, make([]byte, maxViewerFileSize), 0o644); err != nil {
-		t.Fatalf("seed exact file: %v", err)
-	}
-	if _, err := f.ReadFile(exact); err != nil {
-		t.Fatalf("file of exactly the cap must read: %v", err)
+	if len(got) != size {
+		t.Errorf("ReadFile returned %d bytes, want %d", len(got), size)
 	}
 }
 

@@ -12,7 +12,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import type { Element, RootContent } from 'hast'
 import type { PaperAnchor } from '@/api/papers'
 import { MIN_TEXT_NEEDLE } from './paperAnchors'
-import { PAPER_HTML_MAX_BYTES, resetPaperHtmlCache, sanitizePaperHtml } from './paperHtmlSanitize'
+import { resetPaperHtmlCache, sanitizePaperHtml } from './paperHtmlSanitize'
 import { resolveHtmlAnchor } from './paperHtmlAnchors'
 
 /** A LaTeXML-shaped document: one id-less figure (exercises the caption-text
@@ -200,13 +200,6 @@ describe('paperHtmlAnchors: conservatism and degradation', () => {
   it('returns null for an empty or blank document', () => {
     expect(resolveHtmlAnchor('', anchor('§3'))).toBeNull()
     expect(resolveHtmlAnchor('   \n  ', anchor('§3'))).toBeNull()
-  })
-
-  it('returns null for an over-cap document (unrenderable, so unresolved)', () => {
-    const oversize = `<html><body><section id="S3"><h2>3 Method</h2>${'x'.repeat(
-      PAPER_HTML_MAX_BYTES,
-    )}</section></body></html>`
-    expect(resolveHtmlAnchor(oversize, anchor('§3'))).toBeNull()
   })
 
   it('resolves hostile markup as its sanitized self (script content never matches)', () => {

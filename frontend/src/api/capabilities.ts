@@ -1,9 +1,10 @@
 // Capabilities API wrappers — the per-context activation modes of the three
-// capability sections (skills, subagent profiles, MCP servers).
+// capability sections (skills, subagent profiles, MCP servers) and the MCP
+// PATH extensions list edited from the same settings surface.
 
 import { getApp } from './runtime'
 import { logger } from '@/lib/logger'
-import { isCapabilitiesInfo } from '@/types/guards'
+import { isArrayOf, isCapabilitiesInfo } from '@/types/guards'
 import type { CapabilitiesInfo, CapabilityModes, CapabilitySection } from '@/types/models'
 
 /**
@@ -47,6 +48,47 @@ export async function updateCapabilityModes(
     await app.UpdateCapabilityModes(section, modes)
   } catch (err) {
     logger.error(`Failed to update ${section} capability modes:`, err)
+    throw err
+  }
+}
+
+/**
+ * Fetch the MCP PATH extensions (GetMCPPathExtensions): the directories
+ * prepended to the PATH of every stdio MCP server process (`mcp.path_extensions`
+ * — the knob that makes a version-manager-managed runtime such as an nvm
+ * Node resolvable by `command: "npx"`). Returns an empty list (never null)
+ * on an unexpected shape so the settings UI renders an empty editor instead
+ * of crashing; rethrows on RPC failure so the caller can surface a load error.
+ */
+export async function getMCPPathExtensions(): Promise<string[]> {
+  try {
+    const app = getApp()
+    const result = await app.GetMCPPathExtensions()
+    if (!isArrayOf(result, (s): s is string => typeof s === 'string')) {
+      logger.error('getMCPPathExtensions: unexpected response shape, returning an empty list', result)
+      return []
+    }
+    return result
+  } catch (err) {
+    logger.error('Failed to get MCP PATH extensions:', err)
+    throw err
+  }
+}
+
+/**
+ * Replace `mcp.path_extensions` wholesale (UpdateMCPPathExtensions). Saving
+ * RECONNECTS every stdio MCP server — the change is topology (the child
+ * environment changes), not policy — so callers batch edits into one call
+ * rather than saving per chip. Rejects with the backend's validation error
+ * (an empty entry, a path-list separator inside an entry, surrounding
+ * whitespace, a duplicate); the stored config is left untouched on rejection.
+ */
+export async function updateMCPPathExtensions(paths: string[]): Promise<void> {
+  try {
+    const app = getApp()
+    await app.UpdateMCPPathExtensions(paths)
+  } catch (err) {
+    logger.error('Failed to update MCP PATH extensions:', err)
     throw err
   }
 }

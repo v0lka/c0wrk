@@ -266,7 +266,7 @@ describe('Markdown local-file links', () => {
 
   it('opens the document candidate when it exists but is unreadable', async () => {
     // The stat-based probe reports existence even for a file the viewer's
-    // ReadFile refuses (too large, permission): "exists" on the doc
+    // ReadFile refuses (permission): "exists" on the doc
     // candidate beats the fallback — the click then surfaces the backend's
     // actionable error instead of silently opening another same-named file.
     workspaceApiMock.probePathStat.mockResolvedValue('exists')

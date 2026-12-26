@@ -66,8 +66,14 @@ export async function refreshGitFocus(): Promise<void> {
 /**
  * Focus the Git panel on the current session's worktree — the default
  * target, re-applied on every project/session switch (useGitFocusSync).
- * Returns true when the apply ran (was not
- * superseded by a newer one).
+ * A target the backend refuses (not a worktree of the active project —
+ * a stale binding, a vanished tree) falls back to the project checkout
+ * instead of leaving the panel on the PREVIOUS session's focus: the backend
+ * keeps its last focus on a rejected apply, so without the reset a local
+ * session could inherit another session's worktree and the panel would
+ * show — and the git RPCs would operate on — a tree the active session
+ * does not own. Returns true when the apply ran (was not superseded by a
+ * newer one).
  */
 export async function focusSessionWorkspace(): Promise<boolean> {
   const seq = ++focusApplySeq
@@ -77,7 +83,12 @@ export async function focusSessionWorkspace(): Promise<boolean> {
     try {
       await setGitPanelFocus(target)
     } catch (err) {
-      logger.warn('focusing the git panel on the session worktree failed', err)
+      logger.warn('focusing the git panel on the session worktree failed; resetting to the project checkout', err)
+      try {
+        await setGitPanelFocus('')
+      } catch (resetErr) {
+        logger.warn('resetting the git panel focus to the project checkout failed', resetErr)
+      }
     }
     await refreshGitFocus()
     return true

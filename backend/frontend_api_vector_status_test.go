@@ -26,12 +26,13 @@ func newVectorStatusAPI(t *testing.T) *FrontendAPI {
 		emitEvent:       func(string, ...any) {},
 	}
 	f.seedPublished.Store(true)
+	t.Cleanup(func() { f.vectorRootsRegistry().ShutdownAll() })
 	return f
 }
 
-// TestGetVectorIndexStatus_BranchesAlwaysExplainThemselves is the FocusManager
-// routing table: each row drives GetVectorIndexStatus down one branch of the
-// registry and pins the resulting wire state. Two rules hold for every row —
+// TestGetVectorIndexStatus_BranchesAlwaysExplainThemselves is the StatusManager
+// (lookup-only) routing table: each row drives GetVectorIndexStatus down one
+// branch of the registry and pins the resulting wire state. Two rules hold for every row —
 // an "unavailable" snapshot ALWAYS carries a non-empty reason, and the two
 // non-failure windows (the embedder still loading, an eviction drain) never
 // report "unavailable" at all: they resolve on their own, so rendering them as
@@ -89,6 +90,11 @@ func TestGetVectorIndexStatus_BranchesAlwaysExplainThemselves(t *testing.T) {
 			wantKind:  vectorErrorKindRestarting,
 		},
 		{
+			// The lookup-only status path never calls the factory; a root no
+			// project claims is reported from the routability read alone (the
+			// fixture wires no project manager, so every root is unroutable)
+			// instead of an "idle" that would promise a build no request
+			// could deliver.
 			name: "root cannot be routed",
 			setup: func(_ *FrontendAPI, vr *VectorRoots) {
 				ready := make(chan struct{})
@@ -241,7 +247,7 @@ func TestRootCallbacks_OnFailureEmitsTheCause(t *testing.T) {
 }
 
 // TestRootCallbacks_OnProgressCarriesTheSuspensionPair pins the stream
-// counterpart of ADR-122's pair-persistence rule: every progress push emitted
+// counterpart of ADR-124's pair-persistence rule: every progress push emitted
 // while the manager's suspended verdict stands carries the pair — including a
 // terminal READY report (a failing branch-switch pass over a live collection),
 // which without the rule would wipe the verdict from the UI's event stream and

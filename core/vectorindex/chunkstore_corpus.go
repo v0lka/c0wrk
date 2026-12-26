@@ -88,6 +88,7 @@ func (v *v2Corpus) corpusManifest(gen *storeGenerationManifest) *CorpusManifest 
 		IgnoreFP:    v.header.IgnoreFP,
 		Collection:  v.header.Collection,
 		Files:       files,
+		DeltaFrom:   v.header.DeltaFrom,
 	}
 }
 
@@ -307,7 +308,7 @@ type v2Scored struct {
 // for the fanout survivors: filtering needs the occurrence path and line
 // range alone (passesV2Filters — allocation-free), so a full-corpus pass
 // scores without materializing a map per occurrence.
-func (s *Service) v2VectorCandidates(ctx context.Context, v *v2Corpus, query string, fanout int, filePattern string, mustMatch []string, resolver *contentResolver) ([]chromem.Result, error) {
+func (s *Service) v2VectorCandidates(ctx context.Context, v *v2Corpus, query string, fanout int, filePattern string, mustMatch []string, resolver *contentResolver, gate *aiIgnoreGate) ([]chromem.Result, error) {
 	if v == nil || fanout <= 0 || v.count() == 0 {
 		return nil, nil
 	}
@@ -325,7 +326,7 @@ func (s *Service) v2VectorCandidates(ctx context.Context, v *v2Corpus, query str
 			if !ok {
 				continue // defensive: open verified every referenced chunk
 			}
-			if !passesV2Filters(row.Path, occ, filePattern, mustMatch, s.current.workspaceRoot, resolver) {
+			if !passesV2Filters(row.Path, occ, filePattern, mustMatch, gate, s.current.workspaceRoot, resolver) {
 				continue
 			}
 			sim := cosineSimilarity(qvec, vec)
@@ -363,8 +364,19 @@ func (s *Service) v2VectorCandidates(ctx context.Context, v *v2Corpus, query str
 // passesV2Filters is the §3 twin of passesFilters (hybrid.go): the same
 // predicate over the same inputs, minus the metadata map — the occurrence
 // row carries the path and line range the filters consume, so the scoring
-// pass never materializes documents.
-func passesV2Filters(path string, occ chunkOccurrence, filePattern string, mustMatch []string, root string, resolver *contentResolver) bool {
+// pass never materializes documents. The .aiignore gate leads, as in
+// passesFilters; the row path is root-relative like a rel_path coordinate,
+// so it is joined onto the requesting root before the verdict.
+func passesV2Filters(path string, occ chunkOccurrence, filePattern string, mustMatch []string, gate *aiIgnoreGate, root string, resolver *contentResolver) bool {
+	if gate != nil {
+		src := path
+		if root != "" && !filepath.IsAbs(src) {
+			src = filepath.Join(root, filepath.FromSlash(src))
+		}
+		if gate.ignored(src) {
+			return false
+		}
+	}
 	if filePattern != "" {
 		if !matchFilePathPattern(filePattern, path) {
 			return false
@@ -402,9 +414,9 @@ func sortV2ScoredDesc(top []v2Scored) {
 
 // corpusRowVisible is the §3 form of the per-root visibility arbiter: the
 // row's occurrence is visible exactly while the root's own sidecar records
-// the row's blob hash for the path (the same predicate corpusVisible
-// applies to stored metadata).
+// the row's blob hash for the path as an INDEXED entry (the same predicate
+// corpusVisible applies to stored metadata) — a skipped record never serves.
 func (s *Service) corpusRowVisible(row occurrenceRow) bool {
 	entry, ok := s.current.fileHashes[row.Path]
-	return ok && fileHashEntryHash(entry) == row.BlobHash
+	return ok && entryServesHash(entry, row.BlobHash)
 }
