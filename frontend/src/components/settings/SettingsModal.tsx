@@ -10,7 +10,7 @@ import { useExperimentalStore } from '@/stores/experimentalStore'
 import { useAutonomyStore } from '@/stores/autonomyStore'
 import { useIndexingSettingsStore } from '@/stores/indexingSettingsStore'
 import { useModelProfilesGateStore } from '@/stores/modelProfilesGateStore'
-import { isLinuxHost } from '@/lib/platform'
+import { useWebviewGpuStore } from '@/stores/webviewGpuStore'
 import { ConfigWarningBanner } from './ConfigWarningBanner'
 import { LogLevelSelector } from './LogLevelSelector'
 import { ThemeSelector } from './ThemeSelector'
@@ -125,17 +125,23 @@ export function SettingsModal() {
   // flipping the switch in ExperimentalSettings hides/reveals the blocks
   // without a reload).
   const experimentalEnabled = useExperimentalStore((s) => s.enabled)
-  // The three store-backed render-guard facts behind the corpus gates: the
-  // Silent-mode policies card (Security), the indexing rows (Search) and the
-  // Active profile picker (Model Profiles). All three stores are
-  // startup-hydrated; their Settings tabs re-sync them through authoritative
-  // reads (autonomy, model profiles) and confirmed saves (all three), so the
-  // search re-gates live when a posture or master switch flips; the render
-  // guards stay beside their matchesUnit calls for the transient in-flight
-  // window (an optimistic toggle, or a config still loading).
+  // The four store-backed render-guard facts behind the corpus gates: the
+  // Silent-mode policies card (Security), the indexing rows (Search), the
+  // Active profile picker (Model Profiles) and the Webview GPU acceleration
+  // block (General). All four stores are startup-hydrated; their Settings
+  // tabs re-sync them through authoritative reads (autonomy, webview GPU)
+  // and confirmed saves (all four), so the search re-gates live when a
+  // posture flips, an indexing switch toggles or a webview GPU choice
+  // lands; the render guards stay beside their matchesUnit calls for the
+  // transient in-flight window (an optimistic toggle, or a config still
+  // loading).
   const autonomyModeSilent = useAutonomyStore((s) => s.autonomy_mode === 'silent')
   const indexingEnabled = useIndexingSettingsStore((s) => s.enabled)
   const modelProfilesEnabled = useModelProfilesGateStore((s) => s.enabled)
+  // The webview GPU availability rides the same store the section reads —
+  // a single authoritative answer (the backend RPC's linux||windows union)
+  // behind both the search corpus gate and the render gate.
+  const webviewGpuAvailable = useWebviewGpuStore((s) => s.info?.available ?? false)
   const [bannerRefreshKey, setBannerRefreshKey] = useState(0)
   // One banner refresher shared by every writer that can move the
   // config-load-warning channel: the LLM saves (handleSettingsSaved) and the
@@ -156,12 +162,12 @@ export function SettingsModal() {
     () => ({
       experimentalEnabled,
       webTransport: isWebTransport(),
-      linuxHost: isLinuxHost(),
+      webviewGpuAvailable,
       autonomyModeSilent,
       indexingEnabled,
       modelProfilesEnabled,
     }),
-    [experimentalEnabled, autonomyModeSilent, indexingEnabled, modelProfilesEnabled],
+    [experimentalEnabled, webviewGpuAvailable, autonomyModeSilent, indexingEnabled, modelProfilesEnabled],
   )
   const matchedIds = useMemo(
     () => searchUnits(query, SETTINGS_SEARCH_UNITS, searchFlags),

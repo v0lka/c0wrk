@@ -73,10 +73,12 @@ export const GENERAL_SESSION_STATS_UNIT: CorpusUnit = { id: 'general:session-sta
 // Mirrors the modal's `{experimentalEnabled && <AnswerPresentationSettings />}` render guard —
 // the same master switch as the Session Statistics block.
 export const GENERAL_ANSWER_PRESENTATION_UNIT: CorpusUnit = { id: 'general:answer-presentation', tab: 'general', title: 'Answer Presentation', description: 'Format a finished answer into a sandboxed HTML artifact opened in the viewer', gates: { experimentalEnabled: true } }
-// Mirrors WebviewGpuPolicySettings' `if (!isLinuxHost()) return null` render
-// guard — the block renders only on Linux hosts, so off Linux no query may
-// offer it (the modal would auto-switch to a General tab that stays empty).
-export const GENERAL_WEBVIEW_GPU_UNIT: CorpusUnit = { id: 'general:webview-gpu-acceleration', tab: 'general', title: 'Webview GPU Acceleration', description: '', gates: { linuxHost: true } }
+// Mirrors WebviewGpuPolicySettings' availability render gate (`if
+// (!info?.available) return null`, the backend RPC's linux||windows union):
+// the block renders only where the platform carries the webview GPU
+// regulator, so elsewhere no query may offer it (the modal would auto-switch
+// to a General tab that stays empty).
+export const GENERAL_WEBVIEW_GPU_UNIT: CorpusUnit = { id: 'general:webview-gpu-acceleration', tab: 'general', title: 'Webview GPU Acceleration', description: '', gates: { webviewGpuAvailable: true } }
 export const GENERAL_USE_PROXY_UNIT: CorpusUnit = { id: 'general:use-proxy', tab: 'general', title: 'Use proxy', description: '' }
 export const GENERAL_PROXY_URL_UNIT: CorpusUnit = { id: 'general:proxy-url', tab: 'general', title: 'Proxy URL', description: 'Format: scheme://[user:password@]host:port (http, https, or socks5)' }
 export const GENERAL_PROXY_BYPASS_LIST_UNIT: CorpusUnit = { id: 'general:proxy-bypass-list', tab: 'general', title: 'Bypass List', description: 'Comma-separated hosts that bypass the proxy' }

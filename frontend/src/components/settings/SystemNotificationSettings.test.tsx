@@ -555,7 +555,7 @@ describe('SystemNotificationSettings web transport', () => {
 describe('SystemNotificationSettings settings search', () => {
   // The modal's provider flags: no unit on this block is gated, so the plain
   // values keep the corpus fully available.
-  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
 
   // The banner-lifetime control is Linux-only (isLinuxHost reads
   // navigator.platform), so pin the platform for this suite exactly like

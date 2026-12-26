@@ -398,8 +398,8 @@ describe('SearchSettings settings search', () => {
   // The modal's provider flags: the indexing rows' units gate on
   // indexingEnabled, so the flag mirrors the mocked config's enabled policy
   // (the mock carries no vector_index block — the resolved default is on).
-  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
-  const INDEXING_OFF: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: false, linuxHost: false, modelProfilesEnabled: false }
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
+  const INDEXING_OFF: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: false, webviewGpuAvailable: false, modelProfilesEnabled: false }
 
   /** Render the tab inside the settings search provider, as the modal does. */
   async function renderInSearch(

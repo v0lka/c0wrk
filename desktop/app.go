@@ -297,10 +297,11 @@ type App struct {
 	// production (crashlog.ForceExit(0): marker removal + banner + os.Exit).
 	shutdownExitFn func(code int)
 
-	// diagnosticsSignalStop releases the SIGUSR1 diagnostics handler armed
-	// in Startup (specs/domains/diagnostics.md): nil before arming, on
-	// platforms without SIGUSR1, and once released. Guarded by stateMu —
-	// armed on the OnStartup goroutine, released by Shutdown.
+	// diagnosticsSignalStop releases the on-demand diagnostics handler armed
+	// in Startup (specs/domains/diagnostics.md) — the SIGUSR1 loop on
+	// darwin/linux, the Windows named-event loop on windows: nil before
+	// arming, on platforms with neither channel, and once released. Guarded
+	// by stateMu — armed on the OnStartup goroutine, released by Shutdown.
 	diagnosticsSignalStop func()
 
 	// windowGeomCache snapshots the window geometry captured from the LIVE

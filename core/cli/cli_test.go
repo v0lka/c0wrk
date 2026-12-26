@@ -111,6 +111,41 @@ func TestParse(t *testing.T) {
 			wantErr: "unknown argument: --bogus",
 		},
 		{
+			name: "dump diagnostics",
+			args: []string{"--dump-diagnostics"},
+			want: Request{Action: ActionDumpDiagnostics},
+		},
+		{
+			name: "first action wins: help beats dump-diagnostics",
+			args: []string{"--help", "--dump-diagnostics"},
+			want: Request{Action: ActionHelp},
+		},
+		{
+			name: "first action wins: dump-diagnostics beats help",
+			args: []string{"--dump-diagnostics", "--help"},
+			want: Request{Action: ActionDumpDiagnostics},
+		},
+		{
+			name: "first action wins: dump-diagnostics beats self-update (companions not validated)",
+			args: []string{"--dump-diagnostics", "--self-update"},
+			want: Request{Action: ActionDumpDiagnostics},
+		},
+		{
+			name:    "companion without self-update loses to dump-diagnostics",
+			args:    []string{"--dump-diagnostics", "--pid", "42"},
+			wantErr: "unknown argument: --pid",
+		},
+		{
+			name:    "unknown flag after dump-diagnostics",
+			args:    []string{"--dump-diagnostics", "--bogus"},
+			wantErr: "unknown argument: --bogus",
+		},
+		{
+			name:    "unknown flag",
+			args:    []string{"--bogus"},
+			wantErr: "unknown argument: --bogus",
+		},
+		{
 			name:    "unknown positional",
 			args:    []string{"serve"},
 			wantErr: "unknown argument: serve",
@@ -221,7 +256,7 @@ func TestPrintHelp(t *testing.T) {
 	PrintHelp(&buf)
 	out := buf.String()
 
-	for _, want := range []string{"Usage:", "-h", "--help", "-v", "--version"} {
+	for _, want := range []string{"Usage:", "-h", "--help", "-v", "--version", "--dump-diagnostics"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("PrintHelp output missing %q: %q", want, out)
 		}

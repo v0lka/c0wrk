@@ -153,7 +153,7 @@ describe('ProxySettings → proxyDraftStore', () => {
 describe('ProxySettings settings search', () => {
   // The modal's provider flags: neither gate applies to the proxy units, so
   // the plain values keep the corpus fully available.
-  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
 
   /** Render the form inside the settings search provider, as the modal does. */
   async function renderInSearch(query: string, proxy: ProxyPayload) {

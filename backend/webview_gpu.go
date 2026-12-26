@@ -218,17 +218,23 @@ type WebviewGpuRun struct {
 // setting with its auto resolution. The single formula both consumers share
 // (desktop's wails.Run options and Init's running snapshot) and the launch's
 // single read of webview_state.json — the consumed setting rides along.
-// goos gates the demotion (tests pass the platform explicitly); stderrObserved
-// reports a usable stderr capture — without one, Linux must not apply the
-// accelerated fresh-auto default, since the DMABUF watchdog detects the
-// grey window ONLY from that capture. Explicit choices are never demoted.
+// goos gates the whole env leg and the demotion (tests pass the platform
+// explicitly): the env override is a Linux-only lever — it feeds the
+// WebKitGTK policy option — so reading it on macOS/Windows would leak an
+// "env" source into Init's running snapshot for a variable the wails.Run
+// options ignore there. stderrObserved reports a usable stderr capture —
+// without one, Linux must not apply the accelerated fresh-auto default,
+// since the DMABUF watchdog detects the grey window ONLY from that capture.
+// Explicit choices are never demoted.
 // See specs/domains/webview-gpu-policy.md.
 func DeriveWebviewGpuRun(goos, agentDir string, stderrObserved bool, logger *slog.Logger) WebviewGpuRun {
 	state := LoadWebviewGpuState(agentDir, logger)
 	setting := state.Setting()
-	if raw := os.Getenv(WebviewGpuPolicyEnvVar); strings.TrimSpace(raw) != "" {
-		if p, err := NormalizeWebviewGpuPolicy(raw); err == nil {
-			return WebviewGpuRun{Policy: p, Source: WebviewGpuSourceEnv, Setting: setting}
+	if goos == "linux" {
+		if raw := os.Getenv(WebviewGpuPolicyEnvVar); strings.TrimSpace(raw) != "" {
+			if p, err := NormalizeWebviewGpuPolicy(raw); err == nil {
+				return WebviewGpuRun{Policy: p, Source: WebviewGpuSourceEnv, Setting: setting}
+			}
 		}
 	}
 	policy, source := ResolveWebviewGpuPolicy(setting, state.FallbackActive())

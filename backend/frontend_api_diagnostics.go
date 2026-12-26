@@ -19,9 +19,10 @@ import (
 	"github.com/v0lka/c0wrk/core/version"
 )
 
-// The two triggers that land in the app-level diagnostics writer. The bundle
-// header records which one produced it, so a file found on a user's machine
-// says whether the user clicked or sent the signal.
+// The three triggers that land in the app-level diagnostics writer. The
+// bundle header records which one produced it, so a file found on a user's
+// machine says whether the user clicked, sent the signal, or ran the CLI
+// flag.
 const (
 	// DiagnosticsTriggerRPC is the Settings → General "Collect diagnostics"
 	// action (the DumpDiagnostics RPC).
@@ -29,6 +30,10 @@ const (
 	// DiagnosticsTriggerSignal is the SIGUSR1 handler (darwin/linux,
 	// desktop/diagnostics_signal_unix.go).
 	DiagnosticsTriggerSignal = "signal"
+	// DiagnosticsTriggerEvent is the Windows named-event channel
+	// (desktop/diagnostics_signal_windows.go): the CLI --dump-diagnostics
+	// dispatch signals the live instance, which writes the same bundle.
+	DiagnosticsTriggerEvent = "event"
 )
 
 // DiagnosticsDump is the result of DumpDiagnostics: one on-demand app-level
@@ -43,7 +48,7 @@ type DiagnosticsDump struct {
 	// Truncated reports the goroutine dump hit its 512 KiB cap — the stack
 	// evidence is complete for the captured prefix only.
 	Truncated bool `json:"truncated"`
-	// Trigger names the writer's entry point: "rpc" or "signal".
+	// Trigger names the writer's entry point: "rpc", "signal", or "event".
 	Trigger string `json:"trigger"`
 }
 
@@ -53,7 +58,8 @@ type DiagnosticsDump struct {
 // with its live-work flags, the projects, the MCP servers' gateway status,
 // the skill/agent catalog bookkeeping, and the per-root vector-index registry
 // (focus, live and draining roots, per-root indexing status). Nothing here
-// is automatic; the writers are this RPC and the SIGUSR1 handler.
+// is automatic; the writers are this RPC and the armed on-demand channels
+// (SIGUSR1 on darwin/linux, the Windows named event).
 //
 // Available in No Project mode too — the app-level view is exactly what a
 // CHAT-mode user can offer support. Every section is always present and
@@ -71,8 +77,9 @@ func (f *FrontendAPI) DumpDiagnostics() (DiagnosticsDump, error) {
 	return f.writeDiagnosticsBundle(DiagnosticsTriggerRPC)
 }
 
-// WriteDiagnostics is the non-RPC entry point — the desktop SIGUSR1 handler
-// writes the same bundle with the signal trigger recorded. Unlike the RPC it
+// WriteDiagnostics is the non-RPC entry point — the desktop on-demand
+// channels (the darwin/linux SIGUSR1 loop, the Windows named-event loop)
+// write the same bundle with their trigger recorded. Unlike the RPC it
 // does NOT wait for the seed: a hang DURING startup is precisely when the
 // goroutine dump matters most, so the snapshot degrades section by section
 // (see diagnosticsSnapshot) instead of blocking. On the Lifecycle to stay

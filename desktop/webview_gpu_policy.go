@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/wailsapp/wails/v2/pkg/options/linux"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
 	"github.com/v0lka/c0wrk/backend"
 	"github.com/v0lka/c0wrk/core/webviewgpu"
@@ -75,4 +76,50 @@ func webviewGpuPolicyOptions(goos, agentDir string, stderrObserved bool, logger 
 			"policy", run.Policy, "source", run.Source, "setting", run.Setting)
 	}
 	return &linux.Options{WebviewGpuPolicy: wailsWebviewGpuPolicy(resolved)}
+}
+
+// webview2GpuDisabled maps the canonical effective policy onto the WebView2
+// GPU-disable switch (windows.Options.WebviewGpuIsDisabled): the Windows
+// regulator is binary — "never" disables GPU compositing (the operator lever
+// for WebView2 GPU-rendering failures, passed to the webview without any
+// Chromium patching), and every other policy keeps the default accelerated
+// path. The finer WebKit degrees (always/on-demand) have no WebView2
+// equivalent, so the four-choice setting collapses to two outcomes here.
+// Untagged (and in this file, NOT in a _windows.go one — a GOOS-suffixed
+// file name is an implicit build constraint): the mapping is pinned by a
+// table test on every platform. See specs/domains/webview-gpu-policy.md.
+func webview2GpuDisabled(policy string) bool {
+	return policy == backend.WebviewGpuPolicyNever
+}
+
+// WebviewGpuWindowsOptions returns the Windows-specific Wails options carrying
+// the WebView2 GPU-disable switch for this launch, or nil off Windows
+// (fail-closed: the switch exists only in the WebView2 frontend, so macOS and
+// Linux keep behaving exactly as before). Resolution rides the same
+// DeriveWebviewGpuRun formula as the Linux builder, with the Linux-only
+// layers inert here: the env override is ignored off Linux and the
+// fresh-auto demotion never fires (the DMABUF watchdog is Linux-only), so
+// the mapping collapses to the persisted setting — auto → on-demand (GPU on),
+// never → WebviewGpuIsDisabled. stderrObserved keeps the Linux builder's
+// signature symmetric; on Windows it cannot change the outcome.
+// See specs/domains/webview-gpu-policy.md.
+func WebviewGpuWindowsOptions(agentDir string, stderrObserved bool, logger *slog.Logger) *windows.Options {
+	return webviewGpuWindowsOptions(runtime.GOOS, agentDir, stderrObserved, logger)
+}
+
+// webviewGpuWindowsOptions is the goos-seamed production body: tests pass the
+// platform explicitly (the same seam webviewGpuPolicyOptions uses), and the
+// switch is fail-closed — an unrecognized goos yields nil options rather
+// than guessing a GPU posture.
+func webviewGpuWindowsOptions(goos, agentDir string, stderrObserved bool, logger *slog.Logger) *windows.Options {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	if goos != "windows" {
+		return nil
+	}
+	run := backend.DeriveWebviewGpuRun(goos, agentDir, stderrObserved, logger)
+	logger.Debug("webview GPU policy resolved (WebView2)",
+		"policy", run.Policy, "source", run.Source, "setting", run.Setting)
+	return &windows.Options{WebviewGpuIsDisabled: webview2GpuDisabled(run.Policy)}
 }

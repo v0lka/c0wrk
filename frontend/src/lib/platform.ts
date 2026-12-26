@@ -29,3 +29,17 @@ export function isMacHost(): boolean {
     /Mac/i.test(navigator.platform || navigator.userAgent)
   )
 }
+
+/**
+ * Reports whether the app runs on a Windows host. The match is deliberately
+ * precise (`Win32` platform strings and the `Windows NT` userAgent) rather
+ * than a bare "Win" substring: macOS reports itself as "Macintosh…"/"MacIntel"
+ * but some engines surface the Darwin kernel name in UA-like strings, and
+ * "darwin" contains "win" case-insensitively.
+ */
+export function isWindowsHost(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    /(Win32|Win64|Windows)/i.test(navigator.platform || navigator.userAgent)
+  )
+}

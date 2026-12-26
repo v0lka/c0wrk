@@ -3208,6 +3208,8 @@ export namespace backend {
 	    fallback?: WebviewGpuAutoFallback;
 	    restart_required: boolean;
 	    linux_only: boolean;
+	    available: boolean;
+	    binary_only: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new WebviewGpuPolicyInfo(source);
@@ -3221,6 +3223,8 @@ export namespace backend {
 	        this.fallback = this.convertValues(source["fallback"], WebviewGpuAutoFallback);
 	        this.restart_required = source["restart_required"];
 	        this.linux_only = source["linux_only"];
+	        this.available = source["available"];
+	        this.binary_only = source["binary_only"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

@@ -253,6 +253,29 @@ func TestDeriveWebviewGpuRun(t *testing.T) {
 		}
 	})
 
+	// The env override is a Linux-only lever: off Linux the wails.Run options
+	// ignore the variable (no WebKitGTK policy option, no WebView2 mapping),
+	// so the launch resolution must not report an "env" source for it —
+	// otherwise Init's running snapshot on macOS/Windows would claim a
+	// decision the webview never carries. Untagged tests pass the platform
+	// explicitly, so this pins both non-Linux hosts on every CI leg.
+	t.Run("env override ignored off linux", func(t *testing.T) {
+		t.Setenv(WebviewGpuPolicyEnvVar, WebviewGpuPolicyNever)
+		for _, goos := range []string{"darwin", "windows"} {
+			run := DeriveWebviewGpuRun(goos, agentDir, true, nil)
+			if run.Policy != WebviewGpuPolicyOnDemand || run.Source != WebviewGpuSourceAuto || run.Setting != WebviewGpuPolicyAuto {
+				t.Fatalf("%s: got %+v, want on-demand/auto/auto (env ignored)", goos, run)
+			}
+		}
+		// The persisted setting still resolves off Linux — the lever that
+		// remains when the env override is unavailable there.
+		writeState(t, WebviewGpuState{GPUPolicy: WebviewGpuPolicyAlways})
+		run := DeriveWebviewGpuRun("windows", agentDir, true, nil)
+		if run.Policy != WebviewGpuPolicyAlways || run.Source != WebviewGpuSourceSetting || run.Setting != WebviewGpuPolicyAlways {
+			t.Fatalf("windows: got %+v, want always/setting/always (env ignored, setting resolves)", run)
+		}
+	})
+
 	t.Run("unobserved explicit setting is never demoted", func(t *testing.T) {
 		t.Setenv(WebviewGpuPolicyEnvVar, "")
 		writeState(t, WebviewGpuState{GPUPolicy: WebviewGpuPolicyOnDemand})
