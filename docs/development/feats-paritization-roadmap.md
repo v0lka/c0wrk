@@ -71,12 +71,12 @@ R10 — крупнейший по объёму (эмбеддер → флейв�
 
 ## Паритетная матрица
 
-Ячейка — фаза, закрывающая пропуск; «—» — уже есть. Прогресс по фазам: 2 → 4 → 3 → 3 → 1 → 1 закрытых «фича × ОС»-пропусков (итого 14).
+Ячейка — фаза, закрывающая пропуск; «—» — уже есть. Прогресс по фазам: 2 → 4 → 3 → 3 → 1 → 1 закрытых «фича × ОС»-пропусков (итого 14). Закрыто по состоянию на 2026-12-26: **2** — фаза 1 (R1-Windows, R2-Windows; приёмка локальная по pre-PR-чеклисту, CI-матрица — при первом пуше ветки).
 
 | Возможность (№) | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| Предполётная проверка свободного места (R1) | — | — | **1** |
-| Восстановление POSIX-имён архива (R2) | — | — | **1** |
+| Предполётная проверка свободного места (R1) | — | — | **1 ✓** (2026-12-26) |
+| Восстановление POSIX-имён архива (R2) | — | — | **1 ✓** (2026-12-26) |
 | `ListFontFamilies` (R3) | **2** | — | **2** |
 | `GetSystemFonts` (R4) | **2** | — | **2** |
 | Дамп диагностики по требованию (R5) | — (SIGUSR1) | — (SIGUSR1) | **3** (CLI/событие) |
@@ -128,6 +128,8 @@ R10 — крупнейший по объёму (эмбеддер → флейв�
 
 ### T1.1. `checkDiskSpace` на Windows (R1)
 
+**Статус.** Выполнено (2026-12-26), приёмка — по локальным доказательствам. Windows-шим `checkDiskSpace`/`volumeFreeBytesToCaller` (`windows.GetDiskFreeSpaceEx`, квот-зависимая половина `freeBytesAvailableToCaller` — аналог `Bavail`) в [manager_diskcheck_windows.go](../../core/toolmanager/manager_diskcheck_windows.go); канонический вердикт `diskSpaceShortageError(free, minFree)` вынесен в нетеговый [manager_diskcheck.go](../../core/toolmanager/manager_diskcheck.go) — один текст ошибки на все ОС (P1); unix-семантика сохранена: несуществующий путь → `nil`, ошибка API → best-effort `nil` (Warn на усмотрение вызывающего). Тесты: untagged table-driven `TestDiskSpaceShortageError` ([manager_diskcheck_test.go](../../core/toolmanager/manager_diskcheck_test.go)) и windows-тегированный `TestCheckDiskSpace` ([manager_diskcheck_windows_test.go](../../core/toolmanager/manager_diskcheck_windows_test.go): `minFree=1` → `nil`; порог выше фактического → канонический текст; несуществующий путь → `nil`) — компиляция обеих платформ проверена `GOOS=windows`/`GOOS=linux` `go vet` + `go test -c`. Спека [specs/domains/tool-manager.md](../../specs/domains/tool-manager.md) — все три места «no-op on Windows» (Key Files / Flow / Configuration) переписаны под statfs/GetDiskFreeSpaceEx. Локальный pre-PR-гейт фазы 1 (2026-12-26: `make test` / `make lint` / `make build` / `make test-stress` / `make vulncheck` — все зелёные) пройден; windows-ножка CI — при первом пуше ветки, до её прогона критерий приёмки «Windows-ножка зелёная» остаётся открытым.
+
 **Что.** Заменить no-op-заглушку реальной проверкой свободного места: `GetDiskFreeSpaceEx` (доступно вызывающему — аналог `Bavail` unix-версии).
 
 **Привязки.** [core/toolmanager/manager_diskcheck_windows.go](../../core/toolmanager/manager_diskcheck_windows.go) (сейчас no-op), [core/toolmanager/manager_diskcheck_unix.go](../../core/toolmanager/manager_diskcheck_unix.go) (эталон семантики), вызов — [core/toolmanager/manager.go](../../core/toolmanager/manager.go) `checkDiskSpace(m.ToolsDir, 200*1024*1024, m.Logger)`.
@@ -141,6 +143,8 @@ R10 — крупнейший по объёму (эмбеддер → флейв�
 **Риски.** UNC/длинные пути → ошибка API → best-effort Warn (как unix); не блокирует.
 
 ### T1.2. Санитизация POSIX-имён архива сессии на Windows (R2)
+
+**Статус.** Выполнено (2026-12-26), приёмка — по локальным доказательствам. `RestoreFiles` стал двухпроходным с сигнатурой `(restored int, renamed []RenamedFile, warnings []string, err error)`: проход 1 — платформенно-легальные записи (поведение неизменно); проход 2 — записи, нелегальные на целевой ОС (на Windows — все, `windowsNameRules || !entryNamePlatformLegal`), через `sanitizeWindowsEntryName` (запрещённые символы → `_`; завершающие точки/пробелы усекаются до проверки device-имён, чтобы `CON `/`CON.` не уклонялись; device-имена по стему без учёта регистра/расширения → префикс `_`) и `collisionSuffix` `-N` перед расширением против целей прохода 1, fs-файлов и уже занятых переименований (`maxCollisionSuffixAttempts = 1000`). Отчёт `RenamedFile{original, restored, reason}` (reason перечисляет сработавшие правила, включая коллизию) идёт аддитивным полем `SessionImportResult.RenamedFiles` в wire-ответ RPC и в Info-лог; фронтенд показывает в done-фазе сводку «N entries restored with renaming» с парами `original → restored (reason)` и держит диалог открытым при наличии переименований; сам отчёт ограничен по образцу канала предупреждений — первые `MaxWarningsPerClass` записей + сводка «… and N more renamed entries suppressed» в warnings, тем же обоснованием ADR-143 §8 (имена записей контролируются атакующим, канал едет в RPC-пейлоад и одноузловой список диалога; `TestRenameReportCapped`). Неспасаемые записи (пустой компонент после усечения) и исчерпанные коллизии — единственные оставшиеся skip-классы, оба только с предупреждением: молчаливой потери записей больше нет. Тесты: untagged table-driven `TestSanitizeWindowsEntryName` (23 кейса — все классы, case-варианты, multi-rule, неспасаемые), `TestCollisionSuffix`, `TestSanitizedRestoreCollisions` (все три источника коллизий) в [archive_test.go](../../backend/sessionexport/archive_test.go); windows-тегированный [restore_windows_test.go](../../backend/sessionexport/restore_windows_test.go) (полный restore + полный отчёт + неспасаемый skip с warning; компиляция `GOOS=windows go vet`); vitest — сводка/пары/единственное число в [SessionImportDialog.test.tsx](../../frontend/src/components/layout/SessionImportDialog.test.tsx) и гард `renamed_files` в [sessionTransfer.test.ts](../../frontend/src/api/sessionTransfer.test.ts). wailsjs-биндинги регенерированы `wails generate module` (v2.16.0: `sessionexport.RenamedFile` + `renamed_files?` в [models.ts](../../frontend/wailsjs/go/models.ts)) и подтверждены сборкой 2026-12-26 (`make build` зелёный, `sessionexport.RenamedFile` в KnownStructs генератора). Спеки: [specs/domains/session-lifecycle.md](../../specs/domains/session-lifecycle.md) (RENAME-класс, двухпроходность, отчёт, UI) и [specs/contracts/desktop-frontend.md](../../specs/contracts/desktop-frontend.md) (строка `ImportSessionArchive`). Локальный pre-PR-гейт фазы 1 зелёный (2026-12-26); windows-ножка CI — при первом пуше ветки, до её прогона критерий приёмки «Windows-ножка зелёная» остаётся открытым.
 
 **Что.** Вместо warn-and-skip записей с `:`/`\` и DOS-reserved-именами — восстановление с санитизацией и отчётом переименований. Устраняет потерю данных при переносе архива между ОС.
 

@@ -347,10 +347,12 @@ func writePlatformHostileArchive(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestPlatformHostileNamesWarnAndSkip pins the warning class: names this
+// TestPlatformHostileNamesRenamedOnRestore pins the rename class: names this
 // platform cannot write stay contained and must not refuse the archive —
-// open warns, restore skips — while the security classes keep refusing.
-func TestPlatformHostileNamesWarnAndSkip(t *testing.T) {
+// open warns "will be renamed on import", restore sanitizes and writes the
+// entry under its sanitized name and reports every rename — while the
+// security classes keep refusing.
+func TestPlatformHostileNamesRenamedOnRestore(t *testing.T) {
 	patchPlatformForbiddenNameChars(t, `\:`)
 	data := writePlatformHostileArchive(t)
 
@@ -361,7 +363,7 @@ func TestPlatformHostileNamesWarnAndSkip(t *testing.T) {
 	for _, name := range []string{`"workspace/report_10:30.md"`, `"workspace/weird\\name.txt"`} {
 		found := false
 		for _, w := range a.Warnings() {
-			if strings.Contains(w, name) && strings.Contains(w, "skipped") {
+			if strings.Contains(w, name) && strings.Contains(w, "renamed on import") {
 				found = true
 			}
 		}
@@ -371,15 +373,44 @@ func TestPlatformHostileNamesWarnAndSkip(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	restored, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+	restored, renamed, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
 	if err != nil {
 		t.Fatalf("RestoreFiles: %v", err)
 	}
-	if restored != 0 {
-		t.Fatalf("restored %d hostile-name entries, want 0", restored)
+	if restored != 2 {
+		t.Fatalf("restored %d hostile-name entries, want 2 (renamed, not skipped)", restored)
 	}
-	if len(warnings) != 2 {
-		t.Fatalf("restore warnings = %v, want one skip per entry", warnings)
+	if len(warnings) != 0 {
+		t.Fatalf("renamed entries must not warn: %v", warnings)
+	}
+	want := map[string]string{
+		"workspace/report_10:30.md": "workspace/report_10_30.md",
+		`workspace/weird\name.txt`:  "workspace/weird_name.txt",
+	}
+	if len(renamed) != len(want) {
+		t.Fatalf("rename report = %v, want one entry per renamed file", renamed)
+	}
+	for _, r := range renamed {
+		restoredName, ok := want[r.Original]
+		if !ok {
+			t.Fatalf("unexpected rename report entry: %+v", r)
+		}
+		if r.Restored != restoredName {
+			t.Fatalf("rename %q restored as %q, want %q", r.Original, r.Restored, restoredName)
+		}
+		if !strings.Contains(r.Reason, "forbidden filename characters") {
+			t.Fatalf("rename reason %q must name the forbidden characters", r.Reason)
+		}
+	}
+	// The sanitized bodies restore byte-for-byte under the sanitized names.
+	for sanitized, wantBody := range map[string]string{
+		"report_10_30.md": "colon",
+		"weird_name.txt":  "backslash",
+	} {
+		body, err := os.ReadFile(filepath.Join(root, WorkspaceDirName, filepath.FromSlash(sanitized)))
+		if err != nil || string(body) != wantBody {
+			t.Fatalf("sanitized file %s missing or wrong body: %q / %v", sanitized, body, err)
+		}
 	}
 }
 
@@ -401,12 +432,12 @@ func TestPlatformHostileNamesImportOnPosix(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	restored, restoredWarnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+	restored, renamedFiles, restoredWarnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
 	if err != nil {
 		t.Fatalf("RestoreFiles: %v", err)
 	}
-	if restored != 2 || len(restoredWarnings) != 0 {
-		t.Fatalf("restored = %d, warnings = %v, want both entries restored cleanly", restored, restoredWarnings)
+	if restored != 2 || len(restoredWarnings) != 0 || len(renamedFiles) != 0 {
+		t.Fatalf("restored = %d, warnings = %v, renamed = %v, want both entries restored cleanly", restored, restoredWarnings, renamedFiles)
 	}
 	// The backslash is a literal filename character on POSIX — it must not
 	// go through filepath.Join (gocritic), which is exactly the point under
@@ -423,6 +454,195 @@ func TestPlatformHostileNamesImportOnPosix(t *testing.T) {
 		if string(got) != want {
 			t.Fatalf("restored file %s = %q, want %q", name, got, want)
 		}
+	}
+}
+
+// TestSanitizeWindowsEntryName pins the sanitizer's rule set table-driven:
+// every class (forbidden characters, reserved device names, trailing dots/
+// spaces), case variants of the device match, multi-rule names, and the
+// unsalvageable component class. The forbidden-character set is patched to
+// the Windows value so the rules run deterministically on any OS.
+func TestSanitizeWindowsEntryName(t *testing.T) {
+	patchPlatformForbiddenNameChars(t, `\:`)
+	for _, tc := range []struct {
+		name       string
+		in         string
+		want       string
+		wantReason string
+	}{
+		{"clean name unchanged", "report.md", "report.md", ""},
+		{"clean nested path unchanged", "sub/dir/file.txt", "sub/dir/file.txt", ""},
+		{"dotfile is not an extension", ".hidden", ".hidden", ""},
+		{"colon becomes underscore", "report_10:30.md", "report_10_30.md", "forbidden filename characters"},
+		{"backslash becomes underscore", `weird\name.txt`, "weird_name.txt", "forbidden filename characters"},
+		{"forbidden characters in every component", "a:b/c:d.txt", "a_b/c_d.txt", "forbidden filename characters"},
+		{"device name with extension", "NUL.txt", "_NUL.txt", "Windows reserved device name"},
+		{"device name lowercase", "nul", "_nul", "Windows reserved device name"},
+		{"device name mixed case", "CoM1.cfg", "_CoM1.cfg", "Windows reserved device name"},
+		{"device stem is before the first dot", "con.tar.gz", "_con.tar.gz", "Windows reserved device name"},
+		{"device name in a non-final component", "NUL/file.txt", "_NUL/file.txt", "Windows reserved device name"},
+		{"lpt device", "LPT9.log", "_LPT9.log", "Windows reserved device name"},
+		{"device-prefixed name stays", "console.txt", "console.txt", ""},
+		{"not-quite device stays", "nulx", "nulx", ""},
+		{"trailing dot", "foo.", "foo", "trailing dots or spaces"},
+		{"trailing space", "foo ", "foo", "trailing dots or spaces"},
+		{"trailing dot and space", "foo. ", "foo", "trailing dots or spaces"},
+		{"trailing class in one component of many", "dir./x.txt", "dir/x.txt", "trailing dots or spaces"},
+		{"truncation exposes a device name", "CON.", "_CON", "Windows reserved device name; trailing dots or spaces"},
+		{"space-truncation exposes a device name", "CON ", "_CON", "Windows reserved device name; trailing dots or spaces"},
+		{"all three rules on one component", "NUL.a:b ", "_NUL.a_b", "forbidden filename characters; Windows reserved device name; trailing dots or spaces"},
+		{"unsalvageable dots-only component", "foo/...", "", `component "..." of the entry name has no writable form`},
+		{"unsalvageable dot-and-space component", "foo/. ", "", `component ". " of the entry name has no writable form`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, reason := sanitizeWindowsEntryName(tc.in)
+			if got != tc.want || reason != tc.wantReason {
+				t.Fatalf("sanitize(%q) = (%q, %q), want (%q, %q)", tc.in, got, reason, tc.want, tc.wantReason)
+			}
+		})
+	}
+}
+
+// TestCollisionSuffix pins the suffix shape: "-N" lands immediately before
+// the extension, a leading-dot name does not split, and dotless names
+// append.
+func TestCollisionSuffix(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   string
+		n    int
+		want string
+	}{
+		{"before the extension", "report_10_30.md", 1, "report_10_30-1.md"},
+		{"second collision", "report_10_30.md", 2, "report_10_30-2.md"},
+		{"double-digit", "report_10_30.md", 12, "report_10_30-12.md"},
+		{"dotless name appends", "README", 3, "README-3"},
+		{"leading dot does not split", ".hidden", 1, ".hidden-1"},
+		{"last dot wins", "a.b.c.txt", 1, "a.b.c-1.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := collisionSuffix(tc.in, tc.n); got != tc.want {
+				t.Fatalf("collisionSuffix(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSanitizedRestoreCollisions pins the collision resolution of the
+// sanitize path: a sanitized name that lands on a pass-1 target, on a
+// pre-existing filesystem name or on an earlier sanitized name takes the
+// next "-N" suffix instead of overwriting — no entry and no pre-existing
+// byte is silently lost. Pass 1 runs before pass 2, so the legal
+// a_1.txt is restored first and the hostile a:1.txt collides against it
+// even though it precedes it in zip order.
+func TestSanitizedRestoreCollisions(t *testing.T) {
+	patchPlatformForbiddenNameChars(t, `\:`)
+	data := writeRawArchive(t, [][2]string{
+		{ManifestFileName, `{"schema_version":1,"counts":{}}`},
+		{"workspace/a:1.txt", "hostile-a"},  // sanitizes to a_1.txt — collides with pass 1
+		{"workspace/a_1.txt", "legal-a"},    // pass 1 target
+		{"workspace/b:1.txt", "hostile-b1"}, // sanitizes to b_1.txt — free
+		{`workspace/b\1.txt`, "hostile-b2"}, // sanitizes to b_1.txt — collides with a renamed target
+		{"workspace/c:1.txt", "hostile-c"},  // sanitizes to c_1.txt — collides with the filesystem
+	})
+	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+
+	root := t.TempDir()
+	dst := filepath.Join(root, WorkspaceDirName)
+	// Pre-existing destination content is the third collision source.
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatalf("mkdir dst: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "c_1.txt"), []byte("pre-existing"), 0o644); err != nil {
+		t.Fatalf("seed c_1.txt: %v", err)
+	}
+
+	restored, renamed, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: dst})
+	if err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	if restored != 5 || len(warnings) != 0 {
+		t.Fatalf("restored=%d warnings=%v, want 5 entries restored without warnings", restored, warnings)
+	}
+
+	// Every body lands under its resolved name; the pre-existing bytes
+	// survive untouched (the sanitized path never overwrites).
+	for file, want := range map[string]string{
+		"a_1.txt":   "legal-a",
+		"a_1-1.txt": "hostile-a",
+		"b_1.txt":   "hostile-b1",
+		"b_1-1.txt": "hostile-b2",
+		"c_1.txt":   "pre-existing",
+		"c_1-1.txt": "hostile-c",
+	} {
+		body, err := os.ReadFile(filepath.Join(dst, file))
+		if err != nil || string(body) != want {
+			t.Fatalf("file %s = %q / %v, want %q", file, body, err, want)
+		}
+	}
+
+	wantRenames := map[string]string{
+		"workspace/a:1.txt": "workspace/a_1-1.txt; forbidden filename characters; collision with an existing name",
+		"workspace/b:1.txt": "workspace/b_1.txt; forbidden filename characters",
+		`workspace/b\1.txt`: "workspace/b_1-1.txt; forbidden filename characters; collision with an existing name",
+		"workspace/c:1.txt": "workspace/c_1-1.txt; forbidden filename characters; collision with an existing name",
+	}
+	if len(renamed) != len(wantRenames) {
+		t.Fatalf("rename report = %v, want %d entries", renamed, len(wantRenames))
+	}
+	for _, r := range renamed {
+		want, ok := wantRenames[r.Original]
+		if !ok {
+			t.Fatalf("unexpected rename report entry: %+v", r)
+		}
+		if got := r.Restored + "; " + r.Reason; got != want {
+			t.Fatalf("rename %q → %q (%q), want %q", r.Original, r.Restored, r.Reason, want)
+		}
+	}
+}
+
+// TestRenameReportCapped pins the bounded-transport rule of the rename
+// report: it rides the warning channel's per-class cap, so an archive whose
+// every entry renames cannot grow the RPC payload or the dialog list beyond
+// MaxWarningsPerClass — the suppression summary names the true total, and
+// every entry still restores.
+func TestRenameReportCapped(t *testing.T) {
+	patchPlatformForbiddenNameChars(t, `\:`)
+	const extra = 10
+	entries := make([][2]string, 0, 1+MaxWarningsPerClass+extra)
+	entries = append(entries, [2]string{ManifestFileName, `{"schema_version":1,"counts":{}}`})
+	for i := range MaxWarningsPerClass + extra {
+		entries = append(entries, [2]string{fmt.Sprintf("workspace/f%d:x.txt", i), "body"})
+	}
+	data := writeRawArchive(t, entries)
+	a, err := OpenArchive(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+
+	root := t.TempDir()
+	restored, renamed, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+	if err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	if restored != MaxWarningsPerClass+extra {
+		t.Fatalf("restored = %d, want %d (every entry still restores)", restored, MaxWarningsPerClass+extra)
+	}
+	if len(renamed) != MaxWarningsPerClass {
+		t.Fatalf("rename report = %d entries, want the per-class cap %d", len(renamed), MaxWarningsPerClass)
+	}
+	wantSummary := fmt.Sprintf("... and %d more renamed entries suppressed", extra)
+	found := false
+	for _, w := range warnings {
+		if w == wantSummary {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("suppression summary %q missing from warnings %v", wantSummary, warnings)
 	}
 }
 
@@ -603,7 +823,7 @@ func TestRestoreFilesWritesSubtrees(t *testing.T) {
 		t.Fatalf("mkdir root: %v", err)
 	}
 
-	restored, warnings, err := a.RestoreFiles(root, map[string]string{
+	restored, renamedFiles, warnings, err := a.RestoreFiles(root, map[string]string{
 		ImagesDirName: dstImg,
 		DumpsDirName:  dstDumps,
 	})
@@ -612,6 +832,9 @@ func TestRestoreFilesWritesSubtrees(t *testing.T) {
 	}
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	if len(renamedFiles) != 0 {
+		t.Fatalf("unexpected renames: %v", renamedFiles)
 	}
 	if restored != 3 {
 		t.Fatalf("restored %d entries, want 3", restored)
@@ -662,7 +885,7 @@ func TestMirrorStreamsLargeFileRoundtrip(t *testing.T) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatalf("mkdir root: %v", err)
 	}
-	restored, warnings, err := a.RestoreFiles(root, map[string]string{
+	restored, _, warnings, err := a.RestoreFiles(root, map[string]string{
 		WorkspaceDirName: dstWorkspace,
 	})
 	if err != nil {
@@ -717,7 +940,7 @@ func TestRestoreFilesSkipsOversizedEntry(t *testing.T) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatalf("mkdir root: %v", err)
 	}
-	restored, warnings, err := a.RestoreFiles(root, map[string]string{
+	restored, _, warnings, err := a.RestoreFiles(root, map[string]string{
 		WorkspaceDirName: dstWorkspace,
 	})
 	if err != nil {
@@ -846,7 +1069,7 @@ func TestWriteMirrorsNewSubtreesByteForByte(t *testing.T) {
 		t.Fatalf("mkdir root: %v", err)
 	}
 	dst := func(sub string) string { return filepath.Join(root, "s", sub) }
-	restored, warnings, err := a.RestoreFiles(root, map[string]string{
+	restored, renamedFiles, warnings, err := a.RestoreFiles(root, map[string]string{
 		ImagesDirName:    dst(ImagesDirName),
 		DumpsDirName:     dst(DumpsDirName),
 		TempDirName:      dst(TempDirName),
@@ -859,6 +1082,9 @@ func TestWriteMirrorsNewSubtreesByteForByte(t *testing.T) {
 	}
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected restore warnings: %v", warnings)
+	}
+	if len(renamedFiles) != 0 {
+		t.Fatalf("unexpected restore renames: %v", renamedFiles)
 	}
 	if restored != len(bodies) {
 		t.Fatalf("restored %d entries, want %d", restored, len(bodies))
@@ -1256,7 +1482,7 @@ func TestOpenRefusalTableCases(t *testing.T) {
 			t.Fatalf("drive-letter entry must warn as unknown: %v", a.Warnings())
 		}
 		root := t.TempDir()
-		restored, _, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+		restored, _, _, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
 		if err != nil {
 			t.Fatalf("RestoreFiles: %v", err)
 		}
@@ -1312,22 +1538,26 @@ func TestJSONDocCapOnActualBytes(t *testing.T) {
 	}
 }
 
-// TestWindowsReservedDeviceNamesWarnAndSkip pins the reserved-device-name
-// half of the platform class: on Windows rules, workspace/NUL.txt must warn
-// at open and skip at restore (an os.OpenFile there would open the device
-// and the bytes would vanish); without the rules the name is an ordinary
-// file.
-func TestWindowsReservedDeviceNamesWarnAndSkip(t *testing.T) {
+// TestWindowsReservedDeviceNamesRenamedOnRestore pins the reserved-device-
+// name half of the platform class: under Windows name rules every entry
+// dispatches to the sanitizer (its rule set covers classes the platform
+// check does not), so workspace/NUL.txt restores as _NUL.txt with a rename
+// report, a plain name restores verbatim with no report entry, and a
+// component with no writable form is the one warn-and-skip left. Without
+// the rules (POSIX) the same names import as ordinary files.
+func TestWindowsReservedDeviceNamesRenamedOnRestore(t *testing.T) {
 	writeArchive := func(t *testing.T) []byte {
 		return writeRawArchive(t, [][2]string{
 			{ManifestFileName, `{"schema_version":1,"counts":{}}`},
 			{SessionFileName, `{"name":"S","created_at":"2026-01-01T00:00:00Z"}`},
 			{"workspace/NUL.txt", "payload"},
 			{"workspace/com1.cfg", "payload"},
+			{"workspace/plain.txt", "plain-body"},
+			{"workspace/...", "dots"},
 		})
 	}
 
-	t.Run("windows rules warn and skip", func(t *testing.T) {
+	t.Run("windows rules rename on restore", func(t *testing.T) {
 		old := windowsNameRules
 		windowsNameRules = true
 		t.Cleanup(func() { windowsNameRules = old })
@@ -1340,7 +1570,7 @@ func TestWindowsReservedDeviceNamesWarnAndSkip(t *testing.T) {
 		for _, name := range []string{"workspace/NUL.txt", "workspace/com1.cfg"} {
 			found := false
 			for _, w := range a.Warnings() {
-				if strings.Contains(w, name) && strings.Contains(w, "skipped") {
+				if strings.Contains(w, name) && strings.Contains(w, "renamed on import") {
 					found = true
 				}
 			}
@@ -1350,15 +1580,43 @@ func TestWindowsReservedDeviceNamesWarnAndSkip(t *testing.T) {
 		}
 
 		root := t.TempDir()
-		restored, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+		restored, renamed, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
 		if err != nil {
 			t.Fatalf("RestoreFiles: %v", err)
 		}
-		if restored != 0 {
-			t.Fatalf("restored %d reserved-name entries, want 0", restored)
+		if restored != 3 {
+			t.Fatalf("restored %d entries, want 3 (two renamed, one plain)", restored)
 		}
-		if len(warnings) != 2 {
-			t.Fatalf("restore warnings = %v, want one skip per entry", warnings)
+		if len(warnings) != 1 || !strings.Contains(warnings[0], "workspace/...") || !strings.Contains(warnings[0], "no writable form") {
+			t.Fatalf("restore warnings = %v, want the unsalvageable dots-only component warned", warnings)
+		}
+		want := map[string]string{
+			"workspace/NUL.txt":  "workspace/_NUL.txt",
+			"workspace/com1.cfg": "workspace/_com1.cfg",
+		}
+		if len(renamed) != len(want) {
+			t.Fatalf("rename report = %v, want the two device names only (the plain name is no rename)", renamed)
+		}
+		for _, r := range renamed {
+			restoredName, ok := want[r.Original]
+			if !ok {
+				t.Fatalf("unexpected rename report entry: %+v", r)
+			}
+			if r.Restored != restoredName || !strings.Contains(r.Reason, "Windows reserved device name") {
+				t.Fatalf("rename %q → %q (%q), want %q with the device reason", r.Original, r.Restored, r.Reason, restoredName)
+			}
+		}
+		// The device-named files restore as real files (not devices) with
+		// their bytes, and the plain name lands verbatim.
+		for file, wantBody := range map[string]string{
+			"_NUL.txt":  "payload",
+			"_com1.cfg": "payload",
+			"plain.txt": "plain-body",
+		} {
+			body, err := os.ReadFile(filepath.Join(root, WorkspaceDirName, file))
+			if err != nil || string(body) != wantBody {
+				t.Fatalf("file %s = %q / %v, want %q", file, body, err, wantBody)
+			}
 		}
 	})
 
@@ -1384,12 +1642,12 @@ func TestWindowsReservedDeviceNamesWarnAndSkip(t *testing.T) {
 			t.Skip("restore assertions are POSIX-only; the patched rule does not change the host")
 		}
 		root := t.TempDir()
-		restored, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
+		restored, renamed, warnings, err := a.RestoreFiles(root, map[string]string{WorkspaceDirName: filepath.Join(root, WorkspaceDirName)})
 		if err != nil {
 			t.Fatalf("RestoreFiles: %v", err)
 		}
-		if restored != 2 || len(warnings) != 0 {
-			t.Fatalf("restored %d with warnings %v, want 2 clean", restored, warnings)
+		if restored != 4 || len(warnings) != 0 || len(renamed) != 0 {
+			t.Fatalf("restored %d with warnings %v and renames %v, want 4 clean", restored, warnings, renamed)
 		}
 		body, err := os.ReadFile(filepath.Join(root, WorkspaceDirName, "NUL.txt"))
 		if err != nil || string(body) != "payload" {

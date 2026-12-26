@@ -11,6 +11,7 @@ import { createProject } from '@/api/projects'
 import {
   inspectSessionArchive, importSessionArchive, pickSessionArchive,
   defaultExportOptions, type SessionArchiveInspect, type SessionExportOptions,
+  type SessionRenamedFile,
 } from '@/api/sessionTransfer'
 
 interface ImportFieldSpec {
@@ -99,6 +100,11 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
   const [createdProjectId, setCreatedProjectId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [warnings, setWarnings] = useState<string[]>([])
+  // The restore-side rename report (Windows-hostile archive names): held
+  // beside the warnings so the done phase can render the summary and the
+  // original → restored pairs — the renamed files are data the imported
+  // session now references under names the archive does not carry.
+  const [renamedFiles, setRenamedFiles] = useState<SessionRenamedFile[]>([])
   // Which optional parts the import carries. Initialized from the archive's
   // own pre-check state (the export-time selection) the moment it is
   // inspected; the user then unchecks what to skip. Re-initialized on every
@@ -159,6 +165,7 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
     setCreatedProjectId(null)
     setError(null)
     setWarnings([])
+    setRenamedFiles([])
     setSelection(defaultExportOptions)
     prefilledForRef.current = null
   }, [])
@@ -240,12 +247,15 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
       const result = await importSessionArchive(archivePath, projectId, selection)
       // Switch to the imported session first (the caller's callback), then
       // either close quietly or hold the dialog open in the done phase so
-      // the backend's aggregated warnings stay visible — setWarnings alone
-      // is dead state once the dialog unmounts.
+      // the backend's aggregated warnings and the restore-side rename
+      // report stay visible — setWarnings/setRenamedFiles alone are dead
+      // state once the dialog unmounts.
       onImported(result.session_id, projectId)
       const importWarnings = result.warnings ?? []
-      if (importWarnings.length > 0) {
+      const importRenames = result.renamed_files ?? []
+      if (importWarnings.length > 0 || importRenames.length > 0) {
         setWarnings(importWarnings)
+        setRenamedFiles(importRenames)
         setPhase('done')
       } else {
         onOpenChange(false)
@@ -284,6 +294,20 @@ export function SessionImportDialog({ open, prefillProjectId, prefillAsNew = fal
         {phase === 'done' ? (
           <div className="space-y-3">
             <p className="text-sm text-foreground">Imported successfully.</p>
+            {renamedFiles.length > 0 && (
+              <div className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-2" data-testid="import-renames">
+                <p className="text-xs font-medium text-warning">
+                  {renamedFiles.length === 1
+                    ? '1 entry restored with renaming:'
+                    : `${renamedFiles.length} entries restored with renaming:`}
+                </p>
+                {renamedFiles.map((r, i) => (
+                  <p key={i} className="text-xs text-warning">
+                    {r.original} → {r.restored} ({r.reason})
+                  </p>
+                ))}
+              </div>
+            )}
             {warnings.length > 0 && (
               <div className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-2">
                 {warnings.map((w, i) => (

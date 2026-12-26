@@ -18,7 +18,7 @@ Offline operation is a hard product requirement for the steady state, not a trad
 - `core/toolmanager/download.go` — HTTP downloader with post-download SHA256 verification (the single transient-failure retry lives in the manager's `installStatic`); `DownloadMode` (`DownloadOnline` / `DownloadCacheOnly`) and the `ErrCacheUnavailable` sentinel make the offline pass a downloader-level contract (CacheOnly never performs network I/O)
 - `core/toolmanager/versions.go` — `ToolVersions` map and `.versions` JSON read/write (tool version strings plus `<name>-lock` keys recording the requirements-lock hash an install was built from)
 - `core/toolmanager/platform.go` — `Platform()` / `PlatformTriple()` canonical naming
-- `core/toolmanager/manager_diskcheck_unix.go` / `manager_diskcheck_windows.go` — best-effort pre-download disk-space guard
+- `core/toolmanager/manager_diskcheck.go` / `manager_diskcheck_unix.go` / `manager_diskcheck_windows.go` — best-effort pre-download disk-space guard (Unix: statfs `Bavail×Bsize`; Windows: `GetDiskFreeSpaceEx` `freeBytesAvailableToCaller`, the `Bavail` analog); `manager_diskcheck.go` owns the shared shortage verdict and its canonical error text (`only N MB free (need at least N MB)`)
 - `core/toolmanager/probe_transient_other.go` / `probe_transient_windows.go` — `isTransientSpawnError`: classifies a `--version` probe failure as the kernel's transient refusal to spawn a freshly written binary (Unix `ETXTBSY`; Windows `ERROR_ACCESS_DENIED`/`ERROR_SHARING_VIOLATION`/`ERROR_LOCK_VIOLATION` from an antivirus or other short-lived holder without `FILE_SHARE_EXECUTE`), which `probeBinaryVersion` retries (`probeTransientAttempts` 3, `probeRetryBackoff` 100 ms) before reporting a mismatch; a permanently unusable binary fails every attempt identically
 - `core/toolmanager/remove_transient_other.go` / `remove_transient_windows.go` — `isTransientRemoveError`: classifies a stale-binary removal failure as the kernel's transient hold on an executable that was just probed or written (Unix `ETXTBSY`; Windows `ERROR_ACCESS_DENIED`/`ERROR_SHARING_VIOLATION`/`ERROR_LOCK_VIOLATION` — an antivirus or other short-lived holder without `FILE_SHARE_DELETE`), which `removeStaleStaticBinary` retries via `removeWithTransientRetry` (`removeTransientAttempts` 4, `removeRetryBackoff` 100 ms) before warning: a swallowed refusal leaves the stale binary for the installer's destination-exists short-circuit, and the fail-closed post-install probe then deletes the binary anyway — a healthy upgrade silently degraded to not-Ready (observed as a Windows CI flake)
 - `backend/startup_phases.go` `initTools()`/`InitTools()` / `reconcileToolsWithSplash()` — wiring (Phase 2, called by the desktop phase glue, [ADR-100](../decisions/100-blocking-first-run-tool-install.md)): `NeedsInstall()` early detection → splash (`tool_manager:start`) → offline `EnsureCriticalTools(AllowNetwork: false)` → when tools remain missing, a **blocking** network `EnsureCriticalTools(AllowNetwork: true)` under the splash → `PrependToPATH()`; residual not-Ready tools or a structural network failure are fatal (`ToolFatalActions`: native modal + quit, bound by the desktop glue); a structural offline failure over a complete install degrades to a `runtime_error` toast; `emitToolManagerProgress` (`desktop/startup_phases.go`) forwards the Manager's progress and stamps every event with the splash denominator (`tools_total`). Test seams: `toolEnsurer` (fake in tests), `ToolFatalActions` and the other `ToolPhaseDeps` transport hooks (recorders)
@@ -86,7 +86,7 @@ startup Phase 2: initTools()
 ├─ PASS 1 (synchronous): EnsureCriticalTools(ctx, {AllowNetwork: false})
 │   │  strictly local — no network I/O is possible
 │   ├─ create ~/.c0wrk/tools/ dirs
-│   ├─ checkDiskSpace(toolsDir, 200 MiB)        [best-effort; no-op on Windows]
+│   ├─ checkDiskSpace(toolsDir, 200 MiB)        [best-effort; statfs (Unix) / GetDiskFreeSpaceEx (Windows)]
 │   ├─ ReadVersions(.versions)
 │   └─ for each tool in ManagedTools() (dependency order: uv, rg, markitdown):
 │         ├─ .versions matches (version + recorded requirements-lock hash)
@@ -183,7 +183,7 @@ The tool registry is an embedded Go struct (`core/toolmanager/registry.go`), not
 
 | Parameter | Value | Location |
 | --- | --- | --- |
-| Minimum free disk space before download | 200 MiB | `manager.go` `checkDiskSpace` (best-effort; no-op on Windows) |
+| Minimum free disk space before download | 200 MiB | `manager.go` `checkDiskSpace` (best-effort; statfs on Unix, `GetDiskFreeSpaceEx` on Windows) |
 | Max decompressed size per archive entry (zip-bomb guard) | 512 MiB | `install.go` `maxExtractEntryBytes` |
 | Max download size per archive (pre-verification disk-exhaustion guard) | 1 GiB | `install.go` `maxDownloadBytes` |
 | Download retry on transient failure | 1 retry | `manager.go` `installStatic` |
