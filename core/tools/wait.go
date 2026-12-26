@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	sdktools "github.com/v0lka/fl1nt/tools"
@@ -13,7 +14,7 @@ import (
 const toolWaitDescription = `Purpose: pause the agent loop for a fixed number of seconds — a wall-clock wait that costs no shell call.
 Use when: something you started outside the tool loop (a dev server, a watcher, a long build) needs time to reach a ready state and there is no useful work meanwhile. To wait for async delegations use wait_for_one / wait_for_all instead.
 Inputs: seconds (positive number of seconds to block; values above 600 are clamped to 600 and reported in the result).
-Outputs: a one-line confirmation ("Waited Ns."), plus the clamp note when the request was clamped.
+Outputs: a one-line confirmation ("Waited Ns."), plus the clamp note when the request was clamped. The user can end a wait early: the result then names the elapsed seconds, says the wait was interrupted by the user, and marks it as NOT an error — proceed normally; it is no evidence the awaited event happened.
 Example: wait(seconds=3) after launching a dev server, then probe its port.
 Anti-example: never run sleep through the shell tool; do not spin in a short wait-and-check loop — wait once for the expected duration, then check.`
 
@@ -77,6 +78,21 @@ func (t *WaitTool) Execute(ctx context.Context, input json.RawMessage) (sdktools
 		note = fmt.Sprintf(" (clamped from %ss to the %ds maximum)", formatWaitSeconds(requested), maxWaitSeconds)
 	}
 
+	start := time.Now()
+	// A run wired with a WaitInterrupter can end this wait early from a user
+	// action; without one the signal channel is nil and its select case can
+	// never fire (legacy behavior). Registering BEFORE the timer starts is
+	// what makes an interrupt that lands while Execute is between the
+	// registration and the select still wake the wait: the channel is
+	// closed, not sent, so the case is simply already ready.
+	var reg *WaitRegistration
+	var signal <-chan struct{}
+	if interrupter := WaitInterrupterFrom(ctx); interrupter != nil {
+		registered, release := interrupter.RegisterWait()
+		defer release()
+		reg, signal = registered, registered.Signal()
+	}
+
 	timer := time.NewTimer(time.Duration(waitFor * float64(time.Second)))
 	defer timer.Stop()
 	select {
@@ -85,8 +101,36 @@ func (t *WaitTool) Execute(ctx context.Context, input json.RawMessage) (sdktools
 		// A cancelled run must not report a completed wait — surface the
 		// context error so the executor records an interrupted call.
 		return sdktools.ToolResult{}, ctx.Err()
+	case <-signal:
+		// Stop keeps priority over the interrupt: select picks randomly
+		// among ready cases, so a run torn down in the same instant the user
+		// interrupted must still surface ctx.Err(), never a result.
+		if err := ctx.Err(); err != nil {
+			return sdktools.ToolResult{}, err
+		}
+		return interruptedWaitResult(waitFor, time.Since(start), reg.Reason(), note), nil
 	}
 	return sdktools.ToolResult{Content: fmt.Sprintf("Waited %ss.%s", formatWaitSeconds(waitFor), note)}, nil
+}
+
+// interruptedWaitResult is the wait tool's non-error early exit: it names
+// how long the wait actually ran against the (post-clamp) duration it was
+// waiting out, then states exactly the two facts it knows — the wait was
+// ended by a user action, and that is not an error — without claiming
+// anything about why the user acted or whether the awaited event happened.
+// Only the message-nudge cause gets the shape that mentions the message,
+// because that mechanism guarantees one follows; every other cause (the
+// stop/interrupt button among them) renders the generic shape.
+func interruptedWaitResult(requested float64, elapsed time.Duration, reason, clampNote string) sdktools.ToolResult {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Waited %ss of %ss. ", formatWaitSeconds(elapsed.Seconds()), formatWaitSeconds(requested))
+	if reason == WaitInterruptNudgeReason {
+		sb.WriteString("Interrupted: the user sent a message. Not an error — the message follows as the next user message.")
+	} else {
+		sb.WriteString("Interrupted by the user. Not an error — proceed.")
+	}
+	sb.WriteString(clampNote)
+	return sdktools.ToolResult{Content: sb.String()}
 }
 
 // formatWaitSeconds renders a duration in seconds without a trailing

@@ -180,7 +180,7 @@ export const SubAgentBlock = memo(function SubAgentBlock({ item }: { item: SubAg
             <SearchMarkText text={error} token={errorHighlight} />
           </div>
         )}
-        <ChatMessageRenderer items={children} bookmarkable={bookmarkable} />
+        <ChatMessageRenderer items={children} bookmarkable={bookmarkable} mainFlow={false} />
       </div>
     </CollapsibleBlock>
   )

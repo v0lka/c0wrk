@@ -167,6 +167,23 @@ describe('resolveCardConfig', () => {
       expect(resolveCardConfig('wait (cached)').verb).toBe('Waiting')
       expect(resolveCardConfig('wait_for_one (batched)').verb).toBe('Waiting for')
     })
+
+    // ToolCard's "Interrupt wait" header action is gated on
+    // config.interruptible — fail-closed, so the flag must be declared
+    // (undefined, not merely falsy) on EXACTLY the wait family: a card whose
+    // config never opted in can never offer the user's interrupt.
+    it('declares interruptible on exactly the wait family and nothing else', () => {
+      const interruptible = Object.entries(TOOL_CONFIGS)
+        .filter(([, config]) => config.interruptible !== undefined)
+        .map(([name]) => name)
+      expect(interruptible.sort()).toEqual(['wait', 'wait_for_all', 'wait_for_one'])
+      for (const [name, config] of Object.entries(TOOL_CONFIGS)) {
+        if (name !== 'wait' && name !== 'wait_for_one' && name !== 'wait_for_all') {
+          expect(config.interruptible, `tool "${name}" must not declare interruptible`).toBeUndefined()
+        }
+      }
+      expect(resolveCardConfig('wait').interruptible).toBe(true)
+    })
   })
 
   describe('orchestration primitives', () => {

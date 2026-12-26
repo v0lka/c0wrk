@@ -6,6 +6,7 @@ import { splitTurnWork } from '@/lib/turnWork'
 import { SearchMarkText } from './SearchMarkText'
 import { useMarkdownSearchHighlight } from './SearchHighlightContext'
 import { BookmarkableContext } from './BookmarkableContext'
+import { MainFlowContext } from './MainFlowContext'
 import { UserMessage } from './UserMessage'
 import { AssistantMessage } from './AssistantMessage'
 import { ThoughtBlock } from './ThoughtBlock'
@@ -191,6 +192,15 @@ interface ChatMessageRendererProps {
    * rendered card does not render its own star.
    */
   bookmarkable?: boolean
+  /**
+   * Whether tool cards rendered here sit on the MAIN chat flow — the
+   * container half of the interrupt-wait gate (see ToolCard): only main-flow
+   * wait cards render the "Interrupt wait" header action. Nested renderers
+   * (SubAgentBlock / PlanStepBlock children, bookmark previews) pass false so
+   * their tool cards never offer it. Defaults true — ChatArea and the
+   * live-turn work blocks are the main flow.
+   */
+  mainFlow?: boolean
 }
 
 export function ChatMessageRenderer({
@@ -200,13 +210,16 @@ export function ChatMessageRenderer({
   trailingFooter,
   lastTurnActive = false,
   bookmarkable = true,
+  mainFlow = true,
 }: ChatMessageRendererProps) {
   if (!stickyUserMessages) {
     return (
       <BookmarkableContext.Provider value={bookmarkable}>
-        {items.map((item) => renderItem(item, false, bookmarkable))}
-        {trailingContent}
-        {trailingFooter}
+        <MainFlowContext.Provider value={mainFlow}>
+          {items.map((item) => renderItem(item, false, bookmarkable))}
+          {trailingContent}
+          {trailingFooter}
+        </MainFlowContext.Provider>
       </BookmarkableContext.Provider>
     )
   }
@@ -214,7 +227,8 @@ export function ChatMessageRenderer({
   const turns = groupIntoStickyTurns(items)
   return (
     <BookmarkableContext.Provider value={bookmarkable}>
-      {turns.map((turn, index) => {
+      <MainFlowContext.Provider value={mainFlow}>
+        {turns.map((turn, index) => {
         const startsWithUser = turn[0]?.kind === 'user'
         const isLastTurn = index === turns.length - 1
         // Turn segmentation: the turn's work region is cut into ORDERED
@@ -294,6 +308,7 @@ export function ChatMessageRenderer({
       })}
       {turns.length === 0 && trailingContent}
       {turns.length === 0 && trailingFooter}
+      </MainFlowContext.Provider>
     </BookmarkableContext.Provider>
   )
 }

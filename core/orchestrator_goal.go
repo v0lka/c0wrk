@@ -2278,6 +2278,11 @@ func (o *Orchestrator) runGoalVerifierPass(
 	// context. A fresh pass never resumes from a checkpoint; a resumed one is
 	// seeded below with the container's checkpoint, substituted.
 	deps = o.buildConductorDeps(deps.conversationHistory, nil)
+	// Subagents never receive live messages, and the verifier is a subagent
+	// conduit (its re-derivation children run through subagentCtx): its pass
+	// must not carry the request's wait interrupter — its own waits stay
+	// non-interruptible like any subagent's (ADR-136).
+	deps.waitInterrupter = nil
 
 	// Ledger-bound unit sink: the pass and its delegations persist as durable
 	// records under the judged goal task (ADR-048) even though the run itself

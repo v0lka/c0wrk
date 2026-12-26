@@ -20,12 +20,12 @@ func TestSubstituteWaitingDirective_States(t *testing.T) {
 	}{
 		{
 			name: "section: both", text: "before\n\n{waiting_section}\n\nafter", wait: true, delegations: true,
-			want:       []string{"## Waiting\n\nTo pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool."},
+			want:       []string{"## Waiting\n\nTo pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool. The user can end a wait early; the result then says so and marks it as not an error — continue normally, without inferring whether the awaited event happened."},
 			wantAbsent: []string{"{waiting_section}"},
 		},
 		{
 			name: "section: wait only", text: "before\n\n{waiting_section}\n\nafter", wait: true,
-			wantExact: "before\n\n## Waiting\n\nTo pause use `wait(seconds)` — never run `sleep` through the shell tool.\n\nafter",
+			wantExact: "before\n\n## Waiting\n\nTo pause use `wait(seconds)` — never run `sleep` through the shell tool. The user can end a wait early; the result then says so and marks it as not an error — continue normally, without inferring whether the awaited event happened.\n\nafter",
 		},
 		{
 			name: "section: none removes the line and collapses blanks", text: "before\n\n{waiting_section}\n\nafter",
@@ -39,7 +39,7 @@ func TestSubstituteWaitingDirective_States(t *testing.T) {
 		},
 		{
 			name: "labeled bullet: both", text: "- keep\n{waiting_directive}\n- next", wait: true, delegations: true,
-			wantExact: "- keep\n- **Waiting:** to pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool.\n- next",
+			wantExact: "- keep\n- **Waiting:** to pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool. The user can end a wait early; the result then says so and marks it as not an error — continue normally, without inferring whether the awaited event happened.\n- next",
 		},
 		{
 			name: "labeled bullet: none", text: "- keep\n{waiting_directive}\n- next",
@@ -47,15 +47,15 @@ func TestSubstituteWaitingDirective_States(t *testing.T) {
 		},
 		{
 			name: "e2s bullet: both", text: "- keep\n{waiting_bullet}\n- next", wait: true, delegations: true,
-			wantExact: "- keep\n- To pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool.\n- next",
+			wantExact: "- keep\n- To pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool. The user can end a wait early; the result then says so and marks it as not an error — continue normally, without inferring whether the awaited event happened.\n- next",
 		},
 		{
 			name: "e2s bullet: wait only", text: "- keep\n{waiting_bullet}\n- next", wait: true,
-			wantExact: "- keep\n- To pause use `wait(seconds)` — never run `sleep` through the shell tool.\n- next",
+			wantExact: "- keep\n- To pause use `wait(seconds)` — never run `sleep` through the shell tool. The user can end a wait early; the result then says so and marks it as not an error — continue normally, without inferring whether the awaited event happened.\n- next",
 		},
 		{
 			name: "e2s bullet: delegations only", text: "- keep\n{waiting_bullet}\n- next", delegations: true,
-			wantExact: "- keep\n- To wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool.\n- next",
+			wantExact: "- keep\n- To wait for async delegations use `wait_for_one` / `wait_for_all` — never run `sleep` through the shell tool. The user can end a wait early; the result then says so and marks it as not an error — continue normally, without inferring whether the awaited event happened.\n- next",
 		},
 		{
 			name: "e2s bullet: none", text: "- keep\n{waiting_bullet}\n- next",
@@ -152,6 +152,25 @@ func TestWaitingDirective_NamesTheToolsItRenders(t *testing.T) {
 		}
 		if strings.Contains(waitOnly, "wait_for_one") || strings.Contains(delOnly, "wait(seconds)") {
 			t.Errorf("%s: a tool the run lacks must not be named (waitOnly=%q delOnly=%q)", style, waitOnly, delOnly)
+		}
+	}
+}
+
+// TestWaitingDirective_StatesTheUserInterrupt pins the prompt-side half of
+// the WaitInterrupter contract: every advertised variant (each style × each
+// non-empty set) states that the user can end a wait early and that the
+// result marks it as not an error, so an "Interrupted by the user" result is
+// never mistaken for a failure.
+func TestWaitingDirective_StatesTheUserInterrupt(t *testing.T) {
+	const want = "The user can end a wait early; the result then says so and marks it as not an error"
+	for _, style := range WaitingPlaceholderLines {
+		for _, tc := range []struct{ wait, delegations bool }{
+			{true, true}, {true, false}, {false, true},
+		} {
+			got := SubstituteWaitingDirective(style, tc.wait, tc.delegations)
+			if !strings.Contains(got, want) {
+				t.Errorf("style %s advertised wait=%v delegations=%v: %q lacks the user-interrupt clause", style, tc.wait, tc.delegations, got)
+			}
 		}
 	}
 }
