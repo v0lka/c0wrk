@@ -113,6 +113,11 @@ type Config struct {
 	// to update_state.json, not here. See ADR-023.
 	Updates UpdatesConfig `yaml:"updates"`
 
+	// Desktop carries the native-window affordances resolved before
+	// wails.Run and owned by config.yaml (no live Settings surface): the
+	// Linux/Windows application-menu gate. See specs/domains/appmenu.md.
+	Desktop DesktopConfig `yaml:"desktop,omitempty"`
+
 	// WebAccess configures the browser web-access sidecar (ADR-101), default
 	// off; load problems fail soft (web_access.go) and Save refuses to
 	// persist an invalid enabled state. See specs/domains/web-access.md.

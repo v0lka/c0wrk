@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -40,7 +42,7 @@ func acceleratorKeyMod(a *keys.Accelerator) (string, []keys.Modifier) {
 }
 
 func TestBuildAppMenuItemOrderAndAccelerators(t *testing.T) {
-	m := buildAppMenu(appMenuName, appMenuHooks{})
+	m := buildAppMenu(appMenuName, appMenuHooks{}, true)
 	items := m.Items
 	want := []struct {
 		label     string
@@ -88,7 +90,7 @@ func TestBuildAppMenuItemOrderAndAccelerators(t *testing.T) {
 
 func TestBuildAppMenuHooksFireOnce(t *testing.T) {
 	counters := &appMenuCounters{}
-	m := buildAppMenu(appMenuName, counters.hooks())
+	m := buildAppMenu(appMenuName, counters.hooks(), true)
 	for i, item := range m.Items {
 		if item.Type == menu.SeparatorType {
 			continue // separators carry no Click by design
@@ -107,7 +109,7 @@ func TestBuildAppMenuHooksFireOnce(t *testing.T) {
 }
 
 func TestBuildAppMenuNilHooksAreNoOps(t *testing.T) {
-	m := buildAppMenu(appMenuName, appMenuHooks{})
+	m := buildAppMenu(appMenuName, appMenuHooks{}, true)
 	for i, item := range m.Items {
 		if item.Type == menu.SeparatorType {
 			continue
@@ -121,7 +123,7 @@ func TestBuildAppMenuNilHooksAreNoOps(t *testing.T) {
 }
 
 func TestNewApplicationMenuMirrorsWailsDefault(t *testing.T) {
-	root := newApplicationMenu(appMenuHooks{})
+	root := newApplicationMenu(appMenuHooks{}, true)
 	if len(root.Items) != 3 {
 		t.Fatalf("application menu has %d top-level items, want 3", len(root.Items))
 	}
@@ -218,4 +220,154 @@ func TestHideApplicationUsesSeamAndToleratesNilCtx(t *testing.T) {
 	// harmless no-op (no panic, no runtime traffic).
 	app2, _, _ := newAppMenuTestApp(t)
 	app2.hideApplication()
+}
+
+// TestBuildAppMenuNoDarwinExtras pins the non-darwin submenu shape: About /
+// separator / Hide / separator / Quit — the two AppKit-model items are
+// gated behind darwinExtras and never render as dead entries elsewhere.
+func TestBuildAppMenuNoDarwinExtras(t *testing.T) {
+	counters := &appMenuCounters{}
+	m := buildAppMenu(appMenuName, counters.hooks(), false)
+	want := []struct {
+		label     string
+		separator bool
+	}{
+		{label: "About " + appMenuName},
+		{separator: true},
+		{label: "Hide " + appMenuName},
+		{separator: true},
+		{label: "Quit " + appMenuName},
+	}
+	if len(m.Items) != len(want) {
+		t.Fatalf("non-darwin submenu has %d items, want %d: %+v", len(m.Items), len(want), m.Items)
+	}
+	for i, w := range want {
+		item := m.Items[i]
+		if w.separator {
+			if item.Type != menu.SeparatorType {
+				t.Errorf("item %d: type %q, want separator", i, item.Type)
+			}
+			continue
+		}
+		if item.Label != w.label || item.Type != menu.TextType {
+			t.Errorf("item %d: (%q, %v), want (%q, text)", i, item.Label, item.Type, w.label)
+		}
+	}
+	for _, item := range m.Items {
+		if item.Label == "Hide Others" || item.Label == "Show All" {
+			t.Errorf("darwin-only item %q rendered without darwinExtras", item.Label)
+		}
+	}
+}
+
+// withMenuBarConfigDir points the menuBarAgentDir seam at dir for the
+// duration of t (fail-soft config reads resolve against it).
+func withMenuBarConfigDir(t *testing.T, dir string) {
+	t.Helper()
+	orig := menuBarAgentDir
+	menuBarAgentDir = func() string { return dir }
+	t.Cleanup(func() { menuBarAgentDir = orig })
+}
+
+// menuBarConfigFixture writes a minimal VALID config.yaml (the loader
+// validates — an llm.default_model resolving to a configured provider is
+// required) optionally setting desktop.menu_bar.
+func menuBarConfigFixture(t *testing.T, dir, value string) {
+	t.Helper()
+	body := `log_level: "INFO"
+llm:
+  default_model: "lmstudio/gpt-4"
+  openai_compatible:
+    lmstudio:
+      base_url: "http://localhost:1234/v1"
+      api_key: ""
+      models:
+        - "gpt-4"
+`
+	if value != "" {
+		body += "desktop:\n  menu_bar: " + value + "\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+}
+
+// TestMenuBarEnabledPerOSDefault pins the knob defaults: no explicit value
+// means on for Windows (the menu bar is the platform idiom) and off for
+// Linux (the default UX stays unchanged) — darwin never consults it.
+func TestMenuBarEnabledPerOSDefault(t *testing.T) {
+	dir := t.TempDir()
+	withMenuBarConfigDir(t, dir) // missing config file → ErrNotExist → silent default
+
+	if menuBarEnabled("linux", slog.New(slog.DiscardHandler)) {
+		t.Error("linux default = enabled, want off (the flag is the Linux opt-in)")
+	}
+	if !menuBarEnabled("windows", slog.New(slog.DiscardHandler)) {
+		t.Error("windows default = disabled, want on")
+	}
+}
+
+// TestMenuBarEnabledExplicitOverrides pins the tri-state override: an
+// explicit desktop.menu_bar wins over the per-OS default on both platforms
+// — including `false` on Windows, where it silences the platform-on default.
+func TestMenuBarEnabledExplicitOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{value: "true", want: true},
+		{value: "false", want: false},
+	} {
+		dir := t.TempDir()
+		menuBarConfigFixture(t, dir, tc.value)
+		withMenuBarConfigDir(t, dir)
+		if got := menuBarEnabled("linux", slog.New(slog.DiscardHandler)); got != tc.want {
+			t.Errorf("menu_bar: %s — linux = %v, want %v", tc.value, got, tc.want)
+		}
+		if got := menuBarEnabled("windows", slog.New(slog.DiscardHandler)); got != tc.want {
+			t.Errorf("menu_bar: %s — windows = %v, want explicit %v", tc.value, got, tc.want)
+		}
+	}
+}
+
+// TestMenuBarEnabledUnreadableConfigWarnsAndDefaults pins the fail-soft
+// contract: an unparseable config warns (expected diagnostic intercepted at
+// the source, P6) and resolves to the per-OS default — exactly ONE warning
+// per failed read (the resolver is stateless: every launch-time read that
+// fails warns once, so a warning is counted per call, not per process). A
+// missing file (fresh install) is the quiet path: default applies, nothing
+// logged.
+func TestMenuBarEnabledUnreadableConfigWarnsAndDefaults(t *testing.T) {
+	dir := t.TempDir()
+	withMenuBarConfigDir(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("desktop: [broken\n\tyaml"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	if got := menuBarEnabled("linux", logger); got {
+		t.Error("broken config — linux = enabled, want the off default")
+	}
+	if !strings.Contains(buf.String(), "application-menu flag unreadable") {
+		t.Errorf("broken-config warning not logged; log output:\n%s", buf.String())
+	}
+	before := strings.Count(buf.String(), "application-menu flag unreadable")
+	if got := menuBarEnabled("windows", logger); !got {
+		t.Error("broken config — windows = disabled, want the on default")
+	}
+	if after := strings.Count(buf.String(), "application-menu flag unreadable"); after != before+1 {
+		t.Errorf("second failed read logged %d new warnings, want exactly 1; log output:\n%s", after-before, buf.String())
+	}
+
+	// A missing config file is the quiet path: default applies, nothing
+	// logged.
+	buf.Reset()
+	withMenuBarConfigDir(t, t.TempDir())
+	if got := menuBarEnabled("windows", logger); !got {
+		t.Error("missing config — windows = disabled, want the on default")
+	}
+	if buf.String() != "" {
+		t.Errorf("missing config must stay silent; log output:\n%s", buf.String())
+	}
 }

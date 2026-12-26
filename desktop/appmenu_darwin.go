@@ -34,7 +34,7 @@ func ApplicationMenu(a *App) *menu.Menu {
 		hideOthers: func() { trayOnMain(func() { hideOtherApplications() }) },
 		showAll:    func() { trayOnMain(func() { unhideAllApplications() }) },
 		quit:       a.appMenuQuit,
-	})
+	}, true)
 }
 
 // hideOtherApplications performs [NSApp hideOtherApplications:]; call only

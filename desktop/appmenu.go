@@ -7,14 +7,23 @@ package desktop
 // mac.Options.About is set, and that item hardcodes an NSAlert popup
 // (WailsContext.m -About) with no callback hook — the only way to route
 // "About c0wrk" through the app is to rebuild the submenu from Go and emit
-// a global event the frontend acts on. Non-darwin platforms keep the Wails
-// default menu (appmenu_other.go returns nil, which leaves options.Menu
-// unset so Wails builds its own).
+// a global event the frontend acts on. Linux and Windows use the same frame
+// without the darwin-only items (see appmenu_other.go); the Edit/Window
+// role items ride along everywhere, expanded natively by darwin and silently
+// skipped by the Linux/Windows menu processors (Wails v2.16.0 expands roles
+// only in its darwin menu code — a nil options.Menu there means NO menu bar,
+// Wails builds no default menu outside darwin). specs/domains/appmenu.md.
 
 import (
 	"github.com/wailsapp/wails/v2/pkg/menu"
 	"github.com/wailsapp/wails/v2/pkg/menu/keys"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"errors"
+	"log/slog"
+	"os"
+
+	"github.com/v0lka/c0wrk/backend/config"
 )
 
 // EventAppOpenSettings is emitted when the user picks "About <app>" in the
@@ -96,28 +105,57 @@ func clickFn(fn func()) menu.Callback {
 }
 
 // buildAppMenu builds the application submenu: About / separator / Hide /
-// Hide Others / Show All / separator / Quit — the native App-menu shape,
-// driven from Go instead of the hardcoded NSAlert role. Pure: no App state
-// is touched; the hooks decide what each click does.
-func buildAppMenu(appName string, hooks appMenuHooks) *menu.Menu {
+// separator / Quit, plus — on darwin only — the AppKit-model Hide Others /
+// Show All pair between the two separators (the native App-menu shape,
+// driven from Go instead of the hardcoded NSAlert role). Pure: no App state
+// is touched; the hooks decide what each click does, and a nil hook leaves
+// the click a no-op. darwinExtras gates exactly the two items with no
+// non-darwin equivalent (specs/domains/appmenu.md); non-darwin builds pass
+// false and never render dead menu entries.
+func buildAppMenu(appName string, hooks appMenuHooks, darwinExtras bool) *menu.Menu {
 	m := menu.NewMenu()
 	m.AddText("About "+appName, nil, clickFn(hooks.about))
 	m.AddSeparator()
 	m.AddText("Hide "+appName, keys.CmdOrCtrl("h"), clickFn(hooks.hide))
-	m.AddText("Hide Others", keys.Combo("h", keys.OptionOrAltKey, keys.CmdOrCtrlKey), clickFn(hooks.hideOthers))
-	m.AddText("Show All", nil, clickFn(hooks.showAll))
+	if darwinExtras {
+		m.AddText("Hide Others", keys.Combo("h", keys.OptionOrAltKey, keys.CmdOrCtrlKey), clickFn(hooks.hideOthers))
+		m.AddText("Show All", nil, clickFn(hooks.showAll))
+	}
 	m.AddSeparator()
 	m.AddText("Quit "+appName, keys.CmdOrCtrl("q"), clickFn(hooks.quit))
 	return m
 }
 
 // newApplicationMenu composes the full application menu, mirroring the
-// Wails default menu shape (options.processMenus): the app submenu first,
-// then the EditMenu and WindowMenu roles.
-func newApplicationMenu(hooks appMenuHooks) *menu.Menu {
+// Wails darwin default shape (options.processMenus): the app submenu first,
+// then the EditMenu and WindowMenu roles (expanded natively by darwin;
+// inert — silently skipped — on Linux/Windows). darwinExtras forwards to
+// buildAppMenu.
+func newApplicationMenu(hooks appMenuHooks, darwinExtras bool) *menu.Menu {
 	return menu.NewMenuFromItems(
-		&menu.MenuItem{Label: appMenuName, SubMenu: buildAppMenu(appMenuName, hooks)},
+		&menu.MenuItem{Label: appMenuName, SubMenu: buildAppMenu(appMenuName, hooks, darwinExtras)},
 		menu.EditMenu(),
 		menu.WindowMenu(),
 	)
+}
+
+// menuBarAgentDir is the seam over config.AgentDir so the enablement tests
+// can point the fail-soft config read at a fixture directory. Untagged and
+// test-referenced on every host (the mountinfo-parser pattern): its only
+// production caller is the !darwin ApplicationMenu, but the enablement
+// resolution is exercised by untagged tests on all platforms.
+var menuBarAgentDir = config.AgentDir
+
+// menuBarEnabled resolves the desktop.menu_bar knob for goos at launch
+// time (before wails.Run, so the wails options can carry the menu): the
+// config's explicit value wins, an unreadable config fails soft to the
+// per-OS default — a config problem must never gate the menu shape away
+// from what the platform default promises.
+func menuBarEnabled(goos string, logger *slog.Logger) bool {
+	if cfg, err := config.Load(config.ConfigPath(menuBarAgentDir())); err == nil {
+		return cfg.Desktop.MenuBarEnabled(goos)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		logger.Warn("application-menu flag unreadable; the per-OS default applies", "error", err)
+	}
+	return config.DesktopConfig{}.MenuBarEnabled(goos)
 }

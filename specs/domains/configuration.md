@@ -56,6 +56,7 @@ type Config struct {
     E2S               E2SConfig                 `yaml:"e2s"`
     Experimental      ExperimentalConfig        `yaml:"experimental"`
     Updates           UpdatesConfig             `yaml:"updates"`
+    Desktop           DesktopConfig             `yaml:"desktop,omitempty"`
     WebAccess         WebAccessConfig           `yaml:"web_access"`
     SessionArtifacts  SessionArtifactsConfig    `yaml:"session_artifacts"`
 }

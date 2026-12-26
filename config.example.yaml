@@ -2056,6 +2056,27 @@ runtime:
 
 
 # ---------------------------------------------------------------------------
+# Desktop (native-window affordances)
+# ---------------------------------------------------------------------------
+# Knobs that resolve before the window is created (Wails options, pre-app)
+# and have no live Settings surface — an operator flips them here and
+# restarts the app (specs/domains/appmenu.md).
+desktop:
+  # Show the native application menu — the app submenu with About / Hide /
+  # Quit (About opens Settings → About by emitting app:open_settings; Quit
+  # walks the same close-guard path as the native quit) — on Linux and
+  # Windows. macOS always has its AppKit menu and ignores this knob.
+  #
+  # Pointer tri-state: omitted (or null) applies the per-OS default —
+  #   Windows: on (a menu bar is the platform's own idiom);
+  #   Linux:   off (a menu bar is not characteristic of c0wrk-class apps;
+  #            the default UX stays unchanged — the flag is the opt-in).
+  # An explicit true/false overrides the default on BOTH platforms (an
+  # explicit false also silences the Windows default).
+  # menu_bar: true
+
+
+# ---------------------------------------------------------------------------
 # OS Notifications
 # ---------------------------------------------------------------------------
 notifications:

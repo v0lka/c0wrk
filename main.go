@@ -327,12 +327,15 @@ func mainImpl() int {
 		// the menu or Mission Control (wails#5519). An empty block changes
 		// nothing else: every other Mac setting keeps its zero-value default.
 		Mac: &mac.Options{},
-		// macOS-only application menu (desktop/appmenu_darwin.go): replaces
-		// the Wails default App-menu role so "About c0wrk" emits
+		// macOS-only + Linux/Windows application menu (desktop/appmenu*.go):
+		// replaces the Wails default App-menu role so "About c0wrk" emits
 		// app:open_settings to the frontend instead of Wails' hardcoded
 		// NSAlert popup (which mac.Options.About used to feed — that data
-		// is gone). ApplicationMenu returns nil on other platforms, leaving
-		// options.Menu unset so Wails keeps building its default menu.
+		// is gone). Linux/Windows build the same frame minus the
+		// AppKit-only items, gated by desktop.menu_bar (Windows on by
+		// default, Linux off by default); nil leaves options.Menu unset —
+		// on those platforms Wails builds NO default menu, so nil means
+		// no menu bar. See specs/domains/appmenu.md.
 		Menu: desktop.ApplicationMenu(app),
 		// Single instance (issue #98, ADR-075): a LaunchServices-triggered
 		// second open must relay to THIS instance and exit, never boot a
