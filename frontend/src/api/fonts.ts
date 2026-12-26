@@ -2,14 +2,16 @@
 //
 // Wraps the generated Wails bindings for GetSystemFonts and ListFontFamilies
 // so components never import wailsjs directly. GetSystemFonts reports the
-// desktop environment's UI and monospace font families (GNOME interface and
-// monospace fonts via gsettings on Linux); ListFontFamilies enumerates the
-// installed families (fontconfig on Linux), optionally narrowed to the
-// families fontconfig tags as monospace. Both responses are validated at
-// this boundary: malformed data raises a TypeError (never leaks a half-shaped
-// record into UI stores), an "unavailable" answer maps to an empty result
-// without logging (a normal outcome on KDE, Windows, macOS), and backend
-// errors are logged then re-thrown for the caller to surface.
+// desktop environment's UI and monospace font families through the per-OS
+// reader (gsettings on Linux, CoreText on macOS, user32 + registry on
+// Windows); ListFontFamilies enumerates the installed families per OS
+// (fontconfig on Linux, CoreText on macOS, GDI on Windows), optionally
+// narrowed to the families the platform tags as monospace. Both responses
+// are validated at this boundary: malformed data raises a TypeError (never
+// leaks a half-shaped record into UI stores), an "unavailable" answer maps
+// to an empty result without logging (a normal outcome on non-GNOME desktops
+// and platforms without a reader), and backend errors are logged then
+// re-thrown for the caller to surface.
 //
 // Every font name crossing this boundary is sanitized (see sanitizeFontName):
 // the raw values come from OS font configuration and must be safe to embed

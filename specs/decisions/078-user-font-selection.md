@@ -2,7 +2,10 @@
 
 ## Status
 
-Accepted
+Accepted — **amended by [ADR-171](./171-multi-os-font-probes.md)**: decision 1's `!linux` stubs
+are narrowed to `!linux && !darwin && !windows` — both probes gained real macOS (CoreText) and
+Windows (GDI / user32 + registry) readers; the wire contract, the RPC surface, the test seams
+and the frontend are untouched.
 
 ## Context
 

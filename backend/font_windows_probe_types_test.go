@@ -5,63 +5,20 @@ import (
 	"unsafe"
 )
 
-// The Win32 GDI / user32 structures the Windows font probes read. They live
-// in an UNTAGGED test file so the layout canary below runs on every host
-// (macOS and Linux included, and the cross-OS lint legs), not only on the
-// windows CI leg; font_probe_windows_test.go consumes them there. Pinning
-// the byte layout is what makes a syscall passing these structs by pointer
-// safe. See docs/development/feats-paritization-roadmap.md T0.2.
-
-// lfFaceSize is LF_FACESIZE: the WCHAR count of LOGFONTW.lfFaceName.
-const lfFaceSize = 32
-
-// LOGFONTW mirrors the Win32 LOGFONTW structure (wingdi.h): five int32
-// fields, eight byte flags, then the NUL-terminated UTF-16 face name.
-// Size 92 bytes; the windows GDI callback writes and the
-// SystemParametersInfoW message font fills this exact layout.
-type LOGFONTW struct {
-	LfHeight         int32
-	LfWidth          int32
-	LfEscapement     int32
-	LfOrientation    int32
-	LfWeight         int32
-	LfItalic         byte
-	LfUnderline      byte
-	LfStrikeOut      byte
-	LfCharSet        byte
-	LfOutPrecision   byte
-	LfClipPrecision  byte
-	LfQuality        byte
-	LfPitchAndFamily byte
-	LfFaceName       [lfFaceSize]uint16
-}
-
-// NONCLIENTMETRICSW mirrors the Win32 NONCLIENTMETRICSW structure (winuser.h),
-// including the post-Vista iPaddedBorderWidth tail: size 504 bytes, matching
-// the cbSize/uiParam SystemParametersInfoW(SPI_GETNONCLIENTMETRICS) expects.
-type NONCLIENTMETRICSW struct {
-	CbSize             uint32
-	IBorderWidth       int32
-	IScrollWidth       int32
-	IScrollHeight      int32
-	ICaptionWidth      int32
-	ICaptionHeight     int32
-	LfCaptionFont      LOGFONTW
-	ISmCaptionWidth    int32
-	ISmCaptionHeight   int32
-	LfSmCaptionFont    LOGFONTW
-	IMenuWidth         int32
-	IMenuHeight        int32
-	LfMenuFont         LOGFONTW
-	LfStatusFont       LOGFONTW
-	LfMessageFont      LOGFONTW
-	IPaddedBorderWidth int32
-}
+// Layout canary for the Win32 structures the Windows font code passes to
+// syscalls by pointer. The structures are declared in the untagged
+// production file fontwin.go so this untagged test and the windows-tagged
+// readers/probes share one declaration; pinning sizeof and every field
+// offset is what keeps those syscalls safe, and running the canary on every
+// host makes a layout regression fail the local macOS/Linux runs too, not
+// only the windows CI leg. See docs/development/feats-paritization-roadmap.md
+// T0.2.
 
 // TestWindowsFontProbeStructLayout is the untagged layout canary for the
-// structures above: sizeof(LOGFONTW) == 92, sizeof(NONCLIENTMETRICSW) == 504,
-// and every field offset matching the Win32 header. It runs on every host so
-// a layout regression fails the local macOS run as well as the windows CI leg.
+// fontwin.go structures: sizeof(LOGFONTW) == 92, sizeof(NONCLIENTMETRICSW)
+// == 504, and every field offset matching the Win32 header. It runs on every
+// host so a layout regression fails the local macOS run as well as the
+// windows CI leg.
 func TestWindowsFontProbeStructLayout(t *testing.T) {
 	type fieldOffset struct {
 		field string
