@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Container half of the interrupt-wait gate (ToolCard's mainFlow prop): only
+// Container half of the interrupt-wait gate (ToolCard's mainFlow context): only
 // the MAIN chat flow's wait cards render the "Interrupt wait" action. The
 // main flow survives the visual wrappers (the live turn's TurnWorkBlock), so
 // a card grouped there keeps the button — but the nested renderers

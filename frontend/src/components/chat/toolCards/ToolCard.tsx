@@ -1,6 +1,7 @@
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useContext, useMemo, useState } from 'react'
 import { Check, X, Loader2, AlertTriangle, AlertCircle, CircleStop } from 'lucide-react'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
+import { MainFlowContext } from '@/components/chat/MainFlowContext'
 import { bookmarkKey } from '@/lib/bookmarks'
 import { useSearchRevealLatch } from '@/hooks/useSearchReveal'
 import { useSearchStore } from '@/stores/searchStore'
@@ -51,7 +52,7 @@ function parseCacheRange(result?: string): { start: number; end: number; total: 
   return { start: +m[1]!, end: +m[2]!, total: +m[3]! }
 }
 
-export const ToolCard = React.memo(function ToolCard({ item, mainFlow = false }: { item: ToolItem; mainFlow?: boolean }) {
+export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem }) {
   const config = resolveCardConfig(item.toolName, item.source)
 
   // Interrupt-wait session scope: the card renders inside the ACTIVE
@@ -107,12 +108,14 @@ export const ToolCard = React.memo(function ToolCard({ item, mainFlow = false }:
   // The wait-family cards (config.interruptible) park mid-task; while one
   // runs, the user can cut it short. The button is fail-closed on EVERY
   // gate: the config must declare the tool interruptible, the card must be
-  // MAIN-FLOW (mainFlow is a prop the renderer container passes — false
-  // inside subagent/plan_step blocks, whose waits belong to their own
-  // lifecycle, not a user-ownable pause), the emission must be plain (a
+  // MAIN-FLOW (mainFlow comes from the renderer scope context —
+  // MainFlowContext, provided by ChatMessageRenderer; false inside
+  // subagent/plan_step blocks, whose waits belong to their own lifecycle,
+  // not a user-ownable pause), the emission must be plain (a
   // cached/batched card replays a settled call — it never runs), the status
   // must still be 'running' and the session must be resolvable. Any gate
   // failed → no button at all.
+  const mainFlow = useContext(MainFlowContext)
   const canInterrupt = config.interruptible === true
     && mainFlow
     && !isCached

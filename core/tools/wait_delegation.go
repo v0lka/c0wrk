@@ -326,13 +326,15 @@ func settledDelegationsResult(registry *DelegationRegistry, ids []string) sdktoo
 	return sdktools.ToolResult{Content: sb.String()}
 }
 
-// stillRunningResult is the non-error timeout outcome: it names every
-// not-yet-terminal delegation with its live status and tells the model how
-// to continue (wait again) or stop (cancel) — never an IsError, because
-// nothing failed: the delegations are simply still running. When nothing is
-// left to name (every id turned terminal between the caller's check and this
-// render), it degrades to the settled listing rather than printing an empty
-// "Still running after Ns: ." line.
+// stillRunningResult is the non-error timeout outcome, and the shared
+// listing builder behind the user-interrupt outcome too
+// (interruptedDelegationsResult renders it behind its prefix): it names
+// every not-yet-terminal delegation with its live status and tells the
+// model how to continue (wait again) or stop (cancel) — never an IsError,
+// because nothing failed: the delegations are simply still running. When
+// nothing is left to name (every id turned terminal between the caller's
+// check and this render), it degrades to the settled listing rather than
+// printing an empty "Still running after Ns: ." line.
 func stillRunningResult(toolName string, registry *DelegationRegistry, ids []string, timeout time.Duration) sdktools.ToolResult {
 	parts := nonTerminalDelegationParts(registry, ids)
 	if len(parts) == 0 {
@@ -354,17 +356,16 @@ func stillRunningResult(toolName string, registry *DelegationRegistry, ids []str
 // completed listing would contradict it, and the settled results already
 // answer the call.
 func interruptedDelegationsResult(toolName string, registry *DelegationRegistry, ids []string, elapsed time.Duration) sdktools.ToolResult {
-	parts := nonTerminalDelegationParts(registry, ids)
-	if len(parts) == 0 {
-		return settledDelegationsResult(registry, ids)
+	listing := stillRunningResult(toolName, registry, ids, elapsed)
+	if allDelegationsTerminal(registry, ids) {
+		// The listing degraded to the settled fallback (all ids terminal
+		// in the render window) — return it untouched: the prefix would
+		// contradict completed results.
+		return listing
 	}
-	listing := fmt.Sprintf(
-		"Still running after %ss: %s. Call %s again to keep waiting, or cancel_delegation to stop a delegation that is no longer wanted.",
-		formatWaitSeconds(elapsed.Seconds()), strings.Join(parts, ", "), toolName,
-	)
 	return sdktools.ToolResult{Content: fmt.Sprintf(
 		"Interrupted by the user after %ss. Not an error — the delegations keep running. %s",
-		formatWaitSeconds(elapsed.Seconds()), listing,
+		formatWaitSeconds(elapsed.Seconds()), listing.Content,
 	)}
 }
 

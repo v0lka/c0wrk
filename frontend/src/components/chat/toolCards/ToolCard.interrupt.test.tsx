@@ -13,6 +13,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { ToolCard } from './ToolCard'
+import { MainFlowContext } from '../MainFlowContext'
 import type { DisplayItem } from '@/types/messages'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -79,7 +80,15 @@ describe('ToolCard interrupt-wait action', () => {
 
   const render = (item: ToolItem, mainFlow?: boolean) =>
     act(() => {
-      root.render(<TooltipProvider><ToolCard item={item} mainFlow={mainFlow} /></TooltipProvider>)
+      // mainFlow is a context (MainFlowContext) since the container gate
+      // moved off the prop: undefined = outside any provider (the
+      // fail-closed default), true/false = the container's scope.
+      const card = <ToolCard item={item} />
+      root.render(
+        <TooltipProvider>
+          {mainFlow === undefined ? card : <MainFlowContext.Provider value={mainFlow}>{card}</MainFlowContext.Provider>}
+        </TooltipProvider>,
+      )
     })
 
   const button = () => container.querySelector<HTMLButtonElement>('[data-testid="interrupt-wait"]')
@@ -187,8 +196,8 @@ describe('ToolCard interrupt-wait action', () => {
     expect(button()).toBeNull()
   })
 
-  it('the unpassed mainFlow prop is fail-closed: no button without the container gate', () => {
-    render(makeItem({}), undefined)
+  it('outside any MainFlowContext provider the button is fail-closed: no button without the container gate', () => {
+    render(makeItem({}))
     expect(button()).toBeNull()
   })
 
