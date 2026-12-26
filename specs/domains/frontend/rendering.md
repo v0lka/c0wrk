@@ -312,6 +312,40 @@ The `(cached)` / `(batched)` suffix stripping in `resolveCardConfig`
 applies unchanged (pinned by test), even though a cached `wait` result can
 never occur — the tool is non-cacheable.
 
+**Interrupt-wait header action.** While a wait card is RUNNING in the main
+flow, its header carries a ghost "Interrupt wait" action (`data-testid="interrupt-wait"`,
+CircleStop glyph) rendered through the card's `headerAction` slot on both the
+flat and collapsible card paths — as a sibling OUTSIDE the collapsible trigger
+(`CollapsibleBlock`'s optional `headerAction` slot: a nested button would be
+invalid HTML and would toggle the collapse), so the trigger keeps its width
+contract and the title still ellipsizes. The gate is fail-closed on ALL of:
+the card config declaring `interruptible: true` (set on exactly `wait` /
+`wait_for_one` / `wait_for_all`; every other config leaves it undefined, so
+no other card can opt in), the container-level `mainFlow` prop
+(`ChatMessageRenderer` defaults it to true; `SubAgentBlock` / `PlanStepBlock`
+and bookmark hover previews render their children with `mainFlow={false}`, so
+nested and preview cards never mount the button — a subagent's wait belongs to
+its own lifecycle, not a user-ownable pause; the live turn's work block IS the
+main flow and keeps it), a plain emission (no `(cached)` / `(batched)` suffix
+— a replayed card never runs), `status === 'running'`, and a resolvable active
+session id. One click = one `interruptWait(sessionId)` RPC
+(`api/chat.ts`): the button optimistically disables ("Interrupting…") so a
+second click cannot stack a second call; a `false` answer (nothing parked —
+the wait settled first, or the session is no longer running) silently
+re-enables with no error surfaced, and the wrapper resolves `false` on
+transport failures too, so a broken RPC degrades to the same quiet re-enable;
+a `true` answer stays parked on "Interrupting…" until the `tool_result` event
+flips the card and unmounts the button with it.
+
+**Interrupted rendering.** The interrupted result is a non-error success
+observation, so the card settles exactly like any successful wait — the
+normal status glyph, no error styling, no frontend special-casing — and the
+outcome lives only in the body text (`Interrupted by the user. Not an error —
+proceed.` for `wait`, the still-running listing behind `Interrupted by the
+user after Ns. Not an error — the delegations keep running.` for `wait_for_*`).
+The verbs stay state-neutral; what the interrupt meant is the model's call,
+not the UI's.
+
 ### Mermaid Diagrams
 
 `MermaidBlock` lazy-loads Mermaid and renders assistant-controlled diagram source with `securityLevel: 'strict'` and SVG text labels (`htmlLabels: false`). Before insertion through `dangerouslySetInnerHTML`, DOMPurify applies the SVG/SVG-filter profiles, removing scripts, event handlers, foreign HTML, and any upstream sanitizer regressions. Theme changes rerender the diagram; render/import failures show the source in an error card rather than a blank canvas.

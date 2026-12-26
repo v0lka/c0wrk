@@ -24,14 +24,14 @@ const (
 const toolWaitForOneDescription = `Purpose: block until one async delegation (launched with delegate mode=async) settles, then return its status and output inline.
 Use when: delegate returned "Async delegations launched" and the next step needs that result — the call parks on the registry's wake-up signal instead of polling read_step_output or running sleep in the shell.
 Inputs: delegate_id (the delegation id returned by delegate), timeout (optional seconds to wait; default 120, above 600 clamped to 600).
-Outputs: a "### id" block with Status: and Output: (or Error:); on expiry a non-error "Still running after Ns" line — call again or cancel_delegation.
+Outputs: a "### id" block with Status: and Output: (or Error:); on expiry a non-error "Still running after Ns" line — call again or cancel_delegation. The user can also end the wait early: the result is the same still-running listing behind a non-error "Interrupted by the user" line — nothing was cancelled.
 Example: wait_for_one(delegate_id="del_1") right after the delegate call that launched del_1.
 Anti-example: not for blocking delegations (they return inline); never use wait(seconds) or shell sleep to wait for a delegation; an unknown id is an error, not a wait.`
 
 const toolWaitForAllDescription = `Purpose: block until every listed async delegation has settled, then return each one's status and output in a single result.
 Use when: several delegate mode=async tasks are running and the next step needs all of them — one call replaces N wait_for_one calls and returns as soon as the last one settles.
 Inputs: delegates (non-empty array of delegation ids returned by delegate; duplicates collapse), timeout (optional seconds; default 120, above 600 clamped to 600).
-Outputs: one "### id" block per delegation with Status: and Output: (or Error:); on expiry a non-error "Still running after Ns: id (status), ..." line — call again or cancel_delegation.
+Outputs: one "### id" block per delegation with Status: and Output: (or Error:); on expiry a non-error "Still running after Ns: id (status), ..." line — call again or cancel_delegation. The user can also end the wait early: the result is the same still-running listing behind a non-error "Interrupted by the user" line — nothing was cancelled.
 Example: wait_for_all(delegates=["del_1","del_2"]) after launching two async delegations.
 Anti-example: not for blocking delegations (they return inline); never poll with shell sleep; one unknown id fails the whole call before any waiting.`
 
@@ -168,8 +168,10 @@ func resolveDelegationWaitTimeout(toolName string, timeout *float64) (time.Durat
 // that lists them all, so the model fixes the whole list in one retry);
 // duplicates collapse. The loop then parks until every delegation is
 // terminal (completed/failed/cancelled/paused), the timeout expires (a
-// non-error still-running listing — the delegations keep running), or the
-// context is cancelled (the error is surfaced, never a "waited" result).
+// non-error still-running listing — the delegations keep running), a user
+// interrupt ends the wait early (the same listing behind a non-error
+// "Interrupted by the user" line), or the context is cancelled (the error
+// is surfaced, never a "waited" result).
 func waitDelegations(ctx context.Context, registry *DelegationRegistry, toolName string, ids []string, timeout time.Duration) (sdktools.ToolResult, error) {
 	seen := make(map[string]struct{}, len(ids))
 	unique := make([]string, 0, len(ids))
@@ -192,6 +194,20 @@ func waitDelegations(ctx context.Context, registry *DelegationRegistry, toolName
 		return sdktools.ErrorResult("%s: no delegation ids to wait for", toolName), nil
 	}
 
+	// A run wired with a WaitInterrupter can end this wait early from a user
+	// action; without one the signal channel is nil and its select case can
+	// never fire (legacy behavior). Registered before the loop starts, so an
+	// interrupt landing in the gap is already pending as a closed channel.
+	// The listing shape below does not render the cause, so only the signal
+	// channel is kept.
+	var signal <-chan struct{}
+	if interrupter := WaitInterrupterFrom(ctx); interrupter != nil {
+		registered, release := interrupter.RegisterWait()
+		defer release()
+		signal = registered.Signal()
+	}
+
+	start := time.Now()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	for {
@@ -206,6 +222,13 @@ func waitDelegations(ctx context.Context, registry *DelegationRegistry, toolName
 		if allDelegationsTerminal(registry, unique) {
 			break
 		}
+		// Stop priority: a context already cancelled wins even when an
+		// interrupt signal is pending too — select would otherwise choose
+		// between the two ready cases at random.
+		if err := ctx.Err(); err != nil {
+			return sdktools.ToolResult{}, err
+		}
+		interrupted := false
 		select {
 		case <-changed:
 		case <-timer.C:
@@ -219,6 +242,20 @@ func waitDelegations(ctx context.Context, registry *DelegationRegistry, toolName
 			return stillRunningResult(toolName, registry, unique, timeout), nil
 		case <-ctx.Done():
 			return sdktools.ToolResult{}, ctx.Err()
+		case <-signal:
+			interrupted = true
+		}
+		if interrupted {
+			// Stop keeps priority over the interrupt: re-check after the
+			// interrupt branch, because select picked it among ready cases
+			// and the run may have been cancelled in the same instant.
+			if err := ctx.Err(); err != nil {
+				return sdktools.ToolResult{}, err
+			}
+			if allDelegationsTerminal(registry, unique) {
+				return settledDelegationsResult(registry, unique), nil
+			}
+			return interruptedDelegationsResult(toolName, registry, unique, time.Since(start)), nil
 		}
 	}
 	return settledDelegationsResult(registry, unique), nil
@@ -297,6 +334,43 @@ func settledDelegationsResult(registry *DelegationRegistry, ids []string) sdktoo
 // render), it degrades to the settled listing rather than printing an empty
 // "Still running after Ns: ." line.
 func stillRunningResult(toolName string, registry *DelegationRegistry, ids []string, timeout time.Duration) sdktools.ToolResult {
+	parts := nonTerminalDelegationParts(registry, ids)
+	if len(parts) == 0 {
+		return settledDelegationsResult(registry, ids)
+	}
+	return sdktools.ToolResult{Content: fmt.Sprintf(
+		"Still running after %ss: %s. Call %s again to keep waiting, or cancel_delegation to stop a delegation that is no longer wanted.",
+		formatWaitSeconds(timeout.Seconds()), strings.Join(parts, ", "), toolName,
+	)}
+}
+
+// interruptedDelegationsResult is the non-error user-interrupt outcome: the
+// same still-running listing the timeout produces (the delegations were not
+// touched — they keep running), prefixed by the user-interrupt sentence that
+// states the two facts the tool knows — the wait was ended by a user action,
+// and that is not an error — without claiming whether the awaited event
+// happened. When every delegation settled in the render window the prefix is
+// dropped: an "Interrupted ... the delegations keep running" line on top of a
+// completed listing would contradict it, and the settled results already
+// answer the call.
+func interruptedDelegationsResult(toolName string, registry *DelegationRegistry, ids []string, elapsed time.Duration) sdktools.ToolResult {
+	parts := nonTerminalDelegationParts(registry, ids)
+	if len(parts) == 0 {
+		return settledDelegationsResult(registry, ids)
+	}
+	listing := fmt.Sprintf(
+		"Still running after %ss: %s. Call %s again to keep waiting, or cancel_delegation to stop a delegation that is no longer wanted.",
+		formatWaitSeconds(elapsed.Seconds()), strings.Join(parts, ", "), toolName,
+	)
+	return sdktools.ToolResult{Content: fmt.Sprintf(
+		"Interrupted by the user after %ss. Not an error — the delegations keep running. %s",
+		formatWaitSeconds(elapsed.Seconds()), listing,
+	)}
+}
+
+// nonTerminalDelegationParts names every not-yet-terminal id with its live
+// status, in request order — the body both listings share.
+func nonTerminalDelegationParts(registry *DelegationRegistry, ids []string) []string {
 	parts := make([]string, 0, len(ids))
 	for _, id := range ids {
 		d := registry.Get(id)
@@ -305,11 +379,5 @@ func stillRunningResult(toolName string, registry *DelegationRegistry, ids []str
 		}
 		parts = append(parts, fmt.Sprintf("%s (%s)", id, d.Status))
 	}
-	if len(parts) == 0 {
-		return settledDelegationsResult(registry, ids)
-	}
-	return sdktools.ToolResult{Content: fmt.Sprintf(
-		"Still running after %ss: %s. Call %s again to keep waiting, or cancel_delegation to stop a delegation that is no longer wanted.",
-		formatWaitSeconds(timeout.Seconds()), strings.Join(parts, ", "), toolName,
-	)}
+	return parts
 }

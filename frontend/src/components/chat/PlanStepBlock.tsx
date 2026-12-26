@@ -201,7 +201,7 @@ export const PlanStepBlock = memo(function PlanStepBlock({ item }: PlanStepBlock
               <SearchMarkText text={error} token={errorHighlight} />
             </div>
           )}
-          <ChatMessageRenderer items={children} bookmarkable={bookmarkable} />
+          <ChatMessageRenderer items={children} bookmarkable={bookmarkable} mainFlow={false} />
         </div>
       </CollapsibleBlock>
     </div>

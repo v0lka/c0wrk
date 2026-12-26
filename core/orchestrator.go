@@ -453,6 +453,13 @@ type Orchestrator struct {
 	// in at request entry, cleared on exit (no stale signal pauses a later request).
 	activePause atomic.Pointer[atomic.Bool]
 
+	// activeWaitInterrupter is the per-request interrupter for tools parked in
+	// a wait (wait / wait_for_one / wait_for_all, ADR-136): swapped in at
+	// request entry next to activePause, cleared on exit — an interrupt can
+	// never fire into a finished request, and InterruptParkedWait is a no-op
+	// with no request in flight.
+	activeWaitInterrupter atomic.Pointer[tools.WaitInterrupter]
+
 	// liveMu guards liveMessages — user messages sent mid-request; the executor
 	// drains per step boundary, late arrivals via the epilogue.
 	liveMu sync.Mutex
@@ -507,6 +514,30 @@ func (o *Orchestrator) newPauseChecker() func(context.Context) bool {
 		}
 		return false
 	}
+}
+
+// installWaitInterrupter installs the request's wait interrupter and returns
+// the clear function to defer — the same install/defer-clear protocol as
+// installPauseSignal (activePause). buildConductorDeps and the E2S wiring read
+// the pointer while the request is in flight; a finished request leaves nil,
+// so an interrupt can never fire into a later request's waits.
+func (o *Orchestrator) installWaitInterrupter() func() {
+	iv := tools.NewWaitInterrupter()
+	o.activeWaitInterrupter.Store(iv)
+	return func() { o.activeWaitInterrupter.Store(nil) }
+}
+
+// InterruptParkedWait ends an in-flight wait early — the user-action entry
+// (stop-wait button, a live user message) whose cause the wait tools report in
+// a non-error interrupted result. No-op with no request in flight; returns
+// false when nothing was parked, including a request whose model never called
+// a wait tool (finished waits deregister themselves and cannot be interrupted
+// after the fact).
+func (o *Orchestrator) InterruptParkedWait(reason string) bool {
+	if iv := o.activeWaitInterrupter.Load(); iv != nil {
+		return iv.Interrupt(reason)
+	}
+	return false
 }
 
 // QueueLiveUserMessage appends a user message to the live queue for delivery at
@@ -952,6 +983,9 @@ func (o *Orchestrator) Resume(ctx context.Context, bb conductor.Blackboard, rout
 
 	// Universal pause signal for this resumed request (as in HandleMessage).
 	defer o.installPauseSignal()()
+	// Per-request wait interrupter, same lifecycle as the pause signal
+	// (ADR-136): parked wait/wait_for_* calls end early on InterruptParkedWait.
+	defer o.installWaitInterrupter()()
 
 	// Outcome lands in the in-memory history (recordResumeOutcome); the user
 	// message was recorded at first run or restored from the message store.
@@ -2503,6 +2537,10 @@ func (o *Orchestrator) HandleMessage(ctx context.Context, message, sessionID str
 	// Install the universal pause signal for this request; cleared on exit so
 	// a stale signal can never pause a future request (see installPauseSignal).
 	defer o.installPauseSignal()()
+	// Same per-request lifecycle for the wait interrupter (ADR-136): tools
+	// parked in wait/wait_for_* end early on InterruptParkedWait; cleared on
+	// exit so a finished request's interrupter can never fire again.
+	defer o.installWaitInterrupter()()
 
 	taskMessage := o.resolveTaskMessage(message, opts.UserSkills)
 

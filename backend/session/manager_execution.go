@@ -864,6 +864,15 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 			return SendFresh, err
 		}
 		session.orchestrator.QueueLiveUserMessage(text)
+		// An enqueued nudge breaks a wait the running request is parked in
+		// (wait / wait_for_one / wait_for_all): the wait tools end early with
+		// the nudge cause — their result tells the model a message follows —
+		// and the queued text lands as the next user message at the step
+		// boundary. Queue FIRST, interrupt SECOND, so the result's claim is
+		// true by the time the model reads it. Boundary delivery itself is
+		// unchanged (FIFO, one message per boundary). No parked wait (and no
+		// request in flight) makes the interrupt a false-returning no-op.
+		session.orchestrator.InterruptParkedWait(coretools.WaitInterruptNudgeReason)
 		session.mu.Unlock()
 		// For non-optimistic listeners (the frontend renders its own optimistic
 		// copy and ignores this event); IsNudge matches SendLive so other
@@ -1881,6 +1890,35 @@ func (m *Manager) PauseSession(sessionID string) error {
 	session.mu.Unlock()
 	orch.PauseSession()
 	return nil
+}
+
+// InterruptWait ends a wait the running task is currently parked in early
+// (wait / wait_for_one / wait_for_all, ADR-136): the wait tools return a
+// non-error interrupted result and the run continues at its next step
+// boundary. The stop-wait button's entry — the live user-message path calls
+// the orchestrator directly with the nudge reason inside sendMessage. Under
+// the session lock, so the active-task check and the interrupt are atomic
+// against the request epilogue's active=false flip. Requires an active task:
+// idle and paused sessions (no request in flight) are a clean no-op that
+// returns false, mirroring PauseSession's no-request behavior. See
+// specs/domains/session-lifecycle.md and specs/domains/tool-system/builtins.md.
+func (m *Manager) InterruptWait(sessionID string) (bool, error) {
+	session, err := m.getOrRestoreSession(sessionID)
+	if err != nil {
+		return false, fmt.Errorf("failed to restore session: %w", err)
+	}
+	if session == nil {
+		return false, fmt.Errorf("session not found: %s", sessionID)
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if !session.active || session.orchestrator == nil {
+		return false, nil
+	}
+	// Empty reason: the button cause renders the wait tools' generic
+	// user-interrupt result ("the user sent a message" is the nudge reason,
+	// reserved for the live-send path). See core/tools/wait_interrupter.go.
+	return session.orchestrator.InterruptParkedWait(""), nil
 }
 
 // ResumeSession re-enters the execution loop for a paused (or still-active,

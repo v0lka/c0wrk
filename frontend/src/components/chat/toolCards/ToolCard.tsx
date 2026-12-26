@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react'
-import { Check, X, Loader2, AlertTriangle, AlertCircle } from 'lucide-react'
+import React, { useCallback, useMemo, useState } from 'react'
+import { Check, X, Loader2, AlertTriangle, AlertCircle, CircleStop } from 'lucide-react'
 import { CollapsibleBlock } from '@/components/chat/CollapsibleBlock'
 import { bookmarkKey } from '@/lib/bookmarks'
 import { useSearchRevealLatch } from '@/hooks/useSearchReveal'
@@ -8,6 +8,9 @@ import { useMarkdownSearchHighlight } from '@/components/chat/SearchHighlightCon
 import { collapsibleRegistry } from '@/components/chat/collapsibleRegistry'
 import type { DisplayItem } from '@/types/messages'
 import { useAttachmentName } from '@/stores/attachmentsStore'
+import { useSessionStore } from '@/stores/sessionStore'
+import { interruptWait } from '@/api/chat'
+import { Button } from '@/components/ui/button'
 import { resolveSkillResourcePath } from '@/api/skills'
 import { resolveCardConfig } from './toolCardRegistry'
 import { baseToolName } from '@/lib/toolCardTitles'
@@ -48,8 +51,18 @@ function parseCacheRange(result?: string): { start: number; end: number; total: 
   return { start: +m[1]!, end: +m[2]!, total: +m[3]! }
 }
 
-export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem }) {
+export const ToolCard = React.memo(function ToolCard({ item, mainFlow = false }: { item: ToolItem; mainFlow?: boolean }) {
   const config = resolveCardConfig(item.toolName, item.source)
+
+  // Interrupt-wait session scope: the card renders inside the ACTIVE
+  // session's transcript (one ChatArea mount), so the store's active session
+  // id IS this card's session. Primitive selector — no allocation, and a
+  // null id (transient state) just keeps the button hidden.
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  // Optimistic disable flag: true from the click until the RPC answers
+  // false (re-enable — see handleInterrupt) or the tool_result event flips
+  // the card's status and unmounts the button with it.
+  const [interrupting, setInterrupting] = useState(false)
 
   // Chat-search wiring. The card's body renders the 'args'/'result' corpus
   // fields as plain text, so the tokens flow down as props (SearchMarkText
@@ -89,6 +102,54 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   // Detect batched tool (batch sub-call emitted as "original_tool (batched)")
   const isBatched = item.toolName.endsWith(' (batched)')
   const cacheRange = useMemo(() => parseCacheRange(item.result), [item.result])
+
+  // --- "Interrupt wait" header action ---
+  // The wait-family cards (config.interruptible) park mid-task; while one
+  // runs, the user can cut it short. The button is fail-closed on EVERY
+  // gate: the config must declare the tool interruptible, the card must be
+  // MAIN-FLOW (mainFlow is a prop the renderer container passes — false
+  // inside subagent/plan_step blocks, whose waits belong to their own
+  // lifecycle, not a user-ownable pause), the emission must be plain (a
+  // cached/batched card replays a settled call — it never runs), the status
+  // must still be 'running' and the session must be resolvable. Any gate
+  // failed → no button at all.
+  const canInterrupt = config.interruptible === true
+    && mainFlow
+    && !isCached
+    && !isBatched
+    && item.status === 'running'
+    && activeSessionId !== null
+  const handleInterrupt = useCallback(() => {
+    if (activeSessionId === null || interrupting) return
+    // Optimistic disable first — a second click must not stack a second RPC
+    // while the first is in flight. A TRUE result keeps the button parked on
+    // "Interrupting…": the tool_result event flips the card's status and the
+    // button disappears with the card's flip. FALSE (nothing parked — the
+    // wait settled first, or the session is no longer running) is a silent
+    // no-op: re-enable, never surface an error; the card is exactly where it
+    // was. The wrapper resolves false on transport failures too, so a broken
+    // RPC degrades to the same quiet re-enable.
+    setInterrupting(true)
+    void interruptWait(activeSessionId).then((interrupted) => {
+      if (!interrupted) setInterrupting(false)
+    })
+  }, [activeSessionId, interrupting])
+  const interruptNode = canInterrupt ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      className="h-5 gap-1 px-1.5 text-xs"
+      disabled={interrupting}
+      onClick={handleInterrupt}
+      title="Interrupt the wait and let the agent continue now"
+      aria-label="Interrupt wait"
+      data-testid="interrupt-wait"
+    >
+      <CircleStop className="size-3" />
+      {interrupting ? 'Interrupting…' : 'Interrupt wait'}
+    </Button>
+  ) : null
 
   // read_attachment: resolve the opaque attachment id to the original file
   // name so the card shows "Read: report.pdf" instead of "Read: att-42".
@@ -284,6 +345,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
         {mcpBadge}
         {cacheRangeNode}
         {thumbNode}
+        {interruptNode}
       </div>
     )
   }
@@ -296,6 +358,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
       statusIcon={<StatusIcon status={item.status} errorKind={item.errorKind} />}
       badge={<>{cachedBadge}{batchedBadge}{mcpBadge}</>}
       headerExtra={<>{cacheRangeNode}{thumbNode}</>}
+      headerAction={interruptNode ?? undefined}
       revealId={itemKey}
     >
       <Body

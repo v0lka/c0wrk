@@ -105,7 +105,7 @@ const EMPTY: DisplayItem[] = []
 
 const compactErrorFallback = <CompactErrorFallback />
 
-function renderItem(item: DisplayItem, stickyUserMessage: boolean, bookmarkable: boolean): React.ReactNode {
+function renderItem(item: DisplayItem, stickyUserMessage: boolean, bookmarkable: boolean, mainFlow: boolean): React.ReactNode {
   const key = bookmarkKey(item)
 
   if (item.kind === 'user') {
@@ -136,7 +136,13 @@ function renderItem(item: DisplayItem, stickyUserMessage: boolean, bookmarkable:
   if (!Component) return null
   const content = (
     <ErrorBoundary key={key} fallback={compactErrorFallback}>
-      <Component item={item} />
+      {item.kind === 'tool'
+        ? // Interrupt-wait container gate (see ToolCard): only MAIN-flow
+          // tool cards offer the header action — nested renderers
+          // (SubAgentBlock / PlanStepBlock children, previews) pass
+          // mainFlow=false and their cards never render it.
+          <ToolCard item={item} mainFlow={mainFlow} />
+        : <Component item={item} />}
     </ErrorBoundary>
   )
   if (!bookmarkable) return content
@@ -189,6 +195,15 @@ interface ChatMessageRendererProps {
    * rendered card does not render its own star.
    */
   bookmarkable?: boolean
+  /**
+   * Whether tool cards rendered here sit on the MAIN chat flow — the
+   * container half of the interrupt-wait gate (see ToolCard): only main-flow
+   * wait cards render the "Interrupt wait" header action. Nested renderers
+   * (SubAgentBlock / PlanStepBlock children, bookmark previews) pass false so
+   * their tool cards never offer it. Defaults true — ChatArea and the
+   * live-turn work blocks are the main flow.
+   */
+  mainFlow?: boolean
 }
 
 export function ChatMessageRenderer({
@@ -198,11 +213,12 @@ export function ChatMessageRenderer({
   trailingFooter,
   lastTurnActive = false,
   bookmarkable = true,
+  mainFlow = true,
 }: ChatMessageRendererProps) {
   if (!stickyUserMessages) {
     return (
       <BookmarkableContext.Provider value={bookmarkable}>
-        {items.map((item) => renderItem(item, false, bookmarkable))}
+        {items.map((item) => renderItem(item, false, bookmarkable, mainFlow))}
         {trailingContent}
         {trailingFooter}
       </BookmarkableContext.Provider>
@@ -252,7 +268,7 @@ export function ChatMessageRenderer({
              * its ENTIRE content inside the last segment's work (splitTurnWork
              * anchors on the last user message, -1 when absent), so there is
              * no separate lead row to render and no double render. */}
-            {startsWithUser && renderItem(turn[0]!, true, bookmarkable)}
+            {startsWithUser && renderItem(turn[0]!, true, bookmarkable, mainFlow)}
             {segments.map((seg, segIdx) => {
               const isLastSegment = segIdx === segments.length - 1
               return (
@@ -270,17 +286,17 @@ export function ChatMessageRenderer({
                   {/* Pinned plan/subagent steps render OUTSIDE the work
                    * block — their status chips must survive a collapse of the
                    * work block (the plan-panel contract). */}
-                  {seg.pinned.map((item) => renderItem(item, false, bookmarkable))}
+                  {seg.pinned.map((item) => renderItem(item, false, bookmarkable, mainFlow))}
                   {/* An empty LAST segment (steps ran with no observable
                    * work after them) keeps the stream/tail flat — no empty
                    * "Work steps (0)" block. */}
                   {isLastSegment && seg.work.length === 0 && slot}
-                  {isLastSegment && tail.map((item) => renderItem(item, false, bookmarkable))}
+                  {isLastSegment && tail.map((item) => renderItem(item, false, bookmarkable, mainFlow))}
                 </div>
               )
             })}
             {!hasSegments && slot}
-            {!hasSegments && tail.map((item) => renderItem(item, false, bookmarkable))}
+            {!hasSegments && tail.map((item) => renderItem(item, false, bookmarkable, mainFlow))}
             {/* The activity indicator renders OUTSIDE the work blocks (and
              * outside any collapsible), so the live status survives a manual
              * collapse of the live turn's block. Last turn only. */}

@@ -441,6 +441,13 @@ type conductorDeps struct {
 	// never receive it; nil disables (session-lifecycle.md).
 	userMessageSource func(context.Context) string
 
+	// waitInterrupter: THIS request's wait interrupter (activeWaitInterrupter),
+	// injected into the run context so the wait tools can end early on a user
+	// action (ADR-136). nil = legacy never-fires behavior — no request in
+	// flight, or the goal verifier (its pass strips it: like any subagent, the
+	// verifier never receives live messages).
+	waitInterrupter *tools.WaitInterrupter
+
 	// nudge: one-shot resume nudge delivered as the final user message of the
 	// next LLM call; empty on fresh tasks.
 	nudge string
@@ -1158,6 +1165,11 @@ func (l *conductorLauncher) resolveAgentAllowRedelegate(ctx context.Context, age
 func subagentCtx(ctx context.Context) context.Context {
 	ctx = tools.WithDelegationRegistry(ctx, nil)
 	ctx = tools.WithDelegationLauncher(ctx, nil)
+	// Wait-interrupter strip (ADR-136): a subagent never receives live
+	// messages — the main run owns the live queue — so the child's waits must
+	// stay non-interruptible; an inherited interrupter would let the MAIN
+	// request's InterruptParkedWait wake a child parked in wait/wait_for_*.
+	ctx = tools.WithWaitInterrupter(ctx, nil)
 	// Strip an inherited dispatch catalog: the delegating conduit (the goal
 	// verifier, a redelegating subagent) labeled its delegate tool call with
 	// ITS catalog, and the label inherits downward through Launch — without
@@ -1332,6 +1344,10 @@ func (l *conductorLauncher) relaunchRegularLeg(ctx context.Context, t tools.Dele
 func (l *conductorLauncher) redelegTaskCtx(ctx context.Context, childReg *tools.DelegationRegistry) context.Context {
 	taskCtx := tools.WithDelegationRegistry(ctx, childReg)
 	taskCtx = tools.WithDelegationLauncher(taskCtx, l)
+	// Wait-interrupter strip (see subagentCtx): the redelegating child never
+	// receives live messages, so its waits stay non-interruptible even though
+	// it keeps the delegation machinery.
+	taskCtx = tools.WithWaitInterrupter(taskCtx, nil)
 	// Strip the inherited dispatch catalog (see subagentCtx): the delegating
 	// conduit's label must never survive into a redelegating child's own
 	// tool-call contexts, or Gate 2c would enforce the parent's grant over
@@ -2689,6 +2705,11 @@ func RunConductor(
 	// Inject Conductor-specific context values so the tools (delegate,
 	// declare_plan, reflect, cancel_delegation) can find their dependencies.
 	ctx = tools.WithDelegationRegistry(ctx, registry)
+	// The request's wait interrupter (ADR-136): the wait tools register with
+	// it and InterruptParkedWait ends the park early. nil keeps the legacy
+	// never-fires behavior; this write also replaces anything the caller ctx
+	// carried, and the goal verifier passes nil (stripped deps) for its pass.
+	ctx = tools.WithWaitInterrupter(ctx, deps.waitInterrupter)
 	ctx = tools.WithDelegationLauncher(ctx, launcher)
 	ctx = tools.WithPlanPublisher(ctx, publisher)
 	ctx = tools.WithReflectionRunner(ctx, runner)
@@ -2894,6 +2915,11 @@ func (o *Orchestrator) buildConductorDeps(conversationHistory []llm.Message, res
 		// run (normal path + every goal-loop turn). It reads o.activePause
 		// live; nil-safe when no request is in flight.
 		pauseChecker: o.newPauseChecker(),
+		// The request's wait interrupter for the wait tools (ADR-136): every
+		// production caller builds deps inside the request, where the pointer
+		// is installed; nil keeps the tools' legacy behavior, and the goal
+		// verifier nils it out after this build (subagent non-interruption).
+		waitInterrupter: o.activeWaitInterrupter.Load(),
 		// Live-message queue drained one per step boundary; nil-safe when empty.
 		userMessageSource: func(context.Context) string { return o.DrainLiveUserMessages() },
 		// verify-on-edit: suppressed in No Project (CHAT) mode — CHAT exposes

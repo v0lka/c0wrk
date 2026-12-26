@@ -20,7 +20,7 @@ vi.mock('@/lib/logger', () => ({
 }))
 
 import { logger } from '@/lib/logger'
-import { getPendingActions, sendMessage, resumeTask, getSessionRuntimeStatus } from '@/api/chat'
+import { getPendingActions, sendMessage, resumeTask, getSessionRuntimeStatus, interruptWait } from '@/api/chat'
 
 describe('getPendingActions null-array normalization', () => {
   beforeEach(() => {
@@ -365,5 +365,44 @@ describe('getSessionRuntimeStatus compaction_availability tolerance', () => {
 
     expect(result).toBeNull()
     expect(logger.error).toHaveBeenCalledTimes(1)
+  })
+})
+
+// interruptWait — the transport behind the ToolCard "Interrupt wait" header
+// action. The contract the button relies on: a truthful boolean (true = a
+// parked wait was found and interrupted) and a NEVER-THROW degradation — the
+// card treats false as a silent no-op and re-enables, so a transport failure
+// must arrive as false, not as a rejection into the click handler.
+describe('interruptWait', () => {
+  beforeEach(() => {
+    delete mockApp.InterruptWait
+    vi.mocked(logger.error).mockClear()
+  })
+
+  it('resolves true when the backend interrupted a parked wait', async () => {
+    mockApp.InterruptWait = vi.fn(() => Promise.resolve(true))
+
+    await expect(interruptWait('sess-1')).resolves.toBe(true)
+    expect(mockApp.InterruptWait).toHaveBeenCalledWith('sess-1')
+  })
+
+  it('resolves false when there was no parked wait (the silent no-op outcome)', async () => {
+    mockApp.InterruptWait = vi.fn(() => Promise.resolve(false))
+
+    await expect(interruptWait('sess-1')).resolves.toBe(false)
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('coerces a non-boolean backend answer to false', async () => {
+    mockApp.InterruptWait = vi.fn(() => Promise.resolve(null))
+
+    await expect(interruptWait('sess-1')).resolves.toBe(false)
+  })
+
+  it('resolves false (never rejects) on a transport failure and logs the cause', async () => {
+    mockApp.InterruptWait = vi.fn(() => Promise.reject(new Error('bridge down')))
+
+    await expect(interruptWait('sess-1')).resolves.toBe(false)
+    expect(logger.error).toHaveBeenCalledWith('Failed to interrupt wait:', expect.any(Error))
   })
 })

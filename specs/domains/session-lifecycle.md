@@ -59,11 +59,12 @@ Manages the lifecycle of user sessions: creation, message handling, task executi
 - `backend/session/manager_execution.go` — `ErrPausePending`, `finishLiveLeftover` (follow-up task for undelivered live messages), `sendMessage(presented)` wrapper, `session.pausing` lifecycle
 - `backend/session/manager_compaction.go` — manual context compaction flow (`CompactSessionContext`/`CancelSessionCompaction`, `ErrSessionCompacting`, `ErrCompactionInFlight`, compaction_started/compaction_finished events, context_compaction marker persistence + restore via `convertChatMessagesToLLM`) — see [memory/compaction.md](memory/compaction.md) § Manual Context Compaction
 - `backend/session/manager_live_send_test.go` — live-send tests (queue-into-running-task, pausing-window rejection, goal/skill rejection, pausing-flag lifecycle)
+- `backend/session/manager_wait_interrupt_test.go` — parked-wait interrupt tests (the stop-wait `InterruptWait` RPC and the live-send nudge both ending a parked wait early; request-scoped interrupter lifecycle)
 - `frontend/src/lib/chatInputLock.ts` — pure input-lock matrix helpers (`computeChatInputDisabled`, `computeChatPlaceholder`) for the live-send affordance
 - `core/orchestrator_goal.go` — goal mode (runGoalLoop, resumeGoalLoop, runGoalTurns, goalLoopResult mid-turn-pause mapping); see [goal-mode.md](goal-mode.md)
-- `backend/session/manager_execution.go` — `PauseSession` (delegates to `Orchestrator.PauseSession`), `ResumeSession` (delegates to `ResumeTask`), `hasPausedUnfinishedTask` (nudge-resume router), `SessionRuntimeStatus.Paused`
+- `backend/session/manager_execution.go` — `PauseSession` (delegates to `Orchestrator.PauseSession`), `ResumeSession` (delegates to `ResumeTask`), `InterruptWait` (ends a wait the running task is parked in early — see § Live-send), `hasPausedUnfinishedTask` (nudge-resume router), `SessionRuntimeStatus.Paused`
 - `backend/session/manager_goal.go` — SetGoalProposalResolver, ResolveGoalProposal
-- `backend/frontend_api_session.go` — FrontendAPI.PauseSession/ResumeSession (session-level pause/resume RPC surface)
+- `backend/frontend_api_session.go` — FrontendAPI.PauseSession/ResumeSession/InterruptWait (session-level pause/resume + stop-wait RPC surface)
 - `backend/frontend_api_goal.go` — FrontendAPI.ConfirmGoal/CancelGoal (goal RPC surface)
 - `core/toolnames.go` — NoProjectDisabledTools constants
 - `backend/project/manager.go` — EnsureNoProject (pseudo-project lifecycle)
@@ -1183,7 +1184,7 @@ The nudge-resume path is how a user "steers" a paused agent: rather than startin
 
 **Live-send (sending a message while a task is running):**
 
-A message sent while a task is already executing does NOT pause the task and does NOT wait for completion — it is queued into the running request and delivered to the LLM in the very next request, exactly as a resume-with-nudge would land it. Its `message_received` echo carries `is_nudge: true` (the same stamp the persisted row gets), so surfaces other than the sender render the interjection with the Nudge badge live.
+A message sent while a task is already executing does NOT pause the task and does NOT wait for completion — it is queued into the running request and delivered to the LLM in the very next request, exactly as a resume-with-nudge would land it. Its `message_received` echo carries `is_nudge: true` (the same stamp the persisted row gets), so surfaces other than the sender render the interjection with the Nudge badge live. The enqueue also breaks a wait the running request is parked in (`wait` / `wait_for_one` / `wait_for_all`, [ADR-136](../decisions/136-wait-tools.md)): the message is queued FIRST and the wait interrupted SECOND, so the wait tools' non-error interrupted result can truthfully announce "the message follows as the next user message" by the time the model reads it.
 
 ```
 User types a message while a task runs → Send
@@ -1199,6 +1200,7 @@ User types a message while a task runs → Send
       │   start, so it can never join a running task as an interjection)
       ├─ skills/agents refs → reject (they reshape task context at start)
       └─ otherwise → orchestrator.QueueLiveUserMessage(text);
+          orchestrator.InterruptParkedWait("the user sent a message");
           emit message_received; return nil (no task started)
   → Delivery: the running request's executor polls the queue at every step
       boundary (right after the pause check, before the LLM call):
@@ -1217,7 +1219,26 @@ Invariants and edge cases:
 - **Pause/resumable outcome**: leftovers stay queued; the resumed request drains them at its first step boundary.
 - **Race-freedom**: queueing happens under `session.mu` while `active=true`; the epilogue's take happens under the same mutex as the `active=false` flip — a send racing the completion either joins the follow-up (queued before the flip) or starts a normal task (observed `active=false`), never both.
 - **Scope**: live delivery applies to the session's main Conductor run only (normal path, resume, every goal-loop turn). Subagent executors never receive live messages.
+- **Parked-wait break**: the enqueue interrupts a wait the running request is parked in ([ADR-136](../decisions/136-wait-tools.md)) — queue FIRST, interrupt SECOND, so the wait tools' interrupted result ("Interrupted: the user sent a message. Not an error — the message follows as the next user message.") is true when the model reads it. No parked wait (and no request in flight) makes the interrupt a false-returning no-op; boundary delivery itself is unchanged (FIFO, one message per boundary).
 - **Text-only**: attachments, `/goal`/`/goal:N` requests, and `/skill`/`/agent`/`/server` references are rejected on the live path (they are task-start concerns); the user is asked to wait for pause/completion.
+
+**Interrupt-wait (the stop-wait button):** a running main-flow wait card carries an "Interrupt wait" header action (see [frontend/rendering.md](frontend/rendering.md) § Waiting-Tool Cards) backed by a dedicated RPC — a user lever between "wait it out" and "cancel the whole task":
+
+```
+User clicks "Interrupt wait" on a running wait card
+  → Frontend: interruptWait(sessionId) → RPC InterruptWait (optimistic disable;
+      a false answer silently re-enables — false is a normal outcome, not an error)
+  → Backend: FrontendAPI.InterruptWait(sessionID) (bool, error)
+      → Manager.InterruptWait — under session.mu, so the active-task check and
+        the interrupt are atomic against the request epilogue's active=false flip;
+        idle/paused sessions (no request in flight) → (false, nil), a clean no-op
+      → orchestrator.InterruptParkedWait("") — the empty reason renders the wait
+        tools' generic user-interrupt result ("Interrupted by the user. Not an
+        error — proceed."; the nudge reason is reserved for the live-send path)
+  → The parked wait ends early with a NON-error result and the task continues at
+      its next step boundary. Nothing is cancelled and no dedicated event is
+      emitted — the wait tool's own tool_result event flips the card.
+```
 
 **Input-lock matrix (frontend)**: `computeChatInputDisabled` (pure helper, `lib/chatInputLock.ts`): input is disabled iff `compacting || pausing || isNoProject`. A running (`taskActive`) or paused session keeps the input open — running sends interject live; paused sends nudge-resume. While compacting the whole input area (editor, toolbar buttons, selector cluster, send/pause/resume) locks — with one exception: **Stop stays available** (CancelTask carries no compacting guard, and terminating the in-flight request is the one user action that helps the flow's pause-wait land; the Pause/Resume flank is hidden for the window because the flow owns the pause signal). The placeholder advertises the affordance ("your message joins the next request to the model").
 
