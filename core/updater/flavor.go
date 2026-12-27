@@ -7,11 +7,12 @@ import (
 )
 
 // Flavor identifies which ONNX Runtime packaging an installation carries:
-// CPU by default or an opt-in GPU flavor (CUDA 13, OpenVINO). The flavor
-// lives in the install tree's marker libraries, not the binary
-// (byte-identical across flavors); the updater reads it to pick the
-// same-flavor update payload. See specs/decisions/046-cuda-release-artifact.md
-// and specs/decisions/089-openvino-embedding-flavor.md.
+// CPU by default or an opt-in GPU flavor (CUDA 13, OpenVINO on linux/amd64;
+// DirectML on windows/amd64). The flavor lives in the install tree's marker
+// libraries, not the binary (byte-identical across flavors); the updater
+// reads it to pick the same-flavor update payload. See
+// specs/decisions/046-cuda-release-artifact.md and
+// specs/decisions/089-openvino-embedding-flavor.md.
 type Flavor string
 
 const (
@@ -30,6 +31,13 @@ const (
 	// with the CPU version stamps but stays mutually exclusive with CUDA
 	// (the Makefile fetch targets refuse to mix them).
 	FlavorOpenVINO Flavor = "openvino"
+
+	// FlavorDirectML is the opt-in Windows flavor: an ONNX Runtime build
+	// with the DirectML execution provider compiled into onnxruntime.dll
+	// itself — there is no separate provider plugin library, so the main
+	// library is replaced and Microsoft's DirectML.dll beside the binary is
+	// the flavor's install-time marker.
+	FlavorDirectML Flavor = "directml"
 )
 
 // cudaProviderLibrary marks a CUDA-flavored tree by its presence beside the
@@ -43,15 +51,21 @@ const cudaProviderLibrary = "libonnxruntime_providers_cuda.so"
 // RegisterExecutionProviderLibrary).
 const openvinoPluginLibrary = "libonnxruntime_providers_openvino_plugin.so"
 
+// directmlMarkerLibrary marks a DirectML-flavored Windows tree by its
+// presence beside the executable. The DirectML build bakes its execution
+// provider into onnxruntime.dll (no provider plugin to dlopen), so the
+// shipped DirectML.dll is the only install-time signal of the flavor.
+const directmlMarkerLibrary = "DirectML.dll"
+
 // CurrentFlavor determines the running installation's flavor from the
 // install tree beside the executable (ADR-046: the flavor is read at check
-// time, never persisted). GPU flavors exist only on linux/amd64 — the only
-// platform they are published for — and require their marker library; with
-// both markers present (unreachable via the Makefile's mutual exclusion)
-// CUDA wins deterministically. Everything else — other platforms, a CPU
-// tree, any error resolving or stat-ing the executable path — is fail-closed
-// FlavorCPU: a wrong guess must degrade to the safe default, never break the
-// update flow.
+// time, never persisted). Flavors are per-platform: linux/amd64 probes the
+// CUDA/OpenVINO marker libraries, windows/amd64 probes DirectML.dll. With
+// both linux markers present (unreachable via the Makefile's mutual
+// exclusion) CUDA wins deterministically. Everything else — other platforms,
+// a CPU tree, any error resolving or stat-ing the executable path — is
+// fail-closed FlavorCPU: a wrong guess must degrade to the safe default,
+// never break the update flow.
 //
 // macOS has no separate flavor: the stock darwin/arm64 archive
 // (onnxruntime-osx-arm64-1.28.1, FlavorCPU) already bundles the CoreML
@@ -67,22 +81,28 @@ func CurrentFlavor() Flavor {
 }
 
 // flavorFor is the parameterized core of CurrentFlavor, taking an explicit
-// goos/goarch pair and executable path so the platform gate and library
+// goos/goarch pair and executable path so the platform gates and library
 // probes are unit-testable on any host; the lookup rule mirrors
-// CurrentFlavor.
+// CurrentFlavor. Each supported platform probes only its own marker
+// libraries; an unsupported platform, an empty path or a failing probe
+// degrades to FlavorCPU.
 func flavorFor(goos, goarch, exePath string) Flavor {
-	if goos != "linux" || goarch != "amd64" {
-		return FlavorCPU
-	}
 	if exePath == "" {
 		return FlavorCPU
 	}
 	dir := filepath.Dir(exePath)
-	if _, err := os.Stat(filepath.Join(dir, cudaProviderLibrary)); err == nil {
-		return FlavorCUDA13
-	}
-	if _, err := os.Stat(filepath.Join(dir, openvinoPluginLibrary)); err == nil {
-		return FlavorOpenVINO
+	switch {
+	case goos == "linux" && goarch == "amd64":
+		if _, err := os.Stat(filepath.Join(dir, cudaProviderLibrary)); err == nil {
+			return FlavorCUDA13
+		}
+		if _, err := os.Stat(filepath.Join(dir, openvinoPluginLibrary)); err == nil {
+			return FlavorOpenVINO
+		}
+	case goos == "windows" && goarch == "amd64":
+		if _, err := os.Stat(filepath.Join(dir, directmlMarkerLibrary)); err == nil {
+			return FlavorDirectML
+		}
 	}
 	return FlavorCPU
 }

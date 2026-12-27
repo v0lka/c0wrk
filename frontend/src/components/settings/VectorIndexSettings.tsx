@@ -16,6 +16,7 @@ const PROVIDER_DISPLAY_NAMES: Record<ExecutionProvider, string> = {
   cuda: 'CUDA (NVIDIA GPU)',
   openvino: 'OpenVINO (Intel GPU)',
   coreml: 'CoreML (Apple Silicon)',
+  directml: 'DirectML (any GPU)',
 }
 
 /**
@@ -30,7 +31,7 @@ const PROVIDER_DISPLAY_NAMES: Record<ExecutionProvider, string> = {
 const PROVIDER_HINTS: Record<ExecutionProvider, { summary: string; hint: string }> = {
   auto: {
     summary: 'Tries hardware acceleration first, falling back to CPU',
-    hint: 'Walk this OS\'s hardware ladder — CoreML on macOS, NVIDIA CUDA then OpenVINO on Linux — and fall back to CPU when no rung is usable. A failed hardware attempt is logged and search continues on CPU — never a hard failure, never a silent switch.',
+    hint: 'Walk this OS\'s hardware ladder — CoreML on macOS, DirectML on Windows, NVIDIA CUDA then OpenVINO on Linux — and fall back to CPU when no rung is usable. A failed hardware attempt is logged and search continues on CPU — never a hard failure, never a silent switch.',
   },
   cpu: {
     summary: 'Always runs the embedder on CPU',
@@ -48,6 +49,10 @@ const PROVIDER_HINTS: Record<ExecutionProvider, { summary: string; hint: string 
     summary: 'Runs the embedder on Apple Silicon via CoreML',
     hint: 'Target Apple Silicon via the CoreML execution provider (built into the standard macOS ONNX Runtime build — nothing extra to install). CoreML dispatches the graph across the ANE/GPU/CPU compute units itself; when it cannot come up, the vector index falls back to CPU with a warning — never a silent switch.',
   },
+  directml: {
+    summary: 'Runs the embedder on any DirectX 12 GPU via DirectML',
+    hint: 'Target any DirectX 12 adapter — NVIDIA, AMD or Intel — via the DirectML execution provider (the windows/amd64 ONNX Runtime build ships DirectML.dll beside onnxruntime.dll; the device id is the DXGI adapter ordinal). When it cannot come up (CPU-only build, no D3D12 adapter), the vector index falls back to CPU with a warning — never a silent switch.',
+  },
 }
 
 /** Device ids are ONNX ordinals: whole numbers, first GPU is 0. */
@@ -63,7 +68,8 @@ function parseDeviceId(raw: string): number | null {
  * backend accepts device_id 0 only and resolves the concrete
  * device/compute unit itself. Switching to one normalizes the saved pair
  * so an impossible id can never persist, and the device control renders
- * pinned with its own explanation.
+ * pinned with its own explanation. DirectML is deliberately absent: its
+ * device id is a real DXGI adapter ordinal (numeric picker, not a pin).
  */
 const DEVICE_RESOLVED_PROVIDERS: ReadonlySet<ExecutionProvider> = new Set(['openvino', 'coreml'])
 
@@ -87,10 +93,11 @@ const DEFAULT_CONFIG: SavedConfig = { execution_provider: 'auto', device_id: 0 }
  * RPC carries `supported_providers` (the per-OS selectable list), and the
  * section renders the controls only when that list includes at least one
  * hardware provider (P4 — data instead of isLinuxHost()). Off-hardware
- * hosts (Windows until DirectML ships) render a muted note plus the
+ * hosts render a muted note plus the
  * cross-platform diagnostics block — and issue no config RPC and no save;
  * hardware hosts additionally offer the providers the backend listed, so a
- * macOS host sees CoreML from the same component without any host check.
+ * macOS host sees CoreML and a windows host sees DirectML from the same
+ * component without any host check.
  */
 export function VectorIndexSettings() {
   const status = useVectorIndexStore((s) => s.status)
@@ -113,7 +120,7 @@ export function VectorIndexSettings() {
   const pendingConfigRef = useRef<SavedConfig | null>(null)
 
   // GPU list (and, with it, the supported-provider set). An empty device
-  // list is the "no nvidia-smi/vulkaninfo" path (numeric fallback input) —
+  // list is the "no probe tool on this host" path (numeric fallback input) —
   // on darwin the CoreML entry still arrives without any probe. A rejection
   // means the probe itself failed (driver present but broken); diagnostics
   // degrade to the numeric fallback with the failure surfaced next to it.
@@ -132,12 +139,18 @@ export function VectorIndexSettings() {
         // The RPC rejects only when an external probe was present but failed
         // ("hardware present, probe failed") — absent tools answer with an
         // empty list instead. Hardware therefore EXISTS here, so the controls
-        // stay configurable (the pre-P4 behavior): degrade to the full
-        // Linux-shape ladder the failing-probe machines present, with the
-        // numeric device fallback and the probe error surfaced next to it.
-        // darwin never lands here (no failing probes; the CoreML source is
-        // probe-free) and neither does a tool-less host.
-        setSupportedProviders(['auto', 'cpu', 'cuda', 'openvino'])
+        // stay configurable: degrade to auto/cpu plus the ONE hardware rung
+        // the running embedder reports — the status payload's effective
+        // provider, backend data instead of a host sniff (the ladder shape is
+        // the backend's decision, so a windows host with a running DirectML
+        // embedder degrades to directml, a linux host with a broken
+        // nvidia-smi probe to cuda). A host whose embedder runs on CPU only
+        // keeps the controls muted, with the probe error surfaced next to the
+        // diagnostics.
+        const effective = useVectorIndexStore.getState().status?.execution_provider
+        const hardwareRung =
+          effective && effective !== 'auto' && effective !== 'cpu' ? [effective as ExecutionProvider] : []
+        setSupportedProviders(['auto', 'cpu', ...hardwareRung])
         setGpuLoadError('GPU probe failed — enter the device index manually.')
         setGpusLoaded(true)
       } finally {

@@ -8,7 +8,7 @@ Owns the in-app self-update: discovering a newer GitHub release for the running 
 
 - `core/updater/checker.go` — `Checker`/`Config`/`Result`: the GitHub `releases/latest` query, semver comparison, skip gate, and asset selection; `NewCheckerWithProxy` builds the proxy-aware client and every client is wrapped with `securehttp.SecureHTTPClient`
 - `core/updater/assets.go` — the supported platform/flavor matrix (`AssetNameFor`, `SelectAsset`, `CurrentPlatform`), kept in step with the release workflow by a matrix-sync test
-- `core/updater/flavor.go` — `CurrentFlavor`: the packaging flavor is read from marker libraries beside the executable at check time (never persisted); macOS has no separate flavor (the stock archive bundles CoreML)
+- `core/updater/flavor.go` — `CurrentFlavor`: the packaging flavor is read from marker libraries beside the executable at check time (never persisted), through per-OS marker branches — linux/amd64 probes the CUDA/OpenVINO libraries, windows/amd64 probes `DirectML.dll`; macOS has no separate flavor (the stock archive bundles CoreML)
 - `core/vectorindex/embedding/coreml_probe_test.go` — env-gated probe proving the pinned macOS ONNX Runtime archive carries the CoreML execution provider (the evidence for the single macOS flavor)
 - `core/updater/checksums.go` — `SHA256SUMS` parsing (`ParseChecksums`, `FindChecksum`)
 - `core/updater/verifier.go` — the `Verifier` seam and `SHA256Verifier` (constant-time, case-insensitive digest comparison, `ErrChecksumMismatch`)
@@ -46,7 +46,7 @@ type State struct {
 }
 
 // The packaging flavor read from the install tree at check time.
-type Flavor string // "cpu" (default) | "cuda13" | "openvino"
+type Flavor string // "cpu" (default) | "cuda13" | "openvino" | "directml"
 ```
 
 ## Flow
@@ -94,7 +94,7 @@ Availability is a three-way conjunction:
 2. **Skip** — the latest tag compared on canonical semver form must differ from `skipped_version`; `1.2.0` and `v1.2.0` are the same skip. An empty or missing skip suppresses nothing.
 3. **Asset** — the release must carry the archive for the running GOOS/GOARCH and packaging flavor; a missing asset is an error, not "no update".
 
-The platform matrix is `darwin/arm64`, `linux/amd64` (cpu, cuda13, openvino), `linux/arm64`, and `windows/amd64`, with the canonical archive name per entry. The flavor is detected at check time from the install tree beside the executable (`libonnxruntime_providers_cuda.so` → cuda13, `libonnxruntime_providers_openvino_plugin.so` → openvino); GPU flavors exist only on `linux/amd64`, CUDA wins if both markers are present, and every error or unknown platform degrades to `cpu`. macOS has no separate flavor: the stock `darwin/arm64` archive (onnxruntime-osx-arm64-1.28.1) already bundles the CoreML execution provider, so a single macOS entry serves the matrix (evidence: `core/vectorindex/embedding/coreml_probe_test.go`).
+The platform matrix is `darwin/arm64`, `linux/amd64` (cpu, cuda13, openvino), `linux/arm64`, and `windows/amd64` (cpu, directml), with the canonical archive name per entry. The flavor is detected at check time from the install tree beside the executable through per-OS marker branches (`flavorFor`): linux/amd64 probes `libonnxruntime_providers_cuda.so` → cuda13 and `libonnxruntime_providers_openvino_plugin.so` → openvino (CUDA wins deterministically when both are present — unreachable through the Makefile's mutual exclusion); windows/amd64 probes `DirectML.dll` → directml (the DirectML EP is compiled into `onnxruntime.dll` itself — no provider plugin exists, so Microsoft's shipped DirectML.dll is the only install-time signal of the flavor); every other platform probes nothing. A marker is only ever consulted by its owning platform's branch — a foreign marker library (a linux library set on windows, any marker set on arm64) is invisible and reports `cpu` — and the fail-closed rule is uniform: an empty executable path or any error resolving or stat-ing it degrades to `cpu` on every platform, never breaks the update flow. GPU/DML flavors exist only where their branches exist (`linux/amd64`, `windows/amd64`), and every error or unknown platform degrades to `cpu`. macOS has no separate flavor: the stock `darwin/arm64` archive (onnxruntime-osx-arm64-1.28.1) already bundles the CoreML execution provider, so a single macOS entry serves the matrix (evidence: `core/vectorindex/embedding/coreml_probe_test.go`).
 
 ### Download and Integrity
 
@@ -156,13 +156,14 @@ Runtime state lives in `~/.c0wrk/update_state.json` (`skipped_version`, `last_ch
 
 ## Extension Points
 
-- **A new platform or packaging flavor** — extend `supportedPlatforms` in `core/updater/assets.go` together with the release workflow's build matrix; the matrix-sync test fails when the two drift, and `flavorFor` needs the marker-library rule for a new GPU flavor.
+- **A new platform or packaging flavor** — extend `supportedPlatforms` in `core/updater/assets.go` together with the release workflow's build matrix; the matrix-sync test fails when the two drift, and `flavorFor` needs the new flavor's per-OS marker-library branch (a marker is consulted only by the platform branch that owns it) plus, for a flavor that replaces the CPU library like CUDA/DirectML do, the stamp-value entry that makes `make build` deliberately restore the CPU flavor.
 - **A stronger integrity scheme** — implement `updater.Verifier` and pass it to `NewDownloader`; the interface exists so a signature check can replace SHA256 without touching the download or apply stages. Any change here is a supply-chain decision and needs an ADR.
 - **A new update surface** — go through `checkAndCache`/`DownloadUpdate` rather than calling `Checker` directly, so result caching, proxy awareness, and event emission stay single-sourced.
 
 ## Related Specs
 
 - [../decisions/023-auto-update.md](../decisions/023-auto-update.md) — the self-update decision: threat model, SHA256-only integrity, unsigned artifacts, and the rejected signature/notarization alternatives
+- [../decisions/172-coreml-directml-gpu-flavors.md](../decisions/172-coreml-directml-gpu-flavors.md) — the CoreML/DirectML flavor extension this spec documents at the updater level: per-OS marker branches, the DirectML.dll marker, the windows/amd64 directml asset, and the npm-harvested distribution channel
 - [../contracts/desktop-frontend.md](../contracts/desktop-frontend.md) — the updater RPC rows
 - [../contracts/event-catalog.md](../contracts/event-catalog.md) — the `update:*` events
 - [frontend/stores.md](frontend/stores.md), [frontend/events.md](frontend/events.md) — `updateStore` and its event wiring

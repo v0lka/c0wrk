@@ -34,7 +34,7 @@ GPU0:
 // exists only where the real per-OS ladder carries both rungs (linux), and
 // these tests must stay runnable on every OS — they drive
 // listGPUDevicesForLadder with that ladder directly instead of depending on
-// the host's own (darwin: CoreML-only, windows: empty until DirectML).
+// the host's own (darwin: CoreML-only, windows: DirectML-only).
 func linuxShapedLadder() []string {
 	return []string{ExecutionProviderCUDA, ExecutionProviderOpenVINO}
 }

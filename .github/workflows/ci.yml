@@ -229,6 +229,18 @@ jobs:
           fi
           echo "OK: fetch-onnx-openvino fails closed on arm64"
 
+      # The DirectML flavor target is Windows-only by design (the pinned
+      # onnxruntime-node tarball carries only a win32/x64 build): on Linux it
+      # must fail closed (no download, clear error) on BOTH legs — assert
+      # exactly that so a platform-gate regression cannot go unnoticed.
+      - name: DirectML flavor fetch refuses Linux
+        run: |
+          if make fetch-onnx-directml; then
+            echo "::error::fetch-onnx-directml unexpectedly succeeded on Linux"
+            exit 1
+          fi
+          echo "OK: fetch-onnx-directml fails closed on Linux"
+
   macos:
     runs-on: macos-15
     timeout-minutes: 30
@@ -358,13 +370,13 @@ jobs:
 
       # The fetch-onnx / fetch-embedding-model scripts no longer run in CI
       # (they download large artifacts the build does not need), so at least
-      # parse-check them here: a syntax error in either script would otherwise
-      # ship unnoticed until a Windows `make build`.
+      # parse-check them here: a syntax error in any of these scripts would
+      # otherwise ship unnoticed until a Windows `make build`.
       - name: Syntax-check PowerShell fetch scripts
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          foreach ($script in @("scripts/fetch-onnx.ps1", "scripts/fetch-embedding-model.ps1")) {
+          foreach ($script in @("scripts/fetch-onnx.ps1", "scripts/fetch-onnx-directml.ps1", "scripts/fetch-embedding-model.ps1")) {
             $tokens = $null
             $parseErrors = $null
             $null = [System.Management.Automation.Language.Parser]::ParseFile(
@@ -411,6 +423,17 @@ jobs:
 
       - name: Build (Wails)
         run: wails build
+
+      # Recipe smoke for the DirectML flavor channel: a broken tarball URL, a
+      # stale pinned digest, or a recipe regression must fail the PR instead
+      # of the release. Runs the real download + digest verification +
+      # extraction + install on the Windows leg, where the pinned win32/x64
+      # build applies. NOTE the actual size: the onnxruntime-node@1.29.0
+      # tarball is ~112 MB (111,735,068 bytes) — deliberately larger than the
+      # ~50 MiB OpenVINO wheel smoke on the linux leg, and bounded by the
+      # step's failure semantics rather than a silent skip.
+      - name: Smoke ONNX Runtime DirectML flavor fetch
+        run: powershell -ExecutionPolicy Bypass -File scripts/fetch-onnx-directml.ps1
 
       # No wailsjs/go freshness gate on this leg: generated bindings are
       # platform-independent, and the canonical — self-healing — gate lives

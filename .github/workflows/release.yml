@@ -1,9 +1,9 @@
 name: Release
 
 # Builds c0wrk-desktop for macOS arm64, Linux amd64/arm64 (+ CUDA-13 and
-# OpenVINO GPU flavors of Linux amd64), and Windows amd64, packages each
-# platform as an archive, and publishes a GitHub Release with all six
-# artifacts plus auto-generated release notes.
+# OpenVINO GPU flavors of Linux amd64), and Windows amd64 (+ a DirectML GPU
+# flavor), packages each platform as an archive, and publishes a GitHub
+# Release with all seven artifacts plus auto-generated release notes.
 #
 # Triggers:
 #   - push of a v* tag (normal release path)
@@ -383,8 +383,93 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-windows-directml:
+    # DirectML flavor of the Windows amd64 build, published as the separate
+    # c0wrk-desktop-windows-amd64-directml.zip asset (the plain CPU archive
+    # is still produced by build-windows; the updater picks between the two
+    # flavors by install-tree markers — DirectML.dll marks a directml
+    # install). Same toolchain and steps as build-windows; the only
+    # difference is that AFTER the CPU `fetch-onnx.ps1` we run the opt-in
+    # `fetch-onnx-directml.ps1` recipe, which replaces the CPU
+    # onnxruntime.dll with the DirectML build (the execution provider is
+    # compiled into the main library) and adds Microsoft's DirectML.dll +
+    # dxcompiler.dll + dxil.dll. The recipe is Windows amd64 only and fails
+    # closed elsewhere; its digests are pinned in the Makefile's ONNX_DML_*
+    # block and re-verified on every run.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # Same CGO requirement as build-windows (see there).
+      CGO_ENABLED: "1"
+    steps:
+      # Preserve LF line endings: MSYS2/Git may otherwise CRLF-convert checked-out
+      # sources, which breaks shell scripts and Go tooling that assume LF.
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up MinGW-w64 (gcc for CGO)
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc
+
+      - name: Expose MinGW gcc on PATH (for CGO in default shell)
+        run: echo "${{ steps.msys2.outputs.msys2-location }}\mingw64\bin" >> $env:GITHUB_PATH
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}
+
+      - name: Install frontend dependencies
+        run: cd frontend && npm ci
+
+      # Same build contract as build-windows (see there for the ldflags story).
+      - name: Build (Wails)
+        shell: bash
+        run: >-
+          wails build -ldflags
+          "-X github.com/v0lka/c0wrk/core/version.Version=${VERSION}
+          -X github.com/v0lka/c0wrk/core/version.GitCommit=$(git rev-parse --short HEAD)
+          -X github.com/v0lka/c0wrk/core/version.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      # Must run in this order, never swapped: the CPU fetch first lays down
+      # the plain onnxruntime.dll + models, then the DirectML recipe replaces
+      # the main library and adds the DML runtime DLLs (and rewrites both
+      # version stamps, mirroring the Makefile's stamp policy).
+      - name: Fetch ONNX Runtime (Windows, CPU base)
+        run: powershell -ExecutionPolicy Bypass -File scripts/fetch-onnx.ps1
+
+      - name: Fetch ONNX Runtime DirectML flavor (Windows)
+        run: powershell -ExecutionPolicy Bypass -File scripts/fetch-onnx-directml.ps1
+
+      - name: Fetch embedding model (Windows)
+        run: powershell -ExecutionPolicy Bypass -File scripts/fetch-embedding-model.ps1
+
+      - name: Package Windows DirectML build
+        run: |
+          Copy-Item -Path LICENSE -Destination build\bin
+          Compress-Archive -Path build\bin\* -DestinationPath c0wrk-desktop-windows-amd64-directml.zip
+
+      - name: Upload Windows DirectML artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: c0wrk-desktop-windows-amd64-directml
+          path: c0wrk-desktop-windows-amd64-directml.zip
+          if-no-files-found: error
+          retention-days: 7
+
   release:
-    needs: [build-macos, build-linux, build-linux-cuda, build-linux-openvino, build-windows]
+    needs: [build-macos, build-linux, build-linux-cuda, build-linux-openvino, build-windows, build-windows-directml]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

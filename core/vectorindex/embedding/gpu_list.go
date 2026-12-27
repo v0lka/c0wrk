@@ -27,7 +27,9 @@ type GPUDevice struct {
 	// Provider names the execution provider this device belongs to:
 	// ExecutionProviderCUDA for nvidia-smi-enumerated devices,
 	// ExecutionProviderOpenVINO for Intel devices enumerated through
-	// vulkaninfo. Selecting an Intel device maps to device_id 0 — the
+	// vulkaninfo, and ExecutionProviderDirectML for adapters enumerated
+	// through the Windows Win32_VideoController probe. Selecting an Intel
+	// device maps to device_id 0 — the
 	// plugin-based OpenVINO surface currently exposes no per-device
 	// selection (see appendOpenVINOProvider), so 0 is the only valid
 	// OpenVINO device index and Intel entries always carry it.
@@ -52,14 +54,23 @@ type GPUDevice struct {
 //     stock ONNX Runtime build (the T0.1 verdict in specs/domains/updates.md),
 //     CoreML exposes no device selection (ordinal 0, "CoreML decides"), and
 //     the name is informational (the hw.model sysctl identifier, falling
-//     back to "Apple Neural Engine").
+//     back to "Apple Neural Engine");
+//   - Windows display adapters via an external PowerShell probe of
+//     Win32_VideoController (Provider "directml"), one entry per adapter
+//     with a best-effort ordinal from the DeviceID ("VideoController<n>") —
+//     the documented WMI caveat (the CIM ordinal is not guaranteed to equal
+//     the DXGI adapter ordinal the DML device_id addresses) rides along; on
+//     single-adapter machines the two coincide.
 //
 // A source runs only where its provider is selectable on the running OS — a
 // member of providerLadder(runtime.GOOS): the nvidia-smi and vulkaninfo
 // probes are skipped entirely on an OS whose ladder carries no CUDA/OpenVINO
-// rung (windows until DirectML ships, and darwin), so the merged device list
+// rung (darwin), so the merged device list
 // can never offer a provider SupportedExecutionProviders does not and the
-// two surfaces stay consistent by construction.
+// two surfaces stay consistent by construction. In particular the windows
+// ladder carries only DirectML: the nvidia-smi source is gated off there by
+// construction, so a Windows machine's NVIDIA card is never mis-offered as
+// a CUDA device.
 //
 // Every source runs under the same gpuProbeTimeout budget as GPUInUse, so a
 // wedged driver can never stall the caller.
@@ -72,7 +83,8 @@ type GPUDevice struct {
 //     exit, timeout) → that source contributes an error and no devices.
 //
 // Merge semantics: devices from every source that answered are concatenated
-// (NVIDIA first, then Intel, then CoreML on darwin). One broken driver stack
+// (NVIDIA first, then Intel, then the Windows DirectML probe, then CoreML on
+// darwin). One broken driver stack
 // must not hide the GPUs
 // another driver still reports, so a partial answer wins: the merged list is
 // returned with a nil error as long as at least one source answered. Only
@@ -99,7 +111,7 @@ func ListGPUDevices(ctx context.Context) ([]GPUDevice, error) {
 // real ladder carries no probes (darwin). Gating keeps the merged device
 // list and SupportedExecutionProviders consistent by construction: an
 // nvidia-smi or vulkaninfo hit on an OS whose ladder carries no CUDA/OpenVINO
-// rung (windows until DirectML ships, darwin) must not offer a device the
+// rung (darwin) must not offer a device the
 // provider selector cannot honor — the settings UI asserts
 // devices ⊆ supported_providers and mutes its controls when no hardware
 // provider is selectable. A gated-off source contributes no devices and no
@@ -132,6 +144,18 @@ func listGPUDevicesForLadder(ctx context.Context, ladder []string) ([]GPUDevice,
 		merged = append(merged, intel...)
 		if intelErr != nil {
 			failures = append(failures, intelErr)
+		}
+	}
+
+	// Windows DirectML source: the ladder gate is what keeps it off every
+	// non-windows OS (their ladders carry no directml rung) and, on windows,
+	// what keeps the nvidia-smi/vulkaninfo sources off (their providers are
+	// not windows rungs — see the listGPUDevicesForLadder doc).
+	if selectable[ExecutionProviderDirectML] {
+		dml, dmlErr := listDirectMLGPUDevices(ctx)
+		merged = append(merged, dml...)
+		if dmlErr != nil {
+			failures = append(failures, dmlErr)
 		}
 	}
 
@@ -219,9 +243,9 @@ func parseGPUDevices(out string) []GPUDevice {
 // per-OS auto ladder carries (providerLadder). This is the wire form of the
 // frontend's data-driven provider selector — the settings UI renders its
 // options from this list instead of a host check (P4), so a host whose
-// ladder carries no hardware rungs (Windows, until DirectML lands) offers
-// only auto/cpu and keeps the provider/device controls muted, while darwin
-// and linux advertise their hardware rungs from the same data.
+// ladder carries no hardware rungs offers
+// only auto/cpu and keeps the provider/device controls muted, while darwin,
+// windows and linux advertise their hardware rungs from the same data.
 func SupportedExecutionProviders(goos string) []string {
 	ladder := providerLadder(goos)
 	providers := make([]string, 0, 2+len(ladder))

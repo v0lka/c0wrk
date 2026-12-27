@@ -647,13 +647,13 @@ func (f *FrontendAPI) UpdateVectorIndexSettings(settings VectorIndexSettingsResp
 	// coreml is a valid selection here on every host, exactly as it is on
 	// load; a value the host cannot honor fails loudly at embedder creation.
 	switch settings.ExecutionProvider {
-	case config.VectorIndexProviderAuto, config.VectorIndexProviderCPU, config.VectorIndexProviderCUDA, config.VectorIndexProviderOpenVINO, config.VectorIndexProviderCoreML:
+	case config.VectorIndexProviderAuto, config.VectorIndexProviderCPU, config.VectorIndexProviderCUDA, config.VectorIndexProviderOpenVINO, config.VectorIndexProviderCoreML, config.VectorIndexProviderDirectML:
 		// valid
 	default:
 		return fmt.Errorf(
-			"vector_index.execution_provider %q is not valid; must be one of: %s, %s, %s, %s, %s",
+			"vector_index.execution_provider %q is not valid; must be one of: %s, %s, %s, %s, %s, %s",
 			settings.ExecutionProvider,
-			config.VectorIndexProviderAuto, config.VectorIndexProviderCPU, config.VectorIndexProviderCUDA, config.VectorIndexProviderOpenVINO, config.VectorIndexProviderCoreML,
+			config.VectorIndexProviderAuto, config.VectorIndexProviderCPU, config.VectorIndexProviderCUDA, config.VectorIndexProviderOpenVINO, config.VectorIndexProviderCoreML, config.VectorIndexProviderDirectML,
 		)
 	}
 	if settings.DeviceID < 0 {

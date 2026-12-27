@@ -128,7 +128,8 @@ type EmbedderConfig struct {
 	// ExecutionProvider selects the ONNX Runtime execution provider used for
 	// inference: ExecutionProviderCPU ("cpu"), ExecutionProviderCUDA ("cuda"),
 	// ExecutionProviderOpenVINO ("openvino"), ExecutionProviderCoreML
-	// ("coreml"), or ExecutionProviderAuto ("auto"). The empty string (the
+	// ("coreml"), ExecutionProviderDirectML ("directml"), or
+	// ExecutionProviderAuto ("auto"). The empty string (the
 	// default) means "cpu" and preserves the legacy behavior exactly.
 	//
 	// ONNX Runtime does not pick a GPU on its own — pointing LibraryPath at a
@@ -137,14 +138,16 @@ type EmbedderConfig struct {
 	// LibraryPath and a working driver/toolkit; "openvino" requires the
 	// OpenVINO plugin library next to LibraryPath (see openvino.go); "coreml"
 	// requires the darwin ONNX Runtime build (the EP is compiled into the
-	// stock macOS library) and rejects a non-zero device id. When any of that
+	// stock macOS library) and rejects a non-zero device id; "directml" is
+	// windows-only and requires the DML-capable ONNX Runtime build (see
+	// directml.go). When any of that
 	// is missing, NewEmbedder fails loudly rather than silently falling back
 	// to the CPU.
 	//
 	// "auto" prefers hardware providers over the CPU and degrades gracefully:
 	// NewEmbedder attempts the per-OS hardware ladder (providerLadder —
-	// CoreML on darwin, CUDA → OpenVINO on linux, no rungs on windows until
-	// DirectML lands) and, when every attempt
+	// CoreML on darwin, DirectML on windows, CUDA → OpenVINO on linux)
+	// and, when every attempt
 	// fails (CPU-only ONNX Runtime build, missing driver, missing OpenVINO
 	// plugin, invalid device id, ...), logs a WARN naming each failure and
 	// continues on the CPU provider instead of failing. Which side won is
@@ -163,6 +166,9 @@ type EmbedderConfig struct {
 	// fails the OpenVINO rung the same way. "coreml" carries the same rule as
 	// "openvino" — CoreML exposes no device selection, so a non-zero value is
 	// a hard configuration error and 0 lets CoreML pick its compute unit.
+	// On "directml" — explicitly or via "auto" — the value is the DXGI
+	// adapter ordinal (0 = primary display GPU), and a negative value is a
+	// hard configuration error (see directml.go).
 	// Defaults to 0, which is the
 	// right choice on single-GPU machines and selects the first device
 	// reported by the driver on multi-GPU ones. It is ignored by the CPU
@@ -317,10 +323,10 @@ func (e *Embedder) onORTThread(fn func()) {
 // pure per-OS function, not a package-level list: each OS carries only the
 // providers that OS can honor — "auto" on darwin goes straight to CoreML
 // (the EP is compiled into the stock macOS library) without burning a CUDA
-// attempt the platform has no driver for, and windows carries no rungs at
-// all until the DirectML distribution work lands (feats-paritization
-// roadmap phase 6). An empty ladder still degrades loudly: the CPU fallback
-// WARN carries a reason naming the platform (see NewEmbedder).
+// attempt the platform has no driver for, windows goes straight to DirectML
+// (any DX12 adapter, no per-vendor driver stack), and linux keeps the
+// CUDA → OpenVINO order. An empty ladder still degrades loudly: the CPU
+// fallback WARN carries a reason naming the platform (see NewEmbedder).
 //
 // Each rung is attempted through buildSessionOptions, which fails fast and
 // side-effect-free for a missing driver or plugin — in particular an absent
@@ -335,6 +341,8 @@ func providerLadder(goos string) []string {
 	switch goos {
 	case "darwin":
 		return []string{ExecutionProviderCoreML}
+	case "windows":
+		return []string{ExecutionProviderDirectML}
 	case "linux":
 		return []string{ExecutionProviderCUDA, ExecutionProviderOpenVINO}
 	default:
@@ -516,7 +524,7 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 	// For "auto" this walks the per-OS hardware ladder (providerLadder):
 	// each failed rung's reason is
 	// kept for the fallback WARN, and the first rung whose options build
-	// becomes the winner. A ladder with no rungs at all (windows today)
+	// becomes the winner. A ladder with no rungs at all (js, plan9)
 	// skips straight to the terminal CPU fallback — loudly, with a reason
 	// naming the platform instead of a list of failed attempts.
 	buildOpts := func(provider string) (*ort.SessionOptions, error) {

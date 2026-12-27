@@ -1,4 +1,4 @@
-.PHONY: build build-gpu test test-go test-stress bench-startup lint fmt-check vulncheck dev-desktop dev-frontend bump fetch-onnx fetch-onnx-gpu fetch-onnx-openvino fetch-embedding-model clean-onnx clean frontend-deps
+.PHONY: build build-gpu test test-go test-stress bench-startup lint fmt-check vulncheck dev-desktop dev-frontend bump fetch-onnx fetch-onnx-gpu fetch-onnx-openvino fetch-onnx-directml fetch-embedding-model clean-onnx clean frontend-deps
 
 # govulncheck version pinned for reproducible vulnerability scans (CI runs the
 # same `make vulncheck` command; upgrade deliberately, both repos in lockstep).
@@ -254,6 +254,56 @@ ONNX_OV_CACHE_DIR := $(ONNX_CACHE_DIR)/onnx-openvino
 ONNX_OV_CACHE_STAMP := $(ONNX_OV_CACHE_DIR)/.openvino-wheel-version
 ONNX_OV_STAMP_VALUE := $(ONNX_VERSION)-openvino-ep$(ONNX_OV_WHEEL_VERSION)
 ONNX_OV_STAMP := $(APP_BUNDLE_DIR)/.onnxruntime-openvino-version
+
+# --- ONNX Runtime DirectML EP flavor (Windows amd64 only) ------------------------
+# Third opt-in flavor, installed ONLY by the explicit `make
+# fetch-onnx-directml` target — never by `make build`, which always installs
+# the CPU flavor above. The DirectML execution provider is compiled INTO
+# onnxruntime.dll itself (no separate provider plugin library exists), so the
+# main library is replaced, and Microsoft's DirectML.dll beside the binary is
+# the flavor's install-tree marker (core/updater flavor detection).
+#
+# Distribution channel: the onnxruntime-node npm package tarball from the
+# npmmirror registry mirror — the only official channel carrying a DirectML
+# (win32/x64) build of the C-API library. The NuGet DirectML packages stop at
+# 1.24.4 (older than the C-API wrapper c0wrk links), the npmmirror *binary*
+# mirror carries no DirectML release archive in any version, and
+# onnxruntime-node has no stable 1.28.x release, so this flavor deliberately
+# rides its own ONNX_DML_VERSION instead of ONNX_VERSION: the C API wrapper
+# is backward-compatible with the newer library (GetApi requests the
+# wrapper's ABI version from the newer library). scripts/fetch-onnx-directml.ps1
+# documents the same story for the Windows side.
+#
+# Digests pinned trust-on-first-use exactly like the CPU/CUDA/OpenVINO ones
+# above; recompute all of them when bumping ONNX_DML_VERSION, ALWAYS from the
+# tarball of this exact version:
+#   curl -LO <ONNX_DML_URL> && shasum -a 256 <tarball>
+#   tar -xzf <tarball> && shasum -a 256 <tarball-root>/bin/napi-v6/win32/x64/{onnxruntime.dll,DirectML.dll,dxcompiler.dll,dxil.dll}
+# The tarball digest was verified byte-identical against BOTH the official
+# npm registry (registry.npmjs.org) and the npmmirror download. The
+# package's onnxruntime_binding.node (Node.js NAPI binding) is NOT installed.
+#
+# Stamp policy, mirroring the CUDA flavor (see the ONNX_GPU_* comment): the
+# DML build REPLACES the CPU onnxruntime.dll under the same file name, so
+# fetch-onnx-directml writes its own stamp (ONNX_DML_STAMP) AND overwrites
+# the CPU stamp (ONNX_STAMP) with the suffixed value. The next `make
+# build`/`make fetch-onnx` therefore sees a stamp mismatch and DELIBERATELY
+# reinstalls the CPU flavor (with a message) instead of silently keeping the
+# DirectML libraries. Consequence: rerun `make fetch-onnx-directml` after
+# every `make build` to keep the DirectML flavor.
+#
+# Windows amd64 only — fail-closed elsewhere: no download, no partial install.
+ONNX_DML_VERSION := 1.29.0
+ONNX_DML_TARBALL := onnxruntime-node-$(ONNX_DML_VERSION).tgz
+ONNX_DML_URL := https://registry.npmmirror.com/onnxruntime-node/-/$(ONNX_DML_TARBALL)
+ONNX_DML_TARBALL_SHA256 := cfdfb45ec4044b1fdca43e5d2e180fb6817e649ff8ad1e0dfc90e18e51b67037
+ONNX_DML_CACHE_DIR := $(ONNX_CACHE_DIR)/onnx-directml
+ONNX_DML_STAMP_VALUE := $(ONNX_DML_VERSION)-directml
+ONNX_DML_STAMP := $(APP_BUNDLE_DIR)/.onnxruntime-directml-version
+ONNX_DML_ORT_SHA256 := 5e289b5494cc338d62806f2d24c24aa7cc09a00bbab0404d9169487a45e0053a
+ONNX_DML_DIRECTML_SHA256 := b3cd9ac57e096f4d91eacbae212e538ced46d74e7002630408d7e48a1eeca904
+ONNX_DML_DXCOMPILER_SHA256 := fdfcaa6a935d1cfe06d17c3dfdbb82613d9fbb3f6422db816392574020769e65
+ONNX_DML_DXIL_SHA256 := c3845dfe2bd0af980ca12a33b364e13b4240582280167341e2a35d8fe5dee7a7
 
 # Embedding model configuration
 MODELS_CACHE_DIR := .cache/models
@@ -611,6 +661,28 @@ fetch-onnx-openvino:
 	exit 1
 endif
 
+# Install the opt-in DirectML EP flavor of ONNX Runtime for Windows amd64:
+# the DML build of onnxruntime.dll (the execution provider is compiled into
+# the main library — there is no provider plugin to dlopen) plus Microsoft's
+# DirectML.dll, dxcompiler.dll and dxil.dll, all flat next to the executable,
+# replacing the CPU-flavored onnxruntime.dll. The stamp policy comment on the
+# ONNX_DML_* block documents why both stamps are rewritten.
+# Windows amd64 only — fail-closed elsewhere: no download, no partial install.
+# Every artifact is SHA256-verified fail-closed exactly like fetch-onnx: the
+# downloaded tarball and all four extracted DLLs.
+# NOTE: the DirectML execution provider requires a DirectX 12-capable GPU on
+# the host; without one the app falls back to the CPU execution provider.
+ifneq ($(filter $(UNAME_S),Darwin Linux),)
+fetch-onnx-directml:
+	@echo "ERROR: fetch-onnx-directml is Windows amd64 only (got $(UNAME_S)/$(UNAME_M)):" >&2; \
+	echo "  the pinned artifact $(ONNX_DML_TARBALL) carries only a win32/x64 DirectML build," >&2; \
+	echo "  and no digest can be verified for this platform. Run plain 'make build' (CPU flavor) instead." >&2; \
+	exit 1
+else
+fetch-onnx-directml:
+	@powershell -ExecutionPolicy Bypass -File scripts/fetch-onnx-directml.ps1 -Version $(ONNX_DML_VERSION) -OutputDir $(APP_BUNDLE_DIR) -CacheDir $(ONNX_DML_CACHE_DIR) -TarballSha256 $(ONNX_DML_TARBALL_SHA256) -OnnxRuntimeSha256 $(ONNX_DML_ORT_SHA256) -DirectMLSha256 $(ONNX_DML_DIRECTML_SHA256) -DxCompilerSha256 $(ONNX_DML_DXCOMPILER_SHA256) -DxilSha256 $(ONNX_DML_DXIL_SHA256)
+endif
+
 # Download embedding model and tokenizer next to the executable.
 # Darwin/Linux: bash recipe below. Windows: delegate to
 # scripts/fetch-embedding-model.ps1 (Invoke-WebRequest; no /tmp/tar on the path).
@@ -665,11 +737,20 @@ clean-onnx:
 	@rm -f $(APP_BUNDLE_DIR)/libhwloc.so.*
 	@rm -f $(APP_BUNDLE_DIR)/openvino-third-party-programs.txt
 	@rm -f $(APP_BUNDLE_DIR)/.onnxruntime-openvino-version
+	# DirectML flavor (Windows amd64): the DML onnxruntime.dll is removed by
+	# the onnxruntime.dll line above; these are the flavor-only libraries,
+	# stamp, and cache (fetch-onnx-directml's ONNX_DML_CACHE_DIR). Resetting
+	# a DirectML install back to CPU is `make clean-onnx && make build`.
+	@rm -f $(APP_BUNDLE_DIR)/DirectML.dll
+	@rm -f $(APP_BUNDLE_DIR)/dxcompiler.dll
+	@rm -f $(APP_BUNDLE_DIR)/dxil.dll
+	@rm -f $(APP_BUNDLE_DIR)/.onnxruntime-directml-version
 	@rm -f $(ONNX_CACHE_DIR)/libonnxruntime.dylib
 	@rm -f $(ONNX_CACHE_DIR)/libonnxruntime.so
 	@rm -f $(ONNX_CACHE_DIR)/onnxruntime.dll
 	@rm -rf $(ONNX_GPU_CACHE_DIR)
 	@rm -rf $(ONNX_OV_CACHE_DIR)
+	@rm -rf $(ONNX_DML_CACHE_DIR)
 	@echo "ONNX Runtime library removed from $(APP_BUNDLE_DIR)/ and $(ONNX_CACHE_DIR)/"
 
 clean:

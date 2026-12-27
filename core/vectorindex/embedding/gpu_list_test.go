@@ -212,7 +212,8 @@ func devicesEqual(a, b []GPUDevice) bool {
 // ever consulted, so there is nothing to cancel. The probe ladder is
 // synthetic (linuxShapedLadder) so the CUDA source runs on every OS that has
 // the tool — the host's own ladder gates the probe off where it carries no
-// CUDA rung (windows until DirectML), leaving no cancellation surface.
+// CUDA rung (windows: DirectML; darwin: CoreML), leaving no cancellation
+// surface.
 func TestListGPUDevices_CanceledContext(t *testing.T) {
 	if _, ok := nvidiaSmiPath(); !ok {
 		t.Skip("nvidia-smi not found; cancellation path unreachable (absent-tool fast path ignores ctx)")

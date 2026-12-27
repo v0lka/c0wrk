@@ -314,16 +314,18 @@ export type IndexPhase = 'both' | 'embedding' | 'lexical' | 'open' | 'preparatio
 
 /**
  * ONNX Runtime execution provider for the vector-index embedder
- * (vector_index.execution_provider config knob). "auto" tries the CUDA
- * provider, then the OpenVINO provider, and falls back to CPU when neither
- * hardware provider is usable; "cpu" forces CPU; "cuda" targets an NVIDIA
+ * (vector_index.execution_provider config knob). "auto" walks this OS's
+ * hardware ladder and falls back to CPU when no rung is usable; "cpu" forces
+ * CPU; "cuda" targets an NVIDIA
  * GPU; "openvino" targets Intel hardware via the OpenVINO execution
  * provider (device 0 only — the plugin picks the concrete Intel device);
  * "coreml" targets Apple Silicon via the CoreML execution provider
  * (darwin only — the EP ships in the stock ONNX Runtime build; device 0
- * only — CoreML picks its compute unit itself).
+ * only — CoreML picks its compute unit); "directml" targets any DirectX 12
+ * GPU via the DirectML execution provider (windows only — the DXGI adapter
+ * ordinal is the device id).
  */
-export type ExecutionProvider = 'auto' | 'cpu' | 'cuda' | 'openvino' | 'coreml'
+export type ExecutionProvider = 'auto' | 'cpu' | 'cuda' | 'openvino' | 'coreml' | 'directml'
 
 /**
  * §5 disk-ledger snapshot of one physical store (ADR-104; backend
@@ -418,23 +420,25 @@ export interface VectorIndexStatus {
   store?: StoreLedger
   /**
    * ONNX Runtime execution provider the embedder effectively runs on:
-   * "cpu", "cuda" or "openvino" — never "auto" ("auto" is resolved once,
+   * a concrete provider — "cpu", "cuda", "openvino", "coreml" or
+   * "directml" — never "auto" ("auto" is resolved once,
    * at embedder creation; the winner is reported here). Absent when no
    * embedder exists (model files missing or creation failed). Also updated
    * by a runtime degradation in c0wrk's embedder: an "auto" embedder that came
-   * up on "cuda"/"openvino" and started failing mid-flight slides to "cpu"
+   * up on a hardware rung and started failing mid-flight slides to "cpu"
    * for the rest of the embedder's life, and this field follows. Comparing
    * it with requested_execution_provider classifies the outcome: an
-   * explicit "cuda" or "openvino" landing on "cpu" is a fallback; "auto"
+   * explicit hardware provider landing on "cpu" is a fallback; "auto"
    * always diverges (it is resolved to the winner), so auto→cuda and
    * auto→openvino are successes and auto→cpu is Auto's expected
    * degradation (at init, or after a mid-flight runtime slide).
    */
   execution_provider?: string
   /**
-   * Config value ("auto"|"cpu"|"cuda"|"openvino") the embedder was created
-   * with. Diverges from execution_provider for every "auto" request (auto
-   * is resolved to the winner), for an explicit "cuda" or "openvino"
+   * Config value the embedder was created
+   * with ("auto", "cpu" or a hardware provider). Diverges from
+   * execution_provider for every "auto" request (auto
+   * is resolved to the winner), for an explicit hardware provider
    * degrading to CPU after init failure (WARN + toast), and after a
    * runtime degradation of an "auto" embedder's hardware winner. Only
    * the explicit-provider cases are fallbacks.
@@ -566,7 +570,9 @@ export interface DiagnosticsDump {
  * product name ("NVIDIA GeForce RTX 5060 Ti", "Intel(R) Graphics (ARL)").
  * `provider` names the execution provider the device belongs to ("cuda"
  * for nvidia-smi-enumerated devices, "openvino" for Intel devices
- * enumerated through vulkaninfo) — the index is scoped to the provider,
+ * enumerated through vulkaninfo, "directml" for adapters enumerated
+ * through the Windows Win32_VideoController probe) — the index is scoped
+ * to the provider,
  * so the same index 0 under "cuda" and "openvino" names different
  * hardware.
  */

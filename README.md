@@ -39,7 +39,7 @@ Prebuilt desktop builds are published on the [GitHub Releases](https://github.co
 
 Every release also publishes `SHA256SUMS`. The in-app updater downloads over HTTPS, refuses an archive with a missing or mismatched SHA256 entry, stages an install-tree swap, and keeps a `.old` rollback copy. SHA256 proves that the downloaded archive matches the bytes published with the release; because the artifacts are unsigned, it does **not** prove release authorship if the release account and checksums are compromised. Updates and automatic checks can be disabled independently in Settings or under `updates` in `~/.c0wrk/config.yaml`.
 
-Each release bundles six platform archives:
+Each release bundles seven platform archives:
 
 | Artifact                           | Target                |
 | ---------------------------------- | --------------------- |
@@ -49,6 +49,7 @@ Each release bundles six platform archives:
 | `c0wrk-desktop-linux-amd64-openvino.tar.gz` | Linux (amd64, Intel GPU/NPU) |
 | `c0wrk-desktop-linux-arm64.tar.gz` | Linux (arm64)         |
 | `c0wrk-desktop-windows-amd64.zip`  | Windows (amd64)       |
+| `c0wrk-desktop-windows-amd64-directml.zip` | Windows (amd64, DirectML GPU) |
 
 The ONNX Runtime library and the embedding models ship inside every archive, so vector search works without an extra download on your end.
 
@@ -122,6 +123,18 @@ sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0
 1. Download `c0wrk-desktop-windows-amd64.zip` and extract it.
 2. The app is unsigned, so Windows SmartScreen may warn "Windows protected your PC". Click **More info** → **Run anyway**.
 3. Run `c0wrk-desktop.exe`.
+
+**DirectML GPU (directml)**: for GPU-accelerated embeddings on amd64 Windows
+hardware (any DirectX 12-capable GPU), download
+`c0wrk-desktop-windows-amd64-directml.zip` instead of the plain amd64
+archive. The steps are identical; this variant bundles the DirectML build of
+ONNX Runtime (the DirectML execution provider is compiled into
+`onnxruntime.dll`) together with Microsoft's `DirectML.dll`, `dxcompiler.dll`
+and `dxil.dll`, so no extra download step is needed. Without a DirectX 12 GPU
+the app still runs; the vector index falls back to the CPU provider. Like the
+Linux GPU flavors, the in-app updater always updates within the same flavor:
+a directml install receives directml archives — switching between flavors
+means manually installing the other archive.
 
 On first launch c0wrk creates its config automatically, then — once all runtime dependencies are in place — opens a dialog to set up an LLM provider.
 

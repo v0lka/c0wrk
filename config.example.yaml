@@ -1324,9 +1324,9 @@ orchestration:
 #                             # ladder and fall back to the CPU provider
 #                             # when no rung is usable. The ladder is
 #                             # CoreML on macOS (the stock build compiles
-#                             # the provider in), CUDA then OpenVINO on
-#                             # Linux, and no hardware rungs on Windows
-#                             # yet (DirectML is planned). When a hardware
+#                             # the provider in), DirectML on Windows
+#                             # (the DML-capable build; see below), CUDA
+#                             # then OpenVINO on Linux. When a hardware
 #                             # attempt fails, a WARN is logged
 #                             # and indexing/search continues on the CPU —
 #                             # never a hard failure and never a silent
@@ -1385,6 +1385,29 @@ orchestration:
 #                             # on a model pays CoreML's one-time model
 #                             # compilation; later launches reuse the
 #                             # OS-level compiled-model cache.
+#   execution_provider: directml
+#                             # run on any DirectX 12 GPU via the DirectML
+#                             # execution provider (NVIDIA, AMD or Intel
+#                             # alike — the provider drives the adapter
+#                             # through the D3D12 runtime that is part of
+#                             # the OS, so there is no extra system
+#                             # runtime to install; Windows only — the EP
+#                             # ships inside the DML-capable windows/amd64
+#                             # ONNX Runtime build, no separate provider
+#                             # plugin). Same loud-fallback contract as
+#                             # "cuda"/"openvino"/"coreml": if the
+#                             # provider cannot come up (a non-Windows
+#                             # host, a CPU-only library without the EP, a
+#                             # negative device id), the vector index
+#                             # falls back to the CPU provider — WARN log,
+#                             # runtime-error toast (error_code
+#                             # "vector_directml_fallback"), and the
+#                             # requested-vs-effective mismatch recorded
+#                             # in every status payload. device_id is the
+#                             # DXGI adapter ordinal (0 = the primary
+#                             # display GPU; see below) — the settings
+#                             # picker offers the probed adapter ordinals
+#                             # as a plain numeric selection.
 #
 #   device_id: 0              # GPU index used when the CUDA provider is
 #                             # active (default 0 = the first GPU, which
@@ -1394,7 +1417,11 @@ orchestration:
 #                             # accept only 0 — 0 lets that provider
 #                             # resolve the concrete device/compute unit
 #                             # itself, and any other value fails embedder
-#                             # creation (loud CPU fallback).
+#                             # creation (loud CPU fallback). Under
+#                             # "directml" the value is the DXGI adapter
+#                             # ordinal (0 = primary display GPU; a
+#                             # negative value is invalid, an out-of-range
+#                             # positive fails session creation loudly).
 #
 # GPU requirements — "auto" and "cuda" only use the GPU when a CUDA-
 # enabled ONNX Runtime build sits next to the executable (the standard
@@ -1406,11 +1433,11 @@ orchestration:
 # CUDA 13 runtime (`libcudart.so.13`, cuBLAS, cuRAND) plus the CUDA
 # provider libraries that ship beside the runtime library. With the CPU
 # build in place "auto" logs a WARN naming each failed rung and resolves
-# to the CPU provider; on a platform whose ladder carries no rungs at
-# all (Windows today) the WARN names that instead. The in-app updater
-# always updates within the same flavor — a cuda13 install receives
-# cuda13 archives and vice versa (switching flavors is a manual
-# reinstall).
+# to the CPU provider; on a platform whose ladder carries no rungs at all
+# (a GOOS outside the three documented desktops) the WARN names that
+# instead. The in-app updater always updates within the same flavor — a
+# cuda13 install receives cuda13 archives and vice versa (switching
+# flavors is a manual reinstall).
 #
 # CoreML requirements — "auto" (on macOS) and "coreml" use the CoreML
 # execution provider compiled into the standard darwin ONNX Runtime
@@ -1430,6 +1457,20 @@ orchestration:
 # externally verified via the `xpu-smi` tool; without it the status
 # carries no ov_device verdict (a missing verdict is never reported as
 # "cpu").
+#
+# DirectML requirements — "auto" (on Windows) and "directml" only use the
+# DirectML provider when the DML-capable windows/amd64 ONNX Runtime build
+# sits next to the executable. `make fetch-onnx-directml` installs it
+# (Windows x64 only; it harvests the pinned `onnxruntime-node` npm
+# tarball and SHA256-verifies the tarball and every extracted DLL), or
+# install the release archive `c0wrk-desktop-windows-amd64-directml.zip`,
+# which bundles the flavor. The install REPLACES the CPU onnxruntime.dll
+# and the next `make build` deliberately restores the CPU flavor — rerun
+# `fetch-onnx-directml` after every build to keep DirectML. No NVIDIA/AMD/
+# Intel driver stack beyond the normal display driver is needed (D3D12 is
+# part of the OS), and the in-app updater updates a directml install only
+# from the directml archive. Without the DML build an explicit "directml"
+# fails loudly (the toast above) and "auto" resolves to the CPU provider.
 #
 # Changing either knob requires an app restart: the provider is chosen
 # once when the embedder is created at startup and the ONNX session is

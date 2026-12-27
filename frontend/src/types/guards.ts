@@ -210,7 +210,7 @@ export function isGPUDevice(v: unknown): v is GPUDeviceResponse {
 export function isVectorGPUListResponse(v: unknown): v is VectorGPUListResponse {
     return isObj(v) && isArrayOf(v.devices, isGPUDevice)
         && isArrayOf(v.supported_providers, (p): p is ExecutionProvider =>
-            typeof p === 'string' && ['auto', 'cpu', 'cuda', 'openvino', 'coreml'].includes(p))
+            typeof p === 'string' && ['auto', 'cpu', 'cuda', 'openvino', 'coreml', 'directml'].includes(p))
 }
 
 /** Shape guard for the DumpVectorIndexDiagnostics result: the UI surfaces the

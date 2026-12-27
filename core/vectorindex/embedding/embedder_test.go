@@ -452,7 +452,7 @@ func (p *providerLogs) contains(substr string) bool {
 // loud-rejection requirement: a typo must produce an error, never a silent
 // CPU degradation.
 func TestNormalizeExecutionProvider(t *testing.T) {
-	for _, provider := range []string{"", ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderAuto} {
+	for _, provider := range []string{"", ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderDirectML, ExecutionProviderAuto} {
 		got, err := normalizeExecutionProvider(provider)
 		if err != nil {
 			t.Errorf("normalizeExecutionProvider(%q) error = %v, want nil", provider, err)
@@ -949,10 +949,11 @@ func TestLadderIndex(t *testing.T) {
 }
 
 // TestProviderLadder pins the per-OS auto ladder: darwin carries CoreML only,
-// linux keeps the CUDA → OpenVINO order (the measured ~20x winner first,
-// ADR-045), and windows carries no rungs until the DirectML distribution
-// work lands (feats-paritization roadmap phase 6) — there the CPU fallback is
-// the entire auto contract, announced loudly with a platform reason.
+// windows carries DirectML only (any DX12 adapter — no per-vendor driver
+// stack), linux keeps the CUDA → OpenVINO order (the measured ~20x winner
+// first, ADR-045), and every other platform carries no rungs — there the CPU
+// fallback is the entire auto contract, announced loudly with a platform
+// reason.
 func TestProviderLadder(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -960,8 +961,8 @@ func TestProviderLadder(t *testing.T) {
 		want []string
 	}{
 		{"darwin", []string{ExecutionProviderCoreML}},
+		{"windows", []string{ExecutionProviderDirectML}},
 		{"linux", []string{ExecutionProviderCUDA, ExecutionProviderOpenVINO}},
-		{"windows", nil},
 		{"js", nil},
 		{"plan9", nil},
 	}

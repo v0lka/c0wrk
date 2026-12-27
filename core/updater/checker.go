@@ -152,10 +152,10 @@ func (c *Checker) WithPlatform(goos, goarch string) *Checker {
 }
 
 // WithFlavor overrides the packaging flavor used for asset selection.
-// Flavors only diverge on linux/amd64 (cpu vs cuda13 vs openvino,
-// ADR-046/ADR-089); on every other platform the release matrix ships a
-// single archive and the flavor is ignored. Returns the receiver for
-// chaining.
+// Flavors diverge on linux/amd64 (cpu vs cuda13 vs openvino,
+// ADR-046/ADR-089) and on windows/amd64 (cpu vs directml, ADR-172); on
+// every other platform the release matrix ships a single archive and the
+// flavor is ignored. Returns the receiver for chaining.
 func (c *Checker) WithFlavor(flavor Flavor) *Checker {
 	c.flavor = flavor
 	return c

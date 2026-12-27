@@ -2113,6 +2113,7 @@ func TestUpdateVectorIndexSettings_AcceptsEveryValidProvider(t *testing.T) {
 		config.VectorIndexProviderCUDA,
 		config.VectorIndexProviderOpenVINO,
 		config.VectorIndexProviderCoreML,
+		config.VectorIndexProviderDirectML,
 	} {
 		if err := f.UpdateVectorIndexSettings(VectorIndexSettingsResponse{
 			ExecutionProvider: p,

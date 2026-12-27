@@ -71,7 +71,7 @@ R10 — крупнейший по объёму (эмбеддер → флейв�
 
 ## Паритетная матрица
 
-Ячейка — фаза, закрывающая пропуск; «—» — уже есть. Прогресс по фазам: 2 → 4 → 3 → 3 → 1 → 1 закрытых «фича × ОС»-пропусков (итого 14). Закрыто по состоянию на 2026-12-27: **13** — фаза 1 (R1-Windows, R2-Windows) + фаза 2 (R3-macOS, R3-Windows, R4-macOS, R4-Windows) + фаза 3 (R5-Windows, R6-Windows, R7-Windows) + фаза 4 (R8-Linux, R9-Linux, R9-Windows; приёмка локальная по pre-PR-чеклисту, CI-матрица — при первом пуше ветки) + фаза 5 (R10-macOS, CoreML; приёмка локальная по pre-PR-чеклисту, CI-матрица — при первом пуше ветки).
+Ячейка — фаза, закрывающая пропуск; «—» — уже есть. Прогресс по фазам: 2 → 4 → 3 → 3 → 1 → 1 закрытых «фича × ОС»-пропусков (итого 14). Закрыто по состоянию на 2026-12-27: **14** — фаза 1 (R1-Windows, R2-Windows) + фаза 2 (R3-macOS, R3-Windows, R4-macOS, R4-Windows) + фаза 3 (R5-Windows, R6-Windows, R7-Windows) + фаза 4 (R8-Linux, R9-Linux, R9-Windows; приёмка локальная по pre-PR-чеклисту, CI-матрица — при первом пуше ветки) + фаза 5 (R10-macOS, CoreML; приёмка локальная по pre-PR-чеклисту, CI-матрица — при первом пуше ветки) + фаза 6 (R10-Windows, DirectML; приёмка локальная по pre-PR-чеклисту, CI-матрица — при первом пуше ветки).
 
 | Возможность (№) | macOS | Linux | Windows |
 | --- | --- | --- | --- |
@@ -84,7 +84,7 @@ R10 — крупнейший по объёму (эмбеддер → флейв�
 | GPU-политика webview (R7) | n/a — регулятора нет | — | **3 ✓** (2026-12-26) |
 | Storage-liveness-проба (R8) | — | **4 ✓** (2026-12-27) | — |
 | Меню приложения (R9) | — | **4 ✓** (2026-12-27, флаг, default off) | **4 ✓** (2026-12-27) |
-| GPU-ускорение векторного индекса (R10) | **5 ✓** (2026-12-27, CoreML) | — (CUDA/OpenVINO) | **6** (DirectML) |
+| GPU-ускорение векторного индекса (R10) | **5 ✓** (2026-12-27, CoreML) | — (CUDA/OpenVINO) | **6 ✓** (2026-12-27, DirectML) |
 
 ---
 
@@ -320,6 +320,8 @@ R10 — крупнейший по объёму (эмбеддер → флейв�
 
 ### T6.1. Флейвор `directml`
 
+**Статус.** Выполнено (2026-12-27), приёмка — по локальным доказательствам. [core/updater/flavor.go](../../core/updater/flavor.go): `FlavorDirectML = "directml"` (DML EP встроен в `onnxruntime.dll`, отдельного провайдер-плагина нет — маркер `directmlMarkerLibrary = "DirectML.dll"` с док-комментарием о причине выбора); ранний short-circuit `goos != "linux" || goarch != "amd64" → FlavorCPU` убран, `flavorFor` разведён на per-OS ветки (linux/amd64 — cuda/openvino-маркеры с CUDA-прецедентом при обоих, windows/amd64 — `DirectML.dll`), проверка `exePath == ""` перенесена ПЕРЕД платформенным switch — fail-closed теперь покрывает все платформы; `TestFlavorFor` — table-driven, 15 строк полной матрицы (linux: без маркеров / cuda / openvino / оба → CUDA / пустой exePath / нестат-уемая директория; windows: без маркера / DirectML.dll → directml / чужие linux-маркеры → cpu / пустой exePath / нестат-уемая; windows/arm64 с DirectML.dll → cpu — платформенный гейт; darwin и linux/arm64 со всеми маркерами → cpu); `go test -count=1 ./core/updater` весь пакет PASS с чистым выводом; GOOS=windows/linux vet + `go test -c` — обе кросс-ножки компилируются; gofmt — пусто. Побочное (гейт): 5 gocritic `unlambda` из первичной версии теста исправлены механически (`setup:`-хелперы вместо лямбд), поведение не менялось.
+
 **Что.** Расширение флейвор-системы апдейтера: Windows-инсталляция с DirectML-библиотекой обновляется одноимённым ассетом.
 
 **Привязки.** [core/updater/flavor.go](../../core/updater/flavor.go): `Flavor{CPU,CUDA13,OpenVINO}`, маркеры `libonnxruntime_providers_{cuda,openvino_plugin}.so`, `CurrentFlavor`/`flavorFor` (платформенный гейт `goos != "linux" || goarch != "amd64" → FlavorCPU`); спеки/ADR-046/ADR-089 — образец.
@@ -333,6 +335,8 @@ R10 — крупнейший по объёму (эмбеддер → флейв�
 **Риски.** Нет: ядро параметризовано.
 
 ### T6.2. Сборка и дистрибуция DirectML
+
+**Статус.** Выполнено (2026-12-27), приёмка — по локальным доказательствам. [scripts/fetch-onnx-directml.ps1](../../scripts/fetch-onnx-directml.ps1) — канал откроется через npm-harvest: tarball `onnxruntime-node-1.29.0.tgz` с `registry.npmmirror.com` (IWR следует 302→CDN), SHA256 fail-closed (`Get-FileHash`) на tarball И на каждый из четырёх DLL; дайджесты запиннены из реально скачанного артефакта с двухканальной проверкой — registry.npmjs.org и npmmirror байт-идентичны (`cfdfb45e…`); извлекаются ТОЛЬКО `package/bin/napi-v6/win32/x64/{onnxruntime.dll,DirectML.dll,dxcompiler.dll,dxil.dll}` явным списком членов tar (binding .node никогда не попадает на диск); штампы зеркальны cuda-флейвору — `.onnxruntime-directml-version = 1.29.0-directml` И перезапись CPU-штампа, так что следующий `make build` намеренно возвращает CPU. Makefile: блок `ONNX_DML_*` (5 дайджестов, док-история канала и stamp-политики) + цель `fetch-onnx-directml` — на Darwin/Linux печатает ошибку и выходит с ненулевым кодом БЕЗ скачивания (проверено на macOS: exit 2, скачивания нет). build.ps1: цели `build-dml`/`fetch-onnx-directml`, константы зеркалят Makefile (сверка имён параметров ps1↔Makefile↔build.ps1 — 8/8). [release.yml](../../.github/workflows/release.yml): job `build-windows-directml` (CPU → DirectML → embedding models, упаковка `c0wrk-desktop-windows-amd64-directml.zip`, включён в `needs` — семь артефактов); [ci.yml](../../.github/workflows/ci.yml): windows-ножка — новый ps1 в список синтакс-чека + smoke-шаг с реальным скачиванием (~112 MB — больше прогноза «десятки MiB», зафиксировано в комментарии), linux-ножка — шаг отказа DirectML-fetch на обеих архитектурах. `core/updater`: [assets.go](../../core/updater/assets.go) — запись `{windows amd64 directml, c0wrk-desktop-windows-amd64-directml.zip, token windows-amd64-directml}`; `TestSelectAsset_DirectMLFlavor` (5 субтестов, включая обратную substring-ловушку — CPU никогда не кросс-пикает directml-архив), matrix-sync ожидания пополнены job'ом и fetch-target-маппингом (windows-джобы не ходят через make). release.yml/ci.yml валидированы js-yaml. pwsh на macOS не установлен — ps1 parse-check закрыт обязательным CI-шагом синтакс-чека.
 
 **Что.** Рецепт fetch и артефакт релиза для Windows-флейвора — fail-closed вне windows/amd64.
 
@@ -348,6 +352,8 @@ R10 — крупнейший по объёму (эмбеддер → флейв�
 
 ### T6.3. Эмбеддер DirectML, перечисление и UI
 
+**Статус.** Выполнено (2026-12-27), приёмка — по локальным доказательствам. Ядро ([core/vectorindex/embedding/](../../core/vectorindex/embedding/)): `ExecutionProviderDirectML = "directml"` принят в `normalizeExecutionProvider` (enum из 6 значений в сообщении об ошибке); `directml.go` — `appendDirectMLProvider` поверх `AppendExecutionProviderDirectML` (биндинг onnxruntime_go v1.29.0 подтверждён: сигнатуры `SetMemPattern(bool)`/`AppendExecutionProviderDirectML(deviceID)`, C-слой резолвит `GetExecutionProviderApi("DML")` → fail-closed на CPU-only библиотеке): отрицательный device_id — hard error (документация ORT DML; проверяется ПЕРВЫМ, чтобы правило было тестируемо на любом хосте), не-windows GOOS — hard error ДО любого ORT-вызова, `SetMemPattern(false)` (требование DML EP); `providerLadder`: windows → `[directml]` (darwin `[coreml]`, linux `[cuda, openvino]` без изменений); `gpu_list_directml.go` — внешний PowerShell-зонд `Get-CimInstance Win32_VideoController` (UTF-8 для PS 5.1, `-NoProfile -NonInteractive`, `HideConsole`, бюджет `gpuProbeTimeout` 2s; отсутствующий powershell → нет устройств/нет ошибки), прощающий парсер `parseDirectMLGPUDevices` (ординал best-effort из `DeviceID "VideoController<n>"`, fallback — позиция встречаемости; имя информационное), включён в merge за гейтом `selectable[directml]` — на windows nvidia-smi/vulkaninfo-источники выключены по построению (NVIDIA-карта не предлагается как cuda). Тесты: guard-таблица (включая согласованность probe-vs-append на windows-ноге), синтетическая деградация windows-лестницы → CPU с дословной причиной, env-gated интеграционные (`EMBEDDING_TEST_PROVIDER=directml`) с громким skip. Бэкенд: config-enum из 6 значений без OS-скоупинга (load и `UpdateVectorIndexSettings` зеркальны), [vector_launcher.go](../../backend/vector_launcher.go) — явный directml при неудаче входит в громкую CPU-ветку: WARN + toast `vector_directml_fallback` + fixHint (DirectML.dll рядом с onnxruntime.dll, windows/amd64) + requested/effective в статусе. Фронтенд: union/guards/UI-словари пополнены; directml НЕ в `DEVICE_RESOLVED_PROVIDERS` (реальный DXGI-ординал — числовой пикер, без пина к 0); degradation catch-ветка исправлена — захардкоженный linux-список выброшен, hardware-рунга выводится из effective-провайдера работающего эмбеддера (`status.execution_provider`): windows-статус деградирует в directml, CPU-only — остаётся muted. `go test` ядра/бэкенда/конфига зелёные; кросс-GOOS `go test -c` embedding-пакета компилируется (временный чисто-Go стаб cgo-обёртки, артефакты удалены); vitest 50/50 компонентных + 289 type-suite; wailsjs-биндинги не тронуты (wire не менялся — `supported_providers` уже в ответе `ListVectorIndexGPUs`).
+
 **Что.** Провайдер `directml` в эмбеддере: явный выбор и рунг auto-лестницы на windows; UI включается данными.
 
 **Привязки.** [core/vectorindex/embedding/onnx.go](../../core/vectorindex/embedding/onnx.go) (`providerLadder` из T5.1, `buildSessionOptions`), [core/vectorindex/embedding/gpu_list.go](../../core/vectorindex/embedding/gpu_list.go) (nvidia-smi-источник уже работает и на Windows; vulkaninfo — Linux), [frontend/src/components/settings/VectorIndexSettings.tsx](../../frontend/src/components/settings/VectorIndexSettings.tsx), конфиг enum.
@@ -361,6 +367,8 @@ R10 — крупнейший по объёму (эмбеддер → флейв�
 **Риски.** Реальная GPU-сессия не проверяема на dev-mac — полностью компенсируется чистым ядром + отложенной валидацией; если WARP-путь подтвердится — покрытие поднимется до windows-CI.
 
 ### T6.4. Спеки, ADR и релизная документация
+
+**Статус.** Выполнено (2026-12-27), приёмка — по локальным доказательствам. [ADR-172](../../specs/decisions/172-coreml-directml-gpu-flavors.md) — решения фаз 5–6: per-OS лестницы флейворов и провайдеров, отсутствие coreml-флейвора (стоковая osx-библиотека несёт EP), маркер DirectML.dll, открытие канала дистрибуции (аудит: официальные windows-архивы CPU-only, NuGet стоп 1.24.4, EP — sustained engineering upstream; решение — npm-harvest onnxruntime-node 1.29.0 с двухканальным провенансом), отклонённые альтернативы (NuGet, dev-снимок 1.28.0, откладка артефакта, CUDA-флейвор Windows, runtime-загрузка DLL); спеки синхронизированы с кодом всех трёх шагов — [updates.md](../../specs/domains/updates.md) (Flavor-тип, платформенная матрица windows/amd64 (cpu, directml), правила per-OS детекции маркеров, Extension Points), [workspace.md](../../specs/domains/workspace.md) (enum +directml, лестница windows, fallback-контракт `vector_directml_fallback`, DXGI-ординал, supported_providers/UI-секции, деградационная ветка из effective-провайдера, источники `ListVectorIndexGPUs` с ординал-каветом, Packaging-DirectML) и контрактная строка `desktop-frontend.md` (`UpdateVectorIndexSettings` enum + строка `ListVectorIndexGPUs`); `config.example.yaml` перечисляет новые значения (блок `directml`, лестница auto, device_id-ординал, DirectML-requirements). Финальная сверка с review-документами — повторная ревизия по завершении роадмапа (критерий 1 раздела «Критерии завершения»), не часть этой задачи.
 
 **Что.** Решения фаз 5–6 фиксируются документацией по образцу существующих GPU-решений.
 
@@ -384,7 +392,8 @@ R10 — крупнейший по объёму (эмбеддер → флейв�
 | Нативный stderr-хвост в `stderr.log` (дети WebView2/ONNX пишут в crashlog в меру задокументированных ограничений; консольный и GUI-родитель) | нужен реальный запуск релизного GUI-бинар на Windows | Windows-машина | T3.2 |
 | Визуальное меню (раскладка, шорткаты) | нужен экран | Windows/Linux-машина | T4.2 |
 | E2E `--dump-diagnostics` → живой инстанс | нужен запущенный инстанс | Windows-машина | T3.1 |
-| Реальная DirectML-сессия на GPU | нужен directml-флейвор и адаптер | Windows-машина (WARP — попытаться на CI) | T6.3 |
+| Реальная DirectML-сессия на GPU | нужен directml-флейвор и адаптер | Windows-машина с directml-артефактом (WARP-программный адаптер — попытаться на CI, при подтверждении тест переносим на windows-ножку) | T6.3 |
+| Соответствие ординалов: `Win32_VideoController.DeviceID` ("VideoController\<n\>") зонда GPU-списка vs DXGI-ординал, который DirectML `device_id` называет | сверка осмысленна только на машине с ≥2 DX12-адаптерами (на однопроцессорной кавет не наблюдаем) | Windows-машина с directml-артефактом | T6.3 |
 
 ## Критерии завершения роадмапа
 

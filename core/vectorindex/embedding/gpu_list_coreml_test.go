@@ -109,8 +109,10 @@ func TestListGPUDevices_CoreMLSource(t *testing.T) {
 // TestSupportedExecutionProviders pins the wire form of the frontend's
 // data-driven provider selector: auto and cpu are selectable everywhere,
 // followed by the hardware rungs of the per-OS ladder — darwin advertises
-// CoreML, linux CUDA then OpenVINO, windows nothing until DirectML lands
-// (roadmap phase 6), which is what keeps the settings controls muted there.
+// CoreML, windows DirectML, linux CUDA then OpenVINO. The windows rung is
+// what keeps the settings controls enabled there; a host without a usable
+// DML library still offers the rung (the config is portable) and the
+// embedder creation degrades it loudly.
 func TestSupportedExecutionProviders(t *testing.T) {
 	t.Parallel()
 
@@ -120,7 +122,7 @@ func TestSupportedExecutionProviders(t *testing.T) {
 	}{
 		{"darwin", []string{ExecutionProviderAuto, ExecutionProviderCPU, ExecutionProviderCoreML}},
 		{"linux", []string{ExecutionProviderAuto, ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO}},
-		{"windows", []string{ExecutionProviderAuto, ExecutionProviderCPU}},
+		{"windows", []string{ExecutionProviderAuto, ExecutionProviderCPU, ExecutionProviderDirectML}},
 		{"js", []string{ExecutionProviderAuto, ExecutionProviderCPU}},
 	}
 	for _, tc := range tests {

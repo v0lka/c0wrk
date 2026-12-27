@@ -180,7 +180,8 @@ export function VectorIndexDiagnostics({ status }: { status: VectorIndexStatus }
               <Info className="mt-0.5 size-3.5 shrink-0" />
               <span>
                 Auto resolved to the CPU provider — no hardware rung this OS offers (CoreML on
-                macOS; CUDA, then OpenVINO, on Linux) is usable, so embeddings run on CPU. This is
+                macOS; DirectML on Windows; CUDA, then OpenVINO, on Linux) is usable, so embeddings
+                run on CPU. This is
                 the expected Auto behavior, not an error; the concrete cause is WARN-logged at
                 startup (see the app logs in ~/.c0wrk/logs/).
               </span>
