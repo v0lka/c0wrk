@@ -13,6 +13,7 @@
 
     Targets (run `./build.ps1 help` to list them):
         build                  frontend-deps + `wails build` + fetch-onnx + fetch-embedding-model
+        build-dml              build + fetch-onnx-directml (Windows DirectML flavor)
         build-gpu              Linux x64 only -> fails closed on Windows
         frontend-deps          `npm install` in frontend/
         test                   `go test ./...` + frontend `npm test`
@@ -23,6 +24,7 @@
         dev-desktop            `wails dev` hot-reload loop
         dev-frontend           Vite dev server only (`npm run dev`)
         fetch-onnx             download/install ONNX Runtime (CPU) next to the binary
+        fetch-onnx-directml    download/install the ONNX Runtime DirectML flavor (replaces the CPU onnxruntime.dll)
         fetch-onnx-gpu         Linux x64 only -> fails closed on Windows
         fetch-embedding-model  download/install the jina embedding model + tokenizer
         clean-onnx             remove the fetched ONNX Runtime artifacts
@@ -82,6 +84,21 @@ $ONNX_VERSION = "1.28.1"
 # whenever $ONNX_VERSION is bumped.
 $ONNX_SHA256     = "e46ac7652def5da0e5223372be21185ffff553e0419459f66e0114d460c38162"
 $ONNX_LIB_SHA256 = "ab48e807eb96ad3d399c72e5f67dd93fe9c8b452e051fbf27f72d546e1882f4a"
+
+# ONNX Runtime DirectML flavor (Makefile ONNX_DML_*): the onnxruntime-node
+# npm package tarball from the npmmirror registry mirror — the only official
+# channel carrying a DirectML (win32/x64) build of the C-API library — plus
+# the digests of the four DLLs installed from it (the package's
+# onnxruntime_binding.node is not installed). This flavor deliberately rides
+# its own version instead of $ONNX_VERSION (no stable 1.28.x onnxruntime-node
+# exists); the C API wrapper is backward-compatible with the newer library.
+# Recompute all digests whenever $ONNX_DML_VERSION is bumped.
+$ONNX_DML_VERSION           = "1.29.0"
+$ONNX_DML_TARBALL_SHA256    = "cfdfb45ec4044b1fdca43e5d2e180fb6817e649ff8ad1e0dfc90e18e51b67037"
+$ONNX_DML_ORT_SHA256        = "5e289b5494cc338d62806f2d24c24aa7cc09a00bbab0404d9169487a45e0053a"
+$ONNX_DML_DIRECTML_SHA256   = "b3cd9ac57e096f4d91eacbae212e538ced46d74e7002630408d7e48a1eeca904"
+$ONNX_DML_DXCOMPILER_SHA256 = "fdfcaa6a935d1cfe06d17c3dfdbb82613d9fbb3f6422db816392574020769e65"
+$ONNX_DML_DXIL_SHA256       = "c3845dfe2bd0af980ca12a33b364e13b4240582280167341e2a35d8fe5dee7a7"
 
 # Embedding model configuration (Makefile EMBEDDING_*).
 $EMBEDDING_MODEL_URL        = "https://huggingface.co/jinaai/jina-embeddings-v2-small-en/resolve/main/model.onnx"
@@ -239,6 +256,22 @@ function Target-FetchOnnx {
         -LibSha256 $ONNX_LIB_SHA256
 }
 
+function Target-FetchOnnxDirectML {
+    Write-Step "Fetching ONNX Runtime $ONNX_DML_VERSION (Windows DirectML flavor)"
+    # Replaces the CPU onnxruntime.dll and rewrites both version stamps; the
+    # next `fetch-onnx`/`build` deliberately reinstalls the CPU flavor (see
+    # the stamp policy in the Makefile's ONNX_DML_* block).
+    & (Join-Path $script:RepoRoot "scripts/fetch-onnx-directml.ps1") `
+        -Version $ONNX_DML_VERSION `
+        -OutputDir $APP_BUNDLE_DIR `
+        -CacheDir (Join-Path $ONNX_CACHE_DIR "onnx-directml") `
+        -TarballSha256 $ONNX_DML_TARBALL_SHA256 `
+        -OnnxRuntimeSha256 $ONNX_DML_ORT_SHA256 `
+        -DirectMLSha256 $ONNX_DML_DIRECTML_SHA256 `
+        -DxCompilerSha256 $ONNX_DML_DXCOMPILER_SHA256 `
+        -DxilSha256 $ONNX_DML_DXIL_SHA256
+}
+
 function Target-FetchEmbeddingModel {
     Write-Step "Fetching the jina embedding model + tokenizer"
     & (Join-Path $script:RepoRoot "scripts/fetch-embedding-model.ps1") `
@@ -261,6 +294,15 @@ function Target-Build {
     Invoke-Checked -Command "wails" -Arguments $wailsArgs
     Target-FetchOnnx
     Target-FetchEmbeddingModel
+}
+
+function Target-BuildDml {
+    # Windows DirectML flavor: build normally (always installs the CPU
+    # flavor), then swap the ONNX libraries for the DirectML build — the
+    # mandatory order mirrors the Makefile's stamp policy (a subsequent plain
+    # `build` deliberately reverts to CPU).
+    Target-Build
+    Target-FetchOnnxDirectML
 }
 
 function Target-BuildGpu {
@@ -348,6 +390,14 @@ function Target-CleanOnnx {
         "$APP_BUNDLE_DIR/libonnxruntime_providers_cuda.so",
         "$APP_BUNDLE_DIR/libonnxruntime_providers_shared.so",
         "$APP_BUNDLE_DIR/.onnxruntime-gpu-version",
+        # DirectML flavor (fetch-onnx-directml): the DML onnxruntime.dll is
+        # removed by the onnxruntime.dll line above; these are the flavor-only
+        # libraries and stamp. Resetting a DirectML install back to CPU is
+        # `./build.ps1 clean-onnx` followed by `./build.ps1 build`.
+        "$APP_BUNDLE_DIR/DirectML.dll",
+        "$APP_BUNDLE_DIR/dxcompiler.dll",
+        "$APP_BUNDLE_DIR/dxil.dll",
+        "$APP_BUNDLE_DIR/.onnxruntime-directml-version",
         "$ONNX_CACHE_DIR/libonnxruntime.dylib",
         "$ONNX_CACHE_DIR/libonnxruntime.so",
         "$ONNX_CACHE_DIR/onnxruntime.dll"
@@ -357,6 +407,8 @@ function Target-CleanOnnx {
     }
     $gpuCache = Join-Path $ONNX_CACHE_DIR "onnx-gpu"
     if (Test-Path -LiteralPath $gpuCache) { Remove-Item -Recurse -Force -LiteralPath $gpuCache }
+    $dmlCache = Join-Path $ONNX_CACHE_DIR "onnx-directml"
+    if (Test-Path -LiteralPath $dmlCache) { Remove-Item -Recurse -Force -LiteralPath $dmlCache }
     Write-Host "ONNX Runtime library removed from $APP_BUNDLE_DIR/ and $ONNX_CACHE_DIR/"
 }
 
@@ -395,6 +447,7 @@ function Target-PsCheck {
     $scripts = @(
         (Join-Path $script:RepoRoot "build.ps1"),
         (Join-Path $script:RepoRoot "scripts/fetch-onnx.ps1"),
+        (Join-Path $script:RepoRoot "scripts/fetch-onnx-directml.ps1"),
         (Join-Path $script:RepoRoot "scripts/fetch-embedding-model.ps1")
     )
     $failed = $false
@@ -423,6 +476,7 @@ Usage: ./build.ps1 <target> [options]
 
 Targets:
   build                  frontend-deps + wails build + fetch-onnx + fetch-embedding-model
+  build-dml              build + fetch-onnx-directml (Windows DirectML flavor)
   build-gpu              Linux x64 only (fails closed on Windows)
   frontend-deps          npm install (frontend/)
   test                   go test ./... + frontend npm test
@@ -462,6 +516,7 @@ try {
     switch ($resolved) {
         "help"                 { Show-Usage }
         "build"                { Target-Build }
+        "build-dml"            { Target-BuildDml }
         "build-gpu"            { Target-BuildGpu }
         "frontend-deps"        { Target-FrontendDeps }
         "test"                 { Target-Test }
@@ -472,6 +527,7 @@ try {
         "dev-desktop"          { Target-DevDesktop }
         "dev-frontend"         { Target-DevFrontend }
         "fetch-onnx"           { Target-FetchOnnx }
+        "fetch-onnx-directml"  { Target-FetchOnnxDirectML }
         "fetch-onnx-gpu"       { Target-FetchOnnxGpu }
         "fetch-embedding-model" { Target-FetchEmbeddingModel }
         "clean-onnx"           { Target-CleanOnnx }

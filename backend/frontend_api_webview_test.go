@@ -3,6 +3,7 @@ package backend
 import (
 	"log/slog"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -44,6 +45,17 @@ func TestWebviewGpuPolicyGetFreshInstall(t *testing.T) {
 	}
 	if info.RestartRequired {
 		t.Error("RestartRequired = true, want false (pending == running)")
+	}
+	// The availability facts are keyed on the host the test runs on; the
+	// table covers every CI leg (darwin dev runs, linux + windows legs).
+	if info.LinuxOnly != (runtime.GOOS == "linux") {
+		t.Errorf("LinuxOnly = %v on %s, want %v", info.LinuxOnly, runtime.GOOS, runtime.GOOS == "linux")
+	}
+	if info.Available != (runtime.GOOS == "linux" || runtime.GOOS == "windows") {
+		t.Errorf("Available = %v on %s, want the linux||windows union", info.Available, runtime.GOOS)
+	}
+	if info.BinaryOnly != (runtime.GOOS == "windows") {
+		t.Errorf("BinaryOnly = %v on %s, want %v", info.BinaryOnly, runtime.GOOS, runtime.GOOS == "windows")
 	}
 }
 

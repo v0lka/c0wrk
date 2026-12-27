@@ -49,7 +49,7 @@ const units: SettingsSearchUnit[] = [
     tab: 'general',
     title: 'Webview GPU Acceleration',
     description: '',
-    gates: { linuxHost: true },
+    gates: { webviewGpuAvailable: true },
   },
   {
     id: 'active-profile',
@@ -62,13 +62,13 @@ const units: SettingsSearchUnit[] = [
 
 // Desktop window with every gate open: every unit above is available, so
 // the off-combinations below isolate one gate at a time.
-const allOn: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, linuxHost: true, modelProfilesEnabled: true }
-const experimentalOff: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, linuxHost: true, modelProfilesEnabled: true }
-const browser: SettingsSearchFlags = { experimentalEnabled: true, webTransport: true, autonomyModeSilent: true, indexingEnabled: true, linuxHost: true, modelProfilesEnabled: true }
-const standardAutonomy: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: true, modelProfilesEnabled: true }
-const indexingOff: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: false, linuxHost: true, modelProfilesEnabled: true }
-const offLinux: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: true }
-const profilesOff: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, linuxHost: true, modelProfilesEnabled: false }
+const allOn: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: true, modelProfilesEnabled: true }
+const experimentalOff: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: true, modelProfilesEnabled: true }
+const browser: SettingsSearchFlags = { experimentalEnabled: true, webTransport: true, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: true, modelProfilesEnabled: true }
+const standardAutonomy: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: true, modelProfilesEnabled: true }
+const indexingOff: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: false, webviewGpuAvailable: true, modelProfilesEnabled: true }
+const gpuUnavailable: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: true }
+const profilesOff: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: true, modelProfilesEnabled: false }
 
 const ids = (matched: Set<string>): string[] => [...matched].sort()
 
@@ -160,8 +160,8 @@ describe('searchUnits', () => {
       'web-access',
       'webview-gpu',
     ])
-    // Off a Linux host: the webview GPU unit drops out.
-    expect(ids(searchUnits('', units, offLinux))).toEqual([
+    // No webview GPU regulator (e.g. macOS): the webview GPU unit drops out.
+    expect(ids(searchUnits('', units, gpuUnavailable))).toEqual([
       'active-profile',
       'http-proxy',
       'respect-gitignore',
@@ -194,8 +194,9 @@ describe('searchUnits', () => {
     expect(searchUnits('silent', units, standardAutonomy)).toEqual(new Set())
     // 'gitignore' matches the row's title, but indexing is off.
     expect(searchUnits('gitignore', units, indexingOff)).toEqual(new Set())
-    // 'gpu' matches the webview GPU unit's title, but the host is not Linux.
-    expect(searchUnits('gpu', units, offLinux)).toEqual(new Set())
+    // 'gpu' matches the webview GPU unit's title, but the webview GPU
+    // regulator is unavailable on this host.
+    expect(searchUnits('gpu', units, gpuUnavailable)).toEqual(new Set())
     // 'predefined' matches the active-profile description, but the Model
     // Profiles master switch is off.
     expect(searchUnits('predefined', units, profilesOff)).toEqual(new Set())
@@ -208,10 +209,10 @@ describe('searchUnits', () => {
     expect(ids(searchUnits('gitignore', units, allOn))).toEqual(['respect-gitignore'])
     expect(ids(searchUnits('gpu', units, allOn))).toEqual(['webview-gpu'])
     expect(ids(searchUnits('predefined', units, allOn))).toEqual(['active-profile'])
-    // The transport and platform gates are orthogonal: 'web' in the browser
-    // transport still reaches the webview GPU unit — it renders wherever
-    // the host is Linux, browser transport included, while web-access does
-    // not.
+    // The transport and availability gates are orthogonal: 'web' in the
+    // browser transport still reaches the webview GPU unit — it renders
+    // wherever the platform carries the webview GPU regulator, browser
+    // transport included, while web-access does not.
     expect(ids(searchUnits('web', units, browser))).toEqual(['webview-gpu'])
   })
 

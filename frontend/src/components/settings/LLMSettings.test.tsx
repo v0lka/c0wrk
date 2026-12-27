@@ -1400,8 +1400,8 @@ describe('LLMSettings settings search', () => {
   // The corpus gates the service-model unit on the experimental flag, and the
   // section's render gate reads the STORE — the modal derives both from the
   // same switch, so the tests keep the two in lockstep.
-  const OFF: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
-  const ON: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+  const OFF: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
+  const ON: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
 
   async function renderInSearch(query: string, flags: SettingsSearchFlags, config = makeConfig()) {
     mocks.getConfig.mockResolvedValue(config)

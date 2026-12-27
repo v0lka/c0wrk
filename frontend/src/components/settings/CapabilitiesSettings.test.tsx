@@ -241,7 +241,7 @@ describe('CapabilitiesSettings', () => {
 describe('CapabilitiesSettings settings search', () => {
   // The modal's provider flags: no capabilities unit is gated, so the plain
   // values keep the corpus fully available.
-  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
 
   /** Render the tab inside the settings search provider, as the modal does. */
   async function renderInSearch(query: string) {

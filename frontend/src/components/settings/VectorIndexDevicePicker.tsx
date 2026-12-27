@@ -125,8 +125,8 @@ export function VectorIndexDevicePicker({
               : showDeviceDropdown
                 ? (
                   <>
-                    Driver-reported NVIDIA and Intel GPUs
-                    <SettingHint text="Driver-reported NVIDIA and Intel GPUs. The index is the ONNX device id used by the config, scoped to the execution provider." />
+                    Driver-reported GPUs
+                    <SettingHint text="Driver-reported GPUs. The index is the ONNX device id used by the config, scoped to the execution provider." />
                   </>
                 )
                 : 'No GPUs reported — enter the ONNX device index directly (0 = first GPU).'}

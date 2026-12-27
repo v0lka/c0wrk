@@ -127,6 +127,7 @@ vi.mock('@/hooks/useBackgroundSessionWatcher', () => ({ useBackgroundSessionWatc
 vi.mock('@/hooks/useShallowResync', () => ({ useShallowResync: () => {} }))
 vi.mock('@/stores/activeSessionsStore', () => ({ useActiveSessionsRefresh: () => {} }))
 vi.mock('@/hooks/useAutonomyLoader', () => ({ useAutonomyLoader: () => {} }))
+vi.mock('@/hooks/useWebviewGpuLoader', () => ({ useWebviewGpuLoader: () => {} }))
 
 // --- api ---
 // onGlobalEvent backs api/notifications' notification_clicked subscription

@@ -229,11 +229,14 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	// resolved exactly ONCE per launch here and the embedder (plus its ONNX
 	// session) is created once per launch (startup or an enabled=true
 	// restart) and never re-created mid-launch: changing either knob
-	// therefore requires an app restart. All four values pass through to
-	// the embedder verbatim — "auto" walks the hardware ladder (CUDA, then
-	// OpenVINO) and falls back to CPU with a WARN inside NewEmbedder, "cpu"
+	// therefore requires an app restart. All six values pass through to
+	// the embedder verbatim — "auto" walks the per-OS hardware ladder
+	// (CoreML on darwin, DirectML on windows, CUDA then OpenVINO on linux)
+	// and falls back to CPU
+	// with a WARN inside NewEmbedder, "cpu"
 	// forces the CPU provider, "cuda" demands the NVIDIA GPU, "openvino"
-	// demands Intel hardware.
+	// demands Intel hardware, "coreml" demands the darwin CoreML EP,
+	// "directml" demands the windows DML EP.
 	requestedProvider := vi.ExecutionProvider
 	if requestedProvider == "" {
 		requestedProvider = config.VectorIndexProviderAuto
@@ -262,15 +265,15 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 	}
 	emb, embErr := embedding.NewEmbedder(embCfg)
 	// embedderInfo feeds the execution-provider facts into every
-	// vector-index status payload; the explicit-cuda/openvino→cpu
-	// fallback (the only true fallback — an "auto" request always
+	// vector-index status payload; the explicit-cuda/openvino/coreml/
+	// directml→cpu fallback (the only true fallback — an "auto" request always
 	// resolves to a winner, so auto→cuda and auto→openvino are
 	// successes and auto→cpu is Auto's expected degradation) is what
 	// the settings UI renders from the requested/effective pair
 	// (ADR-045 observability contract).
 	embedderInfo := VectorEmbedderInfo{RequestedProvider: requestedProvider, DeviceID: onnxDevice}
-	if embErr != nil && (requestedProvider == config.VectorIndexProviderCUDA || requestedProvider == config.VectorIndexProviderOpenVINO) {
-		// Explicit "cuda"/"openvino" that cannot come up must not
+	if embErr != nil && (requestedProvider == config.VectorIndexProviderCUDA || requestedProvider == config.VectorIndexProviderOpenVINO || requestedProvider == config.VectorIndexProviderCoreML || requestedProvider == config.VectorIndexProviderDirectML) {
+		// Explicit "cuda"/"openvino"/"coreml"/"directml" that cannot come up must not
 		// silently kill vector search: continue on the CPU provider so
 		// search stays available — but the user explicitly asked for a
 		// hardware provider, so the fallback is made unmissable: WARN
@@ -278,9 +281,16 @@ func (l *vectorIndexLauncher) runVectorIndexInit(epoch uint64, ready chan struct
 		// recorded in every status.
 		providerLabel, errorCode, fixHint := "CUDA", "vector_cuda_fallback",
 			"Fix the GPU setup (make fetch-onnx-gpu + CUDA driver) or set vector_index.execution_provider: auto|cpu."
-		if requestedProvider == config.VectorIndexProviderOpenVINO {
+		switch requestedProvider {
+		case config.VectorIndexProviderOpenVINO:
 			providerLabel, errorCode, fixHint = "OpenVINO", "vector_openvino_fallback",
 				"Fix the Intel setup (make fetch-onnx-openvino installs the OpenVINO execution-provider plugin next to the ONNX Runtime library, Linux x64 only) or set vector_index.execution_provider: auto|cpu."
+		case config.VectorIndexProviderCoreML:
+			providerLabel, errorCode, fixHint = "CoreML", "vector_coreml_fallback",
+				"CoreML acceleration requires the standard macOS (darwin/arm64) ONNX Runtime build and device_id 0; on this host set vector_index.execution_provider: auto|cpu."
+		case config.VectorIndexProviderDirectML:
+			providerLabel, errorCode, fixHint = "DirectML", "vector_directml_fallback",
+				"DirectML acceleration requires the windows/amd64 ONNX Runtime build with DirectML.dll beside onnxruntime.dll; on this host set vector_index.execution_provider: auto|cpu."
 		}
 		log.Warn(providerLabel+" execution provider unavailable, falling back to CPU",
 			"error", embErr,
@@ -595,7 +605,8 @@ func reconcileProbeSlide(info VectorEmbedderInfo, liveProvider string) (VectorEm
 
 // vectorRuntimeDegradeErrorCode is the runtime_error error_code for the
 // runtime hardware→CPU provider slide — distinct from the
-// init-time "vector_cuda_fallback"/"vector_openvino_fallback" codes so the
+// init-time "vector_cuda_fallback"/"vector_openvino_fallback"/
+// "vector_coreml_fallback" codes so the
 // UI (and the log forensics) can tell "the provider never came up" from
 // "the provider came up and died under load".
 const vectorRuntimeDegradeErrorCode = "vector_runtime_degrade"

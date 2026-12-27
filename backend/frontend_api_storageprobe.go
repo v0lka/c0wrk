@@ -129,7 +129,7 @@ func storageAdvisoryMessage(dir string, findings []storageprobe.Finding) string 
 		case storageprobe.KindPlaceholderFiles:
 			sentences = append(sentences, dir+" contains cloud placeholder files (e.g. OneDrive Files On-Demand) — reading an un-downloaded file stalls until it is fetched.")
 		case storageprobe.KindSyncedConfigDir:
-			sentences = append(sentences, "The c0wrk data directory ("+dir+") lives under a cloud-sync provider (FileProvider/iCloud) — its databases, caches and sidecars may stall while the sync provider fetches data.")
+			sentences = append(sentences, "The c0wrk data directory ("+dir+") lives under a cloud-sync provider — its databases, caches and sidecars may stall while the sync provider fetches data.")
 		default:
 			sentences = append(sentences, dir+" uses an unusual storage class — file operations may be slower than on local disk.")
 		}

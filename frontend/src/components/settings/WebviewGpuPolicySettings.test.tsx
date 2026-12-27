@@ -17,6 +17,7 @@ vi.mock('@/lib/logger', () => ({
 }))
 
 import { logger } from '@/lib/logger'
+import { useWebviewGpuStore } from '@/stores/webviewGpuStore'
 
 import { WebviewGpuPolicySettings } from './WebviewGpuPolicySettings'
 
@@ -28,6 +29,8 @@ function makeInfo(overrides: Partial<Record<string, unknown>> = {}): Record<stri
     fallback: null,
     restart_required: false,
     linux_only: true,
+    available: true,
+    binary_only: false,
     ...overrides,
   }
 }
@@ -43,6 +46,11 @@ describe('WebviewGpuPolicySettings', () => {
     getPolicyMock.mockReset()
     setPolicyMock.mockReset()
     vi.mocked(logger.error).mockClear()
+    // The section reads the startup-hydrated store, not component-local
+    // state: every test starts from the pre-hydration zero state, and the
+    // availability comes from the mocked RPC payload — no platform probing
+    // anywhere (jsdom's navigator stays untouched).
+    useWebviewGpuStore.setState({ info: null, loaded: false })
   })
 
   afterEach(() => {
@@ -57,37 +65,73 @@ describe('WebviewGpuPolicySettings', () => {
     })
   }
 
-  it('renders hidden (null) on non-Linux hosts', async () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Windows NT 10.0')
-    render()
-    await act(async () => {
+  function flush(): Promise<void> {
+    return act(async () => {
       await Promise.resolve()
     })
+  }
+
+  it('renders (null) where the regulator is unavailable', async () => {
+    // macOS: the backend RPC answers available=false; the section stays
+    // hidden and the mount refresh still happened (the store owns the read).
+    getPolicyMock.mockResolvedValue(makeInfo({ available: false, binary_only: false, linux_only: false }))
+    render()
+    await flush()
+    expect(getPolicyMock).toHaveBeenCalledTimes(1)
     expect(container.querySelector('[data-testid="webview-gpu-policy-settings"]')).toBeNull()
-    expect(getPolicyMock).not.toHaveBeenCalled()
   })
 
-  it('loads and renders the current policy on Linux', async () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
+  it('stays hidden before the first authoritative read lands (fail-closed)', async () => {
+    // The store is not hydrated yet (no loader mounted here, and the load
+    // rejects): unknown availability hides the section rather than guessing.
+    getPolicyMock.mockRejectedValue(new Error('bridge unavailable'))
+    render()
+    await flush()
+    expect(container.querySelector('[data-testid="webview-gpu-policy-settings"]')).toBeNull()
+    expect(vi.mocked(logger.error)).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads and renders the current policy when available — on any host', async () => {
+    // availability=true comes from the RPC (Linux or Windows host); the
+    // component has no host probe of its own, so no platform mocking.
     getPolicyMock.mockResolvedValue(makeInfo())
     render()
-    await act(async () => {
-      await Promise.resolve()
-    })
+    await flush()
     expect(getPolicyMock).toHaveBeenCalledTimes(1)
     const running = container.querySelector('[data-testid="webview-gpu-running"]')
     expect(running?.textContent).toContain('on-demand')
     expect(container.querySelector('[data-testid="webview-gpu-fallback"]')).toBeNull()
   })
 
+  it('renders the four-choice control on Linux (binary_only=false)', async () => {
+    getPolicyMock.mockResolvedValue(makeInfo({ binary_only: false, linux_only: true }))
+    render()
+    await flush()
+    const items = container.querySelectorAll('[role="radio"]')
+    expect(items.length).toBe(4)
+    for (const value of ['auto', 'always', 'on-demand', 'never']) {
+      expect(container.querySelector(`[data-testid="webview-gpu-${value}"]`)).not.toBeNull()
+    }
+  })
+
+  it('renders the binary auto|never control on Windows (binary_only=true)', async () => {
+    getPolicyMock.mockResolvedValue(makeInfo({ binary_only: true, linux_only: false }))
+    render()
+    await flush()
+    const items = container.querySelectorAll('[role="radio"]')
+    expect(items.length).toBe(2)
+    expect(container.querySelector('[data-testid="webview-gpu-auto"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="webview-gpu-never"]')).not.toBeNull()
+    // The WebKit degrees have no WebView2 equivalent: no such controls exist.
+    expect(container.querySelector('[data-testid="webview-gpu-always"]')).toBeNull()
+    expect(container.querySelector('[data-testid="webview-gpu-on-demand"]')).toBeNull()
+  })
+
   it('applies a picked setting and shows the restart hint', async () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
     getPolicyMock.mockResolvedValue(makeInfo())
     setPolicyMock.mockResolvedValue(makeInfo({ setting: 'never', restart_required: true }))
     render()
-    await act(async () => {
-      await Promise.resolve()
-    })
+    await flush()
 
     const neverButton = container.querySelector('[data-testid="webview-gpu-never"]') as HTMLButtonElement
     expect(neverButton).not.toBeNull()
@@ -101,8 +145,24 @@ describe('WebviewGpuPolicySettings', () => {
     expect(running?.textContent).toContain('restart to apply')
   })
 
+  it('applies a binary choice on Windows through the same store write', async () => {
+    getPolicyMock.mockResolvedValue(makeInfo({ binary_only: true, linux_only: false }))
+    setPolicyMock.mockResolvedValue(makeInfo({ binary_only: true, linux_only: false, setting: 'never', running: 'never', running_source: 'setting' }))
+    render()
+    await flush()
+
+    const neverButton = container.querySelector('[data-testid="webview-gpu-never"]') as HTMLButtonElement
+    await act(async () => {
+      neverButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await Promise.resolve()
+    })
+
+    expect(setPolicyMock).toHaveBeenCalledWith('never')
+    const running = container.querySelector('[data-testid="webview-gpu-running"]')
+    expect(running?.textContent).toContain('up to date')
+  })
+
   it('surfaces the watchdog fallback with a retry action that re-chooses auto', async () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
     getPolicyMock.mockResolvedValue(
       makeInfo({
         running: 'never',
@@ -113,9 +173,7 @@ describe('WebviewGpuPolicySettings', () => {
     )
     setPolicyMock.mockResolvedValue(makeInfo())
     render()
-    await act(async () => {
-      await Promise.resolve()
-    })
+    await flush()
 
     const fallback = container.querySelector('[data-testid="webview-gpu-fallback"]')
     expect(fallback).not.toBeNull()
@@ -132,7 +190,6 @@ describe('WebviewGpuPolicySettings', () => {
   })
 
   it('explains the unobserved demotion — fresh auto without a stderr capture runs never', async () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
     getPolicyMock.mockResolvedValue(
       makeInfo({
         running: 'never',
@@ -141,9 +198,7 @@ describe('WebviewGpuPolicySettings', () => {
       }),
     )
     render()
-    await act(async () => {
-      await Promise.resolve()
-    })
+    await flush()
     const running = container.querySelector('[data-testid="webview-gpu-running"]')
     expect(running?.textContent).toContain('never')
     expect(running?.textContent).toContain('stderr capture unavailable')
@@ -151,25 +206,11 @@ describe('WebviewGpuPolicySettings', () => {
     expect(container.querySelector('[data-testid="webview-gpu-fallback"]')).toBeNull()
   })
 
-  it('keeps the UI usable when the load fails', async () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
-    getPolicyMock.mockRejectedValue(new Error('bridge unavailable'))
-    render()
-    await act(async () => {
-      await Promise.resolve()
-    })
-    // Buttons still render (auto selected by default display state); no crash.
-    expect(container.querySelector('[data-testid="webview-gpu-never"]')).not.toBeNull()
-  })
-
-  it('logs a failed set exactly once — the component is the single logging site', async () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
+  it('logs a failed set exactly once — the store is the single logging site', async () => {
     getPolicyMock.mockResolvedValue(makeInfo())
     setPolicyMock.mockRejectedValue(new Error('persist failed'))
     render()
-    await act(async () => {
-      await Promise.resolve()
-    })
+    await flush()
 
     const neverButton = container.querySelector('[data-testid="webview-gpu-never"]') as HTMLButtonElement
     await act(async () => {
@@ -177,19 +218,20 @@ describe('WebviewGpuPolicySettings', () => {
       await Promise.resolve()
     })
 
-    // The api layer propagates the rejection without logging it; the
-    // component's catch is the one diagnostic a failed choice produces.
+    // The api layer propagates the rejection without logging it; the store's
+    // catch is the one diagnostic a failed choice produces (the component
+    // only drives the busy flag around it).
     expect(vi.mocked(logger.error)).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(logger.error)).toHaveBeenCalledWith('Failed to set webview GPU policy:', expect.any(Error))
+    expect(vi.mocked(logger.error)).toHaveBeenCalledWith(
+      'webviewGpuStore: failed to set webview GPU policy:',
+      expect.any(Error),
+    )
   })
 
   it('renders the compact Autonomy-mode track — no fullWidth/flex-1 stretch', async () => {
-    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
     getPolicyMock.mockResolvedValue(makeInfo())
     render()
-    await act(async () => {
-      await Promise.resolve()
-    })
+    await flush()
 
     // Security → Autonomy mode uses the primitive's default track: content
     // width (`inline-flex`) with intrinsically sized segments. `fullWidth` +

@@ -22,23 +22,38 @@ const (
 	gnomeMonoFontKey = "monospace-font-name"
 )
 
-// readSystemFonts returns the raw GNOME interface and monospace font descriptions for
-// parseGnomeFontName; an error means "no detectable system fonts" (no gsettings, schema
-// absent on KDE/bare WM) — normal, reported as unavailable, never a failure. See
-// specs/domains/frontend/fonts.md.
+// gsettingsLookPathFn resolves the gsettings binary for readSystemFonts'
+// eager PATH guard; a test seam (the production binding is exec.LookPath),
+// replaced only by the linux-tagged reader test, which pins the parse
+// wiring without a real gsettings install.
+var gsettingsLookPathFn = exec.LookPath
+
+// readGSettingsKeyFn reads a single font key; a test seam over
+// readGSettingsKey so the linux-tagged reader test can feed raw Pango
+// descriptions through the real readSystemFonts wiring.
+var readGSettingsKeyFn = readGSettingsKey
+
+// readSystemFonts returns the desktop's configured UI and monospace families
+// as FINAL names: each key's raw Pango description from
+// org.gnome.desktop.interface is parsed through parseGnomeFontPair —
+// independently, so an unparsable value empties only its own family — and
+// the pair crosses the RPC seam verbatim. An error means "no detectable
+// system fonts" (no gsettings, schema absent on KDE/bare WM) — normal,
+// reported as unavailable, never a failure. The PATH guard and the key
+// reads run through the seams above. See specs/domains/frontend/fonts.md.
 func readSystemFonts() (systemFontPair, error) {
-	if _, err := exec.LookPath(gsettingsBinary); err != nil {
+	if _, err := gsettingsLookPathFn(gsettingsBinary); err != nil {
 		return systemFontPair{}, fmt.Errorf("%s not found in PATH: %w", gsettingsBinary, err)
 	}
-	ui, err := readGSettingsKey(gnomeUIFontKey)
+	ui, err := readGSettingsKeyFn(gnomeUIFontKey)
 	if err != nil {
 		return systemFontPair{}, err
 	}
-	mono, err := readGSettingsKey(gnomeMonoFontKey)
+	mono, err := readGSettingsKeyFn(gnomeMonoFontKey)
 	if err != nil {
 		return systemFontPair{}, err
 	}
-	return systemFontPair{UI: ui, Mono: mono}, nil
+	return parseGnomeFontPair(ui, mono), nil
 }
 
 // readGSettingsKey reads a single font key under its own gnomeFontTimeout bound;

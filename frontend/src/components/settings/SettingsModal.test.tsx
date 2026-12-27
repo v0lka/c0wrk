@@ -111,11 +111,13 @@ vi.mock('@/api/runtime', async (importOriginal) => {
   }
 })
 
-// isLinuxHost branches (the Webview GPU block renders only on Linux; the
-// search corpus gates its unit on the same probe) read this mutable flag;
-// isMacHost and every other platform export stay real. Pinned false so the
-// suite is host-independent (jsdom seeds navigator.platform from the host,
-// which would flip these branches on a Linux CI leg).
+// isLinuxHost branches (the system-notification banner-lifetime control is
+// Linux-only) read this mutable flag; isMacHost and every other platform
+// export stay real. Pinned false so the suite is host-independent (jsdom
+// seeds navigator.platform from the host, which would flip these branches on
+// a Linux CI leg). The Webview GPU block does NOT read this probe anymore:
+// its availability rides the webviewGpuStore (the backend RPC's
+// linux||windows union), which the GPU tests seed directly.
 const platformState = vi.hoisted(() => ({ linux: false }))
 
 vi.mock('@/lib/platform', async (importOriginal) => {
@@ -168,6 +170,7 @@ import { useExperimentalStore } from '@/stores/experimentalStore'
 import { useAutonomyStore } from '@/stores/autonomyStore'
 import { useIndexingSettingsStore } from '@/stores/indexingSettingsStore'
 import { useModelProfilesGateStore } from '@/stores/modelProfilesGateStore'
+import { useWebviewGpuStore } from '@/stores/webviewGpuStore'
 
 let container: HTMLDivElement
 let root: Root
@@ -198,7 +201,7 @@ beforeEach(() => {
   mocks.getConfig.mockResolvedValue({ loaded: true, llm: { auto_retry_max_seconds: 3600 } })
   mocks.getLogLevel.mockResolvedValue('info')
   mocks.hasDefaultModel.mockResolvedValue(true)
-  mocks.listVectorIndexGPUs.mockResolvedValue([])
+  mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: ['auto', 'cpu', 'cuda', 'openvino'] })
   mocks.listFontFamilies.mockResolvedValue([])
   mocks.getWebviewGpuPolicy.mockResolvedValue({
     setting: 'auto',
@@ -207,6 +210,8 @@ beforeEach(() => {
     fallback: null,
     restart_required: false,
     linux_only: true,
+    available: true,
+    binary_only: false,
   })
   // WebAccessSettings reads the sidecar state on mount; null = sidecar
   // unavailable, which the section renders as its quiet off state.
@@ -274,6 +279,11 @@ beforeEach(() => {
   )
   runtimeState.web = false
   platformState.linux = false
+  // The webview GPU store is the availability source for the GPU block and
+  // its search unit: every test starts from the pre-hydration zero state and
+  // the GPU tests seed it directly (the default RPC payload below matches
+  // what a mount refresh would publish).
+  useWebviewGpuStore.setState({ info: null, loaded: false })
   useSettingsStore.setState({ open: false, activeTab: 'general' })
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -1951,8 +1961,24 @@ describe('SettingsModal settings search', () => {
     expect(bannerText()).toContain('Silent-mode policies')
   })
 
-  it("does not match the Linux-only Webview GPU unit off a Linux host", async () => {
-    platformState.linux = false
+  it('does not match the webview GPU unit where the regulator is unavailable', async () => {
+    // Availability rides the webviewGpuStore (the backend RPC's
+    // linux||windows union) — not a host probe: seeding a macOS-shaped
+    // answer (available=false) makes both the corpus gate and the render
+    // gate hide the block.
+    useWebviewGpuStore.setState({
+      info: {
+        setting: 'auto',
+        running: 'on-demand',
+        running_source: 'auto',
+        fallback: null,
+        restart_required: false,
+        linux_only: false,
+        available: false,
+        binary_only: false,
+      },
+      loaded: true,
+    })
     useSettingsStore.setState({ open: true, activeTab: 'general' })
     act(() => {
       root.render(<SettingsModal />)
@@ -1961,15 +1987,29 @@ describe('SettingsModal settings search', () => {
 
     await typeSearch('gpu')
 
-    // WebviewGpuPolicySettings renders null off Linux, so the query must
-    // find nothing at all — the empty state, not a General tab whose every
-    // other block the query already filtered out.
+    // WebviewGpuPolicySettings renders null where available=false, so the
+    // query must find nothing at all — the empty state, not a General tab
+    // whose every other block the query already filtered out.
     expect(tabLabels()).toEqual([])
     expect(bannerText()).toContain('No settings match')
   })
 
-  it("'gpu' on a Linux host reaches the General tab and renders the GPU block", async () => {
-    platformState.linux = true
+  it("'gpu' reaches the General tab and renders the GPU block when available", async () => {
+    // Seed the store with an authoritative available=true answer (Linux or
+    // Windows — the corpus gate and the render gate read the same source).
+    useWebviewGpuStore.setState({
+      info: {
+        setting: 'auto',
+        running: 'on-demand',
+        running_source: 'auto',
+        fallback: null,
+        restart_required: false,
+        linux_only: true,
+        available: true,
+        binary_only: false,
+      },
+      loaded: true,
+    })
     useSettingsStore.setState({ open: true, activeTab: 'general' })
     act(() => {
       root.render(<SettingsModal />)

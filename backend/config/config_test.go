@@ -2242,6 +2242,12 @@ func TestVectorIndexConfig_ExecutionProvider_YAMLRoundTrip(t *testing.T) {
 			wantDeviceID: 3,
 		},
 		{
+			name:         "directml with a DXGI adapter ordinal",
+			yaml:         "execution_provider: directml\ndevice_id: 1\n",
+			wantProvider: "directml",
+			wantDeviceID: 1,
+		},
+		{
 			name:         "explicit empty provider string",
 			yaml:         "execution_provider: \"\"\ndevice_id: 0\n",
 			wantProvider: "",

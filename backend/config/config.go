@@ -113,6 +113,11 @@ type Config struct {
 	// to update_state.json, not here. See ADR-023.
 	Updates UpdatesConfig `yaml:"updates"`
 
+	// Desktop carries the native-window affordances resolved before
+	// wails.Run and owned by config.yaml (no live Settings surface): the
+	// Linux/Windows application-menu gate. See specs/domains/appmenu.md.
+	Desktop DesktopConfig `yaml:"desktop,omitempty"`
+
 	// WebAccess configures the browser web-access sidecar (ADR-101), default
 	// off; load problems fail soft (web_access.go) and Save refuses to
 	// persist an invalid enabled state. See specs/domains/web-access.md.
@@ -318,7 +323,9 @@ type VectorIndexConfig struct {
 	ExecutionProvider string `yaml:"execution_provider"`
 
 	// DeviceID is the GPU device index for the CUDA provider (default 0;
-	// CPU ignores it, OpenVINO accepts only 0 — the plugin picks the device).
+	// CPU ignores it; OpenVINO and CoreML accept only 0 — the plugin picks
+	// the Intel device, CoreML picks its compute unit; DirectML treats it
+	// as the DXGI adapter ordinal).
 	// Negative values are rejected by validate().
 	DeviceID int `yaml:"device_id"`
 
@@ -512,12 +519,20 @@ func (c VectorIndexContentFilterConfig) ResolveContentFilter() vectorindex.Conte
 
 // Vector index embedding execution provider values
 // (VectorIndexConfig.ExecutionProvider); "auto"/"cuda" require a GPU ONNX
-// Runtime build next to the executable, "openvino" the provider plugin.
+// Runtime build next to the executable, "openvino" the provider plugin,
+// "coreml" the darwin ONNX Runtime build (the EP ships inside the stock
+// macOS library), "directml" the DML-capable windows/amd64 build
+// (DirectML.dll beside onnxruntime.dll). OS admissibility is checked at
+// embedder-creation time, not
+// here: the config is portable between machines and a value the host cannot
+// honor fails loudly at runtime.
 const (
-	VectorIndexProviderAuto     = "auto"     // CUDA → OpenVINO → CPU fallback; the default
+	VectorIndexProviderAuto     = "auto"     // per-OS hardware ladder → CPU fallback; the default
 	VectorIndexProviderCPU      = "cpu"      // always CPU inference
 	VectorIndexProviderCUDA     = "cuda"     // NVIDIA GPU via the CUDA execution provider
 	VectorIndexProviderOpenVINO = "openvino" // Intel hardware; only device_id 0 (the plugin picks the device)
+	VectorIndexProviderCoreML   = "coreml"   // Apple Silicon via the CoreML execution provider (darwin only; only device_id 0)
+	VectorIndexProviderDirectML = "directml" // any DirectX 12 GPU via the DirectML execution provider (windows only; DXGI adapter ordinal)
 )
 
 // LLMConfig holds LLM provider configuration with fixed provider schema.
@@ -2794,14 +2809,18 @@ func validate(cfg *Config) error {
 
 	// Validate vector_index.execution_provider enum: ApplyDefaults has
 	// already normalized empty to "auto", so anything else is user-authored.
+	// OS admissibility is deliberately not checked here — the config is
+	// portable between machines, and a value the host cannot honor fails
+	// loudly at embedder-creation time (the loud CPU fallback arm in the
+	// vector launcher).
 	switch cfg.VectorIndex.ExecutionProvider {
-	case VectorIndexProviderAuto, VectorIndexProviderCPU, VectorIndexProviderCUDA, VectorIndexProviderOpenVINO:
+	case VectorIndexProviderAuto, VectorIndexProviderCPU, VectorIndexProviderCUDA, VectorIndexProviderOpenVINO, VectorIndexProviderCoreML, VectorIndexProviderDirectML:
 		// valid
 	default:
 		return fmt.Errorf(
-			"vector_index.execution_provider %q is not valid; must be one of: %s, %s, %s, %s",
+			"vector_index.execution_provider %q is not valid; must be one of: %s, %s, %s, %s, %s, %s",
 			cfg.VectorIndex.ExecutionProvider,
-			VectorIndexProviderAuto, VectorIndexProviderCPU, VectorIndexProviderCUDA, VectorIndexProviderOpenVINO,
+			VectorIndexProviderAuto, VectorIndexProviderCPU, VectorIndexProviderCUDA, VectorIndexProviderOpenVINO, VectorIndexProviderCoreML, VectorIndexProviderDirectML,
 		)
 	}
 

@@ -7,126 +7,186 @@ import (
 	"testing"
 )
 
-// writeCUDAProviderLib creates the CUDA provider library file in dir,
-// simulating the footprint `make fetch-onnx-gpu` leaves in an install tree.
-func writeCUDAProviderLib(t *testing.T, dir string) {
+// writeMarkerLib creates a flavor marker library file with the given name in
+// dir, simulating the footprint the flavor's Makefile fetch target leaves in
+// an install tree (fetch-onnx-gpu, fetch-onnx-openvino, the DirectML build).
+func writeMarkerLib(t *testing.T, dir, name string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, cudaProviderLibrary), []byte("placeholder"), 0o644); err != nil {
-		t.Fatalf("writing %s: %v", cudaProviderLibrary, err)
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("placeholder"), 0o644); err != nil {
+		t.Fatalf("writing %s: %v", name, err)
 	}
 }
 
-// writeOpenVINOPluginLib creates the OpenVINO EP plugin library file in dir,
-// simulating the footprint `make fetch-onnx-openvino` leaves in an install
-// tree.
-func writeOpenVINOPluginLib(t *testing.T, dir string) {
+// TestFlavorFor covers the full detection matrix in one table: the per-
+// platform gates and marker-library probes of flavorFor. Each supported
+// platform probes only its own markers — linux/amd64 the CUDA provider and
+// OpenVINO plugin libraries (CUDA wins when both sit beside the binary, a
+// state the Makefile's mutual exclusion makes unreachable), windows/amd64
+// DirectML.dll — while every other platform resolves to FlavorCPU even with
+// stray markers present. Fail-closed semantics are pinned for the degenerate
+// inputs: an empty executable path and an unstatable install directory both
+// degrade to the safe default instead of panicking or guessing.
+func TestFlavorFor(t *testing.T) {
+	cases := []struct {
+		name   string
+		goos   string
+		goarch string
+		setup  func(t *testing.T) string // returns the exePath to probe
+		want   Flavor
+	}{
+		{
+			name: "linux/amd64 without markers → cpu",
+			goos: "linux", goarch: "amd64",
+			setup: func(t *testing.T) string {
+				return filepath.Join(t.TempDir(), "c0wrk-desktop")
+			},
+			want: FlavorCPU,
+		},
+		{
+			name: "linux/amd64 with the CUDA provider library → cuda13",
+			goos: "linux", goarch: "amd64",
+			setup: func(t *testing.T) string {
+				dir := t.TempDir()
+				writeMarkerLib(t, dir, cudaProviderLibrary)
+				return filepath.Join(dir, "c0wrk-desktop")
+			},
+			want: FlavorCUDA13,
+		},
+		{
+			name: "linux/amd64 with the OpenVINO plugin library → openvino",
+			goos: "linux", goarch: "amd64",
+			setup: func(t *testing.T) string {
+				dir := t.TempDir()
+				writeMarkerLib(t, dir, openvinoPluginLibrary)
+				return filepath.Join(dir, "c0wrk-desktop")
+			},
+			want: FlavorOpenVINO,
+		},
+		{
+			name: "linux/amd64 with both markers → cuda13 (CUDA precedence)",
+			goos: "linux", goarch: "amd64",
+			setup: func(t *testing.T) string {
+				dir := t.TempDir()
+				writeMarkerLib(t, dir, cudaProviderLibrary)
+				writeMarkerLib(t, dir, openvinoPluginLibrary)
+				return filepath.Join(dir, "c0wrk-desktop")
+			},
+			want: FlavorCUDA13,
+		},
+		{
+			name: "linux/amd64 empty exePath → cpu (fail-closed)",
+			goos: "linux", goarch: "amd64",
+			setup: func(t *testing.T) string { return "" },
+			want:  FlavorCPU,
+		},
+		{
+			name: "linux/amd64 unstatable install dir → cpu (fail-closed)",
+			goos: "linux", goarch: "amd64",
+			setup: unstatableExePath,
+			want:  FlavorCPU,
+		},
+		{
+			name: "windows/amd64 without markers → cpu",
+			goos: "windows", goarch: "amd64",
+			setup: func(t *testing.T) string {
+				return filepath.Join(t.TempDir(), "c0wrk-desktop.exe")
+			},
+			want: FlavorCPU,
+		},
+		{
+			name: "windows/amd64 with DirectML.dll → directml",
+			goos: "windows", goarch: "amd64",
+			setup: func(t *testing.T) string {
+				dir := t.TempDir()
+				writeMarkerLib(t, dir, directmlMarkerLibrary)
+				return filepath.Join(dir, "c0wrk-desktop.exe")
+			},
+			want: FlavorDirectML,
+		},
+		{
+			name: "windows/amd64 with stray linux markers only → cpu",
+			goos: "windows", goarch: "amd64",
+			setup: func(t *testing.T) string {
+				dir := t.TempDir()
+				writeMarkerLib(t, dir, cudaProviderLibrary)
+				writeMarkerLib(t, dir, openvinoPluginLibrary)
+				return filepath.Join(dir, "c0wrk-desktop.exe")
+			},
+			want: FlavorCPU,
+		},
+		{
+			name: "windows/amd64 empty exePath → cpu (fail-closed)",
+			goos: "windows", goarch: "amd64",
+			setup: func(t *testing.T) string { return "" },
+			want:  FlavorCPU,
+		},
+		{
+			name: "windows/amd64 unstatable install dir → cpu (fail-closed)",
+			goos: "windows", goarch: "amd64",
+			setup: unstatableExePath,
+			want:  FlavorCPU,
+		},
+		{
+			name: "windows/arm64 with DirectML.dll → cpu (platform gate)",
+			goos: "windows", goarch: "arm64",
+			setup: func(t *testing.T) string {
+				dir := t.TempDir()
+				writeMarkerLib(t, dir, directmlMarkerLibrary)
+				return filepath.Join(dir, "c0wrk-desktop.exe")
+			},
+			want: FlavorCPU,
+		},
+		{
+			name: "darwin/arm64 with all markers → cpu",
+			goos: "darwin", goarch: "arm64",
+			setup: exePathWithAllMarkers,
+			want:  FlavorCPU,
+		},
+		{
+			name: "darwin/amd64 with all markers → cpu",
+			goos: "darwin", goarch: "amd64",
+			setup: exePathWithAllMarkers,
+			want:  FlavorCPU,
+		},
+		{
+			name: "linux/arm64 with all markers → cpu",
+			goos: "linux", goarch: "arm64",
+			setup: exePathWithAllMarkers,
+			want:  FlavorCPU,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			exePath := tc.setup(t)
+			if got := flavorFor(tc.goos, tc.goarch, exePath); got != tc.want {
+				t.Fatalf("flavorFor(%s/%s, %q) = %q, want %q", tc.goos, tc.goarch, exePath, got, tc.want)
+			}
+		})
+	}
+}
+
+// unstatableExePath returns an executable path under a regular file, so the
+// parent "directory" cannot exist and stat-ing any marker library beneath it
+// fails with ENOTDIR — exercising the error branch of the probe.
+func unstatableExePath(t *testing.T) string {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, openvinoPluginLibrary), []byte("placeholder"), 0o644); err != nil {
-		t.Fatalf("writing %s: %v", openvinoPluginLibrary, err)
-	}
-}
-
-// TestFlavorFor_LinuxAMD64_NoLibrary covers the acceptance criterion
-// "linux/amd64 without the library → FlavorCPU": a linux/amd64 install tree
-// without the CUDA provider library is the default CPU flavor.
-func TestFlavorFor_LinuxAMD64_NoLibrary(t *testing.T) {
-	dir := t.TempDir()
-	exe := filepath.Join(dir, "c0wrk-desktop")
-	if got := flavorFor("linux", "amd64", exe); got != FlavorCPU {
-		t.Fatalf("flavorFor(linux/amd64, no lib) = %q, want %q", got, FlavorCPU)
-	}
-}
-
-// TestFlavorFor_LinuxAMD64_WithLibrary covers the acceptance criterion
-// "linux/amd64 with the library → FlavorCUDA13": the provider library's
-// presence next to the binary is the sole install-time CUDA signal.
-func TestFlavorFor_LinuxAMD64_WithLibrary(t *testing.T) {
-	dir := t.TempDir()
-	writeCUDAProviderLib(t, dir)
-	exe := filepath.Join(dir, "c0wrk-desktop")
-	if got := flavorFor("linux", "amd64", exe); got != FlavorCUDA13 {
-		t.Fatalf("flavorFor(linux/amd64, lib present) = %q, want %q", got, FlavorCUDA13)
-	}
-}
-
-// TestFlavorFor_LinuxAMD64_WithOpenVINOPlugin covers the acceptance criterion
-// "linux/amd64 with the plugin library → FlavorOpenVINO": the OpenVINO EP
-// plugin's presence next to the binary — without the CUDA marker — is the
-// install-time signal of the openvino flavor.
-func TestFlavorFor_LinuxAMD64_WithOpenVINOPlugin(t *testing.T) {
-	dir := t.TempDir()
-	writeOpenVINOPluginLib(t, dir)
-	exe := filepath.Join(dir, "c0wrk-desktop")
-	if got := flavorFor("linux", "amd64", exe); got != FlavorOpenVINO {
-		t.Fatalf("flavorFor(linux/amd64, openvino plugin present) = %q, want %q", got, FlavorOpenVINO)
-	}
-}
-
-// TestFlavorFor_LinuxAMD64_BothMarkers_CUDAPrecedence pins the mixed-tree
-// precedence: when both flavor markers sit next to the binary (a state the
-// Makefile's mutual-exclusion guards make unreachable), the CUDA marker wins
-// deterministically — the conservative payload for a tree whose main library
-// may be the GPU build.
-func TestFlavorFor_LinuxAMD64_BothMarkers_CUDAPrecedence(t *testing.T) {
-	dir := t.TempDir()
-	writeCUDAProviderLib(t, dir)
-	writeOpenVINOPluginLib(t, dir)
-	exe := filepath.Join(dir, "c0wrk-desktop")
-	if got := flavorFor("linux", "amd64", exe); got != FlavorCUDA13 {
-		t.Fatalf("flavorFor(linux/amd64, both markers) = %q, want %q (CUDA precedence)", got, FlavorCUDA13)
-	}
-}
-
-// TestFlavorFor_NonLinuxPlatforms covers the acceptance criterion
-// "non-linux/amd64 → always FlavorCPU": the GPU flavors are published for
-// linux/amd64 only, so every other platform — with or without stray provider
-// libraries sitting next to the binary — resolves to CPU.
-func TestFlavorFor_NonLinuxPlatforms(t *testing.T) {
-	dir := t.TempDir()
-	writeCUDAProviderLib(t, dir)
-	writeOpenVINOPluginLib(t, dir)
-	exe := filepath.Join(dir, "c0wrk-desktop")
-
-	// Both marker libraries are present in all cases below: only the
-	// platform gate can explain a FlavorCPU answer.
-	for _, p := range [][2]string{
-		{"darwin", "arm64"},
-		{"darwin", "amd64"},
-		{"linux", "arm64"},
-		{"windows", "amd64"},
-	} {
-		if got := flavorFor(p[0], p[1], exe); got != FlavorCPU {
-			t.Errorf("flavorFor(%s/%s, lib present) = %q, want %q", p[0], p[1], got, FlavorCPU)
-		}
-	}
-}
-
-// TestFlavorFor_EmptyExePath covers the degenerate input: an unresolvable
-// executable path (empty string) resolves to the CPU flavor instead of
-// panicking or probing the working directory.
-func TestFlavorFor_EmptyExePath(t *testing.T) {
-	if got := flavorFor("linux", "amd64", ""); got != FlavorCPU {
-		t.Fatalf("flavorFor(linux/amd64, empty exe) = %q, want %q", got, FlavorCPU)
-	}
-}
-
-// TestFlavorFor_StatError covers the acceptance criterion "stat error →
-// FlavorCPU, not a panic": pointing the executable at a directory that
-// cannot be stat-ed (a path whose parent is a regular file) must degrade
-// to the CPU flavor. os.Stat of libonnxruntime_providers_cuda.so under a
-// non-existent parent returns ENOTDIR, exercising the error branch of the
-// probe.
-func TestFlavorFor_StatError(t *testing.T) {
 	regular := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(regular, []byte("file"), 0o644); err != nil {
 		t.Fatalf("creating regular file: %v", err)
 	}
-	// ".../not-a-dir/c0wrk-desktop" cannot exist — stat'ing the provider
-	// library under it fails with ENOTDIR, never with success.
-	exe := filepath.Join(regular, "c0wrk-desktop")
-	if got := flavorFor("linux", "amd64", exe); got != FlavorCPU {
-		t.Fatalf("flavorFor(linux/amd64, unstatable exe dir) = %q, want %q", got, FlavorCPU)
-	}
+	return filepath.Join(regular, "c0wrk-desktop")
+}
+
+// exePathWithAllMarkers creates a temp install tree carrying every marker
+// library, for the platforms whose gate excludes all GPU flavors regardless
+// of what sits beside the binary.
+func exePathWithAllMarkers(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeMarkerLib(t, dir, cudaProviderLibrary)
+	writeMarkerLib(t, dir, openvinoPluginLibrary)
+	writeMarkerLib(t, dir, directmlMarkerLibrary)
+	return filepath.Join(dir, "c0wrk-desktop")
 }
 
 // TestCurrentFlavor_Smoke exercises the production entry point on the host

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,20 +127,27 @@ type EmbedderConfig struct {
 
 	// ExecutionProvider selects the ONNX Runtime execution provider used for
 	// inference: ExecutionProviderCPU ("cpu"), ExecutionProviderCUDA ("cuda"),
-	// ExecutionProviderOpenVINO ("openvino"), or ExecutionProviderAuto
-	// ("auto"). The empty string (the default) means "cpu" and preserves the
-	// legacy behavior exactly.
+	// ExecutionProviderOpenVINO ("openvino"), ExecutionProviderCoreML
+	// ("coreml"), ExecutionProviderDirectML ("directml"), or
+	// ExecutionProviderAuto ("auto"). The empty string (the
+	// default) means "cpu" and preserves the legacy behavior exactly.
 	//
 	// ONNX Runtime does not pick a GPU on its own — pointing LibraryPath at a
 	// GPU build changes nothing unless the provider is requested here. "cuda"
 	// additionally requires the CUDA provider shared libraries next to
 	// LibraryPath and a working driver/toolkit; "openvino" requires the
-	// OpenVINO plugin library next to LibraryPath (see openvino.go). When any
-	// of that is missing, NewEmbedder fails loudly rather than silently
-	// falling back to the CPU.
+	// OpenVINO plugin library next to LibraryPath (see openvino.go); "coreml"
+	// requires the darwin ONNX Runtime build (the EP is compiled into the
+	// stock macOS library) and rejects a non-zero device id; "directml" is
+	// windows-only and requires the DML-capable ONNX Runtime build (see
+	// directml.go). When any of that
+	// is missing, NewEmbedder fails loudly rather than silently falling back
+	// to the CPU.
 	//
 	// "auto" prefers hardware providers over the CPU and degrades gracefully:
-	// NewEmbedder attempts the ladder CUDA → OpenVINO and, when every attempt
+	// NewEmbedder attempts the per-OS hardware ladder (providerLadder —
+	// CoreML on darwin, DirectML on windows, CUDA → OpenVINO on linux)
+	// and, when every attempt
 	// fails (CPU-only ONNX Runtime build, missing driver, missing OpenVINO
 	// plugin, invalid device id, ...), logs a WARN naming each failure and
 	// continues on the CPU provider instead of failing. Which side won is
@@ -155,7 +163,13 @@ type EmbedderConfig struct {
 	// "openvino" request a non-zero value is a hard configuration error (the
 	// wrapper exposes no per-device selection for OpenVINO devices), while 0
 	// lets OpenVINO pick its best device; under "auto" a non-zero DeviceID
-	// fails the OpenVINO rung the same way. Defaults to 0, which is the
+	// fails the OpenVINO rung the same way. "coreml" carries the same rule as
+	// "openvino" — CoreML exposes no device selection, so a non-zero value is
+	// a hard configuration error and 0 lets CoreML pick its compute unit.
+	// On "directml" — explicitly or via "auto" — the value is the DXGI
+	// adapter ordinal (0 = primary display GPU), and a negative value is a
+	// hard configuration error (see directml.go).
+	// Defaults to 0, which is the
 	// right choice on single-GPU machines and selects the first device
 	// reported by the driver on multi-GPU ones. It is ignored by the CPU
 	// provider. Negative values are rejected by NewEmbedder for every
@@ -226,10 +240,18 @@ type Embedder struct {
 	bucketSessions map[sessionKey]*onnxSession
 	sessOpts       *ort.SessionOptions
 	// executionProvider is the provider inference actually runs on: always
-	// ExecutionProviderCPU, ExecutionProviderCUDA or
-	// ExecutionProviderOpenVINO, never "auto" — the auto request is resolved
-	// during NewEmbedder, and ExecutionProvider() reports the winner.
+	// ExecutionProviderCPU, ExecutionProviderCUDA,
+	// ExecutionProviderOpenVINO or ExecutionProviderCoreML, never "auto" —
+	// the auto request is resolved during NewEmbedder, and
+	// ExecutionProvider() reports the winner.
 	executionProvider string
+	// autoLadder retains the per-OS hardware ladder (providerLadder) the
+	// "auto" request resolved from, so a later lazy session-creation failure
+	// can walk the remaining rungs (see newSessionWithFallback). It is nil
+	// for explicit providers; under "auto" it is the same slice the
+	// options-stage walk consumed. The current effective provider's index in
+	// it marks where the session-stage walk resumes.
+	autoLadder []string
 	// runner pins every ONNX Runtime call to one OS thread; nil for the CPU
 	// provider, which does not need the pinning. See ortRunner.
 	//
@@ -254,7 +276,7 @@ type Embedder struct {
 	// CUDA providers never read it (degradeToCPU passes an empty path).
 	libraryPath string
 	// fallbackPending is true while inference runs on a hardware provider
-	// (CUDA or OpenVINO) that an "auto" request selected. A lazily created
+	// (CUDA, OpenVINO or CoreML) that an "auto" request selected. A lazily created
 	// session that cannot be built on that provider then degrades the embedder
 	// to the CPU provider once and retries (see newSessionWithFallback),
 	// mirroring the eager-session fallback in NewEmbedder. The same state
@@ -296,24 +318,42 @@ func (e *Embedder) onORTThread(fn func()) {
 	runOnORTThread(e.runner.Load(), fn)
 }
 
-// autoAttemptLadder is the ordered hardware providers an "auto" request tries
-// before the terminal CPU fallback: CUDA first (the measured ~20x winner on
-// the reference hardware, ADR-045), then the OpenVINO plugin for Intel
-// hardware. Each rung is attempted through buildSessionOptions, which fails
-// fast and side-effect-free for a missing driver or plugin — in particular an
-// absent OpenVINO plugin is detected from the filesystem before any ORT call,
-// so auto neither registers nor enumerates anything when the plugin is not
+// providerLadder returns the ordered hardware providers an "auto" request
+// tries on the given OS before the terminal CPU fallback. The ladder is a
+// pure per-OS function, not a package-level list: each OS carries only the
+// providers that OS can honor — "auto" on darwin goes straight to CoreML
+// (the EP is compiled into the stock macOS library) without burning a CUDA
+// attempt the platform has no driver for, windows goes straight to DirectML
+// (any DX12 adapter, no per-vendor driver stack), and linux keeps the
+// CUDA → OpenVINO order. An empty ladder still degrades loudly: the CPU
+// fallback WARN carries a reason naming the platform (see NewEmbedder).
+//
+// Each rung is attempted through buildSessionOptions, which fails fast and
+// side-effect-free for a missing driver or plugin — in particular an absent
+// OpenVINO plugin is detected from the filesystem before any ORT call, so
+// auto neither registers nor enumerates anything when the plugin is not
 // installed, and the recorded reason says exactly that. The ladder is walked
 // at the session stage too: when the winning rung's options build but its
 // session cannot be created, the remaining rungs are attempted before the
 // terminal CPU fallback (advanceAutoLadderSession), so a CUDA session failure
 // cannot silently skip a working OpenVINO plugin.
-var autoAttemptLadder = [...]string{ExecutionProviderCUDA, ExecutionProviderOpenVINO}
+func providerLadder(goos string) []string {
+	switch goos {
+	case "darwin":
+		return []string{ExecutionProviderCoreML}
+	case "windows":
+		return []string{ExecutionProviderDirectML}
+	case "linux":
+		return []string{ExecutionProviderCUDA, ExecutionProviderOpenVINO}
+	default:
+		return nil
+	}
+}
 
-// ladderIndex returns the index of provider in autoAttemptLadder, or -1 when
-// the provider is not a ladder rung (the CPU fallback).
-func ladderIndex(provider string) int {
-	for i, rung := range autoAttemptLadder {
+// ladderIndex returns the index of provider in ladder, or -1 when the
+// provider is not a ladder rung (the CPU fallback).
+func ladderIndex(ladder []string, provider string) int {
+	for i, rung := range ladder {
 		if rung == provider {
 			return i
 		}
@@ -322,7 +362,7 @@ func ladderIndex(provider string) int {
 }
 
 // advanceAutoLadderSession continues the "auto" ladder at the session stage:
-// every autoAttemptLadder rung after index from gets its session options
+// every ladder rung after index from gets its session options
 // built, hands them to install — which must destroy the failed rung's
 // options, commit the new ones, and record the rung as the active provider —
 // and retries session creation there through createSess. The first rung whose
@@ -337,13 +377,14 @@ func ladderIndex(provider string) int {
 // cannot compile) must still let the remaining rungs try.
 func advanceAutoLadderSession(
 	from int,
+	ladder []string,
 	buildOpts func(string) (*ort.SessionOptions, error),
 	install func(rung string, opts *ort.SessionOptions),
 	createSess func() (*onnxSession, error),
 	warn func(msg, provider, cause string),
 	reasons *[]string,
 ) (sess *onnxSession, ok bool, lastErr error) {
-	for _, rung := range autoAttemptLadder[from:] {
+	for _, rung := range ladder[from:] {
 		opts, optsErr := buildOpts(rung)
 		if optsErr != nil {
 			*reasons = append(*reasons, rung+": "+optsErr.Error())
@@ -480,9 +521,12 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 	// initialized. A nil result preserves the legacy behavior (session created
 	// with nil *SessionOptions).
 	//
-	// For "auto" this walks autoAttemptLadder: each failed rung's reason is
+	// For "auto" this walks the per-OS hardware ladder (providerLadder):
+	// each failed rung's reason is
 	// kept for the fallback WARN, and the first rung whose options build
-	// becomes the winner.
+	// becomes the winner. A ladder with no rungs at all (js, plan9)
+	// skips straight to the terminal CPU fallback — loudly, with a reason
+	// naming the platform instead of a list of failed attempts.
 	buildOpts := func(provider string) (*ort.SessionOptions, error) {
 		var (
 			opts *ort.SessionOptions
@@ -496,10 +540,14 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 	var sessOpts *ort.SessionOptions
 	// reasons accumulates every failed "auto" ladder attempt — options-stage
 	// and session-stage alike — for the terminal fallback WARN. ladderIdx is
-	// the index in autoAttemptLadder of the rung whose options won; -1 means
+	// the index in the ladder of the rung whose options won; -1 means
 	// the options stage already degraded to the CPU.
 	var reasons []string
 	ladderIdx := -1
+	// ladder is the per-OS hardware rung list an "auto" request walks (and,
+	// after construction, the rung list the lazy session-creation fallback
+	// resumes from); nil and unused for explicit providers.
+	var ladder []string
 	if effective != ExecutionProviderAuto {
 		sessOpts, err = buildOpts(effective)
 		if err != nil {
@@ -507,7 +555,12 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 			return nil, fmt.Errorf("building ONNX session options: %w", err)
 		}
 	} else {
-		for i, candidate := range autoAttemptLadder {
+		ladder = providerLadder(runtime.GOOS)
+		if len(ladder) == 0 {
+			reasons = append(reasons,
+				"no hardware execution providers are supported on "+runtime.GOOS)
+		}
+		for i, candidate := range ladder {
 			var attemptErr error
 			sessOpts, attemptErr = buildOpts(candidate)
 			if attemptErr == nil {
@@ -649,7 +702,7 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 				logger.Warn(msg, "provider", provider, "error", cause, "deviceID", cfg.DeviceID)
 			}
 			var advanced bool
-			sess, advanced, _ = advanceAutoLadderSession(ladderIdx+1, buildOpts, installOpts, attemptSess, warn, &reasons)
+			sess, advanced, _ = advanceAutoLadderSession(ladderIdx+1, ladder, buildOpts, installOpts, attemptSess, warn, &reasons)
 			if !advanced {
 				// Every hardware rung failed at the session stage too:
 				// degrade to the CPU loudly, with each failed attempt's
@@ -708,6 +761,7 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 		bucketSessions:     make(map[sessionKey]*onnxSession, 4),
 		sessOpts:           sessOpts,
 		executionProvider:  effective,
+		autoLadder:         ladder,
 		deviceID:           cfg.DeviceID,
 		intraOpThreads:     cfg.IntraOpThreads,
 		disableCPUMemArena: cfg.DisableCPUMemArena,
@@ -726,8 +780,9 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 }
 
 // ExecutionProvider reports the execution provider the embedder actually runs
-// on: ExecutionProviderCPU ("cpu"), ExecutionProviderCUDA ("cuda") or
-// ExecutionProviderOpenVINO ("openvino"). The "auto" request is resolved
+// on: ExecutionProviderCPU ("cpu"), ExecutionProviderCUDA ("cuda"),
+// ExecutionProviderOpenVINO ("openvino") or ExecutionProviderCoreML
+// ("coreml"). The "auto" request is resolved
 // inside NewEmbedder, so this never returns "auto"; comparing the return value
 // against the requested one is how callers detect a silent hardware->CPU
 // slide — including the zero-value embedder, which reports
@@ -1094,7 +1149,7 @@ func (e *Embedder) newSessionWithFallback(batchSize, seqLen int) (*onnxSession, 
 	warn := func(msg, provider, cause string) {
 		e.logger.Warn(msg, "provider", provider, "error", cause, "deviceID", e.deviceID)
 	}
-	s, ok, lastErr := advanceAutoLadderSession(ladderIndex(hardwareProvider)+1, buildOpts, install,
+	s, ok, lastErr := advanceAutoLadderSession(ladderIndex(e.autoLadder, hardwareProvider)+1, e.autoLadder, buildOpts, install,
 		func() (*onnxSession, error) { return e.newSession(batchSize, seqLen) }, warn, &reasons)
 	if ok {
 		return s, nil
@@ -1119,7 +1174,7 @@ func (e *Embedder) newSessionWithFallback(batchSize, seqLen int) (*onnxSession, 
 
 // canDegradeToCPU reports whether the embedder can safely retry session creation
 // on the CPU provider: the request was an "auto" one now running on a hardware
-// provider (CUDA or OpenVINO), and no hardware-backed session is live yet. The
+// provider (CUDA, OpenVINO or CoreML), and no hardware-backed session is live yet. The
 // session-stage degradation walks the remaining provider ladder first, and
 // every rung rebuilds the session options — replacing options a live session
 // was built from (and that degradeToCPU would destroy under it) is only safe

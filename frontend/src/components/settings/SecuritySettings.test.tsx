@@ -692,8 +692,8 @@ describe('SecuritySettings settings search', () => {
   // The modal's provider flags: the silent-mode-policies unit is gated on
   // autonomyModeSilent, mirroring the card's own render guard, so each
   // test's flags follow its mocked autonomy mode.
-  const STANDARD_FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
-  const SILENT_FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+  const STANDARD_FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
+  const SILENT_FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
 
   /** Render the tab inside the settings search provider, as the modal does. */
   const renderInSearch = (query: string, flags: SettingsSearchFlags = STANDARD_FLAGS) =>

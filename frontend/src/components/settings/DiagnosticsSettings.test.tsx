@@ -7,10 +7,11 @@
 // one render window, and the committed disabled state for a later click),
 // surfaces the written path on success, reports a rejection through the
 // app-wide runtime_error toast instead of a silent no-op (the stalled-pill
-// "Collect diagnostics" precedent), and names the SIGUSR1 fallback only on a
-// LOCAL macOS/Linux host (the signal handler lives in the desktop host
-// process; over the web transport the client platform says nothing about the
-// host, so the sentence is withheld).
+// "Collect diagnostics" precedent), and names the hang recipe per HOST: the
+// SIGUSR1 sentence on a local macOS/Linux client, the --dump-diagnostics CLI
+// command on a local Windows client, neither over the web transport (the
+// signal handler and the named-event listener live in the desktop host
+// process; over the web the client platform says nothing about the host).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
@@ -186,22 +187,26 @@ describe('diagnosticsHintText platform gating', () => {
     expect(diagnosticsHintText()).toContain('kill -USR1')
   })
 
-  it('omits the SIGUSR1 fallback on Windows (the RPC is the only writer)', () => {
+  it('names the --dump-diagnostics CLI command on Windows (where the named-event channel exists)', () => {
     setPlatform('Win32')
+    expect(diagnosticsHintText()).toContain('--dump-diagnostics')
+    expect(diagnosticsHintText()).toContain('c0wrk-desktop')
+    // The signal recipe is the OTHER hosts' channel and never shows here.
     expect(diagnosticsHintText()).not.toContain('SIGUSR1')
     expect(diagnosticsHintText()).not.toContain('kill -USR1')
     expect(diagnosticsHintText()).toContain('attach it to a bug report')
   })
 
-  it('withholds the SIGUSR1 fallback over the web transport (the client OS is not the host)', () => {
-    // A macOS/Linux CLIENT may be driving a Windows host, and a Windows client
-    // a macOS/Linux host: navigator.platform describes the browser, never the
-    // process that owns the signal handler.
+  it('withholds both recipes over the web transport (the client OS is not the host)', () => {
+    // A macOS/Linux CLIENT may be driving a Windows host and vice versa:
+    // navigator.platform describes the browser, never the process that owns
+    // the signal handler or the named-event listener.
     webTransportMock.value = true
-    for (const platform of ['MacIntel', 'Linux x86_64']) {
+    for (const platform of ['MacIntel', 'Linux x86_64', 'Win32']) {
       setPlatform(platform)
       expect(diagnosticsHintText()).not.toContain('SIGUSR1')
       expect(diagnosticsHintText()).not.toContain('kill -USR1')
+      expect(diagnosticsHintText()).not.toContain('--dump-diagnostics')
       expect(diagnosticsHintText()).toContain('attach it to a bug report')
     }
   })

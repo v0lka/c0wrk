@@ -2,56 +2,73 @@ import { useCallback, useEffect, useState } from 'react'
 import { Monitor, RefreshCw, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import {
-  getWebviewGpuPolicy,
-  setWebviewGpuPolicy,
-  type WebviewGpuPolicyInfo,
-  type WebviewGpuPolicySetting,
-} from '@/api/webview'
-import { isLinuxHost } from '@/lib/platform'
-import { logger } from '@/lib/logger'
+import type { WebviewGpuPolicySetting } from '@/api/webview'
+import { useWebviewGpuStore } from '@/stores/webviewGpuStore'
 import { HighlightedText } from './search/HighlightedText'
 import { GENERAL_WEBVIEW_GPU_UNIT } from './search/settingsSearchUnits'
 
-const POLICY_OPTIONS: { value: WebviewGpuPolicySetting; label: string }[] = [
+// The full Linux alphabet: auto resolves to hardware acceleration, and the
+// WebKit policy keeps both explicit acceleration degrees.
+const FULL_POLICY_OPTIONS: { value: WebviewGpuPolicySetting; label: string }[] = [
   { value: 'auto', label: 'Auto (recommended)' },
   { value: 'always', label: 'Always' },
   { value: 'on-demand', label: 'On demand' },
   { value: 'never', label: 'Never' },
 ]
 
+// The binary Windows collapse: the WebView2 GPU switch has no WebKit
+// degrees, so the regulator carries only auto (GPU on) and never (GPU
+// compositing disabled — the operator lever for WebView2 GPU-rendering
+// failures).
+const BINARY_POLICY_OPTIONS: { value: WebviewGpuPolicySetting; label: string }[] = [
+  { value: 'auto', label: 'Auto (recommended)' },
+  { value: 'never', label: 'Never (software rendering)' },
+]
+
 /**
- * Linux-only webview GPU-acceleration setting (issue #34). Auto resolves to
- * hardware acceleration; when the DMABUF renderer fails at startup the
- * watchdog falls back to software rendering automatically and records why —
- * surfaced here with a retry action (re-choosing auto re-arms it).
+ * Webview GPU-acceleration setting (issue #34). The platform regulator is
+ * the WebKitGTK policy option on Linux and WebView2's WebviewGpuIsDisabled
+ * switch on Windows; macOS carries none and the section stays hidden (the
+ * backend RPC's `available`). Auto resolves to hardware acceleration; when
+ * the DMABUF renderer fails at startup on Linux the watchdog falls back to
+ * software rendering automatically and records why — surfaced here with a
+ * retry action (re-choosing auto re-arms it).
+ *
+ * The section reads ONLY the startup-hydrated webviewGpuStore — the single
+ * source it shares with the settings-search availability flag — and
+ * re-reads on mount so a mid-run watchdog fallback persist is visible the
+ * next time Settings opens.
  */
 export function WebviewGpuPolicySettings() {
-  const [info, setInfo] = useState<WebviewGpuPolicyInfo | null>(null)
+  const info = useWebviewGpuStore((s) => s.info)
+  const load = useWebviewGpuStore((s) => s.load)
+  const applySetting = useWebviewGpuStore((s) => s.applySetting)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    if (!isLinuxHost()) return
-    getWebviewGpuPolicy()
-      .then(setInfo)
-      .catch((err) => logger.error('Failed to load webview GPU policy:', err))
-  }, [])
+    void load()
+  }, [load])
 
-  const applySetting = useCallback(async (setting: WebviewGpuPolicySetting) => {
-    setBusy(true)
-    try {
-      const next = await setWebviewGpuPolicy(setting)
-      setInfo(next)
-    } catch (err) {
-      logger.error('Failed to set webview GPU policy:', err)
-    } finally {
-      setBusy(false)
-    }
-  }, [])
+  const apply = useCallback(
+    async (setting: WebviewGpuPolicySetting) => {
+      setBusy(true)
+      try {
+        await applySetting(setting)
+      } finally {
+        setBusy(false)
+      }
+    },
+    [applySetting],
+  )
 
-  // Platform gate: the policy feeds the WebKitGTK frontend only. The backend
-  // persists harmlessly on other platforms, but the section stays hidden.
-  if (!isLinuxHost()) return null
+  // Availability gate (the backend RPC's linux||windows union, via the
+  // store): the policy feeds the WebKitGTK frontend on Linux and the
+  // WebView2 GPU switch on Windows; the section stays hidden elsewhere
+  // (macOS carries no regulator), and unknown-before-first-read hides it
+  // too — fail-closed.
+  if (!info?.available) return null
+
+  const options = info.binary_only ? BINARY_POLICY_OPTIONS : FULL_POLICY_OPTIONS
 
   return (
     <div className="flex flex-col gap-3" data-testid="webview-gpu-policy-settings">
@@ -70,25 +87,23 @@ export function WebviewGpuPolicySettings() {
         semantic="radio"
         ariaLabel="Webview GPU acceleration"
         disabled={busy}
-        items={POLICY_OPTIONS.map((option) => ({
+        items={options.map((option) => ({
           value: option.value,
           label: option.label,
           testId: `webview-gpu-${option.value}`,
         }))}
-        value={info?.setting ?? null}
-        onValueChange={(setting) => void applySetting(setting)}
+        value={info.setting ?? null}
+        onValueChange={(setting) => void apply(setting)}
       />
-      {info && (
-        <p className="text-xs text-muted-foreground" data-testid="webview-gpu-running">
-          Rendering now: <span className="text-foreground">{info.running}</span>
-          {info.running_source === 'env' && ' (forced by C0WRK_WEBVIEW_GPU_POLICY)'}
-          {info.running_source === 'auto-fallback' && ' (automatic fallback)'}
-          {info.running_source === 'auto-unobserved' && ' (stderr capture unavailable — no failure detection this run)'}
-          {' — '}
-          {info.restart_required ? 'restart to apply the new setting.' : 'up to date.'}
-        </p>
-      )}
-      {info?.fallback && (
+      <p className="text-xs text-muted-foreground" data-testid="webview-gpu-running">
+        Rendering now: <span className="text-foreground">{info.running}</span>
+        {info.running_source === 'env' && ' (forced by C0WRK_WEBVIEW_GPU_POLICY)'}
+        {info.running_source === 'auto-fallback' && ' (automatic fallback)'}
+        {info.running_source === 'auto-unobserved' && ' (stderr capture unavailable — no failure detection this run)'}
+        {' — '}
+        {info.restart_required ? 'restart to apply the new setting.' : 'up to date.'}
+      </p>
+      {info.fallback && (
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 p-2" data-testid="webview-gpu-fallback">
           <TriangleAlert className="h-4 w-4 shrink-0 text-warning" />
           <div className="flex flex-col gap-1 text-xs">
@@ -103,7 +118,7 @@ export function WebviewGpuPolicySettings() {
               title="Retry GPU acceleration"
               className="h-6 w-fit gap-1 px-2 text-xs text-foreground"
               data-testid="webview-gpu-retry"
-              onClick={() => void applySetting('auto')}
+              onClick={() => void apply('auto')}
             >
               <RefreshCw className="h-3 w-3" />
               Retry GPU acceleration

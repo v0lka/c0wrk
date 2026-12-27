@@ -46,6 +46,10 @@ const GPUS = [
   { index: 1, name: 'NVIDIA GeForce RTX 3090' },
 ]
 
+/** The linux-shaped GPU-list payload the suite's default mock serves: two
+ *  CUDA devices and the full linux selectable-provider ladder. */
+const GPU_LIST = { devices: GPUS, supported_providers: ['auto', 'cpu', 'cuda', 'openvino'] as const }
+
 /** A config payload with only what the component reads. */
 function configPayload(over: Partial<{ execution_provider: string; device_id: number }> = {}) {
   return {
@@ -71,24 +75,16 @@ function statusWith(over: Partial<VectorIndexStatus> = {}): VectorIndexStatus {
 let container: HTMLDivElement
 let root: Root
 
-// The provider/device controls are Linux-only (`isLinuxHost()` reads
-// navigator.platform), so pin the platform for this suite: jsdom seeds
-// navigator.platform from the host running the tests, and on the Windows/macOS
-// CI runners the controls would otherwise not render at all. defineProperty
-// (per the project convention, cf. SystemNotificationSettings.test.tsx)
-// shadows the platform string deterministically wherever the suite executes;
-// the non-Linux describe below re-pins it to exercise the gated branch.
-const originalPlatform = navigator.platform
+// The provider/device controls are data-driven (the GPU-list RPC carries
+// `supported_providers`), so no navigator.platform pinning is needed: the
+// "hardware-less host" describe below drives the gated branch purely through
+// the mocked payload.
 
 beforeEach(() => {
-  Object.defineProperty(navigator, 'platform', {
-    configurable: true,
-    value: 'Linux x86_64',
-  })
   vi.clearAllMocks()
   mocks.getConfig.mockResolvedValue(configPayload())
   mocks.updateVectorIndexSettings.mockResolvedValue(undefined)
-  mocks.listVectorIndexGPUs.mockResolvedValue(GPUS)
+  mocks.listVectorIndexGPUs.mockResolvedValue(GPU_LIST)
   useVectorIndexStore.getState().reset()
   container = document.createElement('div')
   document.body.replaceChildren(container)
@@ -98,10 +94,6 @@ beforeEach(() => {
 afterEach(() => {
   act(() => {
     root.unmount()
-  })
-  Object.defineProperty(navigator, 'platform', {
-    configurable: true,
-    value: originalPlatform,
   })
 })
 
@@ -174,6 +166,25 @@ describe('VectorIndexSettings — render', () => {
     expect(provider!.textContent).toContain('Auto')
   })
 
+  it('keeps the loading gate closed until the config hydrate settles (hardware host)', async () => {
+    // The list RPC resolves to a hardware ladder, but the config hydrate is
+    // still in flight: the gate must stay closed — no default-valued
+    // controls, no muted "no hardware provider" note, no restart hint off
+    // DEFAULT_CONFIG — until the saved pair arrives. Closing on the list RPC
+    // alone is the regression this pins (the section would flash defaults
+    // and honestly lie "no hardware provider" while the list-RPC payload is
+    // already a hardware ladder).
+    mocks.getConfig.mockImplementation(() => new Promise(() => {}))
+    await render()
+    await flush()
+
+    expect(mocks.getConfig).toHaveBeenCalled()
+    expect(text()).toContain('Loading vector index settings')
+    expect(findTrigger('Embedder execution provider')).toBeUndefined()
+    expect(container.querySelector('[data-testid="vector-controls-unavailable"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-restart-hint"]')).toBeNull()
+  })
+
   it('renders the GPU dropdown with driver-reported names once the probe settles', async () => {
     await render()
     await flush()
@@ -196,10 +207,13 @@ describe('VectorIndexSettings — render', () => {
     // and the picker must label the provider scope — under openvino the
     // index is always 0, so an untagged "0 — Intel…" would read as the
     // same device as "0 — NVIDIA…" on hybrid machines.
-    mocks.listVectorIndexGPUs.mockResolvedValue([
-      { index: 0, name: 'NVIDIA GeForce RTX 5060 Ti', provider: 'cuda' },
-      { index: 0, name: 'Intel(R) Graphics (ARL)', provider: 'openvino' },
-    ])
+    mocks.listVectorIndexGPUs.mockResolvedValue({
+      devices: [
+        { index: 0, name: 'NVIDIA GeForce RTX 5060 Ti', provider: 'cuda' },
+        { index: 0, name: 'Intel(R) Graphics (ARL)', provider: 'openvino' },
+      ],
+      supported_providers: GPU_LIST.supported_providers,
+    })
     await render()
     await flush()
 
@@ -213,7 +227,7 @@ describe('VectorIndexSettings — render', () => {
   })
 
   it('falls back to a numeric input when the driver reports no GPUs', async () => {
-    mocks.listVectorIndexGPUs.mockResolvedValue([])
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: GPU_LIST.supported_providers })
     await render()
     await flush()
 
@@ -226,11 +240,19 @@ describe('VectorIndexSettings — render', () => {
   })
 
   it('shows a probe-failure warning next to the numeric fallback', async () => {
+    // The degradation is data-derived: the failing probe keeps the controls
+    // configurable only through the hardware rung the RUNNING embedder
+    // reports (status.execution_provider) — here cuda, so the numeric
+    // fallback input exists. A host with no hardware rung on file renders
+    // muted instead (see the degradation describe below).
+    useVectorIndexStore.setState({
+      status: statusWith({ requested_execution_provider: 'auto', execution_provider: 'cuda' }),
+    })
     mocks.listVectorIndexGPUs.mockRejectedValue(new Error('driver down'))
     await render()
     await flush()
 
-    expect(text()).toContain('GPU probe failed — enter the device index manually.')
+    expect(text()).toContain('GPU probe failed — hardware was detected, but the driver probe could not enumerate any GPU.')
     expect(
       container.querySelector<HTMLInputElement>('input[aria-label="Embedder GPU device"]'),
     ).not.toBeNull()
@@ -279,7 +301,7 @@ describe('VectorIndexSettings — save flow', () => {
   })
 
   it('typing a valid numeric device id persists it', async () => {
-    mocks.listVectorIndexGPUs.mockResolvedValue([])
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: GPU_LIST.supported_providers })
     await render()
     await flush()
 
@@ -293,7 +315,7 @@ describe('VectorIndexSettings — save flow', () => {
   })
 
   it('rejects invalid device input without saving', async () => {
-    mocks.listVectorIndexGPUs.mockResolvedValue([])
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: GPU_LIST.supported_providers })
     await render()
     await flush()
 
@@ -314,7 +336,7 @@ describe('VectorIndexSettings — save flow', () => {
   // that is ALREADY persisted must clear the "invalid device id" alert — the
   // equality early-return used to leave the stale error on screen.
   it('clears the invalid-device alert when the persisted value is re-entered', async () => {
-    mocks.listVectorIndexGPUs.mockResolvedValue([])
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: GPU_LIST.supported_providers })
     await render()
     await flush()
 
@@ -427,11 +449,13 @@ describe('VectorIndexSettings — laconic descriptions with hover hints', () => 
 
     // Two driver-reported GPUs → the named-dropdown state: the note is one
     // sentence, and the ONNX-device-id semantics moved behind the affordance.
+    // Vendor-neutral: the DirectML source enumerates any DX12 adapter (AMD
+    // included), so the note names no vendors.
     const note = [...container.querySelectorAll('p')].find((p) =>
-      p.textContent?.includes('Driver-reported NVIDIA and Intel GPUs'),
+      p.textContent?.includes('Driver-reported GPUs'),
     )
     expect(note).toBeDefined()
-    expect(note!.textContent).toBe('Driver-reported NVIDIA and Intel GPUs')
+    expect(note!.textContent).toBe('Driver-reported GPUs')
     expect(note!.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
     expect(text()).not.toContain('scoped to the execution provider')
   })
@@ -614,6 +638,86 @@ describe('VectorIndexSettings — diagnostics', () => {
     expect(container.querySelector('[data-testid="vector-ov-device-badge"]')).toBeNull()
   })
 
+  it('renders the fallback reason on a CoreML→CPU fallback (the macOS twin)', async () => {
+    useVectorIndexStore.setState({
+      status: statusWith({
+        requested_execution_provider: 'coreml',
+        execution_provider: 'cpu',
+        provider_fallback_reason: 'CoreML execution provider could not come up',
+      }),
+    })
+    await render()
+    await flush()
+
+    const provider = container.querySelector('[data-testid="vector-diagnostics-provider"]')
+    expect(provider).not.toBeNull()
+    // "CoreML", not the raw wire string — the provider label is mapped.
+    expect(provider!.textContent).toContain('CoreML')
+    expect(provider!.textContent).toContain('CPU')
+
+    // An explicit coreml→CPU fallback is a warning outcome with the reason
+    // callout, mirroring the CUDA/OpenVINO twins — never a green "honored".
+    const reason = container.querySelector('[data-testid="vector-fallback-reason"]')
+    expect(reason).not.toBeNull()
+    expect(reason!.textContent).toContain('CoreML execution provider could not come up')
+    expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-cuda-verified-badge"]')).toBeNull()
+  })
+
+  it('renders the DirectML display label for a DirectML embedder (not the raw wire token)', async () => {
+    useVectorIndexStore.setState({
+      status: statusWith({
+        requested_execution_provider: 'directml',
+        execution_provider: 'directml',
+      }),
+    })
+    await render()
+    await flush()
+
+    const provider = container.querySelector('[data-testid="vector-diagnostics-provider"]')
+    expect(provider).not.toBeNull()
+    // "DirectML", not the raw lowercase wire string — the provider label is
+    // mapped like every other provider's.
+    expect(provider!.textContent).toContain('DirectML')
+    expect(provider!.textContent).not.toContain('directml')
+    // A honored non-CPU effective provider: no fallback callout, no auto→cpu
+    // note, no CUDA badge.
+    expect(container.querySelector('[data-testid="vector-fallback-reason"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-cuda-verified-badge"]')).toBeNull()
+  })
+
+  it('treats an explicit CPU request carried through verbatim (cpu→cpu) as honored — no warning', async () => {
+    // backend/vector_launcher.go carries "execution_provider: cpu" verbatim
+    // for an explicit CPU request (only the empty value folds to auto), so
+    // the cpu→cpu pair is a first-class honored outcome — never a fallback.
+    useVectorIndexStore.setState({
+      status: statusWith({
+        requested_execution_provider: 'cpu',
+        execution_provider: 'cpu',
+      }),
+    })
+    await render()
+    await flush()
+
+    const provider = container.querySelector('[data-testid="vector-diagnostics-provider"]')
+    expect(provider).not.toBeNull()
+    expect(provider!.textContent).toContain('CPU')
+    expect(provider!.textContent).toContain('→')
+
+    // The pair classifies honored: the effective-provider text is the
+    // success color, and none of the fallback/failure UI renders — not the
+    // "Fell back to CPU: unknown reason" callout, not either auto→cpu note.
+    expect(provider!.lastElementChild!.className).toContain('text-success')
+    expect(provider!.lastElementChild!.className).not.toContain('text-warning')
+    expect(provider!.lastElementChild!.className).not.toContain('text-info')
+    expect(container.querySelector('[data-testid="vector-fallback-reason"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-runtime-slide-note"]')).toBeNull()
+    expect(text()).not.toContain('Fell back')
+    expect(text()).not.toContain('unknown reason')
+  })
+
   it('treats Auto resolving to OpenVINO as a success — no fallback UI', async () => {
     useVectorIndexStore.setState({
       status: statusWith({
@@ -628,6 +732,27 @@ describe('VectorIndexSettings — diagnostics', () => {
     expect(provider).not.toBeNull()
     expect(provider!.textContent).toContain('Auto')
     expect(provider!.textContent).toContain('OpenVINO')
+
+    expect(container.querySelector('[data-testid="vector-fallback-reason"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()
+    expect(text()).not.toContain('Fell back')
+    expect(text()).not.toContain('unknown reason')
+  })
+
+  it('treats Auto resolving to CoreML as a success — no fallback UI', async () => {
+    useVectorIndexStore.setState({
+      status: statusWith({
+        requested_execution_provider: 'auto',
+        execution_provider: 'coreml',
+      }),
+    })
+    await render()
+    await flush()
+
+    const provider = container.querySelector('[data-testid="vector-diagnostics-provider"]')
+    expect(provider).not.toBeNull()
+    expect(provider!.textContent).toContain('Auto')
+    expect(provider!.textContent).toContain('CoreML')
 
     expect(container.querySelector('[data-testid="vector-fallback-reason"]')).toBeNull()
     expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()
@@ -746,16 +871,13 @@ describe('VectorIndexSettings — diagnostics', () => {
   })
 })
 
-describe('VectorIndexSettings — non-Linux host (controls gated off)', () => {
-  // Windows/macOS hosts have no CUDA build to configure (the GPU flavor is
-  // linux/amd64 only, ADR-046; win/mac acceleration is a separate future
-  // implementation), so the section must render controls-free: no provider
-  // Combobox, no device picker, no restart hint — and issue NO RPCs at all.
+describe('VectorIndexSettings — hardware-less host (controls gated off by supported_providers)', () => {
+  // A host whose provider ladder carries no hardware rung (Windows, until
+  // DirectML ships) must render controls-free: no provider Combobox, no
+  // device picker, no restart hint — and no config RPC, since nothing is
+  // editable there. The gate is the payload, not the host platform.
   beforeEach(() => {
-    Object.defineProperty(navigator, 'platform', {
-      configurable: true,
-      value: 'Win32',
-    })
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: ['auto', 'cpu'] })
   })
 
   it('hides the provider combobox, device picker, and restart hint; shows diagnostics', async () => {
@@ -777,7 +899,7 @@ describe('VectorIndexSettings — non-Linux host (controls gated off)', () => {
       container.querySelector<HTMLInputElement>('input[aria-label="Embedder GPU device"]'),
     ).toBeNull()
 
-    // The muted Linux-only note is present.
+    // The muted note is present.
     expect(container.querySelector('[data-testid="vector-controls-unavailable"]')).not.toBeNull()
 
     // Cross-platform diagnostics still render (status diverges from the
@@ -787,24 +909,237 @@ describe('VectorIndexSettings — non-Linux host (controls gated off)', () => {
     expect(container.querySelector('[data-testid="vector-restart-hint"]')).toBeNull()
   })
 
-  it('issues no RPCs: neither mount-time load/probe nor any save', async () => {
+  it('issues the list RPC (the data source) but neither config load nor any save', async () => {
     await render()
     await flush()
     await waitForSave()
 
+    expect(mocks.listVectorIndexGPUs).toHaveBeenCalledTimes(1)
     expect(mocks.getConfig).not.toHaveBeenCalled()
-    expect(mocks.listVectorIndexGPUs).not.toHaveBeenCalled()
     expect(mocks.updateVectorIndexSettings).not.toHaveBeenCalled()
   })
 
   it('renders without ever showing the loading state', async () => {
-    // getConfig would never resolve if it were called; rendering settles
-    // immediately past the loading gate even so.
+    // The list RPC resolves; getConfig would never resolve if it were
+    // called — rendering settles immediately past the loading gate even so.
     mocks.getConfig.mockImplementation(() => new Promise(() => {}))
     await render()
     await flush()
 
     expect(text()).not.toContain('Loading vector index settings')
-    expect(text()).toContain('available on Linux hosts only')
+    expect(text()).toContain('no hardware provider for this OS')
+  })
+})
+
+describe('VectorIndexSettings — coreml host (data-driven macOS controls)', () => {
+  // The darwin-shaped payload: the CoreML device entry and the CoreML rung
+  // in supported_providers. Nothing pins the platform — a macOS host renders
+  // these controls from data alone, on any CI runner.
+  const COREML_LIST = {
+    devices: [{ index: 0, name: 'Mac16,12', provider: 'coreml' }],
+    supported_providers: ['auto', 'cpu', 'coreml'] as const,
+  }
+
+  beforeEach(() => {
+    mocks.listVectorIndexGPUs.mockResolvedValue(COREML_LIST)
+  })
+
+  it('renders the provider combobox with exactly the supported options', async () => {
+    await render()
+    await flush()
+
+    expect(findTrigger('Embedder execution provider')).toBeDefined()
+    await openMenu('Embedder execution provider')
+    const items = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+      (o) => o.textContent?.trim(),
+    )
+    expect(items).toEqual(['Auto (hardware ladder → CPU)', 'CPU', 'CoreML (Apple Silicon)'])
+    // No CUDA/OpenVINO options on a host whose ladder does not carry them.
+    expect(items.some((t) => t?.includes('CUDA'))).toBe(false)
+    expect(items.some((t) => t?.includes('OpenVINO'))).toBe(false)
+  })
+
+  it('pins the device control at 0 with the CoreML note and shows the coreml device entry', async () => {
+    // A saved coreml config hydrates the pinned state; under other providers
+    // the control is not pinned (the pin follows the saved provider).
+    mocks.getConfig.mockResolvedValue(configPayload({ execution_provider: 'coreml' }))
+    await render()
+    await flush()
+
+    // The driver-listed device arrives (dropdown shape), tagged COREML.
+    expect(findTrigger('Embedder GPU device')).toBeDefined()
+    expect(text()).toContain('0 — Mac16,12 (COREML)')
+    expect(text()).toContain('CoreML always runs on device 0')
+    // The pinned control is disabled (pinnedReason set).
+    const trigger = findTrigger('Embedder GPU device')!
+    expect(trigger.hasAttribute('disabled')).toBe(true)
+  })
+
+  it('normalizes the device id to 0 when switching the provider to CoreML', async () => {
+    mocks.getConfig.mockResolvedValue(configPayload({ execution_provider: 'cuda', device_id: 2 }))
+    await render()
+    await flush()
+
+    await pickOption('Embedder execution provider', 'CoreML (Apple Silicon)')
+    await waitForSave()
+
+    expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
+      execution_provider: 'coreml',
+      device_id: 0,
+    })
+  })
+})
+
+describe('VectorIndexSettings — directml host (data-driven windows controls)', () => {
+  // The windows-shaped payload: the DML device entries and the DirectML rung
+  // in supported_providers. Nothing pins the platform — a windows host
+  // renders these controls from data alone, on any CI runner.
+  const DIRECTML_LIST = {
+    devices: [
+      { index: 0, name: 'NVIDIA GeForce RTX 4070', provider: 'directml' },
+      { index: 1, name: 'AMD Radeon RX 7900 XT', provider: 'directml' },
+    ],
+    supported_providers: ['auto', 'cpu', 'directml'] as const,
+  }
+
+  beforeEach(() => {
+    mocks.listVectorIndexGPUs.mockResolvedValue(DIRECTML_LIST)
+  })
+
+  it('renders the provider combobox with exactly the supported options', async () => {
+    await render()
+    await flush()
+
+    expect(findTrigger('Embedder execution provider')).toBeDefined()
+    await openMenu('Embedder execution provider')
+    const items = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+      (o) => o.textContent?.trim(),
+    )
+    expect(items).toEqual(['Auto (hardware ladder → CPU)', 'CPU', 'DirectML (any GPU)'])
+    // No CUDA/OpenVINO/CoreML options on a host whose ladder does not carry
+    // them.
+    expect(items.some((t) => t?.includes('CUDA'))).toBe(false)
+    expect(items.some((t) => t?.includes('OpenVINO'))).toBe(false)
+    expect(items.some((t) => t?.includes('CoreML'))).toBe(false)
+  })
+
+  it('does not pin the device control — DirectML takes a real DXGI ordinal', async () => {
+    mocks.getConfig.mockResolvedValue(configPayload({ execution_provider: 'directml', device_id: 1 }))
+    await render()
+    await flush()
+
+    // The device picker renders the named dropdown in enabled state (no pin
+    // note), and the saved non-zero ordinal survives the hydrate.
+    const device = findTrigger('Embedder GPU device')
+    expect(device).toBeDefined()
+    expect(device!.disabled).toBe(false)
+    expect(text()).toContain('1 — AMD Radeon RX 7900 XT (DIRECTML)')
+    expect(text()).not.toContain('always runs on device 0')
+  })
+
+  it('keeps the saved device id when switching the provider to DirectML', async () => {
+    // Unlike OpenVINO/CoreML, DirectML device selection is real: a saved
+    // non-zero ordinal must NOT be normalized to 0 on the switch.
+    mocks.getConfig.mockResolvedValue(configPayload({ execution_provider: 'cuda', device_id: 1 }))
+    await render()
+    await flush()
+
+    await pickOption('Embedder execution provider', 'DirectML (any GPU)')
+    await waitForSave()
+
+    expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
+      execution_provider: 'directml',
+      device_id: 1,
+    })
+  })
+
+  it('persists a typed DXGI ordinal under DirectML', async () => {
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: DIRECTML_LIST.supported_providers })
+    mocks.getConfig.mockResolvedValue(configPayload({ execution_provider: 'directml' }))
+    await render()
+    await flush()
+
+    await typeDevice('2')
+    await waitForSave()
+
+    expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
+      execution_provider: 'directml',
+      device_id: 2,
+    })
+  })
+})
+
+describe('VectorIndexSettings — probe-failure degradation (hardware rung derived from status, not host)', () => {
+  // The GPU-list RPC rejects only when a probe tool was present but failed
+  // ("hardware present, probe failed"). The degraded provider set used to be
+  // a hardcoded Linux-shape ladder; now the hardware rung comes from the
+  // running embedder's effective provider (the status payload) — backend
+  // data, never a host sniff — so a windows host with a running DirectML
+  // embedder degrades to directml, a CPU-only host stays muted.
+  beforeEach(() => {
+    mocks.listVectorIndexGPUs.mockRejectedValue(new Error('driver down'))
+  })
+
+  it('degrades to the running embedder\'s hardware rung (directml on a windows-shaped status)', async () => {
+    useVectorIndexStore.setState({
+      status: statusWith({ requested_execution_provider: 'auto', execution_provider: 'directml' }),
+    })
+    await render()
+    await flush()
+
+    // The controls exist and offer exactly the degraded rung.
+    expect(findTrigger('Embedder execution provider')).toBeDefined()
+    await openMenu('Embedder execution provider')
+    const items = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+      (o) => o.textContent?.trim(),
+    )
+    expect(items).toEqual(['Auto (hardware ladder → CPU)', 'CPU', 'DirectML (any GPU)'])
+    expect(text()).toContain('GPU probe failed — hardware was detected, but the driver probe could not enumerate any GPU.')
+    // The probe failed, so no devices: the numeric fallback input.
+    expect(
+      container.querySelector<HTMLInputElement>('input[aria-label="Embedder GPU device"]'),
+    ).not.toBeNull()
+    expect(findTrigger('Embedder GPU device')).toBeUndefined()
+  })
+
+  it('degrades to the running embedder\'s hardware rung (cuda shape)', async () => {
+    useVectorIndexStore.setState({
+      status: statusWith({ requested_execution_provider: 'auto', execution_provider: 'cuda' }),
+    })
+    await render()
+    await flush()
+
+    await openMenu('Embedder execution provider')
+    const items = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+      (o) => o.textContent?.trim(),
+    )
+    expect(items).toEqual(['Auto (hardware ladder → CPU)', 'CPU', 'CUDA (NVIDIA GPU)'])
+  })
+
+  it('keeps the controls muted when the running embedder reports CPU only', async () => {
+    useVectorIndexStore.setState({
+      status: statusWith({ requested_execution_provider: 'auto', execution_provider: 'cpu' }),
+    })
+    await render()
+    await flush()
+
+    // No hardware rung is known: the muted note replaces the controls, no
+    // config RPC ever fires — and the probe failure is NOT lost: the device
+    // picker (the configurable shape's probeError surface) does not mount
+    // here, so the section-level warning paragraph renders the error next to
+    // the diagnostics instead, and the muted note rewords itself — "no
+    // hardware provider for this OS" would be false with hardware present
+    // but the probe broken.
+    expect(container.querySelector('[data-testid="vector-controls-unavailable"]')).not.toBeNull()
+    expect(text()).not.toContain('no hardware provider for this OS')
+    expect(container.querySelector('[data-testid="vector-probe-error"]')).not.toBeNull()
+    expect(text()).toContain('GPU probe failed — hardware was detected, but the driver probe could not enumerate any GPU.')
+    expect(findTrigger('Embedder execution provider')).toBeUndefined()
+    expect(
+      container.querySelector<HTMLInputElement>('input[aria-label="Embedder GPU device"]'),
+    ).toBeNull()
+    await waitForSave()
+    expect(mocks.getConfig).not.toHaveBeenCalled()
+    expect(mocks.updateVectorIndexSettings).not.toHaveBeenCalled()
   })
 })

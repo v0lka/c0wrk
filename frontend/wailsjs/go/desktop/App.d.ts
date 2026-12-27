@@ -339,7 +339,7 @@ export function ListSkills():Promise<Array<backend.SkillDescriptorDTO>>;
 
 export function ListThemes():Promise<Array<backend.ThemeDTO>>;
 
-export function ListVectorIndexGPUs():Promise<Array<backend.GPUDeviceResponse>>;
+export function ListVectorIndexGPUs():Promise<backend.VectorGPUListResponse>;
 
 export function Merge(arg1:string):Promise<void>;
 

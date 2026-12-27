@@ -156,7 +156,8 @@ describe('getSystemFonts', () => {
   })
 
   it('maps empty wire values to null families without logging', async () => {
-    // Nothing detected (KDE, Windows, macOS) is a normal outcome — no logs.
+    // Nothing detected (e.g. a non-GNOME Linux desktop or a failed reader)
+    // is a normal outcome — no logs.
     installAppBinding({
       GetSystemFonts: async () => ({ ui_family: '', mono_family: '' }),
     })
@@ -223,7 +224,7 @@ describe('listFontFamilies', () => {
   })
 
   it('passes the monospace flag through to the binding verbatim', async () => {
-    // The backend owns the fc-list `:mono` narrowing; the wrapper only
+    // The backend owns the fixed-pitch narrowing (per OS); the wrapper only
     // forwards the flag and validates the shape of whatever returns.
     const impl = vi.fn(async (monospace: boolean) => ({
       available: true,
@@ -237,7 +238,8 @@ describe('listFontFamilies', () => {
   })
 
   it('maps available=false to an empty list without logging', async () => {
-    // No fontconfig (Windows, macOS) is a normal outcome — not an error.
+    // An unavailable reader (the platform's enumeration mechanism failed) is
+    // a normal outcome — not an error.
     installAppBinding({
       ListFontFamilies: async () => ({ available: false, families: [] }),
     })

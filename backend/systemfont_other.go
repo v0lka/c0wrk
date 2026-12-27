@@ -1,16 +1,17 @@
-//go:build !linux
+//go:build !linux && !darwin && !windows
 
 package backend
 
 import "errors"
 
-// errSystemFontUnavailable is the non-Linux answer from readSystemFonts:
-// desktop-system-font detection is GNOME/gsettings-only in c0wrk; the RPC
-// surfaces the zero response and the frontend hides the settings there.
-var errSystemFontUnavailable = errors.New("system font detection is only supported on Linux (GNOME/gsettings)")
+// errSystemFontUnavailable is the platform answer from readSystemFonts where
+// no dedicated reader exists (any platform beyond linux/darwin/windows): the
+// RPC surfaces the zero response and the frontend offers no system detection
+// there.
+var errSystemFontUnavailable = errors.New("system font detection is unsupported on this platform")
 
-// readSystemFonts is the non-Linux stub backing GetSystemFonts; see
-// systemfont_linux.go for the real implementation.
+// readSystemFonts is the fallback stub; see systemfont_linux.go,
+// systemfont_darwin.go and systemfont_windows.go for the real readers.
 func readSystemFonts() (systemFontPair, error) {
 	return systemFontPair{}, errSystemFontUnavailable
 }

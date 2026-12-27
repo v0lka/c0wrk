@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -339,27 +340,41 @@ func countSteps(tasks []TaskSnapshot) int {
 	return n
 }
 
-// platformForbiddenNameChars holds the filename characters this platform
-// cannot write (Windows forbids colons and backslashes in names; POSIX
-// filesystems accept both). Such names are not zip-slip — they stay
+// platformForbiddenNameChars holds the printable filename characters this
+// platform cannot write (Windows forbids the full Win32 reserved set
+// `<>:"|?*\`; POSIX filesystems accept all of them). The C0 control bytes
+// 0x00–0x1F are Win32-forbidden as well but live outside this string as
+// their own range check — see isControlNameRune — so the set stays
+// printable and reviewable. Such names are not zip-slip — they stay
 // contained on every platform — so they are the warning class, not the
-// refusal class: an entry carrying one is skipped at restore with a warning
+// refusal class: an entry carrying one warns at open ("will be renamed on
+// import") and restores under its sanitized name with a rename report
 // instead of poisoning the whole archive (an archive exported on POSIX may
 // legitimately carry a file named report_10:30.md). A variable only so the
 // platform-class tests can exercise the Windows rule on any OS; production
 // never writes it.
 var platformForbiddenNameChars = func() string {
 	if runtime.GOOS == "windows" {
-		return `\:`
+		return `<>:"|?*\`
 	}
 	return ""
 }()
 
 // windowsNameRules reports whether this build runs on Windows, where the
-// DOS device names cannot be written as files. A variable like
+// DOS device names cannot be written as files and the C0 control bytes
+// cannot appear in names (both entryNamePlatformLegal checks sit behind
+// this gate — POSIX writes both). A variable like
 // platformForbiddenNameChars so the platform-class tests exercise the rule
 // deterministically on any OS; production never writes it.
 var windowsNameRules = runtime.GOOS == "windows"
+
+// isControlNameRune reports whether r is a C0 control byte (0x00–0x1F) —
+// Win32 forbids the whole range in filename components while POSIX accepts
+// it, so the check belongs to the Windows name rules and stays out of the
+// printable platformForbiddenNameChars set. NUL is already the refusal
+// class in validateEntryName, but the range check stays total; DEL (0x7F)
+// is outside the range and remains writable.
+func isControlNameRune(r rune) bool { return r < 0x20 }
 
 // windowsReservedDeviceNames are the DOS device names a Windows filesystem
 // cannot write as a file's last path component — os.OpenFile("workspace/NUL")
@@ -379,7 +394,8 @@ var windowsReservedDeviceNames = map[string]struct{}{
 }
 
 // entryNamePlatformLegal reports whether name only uses characters this
-// platform can put in a filename and carries no device name this platform
+// platform can put in a filename (on Windows: none of the forbidden
+// printables, no C0 control byte) and carries no device name this platform
 // cannot write as a file.
 func entryNamePlatformLegal(name string) bool {
 	if strings.ContainsAny(name, platformForbiddenNameChars) {
@@ -387,6 +403,9 @@ func entryNamePlatformLegal(name string) bool {
 	}
 	if !windowsNameRules {
 		return true
+	}
+	if strings.IndexFunc(name, isControlNameRune) >= 0 {
+		return false
 	}
 	last := name
 	if i := strings.LastIndexByte(name, '/'); i >= 0 {
@@ -400,10 +419,114 @@ func entryNamePlatformLegal(name string) bool {
 	return !reserved
 }
 
+// sanitizeWindowsEntryName rewrites rel — one mirrored-subtree entry's
+// slash-relative path — into a path the current platform can write, rule by
+// rule and component by component:
+//
+//   - every platformForbiddenNameChars character — on Windows the printable
+//     Win32 reserved set `<>:"|?*\` — and every C0 control byte (0x00–0x1F)
+//     becomes '_', all under the one "forbidden filename characters"
+//     reason (`report_10:30.md` → `report_10_30.md`, `what?.md` →
+//     `what_.md`, `report\x01.md` → `report_.md` under the Windows rule
+//     set);
+//   - trailing dots and spaces are truncated (`foo. ` → `foo`) — Win32
+//     silently strips them on create, so keeping them would write the file
+//     under a name the archive no longer reports;
+//   - a component whose stem (before its first dot) is a
+//     windowsReservedDeviceNames name, case-insensitively, gets the '_'
+//     prefix (`NUL.txt` → `_NUL.txt`, `con.tar.gz` → `_con.tar.gz`) — an
+//     unprefixed name would open the device instead of creating the file;
+//   - a component that is empty after the trailing truncation (dots and
+//     spaces only, but not exactly "." or ".." — validateEntryName refuses
+//     those before this runs) has no name left to save: the whole rel is
+//     unsalvageable and returns ("", reason), keeping the warn-and-skip
+//     path for that entry alone.
+//
+// Truncation runs before the device-name check so a component like `CON `
+// or `CON.` cannot dodge the check by shedding its trailing character into
+// a bare reserved name. The rules are unconditional — the DISPATCH into
+// this sanitizer (RestoreFiles) decides which entries need it — so the
+// sanitizer alone is the Windows name authority, covering classes
+// entryNamePlatformLegal does not check (device names in non-final
+// components, trailing dots/spaces). A name that needs no change returns
+// itself with an empty reason; a changed one returns the joined list of
+// applied rules as its rename reason.
+func sanitizeWindowsEntryName(rel string) (clean, reason string) {
+	var (
+		sawForbidden bool
+		sawTrailing  bool
+		sawDevice    bool
+	)
+	parts := strings.Split(rel, "/")
+	for i, comp := range parts {
+		if strings.ContainsAny(comp, platformForbiddenNameChars) ||
+			strings.IndexFunc(comp, isControlNameRune) >= 0 {
+			comp = strings.Map(func(r rune) rune {
+				if strings.ContainsRune(platformForbiddenNameChars, r) || isControlNameRune(r) {
+					return '_'
+				}
+				return r
+			}, comp)
+			sawForbidden = true
+		}
+		if trimmed := strings.TrimRight(comp, ". "); trimmed != comp {
+			comp = trimmed
+			sawTrailing = true
+		}
+		if comp == "" {
+			return "", fmt.Sprintf("component %q of the entry name has no writable form", parts[i])
+		}
+		stem := comp
+		if j := strings.IndexByte(comp, '.'); j >= 0 {
+			stem = comp[:j]
+		}
+		if _, reserved := windowsReservedDeviceNames[strings.ToLower(stem)]; reserved {
+			comp = "_" + comp
+			sawDevice = true
+		}
+		parts[i] = comp
+	}
+	var applied []string
+	if sawForbidden {
+		applied = append(applied, "forbidden filename characters")
+	}
+	if sawDevice {
+		applied = append(applied, "Windows reserved device name")
+	}
+	if sawTrailing {
+		applied = append(applied, "trailing dots or spaces")
+	}
+	if len(applied) == 0 {
+		return rel, ""
+	}
+	return strings.Join(parts, "/"), strings.Join(applied, "; ")
+}
+
+// collisionSuffix appends "-N" to name immediately before its extension —
+// `report_10_30.md` → `report_10_30-1.md` — so a sanitized name that lands
+// on an occupied path keeps its extension and its recognizability. A dot at
+// index 0 (`.hidden`) is the name's first character, not an extension
+// separator, so such names suffix at the end (`.hidden-1`); dotless names
+// do the same.
+func collisionSuffix(name string, n int) string {
+	suffix := "-" + strconv.Itoa(n)
+	if i := strings.LastIndexByte(name, '.'); i > 0 {
+		return name[:i] + suffix + name[i:]
+	}
+	return name + suffix
+}
+
+// maxCollisionSuffixAttempts bounds the collision-suffix search per entry:
+// after this many occupied candidates the entry is unsalvageable for this
+// restore and warns instead of spinning through attacker-shaped directory
+// content.
+const maxCollisionSuffixAttempts = 1000
+
 // validateEntryName enforces the zip-slip guard: relative slash-separated
 // paths only, no traversal or empty components, no NUL. Platform-hostile
-// filename characters (`:`/`\` on Windows) are the separate warning class —
-// see entryNamePlatformLegal. Returns the cleaned name.
+// filename characters (the Win32 reserved set plus the C0 control range on
+// Windows) are the separate warning class — see entryNamePlatformLegal.
+// Returns the cleaned name.
 func validateEntryName(name string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("%w: empty entry name", ErrEntryName)
@@ -578,7 +701,7 @@ func OpenArchive(r io.ReaderAt, size int64) (*Archive, error) {
 		seenNames[name] = struct{}{}
 		if !entryNamePlatformLegal(name) {
 			a.warns.Add("platform-illegal entry name", fmt.Sprintf(
-				"entry %q uses a file name this platform cannot write; it will be skipped on import", name))
+				"entry %q uses a file name this platform cannot write; it will be renamed on import", name))
 		}
 		if !f.FileInfo().Mode().IsRegular() {
 			return nil, fmt.Errorf("%w: %q (mode %s)", ErrSymlinkEntry, name, f.FileInfo().Mode())
@@ -1126,6 +1249,18 @@ func (a *Archive) Snapshot() (snapshot *Snapshot, err error) {
 	return snap, nil
 }
 
+// restoreJob is one mirrored-subtree entry selected for restore: the open
+// zip entry, its validated full name, the subtree destination it restores
+// into, the subtree prefix (for the rename report's archive-relative names)
+// and its slash-relative path under that prefix.
+type restoreJob struct {
+	f      *zip.File
+	name   string
+	dst    string
+	prefix string
+	rel    string
+}
+
 // RestoreFiles writes the archive's mirrored subtrees under the destinations
 // in dsts, keyed by subtree name (ImagesDirName, DumpsDirName, TempDirName,
 // PlansDirName, LogsDirName, WorkspaceDirName). Destinations are created on
@@ -1138,36 +1273,145 @@ func (a *Archive) Snapshot() (snapshot *Snapshot, err error) {
 // actual size check apply to the streamed bytes. Per-entry failures warn and
 // continue — restore degrades to placeholders, matching the fork's
 // best-effort image copy.
-func (a *Archive) RestoreFiles(root string, dsts map[string]string) (restored int, warnings []string, err error) {
+//
+// Names this platform cannot write are RENAMED, never silently dropped: the
+// restore runs in two passes. Pass 1 restores the plain-legal entries under
+// their archive names with the historical overwrite semantics (two distinct
+// legal names cannot map to one path, so the only overwrite is of
+// pre-existing destination content). Pass 2 takes every entry dispatched to
+// the Windows name authority — windowsNameRules ||
+// !entryNamePlatformLegal, which on a Windows host is every entry, because
+// sanitizeWindowsEntryName knows classes the platform check does not (device
+// names in non-final components, trailing dots/spaces) — through
+// sanitizeWindowsEntryName and writes it under its sanitized,
+// collision-free name: a candidate occupied on the filesystem, by a pass-1
+// target or by an earlier renamed target takes the next collisionSuffix
+// variant, and every entry whose final name differs from its archive name
+// lands in the returned rename report. The remaining skip classes — a
+// component with no writable form, or collisions that outlive
+// maxCollisionSuffixAttempts — each warn, so no entry disappears silently.
+func (a *Archive) RestoreFiles(root string, dsts map[string]string) (restored int, renamed []RenamedFile, warnings []string, err error) {
+	var legal, hostile []restoreJob
 	for _, f := range a.zr.File {
 		if strings.HasSuffix(f.Name, "/") {
 			continue
 		}
-		name, err := validateEntryName(f.Name)
-		if err != nil {
-			return restored, warnings, err
+		name, verr := validateEntryName(f.Name)
+		if verr != nil {
+			return restored, renamed, warnings, verr
 		}
 		kind, rel := classifyEntry(name)
 		dst := dsts[kindDirName(kind)]
 		if dst == "" {
 			continue
 		}
-		if !entryNamePlatformLegal(name) {
-			warnings = append(warnings, "entry "+name+" skipped: file name not supported on this platform")
-			continue
+		job := restoreJob{f: f, name: name, dst: dst, prefix: kindDirName(kind), rel: rel}
+		if windowsNameRules || !entryNamePlatformLegal(name) {
+			hostile = append(hostile, job)
+		} else {
+			legal = append(legal, job)
 		}
-		target := filepath.Join(dst, filepath.FromSlash(rel))
-		within, err := pathutil.IsWithinPath(dst, target)
-		if err != nil || !within {
-			return restored, warnings, fmt.Errorf("%w: %q escapes %s", ErrEntryName, name, dst)
+	}
+
+	// Pass 1 — legal entries, behavior unchanged: restore under the archive
+	// name (overwrite semantics), reserving every written target so pass 2
+	// collides against it.
+	occupied := make(map[string]struct{})
+	for _, job := range legal {
+		target := filepath.Join(job.dst, filepath.FromSlash(job.rel))
+		within, werr := pathutil.IsWithinPath(job.dst, target)
+		if werr != nil || !within {
+			return restored, renamed, warnings, fmt.Errorf("%w: %q escapes %s", ErrEntryName, job.name, job.dst)
 		}
-		if err := a.restoreEntry(f, root, target); err != nil {
-			warnings = append(warnings, fmt.Sprintf("entry %s skipped: %v", name, err))
+		if rerr := a.restoreEntry(job.f, root, target); rerr != nil {
+			warnings = append(warnings, fmt.Sprintf("entry %s skipped: %v", job.name, rerr))
 			continue
 		}
 		restored++
+		occupied[target] = struct{}{}
 	}
-	return restored, warnings, nil
+
+	// Pass 2 — sanitized entries: collide against the filesystem, the
+	// pass-1 targets and every renamed target already taken. Zip order is
+	// preserved within the pass, so two hostile names sanitizing to the
+	// same clean name resolve deterministically to name and name-1.
+	for _, job := range hostile {
+		clean, reason := sanitizeWindowsEntryName(job.rel)
+		if clean == "" {
+			warnings = append(warnings, fmt.Sprintf("entry %s skipped: %s", job.name, reason))
+			continue
+		}
+		final, suffixed, terr := sanitizedTarget(job.dst, clean, occupied)
+		if terr != nil {
+			warnings = append(warnings, fmt.Sprintf("entry %s skipped: %v", job.name, terr))
+			continue
+		}
+		target := filepath.Join(job.dst, filepath.FromSlash(final))
+		within, werr := pathutil.IsWithinPath(job.dst, target)
+		if werr != nil || !within {
+			return restored, renamed, warnings, fmt.Errorf("%w: %q escapes %s", ErrEntryName, job.name, job.dst)
+		}
+		if rerr := a.restoreEntry(job.f, root, target); rerr != nil {
+			warnings = append(warnings, fmt.Sprintf("entry %s skipped: %v", job.name, rerr))
+			continue
+		}
+		restored++
+		occupied[target] = struct{}{}
+		if final == job.rel {
+			continue // a Windows-legal name that sanitized to itself: no rename
+		}
+		if suffixed {
+			if reason == "" {
+				reason = "collision with an existing name"
+			} else {
+				reason += "; collision with an existing name"
+			}
+		}
+		renamed = append(renamed, RenamedFile{
+			Original: job.name,
+			Restored: job.prefix + "/" + final,
+			Reason:   reason,
+		})
+	}
+	// The rename report rides the warning channel's bounded-transport rule
+	// (MaxWarningsPerClass): entry names are attacker-controlled and the
+	// report travels into an RPC payload and a one-node-per-item dialog
+	// list, so a hostile archive cannot grow either beyond the per-class
+	// cap — the suppression summary keeps the true total visible.
+	if len(renamed) > MaxWarningsPerClass {
+		warnings = append(warnings, fmt.Sprintf("... and %d more renamed entries suppressed", len(renamed)-MaxWarningsPerClass))
+		renamed = renamed[:MaxWarningsPerClass]
+	}
+	return restored, renamed, warnings, nil
+}
+
+// sanitizedTarget resolves clean — a slash-relative sanitized name under
+// dst — to a free restore target: the sanitized name itself when
+// unoccupied, otherwise the first collisionSuffix variant that is free.
+// Occupancy is the union of the filesystem (any entry existing at the path,
+// checked no-follow so a swapped-in symlink counts as occupied rather than
+// being followed) and the targets this restore already claimed (pass-1
+// writes and earlier renamed targets). Returns the winning slash-relative
+// name, whether a collision suffix was applied, and an error when every
+// candidate up to maxCollisionSuffixAttempts is occupied.
+func sanitizedTarget(dst, clean string, occupied map[string]struct{}) (final string, suffixed bool, err error) {
+	for n := 0; n <= maxCollisionSuffixAttempts; n++ {
+		candidate := clean
+		if n > 0 {
+			candidate = collisionSuffix(clean, n)
+		}
+		target := filepath.Join(dst, filepath.FromSlash(candidate))
+		if _, taken := occupied[target]; taken {
+			continue
+		}
+		if _, statErr := os.Lstat(target); statErr == nil {
+			continue
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return "", false, fmt.Errorf("check target %q: %w", target, statErr)
+		}
+		return candidate, n > 0, nil
+	}
+	return "", false, fmt.Errorf("no collision-free name for %q within %d attempts", clean, maxCollisionSuffixAttempts)
 }
 
 // restoreEntry streams one mirrored entry to disk: zip reader → bounded copy

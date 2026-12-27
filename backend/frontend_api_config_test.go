@@ -2384,10 +2384,12 @@ func TestUpdateVectorIndexSettings_PersistsAndRoundTrips(t *testing.T) {
 }
 
 // TestUpdateVectorIndexSettings_AcceptsEveryValidProvider pins the RPC-level
-// acceptance of every valid execution_provider value — openvino follows the
-// same contract as cuda (same validation point, same persistence), only the
-// name differs. Each accepted value must land in the in-memory config; the
-// full round-trip is pinned separately for cuda.
+// acceptance of every valid execution_provider value — openvino and coreml
+// follow the same contract as cuda (same validation point, same persistence),
+// only the names differ. Each accepted value must land in the in-memory
+// config; the full round-trip is pinned separately for cuda. The set must
+// mirror the load-time validate() enum — a value load accepts but this RPC
+// rejects would make the settings UI unable to save its own option.
 func TestUpdateVectorIndexSettings_AcceptsEveryValidProvider(t *testing.T) {
 	f, _, _ := newTestAPI(t)
 
@@ -2396,6 +2398,8 @@ func TestUpdateVectorIndexSettings_AcceptsEveryValidProvider(t *testing.T) {
 		config.VectorIndexProviderCPU,
 		config.VectorIndexProviderCUDA,
 		config.VectorIndexProviderOpenVINO,
+		config.VectorIndexProviderCoreML,
+		config.VectorIndexProviderDirectML,
 	} {
 		if err := f.UpdateVectorIndexSettings(VectorIndexSettingsResponse{
 			ExecutionProvider: p,

@@ -886,6 +886,21 @@ type GPUDeviceResponse struct {
 	Provider string `json:"provider"`
 }
 
+// VectorGPUListResponse is the device-picker payload: the merged
+// multi-vendor device enumeration plus the per-OS selectable-provider list
+// the settings UI renders its provider options from — data instead of a
+// frontend host check (the P4 rule of the feats-paritization roadmap: every
+// isLinuxHost()-style gate becomes an availability field from the RPC).
+type VectorGPUListResponse struct {
+	Devices []GPUDeviceResponse `json:"devices"`
+	// SupportedProviders lists the execution providers selectable on this
+	// host, in display order: "auto", "cpu", then the hardware rungs the OS
+	// ladder carries (darwin: coreml; linux: cuda, openvino; windows: none
+	// until DirectML lands). The UI shows the provider/device controls only
+	// when this list includes at least one hardware provider.
+	SupportedProviders []string `json:"supported_providers"`
+}
+
 // OptimizePromptResponse holds the result of prompt optimization for the frontend.
 type OptimizePromptResponse struct {
 	OptimizedPrompt string   `json:"optimized_prompt"`
