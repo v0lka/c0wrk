@@ -113,7 +113,20 @@ func TestRestoreWindowsHostileNamesIntegration(t *testing.T) {
 			t.Fatalf("restored file %s = %q / %v, want %q", file, body, err, wantBody)
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(root, WorkspaceDirName, "...")); !os.IsNotExist(err) {
-		t.Fatalf("the unsalvageable entry must leave nothing on disk: %v", err)
+	// The unsalvageable entry must leave nothing on disk. A literal Lstat of
+	// the "..." path cannot express that on Windows: the Win32 normalization
+	// strips trailing dots, so "workspace\..." resolves to the workspace
+	// directory itself and stats happily — the check false-positives on the
+	// very platform it guards. Enumerate the directory instead: ReadDir
+	// reports the real NTFS names, and a dots-only name is not representable
+	// there at all.
+	entries, err := os.ReadDir(filepath.Join(root, WorkspaceDirName))
+	if err != nil {
+		t.Fatalf("ReadDir(restored workspace): %v", err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == "..." {
+			t.Fatal("the unsalvageable entry must leave nothing on disk")
+		}
 	}
 }
