@@ -16,7 +16,10 @@ package backend
 // consent modal when the pure scan reports candidates; the sweep itself
 // stays single-flight, idempotent (a second run finds everything settled and
 // reports zeros), and fail-soft PER SESSION (one session's failure is a Warn
-// and the sweep continues; a partially failed or interrupted run leaves
+// and the sweep continues; the run's report carries every failure's
+// session id, name, SessionDir path and error text so the consent modal
+// can list them and offer a reveal of the directory — the cause is
+// resolved outside the app; a partially failed or interrupted run leaves
 // candidates > 0, so the modal offers itself again on the next launch). An
 // enumeration failure is the one fail-soft exception short of a shutdown:
 // nothing was touched, so the run returns an explicit error the consent
@@ -81,6 +84,24 @@ type legacyArchiveMigrationResult struct {
 	blocked int
 	// failed counts per-session failures (Warn-logged, fail-soft).
 	failed int
+	// failures carries one record per counted failure — enough for the
+	// consent modal to name the session, show its SessionDir and the OS
+	// error verbatim, and offer a reveal of the directory: the cause (a
+	// permission, a squatter file, a locked dir) is resolved outside the
+	// app, so the report must point the user at the exact place. Nil when
+	// nothing failed.
+	failures []legacyArchiveMigrationFailure
+}
+
+// legacyArchiveMigrationFailure is one per-session failure the sweep
+// survived (the fail-soft leg): the session's identity, its SessionDir
+// path (built through config.SessionDir, never a wire-supplied path) and
+// the error text as the OS/production primitive reported it.
+type legacyArchiveMigrationFailure struct {
+	SessionID string
+	Name      string
+	Path      string
+	Error     string
 }
 
 // runLegacyArchiveMigration is the sweep core: enumerate the archived rows
@@ -123,6 +144,12 @@ func (f *FrontendAPI) runLegacyArchiveMigration() (legacyArchiveMigrationResult,
 		migrated, blocked, err := f.migrateLegacyArchivedSession(sessions[i].ID)
 		if err != nil {
 			res.failed++
+			res.failures = append(res.failures, legacyArchiveMigrationFailure{
+				SessionID: sessions[i].ID,
+				Name:      sessions[i].Name,
+				Path:      config.SessionDir(f.agentDir, sessions[i].ProjectID, sessions[i].ID),
+				Error:     err.Error(),
+			})
 			f.log().Warn("legacy archive migration: session failed; retrying on the next launch (fail-soft)",
 				"session_id", sessions[i].ID, "error", err)
 			continue

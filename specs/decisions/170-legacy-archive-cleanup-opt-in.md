@@ -2,12 +2,18 @@
 
 ## Status
 
-Accepted. Amends [ADR-169](./169-archive-delete-semantics.md) decision 7 —
-the launch-time background sweep over pre-ADR-169 archived rows is replaced
-by an explicit consent flow; the sweep's per-row semantics (artifact purge
-with the CHAT workspace kept, ownerless clean-tree release, the never-touch
-rule for dirty/locked trees) stand unchanged, as do ADR-169's other six
-decisions.
+Accepted — amended by [ADR-171](./171-permanent-legacy-cleanup-failures.md):
+decision 4's "the next launch offers the cleanup again" holds only until a
+run ends with `failed > 0` — from then on a persisted frontend `attention`
+flag stops the startup re-offer and the status-bar badge re-opens the
+failed run's report, while the read-only residue behind such failures is
+removed at the cause through `internal/fsutil.RemoveAll`; the other
+decisions stand. Amends [ADR-169](./169-archive-delete-semantics.md)
+decision 7 — the launch-time background sweep over pre-ADR-169 archived rows
+is replaced by an explicit consent flow; the sweep's per-row semantics
+(artifact purge with the CHAT workspace kept, ownerless clean-tree release,
+the never-touch rule for dirty/locked trees) stand unchanged, as do
+ADR-169's other six decisions.
 
 ## Context
 

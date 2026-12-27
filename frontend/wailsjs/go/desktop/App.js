@@ -830,6 +830,10 @@ export function RevealInFileManager(arg1, arg2, arg3) {
   return window['go']['desktop']['App']['RevealInFileManager'](arg1, arg2, arg3);
 }
 
+export function RevealLegacyArchiveSessionDir(arg1) {
+  return window['go']['desktop']['App']['RevealLegacyArchiveSessionDir'](arg1);
+}
+
 export function RunBackgroundUpdateCheck() {
   return window['go']['desktop']['App']['RunBackgroundUpdateCheck']();
 }

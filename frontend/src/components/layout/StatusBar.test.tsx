@@ -71,6 +71,22 @@ vi.mock('./ContextFillStatus', () => ({ ContextFillStatus: () => <span>FILL</spa
 vi.mock('./CompactContextButton', () => ({ CompactContextButton: () => <span>COMPACT</span> }))
 vi.mock('./GoalStatusIndicator', () => ({ GoalStatusIndicator: () => null }))
 
+// The legacy-cleanup badge double: a marker plus its own separator when a
+// failed run raised `attention`, nothing at all otherwise — the real
+// component's separator ownership and click behavior are covered by
+// LegacyArchiveCleanupBadge.test.tsx; here only the status-bar composition
+// is under test.
+const legacyAttention = vi.hoisted(() => ({ on: false }))
+vi.mock('./LegacyArchiveCleanupBadge', () => ({
+  LegacyArchiveCleanupBadge: () =>
+    legacyAttention.on ? (
+      <>
+        <span data-testid="sep" />
+        <span data-testid="legacy-badge">LEGACY</span>
+      </>
+    ) : null,
+}))
+
 // Indexing master switch double — driven directly per test; the real hook
 // (GetConfig hydration + retries) is covered by useIndexingSettings.test.ts.
 const indexingGate = vi.hoisted(() => ({ enabled: true }))
@@ -90,6 +106,7 @@ const render = () =>
 
 beforeEach(() => {
   indexingGate.enabled = true
+  legacyAttention.on = false
   projectStoreState.projects = [{ id: 'p1', is_no_project: false }]
   projectStoreState.activeProjectId = 'p1'
   processMemoryState.rss = 1_234_567_896
@@ -168,5 +185,30 @@ describe('StatusBar process-memory placement', () => {
 
     expect(container.textContent ?? '').toContain('IDX')
     expect(container.querySelectorAll('[data-testid="sep"]')).toHaveLength(2)
+  })
+})
+
+describe('StatusBar legacy archive cleanup badge', () => {
+  it('renders nothing and leaves no separator while no attention stands', () => {
+    render()
+
+    expect(container.querySelector('[data-testid="legacy-badge"]')).toBeNull()
+    // Unchanged from the no-badge composition: index + memory separators.
+    expect(container.querySelectorAll('[data-testid="sep"]')).toHaveLength(2)
+  })
+
+  it('with attention set it renders on the left, before the index block, with its separator', () => {
+    legacyAttention.on = true
+
+    render()
+
+    const text = container.textContent ?? ''
+    const badgePos = text.indexOf('LEGACY')
+    const idxPos = text.indexOf('IDX')
+    expect(badgePos).toBeGreaterThanOrEqual(0)
+    // The badge sits before the spacer — left of every right-hand block.
+    expect(badgePos).toBeLessThan(idxPos)
+    // Its own separator joins the composition (index + memory + badge).
+    expect(container.querySelectorAll('[data-testid="sep"]')).toHaveLength(3)
   })
 })

@@ -29,7 +29,10 @@ package backend
 //     success (nothing was touched — the modal surfaces the error for its
 //     in-place retry), and a dirty or locked tree is never touched — it
 //     stays in place with a visible `runtime_error` note for manual
-//     resolution.
+//     resolution. The result carries one `failures` row per per-session
+//     failure (session id, name, SessionDir path, error text) so the modal
+//     can list them; `RevealLegacyArchiveSessionDir` is the per-row
+//     "show in file manager" affordance.
 //
 // See specs/decisions/170-legacy-archive-cleanup-opt-in.md,
 // specs/decisions/169-archive-delete-semantics.md (D7) and
@@ -39,6 +42,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+
+	"github.com/v0lka/c0wrk/backend/config"
 )
 
 // LegacyArchiveMigrationStatus is the pure-scan report that drives the
@@ -51,8 +57,21 @@ type LegacyArchiveMigrationStatus struct {
 	Candidates int `json:"candidates"`
 }
 
+// LegacyArchiveMigrationFailure is the wire twin of one per-session failure
+// (the engine's legacyArchiveMigrationFailure): the session's id and name,
+// its SessionDir path and the error text as the OS/production primitive
+// reported it — the cleanup result's per-row list, each row paired with the
+// reveal affordance (`RevealLegacyArchiveSessionDir`).
+type LegacyArchiveMigrationFailure struct {
+	SessionID string `json:"session_id"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Error     string `json:"error"`
+}
+
 // LegacyArchiveMigrationResult reports what one cleanup run actually did —
-// the wire twin of the engine's legacyArchiveMigrationResult counts.
+// the wire twin of the engine's legacyArchiveMigrationResult counts plus
+// its per-session failure records.
 type LegacyArchiveMigrationResult struct {
 	// Migrated counts sessions whose artifacts were purged this run.
 	Migrated int `json:"migrated"`
@@ -63,6 +82,11 @@ type LegacyArchiveMigrationResult struct {
 	// run retries them — an interrupted or partially failed cleanup leaves
 	// candidates > 0, so the modal offers itself again on the next launch).
 	Failed int `json:"failed"`
+	// Failures carries one row per counted failure. ALWAYS an array on the
+	// wire (empty when nothing failed) — the frontend's boundary guard
+	// requires the field, so a stale payload without it is dropped rather
+	// than rendered as "no failures".
+	Failures []LegacyArchiveMigrationFailure `json:"failures"`
 }
 
 // GetLegacyArchiveMigrationStatus reports how many legacy archived sessions
@@ -132,9 +156,63 @@ func (f *FrontendAPI) RunLegacyArchiveMigration() (*LegacyArchiveMigrationResult
 	if err != nil {
 		return nil, err
 	}
+	// The slice is ALWAYS non-nil on the wire: an empty array, never JSON
+	// null — the frontend guard requires the field (see the type doc).
+	failures := make([]LegacyArchiveMigrationFailure, 0, len(res.failures))
+	for _, fl := range res.failures {
+		failures = append(failures, LegacyArchiveMigrationFailure(fl))
+	}
 	return &LegacyArchiveMigrationResult{
 		Migrated: res.migrated,
 		Blocked:  res.blocked,
 		Failed:   res.failed,
+		Failures: failures,
 	}, nil
+}
+
+// RevealLegacyArchiveSessionDir opens the OS file manager at an ARCHIVED
+// session's SessionDir — the per-row "show in file manager" affordance of
+// the cleanup result's `failures` list, which carries this exact path. The
+// directory is rebuilt strictly server-side through `config.SessionDir`
+// from the STORED row (never a wire-supplied path — the same boundary as
+// RevealInFileManager: raw app-internal paths never cross the wire), and
+// the row must be ARCHIVED: this is the legacy-cleanup dialog's recovery
+// affordance, not a general reveal. A missing row, a non-archived row and
+// a missing (or non-directory) SessionDir are explicit refusals — never a
+// silent open of some other location. The modal is global (the result may
+// outlive the project switch that produced it), so no active-project
+// membership is required: the archived row's own project id places the
+// directory. The launcher is the shared `revealLauncher()` seam
+// (DefaultRevealOpener in production).
+func (f *FrontendAPI) RevealLegacyArchiveSessionDir(sessionID string) error {
+	f.seedAcquire()
+	if f.store == nil {
+		return errors.New("session store not initialized")
+	}
+	if sessionID == "" {
+		return errors.New("a session id is required")
+	}
+	ctx, cancel := context.WithTimeout(f.ctx(), sessionStoreOpTimeout)
+	info, err := f.store.LoadSession(ctx, sessionID)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("load session %q: %w", sessionID, err)
+	}
+	if info == nil {
+		return fmt.Errorf("session %q not found", sessionID)
+	}
+	if !info.Archived {
+		return fmt.Errorf("session %q is not archived", sessionID)
+	}
+	dir := config.SessionDir(f.agentDir, info.ProjectID, info.ID)
+	// The existence probe runs before the launch: the modal offers the
+	// reveal for a directory the cleanup could not purge, so a missing dir
+	// (already removed by hand, or a squatter file on the path) must be an
+	// explicit refusal instead of the file manager opening somewhere else.
+	if fi, statErr := os.Stat(dir); statErr != nil {
+		return fmt.Errorf("session dir %q: %w", dir, statErr)
+	} else if !fi.IsDir() {
+		return fmt.Errorf("session dir %q: %w", dir, config.ErrNotDirectory)
+	}
+	return f.revealLauncher()(dir, "")
 }
