@@ -421,6 +421,8 @@ func TestListVectorIndexGPUs_DevicesCarryProvider(t *testing.T) {
 		wantHardware = []string{"coreml"}
 	case "linux":
 		wantHardware = []string{"cuda", "openvino"}
+	case "windows":
+		wantHardware = []string{"directml"}
 	default:
 		wantHardware = nil
 	}
@@ -458,6 +460,19 @@ func TestListVectorIndexGPUs_DevicesCarryProvider(t *testing.T) {
 			}
 			if d.Name == "" {
 				t.Error("coreml device carries an empty name")
+			}
+		case "directml":
+			// The windows rung: adapters enumerated through the
+			// Win32_VideoController probe — on a VM that is the virtual
+			// display adapter, a legitimate DirectML-capable device. The
+			// ordinal is a best-effort DeviceID parse (never negative) and
+			// the name is best-effort too (it may be empty — see
+			// gpu_list_directml_test.go).
+			if runtime.GOOS != "windows" {
+				t.Errorf("directml device %q reported on %s, want windows only", d.Name, runtime.GOOS)
+			}
+			if d.Index < 0 {
+				t.Errorf("directml device %q carries negative index %d", d.Name, d.Index)
 			}
 		default:
 			t.Errorf("device %q carries unknown provider %q", d.Name, d.Provider)

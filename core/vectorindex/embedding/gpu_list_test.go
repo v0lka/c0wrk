@@ -184,7 +184,7 @@ func TestListGPUDevices_LocalCallRunsUnblocked(t *testing.T) {
 		if d.Index < 0 {
 			t.Errorf("parsed negative GPU index %d from real probe output", d.Index)
 		}
-		if d.Provider != ExecutionProviderCUDA && d.Provider != ExecutionProviderOpenVINO && d.Provider != ExecutionProviderCoreML {
+		if d.Provider != ExecutionProviderCUDA && d.Provider != ExecutionProviderOpenVINO && d.Provider != ExecutionProviderCoreML && d.Provider != ExecutionProviderDirectML {
 			t.Errorf("device %q carries unknown provider %q", d.Name, d.Provider)
 		}
 	}
