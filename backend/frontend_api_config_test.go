@@ -399,8 +399,9 @@ func newTestAPI(t *testing.T) (*FrontendAPI, *mockBuilder, string) {
 	cfg := &config.Config{}
 	config.ApplyDefaults(cfg)
 	cfg.LLM.DefaultModel = "anthropic/claude-3-opus"
-	cfg.LLM.Anthropic.APIKey = "sk-test-original"
-	cfg.LLM.Anthropic.Models = []string{"claude-3-opus"}
+	cfg.LLM.Anthropic = map[string]config.AnthropicConfig{
+		"anthropic": {APIKey: "sk-test-original", Models: []string{"claude-3-opus"}},
+	}
 
 	mock := &mockBuilder{}
 	f := &FrontendAPI{
@@ -460,7 +461,7 @@ func TestUpdateLLMConfig_RepublishesAutoRetryIntervals(t *testing.T) {
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "lmstudio/qwen3-6",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"lmstudio": {Models: []string{"qwen3-6"}, AutoRetrySeconds: &sixty},
+			"lmstudio": {Models: &[]string{"qwen3-6"}, AutoRetrySeconds: &sixty},
 		},
 	})
 	if err != nil {
@@ -483,7 +484,7 @@ func TestUpdateLLMConfig_RepublishesAutoRetryIntervals(t *testing.T) {
 	err = f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "nope/missing-model",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"lmstudio": {Models: []string{"qwen3-6"}, AutoRetrySeconds: &sixty},
+			"lmstudio": {Models: &[]string{"qwen3-6"}, AutoRetrySeconds: &sixty},
 		},
 	})
 	if err == nil {
@@ -519,7 +520,7 @@ func TestUpdateLLMConfig_RepublishesProviderCredentials(t *testing.T) {
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "lmstudio/qwen3-6",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "fresh-key"},
+			"lmstudio": {Models: &[]string{"qwen3-6"}, APIKey: "fresh-key"},
 		},
 	})
 	if err != nil {
@@ -538,7 +539,7 @@ func TestUpdateLLMConfig_RepublishesProviderCredentials(t *testing.T) {
 	err = f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "lmstudio/qwen3-6",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"lmstudio": {Models: []string{"qwen3-6"}},
+			"lmstudio": {Models: &[]string{"qwen3-6"}},
 		},
 	})
 	if err != nil {
@@ -554,8 +555,8 @@ func TestUpdateLLMConfig_RepublishesProviderCredentials(t *testing.T) {
 	err = f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "lmstudio/qwen3-6",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"lmstudio": {Models: []string{"qwen3-6"}},
-			"temp":     {Models: []string{"m1"}, APIKey: "temp-key"},
+			"lmstudio": {Models: &[]string{"qwen3-6"}},
+			"temp":     {Models: &[]string{"m1"}, APIKey: "temp-key"},
 		},
 	})
 	if err != nil {
@@ -567,7 +568,7 @@ func TestUpdateLLMConfig_RepublishesProviderCredentials(t *testing.T) {
 	err = f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "lmstudio/qwen3-6",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"lmstudio": {Models: []string{"qwen3-6"}},
+			"lmstudio": {Models: &[]string{"qwen3-6"}},
 		},
 	})
 	if err != nil {
@@ -586,7 +587,7 @@ func TestUpdateLLMConfig_RepublishesProviderCredentials(t *testing.T) {
 	err = f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "nope/missing-model",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "sneaky-key"},
+			"lmstudio": {Models: &[]string{"qwen3-6"}, APIKey: "sneaky-key"},
 		},
 	})
 	if err == nil {
@@ -603,7 +604,7 @@ func TestUpdateLLMConfig_RepublishesProviderCredentials(t *testing.T) {
 	err = f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "lmstudio/qwen3-6",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "rolled-back-key"},
+			"lmstudio": {Models: &[]string{"qwen3-6"}, APIKey: "rolled-back-key"},
 		},
 	})
 	if err == nil {
@@ -644,8 +645,8 @@ func TestUpdateLLMConfig_RollbackTombstonesCandidateProvider(t *testing.T) {
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "lmstudio/qwen3-6",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"lmstudio": {Models: []string{"qwen3-6"}, APIKey: "kept-key"},
-			"newp":     {Models: []string{"m1"}, APIKey: "uncommitted-key"},
+			"lmstudio": {Models: &[]string{"qwen3-6"}, APIKey: "kept-key"},
+			"newp":     {Models: &[]string{"m1"}, APIKey: "uncommitted-key"},
 		},
 	})
 	if err == nil {
@@ -698,9 +699,10 @@ func TestPublishProviderCredentialsExpandsEnvVars(t *testing.T) {
 func TestProviderCredentialSnapshotMatchesEntryConfig(t *testing.T) {
 	f, _, _, app := newTestAPIWithApp(t)
 	f.configMu.Lock()
-	f.config.LLM.Anthropic.APIKey = "fixed-anthropic-key"
-	f.config.LLM.Anthropic.Models = []string{"claude-x"}
+	f.config.LLM.Anthropic["anthropic"] = config.AnthropicConfig{APIKey: "fixed-anthropic-key", Models: []string{"claude-x"}}
 	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		// A same-named compatible record: shadowed by the typed instance —
+		// hidden from the enumeration, so neither side may resolve to it.
 		"anthropic": {Models: []string{"qwen3-6"}, APIKey: "custom-shadow-key"},
 		"lmstudio":  {Models: []string{"qwen3-6"}, APIKey: "lm-key"},
 	}
@@ -711,8 +713,8 @@ func TestProviderCredentialSnapshotMatchesEntryConfig(t *testing.T) {
 
 	snapKey, ok := app.providerCredentialResolver("anthropic")
 	entryKey := bc.LLM.ProviderConfigs["anthropic"].APIKey
-	if !ok || snapKey != "custom-shadow-key" || entryKey != "custom-shadow-key" {
-		t.Errorf("shadowed \"anthropic\": snapshot = %q (present %t), entry = %q; both sides must resolve to the same winning record (custom-shadow-key)", snapKey, ok, entryKey)
+	if !ok || snapKey != "fixed-anthropic-key" || entryKey != "fixed-anthropic-key" {
+		t.Errorf("typed-instance \"anthropic\": snapshot = %q (present %t), entry = %q; both sides must resolve to the same winning record (fixed-anthropic-key)", snapKey, ok, entryKey)
 	}
 	if got, _ := app.providerCredentialResolver("lmstudio"); got != "lm-key" {
 		t.Errorf("unshadowed lmstudio snapshot key = %q, want lm-key", got)
@@ -739,7 +741,7 @@ func TestUpdateLLMConfig_RepublishesNetworkAutoRetryInterval(t *testing.T) {
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "lmstudio/qwen3-6",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"lmstudio": {Models: []string{"qwen3-6"}, AutoRetrySeconds: &sixty},
+			"lmstudio": {Models: &[]string{"qwen3-6"}, AutoRetrySeconds: &sixty},
 		},
 	})
 	if err != nil {
@@ -763,12 +765,296 @@ func TestUpdateLLMConfig_RepublishesNetworkAutoRetryInterval(t *testing.T) {
 	}
 }
 
+// TestUpdateLLMConfig_SaveKeepsWebAccessWarnings pins the config-error
+// channel contract: the post-save rebuild replaces stale migration-style
+// warnings and computes the live shadowing warnings, but must NOT wipe the
+// web-access exposure warnings sharing the same channel — a persistent
+// condition an LLM save neither reads nor writes (the surgical one-section
+// pattern of RefreshWebAccessLoadWarnings; a wholesale replacement would
+// silently clear a security-relevant banner until the next web-access
+// mutation or restart).
+func TestUpdateLLMConfig_SaveKeepsWebAccessWarnings(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+
+	// A warning-condition web-access state: experimental gate on, bound
+	// off-loopback, plaintext, insecure-LAN allowed — the exact shape
+	// WebAccessLoadWarnings warns about.
+	f.configMu.Lock()
+	f.config.Experimental.Enabled = true
+	f.config.WebAccess.Enabled = true
+	f.config.WebAccess.Bind = "0.0.0.0"
+	f.config.WebAccess.AllowInsecureLAN = true
+	// A pre-existing migration-style warning must drop (the save persists
+	// its normalized values) while the exposure warning is recomputed.
+	f.configLoadErrors = []string{"llm.anthropic carries a legacy singleton form; it was rewritten"}
+	f.configMu.Unlock()
+
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "anthropic/claude-x",
+		Anthropic: map[string]ProviderConfigRequest{
+			"anthropic": {Models: &[]string{"claude-x"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig: %v", err)
+	}
+
+	f.configMu.Lock()
+	got := f.configLoadErrors
+	f.configMu.Unlock()
+	joined := strings.Join(got, "\n")
+	if !strings.Contains(joined, "web_access: bind") {
+		t.Errorf("post-save config errors lost the web-access exposure warning: %q", joined)
+	}
+	// The stale migration-style warning did not survive the save.
+	if strings.Contains(joined, "legacy singleton") {
+		t.Errorf("post-save config errors kept the stale migration warning: %q", joined)
+	}
+}
+
+// TestUpdateLLMConfig_SaveKeepsMCPTimeoutWarnings pins the MCP-timeout half
+// of the post-save rebuild: an invalid mcp.servers duration is warned about
+// and deliberately LEFT UNTOUCHED (the builder adapter resolves it), so this
+// very save re-persists the raw invalid value verbatim — the rebuild must
+// recompute the warning from the live config instead of letting it drop
+// until the next restart (specs/decisions/063-mcp-tool-timeouts.md).
+func TestUpdateLLMConfig_SaveKeepsMCPTimeoutWarnings(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+
+	f.configMu.Lock()
+	f.config.MCP.Servers = map[string]config.MCPServerConfig{
+		"typo": {Timeout: "not-a-duration"},
+	}
+	// A pre-existing migration-style warning must still drop (the save
+	// persists its normalized values) while the MCP-timeout warning is
+	// recomputed.
+	f.configLoadErrors = []string{"llm.anthropic carries a legacy singleton form; it was rewritten"}
+	f.configMu.Unlock()
+
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "anthropic/claude-x",
+		Anthropic: map[string]ProviderConfigRequest{
+			"anthropic": {Models: &[]string{"claude-x"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig: %v", err)
+	}
+
+	f.configMu.Lock()
+	got := strings.Join(f.configLoadErrors, "\n")
+	f.configMu.Unlock()
+	if !strings.Contains(got, "mcp.servers.typo.timeout ignored") {
+		t.Errorf("post-save config errors lost the MCP-timeout warning (the invalid duration is re-persisted verbatim): %q", got)
+	}
+	if strings.Contains(got, "legacy singleton") {
+		t.Errorf("post-save config errors kept the stale migration warning: %q", got)
+	}
+}
+
+// TestSetModelConfig_KeepsPersistentWarnings pins the error-channel contract
+// on the model-override path: the save heals no persistent condition, so the
+// channel is rebuilt from the live config — the old wholesale wipe would
+// silently hide an active MCP-timeout warning until the next restart (the
+// web-access half of the same contract is pinned by
+// TestUpdateLLMConfig_SaveKeepsWebAccessWarnings).
+func TestSetModelConfig_KeepsPersistentWarnings(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	f.configMu.Lock()
+	f.config.MCP.Servers = map[string]config.MCPServerConfig{
+		"typo": {Timeout: "not-a-duration"},
+	}
+	f.configMu.Unlock()
+
+	if err := f.SetModelConfig("gpt-4o", ModelConfigRequest{ContextWindow: 1000, OutputLimit: 1000}); err != nil {
+		t.Fatalf("SetModelConfig: %v", err)
+	}
+
+	f.configMu.Lock()
+	got := strings.Join(f.configLoadErrors, "\n")
+	f.configMu.Unlock()
+	if !strings.Contains(got, "mcp.servers.typo.timeout ignored") {
+		t.Errorf("SetModelConfig wiped the MCP-timeout warning: %q", got)
+	}
+}
+
+// TestApplyModelProfilesChange_KeepsPersistentWarnings pins the shared
+// profile-tail contract: a profile CRUD heals no persistent condition, so
+// the post-mutation tail rebuilds the channel from the live config instead
+// of clearing it — the old wholesale nil hid active warnings until the next
+// restart.
+func TestApplyModelProfilesChange_KeepsPersistentWarnings(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	f.configMu.Lock()
+	f.config.MCP.Servers = map[string]config.MCPServerConfig{
+		"typo": {Timeout: "not-a-duration"},
+	}
+	f.applyModelProfilesChange()
+	f.configMu.Unlock()
+
+	f.configMu.Lock()
+	got := strings.Join(f.configLoadErrors, "\n")
+	f.configMu.Unlock()
+	if !strings.Contains(got, "mcp.servers.typo.timeout ignored") {
+		t.Errorf("applyModelProfilesChange wiped the MCP-timeout warning: %q", got)
+	}
+}
+
+// TestUpdateLLMConfig_SaveKeepsServiceModelsShadowPinWarnings pins the
+// fourth persistent-condition class of the post-save rebuild: a
+// service-models pin targeting a compatible provider shadowed by the typed
+// instance of the same name is KEPT (the pin still resolves, to the typed
+// instance) with a load advisory — and the save heals nothing here
+// (CarryShadowedCompatible rides the shadowed record through,
+// CleanServiceModels drops only format-invalid pins), so the rebuild must
+// recompute the advisory instead of letting it drop until the next restart.
+func TestUpdateLLMConfig_SaveKeepsServiceModelsShadowPinWarnings(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	f.configMu.Lock()
+	f.config.LLM.Anthropic["work"] = config.AnthropicConfig{Models: []string{"claude-x"}, APIKey: "typed-key"}
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"work": {BaseURL: "http://localhost:9/v1", Models: []string{"m1"}, APIKey: "shadowed-key"},
+	}
+	f.config.LLM.ServiceModels = map[string]string{"judge": "work/m1"}
+	f.configMu.Unlock()
+
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "work/claude-x",
+		Anthropic: map[string]ProviderConfigRequest{
+			"work": {APIKey: maskedAPIKey, Models: &[]string{"claude-x"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig: %v", err)
+	}
+
+	f.configMu.Lock()
+	got := strings.Join(f.configLoadErrors, "\n")
+	f.configMu.Unlock()
+	if !strings.Contains(got, "llm.service_models.judge kept") || !strings.Contains(got, "targets the compatible provider shadowed") {
+		t.Errorf("post-save config errors lost the service-models shadow-pin advisory: %q", got)
+	}
+}
+
+// TestUpdateLLMConfig_SaveKeepsDefaultModelShadowPinWarnings is the
+// default_model twin of the service-models advisory pin: a default_model
+// whose provider a typed instance shadowed but that still resolves (to the
+// typed instance) is kept with the attention-needed advisory — and the save
+// heals nothing here (CarryShadowedCompatible rides the shadowed record
+// through, the pin itself survives every save), so the rebuild must
+// recompute the advisory instead of letting it drop until the next restart.
+func TestUpdateLLMConfig_SaveKeepsDefaultModelShadowPinWarnings(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	f.configMu.Lock()
+	f.config.LLM.Anthropic["work"] = config.AnthropicConfig{Models: []string{"claude-x"}, APIKey: "typed-key"}
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"work": {BaseURL: "http://localhost:9/v1", Models: []string{"m1"}, APIKey: "shadowed-key"},
+	}
+	f.configMu.Unlock()
+
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "work/claude-x",
+		Anthropic: map[string]ProviderConfigRequest{
+			"work": {APIKey: maskedAPIKey, Models: &[]string{"claude-x"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig: %v", err)
+	}
+
+	f.configMu.Lock()
+	got := strings.Join(f.configLoadErrors, "\n")
+	f.configMu.Unlock()
+	if !strings.Contains(got, "llm.default_model kept") || !strings.Contains(got, "verify the pin still targets the intended provider") {
+		t.Errorf("post-save config errors lost the default_model shadow-pin advisory: %q", got)
+	}
+}
+
+// TestUpdateLLMConfig_FreshCompatibleNameNeverPersistsMaskedKey pins the
+// masked-placeholder contract on the compatible sections: the mask is a UI
+// round-trip of another instance's redacted key, so under a FRESH name —
+// where there is no old key to keep — it degrades to an empty key (the
+// renamed instance asks the UI for its key again; the same
+// resolveTypedAPIKey contract the typed sections apply) instead of
+// persisting the literal placeholder into config.yaml and the Bearer
+// header. Under an EXISTING name the mask keeps the persisted key.
+func TestUpdateLLMConfig_FreshCompatibleNameNeverPersistsMaskedKey(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	f.configMu.Lock()
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"existing": {BaseURL: "http://localhost:9/v1", Models: []string{"m1"}, APIKey: "real-openai-key"},
+	}
+	f.config.LLM.AnthropicCompatible = map[string]config.AnthropicCompatibleConfig{
+		"existing-a": {BaseURL: "http://localhost:9/v1", Models: []string{"m1"}, APIKey: "real-anthropic-key"},
+	}
+	f.configMu.Unlock()
+
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"existing": {BaseURL: "http://localhost:9/v1", Models: &[]string{"m1"}, APIKey: maskedAPIKey},
+			"fresh":    {BaseURL: "http://localhost:9/v1", Models: &[]string{"m1"}, APIKey: maskedAPIKey},
+		},
+		AnthropicCompatible: map[string]ProviderConfigRequest{
+			"existing-a": {BaseURL: "http://localhost:9/v1", Models: &[]string{"m1"}, APIKey: maskedAPIKey},
+			"fresh-a":    {BaseURL: "http://localhost:9/v1", Models: &[]string{"m1"}, APIKey: maskedAPIKey},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig: %v", err)
+	}
+
+	f.configMu.Lock()
+	oc, ac := f.config.LLM.OpenAICompatible, f.config.LLM.AnthropicCompatible
+	f.configMu.Unlock()
+	if got := oc["existing"].APIKey; got != "real-openai-key" {
+		t.Errorf("existing openai_compatible key = %q, want the kept real-openai-key", got)
+	}
+	if got := oc["fresh"].APIKey; got != "" {
+		t.Errorf("fresh openai_compatible key = %q, want empty (the placeholder is never persisted under a fresh name)", got)
+	}
+	if got := ac["existing-a"].APIKey; got != "real-anthropic-key" {
+		t.Errorf("existing anthropic_compatible key = %q, want the kept real-anthropic-key", got)
+	}
+	if got := ac["fresh-a"].APIKey; got != "" {
+		t.Errorf("fresh anthropic_compatible key = %q, want empty", got)
+	}
+}
+
+// TestGetConfig_HidesShadowedCompatibleRecords pins the settings-draft half
+// of the shadowing contract: a compatible record shadowed by a typed
+// instance of the same name is hidden from EVERY enumeration, the settings
+// draft included — serving it would let the UI delete a record the save's
+// ride-through silently resurrects (a UI ghost). Unshadowed records and the
+// typed sections are unaffected.
+func TestGetConfig_HidesShadowedCompatibleRecords(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	f.configMu.Lock()
+	f.config.LLM.Anthropic["work"] = config.AnthropicConfig{Models: []string{"claude-x"}, APIKey: "typed-key"}
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"work":     {BaseURL: "http://localhost:9/v1", Models: []string{"m1"}, APIKey: "shadowed-key"},
+		"lmstudio": {BaseURL: "http://localhost:1234/v1", Models: []string{"m2"}, APIKey: "lm-key"},
+	}
+	f.configMu.Unlock()
+
+	resp := f.GetConfig()
+	if _, present := resp.LLM.OpenAICompatible["work"]; present {
+		t.Error("GetConfig served the shadowed openai_compatible \"work\" record; it must stay hidden from the settings draft")
+	}
+	lm, present := resp.LLM.OpenAICompatible["lmstudio"]
+	if !present || lm.APIKey != maskAPIKey("lm-key") {
+		t.Errorf("unshadowed lmstudio = %+v (present %t), want served with a masked key", lm, present)
+	}
+	if typed, present := resp.LLM.Anthropic["work"]; !present || typed.APIKey != maskAPIKey("typed-key") {
+		t.Errorf("typed anthropic \"work\" = %+v (present %t), want served (typed wins the name)", typed, present)
+	}
+}
+
 func TestUpdateLLMConfig_PersistsAndRebuilds(t *testing.T) {
 	f, mock, cfgPath := newTestAPI(t)
 
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "anthropic/claude-3-sonnet",
-		Anthropic:    &ProviderConfigRequest{Models: []string{"claude-3-sonnet", "claude-3-opus"}},
+		Anthropic:    map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{"claude-3-sonnet", "claude-3-opus"}}},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -795,17 +1081,17 @@ func TestUpdateLLMConfig_PersistsAndRebuilds(t *testing.T) {
 
 func TestUpdateLLMConfig_MaskedKeyNotOverwritten(t *testing.T) {
 	f, _, _ := newTestAPI(t)
-	original := f.config.LLM.Anthropic.APIKey
+	original := f.config.LLM.Anthropic["anthropic"].APIKey
 
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "anthropic/claude-3-sonnet",
-		Anthropic:    &ProviderConfigRequest{APIKey: maskedAPIKey, Models: []string{"claude-3-sonnet"}},
+		Anthropic:    map[string]ProviderConfigRequest{"anthropic": {APIKey: maskedAPIKey, Models: &[]string{"claude-3-sonnet"}}},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if f.config.LLM.Anthropic.APIKey != original {
-		t.Errorf("API key was overwritten by masked value: got %q", f.config.LLM.Anthropic.APIKey)
+	if got := f.config.LLM.Anthropic["anthropic"].APIKey; got != original {
+		t.Errorf("API key was overwritten by masked value: got %q", got)
 	}
 }
 
@@ -827,7 +1113,7 @@ func TestUpdateLLMConfig_PreservesServiceModels(t *testing.T) {
 
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "anthropic/claude-3-sonnet",
-		Anthropic:    &ProviderConfigRequest{Models: []string{"claude-3-sonnet"}},
+		Anthropic:    map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{"claude-3-sonnet"}}},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -863,7 +1149,7 @@ func TestUpdateLLMConfig_ReplacesServiceModels(t *testing.T) {
 	persistedDefault := func() LLMFullConfigRequest {
 		return LLMFullConfigRequest{
 			DefaultModel: "anthropic/claude-3-sonnet",
-			Anthropic:    &ProviderConfigRequest{Models: []string{"claude-3-sonnet"}},
+			Anthropic:    map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{"claude-3-sonnet"}}},
 		}
 	}
 	readPins := func() map[string]string {
@@ -992,7 +1278,7 @@ func TestUpdateLLMConfig_AnthropicCompatible(t *testing.T) {
 				"my-proxy": {
 					BaseURL: "https://my-anthropic-proxy.example.com",
 					APIKey:  "proxy-key",
-					Models:  []string{"claude-sonnet-4-20250514"},
+					Models:  &[]string{"claude-sonnet-4-20250514"},
 				},
 			},
 		})
@@ -1023,7 +1309,7 @@ func TestUpdateLLMConfig_AnthropicCompatible(t *testing.T) {
 
 		err := f.UpdateLLMConfig(LLMFullConfigRequest{
 			AnthropicCompatible: map[string]ProviderConfigRequest{
-				"my-proxy": {APIKey: maskedAPIKey, BaseURL: "https://proxy.example.com", Models: []string{"claude-sonnet-4-20250514"}},
+				"my-proxy": {APIKey: maskedAPIKey, BaseURL: "https://proxy.example.com", Models: &[]string{"claude-sonnet-4-20250514"}},
 			},
 		})
 		if err != nil {
@@ -1040,8 +1326,8 @@ func TestUpdateLLMConfig_PerProviderFields(t *testing.T) {
 		provider string
 		req      LLMFullConfigRequest
 	}{
-		{"openai_compatible", LLMFullConfigRequest{OpenAICompatible: map[string]ProviderConfigRequest{"openai_compatible": {Models: []string{"test-model"}}}}},
-		{"chatgpt", LLMFullConfigRequest{ChatGPT: &ProviderConfigRequest{Models: []string{"test-model"}}}},
+		{"openai_compatible", LLMFullConfigRequest{OpenAICompatible: map[string]ProviderConfigRequest{"openai_compatible": {Models: &[]string{"test-model"}}}}},
+		{"chatgpt", LLMFullConfigRequest{ChatGPT: map[string]ProviderConfigRequest{"chatgpt": {Models: &[]string{"test-model"}}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.provider, func(t *testing.T) {
@@ -1073,7 +1359,7 @@ func TestUpdateLLMConfig_RollsBackWhenPersistFails(t *testing.T) {
 
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "anthropic/claude-3-sonnet",
-		Anthropic:    &ProviderConfigRequest{Models: []string{"claude-3-sonnet"}},
+		Anthropic:    map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{"claude-3-sonnet"}}},
 	})
 	if err == nil {
 		t.Fatal("expected persist failure")
@@ -1087,7 +1373,7 @@ func TestUpdateLLMConfig_RollsBackWhenPersistFails(t *testing.T) {
 	if got := f.config.LLM.DefaultModel; got != "anthropic/claude-3-opus" {
 		t.Errorf("default_model after failed persist = %q, want claude-3-opus", got)
 	}
-	if got := f.config.LLM.Anthropic.Models; !slices.Equal(got, []string{"claude-3-opus"}) {
+	if got := f.config.LLM.Anthropic["anthropic"].Models; !slices.Equal(got, []string{"claude-3-opus"}) {
 		t.Errorf("anthropic models after failed persist = %v, want [claude-3-opus]", got)
 	}
 	if mock.rebuildJudgeCalls != 0 {
@@ -1112,7 +1398,7 @@ func TestUpdateLLMConfig_RejectsOutOfRangeAutoRetry(t *testing.T) {
 			v := seconds
 			err := f.UpdateLLMConfig(LLMFullConfigRequest{
 				OpenAICompatible: map[string]ProviderConfigRequest{
-					"lmstudio": {BaseURL: "http://localhost:1234/v1", Models: []string{"test-model"}, AutoRetrySeconds: &v},
+					"lmstudio": {BaseURL: "http://localhost:1234/v1", Models: &[]string{"test-model"}, AutoRetrySeconds: &v},
 				},
 			})
 			if err == nil {
@@ -1130,7 +1416,7 @@ func TestUpdateLLMConfig_RejectsOutOfRangeAutoRetry(t *testing.T) {
 			v := seconds
 			err := f.UpdateLLMConfig(LLMFullConfigRequest{
 				AnthropicCompatible: map[string]ProviderConfigRequest{
-					"gateway": {BaseURL: "https://claude.lan:8443", Models: []string{"test-model"}, AutoRetrySeconds: &v},
+					"gateway": {BaseURL: "https://claude.lan:8443", Models: &[]string{"test-model"}, AutoRetrySeconds: &v},
 				},
 			})
 			if err == nil {
@@ -1156,7 +1442,7 @@ func TestUpdateLLMConfig_RejectsInvalidTimeoutClass(t *testing.T) {
 		f, _, _ := newTestAPI(t)
 		err := f.UpdateLLMConfig(LLMFullConfigRequest{
 			OpenAICompatible: map[string]ProviderConfigRequest{
-				"lmstudio": {BaseURL: "http://localhost:1234/v1", Models: []string{"test-model"}, TimeoutClass: &bad},
+				"lmstudio": {BaseURL: "http://localhost:1234/v1", Models: &[]string{"test-model"}, TimeoutClass: &bad},
 			},
 		})
 		if err == nil {
@@ -1173,7 +1459,7 @@ func TestUpdateLLMConfig_RejectsInvalidTimeoutClass(t *testing.T) {
 		f, _, _ := newTestAPI(t)
 		err := f.UpdateLLMConfig(LLMFullConfigRequest{
 			AnthropicCompatible: map[string]ProviderConfigRequest{
-				"gateway": {BaseURL: "https://claude.lan:8443", Models: []string{"test-model"}, TimeoutClass: &bad},
+				"gateway": {BaseURL: "https://claude.lan:8443", Models: &[]string{"test-model"}, TimeoutClass: &bad},
 			},
 		})
 		if err == nil {
@@ -1246,7 +1532,7 @@ func TestUpdateLLMConfig_RejectsDanglingDefaultOnModelDisabled(t *testing.T) {
 	f, mock, _ := newTestAPI(t)
 
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
-		Anthropic: &ProviderConfigRequest{Models: []string{"claude-3-sonnet"}},
+		Anthropic: map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{"claude-3-sonnet"}}},
 	})
 	if err == nil {
 		t.Fatal("expected disabling the default model to be rejected")
@@ -1254,7 +1540,7 @@ func TestUpdateLLMConfig_RejectsDanglingDefaultOnModelDisabled(t *testing.T) {
 	if got := f.config.LLM.DefaultModel; got != "anthropic/claude-3-opus" {
 		t.Errorf("default_model after rejected model replacement = %q, want claude-3-opus", got)
 	}
-	if got := f.config.LLM.Anthropic.Models; !slices.Equal(got, []string{"claude-3-opus"}) {
+	if got := f.config.LLM.Anthropic["anthropic"].Models; !slices.Equal(got, []string{"claude-3-opus"}) {
 		t.Errorf("anthropic models after rejected model replacement = %v, want [claude-3-opus]", got)
 	}
 	if mock.rebuildRouterCalls != 0 {
@@ -1269,7 +1555,7 @@ func TestUpdateLLMConfig_AcceptsReplacementDefaultWithNewModels(t *testing.T) {
 
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "anthropic/claude-3-sonnet",
-		Anthropic:    &ProviderConfigRequest{Models: []string{"claude-3-sonnet"}},
+		Anthropic:    map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{"claude-3-sonnet"}}},
 	})
 	if err != nil {
 		t.Fatalf("UpdateLLMConfig(replacement default) unexpected error: %v", err)
@@ -1277,7 +1563,7 @@ func TestUpdateLLMConfig_AcceptsReplacementDefaultWithNewModels(t *testing.T) {
 	if got := f.config.LLM.DefaultModel; got != "anthropic/claude-3-sonnet" {
 		t.Errorf("default_model after replacement = %q, want anthropic/claude-3-sonnet", got)
 	}
-	if got := f.config.LLM.Anthropic.Models; !slices.Equal(got, []string{"claude-3-sonnet"}) {
+	if got := f.config.LLM.Anthropic["anthropic"].Models; !slices.Equal(got, []string{"claude-3-sonnet"}) {
 		t.Errorf("anthropic models after replacement = %v, want [claude-3-sonnet]", got)
 	}
 	if mock.rebuildJudgeCalls != 1 {
@@ -1302,7 +1588,7 @@ func TestUpdateLLMConfig_AllowsInitialEmptyDefault(t *testing.T) {
 	f.config.LLM.DefaultModel = ""
 
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
-		Anthropic: &ProviderConfigRequest{Models: []string{"claude-3-sonnet"}},
+		Anthropic: map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{"claude-3-sonnet"}}},
 	})
 	if err != nil {
 		t.Fatalf("UpdateLLMConfig(initial empty default) unexpected error: %v", err)
@@ -1323,7 +1609,7 @@ func TestUpdateLLMConfig_PreservesDefaultWhenStillResolvable(t *testing.T) {
 	want := f.config.LLM.DefaultModel
 
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
-		Anthropic: &ProviderConfigRequest{APIKey: "sk-new", Models: []string{"claude-3-opus"}},
+		Anthropic: map[string]ProviderConfigRequest{"anthropic": {APIKey: "sk-new", Models: &[]string{"claude-3-opus"}}},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -4023,8 +4309,8 @@ func TestGetConfig_MasksAPIKeys(t *testing.T) {
 	if !resp.Loaded {
 		t.Fatal("expected Loaded=true")
 	}
-	if resp.LLM.Anthropic.APIKey != maskedAPIKey {
-		t.Errorf("API key not masked: got %q", resp.LLM.Anthropic.APIKey)
+	if resp.LLM.Anthropic["anthropic"].APIKey != maskedAPIKey {
+		t.Errorf("API key not masked: got %q", resp.LLM.Anthropic["anthropic"].APIKey)
 	}
 }
 
@@ -4080,8 +4366,10 @@ func TestGetConfig_UnknownModelNoNetwork(t *testing.T) {
 
 	// One known model per provider plus an unknown one: covers both the
 	// metadata hit and the fallback path in a single GetConfig call.
-	f.config.LLM.Anthropic.Models = []string{"claude-3-opus", "acme-unknown-model-xyz"}
-	f.config.LLM.ChatGPT.Models = []string{"gpt-4o"}
+	anthropicInst := f.config.LLM.Anthropic["anthropic"]
+	anthropicInst.Models = []string{"claude-3-opus", "acme-unknown-model-xyz"}
+	f.config.LLM.Anthropic["anthropic"] = anthropicInst
+	f.config.LLM.ChatGPT = map[string]config.ChatGPTConfig{"chatgpt": {Models: []string{"gpt-4o"}}}
 
 	start := time.Now()
 	resp := f.GetConfig()
@@ -4334,12 +4622,38 @@ func TestListProviderModels_MaskedKeyFallsBackToSaved(t *testing.T) {
 
 func TestListProviderModels_UnknownWithoutBaseURL(t *testing.T) {
 	f, _, _ := newTestAPI(t)
-	_, err := f.ListProviderModels(ListProviderModelsRequest{Provider: "ghost"})
+	// The compatible-draft contract sends the explicit transport; the
+	// base-URL advice only fits that shape.
+	_, err := f.ListProviderModels(ListProviderModelsRequest{Provider: "ghost", Type: "openai"})
 	if err == nil {
 		t.Fatal("expected error for unknown provider without base URL")
 	}
 	if !strings.Contains(err.Error(), "unknown provider") {
 		t.Errorf("error = %q, want mention of unknown provider", err)
+	}
+	if !strings.Contains(err.Error(), "set a base URL") {
+		t.Errorf("error = %q, want the compatible-provider base-URL advice", err)
+	}
+}
+
+// TestListProviderModels_UnknownTypedInstance pins the typed-instance branch:
+// a draft typed instance carries no request type (the transport derives from
+// the addressed instance) and has no base URL to set, so the guidance must
+// point at saving rather than a base URL.
+func TestListProviderModels_UnknownTypedInstance(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	_, err := f.ListProviderModels(ListProviderModelsRequest{Provider: "ghost"})
+	if err == nil {
+		t.Fatal("expected error for an unknown typed instance")
+	}
+	if !strings.Contains(err.Error(), "unknown provider") {
+		t.Errorf("error = %q, want mention of unknown provider", err)
+	}
+	if !strings.Contains(err.Error(), "save the provider before fetching models") {
+		t.Errorf("error = %q, want the typed-instance save-first advice", err)
+	}
+	if strings.Contains(err.Error(), "set a base URL") {
+		t.Errorf("error = %q, typed instances have no base URL to set", err)
 	}
 }
 
@@ -4430,8 +4744,9 @@ func newUpdateLLMConfigProjectHarness(t *testing.T) (*FrontendAPI, *project.Proj
 	// re-validation invariant in UpdateLLMConfig would clear a dangling
 	// default before EnsureNoProject runs.
 	cfg.LLM.DefaultModel = "anthropic/claude-3-opus"
-	cfg.LLM.Anthropic.APIKey = "sk-test"
-	cfg.LLM.Anthropic.Models = []string{"claude-3-opus"}
+	cfg.LLM.Anthropic = map[string]config.AnthropicConfig{
+		"anthropic": {APIKey: "sk-test", Models: []string{"claude-3-opus"}},
+	}
 
 	rec := &eventRecorder{}
 	f := &FrontendAPI{
@@ -4637,8 +4952,10 @@ func TestUpdateLLMConfig_DoesNotSwitchAwayFromActiveProject(t *testing.T) {
 // TestUpdateLLMConfig_EmitsBackendReadyOnlyWhenNoProjectFirstCreated
 // verifies the first-run provisioning path: when No Project does not yet
 // exist and no project is active, saving a valid LLM config emits
-// backend:ready so the frontend can auto-select No Project — but still
-// does not force a project:switched event.
+// backend:ready so the frontend refreshes its project list with the new
+// No Project entry (its startup fallback lands CODE onboarding — it never
+// auto-enters No Project) — but the backend still does not force a
+// project:switched event.
 func TestUpdateLLMConfig_EmitsBackendReadyOnlyWhenNoProjectFirstCreated(t *testing.T) {
 	f, _, rec, db := newUpdateLLMConfigProjectHarness(t)
 	defer func() { _ = db.Close() }()
@@ -4652,7 +4969,7 @@ func TestUpdateLLMConfig_EmitsBackendReadyOnlyWhenNoProjectFirstCreated(t *testi
 		t.Fatal("expected backend:ready on first-run No Project creation")
 	}
 	if rec.has(EventProjectSwitched) {
-		t.Fatal("project:switched must not be emitted; frontend auto-selects via loadAndActivate")
+		t.Fatal("project:switched must not be emitted; the frontend's loadAndActivate refreshes the list without a forced switch — entering No Project stays the user's choice")
 	}
 	if got := activeProjectIDOf(f); got != "" {
 		t.Fatalf("active project unexpectedly changed to %q; backend must not force-switch", got)
@@ -4718,7 +5035,7 @@ func TestUpdateLLMConfig_ReadersNotBlockedDuringRebuild(t *testing.T) {
 	go func() {
 		updateDone <- f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: "anthropic/claude-3-sonnet",
-			Anthropic:    &ProviderConfigRequest{Models: []string{"claude-3-sonnet"}},
+			Anthropic:    map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{"claude-3-sonnet"}}},
 		})
 	}()
 
@@ -4793,7 +5110,7 @@ func TestUpdateLLMConfig_DeferredSavesSerializedInOrder(t *testing.T) {
 	go func() {
 		saveErrs <- f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: first,
-			Anthropic:    &ProviderConfigRequest{Models: []string{firstBare}},
+			Anthropic:    map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{firstBare}}},
 		})
 	}()
 
@@ -4808,7 +5125,7 @@ func TestUpdateLLMConfig_DeferredSavesSerializedInOrder(t *testing.T) {
 	go func() {
 		saveErrs <- f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: second,
-			Anthropic:    &ProviderConfigRequest{Models: []string{secondBare}},
+			Anthropic:    map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{secondBare}}},
 		})
 	}()
 
@@ -4890,7 +5207,7 @@ func TestUpdateLLMConfig_RebuildNotRevertedByConcurrentConfigWriter(t *testing.T
 	go func() {
 		aDone <- f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: "anthropic/claude-3-sonnet",
-			Anthropic:    &ProviderConfigRequest{Models: []string{"claude-3-sonnet"}},
+			Anthropic:    map[string]ProviderConfigRequest{"anthropic": {Models: &[]string{"claude-3-sonnet"}}},
 		})
 	}()
 
@@ -5036,12 +5353,12 @@ func TestUpdateLLMConfig_NilTLSFingerprintKeepsPersistedPin(t *testing.T) {
 		OpenAICompatible: map[string]ProviderConfigRequest{
 			"selfhosted": {
 				BaseURL: "https://llm.lan:8443/v1",
-				Models:  []string{"qwen3"},
+				Models:  &[]string{"qwen3"},
 				// TLSFingerprint omitted (nil) — only the model list changed.
 			},
 		},
 		AnthropicCompatible: map[string]ProviderConfigRequest{
-			"gateway": {BaseURL: "https://claude.lan:8443", Models: []string{"claude-3-opus"}},
+			"gateway": {BaseURL: "https://claude.lan:8443", Models: &[]string{"claude-3-opus"}},
 		},
 	})
 	if err != nil {
@@ -5066,10 +5383,10 @@ func TestUpdateLLMConfig_ExplicitTLSFingerprintAppliesVerbatim(t *testing.T) {
 		err := f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: "selfhosted/qwen3",
 			OpenAICompatible: map[string]ProviderConfigRequest{
-				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: []string{"qwen3"}, TLSFingerprint: strPtr("")},
+				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: &[]string{"qwen3"}, TLSFingerprint: strPtr("")},
 			},
 			AnthropicCompatible: map[string]ProviderConfigRequest{
-				"gateway": {BaseURL: "https://claude.lan:8443", Models: []string{"claude-3-opus"}, TLSFingerprint: strPtr("")},
+				"gateway": {BaseURL: "https://claude.lan:8443", Models: &[]string{"claude-3-opus"}, TLSFingerprint: strPtr("")},
 			},
 		})
 		if err != nil {
@@ -5088,7 +5405,7 @@ func TestUpdateLLMConfig_ExplicitTLSFingerprintAppliesVerbatim(t *testing.T) {
 		err := f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: "selfhosted/qwen3",
 			OpenAICompatible: map[string]ProviderConfigRequest{
-				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: []string{"qwen3"}, TLSFingerprint: strPtr(replacement)},
+				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: &[]string{"qwen3"}, TLSFingerprint: strPtr(replacement)},
 			},
 		})
 		if err != nil {
@@ -5107,7 +5424,7 @@ func TestUpdateLLMConfig_ExplicitTLSFingerprintAppliesVerbatim(t *testing.T) {
 		err := f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: "selfhosted/qwen3",
 			OpenAICompatible: map[string]ProviderConfigRequest{
-				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: []string{"qwen3"}, TLSFingerprint: strPtr(tlsPinFixture)},
+				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: &[]string{"qwen3"}, TLSFingerprint: strPtr(tlsPinFixture)},
 			},
 		})
 		if err != nil {
@@ -5131,8 +5448,8 @@ func TestUpdateLLMConfig_NewProviderWithoutPin(t *testing.T) {
 	err := f.UpdateLLMConfig(LLMFullConfigRequest{
 		DefaultModel: "selfhosted/qwen3",
 		OpenAICompatible: map[string]ProviderConfigRequest{
-			"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: []string{"qwen3"}},
-			"brandnew":   {BaseURL: "http://127.0.0.1:1234/v1", Models: []string{"llama"}},
+			"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: &[]string{"qwen3"}},
+			"brandnew":   {BaseURL: "http://127.0.0.1:1234/v1", Models: &[]string{"llama"}},
 		},
 	})
 	if err != nil {
@@ -5217,10 +5534,10 @@ func TestGetConfig_ExposesAutoRetrySeconds(t *testing.T) {
 		t.Errorf("unconfigured provider interval = %d, want 0", got)
 	}
 	// The untouched fixed providers retain the default-off interval.
-	if got := resp.Anthropic.AutoRetrySeconds; got != 0 {
+	if got := resp.Anthropic["anthropic"].AutoRetrySeconds; got != 0 {
 		t.Errorf("fixed anthropic interval = %d, want 0", got)
 	}
-	if got := resp.ChatGPT.AutoRetrySeconds; got != 0 {
+	if got := resp.ChatGPT["chatgpt"].AutoRetrySeconds; got != 0 {
 		t.Errorf("fixed chatgpt interval = %d, want 0", got)
 	}
 	// The clamping bound travels with the response so the Settings form
@@ -5242,12 +5559,12 @@ func TestUpdateLLMConfig_NilAutoRetrySecondsKeepsPersistedInterval(t *testing.T)
 		OpenAICompatible: map[string]ProviderConfigRequest{
 			"selfhosted": {
 				BaseURL: "https://llm.lan:8443/v1",
-				Models:  []string{"qwen3"},
+				Models:  &[]string{"qwen3"},
 				// AutoRetrySeconds omitted (nil) — only the model list changed.
 			},
 		},
 		AnthropicCompatible: map[string]ProviderConfigRequest{
-			"gateway": {BaseURL: "https://claude.lan:8443", Models: []string{"claude-3-opus"}},
+			"gateway": {BaseURL: "https://claude.lan:8443", Models: &[]string{"claude-3-opus"}},
 		},
 	})
 	if err != nil {
@@ -5271,10 +5588,10 @@ func TestUpdateLLMConfig_ExplicitAutoRetrySecondsAppliesVerbatim(t *testing.T) {
 		err := f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: "selfhosted/qwen3",
 			OpenAICompatible: map[string]ProviderConfigRequest{
-				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: []string{"qwen3"}, AutoRetrySeconds: intPtr(0)},
+				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: &[]string{"qwen3"}, AutoRetrySeconds: intPtr(0)},
 			},
 			AnthropicCompatible: map[string]ProviderConfigRequest{
-				"gateway": {BaseURL: "https://claude.lan:8443", Models: []string{"claude-3-opus"}, AutoRetrySeconds: intPtr(0)},
+				"gateway": {BaseURL: "https://claude.lan:8443", Models: &[]string{"claude-3-opus"}, AutoRetrySeconds: intPtr(0)},
 			},
 		})
 		if err != nil {
@@ -5293,7 +5610,7 @@ func TestUpdateLLMConfig_ExplicitAutoRetrySecondsAppliesVerbatim(t *testing.T) {
 		err := f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: "selfhosted/qwen3",
 			OpenAICompatible: map[string]ProviderConfigRequest{
-				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: []string{"qwen3"}, AutoRetrySeconds: intPtr(120)},
+				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: &[]string{"qwen3"}, AutoRetrySeconds: intPtr(120)},
 			},
 		})
 		if err != nil {
@@ -5313,8 +5630,8 @@ func TestUpdateLLMConfig_ExplicitAutoRetrySecondsAppliesVerbatim(t *testing.T) {
 		err := f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: "selfhosted/qwen3",
 			OpenAICompatible: map[string]ProviderConfigRequest{
-				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: []string{"qwen3"}},
-				"brandnew":   {BaseURL: "http://127.0.0.1:1234/v1", Models: []string{"llama"}},
+				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: &[]string{"qwen3"}},
+				"brandnew":   {BaseURL: "http://127.0.0.1:1234/v1", Models: &[]string{"llama"}},
 			},
 		})
 		if err != nil {
@@ -5333,7 +5650,7 @@ func TestUpdateLLMConfig_ExplicitAutoRetrySecondsAppliesVerbatim(t *testing.T) {
 		err := f.UpdateLLMConfig(LLMFullConfigRequest{
 			DefaultModel: "selfhosted/qwen3",
 			OpenAICompatible: map[string]ProviderConfigRequest{
-				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: []string{"qwen3"}, AutoRetrySeconds: intPtr(30)},
+				"selfhosted": {BaseURL: "https://llm.lan:8443/v1", Models: &[]string{"qwen3"}, AutoRetrySeconds: intPtr(30)},
 			},
 		})
 		if err != nil {
@@ -6081,4 +6398,62 @@ func TestGetModelProfiles_NeverOffersWaitTools(t *testing.T) {
 		t.Fatalf("UpdateModelProfile: %v", err)
 	}
 	assertOmitted("knob on, narrowing on")
+}
+
+// TestUpdateLLMConfig_ModelsSentinel pins the models pointer sentinel: a
+// request record without models — a debounced partial save — keeps the
+// persisted list, while an explicit [] clears it. A nil that wiped the list
+// would silently drop operator data and, when default_model pins one of the
+// cleared models, fail the next save with an unrelated dangling-pin error.
+// Both saves replace the whole anthropic section, so both carry the pinned
+// instance too (full-replacement contract) — "side" is the instance under
+// test, "anthropic" only keeps the default_model pin resolving.
+func TestUpdateLLMConfig_ModelsSentinel(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	f.configMu.Lock()
+	f.config.LLM.DefaultModel = "anthropic/claude-a"
+	f.config.LLM.Anthropic = map[string]config.AnthropicConfig{
+		"anthropic": {APIKey: "ak", Models: []string{"claude-a", "claude-b"}},
+		"side":      {APIKey: "ak2", Models: []string{"claude-side"}},
+	}
+	f.configMu.Unlock()
+
+	// Partial save: the record omits models entirely.
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		Anthropic: map[string]ProviderConfigRequest{
+			"anthropic": {APIKey: maskedAPIKey},
+			"side":      {APIKey: maskedAPIKey},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateLLMConfig (partial, no models): %v", err)
+	}
+	f.configMu.RLock()
+	mainModels, sideModels := f.config.LLM.Anthropic["anthropic"].Models, f.config.LLM.Anthropic["side"].Models
+	f.configMu.RUnlock()
+	if !slices.Equal(mainModels, []string{"claude-a", "claude-b"}) {
+		t.Fatalf("anthropic models after a partial save = %v, want the persisted list kept", mainModels)
+	}
+	if !slices.Equal(sideModels, []string{"claude-side"}) {
+		t.Fatalf("side models after a partial save = %v, want the persisted list kept", sideModels)
+	}
+
+	// Explicit [] clears the list.
+	empty := []string{}
+	if err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		Anthropic: map[string]ProviderConfigRequest{
+			"anthropic": {APIKey: maskedAPIKey},
+			"side":      {APIKey: maskedAPIKey, Models: &empty},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateLLMConfig (explicit []): %v", err)
+	}
+	f.configMu.RLock()
+	mainModels, sideModels = f.config.LLM.Anthropic["anthropic"].Models, f.config.LLM.Anthropic["side"].Models
+	f.configMu.RUnlock()
+	if !slices.Equal(mainModels, []string{"claude-a", "claude-b"}) {
+		t.Fatalf("anthropic models after the explicit [] = %v, want the pinned instance untouched", mainModels)
+	}
+	if len(sideModels) != 0 {
+		t.Fatalf("side models after an explicit [] = %v, want cleared", sideModels)
+	}
 }

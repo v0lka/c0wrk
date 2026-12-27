@@ -65,6 +65,7 @@ function renderOAuthAccordion(
     api_key: '',
     base_url: '',
     models,
+    section: 'chatgpt',
     tls_fingerprint: '',
     auth_mode: 'oauth',
   }

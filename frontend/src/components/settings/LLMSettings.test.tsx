@@ -18,6 +18,22 @@ const mocks = vi.hoisted(() => ({
   getConfig: vi.fn(),
   updateLLMConfig: vi.fn(),
   invalidateConfigCache: vi.fn(),
+  getChatGPTAuthStatus: vi.fn(),
+  startChatGPTSignIn: vi.fn(),
+  cancelChatGPTSignIn: vi.fn(),
+  signOutChatGPT: vi.fn(),
+  getChatGPTModelPreset: vi.fn(),
+  fetchChatGPTModels: vi.fn(),
+  onChatGPTAuthState: vi.fn(),
+  onChatGPTAuthStateUnsubscribe: vi.fn(),
+  getKimiAuthStatus: vi.fn(),
+  startKimiSignIn: vi.fn(),
+  cancelKimiSignIn: vi.fn(),
+  signOutKimi: vi.fn(),
+  getKimiModelPreset: vi.fn(),
+  fetchKimiModels: vi.fn(),
+  onKimiAuthState: vi.fn(),
+  onKimiAuthStateUnsubscribe: vi.fn(),
 }))
 
 vi.mock('@/api/config', () => ({
@@ -26,6 +42,28 @@ vi.mock('@/api/config', () => ({
   MASKED_API_KEY: '***configured***',
 }))
 vi.mock('@/hooks/useConfigData', () => ({ invalidateConfigCache: mocks.invalidateConfigCache }))
+// The auth RPC surface is spied; the pure normalizers stay actual — the
+// config records' auth_mode/auth_region normalization is load-bearing.
+vi.mock('@/api/auth', async () => {
+  const actual = await vi.importActual<typeof import('@/api/auth')>('@/api/auth')
+  return {
+    ...actual,
+    getChatGPTAuthStatus: mocks.getChatGPTAuthStatus,
+    startChatGPTSignIn: mocks.startChatGPTSignIn,
+    cancelChatGPTSignIn: mocks.cancelChatGPTSignIn,
+    signOutChatGPT: mocks.signOutChatGPT,
+    getChatGPTModelPreset: mocks.getChatGPTModelPreset,
+    fetchChatGPTModels: mocks.fetchChatGPTModels,
+    onChatGPTAuthState: mocks.onChatGPTAuthState,
+    getKimiAuthStatus: mocks.getKimiAuthStatus,
+    startKimiSignIn: mocks.startKimiSignIn,
+    cancelKimiSignIn: mocks.cancelKimiSignIn,
+    signOutKimi: mocks.signOutKimi,
+    getKimiModelPreset: mocks.getKimiModelPreset,
+    fetchKimiModels: mocks.fetchKimiModels,
+    onKimiAuthState: mocks.onKimiAuthState,
+  }
+})
 vi.mock('@/lib/logger', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }))
@@ -55,7 +93,7 @@ function makeConfig(overrides?: { openai_compatible?: Record<string, { api_key: 
     llm: {
       auto_retry_max_seconds: 3600,
       default_model: 'anthropic/claude-sonnet',
-      anthropic: { api_key: 'sk', models: ['claude-sonnet'] },
+      anthropic: { anthropic: { api_key: 'sk', models: ['claude-sonnet'] } },
       openai_compatible: overrides?.openai_compatible ?? {
         lmstudio: { api_key: '', base_url: 'http://localhost:1234', models: ['glm-5.3'] },
       },
@@ -93,6 +131,27 @@ async function openDefaultPicker(): Promise<void> {
   await act(async () => {
     await new Promise((r) => setTimeout(r, 10))
   })
+}
+
+/**
+ * Opens the add-form's Type dropdown (`aria-label="Type"`) and picks the
+ * option labelled exactly `label`. The Combobox is a Radix dropdown: the
+ * trigger toggles on `pointerdown`, the portaled items fire on `click`.
+ */
+async function pickAddType(label: string): Promise<void> {
+  const trigger = container.querySelector('button[aria-label="Type"]')
+  expect(trigger, 'no Type combobox trigger').not.toBeNull()
+  await act(async () => {
+    trigger!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+  })
+  const option = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+    (o) => (o.textContent ?? '').trim() === label,
+  )
+  expect(option, `no Type option labelled ${JSON.stringify(label)}`).toBeDefined()
+  await act(async () => {
+    option!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  })
+  await flush()
 }
 
 describe('LLMSettings default-model picker (shared ModelPickerMenu)', () => {
@@ -196,12 +255,12 @@ describe('LLMSettings section order', () => {
     await flush()
   }
 
-  it('places Add compatible provider directly after the default-model field, above the provider lists', async () => {
+  it('places Add Provider directly after the default-model field, above the provider lists', async () => {
     await renderPanel()
 
     const buttons = Array.from(container.querySelectorAll('button'))
     const addBtn = buttons.find(
-      (b) => (b.textContent ?? '').trim() === 'Add compatible provider',
+      (b) => (b.textContent ?? '').trim() === 'Add Provider',
     )
     expect(addBtn).toBeDefined()
 
@@ -229,7 +288,7 @@ describe('LLMSettings section order', () => {
     await renderPanel()
 
     const addBtn = Array.from(container.querySelectorAll('button')).find(
-      (b) => (b.textContent ?? '').trim() === 'Add compatible provider',
+      (b) => (b.textContent ?? '').trim() === 'Add Provider',
     )
     expect(addBtn).toBeDefined()
 
@@ -238,8 +297,9 @@ describe('LLMSettings section order', () => {
     })
     await flush()
 
+    // The form opens on the default type: the OpenAI-compatible section.
     const form = container.querySelector('h4')
-    expect(form?.textContent).toBe('New compatible provider')
+    expect(form?.textContent).toBe('New OpenAI-compatible provider')
   })
 })
 
@@ -271,7 +331,7 @@ describe('LLMSettings compatible-provider grouping', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'lmstudio/glm-5.3',
-        anthropic: { api_key: 'sk', models: [] },
+        anthropic: { anthropic: { api_key: 'sk', models: [] } },
         openai_compatible: {
           lmstudio: { api_key: '', base_url: 'http://localhost:1234', models: ['glm-5.3'] },
         },
@@ -300,6 +360,450 @@ describe('LLMSettings compatible-provider grouping', () => {
   })
 })
 
+// --- Multi-instance typed providers ---
+
+describe('LLMSettings multi-instance typed providers', () => {
+  beforeEach(() => {
+    useProxyDraftStore.setState({ active: null })
+    mocks.getChatGPTAuthStatus.mockResolvedValue({ signed_in: false, mode: 'oauth', in_flight: false })
+    mocks.getChatGPTModelPreset.mockResolvedValue({ models: [] })
+    mocks.getKimiAuthStatus.mockResolvedValue({ signed_in: false, mode: 'oauth', in_flight: false })
+    mocks.getKimiModelPreset.mockResolvedValue({ models: [] })
+    mocks.onChatGPTAuthState.mockReturnValue(mocks.onChatGPTAuthStateUnsubscribe)
+    mocks.onKimiAuthState.mockReturnValue(mocks.onKimiAuthStateUnsubscribe)
+  })
+
+  async function renderPanel(config?: unknown): Promise<void> {
+    mocks.getConfig.mockResolvedValue(config ?? makeConfig())
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <LLMSettings />
+        </TooltipProvider>,
+      )
+    })
+    await flush()
+  }
+
+  /** The accordion header button whose label is exactly `label` (plus the
+   *  enabled-models counter). */
+  function headerFor(label: string): HTMLButtonElement | undefined {
+    return Array.from(container.querySelectorAll('button')).find((b) =>
+      new RegExp(`^${label.replace(/[()]/g, '\\$&')}\\d+ models? enabled$`).test((b.textContent ?? '').trim()),
+    )
+  }
+
+  function clickButton(text: string): void {
+    const btn = Array.from(container.querySelectorAll('button')).find(
+      (b) => (b.textContent ?? '').trim() === text,
+    )
+    expect(btn, `no button labelled ${JSON.stringify(text)}`).toBeDefined()
+    act(() => {
+      btn!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+  }
+
+  function typeInto(input: HTMLInputElement, value: string) {
+    const nativeInputSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value',
+    )?.set
+    if (!nativeInputSetter) throw new Error('native input setter not found')
+    act(() => {
+      nativeInputSetter.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  it('renders one accordion per instance of a typed family under its group heading', async () => {
+    await renderPanel({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: '',
+        chatgpt: {
+          chatgpt: { api_key: '', models: [], auth_mode: 'api_key' },
+          work: { api_key: '', models: ['gpt-5'], auth_mode: 'oauth' },
+        },
+        openai_compatible: {},
+      },
+    })
+
+    // One heading for the family; two accordions for its two instances.
+    expect(container.textContent).toContain('ChatGPT')
+    expect(headerFor('ChatGPT')).toBeDefined()
+    expect(headerFor('work')).toBeDefined()
+
+    // Expand both: the auth selector mounts with the instance's body, and
+    // each instance carries its OWN flow (two independent selectors).
+    for (const header of [headerFor('ChatGPT'), headerFor('work')]) {
+      await act(async () => {
+        header!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      await flush()
+    }
+    expect(container.querySelectorAll('button[aria-label="ChatGPT authentication mode"]')).toHaveLength(2)
+    // No kimi instances: no kimi accordion, no kimi auth controls.
+    expect(container.querySelectorAll('button[aria-label="Kimi authentication mode"]')).toHaveLength(0)
+  })
+
+  it('adds a named instance of a typed family through its own Add provider action', async () => {
+    await renderPanel({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'anthropic/claude-sonnet',
+        anthropic: { anthropic: { api_key: 'sk', models: ['claude-sonnet'] } },
+        chatgpt: { chatgpt: { api_key: '', models: [] } },
+        openai_compatible: {},
+      },
+    })
+
+    clickButton('Add Provider')
+    await flush()
+    await pickAddType('ChatGPT')
+
+    // The typed form: a name only — no API key input, no transport selector,
+    // no base URL. A typed instance's endpoint family IS its section, and
+    // authentication is configured afterwards in the accordion.
+    expect(container.querySelector('h4')?.textContent).toBe('New ChatGPT provider')
+    expect(container.textContent).not.toContain('API type')
+    // Scoped to the form itself: the EXISTING providers' accordions do
+    // carry "API Key" fields, the add form must not.
+    const typedForm = container.querySelector('h4')!.closest('div.rounded-lg')
+    expect(typedForm?.textContent).not.toContain('API Key')
+    expect(typedForm?.querySelector('input[type="password"]')).toBeNull()
+    expect(container.textContent).not.toContain('Base URL')
+
+    const nameInput = container.querySelector<HTMLInputElement>('input[placeholder="e.g. work"]')
+    expect(nameInput).not.toBeNull()
+    typeInto(nameInput!, 'work')
+    await flush()
+    clickButton('Add Provider')
+    await flush()
+
+    // The new instance renders immediately under the family's group. The
+    // accordion header is the bare instance name — the family heading
+    // above carries the type.
+    expect(headerFor('work')).toBeDefined()
+
+    // The structural save carries the typed map with BOTH instances — the
+    // replacement semantics make the map authoritative.
+    await vi.waitFor(() => {
+      expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
+      const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, Record<string, Record<string, unknown>>>
+      expect(Object.keys(req.chatgpt ?? {}).sort()).toEqual(['chatgpt', 'work'])
+      expect(req.chatgpt?.work).toEqual({ api_key: '', models: [] })
+      // Typed entries carry no base_url / TLS pin.
+      expect(req.chatgpt?.work).not.toHaveProperty('base_url')
+      expect(req.chatgpt?.work).not.toHaveProperty('tls_fingerprint')
+    })
+  })
+
+  it('deletes one typed instance and keeps its siblings in the replacement map', async () => {
+    await renderPanel({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'chatgpt/gpt-5',
+        chatgpt: {
+          chatgpt: { api_key: '', models: ['gpt-5'], auth_mode: 'api_key' },
+          work: { api_key: '', models: [], auth_mode: 'api_key' },
+        },
+        openai_compatible: {},
+      },
+    })
+
+    const header = headerFor('work')
+    expect(header).toBeDefined()
+    const del = header!.querySelector('[role="button"][title="Delete provider"]') as HTMLElement | null
+    expect(del).not.toBeNull()
+    act(() => {
+      del!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+
+    await vi.waitFor(() => {
+      expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
+      const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, Record<string, Record<string, unknown>>>
+      // The surviving instance stays; the deleted one leaves the map.
+      expect(Object.keys(req.chatgpt ?? {})).toEqual(['chatgpt'])
+    })
+    expect(headerFor('work')).toBeUndefined()
+    expect(headerFor('ChatGPT')).toBeDefined()
+  })
+
+  it('rejects a name already carried by ANY instance — the flat instance namespace is unique', async () => {
+    await renderPanel({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'anthropic/claude-sonnet',
+        anthropic: { anthropic: { api_key: 'sk', models: ['claude-sonnet'] } },
+        kimi: { kimi: { api_key: '', models: [] } },
+        openai_compatible: {},
+      },
+    })
+
+    clickButton('Add Provider')
+    await flush()
+
+    const nameInput = container.querySelector<HTMLInputElement>('input[placeholder="e.g. deepseek"]')
+    expect(nameInput).not.toBeNull()
+    // "kimi" is carried by the typed kimi instance — taken, whatever section
+    // the new provider would land in.
+    typeInto(nameInput!, 'kimi')
+    await flush()
+    clickButton('Add Provider')
+    await flush()
+
+    expect(container.textContent).toContain('A provider named "kimi" already exists.')
+    expect(mocks.updateLLMConfig).not.toHaveBeenCalled()
+  })
+
+  it('keeps the fixed-name reservation for COMPATIBLE adds while typed families take their own id', async () => {
+    await renderPanel()
+
+    clickButton('Add Provider')
+    await flush()
+    const nameInput = container.querySelector<HTMLInputElement>('input[placeholder="e.g. deepseek"]')
+    typeInto(nameInput!, 'anthropic')
+    await flush()
+    clickButton('Add Provider')
+    await flush()
+    expect(container.textContent).toContain('"anthropic" is a reserved name.')
+
+    // A typed instance MAY carry its own family's id — the legacy migrated
+    // record does exactly that. Re-adding it while one exists is still a
+    // uniqueness rejection, not a reservation one.
+    clickButton('Cancel')
+    await flush()
+    clickButton('Add Provider')
+    await flush()
+    await pickAddType('Anthropic')
+    const typedInput = container.querySelector<HTMLInputElement>('input[placeholder="e.g. work"]')
+    typeInto(typedInput!, 'anthropic')
+    await flush()
+    clickButton('Add Provider')
+    await flush()
+    expect(container.textContent).toContain('A provider named "anthropic" already exists.')
+    expect(container.textContent).not.toContain('is a reserved name')
+  })
+
+  it('a panel re-render does not re-run the auth status RPC or re-arm the event subscription', async () => {
+    await renderPanel({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'chatgpt/gpt-5',
+        chatgpt: { main: { api_key: '', models: ['gpt-5'], auth_mode: 'oauth' } },
+        openai_compatible: {},
+      },
+    })
+
+    // Expanding the accordion mounts the instance's auth flow: the status
+    // read lands and the auth-state subscription arms.
+    const header = headerFor('main')
+    expect(header).toBeDefined()
+    await act(async () => {
+      header!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+    expect(container.querySelectorAll('button[aria-label="ChatGPT authentication mode"]')).toHaveLength(1)
+    const readsAfterMount = mocks.getChatGPTAuthStatus.mock.calls.length
+    const subsAfterMount = mocks.onChatGPTAuthState.mock.calls.length
+    expect(readsAfterMount).toBeGreaterThan(0)
+
+    // Every LLMSettings re-render (add-form open + keystrokes — the churn
+    // any draft edit produces) must leave the auth wiring alone: the
+    // beforeSignIn callback identity is stable, so the flow's api memo
+    // never changes and no status read or resubscribe fires.
+    clickButton('Add Provider')
+    await flush()
+    await pickAddType('ChatGPT')
+    const nameInput = container.querySelector<HTMLInputElement>('input[placeholder="e.g. work"]')
+    expect(nameInput).not.toBeNull()
+    typeInto(nameInput!, 'w')
+    await flush()
+    typeInto(nameInput!, 'ork')
+    await flush()
+
+    expect(mocks.getChatGPTAuthStatus.mock.calls.length).toBe(readsAfterMount)
+    expect(mocks.onChatGPTAuthState.mock.calls.length).toBe(subsAfterMount)
+    expect(mocks.onChatGPTAuthStateUnsubscribe).not.toHaveBeenCalled()
+  })
+})
+
+// --- Add-provider form: one button, Type dropdown ---
+
+describe('LLMSettings add-provider form (one button + Type dropdown)', () => {
+  beforeEach(() => {
+    useProxyDraftStore.setState({ active: null })
+  })
+
+  async function renderPanel(config?: unknown): Promise<void> {
+    mocks.getConfig.mockResolvedValue(config ?? makeConfig())
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <LLMSettings />
+        </TooltipProvider>,
+      )
+    })
+    await flush()
+  }
+
+  function clickButton(text: string): void {
+    const btn = Array.from(container.querySelectorAll('button')).find(
+      (b) => (b.textContent ?? '').trim() === text,
+    )
+    expect(btn, `no button labelled ${JSON.stringify(text)}`).toBeDefined()
+    act(() => {
+      btn!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+  }
+
+  function typeInto(input: HTMLInputElement, value: string) {
+    const nativeInputSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value',
+    )?.set
+    if (!nativeInputSetter) throw new Error('native input setter not found')
+    act(() => {
+      nativeInputSetter.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  it('renders exactly one Add Provider button while the form is closed — no per-family buttons', async () => {
+    await renderPanel()
+
+    const addButtons = Array.from(container.querySelectorAll('button')).filter(
+      (b) => (b.textContent ?? '').trim() === 'Add Provider',
+    )
+    expect(addButtons).toHaveLength(1)
+    // The retired per-family / per-transport buttons are gone.
+    expect(container.textContent).not.toContain('Add Anthropic provider')
+    expect(container.textContent).not.toContain('Add ChatGPT provider')
+    expect(container.textContent).not.toContain('Add Kimi provider')
+    expect(container.textContent).not.toContain('Add compatible provider')
+  })
+
+  it('the Type dropdown offers the five sections and switches the field set', async () => {
+    await renderPanel()
+    clickButton('Add Provider')
+    await flush()
+
+    // Default type: the OpenAI-compatible section — heading and trigger
+    // agree, the compatible field set (required Base URL) shows, and the
+    // form carries no API Key field (creation fixes type + name only; the
+    // key or subscription login is configured afterwards in the accordion).
+    expect(container.querySelector('h4')?.textContent).toBe('New OpenAI-compatible provider')
+    expect(container.querySelector('button[aria-label="Type"]')?.getAttribute('title')).toBe('OpenAI-compatible')
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="http://localhost:1234"]')).not.toBeNull()
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="e.g. deepseek"]')).not.toBeNull()
+    // Scoped to the form itself (existing accordions carry their own API
+    // Key fields): the add form fixes type + name only — authentication is
+    // configured afterwards in the created provider's accordion.
+    const form = container.querySelector('h4')!.closest('div.rounded-lg')
+    expect(form?.textContent).not.toContain('API Key')
+    expect(form?.querySelector('input[type="password"]')).toBeNull()
+
+    // Five section entries, in the enumeration order.
+    const trigger = container.querySelector('button[aria-label="Type"]')!
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    })
+    await flush()
+    const items = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+      (o) => (o.textContent ?? '').trim(),
+    )
+    expect(items).toEqual(['Anthropic', 'ChatGPT', 'Kimi', 'OpenAI-compatible', 'Anthropic-compatible'])
+
+    // Switching to a typed family: the Base URL field is gone (a typed
+    // instance's endpoint family IS its section) and the heading follows.
+    const option = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (o) => (o.textContent ?? '').trim() === 'Anthropic',
+    )
+    await act(async () => {
+      option!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+
+    expect(container.querySelector('h4')?.textContent).toBe('New Anthropic provider')
+    expect(container.textContent).not.toContain('Base URL')
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="e.g. work"]')).not.toBeNull()
+    const typedForm = container.querySelector('h4')!.closest('div.rounded-lg')
+    expect(typedForm?.textContent).not.toContain('API Key')
+    expect(typedForm?.querySelector('input[type="password"]')).toBeNull()
+  })
+
+  it('requires a Base URL only for the compatible sections', async () => {
+    await renderPanel()
+    clickButton('Add Provider')
+    await flush()
+
+    // OpenAI-compatible (the default): an empty base URL is refused up
+    // front — an empty-URL record would persist unusable.
+    const nameInput = container.querySelector<HTMLInputElement>('input[placeholder="e.g. deepseek"]')
+    expect(nameInput).not.toBeNull()
+    typeInto(nameInput!, 'deepseek')
+    await flush()
+    clickButton('Add Provider')
+    await flush()
+    expect(container.textContent).toContain('A base URL is required for compatible providers')
+    expect(mocks.updateLLMConfig).not.toHaveBeenCalled()
+
+    // Switching the type to a typed family drops the stale error (the rule
+    // is section-dependent) and the add goes through with no base URL.
+    await pickAddType('Anthropic')
+    expect(container.textContent).not.toContain('A base URL is required for compatible providers')
+    const typedName = container.querySelector<HTMLInputElement>('input[placeholder="e.g. work"]')
+    expect(typedName).not.toBeNull()
+    typeInto(typedName!, 'work')
+    await flush()
+    clickButton('Add Provider')
+    await flush()
+
+    await vi.waitFor(() => {
+      expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
+      const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, Record<string, Record<string, unknown>>>
+      expect(Object.keys(req.anthropic ?? {}).sort()).toEqual(['anthropic', 'work'])
+    })
+  })
+
+  it('creates an OpenAI-compatible provider with its base URL through the new flow', async () => {
+    await renderPanel(makeConfig({ openai_compatible: {} }))
+    clickButton('Add Provider')
+    await flush()
+
+    const nameInput = container.querySelector<HTMLInputElement>('input[placeholder="e.g. deepseek"]')
+    expect(nameInput).not.toBeNull()
+    typeInto(nameInput!, 'deepseek')
+    const urlInput = container.querySelector<HTMLInputElement>('input[placeholder="http://localhost:1234"]')
+    expect(urlInput).not.toBeNull()
+    typeInto(urlInput!, 'http://localhost:11434/v1')
+    await flush()
+    clickButton('Add Provider')
+    await flush()
+
+    // The record lands in the openai_compatible section and renders under
+    // its group heading immediately (auto-expanded).
+    await vi.waitFor(() => {
+      expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
+      const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, Record<string, Record<string, unknown>>>
+      expect(req.openai_compatible?.deepseek).toEqual({
+        api_key: '',
+        models: [],
+        base_url: 'http://localhost:11434/v1',
+        tls_fingerprint: '',
+      })
+    })
+    expect(container.textContent).toContain('OpenAI-compatible providers')
+    expect(container.textContent).toContain('deepseek')
+  })
+})
+
 // --- Per-provider TLS pin gate (ADR-054) ---
 
 describe('LLMSettings TLS pin proxy gate', () => {
@@ -313,7 +817,7 @@ describe('LLMSettings TLS pin proxy gate', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'lmstudio/glm-5.3',
-        anthropic: { api_key: 'sk', models: [] },
+        anthropic: { anthropic: { api_key: 'sk', models: [] } },
         openai_compatible: {
           lmstudio: {
             api_key: 'k',
@@ -345,7 +849,7 @@ describe('LLMSettings TLS pin proxy gate', () => {
    */
   async function expandProvider() {
     const header = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('lmstudio'),
+      b.textContent?.includes('lmstudio') && /\d+ models? enabled$/.test((b.textContent ?? '').trim()),
     )
     expect(header).toBeDefined()
     await act(async () => {
@@ -427,7 +931,7 @@ describe('LLMSettings TLS pin proxy gate', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'lmstudio/glm-5.3',
-        anthropic: { api_key: 'sk', models: [] },
+        anthropic: { anthropic: { api_key: 'sk', models: [] } },
         openai_compatible: {
           lmstudio: { api_key: 'k', base_url: 'http://localhost:1234', models: ['glm-5.3'], tls_fingerprint: pin },
         },
@@ -444,7 +948,7 @@ describe('LLMSettings TLS pin proxy gate', () => {
   it('shows no pin section for the fixed anthropic provider', async () => {
     await renderSettings()
     const header = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Anthropic') && !b.textContent?.includes('Compatible'),
+      /^Anthropic\d+ models? enabled$/.test((b.textContent ?? '').trim()),
     )
     expect(header).toBeDefined()
     await act(async () => {
@@ -489,9 +993,9 @@ describe('LLMSettings auto-retry interval', () => {
   /** Expand the provider accordion whose header mentions `name`. */
   async function expandProvider(name: string) {
     const header = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes(name),
+      b.textContent?.includes(name) && /\d+ models? enabled$/.test((b.textContent ?? '').trim()),
     )
-    expect(header).toBeDefined()
+    expect(header, `no accordion header for ${name}`).toBeDefined()
     await act(async () => {
       header!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
@@ -518,7 +1022,7 @@ describe('LLMSettings auto-retry interval', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'lmstudio/glm-5.3',
-        anthropic: { api_key: 'sk', models: [] },
+        anthropic: { anthropic: { api_key: 'sk', models: [] } },
         openai_compatible: {
           lmstudio: {
             api_key: 'k',
@@ -548,7 +1052,7 @@ describe('LLMSettings auto-retry interval', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'lmstudio/glm-5.3',
-        anthropic: { api_key: 'sk', models: ['glm-5.3'] },
+        anthropic: { anthropic: { api_key: 'sk', models: ['glm-5.3'] } },
         openai_compatible: {
           lmstudio: { api_key: 'k', base_url: 'http://localhost:1234', models: [] },
         },
@@ -573,7 +1077,7 @@ describe('LLMSettings auto-retry interval', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'lmstudio/glm-5.3',
-        anthropic: { api_key: 'sk', models: [] },
+        anthropic: { anthropic: { api_key: 'sk', models: [] } },
         openai_compatible: {
           lmstudio: {
             api_key: 'k',
@@ -605,9 +1109,9 @@ describe('LLMSettings auto-retry interval', () => {
       const last = mocks.updateLLMConfig.mock.calls[mocks.updateLLMConfig.mock.calls.length - 1]
       const compatible = last?.[0]?.openai_compatible as Record<string, { auto_retry_seconds?: number }> | undefined
       expect(compatible?.lmstudio?.auto_retry_seconds).toBe(0)
-      // An omitted fixed interval remains omitted, not an explicit zero.
-      const fixed = last?.[0]?.anthropic
-      expect(fixed).not.toHaveProperty('auto_retry_seconds')
+      // An omitted typed interval remains omitted, not an explicit zero.
+      const typed = last?.[0]?.anthropic as Record<string, Record<string, unknown>> | undefined
+      expect(typed?.anthropic).not.toHaveProperty('auto_retry_seconds')
     })
   })
 
@@ -620,7 +1124,7 @@ describe('LLMSettings auto-retry interval', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'anthropic/claude-sonnet',
-        anthropic: { api_key: 'sk', models: ['claude-sonnet'] },
+        anthropic: { anthropic: { api_key: 'sk', models: ['claude-sonnet'] } },
         openai_compatible: {
           lmstudio: { api_key: 'k', base_url: 'http://localhost:1234', models: [] },
         },
@@ -645,8 +1149,8 @@ describe('LLMSettings auto-retry interval', () => {
 
     await vi.waitFor(() => {
       const last = mocks.updateLLMConfig.mock.calls[mocks.updateLLMConfig.mock.calls.length - 1]
-      const fixed = last?.[0]?.anthropic as Record<string, unknown> | undefined
-      expect(fixed?.auto_retry_seconds).toBe(30)
+      const section = last?.[0]?.anthropic as Record<string, Record<string, unknown>> | undefined
+      expect(section?.anthropic?.auto_retry_seconds).toBe(30)
     })
   })
 
@@ -660,8 +1164,8 @@ describe('LLMSettings auto-retry interval', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'chatgpt/gpt-5',
-        anthropic: { api_key: 'sk', models: [] },
-        chatgpt: { api_key: '', models: ['gpt-5'], auth_mode: 'oauth', auto_retry_seconds: 30 },
+        anthropic: { anthropic: { api_key: 'sk', models: [] } },
+        chatgpt: { chatgpt: { api_key: '', models: ['gpt-5'], auth_mode: 'oauth', auto_retry_seconds: 30 } },
         openai_compatible: {
           lmstudio: { api_key: 'k', base_url: 'http://localhost:1234', models: [] },
         },
@@ -686,8 +1190,8 @@ describe('LLMSettings auto-retry interval', () => {
 
     await vi.waitFor(() => {
       const last = mocks.updateLLMConfig.mock.calls[mocks.updateLLMConfig.mock.calls.length - 1]
-      const fixed = last?.[0]?.chatgpt as Record<string, unknown> | undefined
-      expect(fixed?.auto_retry_seconds).toBe(60)
+      const section = last?.[0]?.chatgpt as Record<string, Record<string, unknown>> | undefined
+      expect(section?.chatgpt?.auto_retry_seconds).toBe(60)
     })
   })
 })
@@ -721,10 +1225,10 @@ describe('LLMSettings — gated block placement', () => {
   }
 
   // The service-models override block (ADR-131) rides the experimental gate
-  // and sits directly below the default-model field, so "+ Add compatible
-  // provider" — the escape hatch for a remote endpoint — sits BELOW it, and
-  // the accordions an added provider turns into follow in turn.
-  it('renders "+ Add compatible provider" after the gated Service models block', async () => {
+  // and sits directly below the default-model field, so "Add Provider" —
+  // the escape hatch for a remote endpoint — sits BELOW it, and the
+  // accordions an added provider turns into follow in turn.
+  it('renders "Add Provider" after the gated Service models block', async () => {
     await renderSettings()
 
     const serviceBlock = container.querySelector('[data-testid="service-models-settings"]')
@@ -733,7 +1237,7 @@ describe('LLMSettings — gated block placement', () => {
     // While its form is closed the button is the add-provider block's only
     // child, so the block is the button's parent.
     const addButton = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Add compatible provider'),
+      b.textContent?.includes('Add Provider'),
     )
     expect(addButton).toBeDefined()
     const addBlock = addButton!.parentElement
@@ -802,7 +1306,7 @@ describe('LLMSettings — a fixed provider name stays reserved', () => {
     mocks.getConfig.mockResolvedValue(makeConfig())
     await renderPanel()
 
-    clickButton('Add compatible provider')
+    clickButton('Add Provider')
     await flush()
 
     const nameInput = container.querySelector<HTMLInputElement>(
@@ -832,7 +1336,7 @@ describe('LLMSettings — the experimental gate hides the service-models block',
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'anthropic/claude-sonnet',
-        anthropic: { api_key: 'sk', models: ['claude-sonnet'] },
+        anthropic: { anthropic: { api_key: 'sk', models: ['claude-sonnet'] } },
         service_models: { judge: 'anthropic/claude-3-haiku' },
       },
     }
@@ -968,35 +1472,36 @@ describe('LLMSettings settings search', () => {
 
     // The llm:openai-compatible-providers unit matches, but the group
     // renders nothing by design (a heading over an empty list is noise).
-    // The Add-compatible-provider button — no corpus unit, never filtered —
-    // is the section's creation affordance, so the matched tab never
-    // renders blank; the heading appears once the first provider exists.
-    expect(container.textContent).toContain('Add compatible provider')
+    // The Add Provider button — no corpus unit, never filtered — is the
+    // section's creation affordance, so the matched tab never renders
+    // blank; the heading appears once the first provider exists.
+    expect(container.textContent).toContain('Add Provider')
     expect(container.textContent).not.toContain('OpenAI-compatible providers')
     expect(container.textContent).not.toContain('Default Model')
   })
 
-  it('a "kimi" query with a legacy compatible Kimi leaves the Add button (the fixed accordion is filtered)', async () => {
+  it('a "kimi" query with a compatible Kimi record keeps the Add buttons (no typed instance matches)', async () => {
     act(() => {
       useExperimentalStore.setState({ enabled: false, loaded: true })
     })
-    // A pre-rename config: kimi lives in the openai_compatible map, so the
-    // fixed Kimi accordion is suppressed and the record's accordion renders
-    // under the compatible group instead.
+    // A compatible provider named kimi is an ordinary openai_compatible
+    // record: its accordion sits under the compatible group, whose unit
+    // this query does not reach, and no typed Kimi instance exists.
     await renderInSearch(
       'kimi',
       OFF,
       makeConfig({ openai_compatible: { kimi: { api_key: '', base_url: 'http://localhost:1234', models: [] } } }),
     )
 
-    // The llm:provider-kimi unit matches, but the fixed accordion is
-    // filtered by the legacy rule and the record's accordion sits under
-    // the compatible group, whose unit this query does not reach. The Add
-    // button is the residual — one heading (or a cleared query) away.
-    expect(container.textContent).toContain('Add compatible provider')
-    expect(container.textContent).not.toContain('Kimi')
+    // The llm:provider-kimi unit matches the typed Kimi family, but the
+    // family carries no instances, so no group renders. The Add Provider
+    // button — no corpus unit, never filtered — is the residual: one
+    // heading (or a cleared query) away.
+    expect(container.textContent).toContain('Add Provider')
     expect(container.textContent).not.toContain('OpenAI-compatible providers')
     expect(container.textContent).not.toContain('Default Model')
+    // The compatible record's accordion stays filtered with its group.
+    expect(container.textContent).not.toContain('models enabled')
   })
 
   afterEach(() => {

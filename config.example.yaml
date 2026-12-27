@@ -46,7 +46,10 @@ llm:
   # (split on the FIRST "/" only). Validation is provider-NAME-only: the
   # provider must be one that is CONFIGURED, checked when a session builds —
   # a pin naming an unconfigured provider fails SOFT to the session default
-  # (with a warning), so a stale override never blocks startup; the model
+  # (with a warning), so a stale override never blocks startup; a pin naming
+  # a compatible record shadowed by a same-named typed instance is KEPT —
+  # the name resolves to the typed instance — behind a settings-banner
+  # advisory; the model
   # part is passed to that provider verbatim and is NOT checked against its
   # enabled models. Format problems (an unknown key,
   # an empty/bare/"provider/"-only value) are dropped with a load warning
@@ -78,17 +81,34 @@ llm:
   #   compaction_summarize: "lmstudio/deepseek-chat"
 
   anthropic:
-    # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
-    # 0 / omitted = off; engine in-flight retry remains separate (ADR-127).
-    # auto_retry_seconds: 30
-    api_key: "${ANTHROPIC_API_KEY}"
-    models:
-      - "claude-sonnet-4-20250514"
-    # Optional: per-provider output-token budget for every model above.
-    # Applies when the provider's real limits differ from the built-in catalog
-    # (proxies, gateways). 0 / omitted = inherit executor.output_token_reserve.
-    # A per-model llm.models output_limit still wins over this value.
-    # output_token_reserve: 12288
+    # Multi-instance: each key under the section is a provider instance name
+    # (ASCII letter first, then letters/digits/_/-; unique among the effective
+    # names across all five provider sections) used in composite model ids —
+    # "anthropic/claude-sonnet-4-20250514" below. A config written in the
+    # retired singleton shape (api_key/models directly under `anthropic:`) is
+    # migrated to the same-named instance at load. A section carries ONE
+    # shape: singleton fields cannot stand beside instance records (even
+    # records named like singleton fields) — the load fails naming both
+    # halves (ADR-170). The same-name rule across
+    # sections (ADR-169): a compatible entry (openai_compatible /
+    # anthropic_compatible) whose name equals a typed instance's name is
+    # SHADOWED by the typed instance (typed priority) — the record stays in
+    # this file but leaves every provider list, behind a load warning; rename
+    # one side to keep both. Shadowed records are skipped by the uniqueness
+    # check, so a name may legitimately repeat across sections exactly when
+    # it is shadowed.
+    anthropic:
+      # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
+      # 0 / omitted = off; engine in-flight retry remains separate (ADR-127).
+      # auto_retry_seconds: 30
+      api_key: "${ANTHROPIC_API_KEY}"
+      models:
+        - "claude-sonnet-4-20250514"
+      # Optional: per-provider output-token budget for every model above.
+      # Applies when the provider's real limits differ from the built-in catalog
+      # (proxies, gateways). 0 / omitted = inherit executor.output_token_reserve.
+      # A per-model llm.models output_limit still wins over this value.
+      # output_token_reserve: 12288
 
   openai_compatible:
     # Each key is a named provider (e.g. "lmstudio", "localai", "ollama").
@@ -176,50 +196,61 @@ llm:
     #   # timeout_class: local
 
   chatgpt:
-    # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
-    # 0 / omitted = off; API-key and OAuth modes share this interval; the
-    # engine's in-flight retry remains separate (ADR-127).
-    # auto_retry_seconds: 30
-    api_key: "${OPENAI_API_KEY}"
-    models: []
-    # Authentication mode for this provider:
-    #   api_key (default) — the static api_key above; exactly the historical
-    #                        behavior, nothing else changes.
-    #   oauth              — ChatGPT subscription auth: sign in with ChatGPT
-    #                        in the app (a browser OAuth flow; credentials are
-    #                        kept in the OS keychain, never in this file).
-    #                        In this mode requests are routed to the pinned
-    #                        ChatGPT Codex backend instead of the public
-    #                        OpenAI API, and api_key is NOT used as a silent
-    #                        fallback: while signed out, requests to this
-    #                        provider fail with a "sign in with ChatGPT"
-    #                        error until an account signs in.
-    # auth:
-    #   mode: api_key
+    # Multi-instance like anthropic above: each key is a provider instance
+    # name used in composite model ids ("chatgpt/gpt-4o").
+    chatgpt:
+      # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
+      # 0 / omitted = off; API-key and OAuth modes share this interval; the
+      # engine's in-flight retry remains separate (ADR-127).
+      # auto_retry_seconds: 30
+      api_key: "${OPENAI_API_KEY}"
+      models: []
+      # Authentication mode for this provider:
+      #   api_key (default) — the static api_key above; exactly the historical
+      #                        behavior, nothing else changes.
+      #   oauth              — ChatGPT subscription auth: sign in with ChatGPT
+      #                        in the app (a browser OAuth flow; credentials are
+      #                        kept in the OS keychain, never in this file).
+      #                        In this mode requests are routed to the pinned
+      #                        ChatGPT Codex backend instead of the public
+      #                        OpenAI API, and api_key is NOT used as a silent
+      #                        fallback: while signed out, requests to this
+      #                        provider fail with a "sign in with ChatGPT"
+      #                        error until an account signs in.
+      # auth:
+      #   mode: api_key
 
   kimi:
-    # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
-    # 0 / omitted = off; API-key and OAuth modes share this interval; the
-    # engine's in-flight retry remains separate (ADR-127).
-    # auto_retry_seconds: 30
-    # Moonshot AI platform API key. Existing openai_compatible /
-    # anthropic_compatible Moonshot entries remain supported and do not migrate.
-    api_key: "${MOONSHOT_API_KEY}"
-    models: []
-    # Authentication mode:
-    #   api_key (default) — Moonshot platform at https://api.moonshot.ai/v1.
-    #                        Typical preset IDs: kimi-k3, kimi-k2.7-code.
-    #   oauth              — Kimi for Coding subscription via browser sign-in.
-    #                        Credentials live in the OS keychain, never here.
-    #                        Requests use the region's pinned coding endpoint;
-    #                        typical preset IDs are k3, k3-256k and
-    #                        kimi-for-coding. A signed-out request fails with
-    #                        "sign in with Kimi"; api_key is never a fallback.
-    # auth:
-    #   mode: api_key
-    #   # OAuth region: global (default, kimi.ai) or mainland_cn (kimi.com).
-    #   # Changing region clears the old credential and requires signing in again.
-    #   region: global
+    # Multi-instance like anthropic above: each key is a provider instance
+    # name used in composite model ids ("kimi/k3").
+    kimi:
+      # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
+      # 0 / omitted = off; API-key and OAuth modes share this interval; the
+      # engine's in-flight retry remains separate (ADR-127).
+      # auto_retry_seconds: 30
+      # Moonshot AI platform API key. Existing openai_compatible /
+      # anthropic_compatible Moonshot entries remain supported and do not
+      # migrate — but a compatible entry whose name a typed instance claims
+      # (e.g. openai_compatible.kimi vs the "kimi" instance here) is SHADOWED
+      # by the typed instance (typed priority, ADR-169): the record stays in
+      # this file yet disappears from every provider list, behind a load
+      # warning. Rename one side to keep both.
+      api_key: "${MOONSHOT_API_KEY}"
+      models: []
+      # Authentication mode:
+      #   api_key (default) — Moonshot platform at https://api.moonshot.ai/v1.
+      #                        Typical preset IDs: kimi-k3, kimi-k2.7-code.
+      #   oauth              — Kimi for Coding subscription via browser sign-in.
+      #                        Credentials live in the OS keychain, never here.
+      #                        Requests use the region's pinned coding endpoint;
+      #                        typical preset IDs are k3, k3-256k and
+      #                        kimi-for-coding. A signed-out request fails with
+      #                        "sign in with Kimi"; api_key is never a fallback.
+      # auth:
+      #   mode: api_key
+      #   # OAuth region: global (default, kimi.ai) or mainland_cn (kimi.com).
+      #   # Changing region clears the old credential and requires signing in again.
+      #   region: global
 
   # Override built-in model metadata per model name. Every field is optional and
   # uses a sentinel value meaning "inherit the built-in default": 0 for integers,

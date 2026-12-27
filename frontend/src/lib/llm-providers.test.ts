@@ -4,47 +4,58 @@ import {
   FIXED_PROVIDERS,
   PROVIDER_LABELS,
   PROVIDERS,
-  PROVIDERS_WITH_BASE_URL,
-  isCompatibleProvider,
-  isOpenAICompatibleProvider,
+  PROVIDER_SECTIONS,
+  compatibleTransport,
+  instanceNamesOfSection,
+  isCompatibleSection,
+  type ProviderSection,
 } from './llm-providers'
 
-describe('isCompatibleProvider', () => {
-  it('treats every fixed provider as non-compatible while it carries no transport type', () => {
+describe('sections', () => {
+  it('treats only the two compatible sections as compatible', () => {
+    expect(isCompatibleSection('openai_compatible')).toBe(true)
+    expect(isCompatibleSection('anthropic_compatible')).toBe(true)
     for (const fixed of FIXED_PROVIDERS) {
-      expect(isCompatibleProvider(fixed)).toBe(false)
+      expect(isCompatibleSection(fixed)).toBe(false)
     }
+    expect(isCompatibleSection(undefined)).toBe(false)
   })
 
-  it('treats a legacy compatible kimi record as compatible once it carries a transport type', () => {
-    expect(isCompatibleProvider('kimi', 'openai')).toBe(true)
-    expect(isCompatibleProvider('kimi', 'anthropic')).toBe(true)
-  })
-
-  it('treats any non-fixed provider as compatible regardless of its transport type', () => {
-    expect(isCompatibleProvider('lmstudio')).toBe(true)
-    expect(isCompatibleProvider('lmstudio', 'openai')).toBe(true)
-    expect(isCompatibleProvider('lmstudio', 'anthropic')).toBe(true)
-  })
-
-  it('is the same function as the backwards-compatible alias', () => {
-    expect(isOpenAICompatibleProvider).toBe(isCompatibleProvider)
-  })
-})
-
-describe('PROVIDERS_WITH_BASE_URL', () => {
-  it('requires a base URL exactly for compatible providers', () => {
-    expect(PROVIDERS_WITH_BASE_URL.has('lmstudio')).toBe(true)
-    expect(PROVIDERS_WITH_BASE_URL.has('kimi', 'anthropic')).toBe(true)
+  it('derives the transport from the compatible section, none for typed families', () => {
+    expect(compatibleTransport('openai_compatible')).toBe('openai')
+    expect(compatibleTransport('anthropic_compatible')).toBe('anthropic')
     for (const fixed of FIXED_PROVIDERS) {
-      expect(PROVIDERS_WITH_BASE_URL.has(fixed)).toBe(false)
+      expect(compatibleTransport(fixed)).toBeUndefined()
     }
+    expect(compatibleTransport(undefined)).toBeUndefined()
   })
-})
 
-describe('provider catalogs', () => {
-  it('exposes every fixed provider with a label', () => {
+  it('exposes every fixed provider with a label and a section slot', () => {
     expect([...PROVIDERS]).toEqual([...FIXED_PROVIDERS])
     expect(Object.keys(PROVIDER_LABELS).sort()).toEqual([...FIXED_PROVIDERS].sort())
+    expect([...PROVIDER_SECTIONS]).toEqual<ProviderSection[]>([
+      'anthropic',
+      'chatgpt',
+      'kimi',
+      'openai_compatible',
+      'anthropic_compatible',
+    ])
+  })
+})
+
+describe('instanceNamesOfSection', () => {
+  it('collects the instances of one section out of the flat draft, sorted', () => {
+    const configs = {
+      work: { section: 'chatgpt' as ProviderSection },
+      chatgpt: { section: 'chatgpt' as ProviderSection },
+      lmstudio: { section: 'openai_compatible' as ProviderSection },
+      anthropic: { section: 'anthropic' as ProviderSection },
+      untagged: {},
+    }
+    expect(instanceNamesOfSection(configs, 'chatgpt')).toEqual(['chatgpt', 'work'])
+    expect(instanceNamesOfSection(configs, 'openai_compatible')).toEqual(['lmstudio'])
+    expect(instanceNamesOfSection(configs, 'anthropic')).toEqual(['anthropic'])
+    expect(instanceNamesOfSection(configs, 'kimi')).toEqual([])
+    expect(instanceNamesOfSection(configs, 'anthropic_compatible')).toEqual([])
   })
 })

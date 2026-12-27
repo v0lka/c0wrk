@@ -9,7 +9,8 @@ import type { ProviderConfig } from './ProviderAccordion'
  * prefix — an accordion's label is now just the provider name, the transport
  * lives once on the group. An empty set renders nothing: a heading with no
  * providers under it is noise (a fresh machine shows only the
- * "+ Add compatible provider" button above).
+ * "Add Provider" button above, whose Type dropdown creates the first
+ * compatible record).
  */
 interface CompatibleProviderGroupProps {
   /** The group heading, e.g. "OpenAI-compatible providers". */

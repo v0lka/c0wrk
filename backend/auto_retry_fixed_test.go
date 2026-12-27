@@ -11,14 +11,21 @@ import (
 
 func fixedRetryRequest(provider string, seconds *int) LLMFullConfigRequest {
 	req := LLMFullConfigRequest{}
-	p := &ProviderConfigRequest{AutoRetrySeconds: seconds}
+	// The anthropic instance must keep a model the fixture's default
+	// ("anthropic/claude-3-opus") resolves against; entries replace models
+	// verbatim (the compatible-section contract).
+	models := []string{"test-model"}
+	if provider == "anthropic" {
+		models = []string{"claude-3-opus"}
+	}
+	entry := ProviderConfigRequest{Models: &models, AutoRetrySeconds: seconds}
 	switch provider {
 	case "anthropic":
-		req.Anthropic = p
+		req.Anthropic = map[string]ProviderConfigRequest{"anthropic": entry}
 	case "chatgpt":
-		req.ChatGPT = p
+		req.ChatGPT = map[string]ProviderConfigRequest{"chatgpt": entry}
 	case "kimi":
-		req.Kimi = p
+		req.Kimi = map[string]ProviderConfigRequest{"kimi": entry}
 	}
 	return req
 }
@@ -39,7 +46,11 @@ func TestFixedAutoRetryConfigLifecycle(t *testing.T) {
 						t.Fatalf("UpdateLLMConfig(%s): %v", provider, err)
 					}
 					resp := f.buildLLMResponse()
-					got := map[string]int{"anthropic": resp.Anthropic.AutoRetrySeconds, "chatgpt": resp.ChatGPT.AutoRetrySeconds, "kimi": resp.Kimi.AutoRetrySeconds}[provider]
+					got := map[string]int{
+						"anthropic": resp.Anthropic["anthropic"].AutoRetrySeconds,
+						"chatgpt":   resp.ChatGPT["chatgpt"].AutoRetrySeconds,
+						"kimi":      resp.Kimi["kimi"].AutoRetrySeconds,
+					}[provider]
 					if got != tc.want {
 						t.Errorf("GetConfig(%s) interval = %d, want %d", provider, got, tc.want)
 					}
@@ -97,67 +108,75 @@ func TestFixedAutoRetryConfigLifecycle(t *testing.T) {
 	}
 }
 
-func TestBuildAutoRetrySnapshotLegacyKimi(t *testing.T) {
+func TestBuildAutoRetrySnapshotKimi(t *testing.T) {
 	for _, transport := range []string{"openai", "anthropic"} {
 		t.Run(transport, func(t *testing.T) {
 			cfg := &config.Config{}
-			cfg.LLM.Anthropic.AutoRetrySeconds = 5
-			cfg.LLM.ChatGPT.AutoRetrySeconds = 10
-			cfg.LLM.Kimi.AutoRetrySeconds = 300
+			cfg.LLM.Anthropic = map[string]config.AnthropicConfig{"anthropic": {AutoRetrySeconds: 5}}
+			cfg.LLM.ChatGPT = map[string]config.ChatGPTConfig{"chatgpt": {AutoRetrySeconds: 10}}
+			cfg.LLM.Kimi = map[string]config.KimiConfig{"kimi": {AutoRetrySeconds: 300}}
 			if transport == "openai" {
 				cfg.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{"kimi": {AutoRetrySeconds: 30}}
 			} else {
 				cfg.LLM.AnthropicCompatible = map[string]config.AnthropicCompatibleConfig{"kimi": {AutoRetrySeconds: 30}}
 			}
 			got := buildAutoRetrySnapshot(cfg).providerIntervals
-			for provider, want := range map[string]int{"anthropic": 5, "chatgpt": 10, "kimi": 30, "unknown": 0} {
+			// The typed instance owns the name — the same-named compatible
+			// record is shadowed out of the enumeration, so kimi reports the
+			// typed instance's interval, never the compatible one.
+			for provider, want := range map[string]int{"anthropic": 5, "chatgpt": 10, "kimi": 300, "unknown": 0} {
 				if got[provider] != want {
 					t.Errorf("buildAutoRetrySnapshot(%s).providerIntervals[%s] = %d, want %d", transport, provider, got[provider], want)
 				}
 			}
 		})
 	}
+	// With no typed kimi instance the compatible record still owns the name.
+	cfg := &config.Config{}
+	cfg.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{"kimi": {AutoRetrySeconds: 30}}
+	if got := buildAutoRetrySnapshot(cfg).providerIntervals["kimi"]; got != 30 {
+		t.Errorf("compatible-only kimi interval = %d, want 30", got)
+	}
 	if got := buildAutoRetrySnapshot(nil).providerIntervals["unknown"]; got != 0 {
 		t.Errorf("buildAutoRetrySnapshot(nil).providerIntervals[unknown] = %d, want 0", got)
 	}
 }
 
-func TestFixedAutoRetryInvalidHiddenKimi(t *testing.T) {
+func TestFixedAutoRetryKimiTypedInstanceOverCompatible(t *testing.T) {
 	f, _, path, app := newTestAPIWithApp(t)
 	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{"kimi": {Models: []string{"legacy"}, AutoRetrySeconds: 30}}
 	app.publishAutoRetryIntervals(f.config)
 	if err := f.UpdateLLMConfig(fixedRetryRequest("kimi", intPtr(-1))); err == nil {
-		t.Fatal("UpdateLLMConfig(hidden kimi, -1) succeeded, want rejection")
+		t.Fatal("UpdateLLMConfig(kimi, -1) succeeded, want rejection")
 	}
-	// The compatible entry owns the snapshot under legacy precedence, so a
-	// snapshot assertion cannot fail here for any fixed-field value; check
-	// the hidden fixed interval itself.
-	if got := f.config.LLM.Kimi.AutoRetrySeconds; got != 0 {
-		t.Errorf("rejected update left hidden fixed kimi interval = %d, want 0", got)
+	// No typed instance exists yet, so the compatible record owns the
+	// snapshot; the rejected update must not have created one either.
+	if got := f.config.LLM.Kimi["kimi"].AutoRetrySeconds; got != 0 {
+		t.Errorf("rejected update left a typed kimi interval = %d, want 0", got)
 	}
 	if got := app.autoRetryIntervalSnapshot()["kimi"]; got != 30 {
-		t.Errorf("snapshot[kimi] = %d, want 30 (compatible entry keeps precedence)", got)
+		t.Errorf("snapshot[kimi] = %d, want 30 (compatible record owns the name until a typed instance exists)", got)
 	}
 
-	// Accept path: a valid hidden fixed interval is stored and persists even
-	// though the compatible entry keeps snapshot precedence (ADR-127).
+	// Accept path: a valid typed instance is created and immediately owns
+	// the name — the compatible record is shadowed out of every snapshot.
 	if err := f.UpdateLLMConfig(fixedRetryRequest("kimi", intPtr(300))); err != nil {
-		t.Fatalf("UpdateLLMConfig(hidden kimi, 300): %v", err)
+		t.Fatalf("UpdateLLMConfig(kimi, 300): %v", err)
 	}
-	if got := f.config.LLM.Kimi.AutoRetrySeconds; got != 300 {
-		t.Errorf("hidden fixed kimi interval = %d, want 300", got)
+	if got := f.config.LLM.Kimi["kimi"].AutoRetrySeconds; got != 300 {
+		t.Errorf("typed kimi interval = %d, want 300", got)
 	}
-	if got := app.autoRetryIntervalSnapshot()["kimi"]; got != 30 {
-		t.Errorf("snapshot[kimi] = %d, want 30 (compatible precedence over the hidden fixed entry)", got)
+	if got := app.autoRetryIntervalSnapshot()["kimi"]; got != 300 {
+		t.Errorf("snapshot[kimi] = %d, want 300 (the typed instance owns the name)", got)
 	}
 	loaded, err := config.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := loaded.LLM.Kimi.AutoRetrySeconds; got != 300 {
-		t.Errorf("loaded hidden fixed kimi interval = %d, want 300", got)
+	if got := loaded.LLM.Kimi["kimi"].AutoRetrySeconds; got != 300 {
+		t.Errorf("loaded typed kimi interval = %d, want 300", got)
 	}
-	if got := buildAutoRetrySnapshot(loaded).providerIntervals["kimi"]; got != 30 {
-		t.Errorf("loaded snapshot[kimi] = %d, want 30 (compatible precedence)", got)
+	if got := buildAutoRetrySnapshot(loaded).providerIntervals["kimi"]; got != 300 {
+		t.Errorf("loaded snapshot[kimi] = %d, want 300 (typed instance precedence)", got)
 	}
 }

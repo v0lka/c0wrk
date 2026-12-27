@@ -142,14 +142,23 @@ func ApplyDefaults(cfg *Config) {
 
 	// ChatGPT auth mode defaults to the static API key; consumers also read
 	// empty as "api_key" — this just makes the persisted value explicit.
-	if cfg.LLM.ChatGPT.Auth.Mode == "" {
-		cfg.LLM.ChatGPT.Auth.Mode = ChatGPTAuthModeAPIKey
+	// Seeded per EXISTING instance only: an absent section seeds nothing
+	// (a typed instance appears only when the operator writes one or the
+	// legacy singleton migration created it).
+	for name, inst := range cfg.LLM.ChatGPT {
+		if inst.Auth.Mode == "" {
+			inst.Auth.Mode = ChatGPTAuthModeAPIKey
+			cfg.LLM.ChatGPT[name] = inst
+		}
 	}
-	if cfg.LLM.Kimi.Auth.Mode == "" {
-		cfg.LLM.Kimi.Auth.Mode = KimiAuthModeAPIKey
-	}
-	if cfg.LLM.Kimi.Auth.Region == "" {
-		cfg.LLM.Kimi.Auth.Region = KimiRegionGlobal
+	for name, inst := range cfg.LLM.Kimi {
+		if inst.Auth.Mode == "" {
+			inst.Auth.Mode = KimiAuthModeAPIKey
+		}
+		if inst.Auth.Region == "" {
+			inst.Auth.Region = KimiRegionGlobal
+		}
+		cfg.LLM.Kimi[name] = inst
 	}
 
 	// Executor defaults

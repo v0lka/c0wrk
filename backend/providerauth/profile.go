@@ -3,6 +3,8 @@ package providerauth
 import (
 	"fmt"
 	"strings"
+
+	"github.com/v0lka/c0wrk/backend/config"
 )
 
 // Profile describes one subscription provider's OAuth and API endpoints as
@@ -32,6 +34,12 @@ type Profile struct {
 	// Region binds persisted credentials to the selected issuer region; empty
 	// disables region scoping for providers without regional profiles.
 	Region string
+	// Instance is the typed-instance name (the llm.chatgpt / llm.kimi map
+	// key) this profile's credentials belong to; it addresses the
+	// SecretStore key and the region-rejection marker, never the OAuth
+	// endpoints. Empty keeps the pre-instances keys
+	// ("providerauth:<provider>").
+	Instance string
 	// APIBaseURL is the provider's model-API base URL.
 	APIBaseURL string
 	// RedirectPort is the loopback redirect port — not negotiable: the issuer
@@ -80,7 +88,36 @@ func (p Profile) ScopeString() string {
 }
 
 // secretKey returns the SecretStore key under which this provider's tokens
-// are persisted.
-func (p Profile) secretKey() string {
+// are persisted: "providerauth:<provider>:<instance>" once an instance is
+// bound, "providerauth:<provider>" for the pre-instances single record. The
+// instance segment feeds a store key, so it must satisfy the
+// provider-instance name contract — an invalid name fails closed instead of
+// addressing (or creating) a record the config boundary would never have
+// derived (config names are validated at load and save; this re-check keeps
+// every future caller honest).
+func (p Profile) secretKey() (string, error) {
+	key := "providerauth:" + p.ProviderID
+	if p.Instance != "" {
+		if !config.ValidProviderInstanceName(p.Instance) {
+			return "", fmt.Errorf("providerauth: instance name %q is not a valid provider-instance name", p.Instance)
+		}
+		key += ":" + p.Instance
+	}
+	return key, nil
+}
+
+// legacySecretKey is the pre-instances SecretStore key this provider's
+// single credential lived under; the restore migrates it into the scoped
+// key of the instance carrying the provider's own id ("chatgpt"/"kimi").
+func (p Profile) legacySecretKey() string {
 	return "providerauth:" + p.ProviderID
+}
+
+// legacyInstance reports whether this profile is the provider-type's
+// default instance — the sole heir of the pre-instances keychain record and
+// region-rejection marker. Only it reads those legacy artifacts; any other
+// instance starts from a clean slate instead of inheriting another
+// instance's credential.
+func (p Profile) legacyInstance() bool {
+	return p.Instance == p.ProviderID
 }

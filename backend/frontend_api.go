@@ -428,9 +428,12 @@ type FrontendAPI struct {
 	lastCheckResult       *updater.Result
 	downloadedArchivePath string
 
-	// Independent subscription-auth states restored by the shared lifecycle.
-	chatgptAuth chatgptAuthState
-	kimiAuth    providerAuthState
+	// Per-instance subscription-auth states restored by the shared
+	// lifecycle: one state per typed instance (the config llm.chatgpt /
+	// llm.kimi map keys), each with its own keychain record, browser flow
+	// and region posture.
+	chatgptAuths providerAuthStates
+	kimiAuths    providerAuthStates
 
 	// Terminal
 	terminalManager TerminalManager
@@ -988,11 +991,16 @@ func (l *FrontendAPILifecycle) Cleanup() {
 			"step", name,
 			"step_ms", time.Since(cleanupStart).Milliseconds())
 	}
-	// Cancel both providers' in-flight browser sign-ins FIRST: ChatGPT's
-	// loopback listener and both providers' goroutines must not outlive teardown.
-	// Requested stops close with quiet cancelled events and never block cleanup.
-	_ = f.cancelProviderSignIn(&f.chatgptAuth)
-	_ = f.cancelProviderSignIn(&f.kimiAuth)
+	// Cancel every instance's in-flight browser sign-ins FIRST: ChatGPT's
+	// loopback listener and the providers' goroutines must not outlive
+	// teardown. Requested stops close with quiet cancelled events and never
+	// block cleanup.
+	for _, state := range f.chatgptAuths.all() {
+		_ = f.cancelProviderSignIn(state)
+	}
+	for _, state := range f.kimiAuths.all() {
+		_ = f.cancelProviderSignIn(state)
+	}
 	// Stop the periodic auto-fetch ticker first so no new background fetch
 	// starts while the rest of the backend tears down (non-blocking; an
 	// in-flight fetch is bounded by remoteGitCmdTimeout — see

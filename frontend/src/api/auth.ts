@@ -1,6 +1,9 @@
 // ChatGPT and Kimi subscription-auth API wrappers. This module validates RPC
 // boundary data, opens the system browser and fans global auth transitions out
 // to guarded callbacks; OAuth policy and credentials stay behind the RPCs.
+// Every RPC is addressed to a typed provider INSTANCE (the config
+// llm.chatgpt / llm.kimi map key) — several subscription accounts can be
+// configured side by side and their flows run independently.
 // Secrets never cross this boundary: only identity fields, auth state and
 // provider-required authorization URLs appear in events, results or logs.
 
@@ -86,10 +89,10 @@ function isSubscriptionModelPresetResponse(v: unknown): v is SubscriptionModelPr
  * the construction failure as `last_error`. The wire `mode` is normalized
  * to the enum so consumers never see a third state.
  */
-export async function getChatGPTAuthStatus(): Promise<ChatGPTAuthStatusResponse> {
+export async function getChatGPTAuthStatus(instance: string): Promise<ChatGPTAuthStatusResponse> {
   try {
     const app = getApp()
-    const result = await app.GetChatGPTAuthStatus()
+    const result = await app.GetChatGPTAuthStatus(instance)
     if (!isSubscriptionAuthStatusResponse(result)) {
       throw new Error('getChatGPTAuthStatus: backend returned invalid data')
     }
@@ -108,10 +111,10 @@ export async function getChatGPTAuthStatus(): Promise<ChatGPTAuthStatusResponse>
  * (subscribe via onChatGPTAuthState); a second concurrent start is refused
  * by the backend with an actionable error.
  */
-export async function startChatGPTSignIn(): Promise<ChatGPTSignInResponse> {
+export async function startChatGPTSignIn(instance: string): Promise<ChatGPTSignInResponse> {
   try {
     const app = getApp()
-    const result = await app.StartChatGPTSignIn()
+    const result = await app.StartChatGPTSignIn(instance)
     if (!isSubscriptionSignInResponse(result)) {
       throw new Error('startChatGPTSignIn: backend returned invalid data')
     }
@@ -127,10 +130,10 @@ export async function startChatGPTSignIn(): Promise<ChatGPTSignInResponse> {
  * Cancel the in-flight sign-in (CancelChatGPTSignIn). Idempotent server-side;
  * the run closes with the quiet `cancelled` event, not an error.
  */
-export async function cancelChatGPTSignIn(): Promise<void> {
+export async function cancelChatGPTSignIn(instance: string): Promise<void> {
   try {
     const app = getApp()
-    await app.CancelChatGPTSignIn()
+    await app.CancelChatGPTSignIn(instance)
   } catch (err) {
     logger.error('Failed to cancel ChatGPT sign-in:', err)
     throw err
@@ -141,10 +144,10 @@ export async function cancelChatGPTSignIn(): Promise<void> {
  * Clear the persisted OAuth credentials and withdraw the auth seam
  * (SignOutChatGPT). Idempotent server-side.
  */
-export async function signOutChatGPT(): Promise<void> {
+export async function signOutChatGPT(instance: string): Promise<void> {
   try {
     const app = getApp()
-    await app.SignOutChatGPT()
+    await app.SignOutChatGPT(instance)
   } catch (err) {
     logger.error('Failed to sign out of ChatGPT:', err)
     throw err
@@ -159,10 +162,10 @@ export async function signOutChatGPT(): Promise<void> {
  * that never fails; per-entry metadata is fail-soft (zeros before the async
  * model registry is wired — the name is then the whole entry).
  */
-export async function getChatGPTModelPreset(): Promise<ChatGPTModelPresetResponse> {
+export async function getChatGPTModelPreset(instance: string): Promise<ChatGPTModelPresetResponse> {
   try {
     const app = getApp()
-    const result = await app.GetChatGPTModelPreset()
+    const result = await app.GetChatGPTModelPreset(instance)
     if (!isSubscriptionModelPresetResponse(result)) {
       throw new Error('getChatGPTModelPreset: backend returned invalid data')
     }
@@ -182,10 +185,10 @@ export async function getChatGPTModelPreset(): Promise<ChatGPTModelPresetRespons
  * model (registry-known slugs carry full metadata, brand-new slugs carry
  * the endpoint's context window).
  */
-export async function fetchChatGPTModels(): Promise<ChatGPTModelPresetResponse> {
+export async function fetchChatGPTModels(instance: string): Promise<ChatGPTModelPresetResponse> {
   try {
     const app = getApp()
-    const result = await app.FetchChatGPTModels()
+    const result = await app.FetchChatGPTModels(instance)
     if (!isSubscriptionModelPresetResponse(result)) {
       throw new Error('fetchChatGPTModels: backend returned invalid data')
     }
@@ -220,9 +223,9 @@ export function normalizeKimiAuthRegion(region: unknown): KimiAuthRegion {
   return region === 'mainland_cn' ? 'mainland_cn' : 'global'
 }
 
-export async function getKimiAuthStatus(): Promise<KimiAuthStatusResponse> {
+export async function getKimiAuthStatus(instance: string): Promise<KimiAuthStatusResponse> {
   try {
-    const result = await getApp().GetKimiAuthStatus()
+    const result = await getApp().GetKimiAuthStatus(instance)
     if (!isSubscriptionAuthStatusResponse(result)) {
       throw new Error('getKimiAuthStatus: backend returned invalid data')
     }
@@ -233,9 +236,9 @@ export async function getKimiAuthStatus(): Promise<KimiAuthStatusResponse> {
   }
 }
 
-export async function startKimiSignIn(): Promise<KimiSignInResponse> {
+export async function startKimiSignIn(instance: string): Promise<KimiSignInResponse> {
   try {
-    const result = await getApp().StartKimiSignIn()
+    const result = await getApp().StartKimiSignIn(instance)
     if (!isSubscriptionSignInResponse(result)) {
       throw new Error('startKimiSignIn: backend returned invalid data')
     }
@@ -247,27 +250,27 @@ export async function startKimiSignIn(): Promise<KimiSignInResponse> {
   }
 }
 
-export async function cancelKimiSignIn(): Promise<void> {
+export async function cancelKimiSignIn(instance: string): Promise<void> {
   try {
-    await getApp().CancelKimiSignIn()
+    await getApp().CancelKimiSignIn(instance)
   } catch (err) {
     logger.error('Failed to cancel Kimi sign-in:', err)
     throw err
   }
 }
 
-export async function signOutKimi(): Promise<void> {
+export async function signOutKimi(instance: string): Promise<void> {
   try {
-    await getApp().SignOutKimi()
+    await getApp().SignOutKimi(instance)
   } catch (err) {
     logger.error('Failed to sign out of Kimi:', err)
     throw err
   }
 }
 
-export async function fetchKimiModels(): Promise<KimiModelPresetResponse> {
+export async function fetchKimiModels(instance: string): Promise<KimiModelPresetResponse> {
   try {
-    const result = await getApp().FetchKimiModels()
+    const result = await getApp().FetchKimiModels(instance)
     if (!isSubscriptionModelPresetResponse(result)) {
       throw new Error('fetchKimiModels: backend returned invalid data')
     }

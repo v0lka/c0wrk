@@ -288,6 +288,10 @@ func TestListGPUDevices_AbsentSourcesNoError(t *testing.T) {
 // smoke test: through the shimmed exec path the merged call completes well
 // inside the probe budget.
 func TestListGPUDevices_ShimmedMergeUnblocked(t *testing.T) {
+	// A fake nvidia-smi reporting no devices keeps the single-device
+	// expectation deterministic on hosts with real NVIDIA hardware: the
+	// shimmed vulkaninfo source stays the only contributor.
+	installFakeTool(t, "nvidia-smi", "exit 0\n")
 	installFakeTool(t, "vulkaninfo", "cat <<'EOF'\n"+realSummary+"EOF\n")
 	start := time.Now()
 	got, err := ListGPUDevices(context.Background())

@@ -28,13 +28,24 @@ llm:
 	return cfg
 }
 
+// setChatGPTAuth replaces the chatgpt instance's auth record: map elements
+// are not addressable, so the instance is copied, mutated and written back.
+func setChatGPTAuth(cfg *Config, auth ChatGPTAuthConfig) {
+	inst := cfg.LLM.ChatGPT["chatgpt"]
+	inst.Auth = auth
+	if cfg.LLM.ChatGPT == nil {
+		cfg.LLM.ChatGPT = map[string]ChatGPTConfig{}
+	}
+	cfg.LLM.ChatGPT["chatgpt"] = inst
+}
+
 // TestChatGPTAuthMode_DefaultIsAPIKey pins the default posture: an omitted
 // auth section is seeded with "api_key" by ApplyDefaults, and the empty mode
 // also validates clean — a programmatically built config that bypassed
 // ApplyDefaults must get the historical behavior, never a rejection.
 func TestChatGPTAuthMode_DefaultIsAPIKey(t *testing.T) {
 	cfg := minimalValidChatGPTConfig(t)
-	if got := cfg.LLM.ChatGPT.Auth.Mode; got != ChatGPTAuthModeAPIKey {
+	if got := cfg.LLM.ChatGPT["chatgpt"].Auth.Mode; got != ChatGPTAuthModeAPIKey {
 		t.Errorf("after ApplyDefaults Auth.Mode = %q, want %q", got, ChatGPTAuthModeAPIKey)
 	}
 	if err := validate(cfg); err != nil {
@@ -43,7 +54,7 @@ func TestChatGPTAuthMode_DefaultIsAPIKey(t *testing.T) {
 
 	// The bypassed-defaults reading: an empty mode is the historical api_key
 	// posture, not an error.
-	cfg.LLM.ChatGPT.Auth.Mode = ""
+	setChatGPTAuth(cfg, ChatGPTAuthConfig{Mode: ""})
 	if err := validate(cfg); err != nil {
 		t.Fatalf("validate() with an unset mode: %v", err)
 	}
@@ -54,7 +65,7 @@ func TestChatGPTAuthMode_DefaultIsAPIKey(t *testing.T) {
 func TestChatGPTAuthMode_EnumAccepted(t *testing.T) {
 	for _, mode := range []string{ChatGPTAuthModeAPIKey, ChatGPTAuthModeOAuth} {
 		cfg := minimalValidChatGPTConfig(t)
-		cfg.LLM.ChatGPT.Auth.Mode = mode
+		setChatGPTAuth(cfg, ChatGPTAuthConfig{Mode: mode})
 		if err := validate(cfg); err != nil {
 			t.Errorf("validate() with mode %q: %v", mode, err)
 		}
@@ -66,13 +77,13 @@ func TestChatGPTAuthMode_EnumAccepted(t *testing.T) {
 // operator believes subscription auth is on.
 func TestChatGPTAuthMode_UnknownRejected(t *testing.T) {
 	cfg := minimalValidChatGPTConfig(t)
-	cfg.LLM.ChatGPT.Auth.Mode = "OAuth" // case-sensitive on purpose
+	setChatGPTAuth(cfg, ChatGPTAuthConfig{Mode: "OAuth"}) // case-sensitive on purpose
 	err := validate(cfg)
 	if err == nil {
 		t.Fatal("validate() accepted mode \"OAuth\" — the enum must be exact")
 	}
-	if !strings.Contains(err.Error(), "llm.chatgpt.auth.mode") {
-		t.Errorf("err = %v, want it to name llm.chatgpt.auth.mode", err)
+	if !strings.Contains(err.Error(), "llm.chatgpt.chatgpt.auth.mode") {
+		t.Errorf("err = %v, want it to name llm.chatgpt.chatgpt.auth.mode", err)
 	}
 	for _, want := range []string{ChatGPTAuthModeAPIKey, ChatGPTAuthModeOAuth} {
 		if !strings.Contains(err.Error(), want) {
@@ -86,7 +97,7 @@ func TestChatGPTAuthMode_UnknownRejected(t *testing.T) {
 // omitempty default stays absent rather than materializing noise).
 func TestChatGPTAuthMode_RoundTrip(t *testing.T) {
 	original := minimalValidChatGPTConfig(t)
-	original.LLM.ChatGPT.Auth.Mode = ChatGPTAuthModeOAuth
+	setChatGPTAuth(original, ChatGPTAuthConfig{Mode: ChatGPTAuthModeOAuth})
 
 	data, err := yaml.Marshal(original)
 	if err != nil {
@@ -96,7 +107,7 @@ func TestChatGPTAuthMode_RoundTrip(t *testing.T) {
 	if err := yaml.Unmarshal(data, &restored); err != nil {
 		t.Fatalf("round-trip yaml.Unmarshal() failed: %v", err)
 	}
-	if got := restored.LLM.ChatGPT.Auth.Mode; got != ChatGPTAuthModeOAuth {
+	if got := restored.LLM.ChatGPT["chatgpt"].Auth.Mode; got != ChatGPTAuthModeOAuth {
 		t.Errorf("round-tripped Auth.Mode = %q, want %q", got, ChatGPTAuthModeOAuth)
 	}
 }
