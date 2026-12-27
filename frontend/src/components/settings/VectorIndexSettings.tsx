@@ -152,7 +152,15 @@ export function VectorIndexSettings() {
   // hydrate feeds only the controls, so a hardware-less host keeps the
   // section passive (one mount RPC total — the list above — and no save).
   useEffect(() => {
-    if (!hardwareKnown || !hasHardwareProvider) {
+    // The gate stays closed until BOTH sources settle: the list RPC
+    // (hardwareKnown) and — on a hardware host — the config hydrate.
+    // Closing it on !hardwareKnown alone would render default-valued
+    // controls during the list-RPC window (a hardware host would flash the
+    // muted "no hardware provider" note and auto/device-0 defaults before
+    // the saved pair arrives), so the hardware-unknown case only skips the
+    // load for now.
+    if (!hardwareKnown) return
+    if (!hasHardwareProvider) {
       setIsLoading(false)
       return
     }

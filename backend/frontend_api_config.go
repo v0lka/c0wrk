@@ -642,14 +642,18 @@ func (f *FrontendAPI) UpdateVectorIndexSettings(settings VectorIndexSettingsResp
 
 	// Validate BEFORE any mutation: a rejected request leaves the in-memory
 	// config and YAML untouched; error wording mirrors load-time validate().
+	// The accepted set mirrors the load-time validate() enum exactly — the
+	// config is portable between machines (validated without OS scoping), so
+	// coreml is a valid selection here on every host, exactly as it is on
+	// load; a value the host cannot honor fails loudly at embedder creation.
 	switch settings.ExecutionProvider {
-	case config.VectorIndexProviderAuto, config.VectorIndexProviderCPU, config.VectorIndexProviderCUDA, config.VectorIndexProviderOpenVINO:
+	case config.VectorIndexProviderAuto, config.VectorIndexProviderCPU, config.VectorIndexProviderCUDA, config.VectorIndexProviderOpenVINO, config.VectorIndexProviderCoreML:
 		// valid
 	default:
 		return fmt.Errorf(
-			"vector_index.execution_provider %q is not valid; must be one of: %s, %s, %s, %s",
+			"vector_index.execution_provider %q is not valid; must be one of: %s, %s, %s, %s, %s",
 			settings.ExecutionProvider,
-			config.VectorIndexProviderAuto, config.VectorIndexProviderCPU, config.VectorIndexProviderCUDA, config.VectorIndexProviderOpenVINO,
+			config.VectorIndexProviderAuto, config.VectorIndexProviderCPU, config.VectorIndexProviderCUDA, config.VectorIndexProviderOpenVINO, config.VectorIndexProviderCoreML,
 		)
 	}
 	if settings.DeviceID < 0 {

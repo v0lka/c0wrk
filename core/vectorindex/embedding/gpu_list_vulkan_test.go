@@ -29,6 +29,16 @@ GPU0:
 	driverUUID         = af44288b-59dd-a79f-c93d-b6e4e1ea7f6f
 `
 
+// linuxShapedLadder is the synthetic two-rung ladder (CUDA, OpenVINO) the
+// ListGPUDevices probe-behavior tests run under: the full probe surface
+// exists only where the real per-OS ladder carries both rungs (linux), and
+// these tests must stay runnable on every OS — they drive
+// listGPUDevicesForLadder with that ladder directly instead of depending on
+// the host's own (darwin: CoreML-only, windows: empty until DirectML).
+func linuxShapedLadder() []string {
+	return []string{ExecutionProviderCUDA, ExecutionProviderOpenVINO}
+}
+
 func TestParseIntelVulkanDevices_RealSummary(t *testing.T) {
 	got := parseIntelVulkanDevices(realSummary)
 	want := []GPUDevice{{Index: 0, Name: "Intel(R) Graphics (ARL)", Provider: ExecutionProviderOpenVINO}}
@@ -221,11 +231,13 @@ func TestListIntelGPUDevices_FailingTool(t *testing.T) {
 
 func TestListGPUDevices_MergeBothSources(t *testing.T) {
 	// A hybrid machine: nvidia-smi reports the dGPU, vulkaninfo the iGPU.
-	// Both must appear, NVIDIA first, each tagged with its provider.
+	// Both must appear, NVIDIA first, each tagged with its provider. The
+	// probe ladder is synthetic (see linuxShapedLadder) so the
+	// two-probe surface exists on every OS.
 	installFakeTool(t, "nvidia-smi", "echo '0, NVIDIA GeForce RTX 4070'\n")
 	installFakeTool(t, "vulkaninfo", "cat <<'EOF'\n"+realSummary+"EOF\n")
 
-	got, err := ListGPUDevices(context.Background())
+	got, err := listGPUDevicesForLadder(context.Background(), linuxShapedLadder())
 	if err != nil {
 		t.Fatalf("ListGPUDevices() error = %v", err)
 	}
@@ -240,11 +252,12 @@ func TestListGPUDevices_MergeBothSources(t *testing.T) {
 
 func TestListGPUDevices_PartialFailureKeepsHealthySource(t *testing.T) {
 	// nvidia-smi present but broken; vulkaninfo healthy. The working
-	// source must not be hidden behind the broken one.
+	// source must not be hidden behind the broken one (probe ladder —
+	// see linuxShapedLadder).
 	installFakeTool(t, "nvidia-smi", "exit 1\n")
 	installFakeTool(t, "vulkaninfo", "cat <<'EOF'\n"+realSummary+"EOF\n")
 
-	got, err := ListGPUDevices(context.Background())
+	got, err := listGPUDevicesForLadder(context.Background(), linuxShapedLadder())
 	if err != nil {
 		t.Fatalf("ListGPUDevices() error = %v, want nil (partial answer beats hiding working hardware)", err)
 	}
@@ -259,10 +272,11 @@ func TestListGPUDevices_AllSourcesFailed(t *testing.T) {
 	// present, probe failed" — the joined error, never a bare empty list.
 	// Darwin carries the CoreML source beside them, which never fails and
 	// answers with its entry: the partial-answer-wins rule returns
-	// (coreml entry, nil error) there.
+	// (coreml entry, nil error) there. The probe ladder is
+	// synthetic (see linuxShapedLadder) so both probes run on every OS.
 	installFakeTool(t, "nvidia-smi", "exit 3\n")
 	installFakeTool(t, "vulkaninfo", "exit 4\n")
-	got, err := ListGPUDevices(context.Background())
+	got, err := listGPUDevicesForLadder(context.Background(), linuxShapedLadder())
 	if !devicesEqual(got, withDarwinCoreML(nil)) {
 		t.Errorf("ListGPUDevices() = %v when every external source failed, want %v", got, withDarwinCoreML(nil))
 	}
@@ -296,11 +310,11 @@ func TestListGPUDevices_AbsentSourcesNoError(t *testing.T) {
 
 // TestListGPUDevices_ShimmedMergeUnblocked complements the real-machine
 // smoke test: through the shimmed exec path the merged call completes well
-// inside the probe budget.
+// inside the probe budget (probe ladder — see linuxShapedLadder).
 func TestListGPUDevices_ShimmedMergeUnblocked(t *testing.T) {
 	installFakeTool(t, "vulkaninfo", "cat <<'EOF'\n"+realSummary+"EOF\n")
 	start := time.Now()
-	got, err := ListGPUDevices(context.Background())
+	got, err := listGPUDevicesForLadder(context.Background(), linuxShapedLadder())
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("ListGPUDevices() error = %v", err)

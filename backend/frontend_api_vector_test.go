@@ -390,7 +390,11 @@ func TestReindexVectorIndex_NoActiveIndexer(t *testing.T) {
 // machine without any GPU tooling the device list is simply empty (nil
 // error) — the assertions hold trivially there; on Intel hardware (the
 // reference Arrow Lake iGPU machine) the Arc entry must appear with the
-// openvino provider.
+// openvino provider. On windows no enumeration source runs at all —
+// ListGPUDevices gates the probes off where the per-OS ladder carries no
+// rung — so the device list is empty there and the
+// devices ⊆ supported_providers assertion below holds by construction
+// instead of contradicting the payload.
 func TestListVectorIndexGPUs_DevicesCarryProvider(t *testing.T) {
 	f := &FrontendAPI{
 		appCtx: context.Background,

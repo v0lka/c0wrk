@@ -182,9 +182,11 @@ export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
   { id: 'search:respect-aiignore', tab: 'search', title: 'Respect .aiignore', description: 'Files matched by .aiignore rules stay out of the index walk', gates: { indexingEnabled: true } },
   // The heading renders on every platform while indexing is on (the same
   // `policy.enabled` guard as the rows above); its inner provider/device
-  // controls are Linux-host-only sub-controls with no headings of their own
-  // (the block's searchable surface is this heading), so they stay out of
-  // the corpus as separate units.
+  // controls are data-driven sub-controls — they render only when the
+  // GPU-list RPC reports a hardware provider and stay muted (together with
+  // their search surface) on hosts whose ladder carries none — and have no
+  // headings of their own (the block's searchable surface is this heading),
+  // so they stay out of the corpus as separate units.
   { id: 'search:vector-index', tab: 'search', title: 'Vector Index', description: '', gates: { indexingEnabled: true } },
   // The description lists the provider picker's option labels verbatim, so
   // searching a provider name lands on this block.

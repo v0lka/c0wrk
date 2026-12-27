@@ -166,6 +166,25 @@ describe('VectorIndexSettings — render', () => {
     expect(provider!.textContent).toContain('Auto')
   })
 
+  it('keeps the loading gate closed until the config hydrate settles (hardware host)', async () => {
+    // The list RPC resolves to a hardware ladder, but the config hydrate is
+    // still in flight: the gate must stay closed — no default-valued
+    // controls, no muted "no hardware provider" note, no restart hint off
+    // DEFAULT_CONFIG — until the saved pair arrives. Closing on the list RPC
+    // alone is the regression this pins (the section would flash defaults
+    // and honestly lie "no hardware provider" while the list-RPC payload is
+    // already a hardware ladder).
+    mocks.getConfig.mockImplementation(() => new Promise(() => {}))
+    await render()
+    await flush()
+
+    expect(mocks.getConfig).toHaveBeenCalled()
+    expect(text()).toContain('Loading vector index settings')
+    expect(findTrigger('Embedder execution provider')).toBeUndefined()
+    expect(container.querySelector('[data-testid="vector-controls-unavailable"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-restart-hint"]')).toBeNull()
+  })
+
   it('renders the GPU dropdown with driver-reported names once the probe settles', async () => {
     await render()
     await flush()
@@ -609,6 +628,63 @@ describe('VectorIndexSettings — diagnostics', () => {
     expect(container.querySelector('[data-testid="vector-ov-device-badge"]')).toBeNull()
   })
 
+  it('renders the fallback reason on a CoreML→CPU fallback (the macOS twin)', async () => {
+    useVectorIndexStore.setState({
+      status: statusWith({
+        requested_execution_provider: 'coreml',
+        execution_provider: 'cpu',
+        provider_fallback_reason: 'CoreML execution provider could not come up',
+      }),
+    })
+    await render()
+    await flush()
+
+    const provider = container.querySelector('[data-testid="vector-diagnostics-provider"]')
+    expect(provider).not.toBeNull()
+    // "CoreML", not the raw wire string — the provider label is mapped.
+    expect(provider!.textContent).toContain('CoreML')
+    expect(provider!.textContent).toContain('CPU')
+
+    // An explicit coreml→CPU fallback is a warning outcome with the reason
+    // callout, mirroring the CUDA/OpenVINO twins — never a green "honored".
+    const reason = container.querySelector('[data-testid="vector-fallback-reason"]')
+    expect(reason).not.toBeNull()
+    expect(reason!.textContent).toContain('CoreML execution provider could not come up')
+    expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-cuda-verified-badge"]')).toBeNull()
+  })
+
+  it('treats an explicit CPU request carried through verbatim (cpu→cpu) as honored — no warning', async () => {
+    // backend/vector_launcher.go carries "execution_provider: cpu" verbatim
+    // for an explicit CPU request (only the empty value folds to auto), so
+    // the cpu→cpu pair is a first-class honored outcome — never a fallback.
+    useVectorIndexStore.setState({
+      status: statusWith({
+        requested_execution_provider: 'cpu',
+        execution_provider: 'cpu',
+      }),
+    })
+    await render()
+    await flush()
+
+    const provider = container.querySelector('[data-testid="vector-diagnostics-provider"]')
+    expect(provider).not.toBeNull()
+    expect(provider!.textContent).toContain('CPU')
+    expect(provider!.textContent).toContain('→')
+
+    // The pair classifies honored: the effective-provider text is the
+    // success color, and none of the fallback/failure UI renders — not the
+    // "Fell back to CPU: unknown reason" callout, not either auto→cpu note.
+    expect(provider!.lastElementChild!.className).toContain('text-success')
+    expect(provider!.lastElementChild!.className).not.toContain('text-warning')
+    expect(provider!.lastElementChild!.className).not.toContain('text-info')
+    expect(container.querySelector('[data-testid="vector-fallback-reason"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-runtime-slide-note"]')).toBeNull()
+    expect(text()).not.toContain('Fell back')
+    expect(text()).not.toContain('unknown reason')
+  })
+
   it('treats Auto resolving to OpenVINO as a success — no fallback UI', async () => {
     useVectorIndexStore.setState({
       status: statusWith({
@@ -623,6 +699,27 @@ describe('VectorIndexSettings — diagnostics', () => {
     expect(provider).not.toBeNull()
     expect(provider!.textContent).toContain('Auto')
     expect(provider!.textContent).toContain('OpenVINO')
+
+    expect(container.querySelector('[data-testid="vector-fallback-reason"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()
+    expect(text()).not.toContain('Fell back')
+    expect(text()).not.toContain('unknown reason')
+  })
+
+  it('treats Auto resolving to CoreML as a success — no fallback UI', async () => {
+    useVectorIndexStore.setState({
+      status: statusWith({
+        requested_execution_provider: 'auto',
+        execution_provider: 'coreml',
+      }),
+    })
+    await render()
+    await flush()
+
+    const provider = container.querySelector('[data-testid="vector-diagnostics-provider"]')
+    expect(provider).not.toBeNull()
+    expect(provider!.textContent).toContain('Auto')
+    expect(provider!.textContent).toContain('CoreML')
 
     expect(container.querySelector('[data-testid="vector-fallback-reason"]')).toBeNull()
     expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()

@@ -115,15 +115,17 @@ const (
 
 	// ExecutionProviderAuto asks NewEmbedder to prefer a hardware execution
 	// provider and fall back to the CPU provider when none is available.
-	// The attempts run in a fixed ladder — CUDA first (the largest measured
-	// win), then the OpenVINO plugin — and the CPU provider is the terminal
-	// fallback, reached only after the last rung. A rung is skipped or fails
-	// for concrete reasons: the CPU-only ONNX Runtime build, a missing
-	// driver, a missing OpenVINO plugin, an invalid device id — and a rung
-	// whose options build but whose session cannot be created on the device
-	// advances the ladder at the session stage the same way (see
-	// advanceAutoLadderSession). Unlike an explicit ExecutionProviderCUDA or
-	// ExecutionProviderOpenVINO request, the fallback downgrades the request
+	// The attempts run the per-OS ladder (providerLadder) — CoreML on
+	// darwin, CUDA first (the largest measured win) then the OpenVINO
+	// plugin on linux, no rungs on windows until DirectML ships — and the
+	// CPU provider is the terminal fallback, reached only after the last
+	// rung. A rung is skipped or fails for concrete reasons: the CPU-only
+	// ONNX Runtime build, a missing driver, a missing OpenVINO plugin, an
+	// invalid device id — and a rung whose options build but whose session
+	// cannot be created on the device advances the ladder at the session
+	// stage the same way (see advanceAutoLadderSession). Unlike an explicit
+	// ExecutionProviderCUDA, ExecutionProviderOpenVINO or
+	// ExecutionProviderCoreML request, the fallback downgrades the request
 	// to a WARN log naming every failed attempt instead of failing
 	// NewEmbedder. Which provider actually won is observable via
 	// Embedder.ExecutionProvider.

@@ -209,7 +209,10 @@ func devicesEqual(a, b []GPUDevice) bool {
 // machine with nvidia-smi, a pre-canceled context must surface as an error —
 // never a silent (nil, nil) "no GPUs" answer — and must not hang. Skipped
 // where nvidia-smi is absent because the fast path returns before ctx is
-// ever consulted, so there is nothing to cancel.
+// ever consulted, so there is nothing to cancel. The probe ladder is
+// synthetic (linuxShapedLadder) so the CUDA source runs on every OS that has
+// the tool — the host's own ladder gates the probe off where it carries no
+// CUDA rung (windows until DirectML), leaving no cancellation surface.
 func TestListGPUDevices_CanceledContext(t *testing.T) {
 	if _, ok := nvidiaSmiPath(); !ok {
 		t.Skip("nvidia-smi not found; cancellation path unreachable (absent-tool fast path ignores ctx)")
@@ -225,7 +228,7 @@ func TestListGPUDevices_CanceledContext(t *testing.T) {
 	)
 	go func() {
 		defer close(done)
-		devices, err = ListGPUDevices(ctx)
+		devices, err = listGPUDevicesForLadder(ctx, linuxShapedLadder())
 	}()
 
 	select {
@@ -246,6 +249,9 @@ func TestListGPUDevices_CanceledContext(t *testing.T) {
 // caller deadline earlier than the internal 2s cap wins. The call must
 // complete well inside the internal cap and the expiry must surface as an
 // error — min(caller deadline, gpuProbeTimeout) is what bounds the probe.
+// The probe ladder is synthetic (linuxShapedLadder) so the CUDA source runs
+// on every OS that has nvidia-smi; elsewhere the call is an absent-tool
+// fast path.
 func TestListGPUDevices_ShortCallerDeadline(t *testing.T) {
 	if _, ok := nvidiaSmiPath(); !ok {
 		t.Skip("nvidia-smi not found; cancellation path unreachable (absent-tool fast path ignores ctx)")
@@ -255,7 +261,7 @@ func TestListGPUDevices_ShortCallerDeadline(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	devices, err := ListGPUDevices(ctx)
+	devices, err := listGPUDevicesForLadder(ctx, linuxShapedLadder())
 	elapsed := time.Since(start)
 
 	if elapsed > time.Second {

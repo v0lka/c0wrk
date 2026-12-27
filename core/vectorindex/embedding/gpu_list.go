@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -53,6 +54,13 @@ type GPUDevice struct {
 //     the name is informational (the hw.model sysctl identifier, falling
 //     back to "Apple Neural Engine").
 //
+// A source runs only where its provider is selectable on the running OS — a
+// member of providerLadder(runtime.GOOS): the nvidia-smi and vulkaninfo
+// probes are skipped entirely on an OS whose ladder carries no CUDA/OpenVINO
+// rung (windows until DirectML ships, and darwin), so the merged device list
+// can never offer a provider SupportedExecutionProviders does not and the
+// two surfaces stay consistent by construction.
+//
 // Every source runs under the same gpuProbeTimeout budget as GPUInUse, so a
 // wedged driver can never stall the caller.
 //
@@ -81,8 +89,29 @@ type GPUDevice struct {
 // absent-tool fast paths return their no-error empty result without
 // consulting ctx.
 func ListGPUDevices(ctx context.Context) ([]GPUDevice, error) {
+	return listGPUDevicesForLadder(ctx, providerLadder(runtime.GOOS))
+}
+
+// listGPUDevicesForLadder is the ladder-parameterized core of ListGPUDevices:
+// an enumeration source runs only when its provider is a member of ladder —
+// the real per-OS auto ladder in production (providerLadder(runtime.GOOS)),
+// a synthetic ladder in tests exercising the merge contract on hosts whose
+// real ladder carries no probes (darwin). Gating keeps the merged device
+// list and SupportedExecutionProviders consistent by construction: an
+// nvidia-smi or vulkaninfo hit on an OS whose ladder carries no CUDA/OpenVINO
+// rung (windows until DirectML ships, darwin) must not offer a device the
+// provider selector cannot honor — the settings UI asserts
+// devices ⊆ supported_providers and mutes its controls when no hardware
+// provider is selectable. A gated-off source contributes no devices and no
+// error — the absent-source semantics documented on ListGPUDevices.
+func listGPUDevicesForLadder(ctx context.Context, ladder []string) ([]GPUDevice, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	selectable := make(map[string]bool, len(ladder))
+	for _, p := range ladder {
+		selectable[p] = true
 	}
 
 	var (
@@ -90,16 +119,20 @@ func ListGPUDevices(ctx context.Context) ([]GPUDevice, error) {
 		failures []error
 	)
 
-	nvidia, nvidiaErr := listNvidiaGPUDevices(ctx)
-	merged = append(merged, nvidia...)
-	if nvidiaErr != nil {
-		failures = append(failures, nvidiaErr)
+	if selectable[ExecutionProviderCUDA] {
+		nvidia, nvidiaErr := listNvidiaGPUDevices(ctx)
+		merged = append(merged, nvidia...)
+		if nvidiaErr != nil {
+			failures = append(failures, nvidiaErr)
+		}
 	}
 
-	intel, intelErr := listIntelGPUDevices(ctx)
-	merged = append(merged, intel...)
-	if intelErr != nil {
-		failures = append(failures, intelErr)
+	if selectable[ExecutionProviderOpenVINO] {
+		intel, intelErr := listIntelGPUDevices(ctx)
+		merged = append(merged, intel...)
+		if intelErr != nil {
+			failures = append(failures, intelErr)
+		}
 	}
 
 	// macOS CoreML source: contributes the darwin-only entry, never an
