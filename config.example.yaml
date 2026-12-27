@@ -1320,11 +1320,14 @@ orchestration:
 # it uses:
 #
 #   execution_provider: auto  # default (also what an unset/empty value
-#                             # normalizes to): walk the hardware ladder —
-#                             # the NVIDIA CUDA provider first, then the
-#                             # OpenVINO provider — and fall back to the
-#                             # CPU provider when neither is usable. When
-#                             # a hardware attempt fails, a WARN is logged
+#                             # normalizes to): walk the per-OS hardware
+#                             # ladder and fall back to the CPU provider
+#                             # when no rung is usable. The ladder is
+#                             # CoreML on macOS (the stock build compiles
+#                             # the provider in), CUDA then OpenVINO on
+#                             # Linux, and no hardware rungs on Windows
+#                             # yet (DirectML is planned). When a hardware
+#                             # attempt fails, a WARN is logged
 #                             # and indexing/search continues on the CPU —
 #                             # never a hard failure and never a silent
 #                             # switch.
@@ -1361,16 +1364,37 @@ orchestration:
 #                             # the externally verified device class in
 #                             # "ov_device" ("gpu" | "cpu", or absent when
 #                             # the xpu-smi probe could not answer).
+#   execution_provider: coreml
+#                             # run on Apple Silicon via the CoreML
+#                             # execution provider (macOS only — the EP
+#                             # ships inside the stock darwin ONNX Runtime
+#                             # build, so no extra download or flavor is
+#                             # needed). CoreML dispatches the graph
+#                             # across the ANE/GPU/CPU compute units per
+#                             # its own policy. Same loud-fallback contract
+#                             # as "cuda"/"openvino": if the provider
+#                             # cannot come up (a non-macOS host, a
+#                             # library without the EP, a non-zero device
+#                             # id), the vector index falls back to the
+#                             # CPU provider — WARN log, runtime-error
+#                             # toast (error_code "vector_coreml_fallback"),
+#                             # and the requested-vs-effective mismatch
+#                             # recorded in every status payload. CoreML
+#                             # exposes no device selection, so device_id
+#                             # must stay 0 (see below). The first launch
+#                             # on a model pays CoreML's one-time model
+#                             # compilation; later launches reuse the
+#                             # OS-level compiled-model cache.
 #
 #   device_id: 0              # GPU index used when the CUDA provider is
 #                             # active (default 0 = the first GPU, which
 #                             # is what most machines want; ignored by
 #                             # the CPU provider). Must be >= 0; the
-#                             # OpenVINO provider additionally accepts
-#                             # only 0 — 0 lets that rung resolve the
-#                             # concrete Intel device itself, and any
-#                             # other value fails embedder creation
-#                             # (loud CPU fallback).
+#                             # OpenVINO and CoreML providers additionally
+#                             # accept only 0 — 0 lets that provider
+#                             # resolve the concrete device/compute unit
+#                             # itself, and any other value fails embedder
+#                             # creation (loud CPU fallback).
 #
 # GPU requirements — "auto" and "cuda" only use the GPU when a CUDA-
 # enabled ONNX Runtime build sits next to the executable (the standard
@@ -1380,11 +1404,21 @@ orchestration:
 # `c0wrk-desktop-linux-amd64-cuda13.tar.gz`, which bundles the GPU
 # flavor). The GPU build additionally needs an NVIDIA driver and the
 # CUDA 13 runtime (`libcudart.so.13`, cuBLAS, cuRAND) plus the CUDA
-# provider libraries that ship beside the runtime library. On any other
-# platform, or with the CPU build in place, "auto" quietly resolves to
-# the CPU provider. The in-app updater always updates within the same
-# flavor — a cuda13 install receives cuda13 archives and vice versa
-# (switching flavors is a manual reinstall).
+# provider libraries that ship beside the runtime library. With the CPU
+# build in place "auto" logs a WARN naming each failed rung and resolves
+# to the CPU provider; on a platform whose ladder carries no rungs at
+# all (Windows today) the WARN names that instead. The in-app updater
+# always updates within the same flavor — a cuda13 install receives
+# cuda13 archives and vice versa (switching flavors is a manual
+# reinstall).
+#
+# CoreML requirements — "auto" (on macOS) and "coreml" use the CoreML
+# execution provider compiled into the standard darwin ONNX Runtime
+# build that `make build` / `make fetch-onnx` installs; nothing extra
+# to download and no separate flavor. On non-macOS hosts an explicit
+# "coreml" fails loudly (the toast above) and the darwin ladder simply
+# carries CoreML — no CUDA attempt is burned on a platform with no
+# NVIDIA driver story.
 #
 # OpenVINO requirements — "auto" and "openvino" only use the OpenVINO
 # provider when its plugin (`libonnxruntime_providers_openvino_plugin.so`)

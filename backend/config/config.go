@@ -323,7 +323,8 @@ type VectorIndexConfig struct {
 	ExecutionProvider string `yaml:"execution_provider"`
 
 	// DeviceID is the GPU device index for the CUDA provider (default 0;
-	// CPU ignores it, OpenVINO accepts only 0 — the plugin picks the device).
+	// CPU ignores it; OpenVINO and CoreML accept only 0 — the plugin picks
+	// the Intel device, CoreML picks its compute unit).
 	// Negative values are rejected by validate().
 	DeviceID int `yaml:"device_id"`
 
@@ -517,12 +518,17 @@ func (c VectorIndexContentFilterConfig) ResolveContentFilter() vectorindex.Conte
 
 // Vector index embedding execution provider values
 // (VectorIndexConfig.ExecutionProvider); "auto"/"cuda" require a GPU ONNX
-// Runtime build next to the executable, "openvino" the provider plugin.
+// Runtime build next to the executable, "openvino" the provider plugin,
+// "coreml" the darwin ONNX Runtime build (the EP ships inside the stock
+// macOS library). OS admissibility is checked at embedder-creation time, not
+// here: the config is portable between machines and a value the host cannot
+// honor fails loudly at runtime.
 const (
-	VectorIndexProviderAuto     = "auto"     // CUDA → OpenVINO → CPU fallback; the default
+	VectorIndexProviderAuto     = "auto"     // per-OS hardware ladder → CPU fallback; the default
 	VectorIndexProviderCPU      = "cpu"      // always CPU inference
 	VectorIndexProviderCUDA     = "cuda"     // NVIDIA GPU via the CUDA execution provider
 	VectorIndexProviderOpenVINO = "openvino" // Intel hardware; only device_id 0 (the plugin picks the device)
+	VectorIndexProviderCoreML   = "coreml"   // Apple Silicon via the CoreML execution provider (darwin only; only device_id 0)
 )
 
 // LLMConfig holds LLM provider configuration with fixed provider schema.
@@ -2612,14 +2618,18 @@ func validate(cfg *Config) error {
 
 	// Validate vector_index.execution_provider enum: ApplyDefaults has
 	// already normalized empty to "auto", so anything else is user-authored.
+	// OS admissibility is deliberately not checked here — the config is
+	// portable between machines, and a value the host cannot honor fails
+	// loudly at embedder-creation time (the loud CPU fallback arm in the
+	// vector launcher).
 	switch cfg.VectorIndex.ExecutionProvider {
-	case VectorIndexProviderAuto, VectorIndexProviderCPU, VectorIndexProviderCUDA, VectorIndexProviderOpenVINO:
+	case VectorIndexProviderAuto, VectorIndexProviderCPU, VectorIndexProviderCUDA, VectorIndexProviderOpenVINO, VectorIndexProviderCoreML:
 		// valid
 	default:
 		return fmt.Errorf(
-			"vector_index.execution_provider %q is not valid; must be one of: %s, %s, %s, %s",
+			"vector_index.execution_provider %q is not valid; must be one of: %s, %s, %s, %s, %s",
 			cfg.VectorIndex.ExecutionProvider,
-			VectorIndexProviderAuto, VectorIndexProviderCPU, VectorIndexProviderCUDA, VectorIndexProviderOpenVINO,
+			VectorIndexProviderAuto, VectorIndexProviderCPU, VectorIndexProviderCUDA, VectorIndexProviderOpenVINO, VectorIndexProviderCoreML,
 		)
 	}
 

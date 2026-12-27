@@ -61,6 +61,7 @@ func TestProviderUsesDedicatedThread(t *testing.T) {
 		{"", false},
 		{ExecutionProviderCUDA, true},
 		{ExecutionProviderOpenVINO, true},
+		{ExecutionProviderCoreML, true},
 		{ExecutionProviderAuto, true},
 	}
 	for _, tc := range cases {

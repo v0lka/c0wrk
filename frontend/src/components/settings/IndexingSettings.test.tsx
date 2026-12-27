@@ -16,7 +16,7 @@ import { createRoot, type Root } from 'react-dom/client'
 const spies = vi.hoisted(() => ({
   getConfig: vi.fn(),
   updateIndexingSettings: vi.fn<(req: unknown) => Promise<void>>(),
-  listVectorIndexGPUs: vi.fn<() => Promise<unknown[]>>(),
+  listVectorIndexGPUs: vi.fn<() => Promise<{ devices: unknown[]; supported_providers: string[] }>>(),
 }))
 
 vi.mock('@/api/config', () => ({
@@ -59,7 +59,7 @@ async function renderIndexing(vectorIndex?: VectorIndexPayload) {
 beforeEach(() => {
   vi.clearAllMocks()
   spies.updateIndexingSettings.mockResolvedValue(undefined)
-  spies.listVectorIndexGPUs.mockResolvedValue([])
+  spies.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: ['auto', 'cpu', 'cuda', 'openvino'] })
   // The app-wide gate is module state — reset so store-sync assertions start
   // from the pre-load default every time.
   useIndexingSettingsStore.setState({ enabled: true, loaded: false })

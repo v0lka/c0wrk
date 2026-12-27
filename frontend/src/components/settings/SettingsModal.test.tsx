@@ -190,7 +190,7 @@ beforeEach(() => {
   mocks.getConfig.mockResolvedValue({ loaded: true, llm: { auto_retry_max_seconds: 3600 } })
   mocks.getLogLevel.mockResolvedValue('info')
   mocks.hasDefaultModel.mockResolvedValue(true)
-  mocks.listVectorIndexGPUs.mockResolvedValue([])
+  mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: ['auto', 'cpu', 'cuda', 'openvino'] })
   mocks.listFontFamilies.mockResolvedValue([])
   mocks.getWebviewGpuPolicy.mockResolvedValue({
     setting: 'auto',

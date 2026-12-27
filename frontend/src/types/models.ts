@@ -318,9 +318,12 @@ export type IndexPhase = 'both' | 'embedding' | 'lexical' | 'open' | 'preparatio
  * provider, then the OpenVINO provider, and falls back to CPU when neither
  * hardware provider is usable; "cpu" forces CPU; "cuda" targets an NVIDIA
  * GPU; "openvino" targets Intel hardware via the OpenVINO execution
- * provider (device 0 only — the plugin picks the concrete Intel device).
+ * provider (device 0 only — the plugin picks the concrete Intel device);
+ * "coreml" targets Apple Silicon via the CoreML execution provider
+ * (darwin only — the EP ships in the stock ONNX Runtime build; device 0
+ * only — CoreML picks its compute unit itself).
  */
-export type ExecutionProvider = 'auto' | 'cpu' | 'cuda' | 'openvino'
+export type ExecutionProvider = 'auto' | 'cpu' | 'cuda' | 'openvino' | 'coreml'
 
 /**
  * §5 disk-ledger snapshot of one physical store (ADR-104; backend
@@ -571,6 +574,20 @@ export interface GPUDeviceResponse {
   index: number
   name: string
   provider?: string
+}
+
+/**
+ * The device-picker payload of ListVectorIndexGPUs: the merged
+ * multi-vendor device enumeration plus `supported_providers` — the per-OS
+ * selectable-provider list ("auto", "cpu", then the hardware rungs the OS
+ * ladder carries) the settings UI renders its provider options from.
+ * Data instead of a frontend host check: the macOS host sees CoreML offered
+ * and a hardware-less host keeps the provider/device controls muted, all
+ * from this payload.
+ */
+export interface VectorGPUListResponse {
+  devices: GPUDeviceResponse[]
+  supported_providers: ExecutionProvider[]
 }
 
 export interface VectorStoreEntry {

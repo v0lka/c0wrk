@@ -45,7 +45,13 @@ type GPUDevice struct {
 //     Graphics (ARL)" on Mesa): vulkaninfo is an external probe under the
 //     caller's control, unlike the EP metadata inside the ONNX Runtime
 //     process, which registers state once per process and whose wrapper
-//     surface exposes no device-name accessor.
+//     surface exposes no device-name accessor;
+//   - the macOS CoreML device (Provider "coreml") on darwin — derived from
+//     the platform itself with no external probe: the EP ships inside the
+//     stock ONNX Runtime build (the T0.1 verdict in specs/domains/updates.md),
+//     CoreML exposes no device selection (ordinal 0, "CoreML decides"), and
+//     the name is informational (the hw.model sysctl identifier, falling
+//     back to "Apple Neural Engine").
 //
 // Every source runs under the same gpuProbeTimeout budget as GPUInUse, so a
 // wedged driver can never stall the caller.
@@ -58,7 +64,8 @@ type GPUDevice struct {
 //     exit, timeout) → that source contributes an error and no devices.
 //
 // Merge semantics: devices from every source that answered are concatenated
-// (NVIDIA first, then Intel). One broken driver stack must not hide the GPUs
+// (NVIDIA first, then Intel, then CoreML on darwin). One broken driver stack
+// must not hide the GPUs
 // another driver still reports, so a partial answer wins: the merged list is
 // returned with a nil error as long as at least one source answered. Only
 // when no source produced a device AND at least one present source failed
@@ -94,6 +101,10 @@ func ListGPUDevices(ctx context.Context) ([]GPUDevice, error) {
 	if intelErr != nil {
 		failures = append(failures, intelErr)
 	}
+
+	// macOS CoreML source: contributes the darwin-only entry, never an
+	// error and never a block (no external probe behind it).
+	merged = append(merged, listCoreMLGPUDevices()...)
 
 	if len(merged) == 0 {
 		// No source answered with a device: "no GPUs" stays the nil slice
@@ -168,4 +179,19 @@ func parseGPUDevices(out string) []GPUDevice {
 		})
 	}
 	return devices
+}
+
+// SupportedExecutionProviders reports the execution providers selectable on
+// the given OS, in display order: "auto", "cpu", then the hardware rungs the
+// per-OS auto ladder carries (providerLadder). This is the wire form of the
+// frontend's data-driven provider selector — the settings UI renders its
+// options from this list instead of a host check (P4), so a host whose
+// ladder carries no hardware rungs (Windows, until DirectML lands) offers
+// only auto/cpu and keeps the provider/device controls muted, while darwin
+// and linux advertise their hardware rungs from the same data.
+func SupportedExecutionProviders(goos string) []string {
+	ladder := providerLadder(goos)
+	providers := make([]string, 0, 2+len(ladder))
+	providers = append(providers, ExecutionProviderAuto, ExecutionProviderCPU)
+	return append(providers, ladder...)
 }

@@ -64,7 +64,7 @@ func providerUsesDedicatedThread(provider string) bool {
 	switch provider {
 	case ExecutionProviderCPU:
 		return false
-	case ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto:
+	case ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderAuto:
 		return true
 	default:
 		return false

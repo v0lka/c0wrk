@@ -31,6 +31,8 @@ import type {
     CommandDescriptor,
     ToolInfo,
     GPUDeviceResponse,
+    VectorGPUListResponse,
+    ExecutionProvider,
     VectorIndexDiagnosticsDump,
     DiagnosticsDump,
     VectorStoreEntry,
@@ -199,6 +201,16 @@ export function isToolInfo(v: unknown): v is ToolInfo {
 export function isGPUDevice(v: unknown): v is GPUDeviceResponse {
     return isObj(v) && typeof v.index === 'number' && typeof v.name === 'string'
         && (v.provider === undefined || typeof v.provider === 'string')
+}
+
+/** Shape guard for the ListVectorIndexGPUs payload: the devices array plus
+ *  the per-OS selectable-provider list the settings UI renders its provider
+ *  options from. An unexpected shape degrades to an empty payload — the UI
+ *  then keeps the controls muted rather than guessing. */
+export function isVectorGPUListResponse(v: unknown): v is VectorGPUListResponse {
+    return isObj(v) && isArrayOf(v.devices, isGPUDevice)
+        && isArrayOf(v.supported_providers, (p): p is ExecutionProvider =>
+            typeof p === 'string' && ['auto', 'cpu', 'cuda', 'openvino', 'coreml'].includes(p))
 }
 
 /** Shape guard for the DumpVectorIndexDiagnostics result: the UI surfaces the

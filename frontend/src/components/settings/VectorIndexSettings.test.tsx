@@ -46,6 +46,10 @@ const GPUS = [
   { index: 1, name: 'NVIDIA GeForce RTX 3090' },
 ]
 
+/** The linux-shaped GPU-list payload the suite's default mock serves: two
+ *  CUDA devices and the full linux selectable-provider ladder. */
+const GPU_LIST = { devices: GPUS, supported_providers: ['auto', 'cpu', 'cuda', 'openvino'] as const }
+
 /** A config payload with only what the component reads. */
 function configPayload(over: Partial<{ execution_provider: string; device_id: number }> = {}) {
   return {
@@ -71,24 +75,16 @@ function statusWith(over: Partial<VectorIndexStatus> = {}): VectorIndexStatus {
 let container: HTMLDivElement
 let root: Root
 
-// The provider/device controls are Linux-only (`isLinuxHost()` reads
-// navigator.platform), so pin the platform for this suite: jsdom seeds
-// navigator.platform from the host running the tests, and on the Windows/macOS
-// CI runners the controls would otherwise not render at all. defineProperty
-// (per the project convention, cf. SystemNotificationSettings.test.tsx)
-// shadows the platform string deterministically wherever the suite executes;
-// the non-Linux describe below re-pins it to exercise the gated branch.
-const originalPlatform = navigator.platform
+// The provider/device controls are data-driven (the GPU-list RPC carries
+// `supported_providers`), so no navigator.platform pinning is needed: the
+// "hardware-less host" describe below drives the gated branch purely through
+// the mocked payload.
 
 beforeEach(() => {
-  Object.defineProperty(navigator, 'platform', {
-    configurable: true,
-    value: 'Linux x86_64',
-  })
   vi.clearAllMocks()
   mocks.getConfig.mockResolvedValue(configPayload())
   mocks.updateVectorIndexSettings.mockResolvedValue(undefined)
-  mocks.listVectorIndexGPUs.mockResolvedValue(GPUS)
+  mocks.listVectorIndexGPUs.mockResolvedValue(GPU_LIST)
   useVectorIndexStore.getState().reset()
   container = document.createElement('div')
   document.body.replaceChildren(container)
@@ -98,10 +94,6 @@ beforeEach(() => {
 afterEach(() => {
   act(() => {
     root.unmount()
-  })
-  Object.defineProperty(navigator, 'platform', {
-    configurable: true,
-    value: originalPlatform,
   })
 })
 
@@ -196,10 +188,13 @@ describe('VectorIndexSettings — render', () => {
     // and the picker must label the provider scope — under openvino the
     // index is always 0, so an untagged "0 — Intel…" would read as the
     // same device as "0 — NVIDIA…" on hybrid machines.
-    mocks.listVectorIndexGPUs.mockResolvedValue([
-      { index: 0, name: 'NVIDIA GeForce RTX 5060 Ti', provider: 'cuda' },
-      { index: 0, name: 'Intel(R) Graphics (ARL)', provider: 'openvino' },
-    ])
+    mocks.listVectorIndexGPUs.mockResolvedValue({
+      devices: [
+        { index: 0, name: 'NVIDIA GeForce RTX 5060 Ti', provider: 'cuda' },
+        { index: 0, name: 'Intel(R) Graphics (ARL)', provider: 'openvino' },
+      ],
+      supported_providers: GPU_LIST.supported_providers,
+    })
     await render()
     await flush()
 
@@ -213,7 +208,7 @@ describe('VectorIndexSettings — render', () => {
   })
 
   it('falls back to a numeric input when the driver reports no GPUs', async () => {
-    mocks.listVectorIndexGPUs.mockResolvedValue([])
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: GPU_LIST.supported_providers })
     await render()
     await flush()
 
@@ -279,7 +274,7 @@ describe('VectorIndexSettings — save flow', () => {
   })
 
   it('typing a valid numeric device id persists it', async () => {
-    mocks.listVectorIndexGPUs.mockResolvedValue([])
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: GPU_LIST.supported_providers })
     await render()
     await flush()
 
@@ -293,7 +288,7 @@ describe('VectorIndexSettings — save flow', () => {
   })
 
   it('rejects invalid device input without saving', async () => {
-    mocks.listVectorIndexGPUs.mockResolvedValue([])
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: GPU_LIST.supported_providers })
     await render()
     await flush()
 
@@ -314,7 +309,7 @@ describe('VectorIndexSettings — save flow', () => {
   // that is ALREADY persisted must clear the "invalid device id" alert — the
   // equality early-return used to leave the stale error on screen.
   it('clears the invalid-device alert when the persisted value is re-entered', async () => {
-    mocks.listVectorIndexGPUs.mockResolvedValue([])
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: GPU_LIST.supported_providers })
     await render()
     await flush()
 
@@ -746,16 +741,13 @@ describe('VectorIndexSettings — diagnostics', () => {
   })
 })
 
-describe('VectorIndexSettings — non-Linux host (controls gated off)', () => {
-  // Windows/macOS hosts have no CUDA build to configure (the GPU flavor is
-  // linux/amd64 only, ADR-046; win/mac acceleration is a separate future
-  // implementation), so the section must render controls-free: no provider
-  // Combobox, no device picker, no restart hint — and issue NO RPCs at all.
+describe('VectorIndexSettings — hardware-less host (controls gated off by supported_providers)', () => {
+  // A host whose provider ladder carries no hardware rung (Windows, until
+  // DirectML ships) must render controls-free: no provider Combobox, no
+  // device picker, no restart hint — and no config RPC, since nothing is
+  // editable there. The gate is the payload, not the host platform.
   beforeEach(() => {
-    Object.defineProperty(navigator, 'platform', {
-      configurable: true,
-      value: 'Win32',
-    })
+    mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: ['auto', 'cpu'] })
   })
 
   it('hides the provider combobox, device picker, and restart hint; shows diagnostics', async () => {
@@ -777,7 +769,7 @@ describe('VectorIndexSettings — non-Linux host (controls gated off)', () => {
       container.querySelector<HTMLInputElement>('input[aria-label="Embedder GPU device"]'),
     ).toBeNull()
 
-    // The muted Linux-only note is present.
+    // The muted note is present.
     expect(container.querySelector('[data-testid="vector-controls-unavailable"]')).not.toBeNull()
 
     // Cross-platform diagnostics still render (status diverges from the
@@ -787,24 +779,83 @@ describe('VectorIndexSettings — non-Linux host (controls gated off)', () => {
     expect(container.querySelector('[data-testid="vector-restart-hint"]')).toBeNull()
   })
 
-  it('issues no RPCs: neither mount-time load/probe nor any save', async () => {
+  it('issues the list RPC (the data source) but neither config load nor any save', async () => {
     await render()
     await flush()
     await waitForSave()
 
+    expect(mocks.listVectorIndexGPUs).toHaveBeenCalledTimes(1)
     expect(mocks.getConfig).not.toHaveBeenCalled()
-    expect(mocks.listVectorIndexGPUs).not.toHaveBeenCalled()
     expect(mocks.updateVectorIndexSettings).not.toHaveBeenCalled()
   })
 
   it('renders without ever showing the loading state', async () => {
-    // getConfig would never resolve if it were called; rendering settles
-    // immediately past the loading gate even so.
+    // The list RPC resolves; getConfig would never resolve if it were
+    // called — rendering settles immediately past the loading gate even so.
     mocks.getConfig.mockImplementation(() => new Promise(() => {}))
     await render()
     await flush()
 
     expect(text()).not.toContain('Loading vector index settings')
-    expect(text()).toContain('available on Linux hosts only')
+    expect(text()).toContain('no hardware provider for this OS')
+  })
+})
+
+describe('VectorIndexSettings — coreml host (data-driven macOS controls)', () => {
+  // The darwin-shaped payload: the CoreML device entry and the CoreML rung
+  // in supported_providers. Nothing pins the platform — a macOS host renders
+  // these controls from data alone, on any CI runner.
+  const COREML_LIST = {
+    devices: [{ index: 0, name: 'Mac16,12', provider: 'coreml' }],
+    supported_providers: ['auto', 'cpu', 'coreml'] as const,
+  }
+
+  beforeEach(() => {
+    mocks.listVectorIndexGPUs.mockResolvedValue(COREML_LIST)
+  })
+
+  it('renders the provider combobox with exactly the supported options', async () => {
+    await render()
+    await flush()
+
+    expect(findTrigger('Embedder execution provider')).toBeDefined()
+    await openMenu('Embedder execution provider')
+    const items = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+      (o) => o.textContent?.trim(),
+    )
+    expect(items).toEqual(['Auto (hardware ladder → CPU)', 'CPU', 'CoreML (Apple Silicon)'])
+    // No CUDA/OpenVINO options on a host whose ladder does not carry them.
+    expect(items.some((t) => t?.includes('CUDA'))).toBe(false)
+    expect(items.some((t) => t?.includes('OpenVINO'))).toBe(false)
+  })
+
+  it('pins the device control at 0 with the CoreML note and shows the coreml device entry', async () => {
+    // A saved coreml config hydrates the pinned state; under other providers
+    // the control is not pinned (the pin follows the saved provider).
+    mocks.getConfig.mockResolvedValue(configPayload({ execution_provider: 'coreml' }))
+    await render()
+    await flush()
+
+    // The driver-listed device arrives (dropdown shape), tagged COREML.
+    expect(findTrigger('Embedder GPU device')).toBeDefined()
+    expect(text()).toContain('0 — Mac16,12 (COREML)')
+    expect(text()).toContain('CoreML always runs on device 0')
+    // The pinned control is disabled (pinnedReason set).
+    const trigger = findTrigger('Embedder GPU device')!
+    expect(trigger.hasAttribute('disabled')).toBe(true)
+  })
+
+  it('normalizes the device id to 0 when switching the provider to CoreML', async () => {
+    mocks.getConfig.mockResolvedValue(configPayload({ execution_provider: 'cuda', device_id: 2 }))
+    await render()
+    await flush()
+
+    await pickOption('Embedder execution provider', 'CoreML (Apple Silicon)')
+    await waitForSave()
+
+    expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
+      execution_provider: 'coreml',
+      device_id: 0,
+    })
   })
 })

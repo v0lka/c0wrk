@@ -18,7 +18,7 @@ const spies = vi.hoisted(() => ({
   getConfig: vi.fn(),
   updateSearchSettings: vi.fn<(req: unknown) => Promise<void>>(),
   updateIndexingSettings: vi.fn<(req: unknown) => Promise<void>>(),
-  listVectorIndexGPUs: vi.fn<() => Promise<unknown[]>>(),
+  listVectorIndexGPUs: vi.fn<() => Promise<{ devices: unknown[]; supported_providers: string[] }>>(),
 }))
 
 vi.mock('@/api/config', () => ({
@@ -49,7 +49,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   spies.updateSearchSettings.mockResolvedValue(undefined)
   spies.updateIndexingSettings.mockResolvedValue(undefined)
-  spies.listVectorIndexGPUs.mockResolvedValue([])
+  spies.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: ['auto', 'cpu', 'cuda', 'openvino'] })
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)

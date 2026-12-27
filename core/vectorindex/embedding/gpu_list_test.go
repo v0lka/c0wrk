@@ -127,8 +127,10 @@ func TestParseGPUDevices_SurroundingWhitespace(t *testing.T) {
 // =============================================================================
 
 // TestListGPUDevices_AbsentNvidiaSmi verifies the "no GPUs, not an error"
-// semantics on a machine without nvidia-smi: (nil, nil), no panic, no
-// blocking. PATH is cleared because nvidia-smi is looked up in PATH at call
+// semantics on a machine without nvidia-smi: nil error, no panic, no
+// blocking — the merged list is empty off darwin and carries exactly the
+// CoreML entry on darwin (the macOS source has no PATH tool to be absent).
+// PATH is cleared because nvidia-smi is looked up in PATH at call
 // time (not cached).
 func TestListGPUDevices_AbsentNvidiaSmi(t *testing.T) {
 	t.Setenv("PATH", "")
@@ -149,11 +151,11 @@ func TestListGPUDevices_AbsentNvidiaSmi(t *testing.T) {
 		t.Fatal("ListGPUDevices blocked on a machine without nvidia-smi")
 	}
 
-	if devices != nil {
-		t.Errorf("ListGPUDevices() = %v on machine without nvidia-smi, want nil", devices)
+	if !devicesEqual(devices, withDarwinCoreML(nil)) {
+		t.Errorf("ListGPUDevices() = %v on machine without nvidia-smi, want %v", devices, withDarwinCoreML(nil))
 	}
 	if err != nil {
-		t.Errorf("ListGPUDevices() error = %v, want nil (absent nvidia-smi means no GPUs, not an error)", err)
+		t.Errorf("ListGPUDevices() error = %v, want nil (absent nvidia-smi means no NVIDIA GPUs, not an error)", err)
 	}
 }
 
@@ -182,7 +184,7 @@ func TestListGPUDevices_LocalCallRunsUnblocked(t *testing.T) {
 		if d.Index < 0 {
 			t.Errorf("parsed negative GPU index %d from real probe output", d.Index)
 		}
-		if d.Provider != ExecutionProviderCUDA && d.Provider != ExecutionProviderOpenVINO {
+		if d.Provider != ExecutionProviderCUDA && d.Provider != ExecutionProviderOpenVINO && d.Provider != ExecutionProviderCoreML {
 			t.Errorf("device %q carries unknown provider %q", d.Name, d.Provider)
 		}
 	}

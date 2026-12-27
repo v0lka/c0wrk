@@ -98,6 +98,21 @@ const (
 	// openvino.go.
 	ExecutionProviderOpenVINO = "openvino"
 
+	// ExecutionProviderCoreML runs inference on Apple Silicon via the CoreML
+	// execution provider, which dispatches the graph across the ANE, GPU and
+	// CPU compute units per CoreML's own policy. Unlike OpenVINO the provider
+	// is compiled into the stock macOS ONNX Runtime build
+	// (onnxruntime-osx-arm64; evidence probe:
+	// TestCoreMLProbe_StockDarwinLibraryHasCoreML) — no plugin registration
+	// and no separate library flavor (the T0.1 spike verdict recorded in
+	// specs/domains/updates.md). CoreML exposes no device selection through
+	// the onnxruntime_go surface, so a non-zero device_id is a hard error
+	// (the same loud-configuration rule as OpenVINO), and the provider on any
+	// non-darwin host is a hard error too — a portable config must fail
+	// loudly where it cannot be honored, never degrade silently (ADR-045).
+	// See coreml.go for the append call.
+	ExecutionProviderCoreML = "coreml"
+
 	// ExecutionProviderAuto asks NewEmbedder to prefer a hardware execution
 	// provider and fall back to the CPU provider when none is available.
 	// The attempts run in a fixed ladder — CUDA first (the largest measured
@@ -124,11 +139,11 @@ func normalizeExecutionProvider(provider string) (string, error) {
 	switch provider {
 	case "":
 		return ExecutionProviderCPU, nil
-	case ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto:
+	case ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderAuto:
 		return provider, nil
 	default:
-		return "", fmt.Errorf("unknown execution provider %q (want %q, %q, %q or %q)",
-			provider, ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto)
+		return "", fmt.Errorf("unknown execution provider %q (want %q, %q, %q, %q or %q)",
+			provider, ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderAuto)
 	}
 }
 
@@ -142,16 +157,18 @@ func normalizeExecutionProvider(provider string) (string, error) {
 // allocated via ort.NewSessionOptions and configured: SetCpuMemArena(false)
 // when disableCPUMemArena is set, SetIntraOpNumThreads for a positive
 // intraOpThreads, an appended CUDA execution provider for provider ==
-// ExecutionProviderCUDA, and an appended OpenVINO execution provider for
-// provider == ExecutionProviderOpenVINO. ortLibraryPath is the main ONNX
+// ExecutionProviderCUDA, an appended OpenVINO execution provider for provider
+// == ExecutionProviderOpenVINO, and an appended CoreML execution provider for
+// provider == ExecutionProviderCoreML. ortLibraryPath is the main ONNX
 // Runtime shared library path; only the OpenVINO provider reads it (to locate
-// its plugin beside the library) — the CPU and CUDA providers ignore it.
+// its plugin beside the library) — the CPU, CUDA and CoreML providers ignore
+// it.
 //
 // ONNX Runtime never selects a GPU on its own: without an explicit
 // AppendExecutionProviderCUDA call it executes the graph on the CPU provider
 // even when the shared library is a GPU build. That is why a non-nil
-// *SessionOptions is mandatory for the hardware providers (cuda, openvino)
-// regardless of the thread count.
+// *SessionOptions is mandatory for the hardware providers (cuda, openvino,
+// coreml) regardless of the thread count.
 //
 // The ONNX Runtime environment must be initialized before calling this with
 // anything but the legacy nil-returning combination, because
@@ -171,7 +188,8 @@ func buildSessionOptions(provider, ortLibraryPath string, deviceID, intraOpThrea
 
 	cuda := normalized == ExecutionProviderCUDA
 	openvino := normalized == ExecutionProviderOpenVINO
-	if !cuda && !openvino && intraOpThreads <= 0 && !disableCPUMemArena {
+	coreml := normalized == ExecutionProviderCoreML
+	if !cuda && !openvino && !coreml && intraOpThreads <= 0 && !disableCPUMemArena {
 		return nil, nil
 	}
 
@@ -199,6 +217,12 @@ func buildSessionOptions(provider, ortLibraryPath string, deviceID, intraOpThrea
 	}
 	if openvino {
 		if err := appendOpenVINOProvider(opts, ortLibraryPath, deviceID); err != nil {
+			_ = opts.Destroy()
+			return nil, err
+		}
+	}
+	if coreml {
+		if err := appendCoreMLProvider(opts, deviceID); err != nil {
 			_ = opts.Destroy()
 			return nil, err
 		}

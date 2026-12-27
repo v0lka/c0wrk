@@ -5,17 +5,17 @@ import { getConfig, updateVectorIndexSettings } from '@/api/config'
 import { listVectorIndexGPUs } from '@/api/vector'
 import { useVectorIndexStore } from '@/stores/vectorIndexStore'
 import { logger } from '@/lib/logger'
-import { isLinuxHost } from '@/lib/platform'
 import { VectorIndexDevicePicker } from './VectorIndexDevicePicker'
 import { VectorIndexDiagnostics } from './VectorIndexDiagnostics'
 import { SettingHint } from './SettingHint'
 import type { ExecutionProvider, GPUDeviceResponse } from '@/types/models'
 
 const PROVIDER_DISPLAY_NAMES: Record<ExecutionProvider, string> = {
-  auto: 'Auto (CUDA → OpenVINO → CPU)',
+  auto: 'Auto (hardware ladder → CPU)',
   cpu: 'CPU',
   cuda: 'CUDA (NVIDIA GPU)',
   openvino: 'OpenVINO (Intel GPU)',
+  coreml: 'CoreML (Apple Silicon)',
 }
 
 /**
@@ -30,7 +30,7 @@ const PROVIDER_DISPLAY_NAMES: Record<ExecutionProvider, string> = {
 const PROVIDER_HINTS: Record<ExecutionProvider, { summary: string; hint: string }> = {
   auto: {
     summary: 'Tries hardware acceleration first, falling back to CPU',
-    hint: 'Try the NVIDIA CUDA provider first, then OpenVINO for Intel hardware; fall back to CPU when neither hardware provider is usable. A failed hardware attempt is logged and search continues on CPU — never a hard failure, never a silent switch.',
+    hint: 'Walk this OS\'s hardware ladder — CoreML on macOS, NVIDIA CUDA then OpenVINO on Linux — and fall back to CPU when no rung is usable. A failed hardware attempt is logged and search continues on CPU — never a hard failure, never a silent switch.',
   },
   cpu: {
     summary: 'Always runs the embedder on CPU',
@@ -44,12 +44,11 @@ const PROVIDER_HINTS: Record<ExecutionProvider, { summary: string; hint: string 
     summary: 'Runs the embedder on Intel GPUs via OpenVINO',
     hint: 'Target Intel GPUs via the OpenVINO execution provider. Requires the OpenVINO provider plugin; when it fails to load, the vector index falls back to CPU with a warning — never a silent switch.',
   },
+  coreml: {
+    summary: 'Runs the embedder on Apple Silicon via CoreML',
+    hint: 'Target Apple Silicon via the CoreML execution provider (built into the standard macOS ONNX Runtime build — nothing extra to install). CoreML dispatches the graph across the ANE/GPU/CPU compute units itself; when it cannot come up, the vector index falls back to CPU with a warning — never a silent switch.',
+  },
 }
-
-const PROVIDER_OPTIONS = (Object.keys(PROVIDER_DISPLAY_NAMES) as ExecutionProvider[]).map((key) => ({
-  value: key,
-  label: PROVIDER_DISPLAY_NAMES[key],
-}))
 
 /** Device ids are ONNX ordinals: whole numbers, first GPU is 0. */
 function parseDeviceId(raw: string): number | null {
@@ -58,6 +57,15 @@ function parseDeviceId(raw: string): number | null {
   const parsed = Number(trimmed)
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null
 }
+
+/**
+ * Providers whose surface has no caller-selected device at all: the
+ * backend accepts device_id 0 only and resolves the concrete
+ * device/compute unit itself. Switching to one normalizes the saved pair
+ * so an impossible id can never persist, and the device control renders
+ * pinned with its own explanation.
+ */
+const DEVICE_RESOLVED_PROVIDERS: ReadonlySet<ExecutionProvider> = new Set(['openvino', 'coreml'])
 
 interface SavedConfig {
   execution_provider: ExecutionProvider
@@ -75,23 +83,24 @@ const DEFAULT_CONFIG: SavedConfig = { execution_provider: 'auto', device_id: 0 }
  * after an app restart. The restart hint and diagnostics block make that
  * contract visible instead of letting edits look ignored.
  *
- * The provider/device controls are Linux-host-only (`isLinuxHost()`): the
- * hardware-acceleration flavors they configure (CUDA, OpenVINO) ship as
- * linux/amd64 builds (ADR-046) and Windows/macOS hardware acceleration is a
- * separate future implementation. Off Linux the
- * section renders a muted note plus the cross-platform diagnostics block —
- * and issues neither mount-time RPC nor any save.
+ * The provider/device controls are data-driven, not host-gated: the GPU-list
+ * RPC carries `supported_providers` (the per-OS selectable list), and the
+ * section renders the controls only when that list includes at least one
+ * hardware provider (P4 — data instead of isLinuxHost()). Off-hardware
+ * hosts (Windows until DirectML ships) render a muted note plus the
+ * cross-platform diagnostics block — and issue no config RPC and no save;
+ * hardware hosts additionally offer the providers the backend listed, so a
+ * macOS host sees CoreML from the same component without any host check.
  */
 export function VectorIndexSettings() {
   const status = useVectorIndexStore((s) => s.status)
 
-  // Provider/device selection ships for Linux hosts only: the hardware
-  // acceleration flavors (CUDA, OpenVINO) are linux/amd64 builds
-  // (ADR-046) and Windows/macOS hardware
-  // acceleration is a separate future implementation. The runtime
-  // diagnostics below stay cross-platform — they describe whatever embedder
-  // is actually running.
-  const showControls = isLinuxHost()
+  // supportedProviders is the backend's per-OS selectable list; the controls
+  // exist only when it carries at least one hardware provider. Unknown until
+  // the GPU-list RPC settles — every other decision below keys off that.
+  const [supportedProviders, setSupportedProviders] = useState<ExecutionProvider[]>([])
+  const [hardwareKnown, setHardwareKnown] = useState(false)
+  const hasHardwareProvider = supportedProviders.some((p) => p !== 'auto' && p !== 'cpu')
 
   const [config, setConfig] = useState<SavedConfig>(DEFAULT_CONFIG)
   const [isLoading, setIsLoading] = useState(true)
@@ -103,12 +112,47 @@ export function VectorIndexSettings() {
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const pendingConfigRef = useRef<SavedConfig | null>(null)
 
-  // Load the persisted config; the GPU probe runs in parallel so a slow
-  // nvidia-smi never delays rendering the saved provider/device. Skipped
-  // entirely off Linux: without the controls there is nothing to hydrate,
-  // so the section skips straight past the loading state.
+  // GPU list (and, with it, the supported-provider set). An empty device
+  // list is the "no nvidia-smi/vulkaninfo" path (numeric fallback input) —
+  // on darwin the CoreML entry still arrives without any probe. A rejection
+  // means the probe itself failed (driver present but broken); diagnostics
+  // degrade to the numeric fallback with the failure surfaced next to it.
   useEffect(() => {
-    if (!showControls) {
+    let cancelled = false
+    const load = async () => {
+      try {
+        const result = await listVectorIndexGPUs()
+        if (cancelled) return
+        setSupportedProviders(result.supported_providers)
+        setGpus(result.devices)
+        setGpusLoaded(true)
+      } catch (err) {
+        if (cancelled) return
+        logger.error('Failed to list vector index GPUs:', err)
+        // The RPC rejects only when an external probe was present but failed
+        // ("hardware present, probe failed") — absent tools answer with an
+        // empty list instead. Hardware therefore EXISTS here, so the controls
+        // stay configurable (the pre-P4 behavior): degrade to the full
+        // Linux-shape ladder the failing-probe machines present, with the
+        // numeric device fallback and the probe error surfaced next to it.
+        // darwin never lands here (no failing probes; the CoreML source is
+        // probe-free) and neither does a tool-less host.
+        setSupportedProviders(['auto', 'cpu', 'cuda', 'openvino'])
+        setGpuLoadError('GPU probe failed — enter the device index manually.')
+        setGpusLoaded(true)
+      } finally {
+        if (!cancelled) setHardwareKnown(true)
+      }
+    }
+    void load()
+    return () => { cancelled = true }
+  }, [])
+
+  // Load the persisted config once the host is known to offer hardware: the
+  // hydrate feeds only the controls, so a hardware-less host keeps the
+  // section passive (one mount RPC total — the list above — and no save).
+  useEffect(() => {
+    if (!hardwareKnown || !hasHardwareProvider) {
       setIsLoading(false)
       return
     }
@@ -129,34 +173,7 @@ export function VectorIndexSettings() {
     }
     void load()
     return () => { cancelled = true }
-    // `showControls` is host-constant for the app's lifetime; it appears in
-    // deps only to satisfy exhaustive-deps — the effect runs once per mount.
-  }, [showControls])
-
-  // GPU list for the device picker. An empty list is the "no nvidia-smi"
-  // path (numeric fallback input). A rejection means the probe itself failed
-  // (driver present but broken); diagnostics degrade to the numeric fallback
-  // with the failure surfaced next to it. Off Linux the probe never runs.
-  useEffect(() => {
-    if (!showControls) return
-    let cancelled = false
-    const load = async () => {
-      try {
-        const list = await listVectorIndexGPUs()
-        if (cancelled) return
-        setGpus(list)
-        setGpusLoaded(true)
-      } catch (err) {
-        if (cancelled) return
-        logger.error('Failed to list vector index GPUs:', err)
-        setGpuLoadError('GPU probe failed — enter the device index manually.')
-        setGpusLoaded(true)
-      }
-    }
-    void load()
-    return () => { cancelled = true }
-    // See the config-load effect above for why `showControls` is in deps.
-  }, [showControls])
+  }, [hardwareKnown, hasHardwareProvider])
 
   const saveSettings = useCallback(async (newConfig: SavedConfig) => {
     try {
@@ -194,11 +211,11 @@ export function VectorIndexSettings() {
   const handleProviderChange = (value: string) => {
     const provider = value as ExecutionProvider
     const newConfig = { ...config, execution_provider: provider }
-    // The OpenVINO plugin surface accepts device 0 only (it picks the
-    // concrete Intel device itself); normalize the saved pair so a switch
-    // to openvino can never persist a device id the embedder would reject
-    // at creation time.
-    if (provider === 'openvino' && newConfig.device_id !== 0) {
+    // The OpenVINO plugin surface and the CoreML EP both resolve their
+    // concrete device/compute unit themselves and accept device 0 only;
+    // normalize the saved pair so a switch to either can never persist a
+    // device id the embedder would reject at creation time.
+    if (DEVICE_RESOLVED_PROVIDERS.has(provider) && newConfig.device_id !== 0) {
       newConfig.device_id = 0
       setDeviceInput('0')
     }
@@ -233,13 +250,25 @@ export function VectorIndexSettings() {
     )
   }
 
+  // The combobox offers exactly what the host's ladder supports, in the
+  // backend's display order (auto, cpu, then the hardware rungs). A saved
+  // provider the host does not offer (a config synced from another machine)
+  // stays displayed as the current selection — the restart hint below and
+  // the status payload's requested-vs-effective pair surface the divergence.
+  const providerOptions = supportedProviders.map((key) => ({
+    value: key,
+    label: PROVIDER_DISPLAY_NAMES[key] ?? key,
+  }))
+
   const deviceDisabled = config.execution_provider === 'cpu'
-  // OpenVINO accepts device 0 only (the plugin picks the concrete Intel
-  // device), so the control is pinned with its own explanation rather than
-  // the CPU note.
+  // The device-resolving providers accept device 0 only (the plugin picks
+  // the concrete Intel device; CoreML picks its compute unit), so the
+  // control is pinned with its own explanation rather than the CPU note.
   const devicePinnedReason = config.execution_provider === 'openvino'
     ? 'OpenVINO always runs on device 0 — the plugin picks the concrete Intel device itself.'
-    : undefined
+    : config.execution_provider === 'coreml'
+      ? 'CoreML always runs on device 0 — it picks the compute unit (ANE/GPU/CPU) itself.'
+      : undefined
 
   // ── Restart-pending detection ────────────────────────────────────────
   // The running embedder's creation-time facts travel in VectorIndexStatus;
@@ -253,16 +282,15 @@ export function VectorIndexSettings() {
 
   return (
     <div className="flex flex-col gap-4">
-      {!showControls && (
+      {!hasHardwareProvider && (
         <p data-testid="vector-controls-unavailable" className="text-xs text-muted-foreground">
-          Execution-provider and GPU-device selection is available on Linux hosts only —
-          the hardware acceleration it configures (CUDA, OpenVINO) ships as Linux builds,
-          and Windows/macOS hardware acceleration is a separate future implementation.
-          The runtime diagnostics below still apply.
+          Execution-provider and GPU-device selection needs hardware-acceleration support on this
+          host — the backend reported no hardware provider for this OS. The runtime diagnostics
+          below still apply.
         </p>
       )}
 
-      {showControls && (
+      {hasHardwareProvider && (
         <div className="flex flex-col gap-2">
           <label className="text-xs text-muted-foreground">Execution Provider</label>
           <Combobox
@@ -270,7 +298,7 @@ export function VectorIndexSettings() {
             value={config.execution_provider}
             onChange={handleProviderChange}
             className="min-w-[180px]"
-            options={PROVIDER_OPTIONS}
+            options={providerOptions}
           />
           <p className="text-xs text-muted-foreground">
             {PROVIDER_HINTS[config.execution_provider].summary}
@@ -279,7 +307,7 @@ export function VectorIndexSettings() {
         </div>
       )}
 
-      {showControls && (
+      {hasHardwareProvider && (
         <VectorIndexDevicePicker
           gpus={gpus}
           gpusLoaded={gpusLoaded}
@@ -296,7 +324,7 @@ export function VectorIndexSettings() {
 
       <VectorIndexDiagnostics status={status} />
 
-      {showControls && restartPending && (
+      {hasHardwareProvider && restartPending && (
         <div
           data-testid="vector-restart-hint"
           className="flex items-start gap-2 rounded-md border border-info/30 bg-info/10 p-3 text-sm text-info"
@@ -311,7 +339,7 @@ export function VectorIndexSettings() {
         </div>
       )}
 
-      {showControls && saveError && (
+      {hasHardwareProvider && saveError && (
         <p className="text-sm text-destructive mt-2">{saveError}</p>
       )}
     </div>
