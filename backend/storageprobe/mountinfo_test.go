@@ -1,7 +1,6 @@
 package storageprobe
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -156,13 +155,5 @@ func TestCoveringFSTypePicksDeepestMount(t *testing.T) {
 	}
 	if _, ok := coveringFSType(entries, "relative/path"); ok {
 		t.Errorf("relative path matched a mount, want false (mount points are absolute)")
-	}
-}
-
-// TestFuseDetailWording pins the two FUSE detail sentences (fstype-named
-// and generic) — the machine-readable cause the Warn carries.
-func TestFuseDetailWording(t *testing.T) {
-	if s := "FUSE mount (fuse.sshfs): I/O rides a user-space daemon that can stall"; !strings.Contains(s, "fuse.sshfs") {
-		t.Errorf("named detail %q lost the fstype", s)
 	}
 }

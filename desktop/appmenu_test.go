@@ -122,10 +122,15 @@ func TestBuildAppMenuNilHooksAreNoOps(t *testing.T) {
 	}
 }
 
-func TestNewApplicationMenuMirrorsWailsDefault(t *testing.T) {
-	root := newApplicationMenu(appMenuHooks{}, true)
-	if len(root.Items) != 3 {
-		t.Fatalf("application menu has %d top-level items, want 3", len(root.Items))
+// TestNewApplicationMenuAppSubmenuAlone pins the non-darwin composition:
+// the c0wrk app submenu is the ONLY top-level item, built without the
+// darwin extras — no Edit/Window role items (the Windows menu processor
+// would render them as two dead empty menus; the darwin roles live in
+// appmenu_darwin.go and are pinned by its tests).
+func TestNewApplicationMenuAppSubmenuAlone(t *testing.T) {
+	root := newApplicationMenu(appMenuHooks{})
+	if len(root.Items) != 1 {
+		t.Fatalf("application menu has %d top-level items, want 1 (the app submenu alone)", len(root.Items))
 	}
 	appItem := root.Items[0]
 	if appItem.Label != appMenuName {
@@ -134,18 +139,11 @@ func TestNewApplicationMenuMirrorsWailsDefault(t *testing.T) {
 	if appItem.SubMenu == nil {
 		t.Fatalf("item 0: app submenu is nil")
 	}
-	if len(appItem.SubMenu.Items) != 7 {
-		t.Errorf("app submenu has %d items, want 7", len(appItem.SubMenu.Items))
+	if len(appItem.SubMenu.Items) != 5 {
+		t.Errorf("app submenu has %d items, want 5 (no darwin extras)", len(appItem.SubMenu.Items))
 	}
-	// Items 1 and 2 are Wails ROLE menu items: EditMenu()/WindowMenu()
-	// return &MenuItem{Role: ...} with an empty label and no SubMenu —
-	// the darwin side expands the roles natively (Role.h). Assert the
-	// roles, not label/submenu.
-	if root.Items[1].Role != menu.EditMenuRole {
-		t.Errorf("item 1: role %v, want EditMenuRole", root.Items[1].Role)
-	}
-	if root.Items[2].Role != menu.WindowMenuRole {
-		t.Errorf("item 2: role %v, want WindowMenuRole", root.Items[2].Role)
+	if appItem.Role != 0 {
+		t.Errorf("item 0 carries role %v, want none", appItem.Role)
 	}
 }
 

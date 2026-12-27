@@ -2,20 +2,20 @@
 
 ## Purpose
 
-The native application menu — the app submenu (About / Hide / Quit, plus the AppKit-model Hide Others / Show All on macOS) and the Edit/Window Wails roles — built from Go for every platform, so the About affordance reaches the in-app Settings dialog through the `app:open_settings` event on all operating systems.
+The native application menu — the app submenu (About / Hide / Quit, plus the AppKit-model Hide Others / Show All on macOS) with the Edit/Window Wails roles composed on macOS — built from Go for every platform, so the About affordance reaches the in-app Settings dialog through the `app:open_settings` event on all operating systems.
 
 ## Key Files
 
-- `desktop/appmenu.go` — the platform-neutral frame: `newApplicationMenu`/`buildAppMenu` (parameterized by `darwinExtras`), `EventAppOpenSettings`, `openSettingsPayload`, `requestOpenSettings`, `appMenuQuit`, `hideApplication`, `menuBarEnabled` (the `desktop.menu_bar` resolver) and its `menuBarAgentDir` seam
-- `desktop/appmenu_darwin.go` (`//go:build darwin`) — `ApplicationMenu` wires the darwin hooks: About → event, Hide → `runtime.Hide`, Hide Others / Show All → one-line cgo AppKit helpers dispatched via `trayOnMain` (no Wails-runtime API exists for them)
-- `desktop/appmenu_other.go` (`//go:build !darwin`) — `ApplicationMenu` builds the frame without the darwin-only items (About / separator / Hide / separator / Quit), gated by the enablement resolution; nil when the knob turns the menu off
+- `desktop/appmenu.go` — the platform-neutral frame: `appMenuItem`/`buildAppMenu` (parameterized by `darwinExtras`), `newApplicationMenu` (the non-darwin composition — the app submenu alone), `EventAppOpenSettings`, `openSettingsPayload`, `requestOpenSettings`, `appMenuQuit`, `hideApplication`, `menuBarEnabled` (the `desktop.menu_bar` resolver) and its `menuBarAgentDir` seam
+- `desktop/appmenu_darwin.go` (`//go:build darwin`) — `ApplicationMenu` composes the full darwin menu (app submenu + the EditMenu/WindowMenu roles, expanded natively by Wails' darwin menu code) and wires the darwin hooks: About → event, Hide → `runtime.Hide`, Hide Others / Show All → one-line cgo AppKit helpers dispatched via `trayOnMain` (no Wails-runtime API exists for them)
+- `desktop/appmenu_other.go` (`//go:build !darwin`) — `ApplicationMenu` builds the frame without the darwin-only items and without the role items (About / separator / Hide / separator / Quit), gated by the enablement resolution; nil when the knob turns the menu off
 - `main.go` — the single wiring point: `Menu: desktop.ApplicationMenu(app)` in the `wails.Run` options
 - `backend/config/desktop.go` — the `desktop:` section: `DesktopConfig.MenuBar` (pointer-bool) and the pure `MenuBarEnabled(goos)` default/override resolver
 - `frontend/src/hooks/useOpenSettings.ts` — the event's single consumer (mounted once at the app root; validates the payload against the known Settings tabs)
 
 ## Behavior
 
-**Menu shape.** `buildAppMenu` composes the app submenu: About / separator / Hide / separator / Quit, with the Hide Others / Show All pair inserted after Hide only when `darwinExtras` is set. `newApplicationMenu` wraps it as the first top-level entry followed by `menu.EditMenu()` and `menu.WindowMenu()`. Wails v2.16.0 expands the role items natively only in its darwin menu code; the Linux and Windows menu processors iterate top-level items with a non-nil `SubMenu` and silently skip the role entries — so the visible menu bar on Linux/Windows is the `c0wrk` submenu alone, and macOS keeps the expanded roles. There is no Wails default menu outside darwin: `processMenus` builds one only on macOS, so a nil `options.Menu` on Linux/Windows means **no menu bar at all** — the pre-R9 state, which the Linux default preserves.
+**Menu shape.** `buildAppMenu` composes the app submenu: About / separator / Hide / separator / Quit, with the Hide Others / Show All pair inserted after Hide only when `darwinExtras` is set. The role items are darwin composition: the darwin `ApplicationMenu` builds the app submenu followed by `menu.EditMenu()` and `menu.WindowMenu()`, which Wails v2.16.0 expands natively in its darwin menu code. The non-darwin composition (`newApplicationMenu`) is the `c0wrk` submenu alone — no role items: Wails expands role entries only on darwin, the Linux menu processor adds only top-level items with a non-nil `SubMenu`, and the Windows processor unconditionally adds a popup for every top-level item, so composing the roles outside darwin would render two dead empty menus in the Windows bar while buying nothing anywhere. There is no Wails default menu outside darwin: `processMenus` builds one only on macOS, so a nil `options.Menu` on Linux/Windows means **no menu bar at all** — the pre-R9 state, which the Linux default preserves.
 
 **Click semantics.** About → `requestOpenSettings(settingsTabAbout)` emits the global `app:open_settings` event (`{tab: "about"}`) — the only way to reach the in-app dialog, since outside the webview there is no callback into it. Hide → `runtime.Hide` (window hide; on macOS the Dock/tray reveal paths return, on Windows the tray reveal and the second-launch relay). Quit → `appMenuQuit`, mirroring the native Cmd+Q path (`runtime.Quit` → close guard), deliberately NOT arming the tray exit intent. Hide Others / Show All are darwin-only AppKit calls (cgo helpers on the AppKit main thread).
 
@@ -34,6 +34,7 @@ The menu is launch-time UI plumbing: every hook tolerates a nil Wails context (W
 
 - `buildAppMenu`/`newApplicationMenu` are pure: the menu shape is identical wherever it is built; hooks decide behavior; nil hooks are no-ops.
 - The darwin submenu is always the 7-item shape; the non-darwin submenu is always the 5-item shape — Hide Others / Show All never render outside darwin.
+- The EditMenu/WindowMenu roles are composed by the darwin build only; the non-darwin composition is the `c0wrk` submenu alone — role entries must never reach the Linux/Windows menu bar (the Windows processor would render them as dead empty menus).
 - `app:open_settings` is emitted on every platform that shows the menu (darwin always; Linux/Windows while the knob enables it); the frontend consumer validates the payload and never guesses a fallback tab.
 - The enablement is resolved once per launch before `wails.Run`; an in-session config edit does not touch the live menu (the app reads it again at the next start).
 - On Linux the default is OFF: a fresh install must observe the same menu-less UX as before the feature landed.

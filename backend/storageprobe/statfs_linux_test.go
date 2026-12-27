@@ -3,9 +3,11 @@
 package storageprobe
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -163,12 +165,19 @@ func TestConfigDirFindings_HomeErrorSilent(t *testing.T) {
 }
 
 // TestStatfsVolume_FuseLegUsesMountinfoSeam drives the FUSE branch end to
-// end through the readMountinfo seam: a real FUSE-shaped f_type plus a
-// fixture table yields the fstype-named detail, and an unreadable procfs
-// degrades to the generic wording — the verdict stays Network in both.
+// end through both seams (statfsFn, readMountinfo): a FUSE-shaped f_type
+// plus a fixture table yields the fstype-named detail, an unreadable procfs
+// degrades to the generic wording, and a failing statfs propagates its
+// error — no real mount table is consulted, so the test stays hermetic on
+// any host.
 func TestStatfsVolume_FuseLegUsesMountinfoSeam(t *testing.T) {
-	orig := readMountinfo
-	t.Cleanup(func() { readMountinfo = orig })
+	origStatfs, origMountinfo := statfsFn, readMountinfo
+	t.Cleanup(func() { statfsFn, readMountinfo = origStatfs, origMountinfo })
+
+	statfsFn = func(_ string, st *syscall.Statfs_t) error {
+		st.Type = fuseMagic
+		return nil
+	}
 	readMountinfo = func() (string, error) {
 		return "22 1 0:21 / / rw - ext4 /dev/sda1 rw\n71 22 0:60 /ws /mnt/ws rw - fuse.sshfs vk@host:/media rw\n", nil
 	}
@@ -191,5 +200,10 @@ func TestStatfsVolume_FuseLegUsesMountinfoSeam(t *testing.T) {
 	}
 	if !vc.Network || !strings.Contains(vc.NetworkDetail, "user-space filesystem") {
 		t.Errorf("generic-FUSE verdict = %+v, want Network with the generic wording", vc)
+	}
+
+	statfsFn = func(_ string, _ *syscall.Statfs_t) error { return os.ErrPermission }
+	if _, err := statfsVolume("/mnt/ws/repo"); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("statfsVolume error = %v, want the fixture statfs error verbatim", err)
 	}
 }

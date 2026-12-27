@@ -26,6 +26,11 @@ var readMountinfo = func() (string, error) {
 	return string(b), err
 }
 
+// statfsFn is the seam over syscall.Statfs so linux-tagged tests can drive
+// the magic classification hermetically — a real statfs(2) against a
+// fixture path would make the test depend on the host's mount table.
+var statfsFn = syscall.Statfs
+
 // userHomeDir is a test seam over os.UserHomeDir so the sync-root
 // containment can run against a fake home without touching the real one.
 var userHomeDir = os.UserHomeDir
@@ -37,12 +42,18 @@ var userHomeDir = os.UserHomeDir
 // cause — and any FUSE mount is reported network-ish: its I/O rides a
 // daemon that can stall, whatever the backing store (conservative advisory;
 // a locally-backed FUSE costs one note, a wedged sshfs costs the hang the
-// note exists for). No shelling-out: syscall.Statfs and a procfs read are
-// kernel-side and cannot hang the way a df subprocess would (the
-// statfs_other.go rationale stays in force for other platforms).
+// note exists for). No shelling-out — the statfs_other.go rationale stays
+// in force for other platforms — but that buys no hang-freedom: a real
+// syscall.Statfs blocks until the filesystem answers, so on a wedged mount
+// (a hung FUSE daemon is exactly what this probe looks for) it can block
+// indefinitely and, unlike a df subprocess, cannot be killed by a timeout —
+// an accepted residual limit for the fire-and-forget advisory goroutine
+// that runs the probe (one leaked goroutine per switch onto such a mount).
+// Only the procfs read is kernel-generated text that cannot block on
+// mounted filesystems.
 func statfsVolume(path string) (volumeClass, error) {
 	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
+	if err := statfsFn(path, &st); err != nil {
 		return volumeClass{}, err
 	}
 	if name, ok := linuxMagicName(st.Type); ok {

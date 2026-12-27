@@ -8,11 +8,13 @@ package desktop
 // (WailsContext.m -About) with no callback hook — the only way to route
 // "About c0wrk" through the app is to rebuild the submenu from Go and emit
 // a global event the frontend acts on. Linux and Windows use the same frame
-// without the darwin-only items (see appmenu_other.go); the Edit/Window
-// role items ride along everywhere, expanded natively by darwin and silently
-// skipped by the Linux/Windows menu processors (Wails v2.16.0 expands roles
-// only in its darwin menu code — a nil options.Menu there means NO menu bar,
-// Wails builds no default menu outside darwin). specs/domains/appmenu.md.
+// without the darwin-only items and without the Edit/Window role items (see
+// appmenu_other.go): Wails v2.16.0 expands roles only in its darwin menu
+// code — the Linux processor skips nil-SubMenu entries, but the Windows one
+// adds a popup for every top-level item, so role entries would render there
+// as two dead empty menus; the roles are carried by the darwin composition
+// (appmenu_darwin.go). A nil options.Menu on Linux/Windows means NO menu
+// bar — Wails builds no default menu outside darwin. specs/domains/appmenu.md.
 
 import (
 	"github.com/wailsapp/wails/v2/pkg/menu"
@@ -126,17 +128,20 @@ func buildAppMenu(appName string, hooks appMenuHooks, darwinExtras bool) *menu.M
 	return m
 }
 
-// newApplicationMenu composes the full application menu, mirroring the
-// Wails darwin default shape (options.processMenus): the app submenu first,
-// then the EditMenu and WindowMenu roles (expanded natively by darwin;
-// inert — silently skipped — on Linux/Windows). darwinExtras forwards to
-// buildAppMenu.
-func newApplicationMenu(hooks appMenuHooks, darwinExtras bool) *menu.Menu {
-	return menu.NewMenuFromItems(
-		&menu.MenuItem{Label: appMenuName, SubMenu: buildAppMenu(appMenuName, hooks, darwinExtras)},
-		menu.EditMenu(),
-		menu.WindowMenu(),
-	)
+// appMenuItem wraps the app submenu as the menu's first top-level entry:
+// the "c0wrk" label with the buildAppMenu composition as its SubMenu;
+// darwinExtras gates the AppKit-model items inside it.
+func appMenuItem(hooks appMenuHooks, darwinExtras bool) *menu.MenuItem {
+	return &menu.MenuItem{Label: appMenuName, SubMenu: buildAppMenu(appMenuName, hooks, darwinExtras)}
+}
+
+// newApplicationMenu composes the NON-darwin application menu: the app
+// submenu alone — the EditMenu/WindowMenu roles are darwin composition
+// (appmenu_darwin.go), since outside darwin Wails never expands them and
+// the Windows processor would render them as dead empty menus
+// (specs/domains/appmenu.md).
+func newApplicationMenu(hooks appMenuHooks) *menu.Menu {
+	return menu.NewMenuFromItems(appMenuItem(hooks, false))
 }
 
 // menuBarAgentDir is the seam over config.AgentDir so the enablement tests
