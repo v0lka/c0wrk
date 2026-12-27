@@ -58,16 +58,19 @@ const slowJobEvidenceThreshold = 30 * time.Second
 
 // providerUsesDedicatedThread reports whether inference under the named
 // execution provider must run on the ortRunner's single locked OS thread.
-// Everything except the CPU provider (including "auto", whose ladder starts
-// on a hardware provider) is pinned.
+// The CPU provider (and its "" synonym) runs inline; every hardware provider
+// — CUDA, OpenVINO, CoreML, DirectML — and "auto" (whose ladder starts on a
+// hardware provider) is pinned. Unrecognized values pin too: the fail-closed
+// default keeps a newly added hardware provider from silently skipping the
+// locked thread again — it must extend this function deliberately (the
+// normalizeExecutionProvider loud-rejection rule means typos never reach
+// here in production).
 func providerUsesDedicatedThread(provider string) bool {
 	switch provider {
-	case ExecutionProviderCPU:
+	case ExecutionProviderCPU, "":
 		return false
-	case ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderAuto:
-		return true
 	default:
-		return false
+		return true
 	}
 }
 

@@ -211,10 +211,12 @@ had to answer:
   real-adapter session, the WARP software adapter, and the
   Win32_VideoController-ordinal-vs-DXGI-ordinal correspondence are
   deferred manual validations tracked in the feats-paritization roadmap.
-- `clean-onnx` does not yet remove the DirectML DLLs/stamps, and the
-  packaging matrix stays hand-synced in one more place per flavor
+- The packaging matrix stays hand-synced in one more place per flavor
   (release.yml job, `supportedPlatforms`, README/CONTRIBUTING tables) —
   the code-checked matrix test is the drift guard, not a compile error.
+  Resetting a DirectML install back to CPU needs no extra cleanup:
+  `clean-onnx` (Makefile and build.ps1 alike) removes the flavor-only
+  DirectML libraries, stamp and cache.
 
 ## Alternatives Considered
 

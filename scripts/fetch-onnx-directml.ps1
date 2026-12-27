@@ -46,8 +46,14 @@
     (.onnxruntime-version) with the suffixed value "<version>-directml". The
     next `fetch-onnx`/`make build` therefore sees a stamp mismatch and
     DELIBERATELY reinstalls the CPU flavor (with a message) instead of
-    silently keeping the DirectML libraries. Consequence: rerun this script
-    after every `make build` to restore the DirectML flavor.
+    silently keeping the DirectML libraries — and that CPU reinstall also
+    removes the flavor-only DLLs and the DML stamp (the CPU-side twin of
+    this overwrite, mirroring the clean-onnx targets), so a CPU-flavored
+    tree can never keep DirectML markers. The "already installed"
+    short-circuit below additionally requires the CPU stamp to carry the
+    suffixed value, so a CPU reinstall can never leave this script treating
+    the tree as installed. Consequence: rerun this script after every
+    `make build` to restore the DirectML flavor.
 
     Extraction uses tar.exe (bsdtar, bundled with Windows 10+ and present on
     GitHub windows runners) with the four DLL paths named explicitly, so the
@@ -156,12 +162,24 @@ $OutputStampPath = Join-Path $OutputDirR ".onnxruntime-directml-version"
 $CpuStampPath = Join-Path $OutputDirR ".onnxruntime-version"
 
 # 1. Already installed in the output directory, for THIS version? All four
-# DLLs must be present, not just the main library.
+# DLLs must be present, not just the main library, and BOTH stamps must carry
+# this flavor's suffixed value. The CPU stamp is part of the check because
+# this script overwrites it with $StampValue (see the stamp policy above): a
+# CPU reinstall after the last DirectML install rewrites it back to the bare
+# CPU version and reinstalls a CPU-flavored onnxruntime.dll while the
+# flavor-only DLLs and this script's stamp survive. Without the CPU-stamp
+# clause the "already installed" short-circuit would keep that tree — CPU
+# main library, DirectML markers — and the documented remedy (rerun this
+# script after every build) would silently do nothing.
 $Installed = $true
 foreach ($f in $Files) {
     if (-not (Test-Path (Join-Path $OutputDirR $f.Name))) { $Installed = $false; break }
 }
-if ($Installed -and (Test-Path $OutputStampPath) -and ((Get-Content -Path $OutputStampPath -Raw).Trim() -eq $StampValue)) {
+$CpuStampMatches = $false
+if (Test-Path $CpuStampPath) {
+    $CpuStampMatches = ((Get-Content -Path $CpuStampPath -Raw).Trim() -eq $StampValue)
+}
+if ($Installed -and (Test-Path $OutputStampPath) -and ((Get-Content -Path $OutputStampPath -Raw).Trim() -eq $StampValue) -and $CpuStampMatches) {
     Write-Host "ONNX Runtime $StampValue already installed at $OutputDirR"
     return
 }

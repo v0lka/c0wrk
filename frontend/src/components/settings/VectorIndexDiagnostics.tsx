@@ -3,8 +3,9 @@ import type { VectorIndexStatus } from '@/types/models'
 
 /**
  * Short display labels for provider wire values. "auto" can appear only as
- * the requested value — the effective provider is always resolved ("cpu",
- * "cuda", "openvino" or "coreml") by the time the embedder exists.
+ * the requested value — the effective provider is always resolved to a
+ * concrete provider ("cpu", "cuda", "openvino", "coreml" or "directml") by
+ * the time the embedder exists.
  */
 const PROVIDER_LABELS: Record<string, string> = {
   auto: 'Auto',
@@ -12,6 +13,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   cuda: 'CUDA',
   openvino: 'OpenVINO',
   coreml: 'CoreML',
+  directml: 'DirectML',
 }
 
 function providerLabel(value: string | undefined): string {

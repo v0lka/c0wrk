@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { AlertTriangle, RefreshCw } from 'lucide-react'
 import { Combobox } from '@/components/ui/combobox'
 import { getConfig, updateVectorIndexSettings } from '@/api/config'
 import { listVectorIndexGPUs } from '@/api/vector'
@@ -145,13 +145,17 @@ export function VectorIndexSettings() {
         // the backend's decision, so a windows host with a running DirectML
         // embedder degrades to directml, a linux host with a broken
         // nvidia-smi probe to cuda). A host whose embedder runs on CPU only
-        // keeps the controls muted, with the probe error surfaced next to the
-        // diagnostics.
+        // keeps the controls muted — and because hardware exists in every
+        // shape that reaches this catch, the muted note rewords itself (the
+        // "no hardware provider" claim would be false here) and the probe
+        // error renders next to the diagnostics via the section-level
+        // warning paragraph; the configurable shape carries the same message
+        // through the device picker's probeError surface.
         const effective = useVectorIndexStore.getState().status?.execution_provider
         const hardwareRung =
           effective && effective !== 'auto' && effective !== 'cpu' ? [effective as ExecutionProvider] : []
         setSupportedProviders(['auto', 'cpu', ...hardwareRung])
-        setGpuLoadError('GPU probe failed — enter the device index manually.')
+        setGpuLoadError('GPU probe failed — hardware was detected, but the driver probe could not enumerate any GPU.')
         setGpusLoaded(true)
       } finally {
         if (!cancelled) setHardwareKnown(true)
@@ -305,9 +309,9 @@ export function VectorIndexSettings() {
     <div className="flex flex-col gap-4">
       {!hasHardwareProvider && (
         <p data-testid="vector-controls-unavailable" className="text-xs text-muted-foreground">
-          Execution-provider and GPU-device selection needs hardware-acceleration support on this
-          host — the backend reported no hardware provider for this OS. The runtime diagnostics
-          below still apply.
+          {gpuLoadError
+            ? 'Execution-provider and GPU-device selection needs hardware-acceleration support on this host — hardware was detected, but the GPU probe failed, so no hardware provider can be configured. The runtime diagnostics below still apply.'
+            : 'Execution-provider and GPU-device selection needs hardware-acceleration support on this host — the backend reported no hardware provider for this OS. The runtime diagnostics below still apply.'}
         </p>
       )}
 
@@ -341,6 +345,22 @@ export function VectorIndexSettings() {
           probeError={gpuLoadError}
           onChange={handleDeviceChange}
         />
+      )}
+
+      {/* Probe failure on the muted path: the device picker — the probeError
+          surface for the configurable shape — does not mount without a
+          hardware rung, so the error renders here instead. Without this
+          paragraph a broken driver probe would be indistinguishable from a
+          genuinely hardware-less host, and the muted note would misdirect
+          diagnosis toward an OS/config problem. */}
+      {!hasHardwareProvider && gpuLoadError && (
+        <p
+          data-testid="vector-probe-error"
+          className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          <span>{gpuLoadError}</span>
+        </p>
       )}
 
       <VectorIndexDiagnostics status={status} />

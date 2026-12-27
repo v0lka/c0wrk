@@ -289,7 +289,12 @@ ONNX_OV_STAMP := $(APP_BUNDLE_DIR)/.onnxruntime-openvino-version
 # the CPU stamp (ONNX_STAMP) with the suffixed value. The next `make
 # build`/`make fetch-onnx` therefore sees a stamp mismatch and DELIBERATELY
 # reinstalls the CPU flavor (with a message) instead of silently keeping the
-# DirectML libraries. Consequence: rerun `make fetch-onnx-directml` after
+# DirectML libraries — and that CPU reinstall also removes the flavor-only
+# DLLs and the DML stamp (the CPU-side twin of this overwrite, mirroring the
+# clean-onnx targets; fetch-onnx-directml's own "already installed"
+# short-circuit additionally requires the CPU stamp to carry the suffixed
+# value, so a CPU reinstall can never leave the tree misclassified as
+# directml). Consequence: rerun `make fetch-onnx-directml` after
 # every `make build` to keep the DirectML flavor.
 #
 # Windows amd64 only — fail-closed elsewhere: no download, no partial install.

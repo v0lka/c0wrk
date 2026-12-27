@@ -252,7 +252,7 @@ describe('VectorIndexSettings — render', () => {
     await render()
     await flush()
 
-    expect(text()).toContain('GPU probe failed — enter the device index manually.')
+    expect(text()).toContain('GPU probe failed — hardware was detected, but the driver probe could not enumerate any GPU.')
     expect(
       container.querySelector<HTMLInputElement>('input[aria-label="Embedder GPU device"]'),
     ).not.toBeNull()
@@ -449,11 +449,13 @@ describe('VectorIndexSettings — laconic descriptions with hover hints', () => 
 
     // Two driver-reported GPUs → the named-dropdown state: the note is one
     // sentence, and the ONNX-device-id semantics moved behind the affordance.
+    // Vendor-neutral: the DirectML source enumerates any DX12 adapter (AMD
+    // included), so the note names no vendors.
     const note = [...container.querySelectorAll('p')].find((p) =>
-      p.textContent?.includes('Driver-reported NVIDIA and Intel GPUs'),
+      p.textContent?.includes('Driver-reported GPUs'),
     )
     expect(note).toBeDefined()
-    expect(note!.textContent).toBe('Driver-reported NVIDIA and Intel GPUs')
+    expect(note!.textContent).toBe('Driver-reported GPUs')
     expect(note!.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
     expect(text()).not.toContain('scoped to the execution provider')
   })
@@ -658,6 +660,29 @@ describe('VectorIndexSettings — diagnostics', () => {
     const reason = container.querySelector('[data-testid="vector-fallback-reason"]')
     expect(reason).not.toBeNull()
     expect(reason!.textContent).toContain('CoreML execution provider could not come up')
+    expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()
+    expect(container.querySelector('[data-testid="vector-cuda-verified-badge"]')).toBeNull()
+  })
+
+  it('renders the DirectML display label for a DirectML embedder (not the raw wire token)', async () => {
+    useVectorIndexStore.setState({
+      status: statusWith({
+        requested_execution_provider: 'directml',
+        execution_provider: 'directml',
+      }),
+    })
+    await render()
+    await flush()
+
+    const provider = container.querySelector('[data-testid="vector-diagnostics-provider"]')
+    expect(provider).not.toBeNull()
+    // "DirectML", not the raw lowercase wire string — the provider label is
+    // mapped like every other provider's.
+    expect(provider!.textContent).toContain('DirectML')
+    expect(provider!.textContent).not.toContain('directml')
+    // A honored non-CPU effective provider: no fallback callout, no auto→cpu
+    // note, no CUDA badge.
+    expect(container.querySelector('[data-testid="vector-fallback-reason"]')).toBeNull()
     expect(container.querySelector('[data-testid="vector-auto-cpu-note"]')).toBeNull()
     expect(container.querySelector('[data-testid="vector-cuda-verified-badge"]')).toBeNull()
   })
@@ -1069,7 +1094,7 @@ describe('VectorIndexSettings — probe-failure degradation (hardware rung deriv
       (o) => o.textContent?.trim(),
     )
     expect(items).toEqual(['Auto (hardware ladder → CPU)', 'CPU', 'DirectML (any GPU)'])
-    expect(text()).toContain('GPU probe failed — enter the device index manually.')
+    expect(text()).toContain('GPU probe failed — hardware was detected, but the driver probe could not enumerate any GPU.')
     // The probe failed, so no devices: the numeric fallback input.
     expect(
       container.querySelector<HTMLInputElement>('input[aria-label="Embedder GPU device"]'),
@@ -1098,10 +1123,17 @@ describe('VectorIndexSettings — probe-failure degradation (hardware rung deriv
     await render()
     await flush()
 
-    // No hardware rung is known: the muted note replaces the controls (the
-    // probe failure text renders only beside the device control, which does
-    // not exist here), and no config RPC ever fires.
+    // No hardware rung is known: the muted note replaces the controls, no
+    // config RPC ever fires — and the probe failure is NOT lost: the device
+    // picker (the configurable shape's probeError surface) does not mount
+    // here, so the section-level warning paragraph renders the error next to
+    // the diagnostics instead, and the muted note rewords itself — "no
+    // hardware provider for this OS" would be false with hardware present
+    // but the probe broken.
     expect(container.querySelector('[data-testid="vector-controls-unavailable"]')).not.toBeNull()
+    expect(text()).not.toContain('no hardware provider for this OS')
+    expect(container.querySelector('[data-testid="vector-probe-error"]')).not.toBeNull()
+    expect(text()).toContain('GPU probe failed — hardware was detected, but the driver probe could not enumerate any GPU.')
     expect(findTrigger('Embedder execution provider')).toBeUndefined()
     expect(
       container.querySelector<HTMLInputElement>('input[aria-label="Embedder GPU device"]'),
