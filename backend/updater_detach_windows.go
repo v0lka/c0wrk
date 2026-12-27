@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"time"
 )
@@ -29,11 +30,20 @@ const updaterStartProbeDelay = 1 * time.Second
 // two-process dance works as shipped — the running updater .exe cannot
 // self-delete, hence the startup reap in CleanupStaleUpdaters — so the
 // creation context is deliberately left default.
+//
+// The working directory is pinned to updaterWorkingDir: the staged updater
+// must not inherit the app's. On Windows a directory that is the working
+// directory of ANY live process cannot be renamed, and the app normally runs
+// from its own install folder (a double-clicked exe, or a shortcut whose
+// "Start in" is the install dir) — an inherited working directory would make
+// the swap's install→.old rename fail with a sharing violation and abort the
+// update after the app had already quit.
 func launchStagedUpdater(updaterPath string, args []string, stdout, stderr io.Writer, log *slog.Logger) error {
 	// context.Background() is intentional: the app context is cancelled by
 	// the graceful quit that follows, which would kill a CommandContext tied
 	// to it.
 	cmd := exec.CommandContext(context.Background(), updaterPath, args...)
+	cmd.Dir = updaterWorkingDir()
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.Stdin = nil
@@ -50,3 +60,9 @@ func launchStagedUpdater(updaterPath string, args []string, stdout, stderr io.Wr
 		return nil
 	}
 }
+
+// updaterWorkingDir is the working directory the staged updater is launched
+// in: the OS temp root, the same directory the staging tree lives under and
+// therefore — per DiscoverInstallRoot's location check, which rejects an
+// install root inside the temp directory — outside the install tree.
+func updaterWorkingDir() string { return os.TempDir() }

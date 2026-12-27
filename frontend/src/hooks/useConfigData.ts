@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { getConfig } from '@/api/config'
 import { logger } from '@/lib/logger'
+import { FIXED_PROVIDERS, instanceLabel, type FixedProviderKey } from '@/lib/llm-providers'
 import type { ModelInfo } from '@/types/models'
 
 /** Module-level cache – fetched once, shared across all consumers. */
@@ -80,9 +81,26 @@ export function useConfigData(): ConfigData {
     getConfig()
       .then((cfg) => {
         if (cancelled) return
-        const models: ModelInfo[] = cfg.llm?.all_models ?? []
-        const def = cfg.llm?.default_model ?? ''
-        const modelsReady = cfg.llm?.models_ready ?? false
+        const llm = cfg.llm
+        // Typed instances display in the model pickers under their instance
+        // label (bare account name; the legacy family-named instance reads as
+        // the canonical family label); compatible entries keep their config
+        // key. (ModelInfo.provider is the instance/compatible name the
+        // composite id keys on since ADR-169.)
+        const familyLabel = (provider: string): string | undefined => {
+          for (const family of FIXED_PROVIDERS as readonly FixedProviderKey[]) {
+            if (llm?.[family] && provider in llm[family]) return instanceLabel(family, provider)
+          }
+          return undefined
+        }
+        const models = (llm?.all_models ?? []).map(
+          (m): ModelInfo & { providerLabel?: string } => ({
+            ...m,
+            providerLabel: familyLabel(m.provider),
+          }),
+        )
+        const def = llm?.default_model ?? ''
+        const modelsReady = llm?.models_ready ?? false
         // Only cache when the backend confirms models are ready.
         // If not ready (async LLM registry still initializing), don't cache
         // so that we can re-fetch later and get reasoning metadata.

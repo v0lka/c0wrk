@@ -57,8 +57,9 @@ func sddTestFrontend(t *testing.T, infos ...project.ProjectInfo) (api *FrontendA
 	config.ApplyDefaults(cfg)
 	cfg.Skills.Dirs = []string{config.SkillsDir(agentDir)}
 	cfg.LLM.DefaultModel = "anthropic/claude-3-opus"
-	cfg.LLM.Anthropic.APIKey = "sk-test"
-	cfg.LLM.Anthropic.Models = []string{"claude-3-opus"}
+	cfg.LLM.Anthropic = map[string]config.AnthropicConfig{
+		"anthropic": {APIKey: "sk-test", Models: []string{"claude-3-opus"}},
+	}
 
 	api = &FrontendAPI{
 		projectManager: project.NewManager(store, base, nil),

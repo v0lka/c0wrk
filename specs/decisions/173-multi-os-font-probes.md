@@ -1,4 +1,4 @@
-# ADR-171: Multi-OS font probes — CoreText/GDI readers, the confined-cgo policy, the Consolas fallback, and the untagged Win32 layout
+# ADR-173: Multi-OS font probes — CoreText/GDI readers, the confined-cgo policy, the Consolas fallback, and the untagged Win32 layout
 
 ## Status
 

@@ -1,4 +1,4 @@
-# ADR-172: CoreML and DirectML GPU flavors — per-OS flavor ladders and the npm-harvested DirectML distribution channel
+# ADR-174: CoreML and DirectML GPU flavors — per-OS flavor ladders and the npm-harvested DirectML distribution channel
 
 ## Status
 

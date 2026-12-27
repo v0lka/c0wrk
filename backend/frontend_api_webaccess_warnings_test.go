@@ -44,8 +44,9 @@ func newWarningTestAPI(webAccess config.WebAccessConfig, seeded []string) *Front
 // with the warnings the section's CURRENT state draws, preserving every
 // other section's warning — so the Settings banner follows the live control
 // RPCs instead of freezing on the launch-time snapshot, without ever wiping
-// unrelated load warnings (unlike the settings writers that nil the whole
-// channel once their own section validated).
+// unrelated load warnings (unlike the surgical rebuild the settings-save
+// tails run, which swaps the persistent-condition set wholesale but never
+// clears a live web_access warning).
 func TestRefreshWebAccessLoadWarnings(t *testing.T) {
 	unrelated := "autonomy: legacy smart_approve folded into silent_mode"
 	stale := staleWebAccessExposure(t)

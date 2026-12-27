@@ -17,7 +17,7 @@ import (
 // gsettings binary/key seams stand in for the real reads and the wiring
 // runs on every Linux build — no gsettings install, no GNOME session
 // required. Restores the end-to-end parse coverage the RPC-layer parser
-// carried before ADR-171 moved the parse into the reader.
+// carried before ADR-173 moved the parse into the reader.
 func TestReadSystemFontsParsesGSettingsDescriptions(t *testing.T) {
 	origLookPath, origReadKey := gsettingsLookPathFn, readGSettingsKeyFn
 	t.Cleanup(func() {

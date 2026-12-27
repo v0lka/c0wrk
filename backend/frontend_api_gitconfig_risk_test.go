@@ -1807,8 +1807,9 @@ func TestGitConfigTrustMigration_RunsInInitBeforeRegistryMirror(t *testing.T) {
 	config.ApplyDefaults(cfg)
 	// The fields config.Load validates (mirrors newTestAPI).
 	cfg.LLM.DefaultModel = "anthropic/claude-3-opus"
-	cfg.LLM.Anthropic.APIKey = "sk-test-original"
-	cfg.LLM.Anthropic.Models = []string{"claude-3-opus"}
+	cfg.LLM.Anthropic = map[string]config.AnthropicConfig{
+		"anthropic": {APIKey: "sk-test-original", Models: []string{"claude-3-opus"}},
+	}
 	// Keep every catalog dir inside the temp agent dir: Init starts watchers
 	// on the configured lists.
 	cfg.Skills.Dirs = []string{agentDir}

@@ -394,9 +394,10 @@ func TestLoadWithResult_LegacyModeMigratesAndKeyIsDropped(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 mcp:
   servers:
     fine:
@@ -490,9 +491,10 @@ func TestLoadWithResult_LegacyModeYieldsToExplicitCapabilities(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 mcp:
   servers:
     split:
@@ -530,9 +532,10 @@ func TestLoadWithResult_EmptyModeDefaultsSilently(t *testing.T) {
 llm:
   default_model: anthropic/claude-3-haiku
   anthropic:
-    api_key: "test-key"
-    models:
-      - claude-3-haiku
+    anthropic:
+      api_key: "test-key"
+      models:
+        - claude-3-haiku
 mcp:
   servers:
     legacy:

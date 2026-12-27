@@ -146,21 +146,28 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 			OutputTokenReserve: p.OutputTokenReserve,
 			TimeoutClass:       p.TimeoutClass,
 		}
-		// ChatGPT subscription auth (llm.chatgpt.auth.mode: "oauth"): mark the
-		// entry SubscriptionAuth and pin its BaseURL to the Codex backend —
-		// subscription credentials are accepted only there. The static
-		// api_key still travels but is overridden on the wire; a signed-out
-		// user gets an actionable error, never a silent key fallback. See
-		// specs/domains/llm-providers.md (ChatGPT Subscription Auth).
-		if p.Name == "chatgpt" && cfg.LLM.ChatGPT.Auth.Mode == config.ChatGPTAuthModeOAuth {
+		// ChatGPT subscription auth (llm.chatgpt.<instance>.auth.mode:
+		// "oauth"): mark the entry SubscriptionAuth and pin its BaseURL to
+		// the Codex backend — subscription credentials are accepted only
+		// there. The static api_key still travels but is overridden on the
+		// wire; a signed-out user gets an actionable error, never a silent
+		// key fallback. Every oauth-mode instance is marked independently,
+		// so several subscriptions of the same type coexist side by side.
+		// See specs/domains/llm-providers.md (ChatGPT Subscription Auth).
+		if inst, ok := cfg.LLM.ChatGPT[p.Name]; ok && inst.Auth.Mode == config.ChatGPTAuthModeOAuth {
 			bpc.SubscriptionAuth = true
 			bpc.BaseURL = providerauth.ChatGPT().APIBaseURL
 		}
-		_, openAIKimi := cfg.LLM.OpenAICompatible["kimi"]
-		_, anthropicKimi := cfg.LLM.AnthropicCompatible["kimi"]
-		if p.Name == "kimi" && cfg.LLM.Kimi.Auth.Mode == config.KimiAuthModeOAuth && !openAIKimi && !anthropicKimi {
+		// Kimi subscription auth (llm.kimi.<instance>.auth.mode: "oauth"):
+		// the same per-instance marking; the endpoint pins to the
+		// instance's region. The typed instance always owns its name —
+		// same-named compatible entries are shadowed out of the
+		// enumeration — so no legacy-collision check remains. An
+		// api_key-mode instance keeps the enumeration's KimiAPIKeyBaseURL
+		// pin and gets no marker.
+		if inst, ok := cfg.LLM.Kimi[p.Name]; ok && inst.Auth.Mode == config.KimiAuthModeOAuth {
 			bpc.SubscriptionAuth = true
-			bpc.BaseURL = providerauth.KimiForRegion(cfg.LLM.Kimi.Auth.Region).APIBaseURL
+			bpc.BaseURL = providerauth.KimiForRegion(inst.Auth.Region).APIBaseURL
 		}
 		providerConfigs[p.Name] = bpc
 	}
