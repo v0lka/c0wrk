@@ -328,9 +328,17 @@ no other card can opt in), the container-level `mainFlow` prop
 and bookmark hover previews render their children with `mainFlow={false}`, so
 nested and preview cards never mount the button — a subagent's wait belongs to
 its own lifecycle, not a user-ownable pause; the live turn's work block IS the
-main flow and keeps it), a plain emission (no `(cached)` / `(batched)` suffix
-— a replayed card never runs), `status === 'running'`, and a resolvable active
-session id. One click = one `interruptWait(sessionId)` RPC
+main flow and keeps it), a non-cached emission (no `(cached)` suffix — a
+replayed card never runs; waits are non-cacheable, so no cached wait card can
+occur anyway — the gate is pure defense), `status === 'running'`, and a
+resolvable active session id. Batched sub-calls are deliberately NOT
+excluded: the executor emits a batch sub-call's `tool_call` event before
+dispatch and runs it on the request context, which carries the same
+`WaitInterrupter` as a plain call, so a RUNNING `(batched)` wait card — a
+`wait` parked inside a `batch` can hold the turn up to the clamp — carries
+the same button; the `interruptWait` RPC is request-scoped (keyed on the
+session, not the tool-call id), so no extra wiring is needed, and the card
+flips when the sub-call's `tool_result` lands. One click = one `interruptWait(sessionId)` RPC
 (`api/chat.ts`): the button optimistically disables ("Interrupting…") so a
 second click cannot stack a second call; a `false` answer (nothing parked —
 the wait settled first, or the session is no longer running) silently

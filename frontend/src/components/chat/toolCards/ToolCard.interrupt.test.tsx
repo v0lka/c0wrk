@@ -2,10 +2,12 @@
 // The "Interrupt wait" header action on interruptible wait cards (the
 // wait-family configs carry `interruptible: true` in the tool-card registry).
 // The button is the container-gated user affordance for the InterruptWait
-// RPC: it renders ONLY on a still-running MAIN-flow plain wait card
-// (fail-closed on every gate), optimistically disables on click
-// ("Interrupting…"), and disappears naturally when the tool_result event
-// flips the card — while a false RPC answer is a silent no-op that
+// RPC: it renders on a still-running MAIN-flow wait card — plain or
+// `(batched)` (batch sub-calls are emitted live and run on the request
+// context, so a batched wait parks live too; only a `(cached)` replay is
+// excluded — fail-closed on every other gate), optimistically disables on
+// click ("Interrupting…"), and disappears naturally when the tool_result
+// event flips the card — while a false RPC answer is a silent no-op that
 // re-enables the card exactly as it was.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -181,8 +183,43 @@ describe('ToolCard interrupt-wait action', () => {
     expect(button()).toBeNull()
   })
 
-  it('batched variants never show the button', () => {
-    render(makeItem({ toolName: 'wait_for_all (batched)', args: '{"delegates":["del_1"]}', parsedArgs: { delegates: ['del_1'] } }))
+  it('a running batched wait card shows the button — batch sub-calls run live on the request context', () => {
+    // The executor emits the batched sub-call's tool_call event before
+    // dispatch and runs it on the request context (the same WaitInterrupter
+    // a plain call gets), so the live `(batched)` card carries the affordance
+    // exactly like a plain running wait; the RPC is request-scoped, not per
+    // tool-call id.
+    render(makeItem({ toolName: 'wait_for_all (batched)', args: '{"delegates":["del_1"]}', parsedArgs: { delegates: ['del_1'] } }), true)
+
+    const btn = button()
+    expect(btn).not.toBeNull()
+    expect(btn!.disabled).toBe(false)
+    expect(btn!.textContent).toContain('Interrupt wait')
+    expect(btn!.closest('[data-slot="collapsible-trigger"]')).toBeNull()
+  })
+
+  it('clicking a running batched wait card calls the same request-scoped interruptWait RPC', () => {
+    chatApiMock.interruptWait.mockResolvedValue(true)
+    render(makeItem({ toolName: 'wait (batched)', args: '{"seconds":120}', parsedArgs: { seconds: 120 } }), true)
+
+    clickButton()
+
+    expect(chatApiMock.interruptWait).toHaveBeenCalledTimes(1)
+    expect(chatApiMock.interruptWait).toHaveBeenCalledWith('sess-1')
+  })
+
+  it('a batched wait card keeps the other gates fail-closed: settled or non-main-flow renders no button', () => {
+    // Settled (the sub-call's tool_result landed): the card flipped, no button.
+    render(makeItem({
+      toolName: 'wait_for_all (batched)',
+      args: '{"delegates":["del_1"]}',
+      parsedArgs: { delegates: ['del_1'] },
+      status: 'success',
+      result: 'Interrupted by the user. Not an error — the task continues.',
+    }))
+    expect(button()).toBeNull()
+    // Nested (mainFlow=false): the batched suffix does not lift the container gate.
+    render(makeItem({ toolName: 'wait (batched)', args: '{"seconds":120}', parsedArgs: { seconds: 120 } }), false)
     expect(button()).toBeNull()
   })
 

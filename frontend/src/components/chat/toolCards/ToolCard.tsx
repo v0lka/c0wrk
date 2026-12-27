@@ -111,15 +111,21 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   // MAIN-FLOW (mainFlow comes from the renderer scope context —
   // MainFlowContext, provided by ChatMessageRenderer; false inside
   // subagent/plan_step blocks, whose waits belong to their own lifecycle,
-  // not a user-ownable pause), the emission must be plain (a
-  // cached/batched card replays a settled call — it never runs), the status
-  // must still be 'running' and the session must be resolvable. Any gate
-  // failed → no button at all.
+  // not a user-ownable pause), the emission must not be a cached replay (a
+  // `(cached)` card replays a settled call — it never runs; waits are
+  // non-cacheable, so no cached wait card can occur — pure defense), the
+  // status must still be 'running' and the session must be resolvable.
+  // Batched cards are NOT excluded: the executor emits a batch sub-call's
+  // tool_call event before dispatch and runs it on the request context
+  // (executor_run.go, execCtx := ctx), which carries the same
+  // WaitInterrupter as a plain call — a running batched wait parks live,
+  // and the request-scoped interruptWait RPC (keyed on the session, not
+  // the tool-call id) reaches it the same way. Any gate failed → no
+  // button at all.
   const mainFlow = useContext(MainFlowContext)
   const canInterrupt = config.interruptible === true
     && mainFlow
     && !isCached
-    && !isBatched
     && item.status === 'running'
     && activeSessionId !== null
   const handleInterrupt = useCallback(() => {
