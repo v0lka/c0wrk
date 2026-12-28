@@ -17,7 +17,7 @@ import (
 
 // macOS privacy-scope escalation for glob/ripgrep:
 // specs/domains/tool-system/builtins.md, "macOS Privacy-Protected Folders",
-// and specs/decisions/175-macos-privacy-scope-escalation.md.
+// and specs/decisions/176-macos-privacy-scope-escalation.md.
 
 // ReasonCodeMacOSPrivacyScope classifies the soft, non-canonical escalation
 // raised when a recursive search would traverse macOS privacy-protected

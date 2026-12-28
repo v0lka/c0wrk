@@ -11,6 +11,7 @@ Manages the lifecycle of user sessions: creation, message handling, task executi
 - `core/tools/declare_plan.go` — `declare_plan` tool (`present` / `await_approval` modes); under ADR-012 plan review is a Conductor-invoked tool, not a pipeline stage
 - `backend/events.go` — `EventPlanApprovalResponse` constant (frontend → backend plan-approval decision event)
 - `backend/config/paths.go` — centralized path functions (single source of truth for ~/.c0wrk/ directory structure); codec-extension model for session artifacts (`SessionArtifactExtension`, `SessionArtifactAlgorithmsInProbeOrder`, `SessionLogPathFor`/`SessionDumpPathFor`); `RemoveSessionArtifactsExceptWorkspace` (the archive purge: SessionDir artifacts minus the surviving CHAT workspace, ADR-169 D6)
+- `internal/fsutil/fsutil.go` — `RemoveAll`, the read-only-tolerant tree removal behind every session/project purge (fast path `os.RemoveAll`; on failure every directory's owner-write bit is restored and the removal is retried once; symlinks never followed) — see § Session Archival, the purge primitive
 - `backend/config/session_artifacts.go` — the `session_artifacts.compression` config section ([ADR-121](../decisions/121-session-artifact-compression.md)): closed enum none|gzip|zstd, zstd window bounds 10..27, fail-soft load normalization + fail-closed save gate
 - `github.com/v0lka/fl1nt/appendcodec` — append-safe gzip/zstd codec layer behind the session artifacts (Flush-per-record durable writes, `DetectMagic` sniffing, same-descriptor TOCTOU-safe opens)
 - `github.com/v0lka/c0wrk/core/conductor/step_dump_tracker.go` — StepDumpTracker (per-step LLM dump file management; takes the configured codec via `WithCodec`/`WithCodecWindowLog`)
@@ -24,9 +25,9 @@ Manages the lifecycle of user sessions: creation, message handling, task executi
 - `backend/frontend_api_session_promote.go` — `FrontendAPI.PromoteSessionToProject`: guards, internal project creation, terminal stop → evict → move → store tx, pointer swap, fail-soft `git init`, compensation
 - `frontend/src/components/layout/PromoteSessionDialog.tsx` + `frontend/src/api/sessions.ts` (`promoteSessionToProject`) — the chat-side promotion UX (ADR-less; see § Session Promotion)
 - `backend/frontend_api_worktrees.go` — the Git lifecycle owner RPC surface for managed sessions (ADR-080/ADR-091): `SendMessage`'s send-time workspace binding (`bindSessionWorkspace`: provision/adopt → persist inside the fresh window → evict → lazily restore, compensated on failure), the restore `WorkspaceEnsurer` installed on the manager, `ForkSession`'s managed branch, and the `DeleteSession`/`DeleteSessionWithOptions`/`ArchiveSessionWithOptions` tree-release protocols
-- `backend/session_archive_migration.go` — the legacy archive cleanup engine (ADR-169 D7 as amended by ADR-170): the sweep core (`runLegacyArchiveMigration` — SessionDir artifact purge with the workspace kept, ownerless-clean-tree release, dirty/locked-tree skip with the `session_archive_migration_blocked` note) executed ONLY through the consent RPC; see § Legacy Archive Migration
-- `backend/frontend_api_archive_migration.go` — the opt-in RPC surface (ADR-170): `GetLegacyArchiveMigrationStatus` (the pure scan driving the startup consent modal) and `RunLegacyArchiveMigration` (the sweep's only trigger, synchronous, single-flighted with an explicit already-running refusal)
-- `frontend/src/hooks/useLegacyArchiveCleanup.ts` + `frontend/src/stores/legacyArchiveCleanupStore.ts` + `frontend/src/components/layout/LegacyArchiveCleanupDialog.tsx` + `frontend/src/api/legacyArchive.ts` — the frontend half: the mount/`backend:ready` status pull, the modal's state machine with the persisted "don't show again" dismissal, the consent dialog with the honest loss copy, and the RPC wrappers
+- `backend/session_archive_migration.go` — the legacy archive cleanup engine (ADR-169 D7 as amended by ADR-170): the sweep core (`runLegacyArchiveMigration` — SessionDir artifact purge with the workspace kept, ownerless-clean-tree release, dirty/locked-tree skip with the `session_archive_migration_blocked` note, every per-session failure reported with its id, name, SessionDir and error text) executed ONLY through the consent RPC; see § Legacy Archive Migration
+- `backend/frontend_api_archive_migration.go` — the opt-in RPC surface (ADR-170): `GetLegacyArchiveMigrationStatus` (the pure scan driving the startup consent modal), `RunLegacyArchiveMigration` (the sweep's only trigger, synchronous, single-flighted with an explicit already-running refusal; its result carries the `failures` rows) and `RevealLegacyArchiveSessionDir` (the per-failure "show in file manager" reveal of an archived row's SessionDir, rebuilt server-side)
+- `frontend/src/hooks/useLegacyArchiveCleanup.ts` + `frontend/src/stores/legacyArchiveCleanupStore.ts` + `frontend/src/components/layout/LegacyArchiveCleanupDialog.tsx` + `frontend/src/components/layout/LegacyArchiveFailureList.tsx` + `frontend/src/components/layout/LegacyArchiveCleanupBadge.tsx` + `frontend/src/api/legacyArchive.ts` — the frontend half: the mount/`backend:ready` status pull, the modal's state machine with the persisted "don't show again" dismissal and the persisted `attention` flag a failed run raises, the consent dialog with the honest loss copy, the result's per-failure list with its Reveal action, the status-bar badge that re-opens a failed run's report instead of the startup re-offer, and the RPC wrappers (the result boundary guard requires `failures`)
 - `backend/session/workspace_binding.go` — typed immutable `WorkspaceBinding` (`local` / `managed_worktree` / nil for CHAT), `NormalizeWorkspaceBinding`, `SessionDraft` (the internal identity seam behind `Manager.CreateSession` and managed forks); see [session-worktrees.md](session-worktrees.md)
 - `frontend/src/stores/sessionWorkspaceStore.ts` — the chat-side pending-choice state (ADR-091): a transient per-fresh-session `choices` map plus the single-slot `consumingFor` consumption window; cleared when the send settles (success consumes the choice; a bind refusal re-arms it)
 - `frontend/src/components/chat/SessionWorkspaceSelector.tsx` — the chat toolbar's workspace selector: interactive `local` / `branch…` while the ACTIVE session is FRESH (confirmed-empty transcript, no task), the preparing hint while a send consumes the choice, and the read-only pinned display for an existing session
@@ -1196,9 +1197,11 @@ flag; the ARCHIVE direction is a full teardown, in this order:
    orchestrator/per-step-dump/log/LLM-dump handles, evict the session from
    memory, stop its blackboard persistence workers, purge file-tracker state,
    and remove the SessionDir ARTIFACTS — logs, LLM dumps, step dumps, images,
-   plans, temp — through `config.RemoveSessionArtifactsExceptWorkspace`,
-   which keeps the per-session `workspace/` subdirectory a CHAT session
-   carries: the one disk state the database cannot rebuild (ADR-169 D6);
+   plans, temp — through `config.RemoveSessionArtifactsExceptWorkspace`
+   (each entry removed through `internal/fsutil.RemoveAll`, the purge
+   primitive below), which keeps the per-session `workspace/` subdirectory a
+   CHAT session carries: the one disk state the database cannot rebuild
+   (ADR-169 D6);
    the unfinished task is discarded right after the join
    (`CancelUnfinishedTask` — an archived session keeps no resumable state);
 4. the store row survives with `archived=1` (the manager flips it under its
@@ -1207,6 +1210,23 @@ flag; the ARCHIVE direction is a full teardown, in this order:
    (never opened this run) skip the manager leg and get their disk artifacts
    purged directly from the row's ProjectID. The events: `session_archived`
    from the manager leg, `sessions:changed` from the RPC.
+
+**The purge primitive.** Every on-disk removal these gestures perform — the
+archive artifact purge (`RemoveSessionArtifactsExceptWorkspace`, one entry at
+a time), the delete teardown's whole-SessionDir removal (`teardownSession`'s
+`purgeSessionDir` mode), the store-only archive leg, the unrestorable-session
+delete fallback (`DeleteSessionWithOptions`) and the project directory removal
+(`project.Manager.DeleteProject`, both the internal and the stale-external
+branch) — goes through `internal/fsutil.RemoveAll`: a fast-path
+`os.RemoveAll`; on failure the tree is walked WITHOUT following symlinks,
+every directory's owner-write bit is restored (`os.Chmod(dir, mode|0o200)`),
+and the removal is retried once — the retry's error is the verdict, a
+missing path is a no-op. The reason is residue: a tool run may leave a
+Go-module-cache-shaped tree (directories 0555, files 0444) under a session's
+`temp/`, which the stock removal refuses with `permission denied`; without
+the primitive the purge degrades to a Warn plus a tree that every later
+sweep retries forever. Symlinks are unlinked as links and never chmod-ed
+through — a link's target outside the tree is not c0wrk's to make writable.
 
 Unarchive is the flag flip ONLY (`archived=0`): messages, tasks, facts,
 review state and bookmarks come back verbatim; the artifact directories
@@ -1240,27 +1260,67 @@ consent modal
 carrying the honest loss inventory of the single-session archive
 confirmation, a "Clean up now" action wired to `RunLegacyArchiveMigration`
 (the sweep's ONLY trigger), the run's result report
-(`migrated`/`blocked`/`failed`), an in-place retry for a refused or failed
+(`migrated`/`blocked`/`failed`, plus a `failures` row per per-session
+failure — the session's id, name, SessionDir and the OS error text verbatim,
+rendered by `LegacyArchiveFailureList` with a per-row Reveal action wired to
+`RevealLegacyArchiveSessionDir`: the cause — permissions, a squatter file, a
+locked dir — is resolved outside the app, so the row points the user at the
+exact directory; a refused reveal surfaces inline on that row only), an
+in-place retry for a refused or failed
 run, and the "Don't show again" checkbox persisted in
 `legacyArchiveCleanupStore` (`c0wrk-legacy-archive-cleanup-dismissed`,
 localStorage — the backend never consults it; without the explicit run RPC
 nothing is deleted). A plain "Not now" leaves the modal to re-offer itself
 on the next launch while candidates > 0; a successful run settles the count
-to zero and the modal never returns; an interrupted or partially failed run
-leaves candidates > 0, so the next launch offers the cleanup again.
+to zero and the modal never returns. **The re-offer rule changes once a run
+ends with `failed > 0`**: the store raises its persisted `attention` flag
+(with that run's report persisted alongside as its content), and from then
+on the startup pull NO LONGER opens the modal by itself — the same report
+on every launch is noise, not information. The re-entry is
+`components/layout/LegacyArchiveCleanupBadge` instead: a warning icon button
+in the STATUS BAR (`StatusBar`, after the goal indicator — the native-title
+tooltip pattern of the bar's other indicators). It lives there rather than
+in the sidebar header because the header has no room for a fourth icon
+button at the default sidebar width (20% of the screen — 288px at 1440px),
+and a cue that is width-guarded out of layout is no cue at all; the status
+bar is width-independent, so the badge is ALWAYS in layout and owns a
+leading separator that disappears with it (a hidden badge never leaves a
+stray separator). A click re-opens the dialog in its
+RESULT view (`openResult`): the summary, the failure list with its Reveal
+actions, a "Try again" that re-runs the sweep through the same explicit RPC
+(the result view stays up while the retry runs or is refused — the report
+being retried from is the context), and the "Don't show again" checkbox,
+which renders in every closable view and resets on each one (a pre-run tick
+never dismisses behind the report). A clean re-run (`failed = 0`) lowers
+the attention — the badge leaves with it; a dismissal lowers it too, with
+the flag; an interrupted run (no report reached the frontend) raises no
+attention, so the next launch still offers the cleanup as before.
 
 The sweep itself (`runLegacyArchiveMigration`,
 `backend/session_archive_migration.go`, executed by the RPC
 synchronously): single-flighted (a concurrent RPC call fails with an
 explicit "already running" error), idempotent (a settled re-run reports
 zeros and touches nothing), fail-soft per session (one Warn, the sweep
-continues, the next run retries), stopped by a shutdown between sessions,
+continues, the failure is REPORTED — the result's `failures` row carries the
+session's id, name, SessionDir path and error text — and the next run
+retries), stopped by a shutdown between sessions,
 and failed by an enumeration error — a run that cannot even list the
 sessions returns an explicit error the modal surfaces for an in-place
 retry, because nothing was touched and a zero-count report would claim a
 successful cleanup that never looked. Projects are out of scope — no
 project archive existed before ADR-169, so there is no legacy project
 state to migrate.
+
+`RevealLegacyArchiveSessionDir` is the per-row recovery affordance for that
+failure list: it loads the row, REQUIRES it to still be archived (the
+cleanup dialog's affordance, never a general reveal), rebuilds the directory
+strictly through `config.SessionDir` from the stored row's project id — no
+path crosses the wire, the `RevealInFileManager` boundary — and requires the
+directory to exist (and be a directory) before invoking the shared launcher;
+a live row, a missing row and a missing or squatted SessionDir are explicit
+refusals, so the file manager never opens somewhere else. The modal is
+global (the result may outlive the project switch that produced it), so no
+active-project membership is required.
 
 Per archived row, in order:
 
@@ -1290,7 +1350,11 @@ Per archived row, in order:
    `config.RemoveSessionArtifactsExceptWorkspace` (the CHAT `workspace/`
    kept) for every archived row — including the ones whose tree was kept,
    which still migrate their session state; only the tree stays for manual
-   resolution.
+   resolution. Each entry is removed through `internal/fsutil.RemoveAll`, so
+   a read-only residue under `temp/` (the Go module cache's 0555/0444
+   shape) migrates like any other artifact instead of counting as a
+   per-session failure the modal would re-offer on every launch (§ Session
+   Archival, the purge primitive).
 
 ### Read-Path Restore Policy (Memory-Only Lookups)
 
@@ -1936,7 +2000,9 @@ operator intent (the boundary is the fully resolved root).
 - One Orchestrator per session: `CreateSession` builds it eagerly via the factory; lazy creation applies only to the restart/restore path (`getOrRestoreSession`, on first access after a restart)
 - `DeleteSession` cancels any running task, removes the in-memory session and cleans up the entire per-session
   directory (`~/.c0wrk/projects/__no_project__/<id>/`) for No Project
-  sessions. The session temp directory is always cleaned up regardless.
+  sessions. The session temp directory is always cleaned up regardless —
+  including a read-only residue the stock `os.RemoveAll` refuses
+  (`internal/fsutil.RemoveAll`, § Session Archival's purge primitive).
   A managed session's tree is released first (join task → stop terminal →
   recheck-dirty release with explicit confirmation; see § Session Execution
   Workspace Binding), and deletion never resurrects: `Manager.DeleteSession`
@@ -1966,7 +2032,7 @@ operator intent (the boundary is the fully resolved root).
 - Archived sessions are read-only history: `ErrSessionArchived` is the session-manager choke point's refusal for `SendMessage`, `ResumeTask` and `CompactSessionContext` until the session is unarchived. The same choke point rejects all three with a "session … is being deleted" error once `session.deleting` is set, so a teardown racing the compaction flow's auto-resume launches no ghost task
 - Archiving a session that is running or has an unfinished task first joins and settles the running task, discards the unfinished task, and tears the session down to the database row: memory eviction, blackboard/file-tracker/PTY teardown, and the SessionDir artifact purge (workspace kept — § Session Archival, ADR-169 D6). The task goroutine join is bounded by `stopTimeout` exactly like deletion's; a session whose task cannot settle within the budget is still archived and evicted, with the join timeout warned
 - An archived session is fully recoverable from the database: the row survives with `archived=1` and unarchive is the flag flip; artifact directories are recreated lazily on the next open or send, a managed tree from its pinned branch (with the recreation warning), and the CHAT `workspace/` survives on disk untouched across the whole cycle
-- The legacy archive cleanup is opt-in (ADR-170, amending ADR-169 D7): the sweep NEVER runs at startup — a pure status scan (`GetLegacyArchiveMigrationStatus`, counting archived rows with artifacts present, live/in-memory rows skipped) drives a startup consent modal, and only the explicit `RunLegacyArchiveMigration` RPC (single-flight, idempotent, fail-soft per session) brings pre-ADR-169 archived rows to the current semantics; a dirty/locked tree is never touched and stays with a visible note per cleanup run, and the "don't show again" dismissal is frontend-persisted (the backend never consults it) (§ Legacy Archive Migration)
+- The legacy archive cleanup is opt-in (ADR-170, amending ADR-169 D7): the sweep NEVER runs at startup — a pure status scan (`GetLegacyArchiveMigrationStatus`, counting archived rows with artifacts present, live/in-memory rows skipped) drives a startup consent modal, and only the explicit `RunLegacyArchiveMigration` RPC (single-flight, idempotent, fail-soft per session) brings pre-ADR-169 archived rows to the current semantics; a dirty/locked tree is never touched and stays with a visible note per cleanup run, and the "don't show again" dismissal is frontend-persisted (the backend never consults it). A run with per-session failures raises a persisted frontend `attention` flag that stops the startup re-offer — the status-bar badge re-opens the report instead, and only a clean re-run or a dismissal lowers it (§ Legacy Archive Migration)
 - Task state is checkpointed on each step completion (enables resume)
 - Cancellation is cooperative (executor checks context at each iteration)
 - An unfinished `in_progress` or `failed` task is continued by the next user

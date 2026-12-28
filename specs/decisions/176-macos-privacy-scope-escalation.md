@@ -1,4 +1,4 @@
-# ADR-175: macOS privacy-scope escalation for recursive search
+# ADR-176: macOS privacy-scope escalation for recursive search
 
 ## Status
 

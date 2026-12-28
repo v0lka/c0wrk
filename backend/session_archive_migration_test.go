@@ -292,9 +292,7 @@ func TestLegacyArchiveMigration_IdempotentSecondRunIsNoOp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second cleanup run: %v", err)
 	}
-	if *second != (LegacyArchiveMigrationResult{}) {
-		t.Fatalf("second sweep must be a no-op, got %+v", second)
-	}
+	assertZeroLegacyArchiveResult(t, second)
 	// The settled state is exactly the first sweep's outcome.
 	if entry := treeEntry(t, h.project.WorkspacePath, binding.WorkspacePath); entry != nil {
 		t.Fatal("the released tree must stay released")
@@ -397,6 +395,16 @@ func TestLegacyArchiveMigration_FailSoftContinuesPerSession(t *testing.T) {
 	if res.Failed != 1 || res.Migrated != 1 || res.Blocked != 0 {
 		t.Fatalf("sweep result = %+v, want failed=1 migrated=1 blocked=0", res)
 	}
+	// The failure is REPORTED, not only counted: the row carries the
+	// session's identity, its SessionDir (built through config.SessionDir)
+	// and the error text — the consent modal's per-row reveal input.
+	wantPath := config.SessionDir(h.agentDir, h.project.ID, poison.ID)
+	if len(res.Failures) != 1 {
+		t.Fatalf("failures = %+v, want exactly one row", res.Failures)
+	}
+	if fl := res.Failures[0]; fl.SessionID != poison.ID || fl.Name != "Poison" || fl.Path != wantPath || !strings.Contains(fl.Error, "read session dir") {
+		t.Fatalf("failure row = %+v, want {id=%s name=Poison path=%s error~\"read session dir\"}", fl, poison.ID, wantPath)
+	}
 	if !strings.Contains(logBuf.String(), "legacy archive migration: session failed") {
 		t.Fatalf("the failed session must be Warn-logged, got:\n%s", logBuf.String())
 	}
@@ -435,9 +443,7 @@ func TestLegacyArchiveMigration_LiveSessionsAreNeverTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cleanup run: %v", err)
 	}
-	if *res != (LegacyArchiveMigrationResult{}) {
-		t.Fatalf("no session may be migrated, got %+v", res)
-	}
+	assertZeroLegacyArchiveResult(t, res)
 	for _, dir := range []string{liveLogs, racedLogs} {
 		if _, err := os.Stat(dir); err != nil {
 			t.Fatalf("live/in-memory session artifacts must be untouched: %v", err)
@@ -496,9 +502,7 @@ func TestLegacyArchiveMigration_ShutdownContextStops(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a shut-down app stops the sweep, it does not fail it: %v", err)
 	}
-	if *res != (LegacyArchiveMigrationResult{}) {
-		t.Fatalf("a shut-down app must stop the sweep, got %+v", res)
-	}
+	assertZeroLegacyArchiveResult(t, res)
 	if _, statErr := os.Stat(chatImages); statErr != nil {
 		t.Fatalf("a shut-down sweep must not touch anything: %v", statErr)
 	}
@@ -529,6 +533,23 @@ func TestLegacyArchiveMigration_EnumerationFailureIsAnError(t *testing.T) {
 	}
 	if _, statErr := os.Stat(chatImages); statErr != nil {
 		t.Fatalf("the failed run must not touch anything: %v", statErr)
+	}
+}
+
+// assertZeroLegacyArchiveResult pins the settled/untouched report: every
+// count zero and an EMPTY failures array — the wire always carries the
+// field (never null), the frontend guard requires it. The wire struct holds
+// a slice, so it cannot be compared with ==.
+func assertZeroLegacyArchiveResult(t *testing.T, res *LegacyArchiveMigrationResult) {
+	t.Helper()
+	if res == nil {
+		t.Fatal("the sweep must report a result")
+	}
+	if res.Migrated != 0 || res.Blocked != 0 || res.Failed != 0 || len(res.Failures) != 0 {
+		t.Fatalf("sweep result = %+v, want the zero result", res)
+	}
+	if res.Failures == nil {
+		t.Fatal("failures must be an empty array on the wire, never null")
 	}
 }
 

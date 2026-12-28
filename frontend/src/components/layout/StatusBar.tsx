@@ -12,6 +12,7 @@ import { ContextFillStatus } from "./ContextFillStatus";
 import { CompactContextButton } from "./CompactContextButton";
 import { GoalStatusIndicator } from "./GoalStatusIndicator";
 import { ProcessMemoryStatus } from "./ProcessMemoryStatus";
+import { LegacyArchiveCleanupBadge } from "./LegacyArchiveCleanupBadge";
 import { useIndexingSettings } from "@/hooks/useIndexingSettings";
 
 function Sep() {
@@ -67,6 +68,12 @@ export function StatusBar() {
 
       {/* Goal status badge with Pause/Resume/Clear (only when goal active/paused) */}
       <GoalStatusIndicator />
+
+      {/* Legacy archive cleanup attention (only after a failed cleanup run):
+          the status bar is width-independent, so the cue is never hidden by
+          a narrow sidebar. The badge owns its leading separator and renders
+          nothing at all while no attention stands. */}
+      <LegacyArchiveCleanupBadge />
 
       {/* Spacer */}
       <div className="flex-1" />
