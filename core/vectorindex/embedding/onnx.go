@@ -200,6 +200,10 @@ func normalizeExecutionProvider(provider string) (string, error) {
 // function: the append calls copy what they need, so partial options are
 // destroyed before returning.
 func buildSessionOptions(provider, ortLibraryPath string, deviceID, intraOpThreads int, disableCPUMemArena bool) (*ort.SessionOptions, error) {
+	return buildSessionOptionsForModel(provider, ortLibraryPath, deviceID, intraOpThreads, disableCPUMemArena, nil)
+}
+
+func buildSessionOptionsForModel(provider, ortLibraryPath string, deviceID, intraOpThreads int, disableCPUMemArena bool, coreMLOptions map[string]string) (*ort.SessionOptions, error) {
 	normalized, err := normalizeExecutionProvider(provider)
 	if err != nil {
 		return nil, err
@@ -245,7 +249,12 @@ func buildSessionOptions(provider, ortLibraryPath string, deviceID, intraOpThrea
 		}
 	}
 	if coreml {
-		if err := appendCoreMLProvider(opts, deviceID); err != nil {
+		if coreMLOptions != nil {
+			err = appendCoreMLOptions(opts, deviceID, coreMLOptions)
+		} else {
+			err = appendCoreMLProvider(opts, deviceID)
+		}
+		if err != nil {
 			_ = opts.Destroy()
 			return nil, err
 		}
@@ -279,99 +288,95 @@ func appendCUDAProvider(opts *ort.SessionOptions, deviceID int) error {
 	return nil
 }
 
-// onnxSession holds a reusable ONNX Runtime session with pre-allocated tensors
-// for fixed-capacity batch inference. Creating an ONNX session is expensive
-// (~2s for model loading + graph optimization), while inference is fast
-// (~50ms). Reusing the session eliminates per-call overhead: one session with
-// capacity 1 serves the single-text fast path, and one session with the
-// configured batch capacity serves all multi-text EmbedDocuments calls
-// (smaller batches are zero-padded up to the capacity).
+// onnxSession keeps the model and backing arrays across changes in row count.
+// See specs/decisions/177-exact-embedding-batch-rows.md.
 type onnxSession struct {
-	session    *ort.AdvancedSession
+	session *ort.DynamicAdvancedSession
+	tensorViews
+	idsData, maskData, typesData []int64
+	outputData                   []float32
+	batchSize                    int
+	seqLen                       int
+	hiddenDim                    int
+	telemetry                    *Telemetry
+	closed                       atomic.Bool
+}
+
+type tensorViews struct {
 	inputIDs   *ort.Tensor[int64]
 	attMask    *ort.Tensor[int64]
 	tokenTypes *ort.Tensor[int64]
 	output     *ort.Tensor[float32]
-	batchSize  int // fixed row capacity of the input/output tensors
-	seqLen     int
-	hiddenDim  int
-	telemetry  *Telemetry
-	closed     atomic.Bool
 }
 
-// newONNXSession creates a persistent ONNX session whose input tensors are
-// shaped [batchSize, seqLen] and output tensor [batchSize, seqLen, hiddenDim].
-// batchSize is the fixed capacity of the session; individual runs may feed
-// fewer rows (see runBatch). The session and its tensors are kept alive for
-// reuse across multiple calls.
-// opts may be nil (legacy behavior) or a *SessionOptions produced by
-// buildSessionOptions to limit intra-op parallelism. opts ownership is NOT
-// transferred: the caller keeps the handle and must destroy it separately.
+// The caller retains ownership of opts.
 func newONNXSession(modelPath string, batchSize, seqLen, hiddenDim int, opts *ort.SessionOptions, telemetry *Telemetry) (*onnxSession, error) {
+	return openONNXSession(modelPath, nil, batchSize, seqLen, hiddenDim, opts, telemetry)
+}
+
+func openONNXSession(modelPath string, model []byte, batchSize, seqLen, hiddenDim int, opts *ort.SessionOptions, telemetry *Telemetry) (*onnxSession, error) {
 	if batchSize < 1 {
 		return nil, fmt.Errorf("batchSize must be >= 1, got %d", batchSize)
 	}
-	inputShape := ort.NewShape(int64(batchSize), int64(seqLen))
-
-	inputIDsData := make([]int64, batchSize*seqLen)
-	inputIDsTensor, err := ort.NewTensor(inputShape, inputIDsData)
-	if err != nil {
-		return nil, fmt.Errorf("creating input_ids tensor: %w", err)
+	size := batchSize * seqLen
+	s := &onnxSession{
+		idsData: make([]int64, size), maskData: make([]int64, size), typesData: make([]int64, size),
+		outputData: make([]float32, size*hiddenDim),
+		batchSize:  batchSize, seqLen: seqLen, hiddenDim: hiddenDim, telemetry: telemetry,
 	}
-
-	attMaskData := make([]int64, batchSize*seqLen)
-	attMaskTensor, err := ort.NewTensor(inputShape, attMaskData)
-	if err != nil {
-		_ = inputIDsTensor.Destroy()
-		return nil, fmt.Errorf("creating attention_mask tensor: %w", err)
+	if err := s.bindRows(batchSize); err != nil {
+		return nil, err
 	}
-
-	tokenTypesData := make([]int64, batchSize*seqLen)
-	tokenTypesTensor, err := ort.NewTensor(inputShape, tokenTypesData)
-	if err != nil {
-		_ = inputIDsTensor.Destroy()
-		_ = attMaskTensor.Destroy()
-		return nil, fmt.Errorf("creating token_type_ids tensor: %w", err)
+	inputs := []string{"input_ids", "attention_mask", "token_type_ids"}
+	outputs := []string{"last_hidden_state"}
+	var session *ort.DynamicAdvancedSession
+	var err error
+	if model == nil {
+		session, err = ort.NewDynamicAdvancedSession(modelPath, inputs, outputs, opts)
+	} else {
+		session, err = ort.NewDynamicAdvancedSessionWithONNXData(model, inputs, outputs, opts)
 	}
-
-	outputShape := ort.NewShape(int64(batchSize), int64(seqLen), int64(hiddenDim))
-	outputTensor, err := ort.NewEmptyTensor[float32](outputShape)
 	if err != nil {
-		_ = inputIDsTensor.Destroy()
-		_ = attMaskTensor.Destroy()
-		_ = tokenTypesTensor.Destroy()
-		return nil, fmt.Errorf("creating output tensor: %w", err)
-	}
-
-	session, err := ort.NewAdvancedSession(
-		modelPath,
-		[]string{"input_ids", "attention_mask", "token_type_ids"},
-		[]string{"last_hidden_state"},
-		[]ort.Value{inputIDsTensor, attMaskTensor, tokenTypesTensor},
-		[]ort.Value{outputTensor},
-		opts,
-	)
-	if err != nil {
-		_ = inputIDsTensor.Destroy()
-		_ = attMaskTensor.Destroy()
-		_ = tokenTypesTensor.Destroy()
-		_ = outputTensor.Destroy()
+		s.tensorViews.destroy()
 		return nil, fmt.Errorf("creating ONNX session: %w", err)
 	}
-
+	s.session = session
 	onnxSessionsCreated.Add(1)
+	return s, nil
+}
 
-	return &onnxSession{
-		session:    session,
-		inputIDs:   inputIDsTensor,
-		attMask:    attMaskTensor,
-		tokenTypes: tokenTypesTensor,
-		output:     outputTensor,
-		batchSize:  batchSize,
-		seqLen:     seqLen,
-		hiddenDim:  hiddenDim,
-		telemetry:  telemetry,
-	}, nil
+// Replace the current views only after all four handles are valid.
+func (s *onnxSession) bindRows(n int) error {
+	size := n * s.seqLen
+	if s.inputIDs != nil && len(s.inputIDs.GetData()) == size {
+		return nil
+	}
+	shape := ort.NewShape(int64(n), int64(s.seqLen))
+	var next tensorViews
+	var err error
+	next.inputIDs, err = ort.NewTensor(shape, s.idsData[:size])
+	if err != nil {
+		return fmt.Errorf("creating input_ids tensor: %w", err)
+	}
+	next.attMask, err = ort.NewTensor(shape, s.maskData[:size])
+	if err != nil {
+		next.destroy()
+		return fmt.Errorf("creating attention_mask tensor: %w", err)
+	}
+	next.tokenTypes, err = ort.NewTensor(shape, s.typesData[:size])
+	if err != nil {
+		next.destroy()
+		return fmt.Errorf("creating token_type_ids tensor: %w", err)
+	}
+	outputShape := ort.NewShape(int64(n), int64(s.seqLen), int64(s.hiddenDim))
+	next.output, err = ort.NewTensor(outputShape, s.outputData[:size*s.hiddenDim])
+	if err != nil {
+		next.destroy()
+		return fmt.Errorf("creating output tensor: %w", err)
+	}
+	s.tensorViews.destroy()
+	s.tensorViews = next
+	return nil
 }
 
 // run executes inference using the persistent session with the given input data.
@@ -386,31 +391,13 @@ func (s *onnxSession) run(inputIDs, attMask, tokenTypes []int64) ([]float32, err
 		return nil, fmt.Errorf("input length mismatch: got (%d,%d,%d), want seqLen=%d",
 			len(inputIDs), len(attMask), len(tokenTypes), s.seqLen)
 	}
-	copy(s.inputIDs.GetData(), inputIDs)
-	copy(s.attMask.GetData(), attMask)
-	copy(s.tokenTypes.GetData(), tokenTypes)
-
-	inferenceStarted := time.Now()
-	runErr := s.session.Run()
-	// Count every attempt (not only successes) so InferenceCount always
-	// equals Stages[StageONNXInference].Calls and a derived average
-	// inference latency stays meaningful after transient failures.
-	s.telemetry.observeInference(1, 1, time.Since(inferenceStarted))
-	if runErr != nil {
-		return nil, fmt.Errorf("running ONNX inference: %w", runErr)
+	results, err := s.runBatch(1, inputIDs, attMask, tokenTypes)
+	if err != nil {
+		return nil, err
 	}
-	onnxInferenceRuns.Add(1)
-
-	results := meanPoolAndNormalize(s.output.GetData(), attMask, 1, s.seqLen, s.hiddenDim)
 	return results[0], nil
 }
 
-// runBatch executes ONE inference on the persistent batch session for the
-// first n rows of the flattened inputs. Each input slice must hold exactly
-// n*seqLen elements in row-major order ([n, seqLen]). Rows n..batchSize-1 of
-// the session tensors are zero-padded so they cannot influence the returned
-// embeddings; pooling covers only the first n rows, and padded rows are
-// never pooled.
 func (s *onnxSession) runBatch(n int, inputIDs, attMask, tokenTypes []int64) ([][]float32, error) {
 	if s == nil || s.closed.Load() {
 		return nil, errors.New("ONNX session is closed")
@@ -424,32 +411,22 @@ func (s *onnxSession) runBatch(n int, inputIDs, attMask, tokenTypes []int64) ([]
 			len(inputIDs), len(attMask), len(tokenTypes), want)
 	}
 
-	// Zero the full tensors first so any rows beyond n are zero-padded, then
-	// copy the n real rows over the front. This also clears stale data from
-	// prior inferences for rows the current call no longer fills.
-	idsData := s.inputIDs.GetData()
-	maskData := s.attMask.GetData()
-	typesData := s.tokenTypes.GetData()
-	clear(idsData)
-	clear(maskData)
-	clear(typesData)
-	copy(idsData, inputIDs)
-	copy(maskData, attMask)
-	copy(typesData, tokenTypes)
+	if err := s.bindRows(n); err != nil {
+		return nil, err
+	}
+	copy(s.inputIDs.GetData(), inputIDs)
+	copy(s.attMask.GetData(), attMask)
+	copy(s.tokenTypes.GetData(), tokenTypes)
 
 	inferenceStarted := time.Now()
-	runErr := s.session.Run()
-	// Count every attempt (not only successes) — see run for the rationale.
-	s.telemetry.observeInference(n, s.batchSize, time.Since(inferenceStarted))
+	runErr := s.session.Run([]ort.Value{s.inputIDs, s.attMask, s.tokenTypes}, []ort.Value{s.output})
+	s.telemetry.observeInference(n, n, time.Since(inferenceStarted))
 	if runErr != nil {
 		return nil, fmt.Errorf("running ONNX inference: %w", runErr)
 	}
 	onnxInferenceRuns.Add(1)
 
-	// Rows are independent, so pool over the n real rows only; padded rows
-	// are never touched.
-	pooled := meanPoolAndNormalize(s.output.GetData(), maskData, n, s.seqLen, s.hiddenDim)
-	return pooled, nil
+	return meanPoolAndNormalize(s.output.GetData(), attMask, n, s.seqLen, s.hiddenDim), nil
 }
 
 // destroy releases the session and all associated tensors exactly once.
@@ -461,6 +438,11 @@ func (s *onnxSession) destroy() {
 		_ = s.session.Destroy()
 		s.session = nil
 	}
+	s.tensorViews.destroy()
+	s.idsData, s.maskData, s.typesData, s.outputData = nil, nil, nil, nil
+}
+
+func (s *tensorViews) destroy() {
 	if s.inputIDs != nil {
 		_ = s.inputIDs.Destroy()
 		s.inputIDs = nil

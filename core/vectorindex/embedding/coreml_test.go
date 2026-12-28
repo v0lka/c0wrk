@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -104,6 +105,12 @@ func TestCoreMLProvider_ExplicitRoundTrip(t *testing.T) {
 	tokPath := testTokenizerPath(t)
 	modelPath := testModelPath(t)
 
+	t.Setenv("HOME", t.TempDir())
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(cache, coreMLCacheName)
 	telemetry := &Telemetry{}
 	emb, err := NewEmbedder(EmbedderConfig{
 		ModelPath:         modelPath,
@@ -137,8 +144,7 @@ func TestCoreMLProvider_ExplicitRoundTrip(t *testing.T) {
 		t.Errorf("embedding norm = %f, want 1.0 (diff=%e)", norm, diff)
 	}
 
-	// A multi-text call exercises the lazily created batch session under the
-	// same provider: every session inherits the CoreML options.
+	// A short request must not pay the CoreML compilation cost.
 	vecs, err := emb.EmbedDocuments(context.Background(), []string{"first document", "second document"})
 	if err != nil {
 		t.Fatalf("EmbedDocuments() under CoreML failed: %v", err)
@@ -147,6 +153,57 @@ func TestCoreMLProvider_ExplicitRoundTrip(t *testing.T) {
 		t.Fatalf("EmbedDocuments() count = %d, want 2", len(vecs))
 	}
 
+	if emb.batchSess != nil {
+		t.Fatal("EmbedDocuments(2) created a CoreML batch session, want CPU tail only")
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("Stat(CoreML cache after tail) error = %v, want not found", err)
+	}
+	cpu, err := NewEmbedder(EmbedderConfig{
+		ModelPath: modelPath, TokenizerPath: tokPath, LibraryPath: libPath, ExecutionProvider: ExecutionProviderCPU,
+	})
+	if err != nil {
+		t.Fatalf("NewEmbedder(cpu) error = %v", err)
+	}
+	t.Cleanup(func() { closeSessionOnly(cpu) })
+	texts := batchTestTexts(19)
+	ref, err := cpu.EmbedDocuments(t.Context(), texts)
+	if err != nil {
+		t.Fatalf("CPU EmbedDocuments(19) error = %v", err)
+	}
+	var batch *onnxSession
+	for _, n := range []int{8, 19, 9, 8} {
+		before := telemetry.Snapshot()
+		got, err := emb.EmbedDocuments(t.Context(), texts[:n])
+		if err != nil || len(got) != n {
+			t.Fatalf("EmbedDocuments(%d) returned %d vectors, %v; want %d, nil", n, len(got), err, n)
+		}
+		after := telemetry.Snapshot()
+		if calls := after.Stages[StageONNXInference].Calls - before.Stages[StageONNXInference].Calls; int(calls) != (n+7)/8 || int(after.BatchRows-before.BatchRows) != n {
+			t.Errorf("EmbedDocuments(%d) calls/rows = %d/%d, want %d/%d", n, calls, after.BatchRows-before.BatchRows, (n+7)/8, n)
+		}
+		if emb.batchSess == nil || emb.batchSess.batchSize != 8 || (batch != nil && emb.batchSess != batch) {
+			t.Fatalf("EmbedDocuments(%d): expected one persistent 8-row session", n)
+		}
+		batch = emb.batchSess
+		for i, v := range got {
+			if len(v) != DefaultHiddenDim || !(cosineSimilarity(v, ref[i]) >= 0.99999) {
+				t.Errorf("EmbedDocuments(%d)[%d]: want %d components and cosine >= 0.99999 vs CPU, got dim %d", n, i, DefaultHiddenDim, len(v))
+			}
+		}
+	}
+
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || strings.HasPrefix(entries[0].Name(), ".") {
+		t.Fatalf("ReadDir(CoreML cache) = %v, %v; want one published model directory", entries, err)
+	}
+	entry := filepath.Join(root, entries[0].Name())
+	if err := privateCoreMLDir(filepath.Join(entry, ".ready")); err != nil {
+		t.Errorf("CoreML readiness marker error = %v, want nil", err)
+	}
+	if files, err := os.ReadDir(entry); err != nil || len(files) < 2 {
+		t.Errorf("ReadDir(CoreML entry) = %v, %v; want cached model artifacts", files, err)
+	}
 	snap := telemetry.Snapshot()
 	inference := snap.Stages[StageONNXInference]
 	if inference.Calls == 0 {
@@ -168,6 +225,7 @@ func TestCoreMLProvider_AutoLadderResolvesCoreML(t *testing.T) {
 	tokPath := testTokenizerPath(t)
 	modelPath := testModelPath(t)
 
+	t.Setenv("HOME", t.TempDir())
 	logs := newProviderLogs()
 	emb, err := NewEmbedder(EmbedderConfig{
 		ModelPath:         modelPath,
@@ -184,10 +242,28 @@ func TestCoreMLProvider_AutoLadderResolvesCoreML(t *testing.T) {
 	if got := emb.ExecutionProvider(); got != ExecutionProviderCoreML {
 		t.Fatalf("ExecutionProvider() = %q, want %q (the darwin ladder's CoreML rung must win)", got, ExecutionProviderCoreML)
 	}
+	if got := emb.PreferredBatchMultiple(); got != 8 {
+		t.Fatalf("PreferredBatchMultiple(auto) = %d, want 8 before first batch", got)
+	}
+	emb.inferenceErrStreak = 1
+	if _, err := emb.EmbedQuery(t.Context(), "auto resolves to coreml"); err != nil {
+		t.Fatalf("EmbedQuery() error = %v", err)
+	}
+	texts := batchTestTexts(8)
+	if _, err := emb.EmbedDocuments(t.Context(), texts[:2]); err != nil {
+		t.Fatalf("EmbedDocuments(2) error = %v", err)
+	}
+	if emb.inferenceErrStreak != 1 || emb.batchSess != nil {
+		t.Fatalf("CPU query and tail: streak=%d batch created=%t, want 1, false", emb.inferenceErrStreak, emb.batchSess != nil)
+	}
+	vecs, err := emb.EmbedDocuments(t.Context(), texts)
+	if err != nil || len(vecs) != 8 {
+		t.Fatalf("EmbedDocuments(8) returned %d vectors, %v; want 8, nil", len(vecs), err)
+	}
+	if emb.ExecutionProvider() != ExecutionProviderCoreML || emb.batchSess == nil || emb.batchSess.batchSize != 8 || emb.inferenceErrStreak != 0 {
+		t.Errorf("first full batch: provider=%s streak=%d; want static 8-row CoreML session and zero streak", emb.ExecutionProvider(), emb.inferenceErrStreak)
+	}
 	if logs.contains("falling back to CPU") {
 		t.Errorf("unexpected CPU-fallback WARN in logs:\n%s", logs.buf.String())
-	}
-	if _, err := emb.EmbedQuery(context.Background(), "auto resolves to coreml"); err != nil {
-		t.Fatalf("EmbedQuery() error = %v", err)
 	}
 }

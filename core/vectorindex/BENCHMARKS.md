@@ -1,5 +1,164 @@
 # Vector Index Benchmarks
 
+## CoreML: align unique cache misses across documents (ADR-177)
+
+Apple M4, jina-v2-small, ORT 1.28.1. First `IndexFull` in a fresh process,
+empty index, ready CoreML disk cache, one preparation worker. Start timing
+**after** `NewEmbedder`, including lazy session creation. Use the same ordered
+unique Go texts, embedder capacity 32 and service limit **30** on both sides.
+Alternate process order by pair. Both versions use static MLProgram and CPU
+for residual rows; only the new accumulator fills aligned groups after cache
+lookup and deduplication. No global batch-size or `auto` threshold change.
+
+| Texts | Median before → after (s) | Median paired time saved | Wins | ORT calls |
+|---:|---:|---:|---:|---:|
+| 120 | 4.015 → 3.496 | 12.67% | 9/10 | 16 → 15 |
+| 500 | 10.979 → 8.906 | 18.87% | 2/2 | 67 → 63 |
+| 1000 | 18.574 → 12.593 | 31.23% | 2/2 | 134 → 125 |
+
+For 120, calls to `EmbedDocuments` changed from 4×30 to 5×24. Median
+paired savings were 508 ms end-to-end and 502 ms in inference. Across all
+sizes, ordered input digests matched, vectors were normalized and 512-D,
+minimum cosine exceeded 0.9999999999997 and maximum absolute coordinate
+difference was about 1.17e-7. Larger runs are exploratory (two pairs each).
+For 1000, the fixture escaped a space in a Go test literal on both sides so
+that the generated-file filter would not exclude 20 chunks. No indexer filter
+was disabled. This workload stresses alignment, not production cache-hit rates.
+The 200-document safety drain can produce additional short CPU tails.
+
+### Layout control before carry
+
+Twelve balanced quartets (48 fresh processes) changed the **service limit**
+for the same 120 ordered texts. Times are medians; gains are within-pair
+medians, not differences of column medians.
+
+| Layout | CPU (s) | CoreML + CPU (s) | Paired gain vs CPU | Wins vs CPU |
+|---|---:|---:|---:|---:|
+| 4×30 | 4.032 | 3.941 | 8 ms | 6/12 |
+| 5×24 | 3.726 | 3.433 | 304 ms | 12/12 |
+
+Moving the 24 residual CPU rows to three full CoreML groups saved a paired
+498 ms on hybrid versus 59 ms on CPU. The 12.313 s hybrid 4×30 outlier
+(10.486 s session creation) is included. The following cache and crossover
+measurements also predate carry; their crossover is not a routing policy.
+
+## CoreML model cache: IndexFull across processes
+
+Apple M4, bundled jina-v2-small, ORT 1.28.1. A temporary Go test overlay
+ran four `IndexFull` passes per process on separate empty stores, timing only
+`IndexFull` after `NewEmbedder`. One prep worker, `benchmarkChunker`, limit
+1500, batch capacity 32; copies of `embedding/{coreml,telemetry,runner}.go`
+produced 37 chunks in calls of 30 and 7. The baseline already used static
+MLProgram and CPU tails. Each empty-cache process had a separate temporary
+HOME; the next process reused that same HOME. No OS-wide caches were cleared.
+
+| Mode | First pass (s) | Later passes (s) | Peak RSS (GiB) |
+| --- | ---: | ---: | ---: |
+| Static CoreML, cache disabled | 12.584 | 0.664 | 1.63 |
+| Static CoreML, empty cache | 12.960 | 0.671 | 1.66 |
+| Static CoreML, first restart | 3.001 | 0.684 | 1.43 |
+| CPU | 1.281 | 1.303 | 3.21 |
+
+Medians of three first passes, nine later passes and three process peaks
+(`/usr/bin/time -l`) respectively. First restart took 3.00 / 2.87 / 4.25 s,
+4.19x faster by median than no cache. This is a startup gain, not a throughput
+increase. Renaming a staging directory instead of keeping the model path
+stable cost 11.33–11.79 s on first restart. Disk usage: 330–336 MiB per
+entry. Across 12 passes per mode, all 444 saved 512-dimensional vectors and
+input order matched uncached CoreML exactly; vs CPU, maximum absolute delta
+about 9.7e-8, minimum cosine > 0.9999999999998. Small local sample only.
+
+### First IndexFull after restart: CPU vs cached CoreML (2026-12-28)
+
+On this Apple M4, the hybrid path consistently beat CPU at the tested sizes
+from 118 through 194 chunks (24/24 pairs). **About 120 chunks** is a local
+estimate for this batch layout, not an `auto` threshold. It does not apply
+when the model still needs compiling or the session is already open.
+
+This separate series used bundled `jina-v2-small.onnx` and ORT 1.28.1.
+A temporary Go test overlay timed one `IndexFull` per fresh process and empty
+index, excluding `NewEmbedder` but including lazy batch session creation.
+Each of 55 pairs (110 processes) used the same ordered texts and call sizes,
+checked by digest and batch counts. Provider order alternated at each size.
+All CoreML processes opened the existing model cache without an application
+retry. The 11.57 s run at 37 chunks is included; its delay is unexplained.
+
+One prep worker used `benchmarkChunker` (1500, default overlap) and batch
+capacity 32. The corpus grew by taking prefixes of chunks from copies of
+`embedding/{coreml,telemetry,runner,onnx,embedder}.go`, `indexer.go` and
+`index_bench_test.go`, in that order. Chunks count actual `EmbedDocuments`
+inputs, not the requested corpus size. Groups count full `8 × 512` MLProgram
+runs summed across calls; each call's remaining 1–7 rows ran on CPU.
+
+Times are medians in seconds. Paired gain is the median of CPU time minus
+hybrid time **within each pair**, not the difference of the two medians.
+Positive values favor CoreML.
+
+| Chunks | Groups | CPU (s) | Hybrid (s) | Paired gain (s) | Hybrid wins/pairs |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 37 | 3 | 1.207 | 2.882 | -1.675 | 0/3 |
+| 66 | 7 | 2.396 | 3.100 | -0.817 | 0/3 |
+| 98 | 11 | 3.187 | 3.416 | -0.186 | 2/5 |
+| 106 | 12 | 3.431 | 3.565 | -0.177 | 2/5 |
+| 114 | 13 | 3.598 | 3.591 | -0.007 | 2/5 |
+| 117 | 13 | 4.234 | 3.676 | +0.596 | 9/10 |
+| 118 | 14 | 4.543 | 3.560 | +0.886 | 10/10 |
+| 122 | 14 | 3.914 | 3.733 | +0.206 | 5/5 |
+| 130 | 15 | 4.265 | 3.801 | +0.467 | 5/5 |
+| 162 | 19 | 5.738 | 4.168 | +1.263 | 3/3 |
+| 194 | 23 | 6.020 | 4.581 | +1.439 | 1/1 |
+
+At 117 vs 118 chunks the call sizes changed from `[30, 32, 32, 23]` to
+`[30, 32, 32, 24]`. One more chunk moved a full group onto CoreML (104 to
+112 rows), reducing CPU tails from 13 to 6 rows. CPU timings also varied:
+the 118- and 122-chunk cases both ran 14 groups but had quite different
+paired gains. Neither the chunk count nor the group count alone establishes
+a portable crossover from this single corpus and machine.
+
+## CoreML static MLProgram (ADR-177)
+
+Apple M4, bundled jina-v2-small, ORT 1.28.1. Timed Go `EmbedDocuments`
+(tokenization through normalized vectors), not `IndexFull`. Replayed prefixes of
+original chunks from the exact-row experiment below, limit 32, length 512.
+Baseline includes the exact-row change. Two independent processes per variant,
+second series in reverse order. First call per size excluded from warm medians;
+8 rows first (11 timed calls), then 2 and 19 (5 each). Times in ms, series A / B.
+
+| Rows | Default dynamic CoreML | Static MLProgram + CPU tails | CPU (same new binary) |
+| --- | ---: | ---: | ---: |
+| 8 | 665 / 1028 | 79 / 92 | 355 / 337 |
+| 2 | 165 / 274 | 123 / 153 | 83 / 95 |
+| 19 | 4877 / 6416 | 539 / 386 | 1052 / 921 |
+
+First 8-row call after `NewEmbedder`: 16.91 / 17.02 s vs 1.91 / 2.67 s
+before. No explicit disk cache. Warm 8-row `Run` medians: 75 / 88 ms.
+The 2-row request is CPU-only; 19 uses 8+8+3. CPU timings varied (pre-change
+CPU control: 220 ms at 8 rows); these are observations, not guarantees.
+The last normalized float32 results for each size matched CPU within 9.50e-8
+per coordinate, min cosine > 0.9999999999998. For the routing and parity check
+run `TestCoreMLProvider_ExplicitRoundTrip` with the four environment variables
+in `embedding/coreml_test.go`.
+
+## Exact batch rows (ADR-177)
+
+Local Apple M4, bundled jina-v2-small, batch limit 32, sequence length 512.
+Compared c45fee04 with exact-row bindings. Ran `IndexFull` with fresh stores on
+copies of `embedding/{coreml,telemetry,runner}.go` in that order as `file0.go`
+through `file2.go`, `benchmarkChunker`, max chunk size 1500, one prep worker.
+Each pass submitted 30 + 3 fragments (64 → 33 executed rows). One process per
+provider/version, four passes in each; times are medians excluding the first
+pass, RSS is the process maximum across all four (`/usr/bin/time -l`).
+
+| Provider | Padded | Exact | Speedup | Peak RSS (GiB) |
+| --- | ---: | ---: | ---: | ---: |
+| CPU | 1.931 s | 1.506 s | 1.28× | 2.71 → 3.24 |
+| CoreML | 17.732 s | 12.101 s | 1.47× | 10.82 → 12.68 |
+
+The 132 ordered 512-dimensional vectors per provider matched their respective
+baselines coordinate for coordinate before persistence. Higher peak RSS despite
+buffer reuse merits a longer mixed-size run; these small-sample timings are not
+a whole-repository prediction or evidence for changing provider selection.
+
 ## Purpose
 
 This benchmark suite establishes a reproducible baseline for the complete and

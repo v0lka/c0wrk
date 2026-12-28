@@ -51,8 +51,8 @@ func (s TelemetrySnapshot) EmbeddingCacheHitRatio() float64 {
 	return float64(s.EmbeddingHits) / float64(total)
 }
 
-// BatchFill returns the fraction of configured ONNX rows occupied by the
-// indexer's streaming batches; at most 1 (only a final-pass tail underfills).
+// BatchFill measures streaming fill, not physical ONNX rows: unique misses
+// against the aligned target for grouped providers, otherwise document slots.
 func (s TelemetrySnapshot) BatchFill() float64 {
 	if s.BatchCapacity == 0 {
 		return 0
