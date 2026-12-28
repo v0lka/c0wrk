@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -604,6 +605,125 @@ func wantScans(t *testing.T, cat *CapabilityCatalog, want map[string]int) {
 	for dir, n := range want {
 		if got := cat.ScansFor(dir); got != n {
 			t.Fatalf("scans of %s = %d, want %d", dir, got, n)
+		}
+	}
+}
+
+type rootOnlyWatcher struct{ *fakeDirWatcher }
+
+func (w rootOnlyWatcher) WatchDir(path string) error {
+	if path != w.root {
+		return os.ErrPermission
+	}
+	return w.fakeDirWatcher.WatchDir(path)
+}
+
+func newRootOnlyCatalog(t *testing.T) *CapabilityCatalog {
+	t.Helper()
+	cat := NewCapabilityCatalog(quietLogger(), func(root string, onChange func([]string), _ *slog.Logger) (DirWatcher, error) {
+		return rootOnlyWatcher{&fakeDirWatcher{root: root, onChange: onChange}}, nil
+	})
+	t.Cleanup(cat.Close)
+	return cat
+}
+
+func TestCapabilityCatalog_UnwatchedDefinitions(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "review")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cat := newRootOnlyCatalog(t)
+	dirs := []string{root}
+	check := func(want string, scans int) {
+		t.Helper()
+		for range 2 {
+			got, ok := cat.AgentManager(dirs).Get("review")
+			if ok != (want != "") || (ok && got.Metadata.Description != want) {
+				t.Fatalf("profile = %v (ok=%v), want description %q", got, ok, want)
+			}
+		}
+		if n := cat.ScansFor(root); n != scans {
+			t.Fatalf("scans = %d, want %d", n, scans)
+		}
+	}
+	check("", 1)
+	writeTestAgent(t, root, "review", "Before")
+	if cached, ok := cat.CachedAgentDescriptors(dirs); !ok || len(cached) != 0 {
+		t.Fatal("diagnostics must not probe for changes")
+	}
+	check("Before", 2)
+
+	// A replacement can preserve both size and modification time.
+	path := filepath.Join(dir, "AGENT.md")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := t.TempDir()
+	writeTestAgent(t, stage, "review", "Second")
+	replacement := filepath.Join(stage, "review", "AGENT.md")
+	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	check("Second", 3)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check("", 4)
+	writeTestAgent(t, root, "review", "Restored")
+	check("Restored", 5)
+}
+
+// A checkout can restore a dangling target and then edit just the instructions,
+// leaving the visible descriptors and even the file lengths unchanged.
+func TestCapabilityCatalog_LinkedInstructions(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "review")
+	// Arm the link while the target exists, then remove the target. os.Symlink
+	// classifies the link by the target's state at creation: on Windows a link
+	// created against a missing target is a FILE link that can never be
+	// traversed as a directory, even after the target later appears (the
+	// documented os.Symlink contract). Creating the link against a live
+	// directory makes it a directory link on every platform; removing the
+	// target afterwards leaves it dangling exactly as the scenario requires.
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "review")); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	cat := newRootOnlyCatalog(t)
+	dirs := []string{root}
+	if len(cat.SkillDescriptors(dirs)) != 0 || len(cat.AgentDescriptors(dirs)) != 0 {
+		t.Fatal("dangling link should start empty")
+	}
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i, body := range []string{"First", "Later"} {
+		for _, name := range []string{"SKILL.md", "AGENT.md"} {
+			path := filepath.Join(target, name)
+			md := "---\nname: review\ndescription: Review code\n---\n\n" + body + "\n"
+			if err := os.WriteFile(path, []byte(md), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			stamp := time.Date(2025, 1, i+1, 0, 0, 0, 0, time.UTC)
+			if err := os.Chtimes(path, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if s, ok := cat.SkillManager(dirs).Get("review"); !ok || strings.TrimSpace(s.Body) != body {
+			t.Errorf("skill = %v, want instructions %q", s, body)
+		}
+		if a, ok := cat.AgentManager(dirs).Get("review"); !ok || strings.TrimSpace(a.Body) != body {
+			t.Errorf("profile = %v, want instructions %q", a, body)
 		}
 	}
 }
