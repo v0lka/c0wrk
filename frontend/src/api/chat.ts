@@ -141,6 +141,25 @@ export async function pauseSession(sessionId: string): Promise<void> {
 }
 
 /**
+ * Interrupt the session's parked wait tool (wait / wait_for_one / wait_for_all)
+ * so it returns immediately and the task continues. Resolves true when a parked
+ * wait was found and interrupted; false is a NORMAL outcome (no parked wait —
+ * the session is idle/paused or the wait already settled), NOT an error, so
+ * callers treat it as a silent no-op. Transport failures are logged here and
+ * resolve false for the same reason: an interrupt that did not happen must
+ * never surface as a rejection into a card-header click handler.
+ */
+export async function interruptWait(sessionId: string): Promise<boolean> {
+  try {
+    const app = getApp()
+    return (await app.InterruptWait(sessionId)) === true
+  } catch (err) {
+    logger.error('Failed to interrupt wait:', err)
+    return false
+  }
+}
+
+/**
  * Resume a paused task. The optional modelOverride/reasoningOverride apply the
  * user's current selection to the resumed task. The optional nudge seeds the
  * resumed turn with a trailing user message (used by the UI's nudge input on a

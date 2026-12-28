@@ -77,3 +77,47 @@ never remove the waits'. The E2S watchdog's own non-configurable exempt set
 and every other part of this decision are unchanged; the retired
 "keep the three names in any explicit list" guidance and the wait names in
 the config example line are consequences of this amendment.
+
+## Amendment (parked waits are interruptible by user actions)
+
+2026-12-26. The wait tools this ADR decided were uninterruptible: once a
+wait parked, the only ways out were its own timeout or cancelling the whole
+task, so a user watching a `wait` outlast its purpose — or a live message
+arriving while a `wait_for_all` parked — had no lever short of Stop. From
+this date a parked wait can be ended early by a user action, and the
+interrupt is a USER ACTION, NOT AN ERROR. The run's executor owns one
+request-scoped `tools.WaitInterrupter` (`core/tools`; installed at request
+entry next
+to the pause signal, cleared on exit — `Orchestrator.installWaitInterrupter`),
+the wait tools register while parked and select on its signal, and an
+interrupted result is `IsError: false` stating exactly the two facts the tool
+knows — the wait was ended by a user action, and that is not an error —
+without asserting anything about why the user acted or whether the awaited
+event happened: `wait` → `Waited {elapsed}s of {requested}s. Interrupted by
+the user. Not an error — proceed.`; `wait_for_one`/`wait_for_all` → the
+still-running listing behind `Interrupted by the user after {elapsed}s. Not
+an error — the delegations keep running.` (nothing is cancelled; an interrupt
+that lands on a list that settled in the render window degrades to the plain
+settled listing, and this path never renders the cause). Two user entries:
+the stop-wait button (`FrontendAPI.InterruptWait` → `Manager.InterruptWait`
+→ `InterruptParkedWait("")` — the empty reason renders the generic shape;
+idle/paused sessions and empty parks answer `(false, nil)`, a normal outcome,
+never an error) and the live-send branch, which queues the message FIRST and
+interrupts SECOND with the nudge reason (`WaitInterruptNudgeReason`) — the
+one cause whose result shape may claim a message follows. Stop keeps priority
+over a pending interrupt, and a cancelled run still surfaces `ctx.Err()`,
+never an interrupted result. The scope is MAIN-FLOW only: `subagentCtx`,
+`redelegTaskCtx` and the goal verifier strip the interrupter from their
+contexts, so subagent waits stay non-interruptible (a run wired without an
+interrupter keeps the legacy behavior), while the goal-loop turns and E2S
+parks carry the request's interrupter. Wiring additions: the per-request
+interrupter alongside `activePause`, the `interruptible` flag on the three
+wait cards' frontend configs with the main-flow-gated "Interrupt wait" header
+action, and the `InterruptWait` row in the session RPC table. Everything else
+above — the per-call-ceiling amendment included — is unchanged.
+Behavior: [domains/tool-system/builtins.md](../domains/tool-system/builtins.md)
+(*User interrupts*), [domains/session-lifecycle.md](../domains/session-lifecycle.md)
+(§ Live-send, the interrupt RPC), [contracts/desktop-frontend.md](../contracts/desktop-frontend.md)
+(`InterruptWait`), [domains/frontend/rendering.md](../domains/frontend/rendering.md)
+(§ Waiting-Tool Cards), [contracts/conductor-tools.md](../contracts/conductor-tools.md)
+(wait result contract).

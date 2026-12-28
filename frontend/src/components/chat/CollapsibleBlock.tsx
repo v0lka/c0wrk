@@ -22,6 +22,16 @@ interface CollapsibleBlockProps {
   children: React.ReactNode
   headerExtra?: React.ReactNode
   /**
+   * Interactive header chrome rendered NEXT TO the collapsible trigger, not
+   * inside it — the trigger is a <button>, so an action button nested in it
+   * would be invalid HTML and every click would toggle the collapse. When
+   * present, the trigger is wrapped in a flex row (it keeps its own width
+   * contract: min-w-0 lets the label ellipsize under the action's pressure)
+   * and the action sits after it as a shrink-0 sibling. Currently only
+   * ToolCard's interruptible wait cards use it.
+   */
+  headerAction?: React.ReactNode
+  /**
    * A stable identifier for the chevron, used by {@link chatHoverStore} to
    * match this collapsible's reveal against the pointer's target. When omitted,
    * a `useId()` is used.
@@ -45,6 +55,7 @@ export function CollapsibleBlock({
   className,
   children,
   headerExtra,
+  headerAction,
   revealId,
 }: CollapsibleBlockProps) {
   // Uncontrolled fallback — LIVE, not dead code: ToolCard, ThoughtBlock,
@@ -156,6 +167,37 @@ export function CollapsibleBlock({
     scrollBlockStartIntoView(viewport, root)
   }, [isOpen, getScrollViewport, getIsAtBottom])
 
+  // The header row. With `headerAction` present the trigger is wrapped in a
+  // flex row and the action renders AFTER it as a shrink-0 sibling — OUTSIDE
+  // the trigger button (a button nested in the trigger would be invalid HTML
+  // and every click would toggle the collapse). The trigger keeps its own
+  // width contract (min-w-0), so the label still ellipsizes under the
+  // action's pressure.
+  const trigger = (
+    <CollapsibleTrigger
+      className="flex items-center gap-1.5 text-muted-foreground hover:text-foreground transition-colors max-w-full min-w-0"
+      title={typeof label === 'string' ? label : undefined}
+    >
+      <span
+        className="inline-flex shrink-0"
+        style={{ visibility: chevronActive ? 'visible' : 'hidden' }}
+      >
+        {isOpen ? (
+          <ChevronDown className="h-3.5 w-3.5" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5" />
+        )}
+      </span>
+      {statusIcon}
+      {icon}
+      {typeof label === 'string'
+        ? <span className="text-sm min-w-0 truncate">{label}</span>
+        : label}
+      {badge}
+      {headerExtra}
+    </CollapsibleTrigger>
+  )
+
   return (
     <Collapsible
       ref={rootRef}
@@ -188,28 +230,12 @@ export function CollapsibleBlock({
        * toward 0 as the title overflows. The chevron span, the tool `icon`, and
        * the `statusIcon` all carry it.
        */}
-      <CollapsibleTrigger
-        className="flex items-center gap-1.5 text-muted-foreground hover:text-foreground transition-colors max-w-full min-w-0"
-        title={typeof label === 'string' ? label : undefined}
-      >
-        <span
-          className="inline-flex shrink-0"
-          style={{ visibility: chevronActive ? 'visible' : 'hidden' }}
-        >
-          {isOpen ? (
-            <ChevronDown className="h-3.5 w-3.5" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5" />
-          )}
-        </span>
-        {statusIcon}
-        {icon}
-        {typeof label === 'string'
-          ? <span className="text-sm min-w-0 truncate">{label}</span>
-          : label}
-        {badge}
-        {headerExtra}
-      </CollapsibleTrigger>
+      {headerAction === undefined ? trigger : (
+        <div className="flex items-center gap-1.5 max-w-full min-w-0">
+          {trigger}
+          {headerAction}
+        </div>
+      )}
       <CollapsibleContent>
         {children}
       </CollapsibleContent>

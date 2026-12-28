@@ -828,6 +828,18 @@ func (f *FrontendAPI) PauseSession(sessionID string) error {
 	return f.app.Manager().PauseSession(sessionID)
 }
 
+// InterruptWait ends a wait the running task is parked in early (the
+// stop-wait button): the wait tools return a non-error interrupted result and
+// the task continues at its next step boundary. Returns whether a wait was
+// interrupted — false for idle/paused sessions and when nothing is parked
+// (clean no-op, never an error).
+func (f *FrontendAPI) InterruptWait(sessionID string) (bool, error) {
+	if f.appCell() == nil || f.app.Manager() == nil {
+		return false, errors.New("session manager not initialized")
+	}
+	return f.app.Manager().InterruptWait(sessionID)
+}
+
 // ResumeSession re-enters the execution loop for a paused (or still-active)
 // task, loading the persisted task state. The optional nudge is injected as a
 // trailing user message into the first resumed turn (one-shot); the optional

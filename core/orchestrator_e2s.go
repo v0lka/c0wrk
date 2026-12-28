@@ -437,6 +437,11 @@ func (o *Orchestrator) runE2SWithState(
 	ctx = agent.WithFactStore(ctx, conductor.NewFactStore(bb))
 	ctx = agent.WithAttachmentStore(ctx, conductor.NewAttachmentStore(bb))
 	ctx = sdktools.WithTaskContext(ctx, message)
+	// The E2S loop bypasses RunConductor, so the request's wait interrupter
+	// (ADR-136) is injected here: loop.Run threads the context through every
+	// action dispatch and the wait tools register with it, so
+	// InterruptParkedWait ends an E2S park early. nil = legacy behavior.
+	ctx = tools.WithWaitInterrupter(ctx, deps.waitInterrupter)
 
 	// Effective E2S settings, resolved once for this run (the runtime
 	// override wins over the build-time snapshot): the catalog narrowing

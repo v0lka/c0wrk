@@ -79,6 +79,15 @@ export interface CardConfig {
    * code block in the tool's own dialect (see shared/shellCommand.ts).
    */
   shellDialect?: ShellDialect
+  /**
+   * True when the tool parks in a long wait the user can cut short from the
+   * card header while it runs — ToolCard renders the "Interrupt wait" action
+   * (main-flow cards only, never cached/batched emission variants). Set ONLY
+   * on the wait-family configs (wait / wait_for_one / wait_for_all); every
+   * other card stays non-interruptible because ToolCard gates the button on
+   * this flag (fail-closed: an undeclared config can never show it).
+   */
+  interruptible?: boolean
 }
 
 const EXEC_CONFIG: CardConfig = {
@@ -210,18 +219,23 @@ const WAIT_CONFIG: CardConfig = {
   icon: Clock, verb: 'Waiting',
   extractTitle: TOOL_TITLE_EXTRACTORS.wait,
   Body: GenericBody,
+  // The user can cut the wait short from the header while it runs
+  // (ToolCard's "Interrupt wait" action → interruptWait RPC).
+  interruptible: true,
 }
 
 const WAIT_FOR_ONE_CONFIG: CardConfig = {
   icon: Hourglass, verb: 'Waiting for',
   extractTitle: TOOL_TITLE_EXTRACTORS.wait_for_one,
   Body: GenericBody,
+  interruptible: true,
 }
 
 const WAIT_FOR_ALL_CONFIG: CardConfig = {
   icon: Hourglass, verb: 'Waiting for',
   extractTitle: TOOL_TITLE_EXTRACTORS.wait_for_all,
   Body: GenericBody,
+  interruptible: true,
 }
 
 // --- Orchestration primitives ---
