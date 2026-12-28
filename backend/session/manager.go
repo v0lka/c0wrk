@@ -24,6 +24,7 @@ import (
 	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/markitdown"
 	"github.com/v0lka/c0wrk/core/toolmanager"
+	"github.com/v0lka/c0wrk/internal/fsutil"
 	"github.com/v0lka/fl1nt/appendcodec"
 	"github.com/v0lka/fl1nt/ignore"
 	"github.com/v0lka/fl1nt/llm"
@@ -1686,11 +1687,13 @@ func (m *Manager) teardownSession(id string, purge sessionDiskPurge) error {
 	// workspace; regular projects share a project-scoped workspace removed
 	// only with the project. Archival keeps the workspace and removes the
 	// artifact entries around it (config.RemoveSessionArtifactsExceptWorkspace,
-	// ADR-169 D6).
+	// ADR-169 D6). Both legs remove through fsutil.RemoveAll so a temp tree
+	// left in the Go module cache's read-only shape (0555/0444) does not
+	// survive as a "permission denied" residue.
 	sessionDir := config.SessionDir(m.agentDir, session.ProjectID, id)
 	switch purge {
 	case purgeSessionDir:
-		if err := os.RemoveAll(sessionDir); err != nil {
+		if err := fsutil.RemoveAll(sessionDir); err != nil {
 			m.log().Warn("failed to remove session directory", "session_id", id, "dir", sessionDir, "error", err)
 		}
 	case purgeSessionArtifacts:

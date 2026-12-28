@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/internal/fsutil"
 	"github.com/v0lka/fl1nt/pathutil"
 )
 
@@ -611,6 +612,12 @@ var ErrNotDirectory = errors.New("not a directory")
 // SessionDir. A missing SessionDir is a settled no-op. Containment is
 // structural: only direct children of the SessionDir are considered, and the
 // workspace is matched by its exact segment name.
+//
+// Each entry is removed through fsutil.RemoveAll: a temp directory a tool
+// run left in the Go module cache's shape (directories 0555, files 0444)
+// must not turn the purge into a "permission denied" Warn and a permanently
+// retrying residue — the primitive restores the directory write bits and
+// retries (specs/domains/session-lifecycle.md § Session Archival).
 func RemoveSessionArtifactsExceptWorkspace(agentDir, projectID, sessionID string) error {
 	sessionDir := SessionDir(agentDir, projectID, sessionID)
 	// The not-a-directory probe runs BEFORE ReadDir: on Windows, ReadDir on
@@ -634,7 +641,7 @@ func RemoveSessionArtifactsExceptWorkspace(agentDir, projectID, sessionID string
 		if entry.Name() == NoProjectWorkspaceSegment {
 			continue // the surviving CHAT workspace (ADR-169 D6)
 		}
-		if rmErr := os.RemoveAll(filepath.Join(sessionDir, entry.Name())); rmErr != nil && firstErr == nil {
+		if rmErr := fsutil.RemoveAll(filepath.Join(sessionDir, entry.Name())); rmErr != nil && firstErr == nil {
 			firstErr = fmt.Errorf("remove session artifact %s: %w", entry.Name(), rmErr)
 		}
 	}
