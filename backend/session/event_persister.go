@@ -232,6 +232,7 @@ func (p *EventPersister) Persist(evt Event) {
 		"work_unit_settled",
 		"e2s_state",
 		"answer_presentation",
+		"prompt_suggestions",
 		"mcp_input":
 		// Transient — each event's durable source is named in its
 		// specs/contracts/event-catalog.md row; persisting would add one dead
