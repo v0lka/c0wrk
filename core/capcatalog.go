@@ -49,12 +49,12 @@ type DirWatcherFactory func(root string, onChange func(changedPaths []string), l
 const defaultWatchRetryBackoff = 10 * time.Second
 
 // CapabilityCatalog caches a read-only SkillManager / AgentManager per
-// ordered directory SET, shared by every session, and rescans a set only
-// after a directory's watcher reported a change in it. Each existing
+// ordered directory SET, shared by every session. Watcher events, probes
+// and explicit invalidations trigger lazy rescans. Each existing
 // directory gets one watcher for the life of the process; a directory that
 // does not exist yet is probed on every lookup and watched from the first one
 // that finds it. Returned managers are shared: callers must never Scan() them.
-// See specs/decisions/168-capability-catalog.md.
+// See specs/domains/capabilities.md and specs/decisions/168-capability-catalog.md.
 type CapabilityCatalog struct {
 	logger *slog.Logger
 	watch  DirWatcherFactory
@@ -92,8 +92,9 @@ type catalogDir struct {
 	gen           uint64
 	kinds         CapabilityKind
 	watcher       DirWatcher
-	existed       bool      // the directory existed at the last probe
-	watchFailedAt time.Time // last failed watcher attempt; zero after success
+	existed       bool                   // the directory existed at the last probe
+	watchFailedAt time.Time              // last failed watcher attempt; zero after success
+	unwatched     map[string]os.FileInfo // definition path to last stat (nil if absent)
 }
 
 // NewCapabilityCatalog creates an empty catalog; nothing is watched or
@@ -147,7 +148,6 @@ func (c *CapabilityCatalog) SkillManager(dirs []string) *skills.SkillManager {
 		return mgr
 	}
 	gens, caching := c.begin(dirs, CapabilitySkills)
-	c.refreshSubDirWatches(dirs)
 	mgr := skills.NewSkillManager(dirs, c.log())
 	if err := mgr.Scan(); err != nil {
 		c.log().Warn("capability catalog skill scan failed", "error", err, "dirs", dirs)
@@ -177,7 +177,6 @@ func (c *CapabilityCatalog) AgentManager(dirs []string) *agents.AgentManager {
 		return mgr
 	}
 	gens, caching := c.begin(dirs, CapabilityAgents)
-	c.refreshSubDirWatches(dirs)
 	mgr := agents.NewAgentManager(dirs, c.log())
 	if err := mgr.Scan(); err != nil {
 		c.log().Warn("capability catalog agent scan failed", "error", err, "dirs", dirs)
@@ -416,12 +415,17 @@ func (c *CapabilityCatalog) begin(dirs []string, kind CapabilityKind) (map[strin
 	if c.closed {
 		return nil, false
 	}
-	for _, dir := range dirs {
-		c.touchDirLocked(dir, kind)
-	}
 	gens := make(map[string]uint64, len(dirs))
 	for _, dir := range dirs {
-		gens[dir] = c.dirs[dir].gen
+		c.touchDirLocked(dir, kind)
+		d := c.dirs[dir]
+		if d.watcher != nil {
+			// A cold scan for another project may share a cached root.
+			c.probeDefinitionsLocked(d, dir)
+			c.watchRootLocked(d, dir)
+			c.registerSubDirsLocked(d, dir)
+		}
+		gens[dir] = d.gen
 	}
 	return gens, true
 }
@@ -451,7 +455,7 @@ func (c *CapabilityCatalog) cachedSkillSet(key string) *skills.SkillManager {
 	if e == nil {
 		return nil
 	}
-	c.reprobeMissingLocked(e.gens, CapabilitySkills)
+	c.reprobeLocked(e.gens, CapabilitySkills)
 	if c.gensCurrent(e.gens) {
 		return e.mgr
 	}
@@ -465,25 +469,43 @@ func (c *CapabilityCatalog) cachedAgentSet(key string) *agents.AgentManager {
 	if e == nil {
 		return nil
 	}
-	c.reprobeMissingLocked(e.gens, CapabilityAgents)
+	c.reprobeLocked(e.gens, CapabilityAgents)
 	if c.gensCurrent(e.gens) {
 		return e.mgr
 	}
 	return nil
 }
 
-// reprobeMissingLocked re-runs the directory probe for every directory of a
-// cached set that needs one: a directory that did not exist when it was last
-// probed (it may have appeared since) and any directory without a watcher
-// (its own watcher is the only other change source, so the read path probes
-// it — a retry of a failed watcher creation rides the same probe, bounded by
-// the watch backoff inside touchDirLocked). An appearance or a disappearance
-// bumps the generation and the entry fails gensCurrent. Caller holds c.mu.
-func (c *CapabilityCatalog) reprobeMissingLocked(gens map[string]uint64, kind CapabilityKind) {
+// reprobeLocked checks only roots and definitions without watch coverage.
+func (c *CapabilityCatalog) reprobeLocked(gens map[string]uint64, kind CapabilityKind) {
 	for dir := range gens {
-		if d := c.dirs[dir]; d != nil && d.needsReprobe() {
+		d := c.dirs[dir]
+		if d == nil {
+			continue
+		}
+		if d.needsReprobe() {
 			c.touchDirLocked(dir, kind)
 		}
+		c.probeDefinitionsLocked(d, dir)
+	}
+}
+
+// A rejected subdirectory watch leaves the root watcher live but blind to
+// edits inside that directory. Check metadata without loading any file bodies.
+func (c *CapabilityCatalog) probeDefinitionsLocked(d *catalogDir, dir string) {
+	for path, prev := range d.unwatched {
+		info, _ := os.Stat(path)
+		if prev == nil && info == nil {
+			continue
+		}
+		if prev != nil && info != nil && os.SameFile(prev, info) &&
+			prev.Size() == info.Size() && prev.Mode() == info.Mode() && prev.ModTime().Equal(info.ModTime()) {
+			continue
+		}
+		d.gen++
+		c.dropSetsLocked(dir)
+		d.unwatched = nil // the next scan establishes a new baseline
+		return
 	}
 }
 
@@ -547,6 +569,7 @@ func (c *CapabilityCatalog) touchDirLocked(dir string, kind CapabilityKind) {
 			d.watcher = nil
 		}
 		d.existed = false
+		d.unwatched = nil
 		return
 	}
 	// Book-keeping BEFORE the watcher attempt: an appearance must fail
@@ -601,30 +624,46 @@ func (c *CapabilityCatalog) registerSubDirsLocked(d *catalogDir, dir string) {
 	if err != nil {
 		return
 	}
+	previous := d.unwatched
+	d.unwatched = nil
 	for _, entry := range entries {
 		sub := filepath.Join(dir, entry.Name())
 		if !entry.IsDir() {
-			// Symlinked skill/agent directories are followed by discovery; watch them too.
+			if entry.Type()&os.ModeSymlink == 0 {
+				continue
+			}
 			if info, err := os.Stat(sub); err != nil || !info.IsDir() {
+				// A dangling link can become discoverable without a root event.
+				d.trackDefinitions(sub, previous)
 				continue
 			}
 		}
 		if err := d.watcher.WatchDir(sub); err != nil {
 			c.log().Debug("capability catalog: failed to watch subdirectory", "dir", sub, "error", err)
+			d.trackDefinitions(sub, previous)
 		}
 	}
 }
 
-// refreshSubDirWatches re-runs the root and subdirectory registration for
-// every watched directory of a set, outside the lock.
-func (c *CapabilityCatalog) refreshSubDirWatches(dirs []string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, dir := range dirs {
-		if d := c.dirs[dir]; d != nil && d.watcher != nil {
-			c.watchRootLocked(d, dir)
-			c.registerSubDirsLocked(d, dir)
+// Preserve known stamps across re-registration so an intervening edit
+// cannot silently become the baseline of a still-cached manager.
+func (d *catalogDir) trackDefinitions(sub string, previous map[string]os.FileInfo) {
+	if d.unwatched == nil {
+		d.unwatched = make(map[string]os.FileInfo)
+	}
+	track := func(name string) {
+		path := filepath.Join(sub, name)
+		info, known := previous[path]
+		if !known {
+			info, _ = os.Stat(path)
 		}
+		d.unwatched[path] = info
+	}
+	if d.kinds.Has(CapabilitySkills) {
+		track("SKILL.md")
+	}
+	if d.kinds.Has(CapabilityAgents) {
+		track("AGENT.md")
 	}
 }
 
@@ -644,6 +683,7 @@ func (c *CapabilityCatalog) dirChanged(dir string) {
 	}
 	d.gen++
 	c.dropSetsLocked(dir)
+	d.unwatched = nil
 	if d.watcher != nil {
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			_ = d.watcher.Close()
