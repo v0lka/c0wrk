@@ -683,8 +683,21 @@ func TestCapabilityCatalog_UnwatchedDefinitions(t *testing.T) {
 func TestCapabilityCatalog_LinkedInstructions(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(t.TempDir(), "review")
+	// Arm the link while the target exists, then remove the target. os.Symlink
+	// classifies the link by the target's state at creation: on Windows a link
+	// created against a missing target is a FILE link that can never be
+	// traversed as a directory, even after the target later appears (the
+	// documented os.Symlink contract). Creating the link against a live
+	// directory makes it a directory link on every platform; removing the
+	// target afterwards leaves it dangling exactly as the scenario requires.
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(target, filepath.Join(root, "review")); err != nil {
 		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
 	}
 	cat := newRootOnlyCatalog(t)
 	dirs := []string{root}
