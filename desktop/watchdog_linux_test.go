@@ -21,7 +21,7 @@ var watchdogAfter = wallWatchdogAfter
 // wallWatchdogAfter is the production watchdogAfter: a real timer, plus the
 // stop function the caller runs once the wait's own branch wins so no live
 // timer outlives a fast wait.
-func wallWatchdogAfter(d time.Duration) (<-chan time.Time, func()) {
+func wallWatchdogAfter(d time.Duration) (fires <-chan time.Time, stop func()) {
 	t := time.NewTimer(d)
 	return t.C, func() { t.Stop() }
 }

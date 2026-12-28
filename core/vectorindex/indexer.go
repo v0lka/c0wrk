@@ -1050,7 +1050,7 @@ type prepUnit struct {
 // worker that already logged its skip Warn (or is about to) has finished
 // before the pass reports its terminal error — the pass's diagnostic surface
 // is complete when indexPrepared returns.
-func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, root, skipLogLabel string, budget *readSkipBudget, wd *passWatchdog) (<-chan prepUnit, func()) {
+func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, root, skipLogLabel string, budget *readSkipBudget, wd *passWatchdog) (stream <-chan prepUnit, join func()) {
 	in := make(chan string)
 	out := make(chan prepUnit)
 

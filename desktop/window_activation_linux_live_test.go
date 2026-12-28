@@ -177,7 +177,7 @@ func awaitRootProperty(t *testing.T, property, want string) {
 	}()
 	found := make(chan struct{})
 	go func() {
-		defer stdout.Close()
+		defer func() { _ = stdout.Close() }()
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
 			if strings.Contains(scanner.Text(), want) {
