@@ -72,7 +72,7 @@ function RunError({ message }: { message: string }) {
  * session, its SessionDir and the OS error, with a Reveal button that opens
  * the directory in the file manager — the cause is resolved outside the
  * app — and the report raises the store's persisted `attention`: from then
- * on the startup pull no longer opens this modal, and the sidebar badge
+ * on the startup pull no longer opens this modal, and the status-bar badge
  * (`LegacyArchiveCleanupBadge`) re-opens it in the result view instead,
  * where "Try again" re-runs the cleanup (a clean run settles the attention)
  * and the checkbox dismisses it for good. The checkbox persists the "don't
@@ -140,7 +140,7 @@ export function LegacyArchiveCleanupDialog() {
                   <>
                     {' '}
                     {result.failed} {result.failed === 1 ? 'session' : 'sessions'} failed — this
-                    report stays available from the sidebar&apos;s warning badge: resolve the causes
+                    report stays available from the status bar&apos;s warning badge: resolve the causes
                     below and run the cleanup again, or tick &quot;Don&apos;t show again&quot;.
                   </>
                 )}

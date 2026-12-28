@@ -250,7 +250,7 @@ describe('LegacyArchiveCleanupDialog — running and result views', () => {
     // A failed run no longer re-opens the modal on the next launch: the
     // report names the badge as the way back, and the retry is right here.
     expect(text).toContain(
-      '3 sessions failed — this report stays available from the sidebar\'s warning badge',
+      '3 sessions failed — this report stays available from the status bar\'s warning badge',
     )
     expect(text).not.toContain('will be offered again on the next launch')
     expect(button('Close')).toBeDefined()
@@ -493,7 +493,7 @@ describe('LegacyArchiveCleanupDialog — per-session failure list', () => {
     expect(document.querySelectorAll('[data-testid="legacy-archive-cleanup-reveal"]')).toHaveLength(2)
     // The summary sentence names the badge and the retry as the way back
     // (a failed run no longer re-opens the modal by itself).
-    expect(bodyText()).toContain('2 sessions failed — this report stays available from the sidebar\'s warning badge')
+    expect(bodyText()).toContain('2 sessions failed — this report stays available from the status bar\'s warning badge')
     expect(bodyText()).toContain('Try again')
     // Nothing was refused before any click.
     expect(document.querySelector('[data-testid="legacy-archive-cleanup-reveal-error"]')).toBeNull()

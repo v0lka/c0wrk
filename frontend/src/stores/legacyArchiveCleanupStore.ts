@@ -16,7 +16,7 @@
 // nothing is ever deleted): the "don't show again" dismissal, and the
 // `attention` flag a run with `failed > 0` raises. From then on the startup
 // pull never opens the modal by itself — the same report on every launch is
-// noise, not information — and the sidebar badge
+// noise, not information — and the status-bar badge
 // (LegacyArchiveCleanupBadge) holds that run's report and re-opens it in
 // the result view instead (`openResult`), where the user retries or
 // dismisses. A clean run (failed = 0) or a dismissal lowers the flag.
@@ -41,7 +41,7 @@ interface LegacyArchiveCleanupState {
   /** The persisted "don't show again" dismissal (the modal's checkbox). */
   dismissed: boolean
   /** Persisted: the last run ended with `failed > 0`. While it stands the
-   *  startup pull never opens the modal — the sidebar badge owns the
+   *  startup pull never opens the modal — the status-bar badge owns the
    *  re-entry — and `result` keeps that run's report as the badge's
    *  content. Lowered by a clean run or by a dismissal. */
   attention: boolean
@@ -71,7 +71,7 @@ interface LegacyArchiveCleanupActions {
    *  run's "Try again" — the only way to settle the attention besides a
    *  dismissal); the buttons are disabled while the RPC is in flight. */
   confirmCleanup: () => Promise<void>
-  /** Re-open the last failed run's report from the sidebar badge: the
+  /** Re-open the last failed run's report from the status-bar badge: the
    *  modal returns in its result view — the failure list, the checkbox and
    *  the retry — so the causes can be resolved and the cleanup run again,
    *  or the report dismissed, without the startup pull ever nagging. A

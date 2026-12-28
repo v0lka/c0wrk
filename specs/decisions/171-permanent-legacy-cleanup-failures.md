@@ -5,7 +5,7 @@
 Accepted — amends [ADR-170](./170-legacy-archive-cleanup-opt-in.md)
 decision 4 ("retry stays honest"): the unconditional next-launch re-offer
 holds only until a run ends with `failed > 0`; from then on a persisted
-frontend `attention` flag stops the startup re-offer and the sidebar-header
+frontend `attention` flag stops the startup re-offer and the status-bar
 badge re-opens the failed run's report instead, while the read-only residue
 that turned cleanup failures permanent is removed at the cause through
 `internal/fsutil.RemoveAll`. ADR-170's other decisions stand.
@@ -70,7 +70,7 @@ happen must stay visible and reachable without the modal re-offering itself
    wire-supplied path, and the slow path runs only after the plain removal
    has already failed — a writable tree pays one walk and nothing else.
 2. **A failed run is visible outside the modal — the persisted `attention`
-   flag and the sidebar badge.** When a run ends with `failed > 0`,
+   flag and the status-bar badge.** When a run ends with `failed > 0`,
    `legacyArchiveCleanupStore` raises its persisted `attention` flag with
    that run's report persisted alongside as its content (the storage key
    `c0wrk-legacy-archive-cleanup-dismissed` is kept so an existing

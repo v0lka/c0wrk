@@ -2,7 +2,7 @@
 // modal's state machine — the status pull opens only for a fresh,
 // dismissal-free state with no failed run pending, the run RPC drives
 // open → running → done | error with an in-place retry, a failed run raises
-// the persisted `attention` (the sidebar badge owns the re-entry from then
+// the persisted `attention` (the status-bar badge owns the re-entry from then
 // on; a clean run or a dismissal lowers it), and the persisted slice is
 // exactly {dismissed, attention, result} under the persisted-store
 // convention key — validated again on rehydration.
