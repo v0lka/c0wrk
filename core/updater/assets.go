@@ -21,15 +21,16 @@ var ErrNoAssetForPlatform = errors.New("no asset for platform")
 type platformSpec struct {
 	goos     string // GOOS value, e.g. "darwin"
 	goarch   string // GOARCH value, e.g. "arm64"
-	flavor   Flavor // packaging flavor; FlavorCPU everywhere, plus FlavorCUDA13/FlavorOpenVINO on linux/amd64
+	flavor   Flavor // packaging flavor; FlavorCPU everywhere, plus FlavorCUDA13/FlavorOpenVINO on linux/amd64 and FlavorDirectML on windows/amd64
 	basename string // canonical asset filename, e.g. "c0wrk-desktop-macos-arm64.zip"
 	token    string // suffix token used to match an asset regardless of version, e.g. "macos-arm64"
 }
 
 // supportedPlatforms mirrors the build matrix in .github/workflows/release.yml
 // (ADR-046/ADR-089): linux/amd64 is listed three times — the default CPU
-// flavor plus the opt-in cuda13 and openvino flavors, whose archive names
-// append the flavor infix after the arch token. The code-checked matrix test
+// flavor plus the opt-in cuda13 and openvino flavors — and windows/amd64
+// twice (CPU plus the opt-in directml flavor), whose archive names append
+// the flavor infix after the arch token. The code-checked matrix test
 // (core/updater/matrix_sync_test.go) is the drift guard.
 var supportedPlatforms = []platformSpec{
 	{goos: "darwin", goarch: "arm64", flavor: FlavorCPU, basename: "c0wrk-desktop-macos-arm64.zip", token: "macos-arm64"},
@@ -38,6 +39,7 @@ var supportedPlatforms = []platformSpec{
 	{goos: "linux", goarch: "amd64", flavor: FlavorOpenVINO, basename: "c0wrk-desktop-linux-amd64-openvino.tar.gz", token: "linux-amd64-openvino"},
 	{goos: "linux", goarch: "arm64", flavor: FlavorCPU, basename: "c0wrk-desktop-linux-arm64.tar.gz", token: "linux-arm64"},
 	{goos: "windows", goarch: "amd64", flavor: FlavorCPU, basename: "c0wrk-desktop-windows-amd64.zip", token: "windows-amd64"},
+	{goos: "windows", goarch: "amd64", flavor: FlavorDirectML, basename: "c0wrk-desktop-windows-amd64-directml.zip", token: "windows-amd64-directml"},
 }
 
 // AssetNameFor returns the canonical release asset filename for the given

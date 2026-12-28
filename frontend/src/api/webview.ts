@@ -1,5 +1,8 @@
-// Webview GPU-policy API (issue #34) — Linux-only webview hardware-acceleration
+// Webview GPU-policy API (issue #34) — the webview hardware-acceleration
 // setting, persisted in webview_state.json and consumed at webview creation.
+// The regulator exists on Linux (WebKitGTK policy option) and Windows (the
+// WebView2 GPU switch); macOS carries none, which the RPC reports through
+// `available`.
 
 import { getApp } from './runtime'
 
@@ -17,7 +20,12 @@ export interface WebviewGpuPolicyInfo {
   running_source: string
   fallback: WebviewGpuFallbackInfo | null
   restart_required: boolean
+  /** @deprecated Transitional predecessor of `available` (Linux-only regulator era). */
   linux_only: boolean
+  /** True on any host carrying the webview GPU regulator (Linux or Windows). */
+  available: boolean
+  /** True when the regulator is binary (Windows: auto|never); false on Linux. */
+  binary_only: boolean
 }
 
 const WEBVIEW_GPU_SETTINGS: readonly WebviewGpuPolicySetting[] = ['auto', 'always', 'on-demand', 'never']
@@ -29,6 +37,7 @@ function isWebviewGpuPolicyInfo(value: unknown): value is WebviewGpuPolicyInfo {
   if (!WEBVIEW_GPU_SETTINGS.includes(v.setting as WebviewGpuPolicySetting)) return false
   if (typeof v.running !== 'string' || typeof v.running_source !== 'string') return false
   if (typeof v.restart_required !== 'boolean' || typeof v.linux_only !== 'boolean') return false
+  if (typeof v.available !== 'boolean' || typeof v.binary_only !== 'boolean') return false
   if (v.fallback === null || v.fallback === undefined) return true
   if (typeof v.fallback !== 'object') return false
   const fb = v.fallback as Record<string, unknown>

@@ -47,3 +47,28 @@ func TestApplicationMenuQuitWiresAppMenuQuit(t *testing.T) {
 		t.Errorf("menu Quit fired quitFn %d times, want 1", quitCalls)
 	}
 }
+
+// TestApplicationMenuMirrorsWailsDefaultShape pins the darwin composition:
+// the app submenu first, then the EditMenu/WindowMenu roles, which Wails
+// expands natively on darwin. The roles are composed here and nowhere else
+// — the non-darwin menu is the app submenu alone (appmenu_test.go).
+func TestApplicationMenuMirrorsWailsDefaultShape(t *testing.T) {
+	app, _, _ := newAppMenuTestApp(t)
+	m := ApplicationMenu(app)
+	if len(m.Items) != 3 {
+		t.Fatalf("application menu has %d top-level items, want 3", len(m.Items))
+	}
+	if m.Items[0].Label != appMenuName || m.Items[0].SubMenu == nil {
+		t.Errorf("item 0: label %q, submenu present = %v, want the c0wrk app submenu", m.Items[0].Label, m.Items[0].SubMenu != nil)
+	}
+	// Items 1 and 2 are Wails ROLE menu items: EditMenu()/WindowMenu()
+	// return &MenuItem{Role: ...} with an empty label and no SubMenu —
+	// the darwin side expands the roles natively (Role.h). Assert the
+	// roles, not label/submenu.
+	if m.Items[1].Role != menu.EditMenuRole {
+		t.Errorf("item 1: role %v, want EditMenuRole", m.Items[1].Role)
+	}
+	if m.Items[2].Role != menu.WindowMenuRole {
+		t.Errorf("item 2: role %v, want WindowMenuRole", m.Items[2].Role)
+	}
+}

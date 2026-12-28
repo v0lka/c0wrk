@@ -209,7 +209,9 @@ main.go:
        OnShutdown: app.Shutdown,
        Menu: desktop.ApplicationMenu(app),  // darwin: custom app menu (appmenu_darwin.go) —
        // "About c0wrk" emits app:open_settings and the frontend opens Settings on its
-       // About tab; nil on other platforms → Wails' default menu
+       // About tab; Linux/Windows build the same frame minus the AppKit-only
+       // items gated by desktop.menu_bar (Windows on, Linux off by default) —
+       // nil there means NO menu bar (Wails builds no default outside darwin)
        Mac: &mac.Options{},  // darwin: non-nil is load-bearing — a nil Mac greys
        ...})                 // out the green zoom/fullscreen button (wails#5519)
   ↓

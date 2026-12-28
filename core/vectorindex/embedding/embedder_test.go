@@ -407,7 +407,7 @@ func TestBuildSessionOptions_UnknownProvider(t *testing.T) {
 	// working GPU setup. "auto" is likewise refused here: it is a NewEmbedder
 	// directive, not a constructible provider. Rejection happens before any
 	// ONNX call, so this test needs no shared library.
-	for _, provider := range []string{"CUDA", "gpu", "cuda11", "coreml", ExecutionProviderAuto} {
+	for _, provider := range []string{"CUDA", "gpu", "cuda11", ExecutionProviderAuto} {
 		opts, err := buildSessionOptions(provider, "", 0, 0, false)
 		if err == nil {
 			t.Errorf("buildSessionOptions(%q, \"\", 0, 0) error = nil, want non-nil", provider)
@@ -452,7 +452,7 @@ func (p *providerLogs) contains(substr string) bool {
 // loud-rejection requirement: a typo must produce an error, never a silent
 // CPU degradation.
 func TestNormalizeExecutionProvider(t *testing.T) {
-	for _, provider := range []string{"", ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto} {
+	for _, provider := range []string{"", ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderDirectML, ExecutionProviderAuto} {
 		got, err := normalizeExecutionProvider(provider)
 		if err != nil {
 			t.Errorf("normalizeExecutionProvider(%q) error = %v, want nil", provider, err)
@@ -466,7 +466,7 @@ func TestNormalizeExecutionProvider(t *testing.T) {
 			t.Errorf("normalizeExecutionProvider(%q) = %q, want %q", provider, got, want)
 		}
 	}
-	for _, provider := range []string{"CUDA", "gpu", "cuda11", "coreml", "OpenVINO", "Auto"} {
+	for _, provider := range []string{"CUDA", "gpu", "cuda11", "OpenVINO", "Auto"} {
 		if _, err := normalizeExecutionProvider(provider); err == nil {
 			t.Errorf("normalizeExecutionProvider(%q) error = nil, want non-nil", provider)
 		}
@@ -505,7 +505,7 @@ func TestNewEmbedder_UnknownExecutionProvider(t *testing.T) {
 // touched.
 func TestNewEmbedder_NegativeDeviceID(t *testing.T) {
 	destroys := onnxEnvDestroys.Load()
-	for _, provider := range []string{ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto} {
+	for _, provider := range []string{ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderAuto} {
 		_, err := NewEmbedder(EmbedderConfig{
 			ModelPath:         "m.onnx",
 			TokenizerPath:     "t.json",
@@ -567,7 +567,7 @@ func TestNewEmbedder_FailurePaths_NeverDestroyEnv(t *testing.T) {
 	// Negative DeviceID (validation): rejected for every provider before
 	// ONNX is touched, unlike an out-of-range positive ordinal, which stays a
 	// runtime provider rejection.
-	for _, provider := range []string{ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto} {
+	for _, provider := range []string{ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderAuto} {
 		if _, err := NewEmbedder(EmbedderConfig{
 			ModelPath: "m.onnx", TokenizerPath: "t.json", LibraryPath: "lib.so",
 			ExecutionProvider: provider,
@@ -622,8 +622,10 @@ func TestNewEmbedder_FailurePaths_NeverDestroyEnv(t *testing.T) {
 // Which library the process loaded is decided once by TestMain, so this test
 // is driven by probing the loaded environment: it runs (rather than skips)
 // exactly when the initialized library is a CPU-only build AND the OpenVINO
-// plugin is absent — with the plugin present the ladder legitimately lands on
-// openvino instead of degrading to the CPU.
+// plugin is absent AND the library lacks the CoreML EP — with the plugin
+// present the ladder legitimately lands on
+// openvino instead of degrading to the CPU, and with the CoreML EP present
+// (every stock darwin build) the darwin ladder's CoreML rung wins instead.
 func TestNewEmbedder_ExecutionProviderAuto_CPUOnlyBuild(t *testing.T) {
 	libPath := testLibraryPath(t)
 	tokPath := testTokenizerPath(t)
@@ -633,6 +635,9 @@ func TestNewEmbedder_ExecutionProviderAuto_CPUOnlyBuild(t *testing.T) {
 	}
 	if openVINOPluginAvailable(t) {
 		t.Skip("OpenVINO plugin is installed; auto resolves to openvino instead of degrading to the CPU")
+	}
+	if librarySupportsCoreML(t) {
+		t.Skip("ONNX Runtime library carries the CoreML EP (every stock darwin build); the darwin ladder's CoreML rung wins instead of degrading to the CPU")
 	}
 
 	logs := newProviderLogs()
@@ -837,6 +842,9 @@ func TestNewEmbedder_ExecutionProviderAuto_NamesOpenVINOReason(t *testing.T) {
 	if openVINOPluginAvailable(t) {
 		t.Skip("OpenVINO plugin is installed; the OpenVINO rung would win the ladder")
 	}
+	if librarySupportsCoreML(t) {
+		t.Skip("ONNX Runtime library carries the CoreML EP (every stock darwin build); the darwin ladder's CoreML rung wins instead of degrading to the CPU")
+	}
 
 	logs := newProviderLogs()
 	destroys := onnxEnvDestroys.Load()
@@ -913,9 +921,11 @@ func xpuComputeMaxUtilization(xpuSMI string, samples int) float64 {
 
 // TestLadderIndex pins the rung lookup the session-stage ladder walk starts
 // from: hardware providers map to their ladder position, the CPU fallback is
-// not a rung.
+// not a rung. The lookup is per-ladder — a darwin rung list contains CoreML
+// only, so CUDA is not a rung there.
 func TestLadderIndex(t *testing.T) {
 	t.Parallel()
+	linuxLadder := providerLadder("linux")
 	for _, tc := range []struct {
 		provider string
 		want     int
@@ -925,8 +935,41 @@ func TestLadderIndex(t *testing.T) {
 		{ExecutionProviderCPU, -1},
 		{ExecutionProviderAuto, -1},
 	} {
-		if got := ladderIndex(tc.provider); got != tc.want {
-			t.Errorf("ladderIndex(%q) = %d, want %d", tc.provider, got, tc.want)
+		if got := ladderIndex(linuxLadder, tc.provider); got != tc.want {
+			t.Errorf("ladderIndex(linux, %q) = %d, want %d", tc.provider, got, tc.want)
+		}
+	}
+	darwinLadder := providerLadder("darwin")
+	if got := ladderIndex(darwinLadder, ExecutionProviderCoreML); got != 0 {
+		t.Errorf("ladderIndex(darwin, %q) = %d, want 0", ExecutionProviderCoreML, got)
+	}
+	if got := ladderIndex(darwinLadder, ExecutionProviderCUDA); got != -1 {
+		t.Errorf("ladderIndex(darwin, %q) = %d, want -1 (CUDA is not a darwin rung)", ExecutionProviderCUDA, got)
+	}
+}
+
+// TestProviderLadder pins the per-OS auto ladder: darwin carries CoreML only,
+// windows carries DirectML only (any DX12 adapter — no per-vendor driver
+// stack), linux keeps the CUDA → OpenVINO order (the measured ~20x winner
+// first, ADR-045), and every other platform carries no rungs — there the CPU
+// fallback is the entire auto contract, announced loudly with a platform
+// reason.
+func TestProviderLadder(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		goos string
+		want []string
+	}{
+		{"darwin", []string{ExecutionProviderCoreML}},
+		{"windows", []string{ExecutionProviderDirectML}},
+		{"linux", []string{ExecutionProviderCUDA, ExecutionProviderOpenVINO}},
+		{"js", nil},
+		{"plan9", nil},
+	}
+	for _, tc := range tests {
+		got := providerLadder(tc.goos)
+		if !equalStrings(got, tc.want) {
+			t.Errorf("providerLadder(%q) = %v, want %v", tc.goos, got, tc.want)
 		}
 	}
 }
@@ -941,6 +984,9 @@ func TestLadderIndex(t *testing.T) {
 // fallback happens only after the last rung.
 func TestAdvanceAutoLadderSession(t *testing.T) {
 	t.Parallel()
+	// The subtests exercise the linux rung list (CUDA → OpenVINO) over fake
+	// callbacks; providerLadder("linux") is the canonical rung order.
+	linuxLadder := providerLadder("linux")
 	// fakeRungs builds ladder callbacks where optsFails[rung] makes
 	// buildSessionOptions fail for that rung and sessFails[rung] makes
 	// session creation fail for it; the returned slices record what the walk
@@ -976,7 +1022,7 @@ func TestAdvanceAutoLadderSession(t *testing.T) {
 		t.Parallel()
 		buildOpts, install, createSess, installed, reasons := fakeRungs(
 			nil, map[string]bool{ExecutionProviderCUDA: true})
-		sess, ok, _ := advanceAutoLadderSession(0, buildOpts, install, createSess,
+		sess, ok, _ := advanceAutoLadderSession(0, linuxLadder, buildOpts, install, createSess,
 			func(string, string, string) {}, reasons)
 		if !ok {
 			t.Fatalf("advanceAutoLadderSession() ok = false, want true (OpenVINO rung succeeds)")
@@ -996,7 +1042,7 @@ func TestAdvanceAutoLadderSession(t *testing.T) {
 		t.Parallel()
 		buildOpts, install, createSess, installed, reasons := fakeRungs(
 			map[string]bool{ExecutionProviderCUDA: true, ExecutionProviderOpenVINO: true}, nil)
-		sess, ok, lastErr := advanceAutoLadderSession(0, buildOpts, install, createSess,
+		sess, ok, lastErr := advanceAutoLadderSession(0, linuxLadder, buildOpts, install, createSess,
 			func(string, string, string) {}, reasons)
 		if ok || sess != nil {
 			t.Fatalf("advanceAutoLadderSession() = (%v, %v), want no session and ok=false", sess, ok)
@@ -1016,7 +1062,7 @@ func TestAdvanceAutoLadderSession(t *testing.T) {
 		t.Parallel()
 		buildOpts, install, createSess, installed, reasons := fakeRungs(nil,
 			map[string]bool{ExecutionProviderCUDA: true, ExecutionProviderOpenVINO: true})
-		_, ok, lastErr := advanceAutoLadderSession(0, buildOpts, install, createSess,
+		_, ok, lastErr := advanceAutoLadderSession(0, linuxLadder, buildOpts, install, createSess,
 			func(string, string, string) {}, reasons)
 		if ok {
 			t.Fatal("advanceAutoLadderSession() ok = true, want false (both sessions failed)")
@@ -1039,7 +1085,7 @@ func TestAdvanceAutoLadderSession(t *testing.T) {
 		t.Parallel()
 		buildOpts, install, createSess, installed, reasons := fakeRungs(
 			map[string]bool{ExecutionProviderOpenVINO: true}, nil)
-		_, ok, lastErr := advanceAutoLadderSession(1, buildOpts, install, createSess,
+		_, ok, lastErr := advanceAutoLadderSession(1, linuxLadder, buildOpts, install, createSess,
 			func(string, string, string) {}, reasons)
 		if ok || lastErr != nil {
 			t.Fatalf("advanceAutoLadderSession(from=1) = (%v, %v), want no successful rung", lastErr, ok)
@@ -1057,7 +1103,7 @@ func TestAdvanceAutoLadderSession(t *testing.T) {
 	t.Run("beyond the last rung", func(t *testing.T) {
 		t.Parallel()
 		buildOpts, install, createSess, installed, reasons := fakeRungs(nil, nil)
-		_, ok, lastErr := advanceAutoLadderSession(len(autoAttemptLadder), buildOpts, install, createSess,
+		_, ok, lastErr := advanceAutoLadderSession(len(linuxLadder), linuxLadder, buildOpts, install, createSess,
 			func(string, string, string) {}, reasons)
 		if ok || lastErr != nil {
 			t.Fatalf("advanceAutoLadderSession(from=len) = (%v, %v), want nothing attempted", lastErr, ok)

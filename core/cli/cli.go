@@ -27,6 +27,12 @@ const (
 	// ActionSelfUpdate runs the staging self-updater — hidden re-exec
 	// plumbing, never listed in help.
 	ActionSelfUpdate
+	// ActionDumpDiagnostics asks the live instance to write one diagnostics
+	// bundle now: on Windows the request rides the named event the running
+	// app listens on (desktop/diagnostics_signal_windows.go); on macOS/Linux
+	// there is no instance-targeted channel, and the dispatch answers with
+	// the SIGUSR1 recipe (specs/domains/diagnostics.md).
+	ActionDumpDiagnostics
 )
 
 // SelfUpdateRequest carries the companion values of a --self-update
@@ -77,6 +83,8 @@ func Parse(args []string) (Request, error) {
 			accept(ActionVersion)
 		case "--self-update":
 			accept(ActionSelfUpdate)
+		case "--dump-diagnostics":
+			accept(ActionDumpDiagnostics)
 		case "--pid":
 			if companion == "" {
 				companion = "--pid"
@@ -173,8 +181,9 @@ func parseInt(s string) (int, error) {
 const helpText = `Usage: c0wrk [flags]
 
 Flags:
-  -h, --help      Print this help and exit
-  -v, --version   Print version and exit
+  -h, --help            Print this help and exit
+  -v, --version         Print version and exit
+  --dump-diagnostics    Ask the running instance to write a diagnostics bundle
 `
 
 // PrintHelp writes the usage text to w.

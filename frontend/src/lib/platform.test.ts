@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { isLinuxHost, isMacHost } from './platform'
+import { isLinuxHost, isMacHost, isWindowsHost } from './platform'
 
 // navigator.platform/userAgent are getter-backed in jsdom; defineProperty
 // shadows them deterministically per test (the project convention, cf. the
@@ -136,6 +136,67 @@ describe('isMacHost', () => {
     vi.stubGlobal('navigator', undefined)
     try {
       expect(isMacHost()).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('isWindowsHost', () => {
+  it('matches Win32 via navigator.platform', () => {
+    let result = false
+    withNavigator('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', () => {
+      result = isWindowsHost()
+    })
+    expect(result).toBe(true)
+  })
+
+  it('matches Win64 via navigator.platform', () => {
+    let result = false
+    withNavigator('Win64', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', () => {
+      result = isWindowsHost()
+    })
+    expect(result).toBe(true)
+  })
+
+  it('falls back to the Windows userAgent when platform is empty', () => {
+    let result = false
+    withNavigator('', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', () => {
+      result = isWindowsHost()
+    })
+    expect(result).toBe(true)
+  })
+
+  it('rejects a Darwin userAgent — the match must stay above a bare "Win" substring', () => {
+    // "darwin" contains "win" case-insensitively: a /Win/i matcher would
+    // misreport a Darwin-reporting engine as a Windows host.
+    let result = true
+    withNavigator('', 'Mozilla/5.0 (Darwin; Intel Mac OS X) AppleWebKit/605.1.15', () => {
+      result = isWindowsHost()
+    })
+    expect(result).toBe(false)
+  })
+
+  it('rejects Linux x86_64', () => {
+    let result = true
+    withNavigator('Linux x86_64', 'Mozilla/5.0 (X11; Linux x86_64)', () => {
+      result = isWindowsHost()
+    })
+    expect(result).toBe(false)
+  })
+
+  it('rejects MacIntel', () => {
+    let result = true
+    withNavigator('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', () => {
+      result = isWindowsHost()
+    })
+    expect(result).toBe(false)
+  })
+
+  it('fails closed without a navigator', () => {
+    vi.stubGlobal('navigator', undefined)
+    try {
+      expect(isWindowsHost()).toBe(false)
     } finally {
       vi.unstubAllGlobals()
     }

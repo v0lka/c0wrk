@@ -16,8 +16,9 @@ import { diagnosticsHintText } from './diagnosticsHint'
  * servers, the skill/agent catalog, the per-root vector registry — into a
  * 0600 file under ~/.c0wrk/diagnostics/, and the block shows where it
  * landed so the user can attach it to a bug report. Nothing is collected
- * automatically; SIGUSR1 writes the same bundle for a UI that cannot
- * answer (specs/domains/diagnostics.md).
+ * automatically; SIGUSR1 (darwin/linux) and the --dump-diagnostics CLI flag
+ * (Windows) write the same bundle for a UI that cannot answer
+ * (specs/domains/diagnostics.md).
  *
  * Component-local state, no store (the TraySettings discipline): one reader,
  * one writer. The busy latch lives in a ref — state updates only land after a

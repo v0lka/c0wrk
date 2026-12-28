@@ -314,13 +314,18 @@ export type IndexPhase = 'both' | 'embedding' | 'lexical' | 'open' | 'preparatio
 
 /**
  * ONNX Runtime execution provider for the vector-index embedder
- * (vector_index.execution_provider config knob). "auto" tries the CUDA
- * provider, then the OpenVINO provider, and falls back to CPU when neither
- * hardware provider is usable; "cpu" forces CPU; "cuda" targets an NVIDIA
+ * (vector_index.execution_provider config knob). "auto" walks this OS's
+ * hardware ladder and falls back to CPU when no rung is usable; "cpu" forces
+ * CPU; "cuda" targets an NVIDIA
  * GPU; "openvino" targets Intel hardware via the OpenVINO execution
- * provider (device 0 only — the plugin picks the concrete Intel device).
+ * provider (device 0 only — the plugin picks the concrete Intel device);
+ * "coreml" targets Apple Silicon via the CoreML execution provider
+ * (darwin only — the EP ships in the stock ONNX Runtime build; device 0
+ * only — CoreML picks its compute unit); "directml" targets any DirectX 12
+ * GPU via the DirectML execution provider (windows only — the DXGI adapter
+ * ordinal is the device id).
  */
-export type ExecutionProvider = 'auto' | 'cpu' | 'cuda' | 'openvino'
+export type ExecutionProvider = 'auto' | 'cpu' | 'cuda' | 'openvino' | 'coreml' | 'directml'
 
 /**
  * §5 disk-ledger snapshot of one physical store (ADR-104; backend
@@ -415,23 +420,25 @@ export interface VectorIndexStatus {
   store?: StoreLedger
   /**
    * ONNX Runtime execution provider the embedder effectively runs on:
-   * "cpu", "cuda" or "openvino" — never "auto" ("auto" is resolved once,
+   * a concrete provider — "cpu", "cuda", "openvino", "coreml" or
+   * "directml" — never "auto" ("auto" is resolved once,
    * at embedder creation; the winner is reported here). Absent when no
    * embedder exists (model files missing or creation failed). Also updated
    * by a runtime degradation in c0wrk's embedder: an "auto" embedder that came
-   * up on "cuda"/"openvino" and started failing mid-flight slides to "cpu"
+   * up on a hardware rung and started failing mid-flight slides to "cpu"
    * for the rest of the embedder's life, and this field follows. Comparing
    * it with requested_execution_provider classifies the outcome: an
-   * explicit "cuda" or "openvino" landing on "cpu" is a fallback; "auto"
+   * explicit hardware provider landing on "cpu" is a fallback; "auto"
    * always diverges (it is resolved to the winner), so auto→cuda and
    * auto→openvino are successes and auto→cpu is Auto's expected
    * degradation (at init, or after a mid-flight runtime slide).
    */
   execution_provider?: string
   /**
-   * Config value ("auto"|"cpu"|"cuda"|"openvino") the embedder was created
-   * with. Diverges from execution_provider for every "auto" request (auto
-   * is resolved to the winner), for an explicit "cuda" or "openvino"
+   * Config value the embedder was created
+   * with ("auto", "cpu" or a hardware provider). Diverges from
+   * execution_provider for every "auto" request (auto
+   * is resolved to the winner), for an explicit hardware provider
    * degrading to CPU after init failure (WARN + toast), and after a
    * runtime degradation of an "auto" embedder's hardware winner. Only
    * the explicit-provider cases are fallbacks.
@@ -563,7 +570,9 @@ export interface DiagnosticsDump {
  * product name ("NVIDIA GeForce RTX 5060 Ti", "Intel(R) Graphics (ARL)").
  * `provider` names the execution provider the device belongs to ("cuda"
  * for nvidia-smi-enumerated devices, "openvino" for Intel devices
- * enumerated through vulkaninfo) — the index is scoped to the provider,
+ * enumerated through vulkaninfo, "directml" for adapters enumerated
+ * through the Windows Win32_VideoController probe) — the index is scoped
+ * to the provider,
  * so the same index 0 under "cuda" and "openvino" names different
  * hardware.
  */
@@ -571,6 +580,20 @@ export interface GPUDeviceResponse {
   index: number
   name: string
   provider?: string
+}
+
+/**
+ * The device-picker payload of ListVectorIndexGPUs: the merged
+ * multi-vendor device enumeration plus `supported_providers` — the per-OS
+ * selectable-provider list ("auto", "cpu", then the hardware rungs the OS
+ * ladder carries) the settings UI renders its provider options from.
+ * Data instead of a frontend host check: the macOS host sees CoreML offered
+ * and a hardware-less host keeps the provider/device controls muted, all
+ * from this payload.
+ */
+export interface VectorGPUListResponse {
+  devices: GPUDeviceResponse[]
+  supported_providers: ExecutionProvider[]
 }
 
 export interface VectorStoreEntry {
@@ -720,10 +743,12 @@ export interface ConfigProviderFull {
 export interface ModelInfo {
   name: string
   /**
-   * Config key of the provider that exposes this model ("anthropic",
-   * "chatgpt", or a named openai_compatible provider). The composite value
-   * "provider/name" is the internal selector; the bare `name` is what is
-   * displayed to the user.
+   * Config key of the provider INSTANCE that exposes this model — a typed
+   * instance name (an llm.anthropic / llm.chatgpt / llm.kimi map key, e.g.
+   * "chatgpt" or a second account "work") or a named compatible provider.
+   * Instance names are unique across all five provider sections, so the
+   * composite value "provider/name" stays unambiguous; the bare `name` is
+   * what is displayed to the user.
    */
   provider: string
   family: string
@@ -737,11 +762,16 @@ export interface ModelInfo {
 
 export interface ConfigLLMResponse {
   default_model: string  // single, global, cross-provider
-  anthropic: ConfigProviderFull
+  /** Every provider section is a name→instance map: the typed families
+   *  (anthropic / chatgpt / kimi) carry named instances under their
+   *  section, the compatible sections are the operator-defined maps.
+   *  Instance names are unique across all five sections. The maps are
+   *  always non-nil on the wire (an empty section serializes {}). */
+  anthropic: Record<string, ConfigProviderFull>
   openai_compatible: Record<string, ConfigProviderFull>
   anthropic_compatible: Record<string, ConfigProviderFull>
-  chatgpt: ConfigProviderFull
-  kimi: ConfigProviderFull
+  chatgpt: Record<string, ConfigProviderFull>
+  kimi: Record<string, ConfigProviderFull>
   all_models: ModelInfo[]
   models_ready: boolean
   /** The persisted llm.service_models section (ADR-131): composite
@@ -908,6 +938,10 @@ export interface ConfigModelProfilesResponse {
 export interface ProviderConfigRequest {
   api_key?: string
   base_url?: string
+  /** Per-provider enabled-models list. The full-form save always transmits
+   *  the draft's list; the backend sentinel keeps the persisted list when
+   *  the field is absent (debounced partial saves must not silently drop
+   *  it), and an explicit [] clears it. */
   models?: string[]
   /** Per-provider TLS pin (ADR-054). Omitted = keep the persisted value
    *  (debounce-safe); a present value is applied verbatim, so '' clears the
@@ -1029,13 +1063,18 @@ export interface TLSCertificateResponse {
   fingerprint: string
 }
 
+/** Full-replacement payload of UpdateLLMConfig: every provider section is a
+ *  name→instance map mirroring ConfigLLMResponse. A section ABSENT from the
+ *  payload (undefined — dropped by JSON serialization) keeps the persisted
+ *  instances; a present map REPLACES the section wholesale — an instance
+ *  left out of the map is deleted, an empty map deletes the whole section. */
 export interface LLMFullConfigRequest {
   default_model?: string
-  anthropic?: ProviderConfigRequest
+  anthropic?: Record<string, ProviderConfigRequest>
   openai_compatible?: Record<string, ProviderConfigRequest>
   anthropic_compatible?: Record<string, ProviderConfigRequest>
-  chatgpt?: ProviderConfigRequest
-  kimi?: ProviderConfigRequest
+  chatgpt?: Record<string, ProviderConfigRequest>
+  kimi?: Record<string, ProviderConfigRequest>
   /** The llm.service_models section (ADR-131). Backend sentinel: a field
    *  ABSENT from the payload (undefined — dropped by JSON serialization)
    *  preserves the persisted pins; a present map REPLACES the section

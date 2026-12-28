@@ -3,7 +3,6 @@
 package toolmanager
 
 import (
-	"fmt"
 	"log/slog"
 	"os"
 	"syscall"
@@ -13,6 +12,7 @@ import (
 // Best-effort: the caller creates the directories first, so a missing path
 // (ENOENT/ENOTDIR) is non-critical, and real statfs errors are logged, not
 // fatal — a real shortage fails later with a clearer download error.
+// See specs/domains/tool-manager.md.
 func checkDiskSpace(path string, minFree int64, logger *slog.Logger) error {
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(path, &stat); err != nil {
@@ -25,8 +25,5 @@ func checkDiskSpace(path string, minFree int64, logger *slog.Logger) error {
 		return nil //nolint:nilerr // best-effort check, non-fatal
 	}
 	free := int64(stat.Bavail) * int64(stat.Bsize) //nolint:unconvert // Bsize is int64 on Linux, uint32 on Darwin
-	if free < minFree {
-		return fmt.Errorf("only %d MB free (need at least %d MB)", free/(1024*1024), minFree/(1024*1024))
-	}
-	return nil
+	return diskSpaceShortageError(free, minFree)
 }

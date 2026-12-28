@@ -34,6 +34,37 @@ func TestKimiAuthRegionRejectionPath(t *testing.T) {
 	}
 }
 
+// TestKimiAuthRegionInstanceRejectionPath pins the per-instance marker
+// path: the instance segment rides the validated provider-instance name
+// contract, so the derived filename stays inside agentDir — an invalid
+// name fails closed instead of returning a path.
+func TestKimiAuthRegionInstanceRejectionPath(t *testing.T) {
+	got, err := KimiAuthRegionInstanceRejectionPath(testAgentDir, "kimi-eu_2")
+	if err != nil {
+		t.Fatalf("KimiAuthRegionInstanceRejectionPath(valid): %v", err)
+	}
+	want := filepath.Join(testAgentDir, "kimi_auth_region_rejection_kimi-eu_2.json")
+	if got != want {
+		t.Errorf("KimiAuthRegionInstanceRejectionPath: got %q, want %q", got, want)
+	}
+	if _, err := KimiAuthRegionInstanceRejectionPath(testAgentDir, "../evil"); err == nil {
+		t.Error("an invalid instance name must fail the path helper closed")
+	}
+}
+
+// TestValidProviderInstanceName pins the exported gate the per-instance
+// artifact paths (and the config sections) share.
+func TestValidProviderInstanceName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"chatgpt": true, "kimi-eu_2": true, "A": true,
+		"": false, "1abc": false, "-lead": false, "a b": false, "../evil": false, "ключ": false,
+	} {
+		if got := ValidProviderInstanceName(name); got != want {
+			t.Errorf("ValidProviderInstanceName(%q) = %t, want %t", name, got, want)
+		}
+	}
+}
+
 func TestDatabasePath(t *testing.T) {
 	got := DatabasePath(testAgentDir)
 	want := filepath.Join(testAgentDir, "database.db")

@@ -49,10 +49,12 @@ func goroutineID(t *testing.T) uint64 {
 }
 
 func TestProviderUsesDedicatedThread(t *testing.T) {
-	// The runner policy in table form: the CPU provider stays inline (the
-	// byte-for-byte-unchanged legacy path), every hardware provider — and
-	// "auto", whose ladder begins on a hardware provider — is pinned to the
-	// single locked ONNX thread.
+	// The runner policy in table form: the CPU provider (and its ""
+	// synonym) stays inline (the byte-for-byte-unchanged legacy path),
+	// every hardware provider — and "auto", whose ladder begins on a
+	// hardware provider — is pinned to the single locked ONNX thread, and
+	// any unrecognized value pins too (fail closed, so a future hardware
+	// provider cannot silently skip the locked thread).
 	cases := []struct {
 		provider string
 		want     bool
@@ -61,7 +63,10 @@ func TestProviderUsesDedicatedThread(t *testing.T) {
 		{"", false},
 		{ExecutionProviderCUDA, true},
 		{ExecutionProviderOpenVINO, true},
+		{ExecutionProviderCoreML, true},
+		{ExecutionProviderDirectML, true},
 		{ExecutionProviderAuto, true},
+		{"tpu", true},
 	}
 	for _, tc := range cases {
 		if got := providerUsesDedicatedThread(tc.provider); got != tc.want {

@@ -46,7 +46,10 @@ llm:
   # (split on the FIRST "/" only). Validation is provider-NAME-only: the
   # provider must be one that is CONFIGURED, checked when a session builds —
   # a pin naming an unconfigured provider fails SOFT to the session default
-  # (with a warning), so a stale override never blocks startup; the model
+  # (with a warning), so a stale override never blocks startup; a pin naming
+  # a compatible record shadowed by a same-named typed instance is KEPT —
+  # the name resolves to the typed instance — behind a settings-banner
+  # advisory; the model
   # part is passed to that provider verbatim and is NOT checked against its
   # enabled models. Format problems (an unknown key,
   # an empty/bare/"provider/"-only value) are dropped with a load warning
@@ -78,17 +81,34 @@ llm:
   #   compaction_summarize: "lmstudio/deepseek-chat"
 
   anthropic:
-    # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
-    # 0 / omitted = off; engine in-flight retry remains separate (ADR-127).
-    # auto_retry_seconds: 30
-    api_key: "${ANTHROPIC_API_KEY}"
-    models:
-      - "claude-sonnet-4-20250514"
-    # Optional: per-provider output-token budget for every model above.
-    # Applies when the provider's real limits differ from the built-in catalog
-    # (proxies, gateways). 0 / omitted = inherit executor.output_token_reserve.
-    # A per-model llm.models output_limit still wins over this value.
-    # output_token_reserve: 12288
+    # Multi-instance: each key under the section is a provider instance name
+    # (ASCII letter first, then letters/digits/_/-; unique among the effective
+    # names across all five provider sections) used in composite model ids —
+    # "anthropic/claude-sonnet-4-20250514" below. A config written in the
+    # retired singleton shape (api_key/models directly under `anthropic:`) is
+    # migrated to the same-named instance at load. A section carries ONE
+    # shape: singleton fields cannot stand beside instance records (even
+    # records named like singleton fields) — the load fails naming both
+    # halves (ADR-170). The same-name rule across
+    # sections (ADR-169): a compatible entry (openai_compatible /
+    # anthropic_compatible) whose name equals a typed instance's name is
+    # SHADOWED by the typed instance (typed priority) — the record stays in
+    # this file but leaves every provider list, behind a load warning; rename
+    # one side to keep both. Shadowed records are skipped by the uniqueness
+    # check, so a name may legitimately repeat across sections exactly when
+    # it is shadowed.
+    anthropic:
+      # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
+      # 0 / omitted = off; engine in-flight retry remains separate (ADR-127).
+      # auto_retry_seconds: 30
+      api_key: "${ANTHROPIC_API_KEY}"
+      models:
+        - "claude-sonnet-4-20250514"
+      # Optional: per-provider output-token budget for every model above.
+      # Applies when the provider's real limits differ from the built-in catalog
+      # (proxies, gateways). 0 / omitted = inherit executor.output_token_reserve.
+      # A per-model llm.models output_limit still wins over this value.
+      # output_token_reserve: 12288
 
   openai_compatible:
     # Each key is a named provider (e.g. "lmstudio", "localai", "ollama").
@@ -176,50 +196,61 @@ llm:
     #   # timeout_class: local
 
   chatgpt:
-    # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
-    # 0 / omitted = off; API-key and OAuth modes share this interval; the
-    # engine's in-flight retry remains separate (ADR-127).
-    # auto_retry_seconds: 30
-    api_key: "${OPENAI_API_KEY}"
-    models: []
-    # Authentication mode for this provider:
-    #   api_key (default) — the static api_key above; exactly the historical
-    #                        behavior, nothing else changes.
-    #   oauth              — ChatGPT subscription auth: sign in with ChatGPT
-    #                        in the app (a browser OAuth flow; credentials are
-    #                        kept in the OS keychain, never in this file).
-    #                        In this mode requests are routed to the pinned
-    #                        ChatGPT Codex backend instead of the public
-    #                        OpenAI API, and api_key is NOT used as a silent
-    #                        fallback: while signed out, requests to this
-    #                        provider fail with a "sign in with ChatGPT"
-    #                        error until an account signs in.
-    # auth:
-    #   mode: api_key
+    # Multi-instance like anthropic above: each key is a provider instance
+    # name used in composite model ids ("chatgpt/gpt-4o").
+    chatgpt:
+      # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
+      # 0 / omitted = off; API-key and OAuth modes share this interval; the
+      # engine's in-flight retry remains separate (ADR-127).
+      # auto_retry_seconds: 30
+      api_key: "${OPENAI_API_KEY}"
+      models: []
+      # Authentication mode for this provider:
+      #   api_key (default) — the static api_key above; exactly the historical
+      #                        behavior, nothing else changes.
+      #   oauth              — ChatGPT subscription auth: sign in with ChatGPT
+      #                        in the app (a browser OAuth flow; credentials are
+      #                        kept in the OS keychain, never in this file).
+      #                        In this mode requests are routed to the pinned
+      #                        ChatGPT Codex backend instead of the public
+      #                        OpenAI API, and api_key is NOT used as a silent
+      #                        fallback: while signed out, requests to this
+      #                        provider fail with a "sign in with ChatGPT"
+      #                        error until an account signs in.
+      # auth:
+      #   mode: api_key
 
   kimi:
-    # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
-    # 0 / omitted = off; API-key and OAuth modes share this interval; the
-    # engine's in-flight retry remains separate (ADR-127).
-    # auto_retry_seconds: 30
-    # Moonshot AI platform API key. Existing openai_compatible /
-    # anthropic_compatible Moonshot entries remain supported and do not migrate.
-    api_key: "${MOONSHOT_API_KEY}"
-    models: []
-    # Authentication mode:
-    #   api_key (default) — Moonshot platform at https://api.moonshot.ai/v1.
-    #                        Typical preset IDs: kimi-k3, kimi-k2.7-code.
-    #   oauth              — Kimi for Coding subscription via browser sign-in.
-    #                        Credentials live in the OS keychain, never here.
-    #                        Requests use the region's pinned coding endpoint;
-    #                        typical preset IDs are k3, k3-256k and
-    #                        kimi-for-coding. A signed-out request fails with
-    #                        "sign in with Kimi"; api_key is never a fallback.
-    # auth:
-    #   mode: api_key
-    #   # OAuth region: global (default, kimi.ai) or mainland_cn (kimi.com).
-    #   # Changing region clears the old credential and requires signing in again.
-    #   region: global
+    # Multi-instance like anthropic above: each key is a provider instance
+    # name used in composite model ids ("kimi/k3").
+    kimi:
+      # Opt-in task auto-resend after rate-limit/overload, 0..3600 seconds.
+      # 0 / omitted = off; API-key and OAuth modes share this interval; the
+      # engine's in-flight retry remains separate (ADR-127).
+      # auto_retry_seconds: 30
+      # Moonshot AI platform API key. Existing openai_compatible /
+      # anthropic_compatible Moonshot entries remain supported and do not
+      # migrate — but a compatible entry whose name a typed instance claims
+      # (e.g. openai_compatible.kimi vs the "kimi" instance here) is SHADOWED
+      # by the typed instance (typed priority, ADR-169): the record stays in
+      # this file yet disappears from every provider list, behind a load
+      # warning. Rename one side to keep both.
+      api_key: "${MOONSHOT_API_KEY}"
+      models: []
+      # Authentication mode:
+      #   api_key (default) — Moonshot platform at https://api.moonshot.ai/v1.
+      #                        Typical preset IDs: kimi-k3, kimi-k2.7-code.
+      #   oauth              — Kimi for Coding subscription via browser sign-in.
+      #                        Credentials live in the OS keychain, never here.
+      #                        Requests use the region's pinned coding endpoint;
+      #                        typical preset IDs are k3, k3-256k and
+      #                        kimi-for-coding. A signed-out request fails with
+      #                        "sign in with Kimi"; api_key is never a fallback.
+      # auth:
+      #   mode: api_key
+      #   # OAuth region: global (default, kimi.ai) or mainland_cn (kimi.com).
+      #   # Changing region clears the old credential and requires signing in again.
+      #   region: global
 
   # Override built-in model metadata per model name. Every field is optional and
   # uses a sentinel value meaning "inherit the built-in default": 0 for integers,
@@ -1320,11 +1351,14 @@ orchestration:
 # it uses:
 #
 #   execution_provider: auto  # default (also what an unset/empty value
-#                             # normalizes to): walk the hardware ladder —
-#                             # the NVIDIA CUDA provider first, then the
-#                             # OpenVINO provider — and fall back to the
-#                             # CPU provider when neither is usable. When
-#                             # a hardware attempt fails, a WARN is logged
+#                             # normalizes to): walk the per-OS hardware
+#                             # ladder and fall back to the CPU provider
+#                             # when no rung is usable. The ladder is
+#                             # CoreML on macOS (the stock build compiles
+#                             # the provider in), DirectML on Windows
+#                             # (the DML-capable build; see below), CUDA
+#                             # then OpenVINO on Linux. When a hardware
+#                             # attempt fails, a WARN is logged
 #                             # and indexing/search continues on the CPU —
 #                             # never a hard failure and never a silent
 #                             # switch.
@@ -1361,16 +1395,64 @@ orchestration:
 #                             # the externally verified device class in
 #                             # "ov_device" ("gpu" | "cpu", or absent when
 #                             # the xpu-smi probe could not answer).
+#   execution_provider: coreml
+#                             # run on Apple Silicon via the CoreML
+#                             # execution provider (macOS only — the EP
+#                             # ships inside the stock darwin ONNX Runtime
+#                             # build, so no extra download or flavor is
+#                             # needed). CoreML dispatches the graph
+#                             # across the ANE/GPU/CPU compute units per
+#                             # its own policy. Same loud-fallback contract
+#                             # as "cuda"/"openvino": if the provider
+#                             # cannot come up (a non-macOS host, a
+#                             # library without the EP, a non-zero device
+#                             # id), the vector index falls back to the
+#                             # CPU provider — WARN log, runtime-error
+#                             # toast (error_code "vector_coreml_fallback"),
+#                             # and the requested-vs-effective mismatch
+#                             # recorded in every status payload. CoreML
+#                             # exposes no device selection, so device_id
+#                             # must stay 0 (see below). The first launch
+#                             # on a model pays CoreML's one-time model
+#                             # compilation; later launches reuse the
+#                             # OS-level compiled-model cache.
+#   execution_provider: directml
+#                             # run on any DirectX 12 GPU via the DirectML
+#                             # execution provider (NVIDIA, AMD or Intel
+#                             # alike — the provider drives the adapter
+#                             # through the D3D12 runtime that is part of
+#                             # the OS, so there is no extra system
+#                             # runtime to install; Windows only — the EP
+#                             # ships inside the DML-capable windows/amd64
+#                             # ONNX Runtime build, no separate provider
+#                             # plugin). Same loud-fallback contract as
+#                             # "cuda"/"openvino"/"coreml": if the
+#                             # provider cannot come up (a non-Windows
+#                             # host, a CPU-only library without the EP, a
+#                             # negative device id), the vector index
+#                             # falls back to the CPU provider — WARN log,
+#                             # runtime-error toast (error_code
+#                             # "vector_directml_fallback"), and the
+#                             # requested-vs-effective mismatch recorded
+#                             # in every status payload. device_id is the
+#                             # DXGI adapter ordinal (0 = the primary
+#                             # display GPU; see below) — the settings
+#                             # picker offers the probed adapter ordinals
+#                             # as a plain numeric selection.
 #
 #   device_id: 0              # GPU index used when the CUDA provider is
 #                             # active (default 0 = the first GPU, which
 #                             # is what most machines want; ignored by
 #                             # the CPU provider). Must be >= 0; the
-#                             # OpenVINO provider additionally accepts
-#                             # only 0 — 0 lets that rung resolve the
-#                             # concrete Intel device itself, and any
-#                             # other value fails embedder creation
-#                             # (loud CPU fallback).
+#                             # OpenVINO and CoreML providers additionally
+#                             # accept only 0 — 0 lets that provider
+#                             # resolve the concrete device/compute unit
+#                             # itself, and any other value fails embedder
+#                             # creation (loud CPU fallback). Under
+#                             # "directml" the value is the DXGI adapter
+#                             # ordinal (0 = primary display GPU; a
+#                             # negative value is invalid, an out-of-range
+#                             # positive fails session creation loudly).
 #
 # GPU requirements — "auto" and "cuda" only use the GPU when a CUDA-
 # enabled ONNX Runtime build sits next to the executable (the standard
@@ -1380,11 +1462,21 @@ orchestration:
 # `c0wrk-desktop-linux-amd64-cuda13.tar.gz`, which bundles the GPU
 # flavor). The GPU build additionally needs an NVIDIA driver and the
 # CUDA 13 runtime (`libcudart.so.13`, cuBLAS, cuRAND) plus the CUDA
-# provider libraries that ship beside the runtime library. On any other
-# platform, or with the CPU build in place, "auto" quietly resolves to
-# the CPU provider. The in-app updater always updates within the same
-# flavor — a cuda13 install receives cuda13 archives and vice versa
-# (switching flavors is a manual reinstall).
+# provider libraries that ship beside the runtime library. With the CPU
+# build in place "auto" logs a WARN naming each failed rung and resolves
+# to the CPU provider; on a platform whose ladder carries no rungs at all
+# (a GOOS outside the three documented desktops) the WARN names that
+# instead. The in-app updater always updates within the same flavor — a
+# cuda13 install receives cuda13 archives and vice versa (switching
+# flavors is a manual reinstall).
+#
+# CoreML requirements — "auto" (on macOS) and "coreml" use the CoreML
+# execution provider compiled into the standard darwin ONNX Runtime
+# build that `make build` / `make fetch-onnx` installs; nothing extra
+# to download and no separate flavor. On non-macOS hosts an explicit
+# "coreml" fails loudly (the toast above) and the darwin ladder simply
+# carries CoreML — no CUDA attempt is burned on a platform with no
+# NVIDIA driver story.
 #
 # OpenVINO requirements — "auto" and "openvino" only use the OpenVINO
 # provider when its plugin (`libonnxruntime_providers_openvino_plugin.so`)
@@ -1396,6 +1488,20 @@ orchestration:
 # externally verified via the `xpu-smi` tool; without it the status
 # carries no ov_device verdict (a missing verdict is never reported as
 # "cpu").
+#
+# DirectML requirements — "auto" (on Windows) and "directml" only use the
+# DirectML provider when the DML-capable windows/amd64 ONNX Runtime build
+# sits next to the executable. `make fetch-onnx-directml` installs it
+# (Windows x64 only; it harvests the pinned `onnxruntime-node` npm
+# tarball and SHA256-verifies the tarball and every extracted DLL), or
+# install the release archive `c0wrk-desktop-windows-amd64-directml.zip`,
+# which bundles the flavor. The install REPLACES the CPU onnxruntime.dll
+# and the next `make build` deliberately restores the CPU flavor — rerun
+# `fetch-onnx-directml` after every build to keep DirectML. No NVIDIA/AMD/
+# Intel driver stack beyond the normal display driver is needed (D3D12 is
+# part of the OS), and the in-app updater updates a directml install only
+# from the directml archive. Without the DML build an explicit "directml"
+# fails loudly (the toast above) and "auto" resolves to the CPU provider.
 #
 # Changing either knob requires an app restart: the provider is chosen
 # once when the embedder is created at startup and the ONNX session is
@@ -2053,6 +2159,27 @@ runtime:
   # applies instead.
   # Default: 0 (auto).
   memory_soft_limit_mb: 0
+
+
+# ---------------------------------------------------------------------------
+# Desktop (native-window affordances)
+# ---------------------------------------------------------------------------
+# Knobs that resolve before the window is created (Wails options, pre-app)
+# and have no live Settings surface — an operator flips them here and
+# restarts the app (specs/domains/appmenu.md).
+desktop:
+  # Show the native application menu — the app submenu with About / Hide /
+  # Quit (About opens Settings → About by emitting app:open_settings; Quit
+  # walks the same close-guard path as the native quit) — on Linux and
+  # Windows. macOS always has its AppKit menu and ignores this knob.
+  #
+  # Pointer tri-state: omitted (or null) applies the per-OS default —
+  #   Windows: on (a menu bar is the platform's own idiom);
+  #   Linux:   off (a menu bar is not characteristic of c0wrk-class apps;
+  #            the default UX stays unchanged — the flag is the opt-in).
+  # An explicit true/false overrides the default on BOTH platforms (an
+  # explicit false also silences the Windows default).
+  # menu_bar: true
 
 
 # ---------------------------------------------------------------------------

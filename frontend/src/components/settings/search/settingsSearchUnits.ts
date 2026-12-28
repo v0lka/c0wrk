@@ -73,10 +73,12 @@ export const GENERAL_SESSION_STATS_UNIT: CorpusUnit = { id: 'general:session-sta
 // Mirrors the modal's `{experimentalEnabled && <AnswerPresentationSettings />}` render guard —
 // the same master switch as the Session Statistics block.
 export const GENERAL_ANSWER_PRESENTATION_UNIT: CorpusUnit = { id: 'general:answer-presentation', tab: 'general', title: 'Answer Presentation', description: 'Format a finished answer into a sandboxed HTML artifact opened in the viewer', gates: { experimentalEnabled: true } }
-// Mirrors WebviewGpuPolicySettings' `if (!isLinuxHost()) return null` render
-// guard — the block renders only on Linux hosts, so off Linux no query may
-// offer it (the modal would auto-switch to a General tab that stays empty).
-export const GENERAL_WEBVIEW_GPU_UNIT: CorpusUnit = { id: 'general:webview-gpu-acceleration', tab: 'general', title: 'Webview GPU Acceleration', description: '', gates: { linuxHost: true } }
+// Mirrors WebviewGpuPolicySettings' availability render gate (`if
+// (!info?.available) return null`, the backend RPC's linux||windows union):
+// the block renders only where the platform carries the webview GPU
+// regulator, so elsewhere no query may offer it (the modal would auto-switch
+// to a General tab that stays empty).
+export const GENERAL_WEBVIEW_GPU_UNIT: CorpusUnit = { id: 'general:webview-gpu-acceleration', tab: 'general', title: 'Webview GPU Acceleration', description: '', gates: { webviewGpuAvailable: true } }
 export const GENERAL_USE_PROXY_UNIT: CorpusUnit = { id: 'general:use-proxy', tab: 'general', title: 'Use proxy', description: '' }
 export const GENERAL_PROXY_URL_UNIT: CorpusUnit = { id: 'general:proxy-url', tab: 'general', title: 'Proxy URL', description: 'Format: scheme://[user:password@]host:port (http, https, or socks5)' }
 export const GENERAL_PROXY_BYPASS_LIST_UNIT: CorpusUnit = { id: 'general:proxy-bypass-list', tab: 'general', title: 'Bypass List', description: 'Comma-separated hosts that bypass the proxy' }
@@ -180,9 +182,11 @@ export const SETTINGS_SEARCH_UNITS: readonly CorpusUnit[] = [
   { id: 'search:respect-aiignore', tab: 'search', title: 'Respect .aiignore', description: 'Files matched by .aiignore rules stay out of the index walk', gates: { indexingEnabled: true } },
   // The heading renders on every platform while indexing is on (the same
   // `policy.enabled` guard as the rows above); its inner provider/device
-  // controls are Linux-host-only sub-controls with no headings of their own
-  // (the block's searchable surface is this heading), so they stay out of
-  // the corpus as separate units.
+  // controls are data-driven sub-controls — they render only when the
+  // GPU-list RPC reports a hardware provider and stay muted (together with
+  // their search surface) on hosts whose ladder carries none — and have no
+  // headings of their own (the block's searchable surface is this heading),
+  // so they stay out of the corpus as separate units.
   { id: 'search:vector-index', tab: 'search', title: 'Vector Index', description: '', gates: { indexingEnabled: true } },
   // The description lists the provider picker's option labels verbatim, so
   // searching a provider name lands on this block.

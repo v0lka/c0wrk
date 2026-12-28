@@ -101,6 +101,23 @@ func mainImpl() int {
 			return 1
 		}
 		return 0
+	case cli.ActionDumpDiagnostics:
+		// Same ordering discipline as the diagnostic exits above, and for the
+		// same reason (specs/domains/cli.md): the dispatch talks to the
+		// ALREADY-RUNNING instance, so it must precede the GPU-relaunch
+		// handover wait and the single-instance gate — this process is never
+		// a competing app instance — and its messages must reach the REAL
+		// stdout/stderr, not crash capture's redirected fds. On Windows the
+		// request rides the named event (desktop.RequestDiagnosticsDump);
+		// the other hosts answer with the SIGUSR1 recipe. The dump itself is
+		// written asynchronously by the instance, so the CLI reports the
+		// request's outcome, never the bundle's path.
+		if err := desktop.RequestDiagnosticsDump(); err != nil {
+			fmt.Fprintf(os.Stderr, "c0wrk: %v\n", err)
+			return 1
+		}
+		_, _ = fmt.Fprintf(os.Stdout, "c0wrk: diagnostics dump requested; the running instance is writing the bundle under ~/.c0wrk/diagnostics/\n")
+		return 0
 	}
 
 	// Normal startup: reap orphaned updater artifacts left by a previous
@@ -293,8 +310,14 @@ func mainImpl() int {
 		// demotion rules: specs/domains/webview-gpu-policy.md. Env override
 		// → persisted Settings choice (webview_state.json) → auto
 		// (on-demand; never-fallback when the watchdog persisted one or this
-		// run's stderr is unobservable). Nil on macOS/Windows.
+		// run's stderr is unobservable). Nil on macOS.
 		Linux: desktop.WebviewGpuPolicyOptions(agentDir, stderrObserved, slog.Default()),
+		// Windows: the same resolution formula collapsed onto WebView2's
+		// binary GPU switch (never → WebviewGpuIsDisabled — the operator
+		// lever for WebView2 GPU-rendering failures). The Linux-only layers
+		// (env override, fresh-auto demotion) are inert there. Nil on
+		// macOS/Linux. See specs/domains/webview-gpu-policy.md.
+		Windows: desktop.WebviewGpuWindowsOptions(agentDir, stderrObserved, slog.Default()),
 		// macOS: a NON-NIL Mac block is load-bearing, not decoration. Wails
 		// v2's darwin window.go derives `zoomable` from Mac.DisableZoom only
 		// inside `if Mac != nil`; a nil Mac leaves it at its zero value and
@@ -304,12 +327,15 @@ func mainImpl() int {
 		// the menu or Mission Control (wails#5519). An empty block changes
 		// nothing else: every other Mac setting keeps its zero-value default.
 		Mac: &mac.Options{},
-		// macOS-only application menu (desktop/appmenu_darwin.go): replaces
-		// the Wails default App-menu role so "About c0wrk" emits
+		// macOS-only + Linux/Windows application menu (desktop/appmenu*.go):
+		// replaces the Wails default App-menu role so "About c0wrk" emits
 		// app:open_settings to the frontend instead of Wails' hardcoded
 		// NSAlert popup (which mac.Options.About used to feed — that data
-		// is gone). ApplicationMenu returns nil on other platforms, leaving
-		// options.Menu unset so Wails keeps building its default menu.
+		// is gone). Linux/Windows build the same frame minus the
+		// AppKit-only items, gated by desktop.menu_bar (Windows on by
+		// default, Linux off by default); nil leaves options.Menu unset —
+		// on those platforms Wails builds NO default menu, so nil means
+		// no menu bar. See specs/domains/appmenu.md.
 		Menu: desktop.ApplicationMenu(app),
 		// Single instance (issue #98, ADR-075): a LaunchServices-triggered
 		// second open must relay to THIS instance and exit, never boot a

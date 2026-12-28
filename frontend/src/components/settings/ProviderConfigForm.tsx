@@ -5,23 +5,13 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { ChevronDown, Loader2 } from 'lucide-react'
-import { isOpenAICompatibleProvider, type CompatibleType } from '@/lib/llm-providers'
-import { getProviderTLSCertificate } from '@/api/config'
+import { isCompatibleSection, type ProviderConfig } from '@/lib/llm-providers'
+import { getProviderTLSCertificate, MASKED_API_KEY } from '@/api/config'
 import { logger } from '@/lib/logger'
 import { useProxyDraftStore, pinGatedByProxy } from '@/stores/proxyDraftStore'
 import { EditableCombobox } from '@/components/ui/EditableCombobox'
 import type { SubscriptionPresentation } from './providers/ProviderAccordion'
 import { SettingHint } from './SettingHint'
-
-interface ProviderConfig {
-  api_key: string
-  base_url: string
-  type?: CompatibleType
-  /** Per-provider TLS pin (ADR-054): '' = standard CA verification. */
-  tls_fingerprint: string
-  /** Auto-resend interval in seconds. 0/undefined = off. */
-  auto_retry_seconds?: number
-}
 
 /** Preset auto-resend intervals offered in the dropdown, in seconds. */
 const AUTO_RETRY_PRESETS = [0, 5, 10, 30, 60, 120, 300] as const
@@ -60,7 +50,7 @@ export function ProviderConfigForm({
   autoRetryMaxSeconds,
   subscription,
 }: ProviderConfigFormProps) {
-  const showBaseUrl = isOpenAICompatibleProvider(activeProvider, config?.type)
+  const showBaseUrl = isCompatibleSection(config?.section)
   const showApiKey = true
   // Only compatible providers store a pin: the fixed ones talk to vendor
   // endpoints with public certificates, where pinning is pointless.
@@ -117,7 +107,7 @@ export function ProviderConfigForm({
   const storedApiKey = config?.api_key ?? ''
   // The committed value as displayed: a masked stored key renders as an
   // empty input.
-  const committedApiKeyView = storedApiKey === '***configured***' ? '' : storedApiKey
+  const committedApiKeyView = storedApiKey === MASKED_API_KEY ? '' : storedApiKey
   const displayedApiKey = apiKeyDraft ?? committedApiKeyView
 
   const commitApiKeyDraft = () => {
@@ -127,10 +117,20 @@ export function ProviderConfigForm({
     // An untouched or fully-cleared draft is a no-op: committing '' over a
     // masked stored key would flip the draft to a real '' (hiding the
     // "Configured" badge and the Fetch models button) even though the
-    // backend would have kept the stored key. '' only reaches the backend
-    // when the user explicitly commits an emptied field on a provider whose
-    // stored key is a real (non-masked) value.
+    // backend would have kept the stored key. '' never reaches the backend:
+    // the guard below keeps a cleared field over a stored REAL key a no-op
+    // as well — this dialog deliberately has no clear path.
     if (draft === committedApiKeyView) return
+    // A cleared field over a stored REAL key is a no-op too: the backend
+    // keeps a persisted key on an empty api_key (resolveTypedAPIKey / the
+    // compatible merges' keep-on-empty contract), so sending '' would only
+    // make the UI lie — badge gone, Fetch hidden — while every request still
+    // authenticates with the old key. Overwrite the key to change it; this
+    // dialog deliberately has no clear path.
+    if (draft === '' && storedApiKey !== '' && storedApiKey !== MASKED_API_KEY) {
+      setApiKeyDraft(null)
+      return
+    }
     onConfigChange({ api_key: draft })
   }
 
@@ -199,7 +199,7 @@ export function ProviderConfigForm({
               }
               className="h-9 text-sm flex-1"
             />
-            {config?.api_key === '***configured***' && (
+            {config?.api_key === MASKED_API_KEY && (
               <Badge variant="outline" className="text-xs">
                 Configured
               </Badge>

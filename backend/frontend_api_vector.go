@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -749,19 +750,25 @@ func vectorDiagnosticsBundle(st VectorIndexStatus, dump string, truncated bool) 
 // vector-index settings device picker — the lazy, on-demand counterpart to the
 // startup probe. Delegates to embedding.ListGPUDevices: NVIDIA via nvidia-smi
 // (provider "cuda"), Intel via vulkaninfo (provider "openvino", always
-// device_id 0 — the only value the plugin surface accepts; see
-// specs/domains/workspace.md).
+// device_id 0 — the only value the plugin surface accepts), and the macOS
+// CoreML entry (provider "coreml") on darwin; see specs/domains/workspace.md.
 //
-// No probe tool in PATH → an empty, non-nil slice with a nil error ("no GPUs
-// to offer", not a failure). Probes found but failing with no source
+// The response also carries the per-OS selectable-provider list
+// (supported_providers) the settings UI renders its provider options from —
+// data instead of a frontend host check, so the macOS host sees CoreML
+// offered and a hardware-less host keeps the controls muted from the same
+// payload.
+//
+// Devices: no probe tool in PATH → an empty, non-nil slice with a nil error
+// ("no GPUs to offer", not a failure). Probes found but failing with no source
 // answering → nil slice with the wrapped error, so the UI distinguishes "no
 // hardware" from "hardware present, probe failed"; a healthy source wins over
 // a failing one. Independent of the running embedder — its facts travel in
 // VectorIndexStatus via applyEmbedderInfo.
-func (f *FrontendAPI) ListVectorIndexGPUs() ([]GPUDeviceResponse, error) {
+func (f *FrontendAPI) ListVectorIndexGPUs() (VectorGPUListResponse, error) {
 	devices, err := embedding.ListGPUDevices(f.ctx())
 	if err != nil {
-		return nil, err
+		return VectorGPUListResponse{}, err
 	}
 
 	out := make([]GPUDeviceResponse, len(devices))
@@ -772,5 +779,8 @@ func (f *FrontendAPI) ListVectorIndexGPUs() ([]GPUDeviceResponse, error) {
 			Provider: d.Provider,
 		}
 	}
-	return out, nil
+	return VectorGPUListResponse{
+		Devices:            out,
+		SupportedProviders: embedding.SupportedExecutionProviders(runtime.GOOS),
+	}, nil
 }

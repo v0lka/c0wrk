@@ -1,4 +1,4 @@
-# ADR-171: Permanent legacy archive cleanup failures
+# ADR-175: Permanent legacy archive cleanup failures
 
 ## Status
 

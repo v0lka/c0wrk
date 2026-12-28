@@ -103,9 +103,12 @@ describe('#11 array wrappers validate element shape', () => {
     await expect(searchVectorStore({} as never)).resolves.toEqual([])
   })
 
-  it('listVectorIndexGPUs degrades to [] on a malformed device entry', async () => {
-    mockApp.ListVectorIndexGPUs = vi.fn(() => Promise.resolve([{ index: 0, name: 'GPU' }, { index: '1', name: 'GPU' }]))
-    await expect(listVectorIndexGPUs()).resolves.toEqual([])
+  it('listVectorIndexGPUs degrades to an empty payload on a malformed device entry', async () => {
+    mockApp.ListVectorIndexGPUs = vi.fn(() => Promise.resolve({
+      devices: [{ index: 0, name: 'GPU' }, { index: '1', name: 'GPU' }],
+      supported_providers: ['auto', 'cpu'],
+    }))
+    await expect(listVectorIndexGPUs()).resolves.toEqual({ devices: [], supported_providers: [] })
   })
 })
 

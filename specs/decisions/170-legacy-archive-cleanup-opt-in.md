@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — amended by [ADR-171](./171-permanent-legacy-cleanup-failures.md):
+Accepted — amended by [ADR-175](./175-permanent-legacy-cleanup-failures.md):
 decision 4's "the next launch offers the cleanup again" holds only until a
 run ends with `failed > 0` — from then on a persisted frontend `attention`
 flag stops the startup re-offer and the status-bar badge re-opens the

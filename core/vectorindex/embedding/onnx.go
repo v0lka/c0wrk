@@ -98,17 +98,53 @@ const (
 	// openvino.go.
 	ExecutionProviderOpenVINO = "openvino"
 
+	// ExecutionProviderCoreML runs inference on Apple Silicon via the CoreML
+	// execution provider, which dispatches the graph across the ANE, GPU and
+	// CPU compute units per CoreML's own policy. Unlike OpenVINO the provider
+	// is compiled into the stock macOS ONNX Runtime build
+	// (onnxruntime-osx-arm64; evidence probe:
+	// TestCoreMLProbe_StockDarwinLibraryHasCoreML) — no plugin registration
+	// and no separate library flavor (the T0.1 spike verdict recorded in
+	// specs/domains/updates.md). CoreML exposes no device selection through
+	// the onnxruntime_go surface, so a non-zero device_id is a hard error
+	// (the same loud-configuration rule as OpenVINO), and the provider on any
+	// non-darwin host is a hard error too — a portable config must fail
+	// loudly where it cannot be honored, never degrade silently (ADR-045).
+	// See coreml.go for the append call.
+	ExecutionProviderCoreML = "coreml"
+
+	// ExecutionProviderDirectML runs inference on any DirectX 12 GPU (NVIDIA,
+	// AMD, Intel — no per-vendor driver stack or plugin build required) via
+	// the DirectML execution provider, windows-only. Like CoreML the provider
+	// is registered through the generic EP-API surface at append time: the
+	// wrapper resolves OrtGetExecutionProviderApi("DML") inside the append
+	// call, so a CPU-only ONNX Runtime library fails closed right there (the
+	// same loud-failure invariant as an explicit cuda/openvino request,
+	// ADR-045) — the DML-capable windows/amd64 build ships DirectML.dll
+	// beside onnxruntime.dll. Device selection is supported: deviceID is the
+	// DXGI adapter ordinal (0 = primary adapter, per IDXGIFactory::EnumAdapters
+	// order), a negative value is a hard error. Unlike CoreML the runtime's
+	// memory-pattern optimization is not supported by the DML EP (the ONNX
+	// Runtime DirectML documentation requires disabling it), so the append
+	// call turns memory patterns off itself before appending — see directml.go.
+	// On any non-windows host an explicit request is a hard error naming the
+	// constraint — a portable config must fail loudly where it cannot be
+	// honored, never degrade silently (ADR-045). See directml.go for the
+	// append call.
+	ExecutionProviderDirectML = "directml"
+
 	// ExecutionProviderAuto asks NewEmbedder to prefer a hardware execution
 	// provider and fall back to the CPU provider when none is available.
-	// The attempts run in a fixed ladder — CUDA first (the largest measured
-	// win), then the OpenVINO plugin — and the CPU provider is the terminal
-	// fallback, reached only after the last rung. A rung is skipped or fails
-	// for concrete reasons: the CPU-only ONNX Runtime build, a missing
-	// driver, a missing OpenVINO plugin, an invalid device id — and a rung
-	// whose options build but whose session cannot be created on the device
-	// advances the ladder at the session stage the same way (see
-	// advanceAutoLadderSession). Unlike an explicit ExecutionProviderCUDA or
-	// ExecutionProviderOpenVINO request, the fallback downgrades the request
+	// The attempts run the per-OS ladder (providerLadder) — CoreML on
+	// darwin, DirectML on windows, CUDA first (the largest measured win)
+	// then the OpenVINO plugin on linux — and the CPU provider is the
+	// terminal fallback, reached only after the last rung. A rung is skipped or fails for concrete reasons: the CPU-only
+	// ONNX Runtime build, a missing driver, a missing OpenVINO plugin, an
+	// invalid device id — and a rung whose options build but whose session
+	// cannot be created on the device advances the ladder at the session
+	// stage the same way (see advanceAutoLadderSession). Unlike an explicit
+	// ExecutionProviderCUDA, ExecutionProviderOpenVINO or
+	// ExecutionProviderCoreML request, the fallback downgrades the request
 	// to a WARN log naming every failed attempt instead of failing
 	// NewEmbedder. Which provider actually won is observable via
 	// Embedder.ExecutionProvider.
@@ -124,11 +160,11 @@ func normalizeExecutionProvider(provider string) (string, error) {
 	switch provider {
 	case "":
 		return ExecutionProviderCPU, nil
-	case ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto:
+	case ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderDirectML, ExecutionProviderAuto:
 		return provider, nil
 	default:
-		return "", fmt.Errorf("unknown execution provider %q (want %q, %q, %q or %q)",
-			provider, ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto)
+		return "", fmt.Errorf("unknown execution provider %q (want %q, %q, %q, %q, %q or %q)",
+			provider, ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderDirectML, ExecutionProviderAuto)
 	}
 }
 
@@ -142,16 +178,19 @@ func normalizeExecutionProvider(provider string) (string, error) {
 // allocated via ort.NewSessionOptions and configured: SetCpuMemArena(false)
 // when disableCPUMemArena is set, SetIntraOpNumThreads for a positive
 // intraOpThreads, an appended CUDA execution provider for provider ==
-// ExecutionProviderCUDA, and an appended OpenVINO execution provider for
-// provider == ExecutionProviderOpenVINO. ortLibraryPath is the main ONNX
-// Runtime shared library path; only the OpenVINO provider reads it (to locate
-// its plugin beside the library) — the CPU and CUDA providers ignore it.
+// ExecutionProviderCUDA, an appended OpenVINO execution provider for provider
+// == ExecutionProviderOpenVINO, an appended CoreML execution provider for
+// provider == ExecutionProviderCoreML, and an appended DirectML execution
+// provider for provider == ExecutionProviderDirectML. ortLibraryPath is the
+// main ONNX Runtime shared library path; only the OpenVINO provider reads it
+// (to locate its plugin beside the library) — the CPU, CUDA, CoreML and
+// DirectML providers ignore it.
 //
 // ONNX Runtime never selects a GPU on its own: without an explicit
 // AppendExecutionProviderCUDA call it executes the graph on the CPU provider
 // even when the shared library is a GPU build. That is why a non-nil
-// *SessionOptions is mandatory for the hardware providers (cuda, openvino)
-// regardless of the thread count.
+// *SessionOptions is mandatory for the hardware providers (cuda, openvino,
+// coreml, directml) regardless of the thread count.
 //
 // The ONNX Runtime environment must be initialized before calling this with
 // anything but the legacy nil-returning combination, because
@@ -171,7 +210,9 @@ func buildSessionOptions(provider, ortLibraryPath string, deviceID, intraOpThrea
 
 	cuda := normalized == ExecutionProviderCUDA
 	openvino := normalized == ExecutionProviderOpenVINO
-	if !cuda && !openvino && intraOpThreads <= 0 && !disableCPUMemArena {
+	coreml := normalized == ExecutionProviderCoreML
+	directml := normalized == ExecutionProviderDirectML
+	if !cuda && !openvino && !coreml && !directml && intraOpThreads <= 0 && !disableCPUMemArena {
 		return nil, nil
 	}
 
@@ -199,6 +240,18 @@ func buildSessionOptions(provider, ortLibraryPath string, deviceID, intraOpThrea
 	}
 	if openvino {
 		if err := appendOpenVINOProvider(opts, ortLibraryPath, deviceID); err != nil {
+			_ = opts.Destroy()
+			return nil, err
+		}
+	}
+	if coreml {
+		if err := appendCoreMLProvider(opts, deviceID); err != nil {
+			_ = opts.Destroy()
+			return nil, err
+		}
+	}
+	if directml {
+		if err := appendDirectMLProvider(opts, deviceID); err != nil {
 			_ = opts.Destroy()
 			return nil, err
 		}

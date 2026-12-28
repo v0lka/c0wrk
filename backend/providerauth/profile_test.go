@@ -65,7 +65,11 @@ func TestProfileEndpoints(t *testing.T) {
 	if got, want := p.ScopeString(), "openid profile email offline_access"; got != want {
 		t.Errorf("ScopeString = %q, want %q", got, want)
 	}
-	if got, want := p.secretKey(), "providerauth:chatgpt"; got != want {
+	key, err := p.secretKey()
+	if err != nil {
+		t.Fatalf("secretKey: %v", err)
+	}
+	if got, want := key, "providerauth:chatgpt"; got != want {
 		t.Errorf("secretKey = %q, want %q", got, want)
 	}
 }

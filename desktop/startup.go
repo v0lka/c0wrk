@@ -231,14 +231,15 @@ func (a *App) Startup(ctx context.Context) {
 
 	log.Info("startup phase complete", "phase", "logger", "elapsed_ms", time.Since(startTime).Milliseconds())
 
-	// ── Diagnostics signal: SIGUSR1 → app-level diagnostics bundle ──────
-	// Armed before Phase 2 on purpose (darwin/linux; a no-op elsewhere): a
-	// first-run tool install or a wedged startup phase is exactly when a
-	// user needs the goroutine dump, and the backend writer degrades its
-	// sections until the seed is published instead of blocking. Hand the
-	// Phase 0 agent directory to the writer first: Init has not published the
-	// seed yet, so the pre-seed signal path needs its own output directory.
-	// Released at the end of Shutdown. See specs/domains/diagnostics.md.
+	// ── Diagnostics on-demand channel → app-level diagnostics bundle ────
+	// Armed before Phase 2 on purpose (SIGUSR1 on darwin/linux, the named
+	// event on Windows; a no-op on the other platforms): a first-run tool
+	// install or a wedged startup phase is exactly when a user needs the
+	// goroutine dump, and the backend writer degrades its sections until the
+	// seed is published instead of blocking. Hand the Phase 0 agent
+	// directory to the writer first: Init has not published the seed yet, so
+	// the pre-seed dump path needs its own output directory. Released at the
+	// end of Shutdown. See specs/domains/diagnostics.md.
 	a.frontendAPI().Lifecycle().SetDiagnosticsAgentDir(agentDir)
 	a.installDiagnosticsSignalHandler()
 
@@ -697,9 +698,9 @@ func (a *App) Shutdown(ctx context.Context) {
 
 	a.log().Info("application shutdown: complete", "total_ms", time.Since(shutdownStart).Milliseconds())
 
-	// Release the diagnostics signal handler only now: a wedged teardown
-	// step is exactly what a SIGUSR1 dump should still be able to capture,
-	// so the handler outlives every step and goes once teardown completed.
+	// Release the diagnostics handler only now: a wedged teardown step is
+	// exactly what an on-demand dump should still be able to capture, so the
+	// handler outlives every step and goes once teardown completed.
 	a.stopDiagnosticsSignalHandler()
 
 	// The session log closes only after the last record is written, so the

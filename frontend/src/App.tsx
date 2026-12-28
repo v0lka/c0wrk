@@ -27,6 +27,7 @@ import { useGitFocusRefresh } from '@/hooks/useGitFocusRefresh'
 import { useGitFocusSync } from '@/hooks/useGitFocusSync'
 import { useVectorIndexStatus } from '@/hooks/useVectorIndexStatus'
 import { useAutonomyLoader } from '@/hooks/useAutonomyLoader'
+import { useWebviewGpuLoader } from '@/hooks/useWebviewGpuLoader'
 import { useProjectLoader } from '@/hooks/useProjectLoader'
 import { useSessionLoader } from '@/hooks/useSessionLoader'
 import { useSessionEvents } from '@/hooks/useSessionEvents'
@@ -122,6 +123,10 @@ function App() {
   // Hydrate the app-wide autonomy posture (autonomyStore) so the
   // review-prompt gate is always current, whether or not Settings was opened.
   useAutonomyLoader()
+  // Hydrate the webview GPU-policy state (webviewGpuStore) so the
+  // settings-search availability flag and the Settings section share one
+  // authoritative read, whether or not Settings was opened.
+  useWebviewGpuLoader()
   useSessionEvents(activeSessionId)
   useBackgroundSessionWatcher()
   // Shallow resync after connectivity/signal gaps (WS re-connect, window

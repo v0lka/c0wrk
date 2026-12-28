@@ -524,11 +524,11 @@ export namespace backend {
 	}
 	export class ConfigLLMResponse {
 	    default_model: string;
-	    anthropic: ConfigProviderFull;
+	    anthropic: Record<string, ConfigProviderFull>;
 	    openai_compatible: Record<string, ConfigProviderFull>;
 	    anthropic_compatible: Record<string, ConfigProviderFull>;
-	    chatgpt: ConfigProviderFull;
-	    kimi: ConfigProviderFull;
+	    chatgpt: Record<string, ConfigProviderFull>;
+	    kimi: Record<string, ConfigProviderFull>;
 	    all_models: ModelInfo[];
 	    models_ready: boolean;
 	    service_models?: Record<string, string>;
@@ -541,11 +541,11 @@ export namespace backend {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.default_model = source["default_model"];
-	        this.anthropic = this.convertValues(source["anthropic"], ConfigProviderFull);
+	        this.anthropic = this.convertValues(source["anthropic"], ConfigProviderFull, true);
 	        this.openai_compatible = this.convertValues(source["openai_compatible"], ConfigProviderFull, true);
 	        this.anthropic_compatible = this.convertValues(source["anthropic_compatible"], ConfigProviderFull, true);
-	        this.chatgpt = this.convertValues(source["chatgpt"], ConfigProviderFull);
-	        this.kimi = this.convertValues(source["kimi"], ConfigProviderFull);
+	        this.chatgpt = this.convertValues(source["chatgpt"], ConfigProviderFull, true);
+	        this.kimi = this.convertValues(source["kimi"], ConfigProviderFull, true);
 	        this.all_models = this.convertValues(source["all_models"], ModelInfo);
 	        this.models_ready = source["models_ready"];
 	        this.service_models = source["service_models"];
@@ -1075,11 +1075,11 @@ export namespace backend {
 	}
 	export class LLMFullConfigRequest {
 	    default_model: string;
-	    anthropic?: ProviderConfigRequest;
+	    anthropic?: Record<string, ProviderConfigRequest>;
 	    openai_compatible?: Record<string, ProviderConfigRequest>;
 	    anthropic_compatible?: Record<string, ProviderConfigRequest>;
-	    chatgpt?: ProviderConfigRequest;
-	    kimi?: ProviderConfigRequest;
+	    chatgpt?: Record<string, ProviderConfigRequest>;
+	    kimi?: Record<string, ProviderConfigRequest>;
 	    service_models: Record<string, string>;
 	
 	    static createFrom(source: any = {}) {
@@ -1089,11 +1089,11 @@ export namespace backend {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.default_model = source["default_model"];
-	        this.anthropic = this.convertValues(source["anthropic"], ProviderConfigRequest);
+	        this.anthropic = this.convertValues(source["anthropic"], ProviderConfigRequest, true);
 	        this.openai_compatible = this.convertValues(source["openai_compatible"], ProviderConfigRequest, true);
 	        this.anthropic_compatible = this.convertValues(source["anthropic_compatible"], ProviderConfigRequest, true);
-	        this.chatgpt = this.convertValues(source["chatgpt"], ProviderConfigRequest);
-	        this.kimi = this.convertValues(source["kimi"], ProviderConfigRequest);
+	        this.chatgpt = this.convertValues(source["chatgpt"], ProviderConfigRequest, true);
+	        this.kimi = this.convertValues(source["kimi"], ProviderConfigRequest, true);
 	        this.service_models = source["service_models"];
 	    }
 	
@@ -2689,6 +2689,7 @@ export namespace backend {
 	export class SessionImportResult {
 	    session_id: string;
 	    warnings?: string[];
+	    renamed_files?: sessionexport.RenamedFile[];
 	
 	    static createFrom(source: any = {}) {
 	        return new SessionImportResult(source);
@@ -2698,7 +2699,26 @@ export namespace backend {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.session_id = source["session_id"];
 	        this.warnings = source["warnings"];
+	        this.renamed_files = this.convertValues(source["renamed_files"], sessionexport.RenamedFile);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class SessionTokensResponse {
 	    total_input_tokens: number;
@@ -3082,6 +3102,38 @@ export namespace backend {
 	        this.operator_enabled = source["operator_enabled"];
 	    }
 	}
+	export class VectorGPUListResponse {
+	    devices: GPUDeviceResponse[];
+	    supported_providers: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new VectorGPUListResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.devices = this.convertValues(source["devices"], GPUDeviceResponse);
+	        this.supported_providers = source["supported_providers"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class VectorIndexDiagnosticsDump {
 	    path: string;
 	    bytes: number;
@@ -3226,6 +3278,8 @@ export namespace backend {
 	    fallback?: WebviewGpuAutoFallback;
 	    restart_required: boolean;
 	    linux_only: boolean;
+	    available: boolean;
+	    binary_only: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new WebviewGpuPolicyInfo(source);
@@ -3239,6 +3293,8 @@ export namespace backend {
 	        this.fallback = this.convertValues(source["fallback"], WebviewGpuAutoFallback);
 	        this.restart_required = source["restart_required"];
 	        this.linux_only = source["linux_only"];
+	        this.available = source["available"];
+	        this.binary_only = source["binary_only"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -4502,6 +4558,22 @@ export namespace sessionexport {
 	        this.include_plans = source["include_plans"];
 	        this.include_logs = source["include_logs"];
 	        this.include_workspace = source["include_workspace"];
+	    }
+	}
+	export class RenamedFile {
+	    original: string;
+	    restored: string;
+	    reason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RenamedFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.original = source["original"];
+	        this.restored = source["restored"];
+	        this.reason = source["reason"];
 	    }
 	}
 

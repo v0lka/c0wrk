@@ -177,14 +177,18 @@ const EventUpdateError = "update:error"
 // running version is current or the latest was skipped).
 const EventUpdateNone = "update:none"
 
-// EventChatGPTAuthState reports a transition of the ChatGPT sign-in flow. A
-// global event with a bare name: the account belongs to the app, not to a
-// conversation. The synchronous sign-out does not emit — its RPC return is
-// the report.
+// EventChatGPTAuthState reports a transition of one chatgpt instance's
+// sign-in flow (the payload names the instance). A global event with a bare
+// name: the accounts belong to the app, not to a conversation. The
+// interactive sign-out RPC does not emit — its RPC return is the report;
+// an UpdateLLMConfig save that removes an oauth-mode instance or flips it
+// away from oauth cascades a cancelled emission for that instance (like
+// Kimi's sign-out/rebind reporting).
 const EventChatGPTAuthState = "chatgpt_auth:state"
 
-// EventKimiAuthState reports a transition of the Kimi browser sign-in flow.
-// Sign-out and region rebinding complete with a cancelled transition.
+// EventKimiAuthState reports a transition of one kimi instance's browser
+// sign-in flow (the payload names the instance). Sign-out and region
+// rebinding complete with a cancelled transition.
 const EventKimiAuthState = "kimi_auth:state"
 
 // ---------------------------------------------------------------------------

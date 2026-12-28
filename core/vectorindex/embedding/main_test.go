@@ -2,6 +2,8 @@ package embedding
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -13,6 +15,82 @@ import (
 // would kill the shared singleton, which initONNXRuntime (sync.Once-guarded)
 // can never reinitialize.
 var onnxEnvManagedForTests bool
+
+// normalizeAssetEnvPaths rewrites relative EMBEDDING_TEST_* asset paths in the
+// process environment to module-root-absolute ones. go test executes this
+// package's test binary with the working directory set to the package source
+// directory, so a path typed relative to the module root (where make
+// fetch-onnx places the assets, e.g. ".cache/libonnxruntime.dylib") would
+// otherwise resolve against the package directory and fail to load. The
+// variables are rewritten in place rather than resolved at one call site
+// because the gated tests and benchmarks read them via os.Getenv directly.
+func normalizeAssetEnvPaths() {
+	root := moduleRootFromSource()
+	for _, name := range []string{
+		"EMBEDDING_TEST_LIBRARY_PATH",
+		"EMBEDDING_TEST_MODEL_PATH",
+		"EMBEDDING_TEST_TOKENIZER_PATH",
+	} {
+		value := os.Getenv(name)
+		if value == "" {
+			continue
+		}
+		if resolved := resolveAssetPath(value, root); resolved != value {
+			_ = os.Setenv(name, resolved)
+		}
+	}
+}
+
+// resolveAssetPath returns the loadable interpretation of an asset path: a
+// relative path that does not resolve from the current working directory is
+// re-interpreted against moduleRoot. Resolution from the working directory
+// wins over the module root (it is the only relative form that could ever load
+// before this normalization existed), and a path that exists nowhere is
+// returned unchanged so the failed load surfaces in the test that owns the
+// path.
+func resolveAssetPath(path, moduleRoot string) string {
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	if fileExists(path) {
+		return path
+	}
+	if moduleRoot != "" {
+		if joined := filepath.Join(moduleRoot, path); fileExists(joined) {
+			return joined
+		}
+	}
+	return path
+}
+
+// moduleRootFromSource walks up from this file's compiled location to the
+// nearest ancestor directory containing go.mod. Anchoring on the source
+// location rather than the process working directory keeps the result
+// independent of the directory the test binary was invoked from.
+func moduleRootFromSource() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return ""
+	}
+	dir := filepath.Dir(file)
+	for {
+		if fileExists(filepath.Join(dir, "go.mod")) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// fileExists reports whether path names an existing file (symlinks are
+// followed).
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
 
 // TestMain owns the ONNX Runtime environment lifecycle for the whole embedding
 // test package.
@@ -35,6 +113,7 @@ var onnxEnvManagedForTests bool
 // onnxEnvManagedForTests is true, because that path is unreachable while the
 // environment is alive.
 func TestMain(m *testing.M) {
+	normalizeAssetEnvPaths()
 	libPath := os.Getenv("EMBEDDING_TEST_LIBRARY_PATH")
 	if libPath != "" {
 		onnxEnvManagedForTests = true
@@ -102,5 +181,99 @@ func skipIfEnvManaged(t *testing.T) {
 	t.Helper()
 	if onnxEnvManagedForTests {
 		t.Skip("ONNX environment is managed by TestMain; close-error path is unreachable while env is live")
+	}
+}
+
+func TestResolveAssetPath(t *testing.T) {
+	// Real directories: the module-root branch must exercise the same os.Stat
+	// the production call uses, and t.TempDir is absolute on every platform.
+	root := t.TempDir()
+	relAsset := filepath.Join(".cache", "libonnxruntime.dylib")
+	if err := os.MkdirAll(filepath.Join(root, ".cache"), 0o755); err != nil {
+		t.Fatalf("MkdirAll(%q) error = %v, want nil", filepath.Join(root, ".cache"), err)
+	}
+	if err := os.WriteFile(filepath.Join(root, relAsset), nil, 0o644); err != nil {
+		t.Fatalf("WriteFile(%q) error = %v, want nil", filepath.Join(root, relAsset), err)
+	}
+
+	tests := []struct {
+		name       string
+		path       string
+		moduleRoot string
+		want       string
+	}{
+		{
+			name:       "empty path unchanged",
+			path:       "",
+			moduleRoot: root,
+			want:       "",
+		},
+		{
+			name:       "absolute path unchanged",
+			path:       root,
+			moduleRoot: "/unused-root",
+			want:       root,
+		},
+		{
+			name:       "path resolving from working directory unchanged",
+			path:       ".",
+			moduleRoot: root,
+			want:       ".",
+		},
+		{
+			name:       "relative path resolves against module root",
+			path:       relAsset,
+			moduleRoot: root,
+			want:       filepath.Join(root, relAsset),
+		},
+		{
+			name:       "path existing nowhere unchanged",
+			path:       "no-such-asset-4b1c",
+			moduleRoot: root,
+			want:       "no-such-asset-4b1c",
+		},
+		{
+			name:       "empty module root leaves relative path unchanged",
+			path:       relAsset,
+			moduleRoot: "",
+			want:       relAsset,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := resolveAssetPath(tt.path, tt.moduleRoot)
+			if got != tt.want {
+				t.Errorf("resolveAssetPath(%q, %q) = %q, want %q", tt.path, tt.moduleRoot, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestModuleRootFromSource(t *testing.T) {
+	root := moduleRootFromSource()
+	if root == "" {
+		t.Fatal("moduleRootFromSource() = \"\", want the module root directory")
+	}
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("moduleRootFromSource() = %q, want a directory containing go.mod: %v", root, err)
+	}
+}
+
+func TestNormalizeAssetEnvPaths(t *testing.T) {
+	// "go.mod" does not exist in the package working directory but does exist
+	// at the module root, so it must be rewritten to the module-root path.
+	t.Setenv("EMBEDDING_TEST_LIBRARY_PATH", "go.mod")
+	t.Setenv("EMBEDDING_TEST_MODEL_PATH", "")
+	t.Setenv("EMBEDDING_TEST_TOKENIZER_PATH", "")
+
+	normalizeAssetEnvPaths()
+
+	root := moduleRootFromSource()
+	if root == "" {
+		t.Fatal("moduleRootFromSource() = \"\", want the module root directory")
+	}
+	want := filepath.Join(root, "go.mod")
+	if got := os.Getenv("EMBEDDING_TEST_LIBRARY_PATH"); got != want {
+		t.Errorf("EMBEDDING_TEST_LIBRARY_PATH after normalizeAssetEnvPaths() = %q, want %q", got, want)
 	}
 }

@@ -579,7 +579,7 @@ describe('ModelProfilesSettings settings search', () => {
   // Model Profiles master switch, and these tests render the gate-on branch
   // (baseResponse.enabled is true), so the flag stays open to keep the
   // picker searchable; the other flags gate no model-profiles unit.
-  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: true }
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: true }
 
   /** Render the tab inside the settings search provider, as the modal does. */
   const renderInSearch = (query: string) =>

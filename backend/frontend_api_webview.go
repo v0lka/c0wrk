@@ -4,8 +4,8 @@ import (
 	"runtime"
 )
 
-// WebviewGpuPolicyInfo is the Get/SetWebviewGpuPolicy wire shape (issue #34); Linux-only
-// in effect. See specs/contracts/desktop-frontend.md.
+// WebviewGpuPolicyInfo is the Get/SetWebviewGpuPolicy wire shape (issue #34).
+// See specs/contracts/desktop-frontend.md.
 type WebviewGpuPolicyInfo struct {
 	// Setting is the persisted user choice; "auto" when nothing was chosen yet.
 	Setting string `json:"setting"`
@@ -18,7 +18,19 @@ type WebviewGpuPolicyInfo struct {
 	// RestartRequired reports whether a restart would move the running policy to
 	// what the current setting resolves to; always false under an env override.
 	RestartRequired bool `json:"restart_required"`
-	LinuxOnly       bool `json:"linux_only"`
+	// LinuxOnly is the deprecated transitional predecessor of Available (the
+	// Linux-only regulator era): true only on linux. Frontends gate on
+	// Available + BinaryOnly; the field is dropped once no shipped frontend
+	// reads it. See specs/contracts/desktop-frontend.md.
+	LinuxOnly bool `json:"linux_only"`
+	// Available reports whether this platform carries a webview GPU regulator
+	// at all (Linux: the WebKitGTK policy option; Windows: the WebView2 GPU
+	// switch); macOS has none and the Settings section stays hidden.
+	Available bool `json:"available"`
+	// BinaryOnly reports a two-choice regulator: true on Windows, where the
+	// WebView2 switch collapses the policy to auto (GPU on) | never (GPU
+	// off); false on Linux, where all four settings apply.
+	BinaryOnly bool `json:"binary_only"`
 }
 
 // GetWebviewGpuPolicy reports the webview GPU-policy state.
@@ -66,5 +78,7 @@ func (f *FrontendAPI) webviewGpuPolicyInfo() WebviewGpuPolicyInfo {
 		Fallback:        state.AutoFallback,
 		RestartRequired: runningSource != WebviewGpuSourceEnv && pending != running,
 		LinuxOnly:       runtime.GOOS == "linux",
+		Available:       runtime.GOOS == "linux" || runtime.GOOS == "windows",
+		BinaryOnly:      runtime.GOOS == "windows",
 	}
 }

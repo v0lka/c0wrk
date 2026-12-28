@@ -8,25 +8,13 @@ import { HighlightedText } from '../search/HighlightedText'
 import { invalidateConfigCache } from '@/hooks/useConfigData'
 import { compositeModelId, bareModel } from '@/lib/modelId'
 import { formatContextWindow } from '@/lib/chatgptFormat'
+import { isCompatibleSection, type ProviderConfig } from '@/lib/llm-providers'
 import type { SubscriptionModelPresetEntry } from '@/types/models'
 import { ChevronDown, ChevronRight, X, SlidersHorizontal } from 'lucide-react'
 
-export interface ProviderConfig {
-  api_key: string
-  base_url: string
-  models: string[]
-  /** Transport for compatible providers: "openai" | "anthropic". */
-  type?: 'openai' | 'anthropic'
-  /** Per-provider TLS pin (ADR-054): '' = standard CA verification (override
-   *  off), non-empty = only the pinned key is accepted. */
-  tls_fingerprint: string
-  /** Session-layer resend interval: undefined keeps persisted; 0 disables. */
-  auto_retry_seconds?: number
-  /** ChatGPT/Kimi authentication mode ('api_key' | 'oauth'). Mirrors the
-   *  useLLMConfig draft field; other fixed providers leave it absent. */
-  auth_mode?: 'api_key' | 'oauth'
-  auth_region?: 'global' | 'mainland_cn'
-}
+// The canonical draft type lives in lib/llm-providers (the section
+// discriminator included); re-exported here for the accordion's consumers.
+export type { ProviderConfig }
 
 export interface ProviderAccordionProps {
   provider: string
@@ -274,7 +262,9 @@ export function ProviderAccordion({
                       : `No ${oauthProviderLabel} models loaded yet — click "Fetch models" to reload the preset.`
                     : hasRequiredCredentials
                       ? 'No models available. Click "Fetch Models" to load them.'
-                      : 'Configure API key and click "Fetch Models" to load available models.'}
+                      : isCompatibleSection(config.section)
+                        ? 'Set a base URL (for example http://localhost:11434/v1) and click "Fetch Models" to load available models.'
+                        : 'Configure API key and click "Fetch Models" to load available models.'}
                 </span>
               )}
               {isOAuth && subscriptionFetch?.loading && isEmpty && (
