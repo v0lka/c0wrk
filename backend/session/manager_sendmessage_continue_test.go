@@ -617,7 +617,7 @@ func TestSendMessage_ResumePath_AppliesOverridesAndFlushesAttachments(t *testing
 	// so assertions can scan the full sequence without being consumed by
 	// waitForEvent (which drains events up to its target).
 	var (
-		allEventsMu sync.Mutex
+		allEventsMu eventMutex
 		allEvents   []Event
 	)
 	eventChan := make(chan Event, 100)
@@ -762,12 +762,52 @@ func TestSendMessage_ResumePath_AppliesOverridesAndFlushesAttachments(t *testing
 	// mgr.Shutdown); closing it would risk a send-on-closed-channel panic.
 }
 
-// waitForBufferedEvent polls a mutex-guarded event slice until an event of the
-// given type appears or the timeout elapses. Unlike waitForEvent (which drains
-// a channel), this preserves all events in the buffer for later scanning.
-func waitForBufferedEvent(mu *sync.Mutex, events *[]Event, eventType string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+// eventMutex is the mutex guarding a test's buffered event slice. Unlock
+// broadcasts to every goroutine parked in waitForBufferedEvent, so a waiter
+// wakes on the recorder's append instead of sleeping: the broadcast is the
+// synchronization, and the deadline only fails a lost emission.
+type eventMutex struct {
+	mu      sync.Mutex // guards the event slice (the Lock/Unlock API)
+	wmu     sync.Mutex // guards the waiter set
+	waiters map[chan struct{}]struct{}
+}
+
+func (m *eventMutex) Lock() { m.mu.Lock() }
+
+func (m *eventMutex) Unlock() {
+	m.mu.Unlock()
+	m.wmu.Lock()
+	for ch := range m.waiters {
+		close(ch)
+		delete(m.waiters, ch)
+	}
+	m.wmu.Unlock()
+}
+
+// await registers a wake-up channel that the next Unlock closes.
+func (m *eventMutex) await() <-chan struct{} {
+	ch := make(chan struct{})
+	m.wmu.Lock()
+	if m.waiters == nil {
+		m.waiters = make(map[chan struct{}]struct{})
+	}
+	m.waiters[ch] = struct{}{}
+	m.wmu.Unlock()
+	return ch
+}
+
+// waitForBufferedEvent blocks until an event of the given type appears in the
+// mutex-guarded sclice, or the watchdog elapses. Unlike waitForEvent (which
+// drains a channel), this preserves all events in the buffer for later
+// scanning. Every recorder braces its append in mu.Lock()/mu.Unlock(), so each
+// append broadcasts and wakes the waiter — there is no sleep poll.
+func waitForBufferedEvent(mu *eventMutex, events *[]Event, eventType string, timeout time.Duration) bool {
+	watchdog := time.After(timeout)
+	for {
+		// Register the wake-up BEFORE scanning: an append landing in this
+		// window broadcasts and closes the channel about to be waited on, so
+		// the wake-up can never be lost.
+		wake := mu.await()
 		mu.Lock()
 		for _, e := range *events {
 			if e.Type == eventType {
@@ -776,9 +816,12 @@ func waitForBufferedEvent(mu *sync.Mutex, events *[]Event, eventType string, tim
 			}
 		}
 		mu.Unlock()
-		time.Sleep(5 * time.Millisecond)
+		select {
+		case <-wake:
+		case <-watchdog:
+			return false
+		}
 	}
-	return false
 }
 
 // cancelTrackingResumeStore wraps resumeTaskStore and records CancelTask +
@@ -880,7 +923,7 @@ func TestSendMessage_GoalOnResume_AbandonsInterruptedTaskAndRunsGoal(t *testing.
 	}}
 
 	var (
-		allEventsMu sync.Mutex
+		allEventsMu eventMutex
 		allEvents   []Event
 	)
 	eventChan := make(chan Event, 100)
@@ -1022,7 +1065,7 @@ func TestSendMessage_GoalIntoPausedSession_AbandonsAndRunsFreshGoal(t *testing.T
 			}}
 
 			var (
-				allEventsMu sync.Mutex
+				allEventsMu eventMutex
 				allEvents   []Event
 			)
 			eventChan := make(chan Event, 100)
@@ -1176,7 +1219,7 @@ func goalStatusBudget(t *testing.T, text, toggleBudget string, goalFlag bool) in
 	}}
 
 	var (
-		allEventsMu sync.Mutex
+		allEventsMu eventMutex
 		allEvents   []Event
 	)
 	eventChan := make(chan Event, 100)
@@ -1273,9 +1316,9 @@ func TestSendMessage_GoalBudgetSources(t *testing.T) {
 
 // recordingEventSink wires a Manager emit func to a mutex-guarded event slice
 // (mirroring the goal test's harness) so a test can scan ALL emitted events.
-func recordingEventSink() (func(Event), *sync.Mutex, *[]Event) {
+func recordingEventSink() (func(Event), *eventMutex, *[]Event) {
 	var (
-		mu     sync.Mutex
+		mu     eventMutex
 		events []Event
 	)
 	ch := make(chan Event, 200)

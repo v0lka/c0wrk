@@ -27,13 +27,13 @@ func TestServiceMetrics_PerKindCounters(t *testing.T) {
 
 func testServiceMetricsPerKindCounters(t *testing.T) {
 	metrics := newServiceMetrics()
+	metrics.now = steppingClock(100 * time.Millisecond)
 	logger := expectedCoreLogger(t, expectedServiceDiagnostic("optimize_extract", "qwen3.8-max", "fallback", 3), expectedRewriteDiagnostic(), expectedRewriteDiagnostic(), expectedRewriteDiagnostic(), expectedServiceDiagnostic("optimize_rewrite", "qwen3.8-max", "error", 3))
 
-	// Title: one successful call. The mock must spend measurable time — the
-	// test asserts recorded latency > 0, and an instant reply rounds to a flat
-	// 0 on Windows' coarse monotonic clock (see mockLLMCaller.delay).
+	// Title: one successful call. The collector's clock is the stepping seam
+	// installed above, so the recorded latency is a deterministic 100 ms
+	// without the mock occupying any wall-clock time.
 	titleMock := &mockLLMCaller{
-		delay: 20 * time.Millisecond,
 		responses: []*llm.ChatResponse{
 			{Message: llm.Message{Content: "Fix auth"}},
 		},

@@ -349,6 +349,15 @@ type Manager struct {
 	// under its own lock, so it must never take a manager lock.
 	indexingPasses atomic.Int64
 
+	// indexingIdleMu guards indexingIdleCh, the broadcast channel
+	// WaitIndexingIdle parks on: it is created by a waiter and closed (and
+	// cleared) by the last endIndexingPass when the count returns to zero.
+	// The count itself stays atomic — Indexing() is read under the per-root
+	// registry's lock and must never take a manager lock — so the channel
+	// and the idle re-check are synchronized on this mutex alone.
+	indexingIdleMu sync.Mutex
+	indexingIdleCh chan struct{}
+
 	logger    *slog.Logger
 	telemetry *Telemetry
 
@@ -472,6 +481,16 @@ type Manager struct {
 	// default, while out-of-package fixtures with persisted storage widen
 	// it so the skip-Close leak path stays unreachable on CI runners.
 	shutdownGrace time.Duration
+
+	// initTestHook, when non-nil, is called by initProject at two labelled
+	// stages — "pre-branch-detect" (immediately before CurrentBranch runs) and
+	// "pre-publish" (inside the unlocked check-to-publish gap, just before
+	// publishInitState takes m.mu). It is the test-only seam that lets a test
+	// place a cancellation at an exact point of the init protocol instead of
+	// racing the goroutine with a wall-clock wait. Set before the SwitchProject
+	// that launches the init; never mutated afterwards, so the init goroutine's
+	// reads need no lock. Nil in production.
+	initTestHook func(stage string)
 }
 
 // NewManager creates a Manager from the provided EmbeddingFunc and config.
@@ -771,7 +790,7 @@ func (m *Manager) SwitchProject(projectID, workspacePath, vectorIndexFullPath st
 	// registry (the LRU's eviction, ADR-164) never observes an
 	// about-to-index manager as idle. initProject owns the drop on every
 	// exit that does not hand the count on to its background pass.
-	m.indexingPasses.Add(1)
+	m.beginIndexingPass()
 	go m.initProject(initCtx, projectID, workspacePath, vectorIndexFullPath, embeddingCachePath, cbs)
 
 	return nil
@@ -796,7 +815,7 @@ func (m *Manager) initProject(ctx context.Context, projectID, workspacePath, vec
 	passHandedOff := false
 	defer func() {
 		if !passHandedOff {
-			m.indexingPasses.Add(-1)
+			m.endIndexingPass()
 		}
 	}()
 
@@ -863,6 +882,9 @@ func (m *Manager) initProject(ctx context.Context, projectID, workspacePath, vec
 	// Detect branch. CurrentBranch returns DefaultBranch for non-git
 	// directories; git-on-PATH is verified synchronously by the backend
 	// before SwitchProject, so a failure here indicates a broken repo.
+	if m.initTestHook != nil {
+		m.initTestHook("pre-branch-detect")
+	}
 	branch, err := CurrentBranch(ctx, workspacePath)
 	if err != nil {
 		// A cancellation landing during the git subprocess belongs to an
@@ -960,6 +982,9 @@ func (m *Manager) initProject(ctx context.Context, projectID, workspacePath, vec
 	// The store is live again, so any reason recorded by an earlier terminal
 	// failure is superseded — the status is progress now, never
 	// "unavailable" with a stale cause.
+	if m.initTestHook != nil {
+		m.initTestHook("pre-publish")
+	}
 	m.clearIndexError()
 	indexCtx, _, published := m.publishInitState(ctx, projectID, workspacePath, vectorIndexFullPath, indexer)
 	if !published {
@@ -987,7 +1012,7 @@ func (m *Manager) initProject(ctx context.Context, projectID, workspacePath, vec
 	passHandedOff = true
 	go func() {
 		defer m.indexingWG.Done()
-		defer m.indexingPasses.Add(-1)
+		defer m.endIndexingPass()
 		col := m.service.GetCollection()
 		viewMode := m.service.CorpusEnabled()
 		var idxErr error
@@ -1119,6 +1144,65 @@ func (m *Manager) StorageRoot() string {
 // call from any goroutine, including under the registry's lock.
 func (m *Manager) Indexing() bool {
 	return m != nil && m.indexingPasses.Load() > 0
+}
+
+// beginIndexingPass registers one indexing pass as in flight (Indexing):
+// every launcher takes the count before its pass can run.
+func (m *Manager) beginIndexingPass() {
+	m.indexingPasses.Add(1)
+}
+
+// endIndexingPass drops one in-flight indexing pass and, when the count
+// reaches zero, wakes every waiter parked in WaitIndexingIdle.
+func (m *Manager) endIndexingPass() {
+	if m.indexingPasses.Add(-1) != 0 {
+		return
+	}
+	m.indexingIdleMu.Lock()
+	if m.indexingIdleCh != nil {
+		close(m.indexingIdleCh)
+		m.indexingIdleCh = nil
+	}
+	m.indexingIdleMu.Unlock()
+}
+
+// WaitIndexingIdle blocks until no indexing pass is in flight (Indexing()
+// reads false), or ctx is done. It is the lifecycle barrier for callers that
+// must observe a QUIESCENT manager — a diagnostics snapshot compared against
+// Manager.Indexing, or a test fixture waiting for the init's background pass
+// to settle — instead of polling for the transition: a pass that returned
+// wakes the wait through its channel, no retry loop or wall-clock deadline
+// involved. A pass that returns between the check and the park closes the
+// channel (or leaves the count at zero), so the wait cannot miss the drop.
+func (m *Manager) WaitIndexingIdle(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	for {
+		if !m.Indexing() {
+			return nil
+		}
+		m.indexingIdleMu.Lock()
+		// Re-check under the mutex the last drop takes: a pass that
+		// returned between the check above and taking the lock already
+		// lowered the count to zero (and would never close a channel this
+		// waiter has not created yet).
+		if !m.Indexing() {
+			m.indexingIdleMu.Unlock()
+			return nil
+		}
+		ch := m.indexingIdleCh
+		if ch == nil {
+			ch = make(chan struct{})
+			m.indexingIdleCh = ch
+		}
+		m.indexingIdleMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // installGitMonitor publishes gitMon unless the init context was cancelled
@@ -1325,7 +1409,7 @@ func (m *Manager) runIncrementalGuarded() {
 	// The pass is in flight from here until the Done below (Indexing,
 	// ADR-164): the per-root LRU must not evict this manager mid-pass while
 	// an idle one can go.
-	m.indexingPasses.Add(1)
+	m.beginIndexingPass()
 	if idxErr := idx.IndexIncremental(ctx, ws); idxErr != nil {
 		if !incrementalPassIsVerdict(ctx, idxErr) {
 			// Superseded or displaced: a project switch or shutdown cancelled
@@ -1345,7 +1429,7 @@ func (m *Manager) runIncrementalGuarded() {
 		m.recordIncrementalPassSuccess()
 	}
 	m.indexing.Store(false)
-	m.indexingPasses.Add(-1)
+	m.endIndexingPass()
 	m.indexingWG.Done()
 }
 
@@ -1835,8 +1919,8 @@ func (m *Manager) handleBranchSwitch(ctx context.Context, indexer *Indexer, work
 	}
 	defer m.indexingWG.Done()
 	// In flight until the switch's pass returns (Indexing, ADR-164).
-	m.indexingPasses.Add(1)
-	defer m.indexingPasses.Add(-1)
+	m.beginIndexingPass()
+	defer m.endIndexingPass()
 
 	fullPass, bsErr := indexer.HandleBranchSwitch(ctx, workspacePath, newBranch)
 	if bsErr != nil {
@@ -1911,10 +1995,10 @@ func (m *Manager) reindex(ctx context.Context, repairStorage, repairWorkspace st
 	// The repair pass counts as indexing work from the launch until its
 	// goroutine returns (Indexing, ADR-164) — the count is registered before
 	// the goroutine can run, so there is no idle window in between.
-	m.indexingPasses.Add(1)
+	m.beginIndexingPass()
 	go func() {
 		defer m.indexingWG.Done()
-		defer m.indexingPasses.Add(-1)
+		defer m.endIndexingPass()
 		// notifyRepairFailure publishes the terminal outcome of a FAILED
 		// repair exactly like initProject's init-fatal paths: by the time a
 		// repair fails, its own progress callbacks have already reported a

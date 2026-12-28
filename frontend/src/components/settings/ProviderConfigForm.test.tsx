@@ -38,6 +38,7 @@ import { ProviderConfigForm } from './ProviderConfigForm'
 import type { ProviderSection } from '@/lib/llm-providers'
 import type { SubscriptionPresentation } from './providers/ProviderAccordion'
 import { useProxyDraftStore } from '@/stores/proxyDraftStore'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const pin = 'k3J9vQ1Z0mF7hD2xS8pL4wR6tY5uI3oP1aE9cX0bN7g='
 const serverPin = 'Zm9vYmFyYmF6cXV1eDEyMzQ1Njc4OWFiY2RlZmdoaT0='
@@ -464,10 +465,9 @@ describe('ProviderConfigForm auto-retry interval', () => {
   async function openRetryPresets(): Promise<void> {
     const btn = retryPresetsButton()
     if (!btn) throw new Error('presets button not found')
-    await act(async () => {
+    await withVirtualTimers(() => {
       btn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 10))
-    })
+    }, 10)
   }
 
   it.each([

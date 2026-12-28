@@ -17,27 +17,54 @@ import (
 var _ agent.TrajectoryStore = (*compositeTrajectoryStore)(nil)
 
 // trajectoryTaskStore is a TaskPersistence mock focused on SaveTrajectory. It
-// records every persisted snapshot, and can simulate a slow DB (saveDelay) or a
+// records every persisted snapshot, and can simulate a slow DB (gate) or a
 // failing DB (saveErr). All non-trajectory methods are inherited from
 // mockTaskStoreWithReactivate as no-ops. Safe for concurrent use.
 type trajectoryTaskStore struct {
 	mockTaskStoreWithReactivate
-	mu        sync.Mutex
-	saved     [][]agent.Step
-	saveDelay time.Duration
-	saveErr   error
+	mu      sync.Mutex
+	saved   [][]agent.Step
+	saveErr error
+
+	// gate, when set, parks every SaveTrajectory until the test closes it: a
+	// deterministic slow DB (a wall-clock sleep would tie the test to the
+	// scheduler instead of to the write it is modelling).
+	gate chan struct{}
+	// savedCh is closed and replaced under mu by every persisted snapshot, so
+	// a waiter is woken by the write itself rather than polling for the count.
+	savedCh chan struct{}
 }
 
 func (m *trajectoryTaskStore) SaveTrajectory(_ string, steps []agent.Step) error {
-	if m.saveDelay > 0 {
-		time.Sleep(m.saveDelay)
+	m.mu.Lock()
+	gate := m.gate
+	m.mu.Unlock()
+	if gate != nil {
+		<-gate
 	}
 	m.mu.Lock()
 	snap := make([]agent.Step, len(steps))
 	copy(snap, steps)
 	m.saved = append(m.saved, snap)
+	prev := m.savedCh
+	m.savedCh = make(chan struct{})
 	m.mu.Unlock()
+	if prev != nil {
+		close(prev)
+	}
 	return m.saveErr
+}
+
+// nextSave returns a channel closed by the next persisted snapshot. Callers
+// take it BEFORE inspecting the count, so a save in between closes the channel
+// they hold.
+func (m *trajectoryTaskStore) nextSave() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.savedCh == nil {
+		m.savedCh = make(chan struct{})
+	}
+	return m.savedCh
 }
 
 func (m *trajectoryTaskStore) LoadTrajectory(_ string) ([]agent.Step, error) {
@@ -96,16 +123,26 @@ func discardLogger() *slog.Logger {
 // stranding the snapshot forever (observed as a CI flake: "timed out waiting
 // for 2 persisted snapshots; got 1"). With the slot observed empty, the next
 // Sync is guaranteed to start its own write.
-func waitForTrajectoryCount(tb testing.TB, cs *compositeTrajectoryStore, m *trajectoryTaskStore, want int, timeout time.Duration) {
+func waitForTrajectoryCount(tb testing.TB, cs *compositeTrajectoryStore, m *trajectoryTaskStore, want int) {
 	tb.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	watchdog := time.NewTimer(10 * time.Second)
+	defer watchdog.Stop()
+	for {
+		// Both notifications are taken BEFORE the state is inspected, so a
+		// save or a slot release in between wakes this waiter instead of
+		// being lost.
+		saved := m.nextSave()
+		settled := cs.awaitWriteSettled()
 		if m.count() >= want && len(cs.sem) == 0 {
 			return
 		}
-		time.Sleep(2 * time.Millisecond)
+		select {
+		case <-saved:
+		case <-settled:
+		case <-watchdog.C:
+			tb.Fatalf("timed out waiting for %d persisted snapshots; got %d", want, m.count())
+		}
 	}
-	tb.Fatalf("timed out waiting for %d persisted snapshots; got %d", want, m.count())
 }
 
 func assertStepsEqual(tb testing.TB, got, want []agent.Step) {
@@ -136,15 +173,15 @@ func TestCompositeTrajectoryStore_PersistsFullTrajectoryOnSync(t *testing.T) {
 
 	// Simulate the ReAct loop syncing a growing trajectory.
 	cs.Sync(trajSteps("a"))
-	waitForTrajectoryCount(t, cs, store, 1, time.Second)
+	waitForTrajectoryCount(t, cs, store, 1)
 	assertStepsEqual(t, store.lastSaved(), trajSteps("a"))
 
 	cs.Sync(trajSteps("a", "b"))
-	waitForTrajectoryCount(t, cs, store, 2, time.Second)
+	waitForTrajectoryCount(t, cs, store, 2)
 	assertStepsEqual(t, store.lastSaved(), trajSteps("a", "b"))
 
 	cs.Sync(trajSteps("a", "b", "c"))
-	waitForTrajectoryCount(t, cs, store, 3, time.Second)
+	waitForTrajectoryCount(t, cs, store, 3)
 	assertStepsEqual(t, store.lastSaved(), trajSteps("a", "b", "c"))
 
 	// The in-memory copy (consumed by reflect) must match.
@@ -155,19 +192,29 @@ func TestCompositeTrajectoryStore_PersistsFullTrajectoryOnSync(t *testing.T) {
 // tool can read the trajectory from memory synchronously, without waiting for
 // the (async) DB write. Sync updates memory before kicking off the DB write.
 func TestCompositeTrajectoryStore_StepsReadsMemoryImmediately(t *testing.T) {
-	// A slow DB so that, if Steps() depended on the write, it would block.
-	store := &trajectoryTaskStore{saveDelay: 200 * time.Millisecond}
+	// A DB write parked on the gate: if Steps() depended on the write, it
+	// would block behind it.
+	gate := make(chan struct{})
+	store := &trajectoryTaskStore{gate: gate}
 	mem := &trajectoryHolder{}
 	cs := newCompositeTrajectoryStore(mem, "task-1", store, discardLogger())
 
 	want := trajSteps("a", "b")
 	cs.Sync(want)
 
-	// Steps() must return immediately from memory (no waiting on the 200ms write).
-	assertStepsEqual(t, cs.Steps(), want)
+	// Steps() must return from memory while the DB write is still parked.
+	read := make(chan []agent.Step, 1)
+	go func() { read <- cs.Steps() }()
+	select {
+	case got := <-read:
+		assertStepsEqual(t, got, want)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Steps() blocked on the parked DB write")
+	}
 
+	close(gate)
 	// Drain the background write before the test ends.
-	waitForTrajectoryCount(t, cs, store, 1, time.Second)
+	waitForTrajectoryCount(t, cs, store, 1)
 }
 
 // TestCompositeTrajectoryStore_NonBlockingBestEffort verifies that a slow DB
@@ -175,27 +222,31 @@ func TestCompositeTrajectoryStore_StepsReadsMemoryImmediately(t *testing.T) {
 // write takes a long time, because at most one write is outstanding and the
 // producer never blocks on the semaphore.
 func TestCompositeTrajectoryStore_NonBlockingBestEffort(t *testing.T) {
-	store := &trajectoryTaskStore{saveDelay: 300 * time.Millisecond}
+	gate := make(chan struct{})
+	store := &trajectoryTaskStore{gate: gate}
 	mem := &trajectoryHolder{}
 	cs := newCompositeTrajectoryStore(mem, "task-1", store, discardLogger())
 
 	steps := trajSteps("a")
 
-	// 10 rapid Syncs. Each must return without waiting on the 300ms DB write.
-	start := time.Now()
-	for i := 0; i < 10; i++ {
-		cs.Sync(steps)
+	// 10 rapid Syncs, each returning while the DB write is parked on the gate:
+	// a Sync that waited on the write could never finish before the gate opens.
+	synced := make(chan struct{})
+	go func() {
+		for i := 0; i < 10; i++ {
+			cs.Sync(steps)
+		}
+		close(synced)
+	}()
+	select {
+	case <-synced:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Sync blocked on the parked DB write")
 	}
-	elapsed := time.Since(start)
 
-	// Threshold chosen well below one saveDelay (300ms) so a blocking Sync
-	// would blow past it, but generous enough to avoid CI flakiness.
-	if elapsed > 100*time.Millisecond {
-		t.Errorf("Sync blocked on slow DB: elapsed=%v (expected near-instant)", elapsed)
-	}
-
+	close(gate)
 	// Best-effort: at least the first write should eventually land.
-	waitForTrajectoryCount(t, cs, store, 1, time.Second)
+	waitForTrajectoryCount(t, cs, store, 1)
 }
 
 // TestCompositeTrajectoryStore_NilStoreDegradesToMemory verifies that without a
@@ -221,8 +272,8 @@ func TestCompositeTrajectoryStore_NilStoreDegradesToMemory(t *testing.T) {
 		cs.Sync(want) // must not persist (no task ID)
 
 		assertStepsEqual(t, cs.Steps(), want)
-		// Give any (erroneous) background write a chance to surface, then assert none.
-		time.Sleep(20 * time.Millisecond)
+		// Sync returned without a task ID, so no writer was ever launched: the
+		// absence is structural, not a sample taken after a quiet window.
 		if store.count() != 0 {
 			t.Errorf("expected no DB writes for empty task ID, got %d", store.count())
 		}
@@ -244,7 +295,7 @@ func TestCompositeTrajectoryStore_SaveErrorIsSwallowed(t *testing.T) {
 	assertStepsEqual(t, cs.Steps(), want)
 
 	// Wait for the failed write to complete so the goroutine exits cleanly.
-	waitForTrajectoryCount(t, cs, store, 1, time.Second)
+	waitForTrajectoryCount(t, cs, store, 1)
 }
 
 // TestCompositeTrajectoryStore_FlushPersistsFreshestSnapshot verifies that
@@ -255,18 +306,20 @@ func TestCompositeTrajectoryStore_SaveErrorIsSwallowed(t *testing.T) {
 // a synchronous write of the freshest (in-memory) snapshot, so the persisted
 // trajectory ends with the second Sync's data, not the stale first one.
 func TestCompositeTrajectoryStore_FlushPersistsFreshestSnapshot(t *testing.T) {
-	store := &trajectoryTaskStore{saveDelay: 150 * time.Millisecond}
+	gate := make(chan struct{})
+	store := &trajectoryTaskStore{gate: gate}
 	mem := &trajectoryHolder{}
 	cs := newCompositeTrajectoryStore(mem, "task-1", store, discardLogger())
 
-	cs.Sync(trajSteps("a")) // acquires the slot; the slow write is now in flight
+	cs.Sync(trajSteps("a")) // acquires the slot synchronously; the write parks on the gate
 
-	// While the first write is still in flight, Sync a fresher snapshot. The
+	// While the first write is still parked, Sync a fresher snapshot. The
 	// semaphore is full, so this Sync is dropped — no async write is queued.
 	cs.Sync(trajSteps("a", "b"))
 
-	// Flush must drain the in-flight write and then synchronously persist the
-	// freshest snapshot ("a", "b") from memory.
+	// Release the parked write, then Flush: it drains the in-flight write and
+	// synchronously persists the freshest snapshot ("a", "b") from memory.
+	close(gate)
 	cs.Flush()
 
 	// The persisted trajectory ends with the freshest snapshot, proving the
@@ -361,6 +414,6 @@ func TestCompositeTrajectoryStore_FreshRunStillReplacesTrajectory(t *testing.T) 
 	cs := newCompositeTrajectoryStore(mem, "task-1", store, discardLogger())
 
 	cs.Sync(trajSteps("new")) // the new run's first step replaces the checkpoint
-	waitForTrajectoryCount(t, cs, store, 2, time.Second)
+	waitForTrajectoryCount(t, cs, store, 2)
 	assertStepsEqual(t, store.lastSaved(), trajSteps("new"))
 }

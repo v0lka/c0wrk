@@ -69,7 +69,8 @@ func testWorkspacePath(t *testing.T) string {
 }
 
 // retryRemoveAll removes dir, absorbing a transient "directory not empty"
-// (ENOTEMPTY) error by retrying within a bounded budget.
+// (ENOTEMPTY) error by retrying within a bounded ATTEMPT budget — no wall-clock
+// wait.
 //
 // Go's testing package applies exactly this bounded retry to the Windows
 // "Access is denied." variant of the spurious teardown error (see
@@ -81,26 +82,20 @@ func testWorkspacePath(t *testing.T) string {
 // starvation to land, which is why it shows up on the few-vCPU macOS CI runner
 // and not on a local multi-core box.
 func retryRemoveAll(dir string) error {
-	// Mirror testing.removeAll's shape: a hard budget with an exponentially
-	// growing sleep between attempts.
-	const budget = 2 * time.Second
-	var (
-		start     time.Time
-		nextSleep = 1 * time.Millisecond
-	)
-	for {
-		err := os.RemoveAll(dir)
-		if err == nil || errors.Is(err, os.ErrNotExist) {
+	// A bounded ATTEMPT budget, never a wall-clock wait: the only thing a
+	// retry needs is for the concurrent writer goroutine to be scheduled, and
+	// the scheduler gets that chance between the syscalls of the next attempt.
+	// (The long-lived writers are the Manager's background goroutines, which
+	// Shutdown joins — testManager registers that cleanup after
+	// runtimeTempDir so the LIFO order stops them first.)
+	const attempts = 20
+	var err error
+	for range attempts {
+		if err = os.RemoveAll(dir); err == nil || errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		if start.IsZero() {
-			start = time.Now()
-		} else if d := time.Since(start) + nextSleep; d >= budget {
-			return err
-		}
-		time.Sleep(nextSleep)
-		nextSleep *= 2
 	}
+	return err
 }
 
 // runtimeTempDir creates a fresh directory under the OS temp root and registers
@@ -112,7 +107,8 @@ func retryRemoveAll(dir string) error {
 // not-yet-joined background goroutine appends during teardown fails the whole
 // test with "TempDir RemoveAll cleanup: ... directory not empty" (see
 // retryRemoveAll). Every directory created here is removed with the bounded
-// retry instead, so that benign temporal race cannot fail the test.
+// retry instead, so that benign temporal race cannot fail the test — and the
+// retry budget is attempts, not elapsed time.
 //
 // Cleanup order still matters: register the manager's Shutdown cleanup AFTER
 // the last runtimeTempDir call so the LIFO order stops the manager before its
@@ -1763,12 +1759,10 @@ func TestEmitResumableIfUnfinished_NoEventWhenNoUnfinishedTask(t *testing.T) {
 	// Call the method under test.
 	manager.emitResumableIfUnfinished("sess-1", "", nil)
 
-	// No event should be emitted.
-	select {
-	case event := <-eventChan:
-		t.Errorf("expected no event, but got %s", event.Type)
-	case <-time.After(100 * time.Millisecond):
-		// OK — no event emitted.
+	// No event should be emitted. The emitter writes synchronously into the
+	// buffered channel, so an event would already be queued here.
+	if events := collectEvents(eventChan, 1); len(events) != 0 {
+		t.Errorf("expected no event, but got %s", events[0].Type)
 	}
 }
 
@@ -1783,11 +1777,9 @@ func TestEmitResumableIfUnfinished_NoEventWithoutTaskStore(t *testing.T) {
 
 	manager.emitResumableIfUnfinished("sess-1", "", nil)
 
-	select {
-	case event := <-eventChan:
-		t.Errorf("expected no event, but got %s", event.Type)
-	case <-time.After(100 * time.Millisecond):
-		// OK — no event emitted.
+	// The emission path is synchronous: any event would already be queued.
+	if events := collectEvents(eventChan, 1); len(events) != 0 {
+		t.Errorf("expected no event, but got %s", events[0].Type)
 	}
 }
 
@@ -1821,14 +1813,18 @@ func TestTaskCompletionInfo(t *testing.T) {
 	}
 }
 
-// collectEvents drains up to n events from ch, waiting briefly for each.
+// collectEvents removes up to n queued events from ch without blocking. The
+// test emitter (testManager) writes synchronously into the buffered channel,
+// so every event of a synchronous call is already queued when the call
+// returns — waiting on a wall-clock timeout to learn "there is no next event"
+// only samples the scheduler.
 func collectEvents(ch chan Event, n int) []Event {
 	var events []Event
 	for range n {
 		select {
 		case e := <-ch:
 			events = append(events, e)
-		case <-time.After(200 * time.Millisecond):
+		default:
 			return events
 		}
 	}

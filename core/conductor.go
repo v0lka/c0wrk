@@ -170,6 +170,13 @@ type compositeTrajectoryStore struct {
 	// wg tracks the in-flight writer so Flush can drain it before the final
 	// synchronous write.
 	wg sync.WaitGroup
+
+	// writeSettled is closed and replaced after the in-flight writer released
+	// its slot, so a caller can await an idle writer instead of polling the
+	// semaphore. Guarded by settledMu — NOT by mu: Flush holds mu across
+	// wg.Wait, so the writer's settle notification must not take it.
+	settledMu    sync.Mutex
+	writeSettled chan struct{}
 }
 
 // newCompositeTrajectoryStore wires the in-memory holder together with the
@@ -263,11 +270,38 @@ func (c *compositeTrajectoryStore) Sync(steps []agent.Step) {
 	c.mu.Unlock()
 	go func() {
 		defer c.wg.Done()
-		defer func() { <-c.sem }()
+		defer func() {
+			<-c.sem
+			c.signalWriteSettled()
+		}()
 		if err := c.persistSnapshot(snapshot); err != nil && c.logger != nil {
 			c.logger.Debug("trajectory persistence failed (best-effort)", "taskID", c.taskID, "error", err)
 		}
 	}()
+}
+
+// signalWriteSettled wakes everyone awaiting an idle writer after the in-flight
+// write released its slot.
+func (c *compositeTrajectoryStore) signalWriteSettled() {
+	c.settledMu.Lock()
+	settled := c.writeSettled
+	c.writeSettled = make(chan struct{})
+	c.settledMu.Unlock()
+	if settled != nil {
+		close(settled)
+	}
+}
+
+// awaitWriteSettled returns a channel closed when the in-flight write (if any)
+// has released its slot. Callers take the channel BEFORE inspecting the state,
+// so a settle in between closes the channel they hold instead of being lost.
+func (c *compositeTrajectoryStore) awaitWriteSettled() <-chan struct{} {
+	c.settledMu.Lock()
+	defer c.settledMu.Unlock()
+	if c.writeSettled == nil {
+		c.writeSettled = make(chan struct{})
+	}
+	return c.writeSettled
 }
 
 // persistSnapshot writes the snapshot to the DB unless it would shrink the
@@ -3005,6 +3039,9 @@ type inlineStepLifecycle struct {
 	started   map[string]bool      // stepIDs that received PlanStepStart but not PlanStepComplete
 	startedAt map[string]time.Time // wall-clock when PlanStepStart was emitted, for duration
 	completed map[string]bool      // stepIDs that already reached PlanStepComplete
+	// now is the clock the step duration is measured with; nil means time.Now.
+	// Tests inject it to pin an exact duration instead of sleeping for one.
+	now func() time.Time
 }
 
 func newInlineStepLifecycle(emitter Emitter, bb conductor.Blackboard) *inlineStepLifecycle {
@@ -3016,7 +3053,17 @@ func newInlineStepLifecycle(emitter Emitter, bb conductor.Blackboard) *inlineSte
 		started:   make(map[string]bool),
 		startedAt: make(map[string]time.Time),
 		completed: make(map[string]bool),
+		now:       time.Now,
 	}
+}
+
+// clock reads the injected clock, falling back to time.Now for a directly
+// constructed lifecycle.
+func (l *inlineStepLifecycle) clock() time.Time {
+	if l.now != nil {
+		return l.now()
+	}
+	return time.Now()
 }
 
 // onChecklistUpdate emits StepTodoUpdate and infers PlanStepStart on the
@@ -3042,7 +3089,7 @@ func (l *inlineStepLifecycle) onChecklistUpdate(stepID string, items []agent.Tod
 	first := !l.started[stepID] && !alreadyCompleted
 	if first {
 		l.started[stepID] = true
-		l.startedAt[stepID] = time.Now()
+		l.startedAt[stepID] = l.clock()
 	}
 	l.mu.Unlock()
 
@@ -3077,7 +3124,7 @@ func (l *inlineStepLifecycle) completeStep(stepID string, success bool, errMsg s
 
 	var duration time.Duration
 	if wasStarted {
-		duration = time.Since(start)
+		duration = l.clock().Sub(start)
 	}
 
 	if !wasStarted {
@@ -3224,7 +3271,7 @@ func (l *inlineStepLifecycle) completeAll(success bool, errMsg string) {
 	l.mu.Unlock()
 
 	for _, id := range startedPending {
-		l.emitter.PlanStepComplete(id, success, time.Since(startTimes[id]), errMsg)
+		l.emitter.PlanStepComplete(id, success, l.clock().Sub(startTimes[id]), errMsg)
 	}
 	for _, id := range neverStarted {
 		// A previously-succeeded step must not be repainted with this run's

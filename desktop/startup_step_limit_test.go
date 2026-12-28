@@ -39,6 +39,39 @@ func (f *fakeStepLimitResolver) ResolveSilentStepLimit(_ context.Context, sessio
 }
 
 // recordEvents returns an emit sink that captures every emitted event.
+// recordEventsSignal is recordEvents plus a broadcast channel closed on every
+// emission, so a test can block for the next event instead of polling.
+func recordEventsSignal() (emit func(session.Event), snapshot func() []session.Event, changed func() <-chan struct{}) {
+	var mu sync.Mutex
+	var events []session.Event
+	var ch chan struct{}
+	emit = func(e session.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+		if ch != nil {
+			close(ch)
+			ch = nil
+		}
+	}
+	snapshot = func() []session.Event {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]session.Event, len(events))
+		copy(out, events)
+		return out
+	}
+	changed = func() <-chan struct{} {
+		mu.Lock()
+		defer mu.Unlock()
+		if ch == nil {
+			ch = make(chan struct{})
+		}
+		return ch
+	}
+	return emit, snapshot, changed
+}
+
 func recordEvents() (emit func(session.Event), snapshot func() []session.Event) {
 	var mu sync.Mutex
 	var events []session.Event
@@ -110,7 +143,7 @@ func TestStepLimitAdapter_SilentDenyStopsRun(t *testing.T) {
 }
 
 func TestStepLimitAdapter_FallsBackToPromptWhenNotHandled(t *testing.T) {
-	emit, events := recordEvents()
+	emit, events, changed := recordEventsSignal()
 	pending := &sync.Map{}
 	adapter := &stepLimitHITLAdapter{
 		ctx:              context.Background(),
@@ -127,10 +160,14 @@ func TestStepLimitAdapter_FallsBackToPromptWhenNotHandled(t *testing.T) {
 		done <- resp
 	}()
 
-	// Wait for the interactive step_limit prompt to be emitted.
+	// Wait for the interactive step_limit prompt to be emitted: the broadcast
+	// channel wakes on every emission, so the wait is event-driven and the
+	// timer is only a hang watchdog.
 	var requestID string
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && requestID == "" {
+	watchdog := time.NewTimer(2 * time.Second)
+	defer watchdog.Stop()
+	for requestID == "" {
+		notified := changed()
 		for _, e := range events() {
 			if e.Type != "step_limit" {
 				continue
@@ -139,10 +176,14 @@ func TestStepLimitAdapter_FallsBackToPromptWhenNotHandled(t *testing.T) {
 				requestID = p.RequestID
 			}
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	if requestID == "" {
-		t.Fatal("non-handled boundary must emit a step_limit prompt (interactive fallback)")
+		if requestID != "" {
+			break
+		}
+		select {
+		case <-notified:
+		case <-watchdog.C:
+			t.Fatal("non-handled boundary must emit a step_limit prompt (interactive fallback)")
+		}
 	}
 
 	val, ok := pending.Load(requestID)

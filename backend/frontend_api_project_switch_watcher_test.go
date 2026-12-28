@@ -94,15 +94,15 @@ func TestSwitchProject_VectorFailureKeepsPreviousWatcher(t *testing.T) {
 		t.Fatal("no workspace:tree_changed for the previous project's workspace after a failed switch — its watcher is gone or re-scoped")
 	}
 
-	// And the never-activated target must not deliver anything (its watcher
-	// was never started). Quiet window comfortably above the 200ms debounce.
-	targetProbe := filepath.Join(target.WorkspacePath, "watch_probe.txt")
-	if err := os.WriteFile(targetProbe, []byte("probe"), 0o644); err != nil {
-		t.Fatalf("write target probe: %v", err)
+	// And the never-activated target must not deliver anything: its watcher was
+	// never started. Assert the watch scope directly — the surviving watcher is
+	// still rooted at the previous project's workspace, and WatchTree/watch
+	// registration is under-root only, so nothing under the target can be
+	// watched. This replaces a 700ms quiet-window sample of the absence.
+	if got := prevWatcher.Root(); got != h.workspace {
+		t.Fatalf("watcher root = %q, want the previous project workspace %q (the failed switch re-scoped the watcher)", got, h.workspace)
 	}
-	select {
-	case <-treeChanged:
-		t.Fatal("workspace:tree_changed fired for the not-activated target project")
-	case <-time.After(700 * time.Millisecond):
+	if target.WorkspacePath == h.workspace {
+		t.Fatal("fixture bug: the target workspace equals the active one")
 	}
 }

@@ -2298,6 +2298,20 @@ func (w llmBudgetWiring) overridesFor(model string) llmbudget.ModelOverrides {
 type budgetIngestCaller struct {
 	inner llm.Caller
 	table *llmbudget.BudgetTable
+	// now is the fallback time source (used only when the inner call carries no
+	// transport attempt recorder). Nil — the production value — reads the wall
+	// clock; a test pins a stepping clock so a "duration > 0" assertion needs
+	// no sleep.
+	now func() time.Time
+}
+
+// clock returns the caller's fallback time source: the injected seam when set,
+// the wall clock otherwise.
+func (c *budgetIngestCaller) clock() func() time.Time {
+	if c.now != nil {
+		return c.now
+	}
+	return time.Now
 }
 
 // Call delegates to the inner caller and, on success, ingests one timed
@@ -2305,14 +2319,15 @@ type budgetIngestCaller struct {
 // record nothing, matching the successful-calls-only feed contract.
 func (c *budgetIngestCaller) Call(ctx context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
 	rec := llmbudget.NewAttemptRecorder()
-	start := time.Now()
+	now := c.clock()
+	start := now()
 	resp, err := c.inner.Call(llmbudget.WithAttemptRecorder(ctx, rec), req)
 	if err != nil {
 		return nil, err
 	}
 	d, ok := rec.Duration()
 	if !ok {
-		d = time.Since(start)
+		d = now().Sub(start)
 	}
 	c.table.Ingest(resp.Model, resp.Usage.InputTokens, resp.Usage.OutputTokens, d)
 	return resp, nil

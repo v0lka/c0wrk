@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Radix popper positioning (autoUpdate) observes the trigger/content with
 // ResizeObserver, which jsdom does not provide.
@@ -128,9 +129,8 @@ async function openDefaultPicker(): Promise<void> {
   act(() => {
     defaultModelTrigger().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
   })
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  await withVirtualTimers(() => {
+  }, 10)
 }
 
 /**

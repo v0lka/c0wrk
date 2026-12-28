@@ -18,12 +18,44 @@ import (
 type gitEventRecorder struct {
 	mu     sync.Mutex
 	events []string
+	// changed is closed and replaced on every recorded event, so an awaiter
+	// parks on the emission instead of polling for it.
+	changed chan struct{}
 }
 
 func (r *gitEventRecorder) record(event string, _ ...any) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.events = append(r.events, event)
+	if r.changed != nil {
+		close(r.changed)
+		r.changed = nil
+	}
+	r.mu.Unlock()
+}
+
+// awaitCount blocks until `event` has been recorded at least n times. The
+// timeout is a hang watchdog: the test fails only if the emission never
+// happens, while the wait itself is event-driven.
+func (r *gitEventRecorder) awaitCount(t *testing.T, event string, n int, timeout time.Duration) {
+	t.Helper()
+	watchdog := time.NewTimer(timeout)
+	defer watchdog.Stop()
+	for {
+		if r.count(event) >= n {
+			return
+		}
+		r.mu.Lock()
+		if r.changed == nil {
+			r.changed = make(chan struct{})
+		}
+		changed := r.changed
+		r.mu.Unlock()
+		select {
+		case <-changed:
+		case <-watchdog.C:
+			t.Fatalf("timed out waiting for %d %s event(s); saw %d", n, event, r.count(event))
+		}
+	}
 }
 
 func (r *gitEventRecorder) count(event string) int {
@@ -95,20 +127,6 @@ func advanceRemote(t *testing.T, localDir string) {
 	pushRemoteCommit(t, localDir, "b.txt", "b\n")
 }
 
-// pollUntil waits for cond to become true, polling every 10ms up to the
-// timeout. It fails the test on timeout.
-func pollUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal(msg)
-}
-
 // TestRequestGitRemoteRefresh_NonBlocking verifies the RPC contract: the
 // call itself must return immediately (the fetch runs in a goroutine) and
 // the background fetch must eventually complete — observable via the
@@ -132,9 +150,7 @@ func TestRequestGitRemoteRefresh_NonBlocking(t *testing.T) {
 	}
 
 	// The goroutine-side fetch must complete and emit git:status_changed.
-	pollUntil(t, 10*time.Second, func() bool {
-		return rec.count(EventGitStatusChanged) == 1
-	}, "background fetch did not emit git:status_changed within 10s")
+	rec.awaitCount(t, EventGitStatusChanged, 1, 10*time.Second)
 
 	info, err := f.GetCurrentBranch()
 	if err != nil {

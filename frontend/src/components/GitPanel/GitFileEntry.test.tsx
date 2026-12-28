@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { GitFileEntry } from './GitFileEntry'
 import type { GitPanelEntry } from '@/stores/gitPanelStore'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const LONG_PATH =
   '/repo/src/deeply/nested/directory/structure/with-a-very-long-file-name.ts'
@@ -56,7 +57,7 @@ function deferred<T>() {
 
 /** Drain pending microtasks (and the macrotask queue) so async handlers settle. */
 function flush(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0))
+  return withVirtualTimers(() => {})
 }
 
 const noop = () => Promise.resolve(true)

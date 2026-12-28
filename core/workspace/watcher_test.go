@@ -10,13 +10,11 @@ import (
 )
 
 // Synchronization in this file is event-driven, never a fixed sleep: every
-// positive assertion waits for the debounced onChange batch carrying the path
-// it produced (writeUntilFlush), rewriting while kernel delivery and the
-// debounce window are still outstanding. A fixed window raced both — on a
-// loaded macOS runner "expected onChange after WatchDir, got 0" fired with the
-// write issued and the watch already live. Negative assertions (want zero
-// callbacks) still need a quiet window and stay in the reviewed timing-debt
-// baseline: a bounded watchdog cannot prove absence.
+// assertion waits for the debounced onChange batch (writeUntilFlush /
+// awaitFlush / awaitBatch) and the only timer is a hang watchdog. Negative
+// assertions are expressed as batch contents — a path that must not reach
+// onChange is asserted absent from the batch that a later real write flushes —
+// because a bounded timer can never prove absence.
 
 func TestNewWatcher_WatchesRoot(t *testing.T) {
 	dir := t.TempDir()
@@ -72,22 +70,24 @@ func TestWatcher_WatchDir_UnwatchDir(t *testing.T) {
 
 // TestWatcher_Debounce pins the coalescing contract: writes issued inside one
 // debounce window arrive as a merged batch (an editor save + format must not
-// be processed twice), and the batch carries the changed paths. A burst split
-// by a starved scheduler retries instead of failing, and the deadline bounds a
-// hang — real fsnotify and a real kernel, so no virtual clock applies.
+// be processed twice), and the batch carries the changed paths. The window is
+// pinned wide (1s) so the ten back-to-back writes provably fall inside one
+// window — real fsnotify and a real kernel, so no virtual clock applies, and
+// no retry loop is needed: the batch is awaited and its contents asserted.
 func TestWatcher_Debounce(t *testing.T) {
 	dir := t.TempDir()
+	const window = time.Second
 
 	var gotEmpty atomic.Bool
 	events, send := newEventChan()
-	w, err := NewWatcher(dir, func(paths []string) {
+	w, err := NewWatcherWithDebounce(dir, func(paths []string) {
 		if len(paths) == 0 {
 			gotEmpty.Store(true)
 		}
 		send(paths)
-	})
+	}, window)
 	if err != nil {
-		t.Fatalf("NewWatcher: %v", err)
+		t.Fatalf("NewWatcherWithDebounce: %v", err)
 	}
 	defer func() { _ = w.Close() }()
 
@@ -98,26 +98,29 @@ func TestWatcher_Debounce(t *testing.T) {
 
 	// The burst: ten writes back to back, far inside one debounce window.
 	names := make([]string, 10)
+	want := make(map[string]struct{}, len(names))
 	for i := range names {
 		names[i] = filepath.Join(dir, "file"+strconv.Itoa(i)+".txt")
+		want[names[i]] = struct{}{}
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		for _, name := range names {
-			if err := os.WriteFile(name, []byte("data"), 0o644); err != nil {
-				t.Fatalf("WriteFile: %v", err)
-			}
+	for _, name := range names {
+		if err := os.WriteFile(name, []byte("data"), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
 		}
-		// Coalescing is observed as one batch naming ALL of the burst's files:
-		// the debounce timer restarts on every event, so a window that is
-		// actually in force merges the whole burst. Per-event delivery (no
-		// debounce) cannot produce it.
-		if coalescedBatch(events, names, len(names), time.Second) {
-			break
+	}
+
+	// Coalescing is observed as one batch naming ALL of the burst's files: the
+	// debounce timer restarts on every event, so the window in force merges
+	// the whole burst. Per-event delivery (no debounce) cannot produce it.
+	batch := awaitBatch(t, events)
+	named := 0
+	for _, p := range batch {
+		if _, ok := want[p]; ok {
+			named++
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("no debounce batch ever carried the whole burst; rapid writes are no longer coalesced into one window")
-		}
+	}
+	if named != len(names) {
+		t.Fatalf("debounced batch named %d of the burst's %d paths (batch: %q); rapid writes are no longer coalesced into one window", named, len(names), batch)
 	}
 
 	if gotEmpty.Load() {
@@ -214,6 +217,17 @@ func TestWatcher_WatchTree_AutoAddNewDir(t *testing.T) {
 	}
 	defer func() { _ = w.Close() }()
 
+	// Report every directory that enters the watch set: the auto-add of a
+	// nested directory runs on the mkdir's Create event, so the test parks on
+	// the observer and writes the file only once the watch exists.
+	added := make(chan string, 8)
+	w.SetWatchObserver(func(dir string) {
+		select {
+		case added <- dir:
+		default:
+		}
+	})
+
 	if err := w.WatchTree(tree); err != nil {
 		t.Fatalf("WatchTree: %v", err)
 	}
@@ -223,9 +237,18 @@ func TestWatcher_WatchTree_AutoAddNewDir(t *testing.T) {
 	if err := os.MkdirAll(newDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll new dir: %v", err)
 	}
-	// Auto-add runs on the mkdir's Create event, which the watched tree
-	// reports; the write retries until the new directory is registered, so
-	// the mkdir-to-watch hand-off needs no settle window of its own.
+	// Park until the new directory is watched (hang watchdog only): the file
+	// write below can then only be missed if the kernel dropped it.
+	watchdog := time.NewTimer(15 * time.Second)
+	defer watchdog.Stop()
+	for live := false; !live; {
+		select {
+		case dir := <-added:
+			live = dir == newDir
+		case <-watchdog.C:
+			t.Fatal("hang: the new nested directory never entered the watch set")
+		}
+	}
 	file := filepath.Join(newDir, "H-001.md")
 	writeUntilFlush(t, file, []byte("# H-001"), events, file)
 }
@@ -245,79 +268,58 @@ func newEventChan() (chan []string, ChangeHandler) {
 	}
 }
 
-// coalescedBatch reports whether an arriving batch names at least atLeast of
-// the paths; batches naming fewer are drained and ignored. The watchdog bounds a
-// hang and returns false so the caller retries the burst — by itself it never
-// proves the absence of a merge.
-func coalescedBatch(events <-chan []string, paths []string, atLeast int, within time.Duration) bool {
-	want := make(map[string]struct{}, len(paths))
-	for _, p := range paths {
-		want[p] = struct{}{}
-	}
-	timer := time.NewTimer(within)
-	defer timer.Stop()
-	for {
-		select {
-		case batch := <-events:
-			named := 0
-			for _, p := range batch {
-				if _, ok := want[p]; ok {
-					named++
-				}
-			}
-			if named >= atLeast {
-				return true
-			}
-		case <-timer.C:
-			return false
-		}
-	}
-}
-
-// writeUntilFlush writes path and waits (bounded) for the watcher to flush a
-// debounce batch containing want; if the event does not arrive it rewrites
-// and re-waits until the overall deadline. Nothing in the pipeline can be
-// forced to run: the kernel queues the event, fsnotify delivers it, and the
-// loop only emits after the debounce window closes — a loaded runner can
-// exceed any fixed budget at each step (macOS CI: a single write followed by a
-// 500ms wait observed nothing). Repeating the write turns that latency into a
-// retry instead of a failure — the same bounded shape
-// backend/frontend_api_watcher_test.go's writeUntilEmitted uses. Never a fixed
-// sleep.
+// writeUntilFlush writes path and waits for the watcher to flush a debounce
+// batch containing want. Delivery is event-driven: the kernel queues the
+// event, fsnotify delivers it, the debounce window closes and the batch
+// arrives — so the wait is a channel receive and the only timer is a hang
+// watchdog. A batch that does not name want keeps the receive armed instead of
+// rewriting the file.
 func writeUntilFlush(t *testing.T, path string, data []byte, ch <-chan []string, want string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	awaitFlush(t, ch, want)
+}
+
+// awaitFlush blocks (hang watchdog only) until a debounced onChange batch
+// names want, and returns every path the watcher delivered so far. Callers
+// assert on the returned paths — including paths that are supposed to be
+// absent — instead of sampling a quiet window, which a bounded timer can never
+// prove.
+func awaitFlush(t *testing.T, ch <-chan []string, want string) []string {
+	t.Helper()
+	watchdog := time.NewTimer(15 * time.Second)
+	defer watchdog.Stop()
+	var seen []string
 	for {
-		if err := os.WriteFile(path, data, 0o644); err != nil {
-			t.Fatalf("write %s: %v", path, err)
-		}
-		if flushContains(ch, want, 750*time.Millisecond) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("watcher event for %s not emitted", path)
+		select {
+		case batch := <-ch:
+			seen = append(seen, batch...)
+			for _, p := range batch {
+				if p == want {
+					return seen
+				}
+			}
+		case <-watchdog.C:
+			t.Fatalf("hang: no onChange batch ever carried %s (delivered so far: %q)", want, seen)
 		}
 	}
 }
 
-// flushContains waits (bounded) for one debounce batch containing want. A
-// batch without our path (debounce merged other churn) keeps waiting within
-// the same window; expiry returns false so the caller's retry loop rewrites.
-// Watchdog shape — the timer bounds the wait, it never busy-polls.
-func flushContains(ch <-chan []string, want string, within time.Duration) bool {
-	timer := time.NewTimer(within)
-	defer timer.Stop()
-	for {
-		select {
-		case paths := <-ch:
-			for _, p := range paths {
-				if p == want {
-					return true
-				}
-			}
-		case <-timer.C:
-			return false
-		}
+// awaitBatch blocks (hang watchdog only) until the watcher flushes its next
+// onChange batch and returns it. It never retries on a timer — the caller
+// asserts on the batch it got.
+func awaitBatch(t *testing.T, ch <-chan []string) []string {
+	t.Helper()
+	watchdog := time.NewTimer(15 * time.Second)
+	defer watchdog.Stop()
+	select {
+	case batch := <-ch:
+		return batch
+	case <-watchdog.C:
+		t.Fatal("hang: the watcher never flushed an onChange batch")
+		return nil
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/v0lka/fl1nt/llm"
@@ -372,18 +373,12 @@ func TestProviderEntryFromConfig_AdaptiveSharesTheSessionTable(t *testing.T) {
 	}
 }
 
-// attemptStubTransport sleeps a fixed delay and replies OK — the provider
-// attempt the budget transport measures.
-type attemptStubTransport struct{ delay time.Duration }
+// roundTripFunc adapts a function to http.RoundTripper. The attempt stub below
+// is built from a closure so its sleep stays inside the synctest bubble's
+// literal (virtual clock), never on a helper method outside it.
+type roundTripFunc func(*http.Request) (*http.Response, error)
 
-func (s attemptStubTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	time.Sleep(s.delay)
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader("ok")),
-		Header:     make(http.Header),
-	}, nil
-}
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // budgetIngestCaller must ingest one sample per successful call, keyed by the
 // model the provider served, with the duration of the SINGLE provider attempt
@@ -392,48 +387,61 @@ func (s attemptStubTransport) RoundTrip(*http.Request) (*http.Response, error) {
 // "backoff" around a short provider attempt, so the sample's duration has to
 // track the attempt: the transport's recorder must win over the caller's clock.
 func TestBudgetIngestCallerFeedsTableWithAttemptDuration(t *testing.T) {
-	table := llmbudget.NewBudgetTable()
-	const attempt = 20 * time.Millisecond
-	tr := llmbudget.NewTransport(attemptStubTransport{delay: attempt}, llmbudget.TransportOptions{
-		Table:           table,
-		Class:           llmbudget.ClassRemote,
-		Wire:            llmbudget.WireJSONModel,
-		ProviderName:    "prov",
-		AdaptiveEnabled: true,
+	// The provider attempt (20 ms) and the router's retry backoff (200 ms) are
+	// ordered on the bubble's VIRTUAL clock, so the recorded sample duration is
+	// exactly the attempt with no real time spent and no rounding to the host
+	// clock's granularity.
+	synctest.Test(t, func(t *testing.T) {
+		table := llmbudget.NewBudgetTable()
+		const attempt = 20 * time.Millisecond
+		tr := llmbudget.NewTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			time.Sleep(attempt)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("ok")),
+				Header:     make(http.Header),
+			}, nil
+		}), llmbudget.TransportOptions{
+			Table:           table,
+			Class:           llmbudget.ClassRemote,
+			Wire:            llmbudget.WireJSONModel,
+			ProviderName:    "prov",
+			AdaptiveEnabled: true,
+		})
+		client := &http.Client{Transport: tr}
+
+		inner := &mockLLMCaller{callFn: func(ctx context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+			time.Sleep(200 * time.Millisecond) // simulated router retry backoff
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+				"https://api.example.com/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+			if err != nil {
+				return nil, err
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				return nil, err
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			return &llm.ChatResponse{Model: "m", Usage: llm.TokenUsage{InputTokens: 42, OutputTokens: 7}}, nil
+		}}
+
+		caller := &budgetIngestCaller{inner: inner, table: table}
+		if _, err := caller.Call(context.Background(), llm.ChatRequest{}); err != nil {
+			t.Fatalf("Call: %v", err)
+		}
+
+		samples := table.Samples("m")
+		if len(samples) != 1 {
+			t.Fatalf("ingested samples = %d, want 1 (keyed by the served model)", len(samples))
+		}
+		if samples[0].Duration >= 100*time.Millisecond {
+			t.Fatalf("sample duration = %v, want the ~%v provider attempt, not the router call incl. backoff", samples[0].Duration, attempt)
+		}
+		if samples[0].Duration <= 0 {
+			t.Fatalf("sample duration = %v, want positive", samples[0].Duration)
+		}
 	})
-	client := &http.Client{Transport: tr}
-
-	inner := &mockLLMCaller{callFn: func(ctx context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
-		time.Sleep(200 * time.Millisecond) // simulated router retry backoff
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-			"https://api.example.com/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		return &llm.ChatResponse{Model: "m", Usage: llm.TokenUsage{InputTokens: 42, OutputTokens: 7}}, nil
-	}}
-
-	caller := &budgetIngestCaller{inner: inner, table: table}
-	if _, err := caller.Call(context.Background(), llm.ChatRequest{}); err != nil {
-		t.Fatalf("Call: %v", err)
-	}
-
-	samples := table.Samples("m")
-	if len(samples) != 1 {
-		t.Fatalf("ingested samples = %d, want 1 (keyed by the served model)", len(samples))
-	}
-	if samples[0].Duration >= 100*time.Millisecond {
-		t.Fatalf("sample duration = %v, want the ~%v provider attempt, not the router call incl. backoff", samples[0].Duration, attempt)
-	}
-	if samples[0].Duration <= 0 {
-		t.Fatalf("sample duration = %v, want positive", samples[0].Duration)
-	}
 }
 
 // A failed call ingests nothing (the feed is successful-calls-only); without a
@@ -449,17 +457,15 @@ func TestBudgetIngestCallerSkipsFailureAndFallsBack(t *testing.T) {
 		t.Fatalf("SampleCount = %d after a failed call, want 0", got)
 	}
 
-	// The fallback path measures the call with the WALL CLOCK, so the mock must
-	// occupy measurable time: an instant reply measures as 0 on the coarse
-	// Windows runners and the table then drops it as an unmeasured sample
-	// (Ingest ignores a non-positive duration). This is a property of the mock,
-	// not of the fallback logic under test.
+	// The fallback path measures the call with the caller's clock; the stepping
+	// seam makes that a deterministic positive duration (the table drops a
+	// non-positive sample), so the mock owes no wall-clock latency.
 	fallback := &budgetIngestCaller{
 		inner: &mockLLMCaller{callFn: func(context.Context, llm.ChatRequest) (*llm.ChatResponse, error) {
-			time.Sleep(20 * time.Millisecond)
 			return &llm.ChatResponse{Model: "m", Usage: llm.TokenUsage{InputTokens: 5, OutputTokens: 5}}, nil
 		}},
 		table: table,
+		now:   steppingClock(50 * time.Millisecond),
 	}
 	if _, err := fallback.Call(context.Background(), llm.ChatRequest{}); err != nil {
 		t.Fatalf("fallback Call: %v", err)

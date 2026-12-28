@@ -423,7 +423,13 @@ func (s *Server) registerWS(c *WSConn) {
 func (s *Server) unregisterWS(c *WSConn) {
 	s.wsMu.Lock()
 	delete(s.wsConns, c)
+	observer := s.wsReleased
+	admitted := observer != nil && len(s.wsConns)+s.wsReserved < maxWSConns
 	s.wsMu.Unlock()
+	// A test seam: the freed capacity is announced instead of polled for.
+	if admitted {
+		observer()
+	}
 }
 
 // tryReserveWSSlot claims one of the maxWSConns capacity slots for an

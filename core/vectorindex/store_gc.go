@@ -648,7 +648,10 @@ func hygieneStoreFS(logger *slog.Logger, storageRoot string, keepBranches []stri
 		return nil
 	}
 	removeSupersededGenerations(logger, storageRoot, nil)
-	keep := liveRootReferences(logger, storageRoot, keepBranches, nil)
+	// detachDeadRoots=false: this pass reclaims snapshots, never a root
+	// overlay — the dead root's marker is the dead-worktree GC's name
+	// source (vector_dead_worktrees.go, ADR-165) and stays for that pass.
+	keep := liveRootReferences(logger, storageRoot, keepBranches, nil, false)
 	if keep != nil {
 		for _, key := range storeSnapshotKeys(genDir) {
 			if _, pinned := keep[key]; pinned {
@@ -709,7 +712,10 @@ func (cs *corpusStore) runHygieneLocked(logger *slog.Logger, keepBranches []stri
 	cs.mu.Unlock()
 
 	removeSupersededGenerations(logger, cs.root, openGens)
-	keep := liveRootReferences(logger, cs.root, keepBranches, heldKeys)
+	// detachDeadRoots=false: this pass reclaims snapshots, never a root
+	// overlay — the dead root's marker is the dead-worktree GC's name
+	// source (vector_dead_worktrees.go, ADR-165) and stays for that pass.
+	keep := liveRootReferences(logger, cs.root, keepBranches, heldKeys, false)
 	if keep != nil {
 		for _, key := range storeSnapshotKeys(genDir) {
 			if _, pinned := keep[key]; pinned {

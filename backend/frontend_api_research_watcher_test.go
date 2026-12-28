@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,8 +38,8 @@ func TestResearchFileChanged_NestedSubdir(t *testing.T) {
 		t.Fatalf("seed H-001: %v", err)
 	}
 
-	var treeChanged atomic.Int32
-	var researchChanged atomic.Int32
+	var treeChanged emissionSignal
+	var researchChanged emissionSignal
 	f := &FrontendAPI{
 		agentDir: base,
 		emitEvent: func(name string, _ ...any) {
@@ -92,13 +91,13 @@ func TestResearchFileChanged_NestedSubdir(t *testing.T) {
 	if err := watcher.WatchTree(researchRoot); err != nil {
 		t.Fatalf("WatchTree: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// WatchTree registers the watch synchronously, so the next write is delivered.
 
 	// Modify the nested hypothesis file — must now be detected.
 	if err := os.WriteFile(hypFile, []byte("# H-001: updated content\n"), 0o644); err != nil {
 		t.Fatalf("modify H-001: %v", err)
 	}
-	if !waitForEmission(&researchChanged, 1, 3*time.Second) {
+	if !researchChanged.Wait(1, 3*time.Second) {
 		t.Fatal("research:file_changed NOT emitted for nested research file — WatchTree fix did not work")
 	}
 	t.Logf("PASS: research:file_changed emitted for nested hypothesis edit (research=%d, tree=%d)",
@@ -110,13 +109,13 @@ func TestResearchFileChanged_NestedSubdir(t *testing.T) {
 	if err := os.MkdirAll(newHypDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll new hyp dir: %v", err)
 	}
-	time.Sleep(300 * time.Millisecond) // let mkdir events + auto-add propagate
+	// WatchTree registers the watch synchronously, so the next write is delivered.
 
 	newHypFile := filepath.Join(newHypDir, "H-001.md")
 	if err := os.WriteFile(newHypFile, []byte("# H-001: brand new\n"), 0o644); err != nil {
 		t.Fatalf("write new H-001: %v", err)
 	}
-	if !waitForEmission(&researchChanged, 1, 3*time.Second) {
+	if !researchChanged.Wait(1, 3*time.Second) {
 		t.Fatal("research:file_changed NOT emitted for new research subdir — auto-add did not work")
 	}
 	t.Logf("PASS: research:file_changed emitted for newly-created research subdir")

@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Mock the Zustand stores the menu's "View History" / "Add to .gitignore"
 // handlers reach into. Mocking (rather than using the real persisted stores)
@@ -522,9 +523,8 @@ describe('FileTreeContextMenu — Study this paper (PDF only)', () => {
     // The main items are replaced while picking.
     expect(itemByText('Copy Path')).toBeUndefined()
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       byTestId('file-study-mode-review').click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(messageSenderMock.send).toHaveBeenCalledTimes(1)

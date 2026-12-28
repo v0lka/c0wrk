@@ -3,6 +3,7 @@ package embedding
 import (
 	"bytes"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -110,35 +111,82 @@ func TestORTRunner_SingleThreadAcrossCallers(t *testing.T) {
 
 func TestORTRunner_Serializes(t *testing.T) {
 	// Jobs must never overlap: the ONNX sessions they drive are not
-	// concurrency-safe.
+	// concurrency-safe. The job queue is unbuffered, so a job that parks holds
+	// the runner: the event trail pins the strict serialization order without
+	// a scheduler yield, and the fan-out re-checks the concurrency counter
+	// under contention.
 	r := newORTRunner(nil)
 	defer r.stop()
 
 	var (
-		mu      sync.Mutex
+		mu     sync.Mutex
+		events []string
+	)
+	record := func(e string) {
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+	}
+
+	entered := make(chan struct{})
+	hold := make(chan struct{})
+	attempted := make(chan struct{})
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		r.do(func() {
+			record("a-in")
+			close(entered)
+			<-hold
+			record("a-out")
+		})
+	}()
+	<-entered
+
+	// The second job is submitted while the first is parked on the runner; it
+	// cannot enter until the parked job returns.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		close(attempted)
+		r.do(func() { record("b-in") })
+	}()
+	<-attempted
+
+	close(hold)
+	wg.Wait()
+
+	mu.Lock()
+	got := append([]string(nil), events...)
+	mu.Unlock()
+	if want := []string{"a-in", "a-out", "b-in"}; !slices.Equal(got, want) {
+		t.Errorf("job event order = %v, want %v (a parked job must hold the runner)", got, want)
+	}
+
+	var (
+		cntMu   sync.Mutex
 		active  int
 		maxSeen int
 	)
-	var wg sync.WaitGroup
+	var fan sync.WaitGroup
 	for range 50 {
-		wg.Add(1)
+		fan.Add(1)
 		go func() {
-			defer wg.Done()
+			defer fan.Done()
 			r.do(func() {
-				mu.Lock()
+				cntMu.Lock()
 				active++
 				if active > maxSeen {
 					maxSeen = active
 				}
-				mu.Unlock()
-				runtime.Gosched()
-				mu.Lock()
 				active--
-				mu.Unlock()
+				cntMu.Unlock()
 			})
 		}()
 	}
-	wg.Wait()
+	fan.Wait()
 	if maxSeen != 1 {
 		t.Errorf("max concurrent jobs = %d, want 1", maxSeen)
 	}
