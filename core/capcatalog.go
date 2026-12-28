@@ -92,9 +92,9 @@ type catalogDir struct {
 	gen           uint64
 	kinds         CapabilityKind
 	watcher       DirWatcher
-	existed       bool                   // the directory existed at the last probe
-	watchFailedAt time.Time              // last failed watcher attempt; zero after success
-	unwatched     map[string]os.FileInfo // definition path to last stat (nil if absent)
+	existed       bool                       // the directory existed at the last probe
+	watchFailedAt time.Time                  // last failed watcher attempt; zero after success
+	unwatched     map[string]definitionStamp // definition path → last observed stamp
 }
 
 // NewCapabilityCatalog creates an empty catalog; nothing is watched or
@@ -490,16 +490,51 @@ func (c *CapabilityCatalog) reprobeLocked(gens map[string]uint64, kind Capabilit
 	}
 }
 
+// definitionStamp is the metadata snapshot of one tracked definition file,
+// taken at the moment it was observed. The identity half (fileIdentity)
+// must be captured eagerly, at observation time: on Windows os.SameFile
+// resolves a FileInfo's saved path at COMPARISON time (its fast Stat path
+// never loads the file id), so a same-path replacement would compare equal
+// to the stale stamp — see capcatalog_fileid_windows.go.
+type definitionStamp struct {
+	absent bool
+	id     fileIdentity
+	size   int64
+	mode   os.FileMode
+	mtime  time.Time
+}
+
+// statDefinition snapshots the definition at path; absent when it does not
+// resolve.
+func statDefinition(path string) definitionStamp {
+	info, err := os.Stat(path)
+	if err != nil {
+		return definitionStamp{absent: true}
+	}
+	return definitionStamp{
+		id:    newFileIdentity(path, info),
+		size:  info.Size(),
+		mode:  info.Mode(),
+		mtime: info.ModTime(),
+	}
+}
+
+// sameDefinition reports whether two stamps describe the same file state:
+// the same identity (when the platform resolved one) and size, mode and
+// modification time.
+func sameDefinition(prev, cur definitionStamp) bool {
+	if prev.absent || cur.absent {
+		return prev.absent && cur.absent
+	}
+	return sameFileIdentity(prev.id, cur.id) &&
+		prev.size == cur.size && prev.mode == cur.mode && prev.mtime.Equal(cur.mtime)
+}
+
 // A rejected subdirectory watch leaves the root watcher live but blind to
 // edits inside that directory. Check metadata without loading any file bodies.
 func (c *CapabilityCatalog) probeDefinitionsLocked(d *catalogDir, dir string) {
 	for path, prev := range d.unwatched {
-		info, _ := os.Stat(path)
-		if prev == nil && info == nil {
-			continue
-		}
-		if prev != nil && info != nil && os.SameFile(prev, info) &&
-			prev.Size() == info.Size() && prev.Mode() == info.Mode() && prev.ModTime().Equal(info.ModTime()) {
+		if sameDefinition(prev, statDefinition(path)) {
 			continue
 		}
 		d.gen++
@@ -647,17 +682,17 @@ func (c *CapabilityCatalog) registerSubDirsLocked(d *catalogDir, dir string) {
 
 // Preserve known stamps across re-registration so an intervening edit
 // cannot silently become the baseline of a still-cached manager.
-func (d *catalogDir) trackDefinitions(sub string, previous map[string]os.FileInfo) {
+func (d *catalogDir) trackDefinitions(sub string, previous map[string]definitionStamp) {
 	if d.unwatched == nil {
-		d.unwatched = make(map[string]os.FileInfo)
+		d.unwatched = make(map[string]definitionStamp)
 	}
 	track := func(name string) {
 		path := filepath.Join(sub, name)
-		info, known := previous[path]
-		if !known {
-			info, _ = os.Stat(path)
+		if prev, known := previous[path]; known {
+			d.unwatched[path] = prev
+			return
 		}
-		d.unwatched[path] = info
+		d.unwatched[path] = statDefinition(path)
 	}
 	if d.kinds.Has(CapabilitySkills) {
 		track("SKILL.md")
