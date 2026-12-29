@@ -57,7 +57,11 @@ func runRawGitControl(t *testing.T, dir, stdin string, args ...string) {
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	_ = cmd.Run() // the control's exit status is irrelevant; only firing is
-	t.Logf("raw git control %v: %s", args, out.String())
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("raw git control %v: %s", args, out.String())
+		}
+	})
 }
 
 // pinGitCmdArgv runs GitCmdInRepo through the fake-git harness (no network,

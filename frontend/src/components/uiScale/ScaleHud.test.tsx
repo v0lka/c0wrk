@@ -74,6 +74,7 @@ vi.mock('@/components/ExitConfirmDialog', () => ({ ExitConfirmDialog: () => null
 vi.mock('@/components/research/ResearchEventBridge', () => ({ ResearchEventBridge: () => null }))
 vi.mock('@/hooks/useUpdateChecker', () => ({ useUpdateChecker: () => {} }))
 vi.mock('@/hooks/useExitGuard', () => ({ useExitGuard: () => {} }))
+vi.mock('@/hooks/useLegacyArchiveCleanup', () => ({ useLegacyArchiveCleanup: () => {} }))
 vi.mock('@/hooks/useGitFocusRefresh', () => ({ useGitFocusRefresh: () => {} }))
 vi.mock('@/hooks/useGitFocusSync', () => ({ useGitFocusSync: () => {} }))
 vi.mock('@/hooks/useWindowTitle', () => ({ useWindowTitle: () => {} }))
@@ -86,6 +87,11 @@ vi.mock('@/hooks/useNotificationClicks', () => ({ useNotificationClicks: () => {
 vi.mock('@/hooks/useAutonomyLoader', () => ({ useAutonomyLoader: () => {} }))
 vi.mock('@/hooks/useWebviewGpuLoader', () => ({ useWebviewGpuLoader: () => {} }))
 vi.mock('@/stores/activeSessionsStore', () => ({ useActiveSessionsRefresh: () => {} }))
+// Mounted beside useActiveSessionsRefresh at the App root; it reads
+// selectIsNoProject from '@/stores/projectStore', which this suite mocks
+// partially (no selectors exported). Stub the whole module like every other
+// root-level hook host.
+vi.mock('@/stores/scheduledStore', () => ({ useScheduledTasksSync: () => {} }))
 vi.mock('@/lib/sound', () => ({ initSoundUnlock: () => {} }))
 vi.mock('@/lib/systemNotifications', () => ({ initSystemNotifications: () => {} }))
 // Captured subscribe handlers: the phase-transition test fires the app

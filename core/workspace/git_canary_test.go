@@ -209,7 +209,6 @@ func TestCanaryMergeDriverNeutered(t *testing.T) {
 	if !errors.As(mergeErr, &exitErr) {
 		t.Fatalf("expected conflicting merge to exit non-zero, got %v (output: %s)", mergeErr, mergeOut.String())
 	}
-	t.Logf("merge output: %s", mergeOut.String())
 
 	status, err := GitStatus(f.ctx, f.repo.Root)
 	if err != nil {

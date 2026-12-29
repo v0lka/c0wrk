@@ -458,12 +458,46 @@ func TestRelease_ClearsFocusWithoutLiveManager(t *testing.T) {
 	}
 }
 
+// Service readiness and indexing can both precede watcher.Add. These single-root
+// tests need GitMonitor.Start's post-Add signal before the harness shuts down.
+func watchVectorMonitorStart(t *testing.T, h *vectorWorktreeHarness) func() {
+	t.Helper()
+	started := make(chan struct{})
+	signal := sync.OnceFunc(func() { close(started) })
+	logger := slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.MessageKey && a.Value.String() == "git monitor started" {
+				signal()
+			}
+			return a
+		},
+	}))
+	ready := make(chan struct{})
+	close(ready)
+	h.roots.SetFactory(func() (*vectorindex.Manager, error) {
+		return vectorindex.NewManager(vectorindex.ManagerConfig{
+			EmbeddingFunc: func(context.Context, string) ([]float32, error) { return make([]float32, 4), nil },
+			Logger:        logger,
+			ShutdownGrace: 2 * time.Minute,
+		})
+	}, ready, nil)
+	return func() {
+		t.Helper()
+		select {
+		case <-started:
+		case <-time.After(20 * time.Second):
+			t.Fatal("git monitor did not start before the watchdog expired")
+		}
+	}
+}
+
 // TestReindexVectorIndex_IdleRootWaitsForItsInit pins finding 7: the first
 // "Build index" click on an idle focus root creates the manager and Reindex
 // must wait for the init it just launched instead of failing with the false
 // "no active workspace indexer; open a project first".
 func TestReindexVectorIndex_IdleRootWaitsForItsInit(t *testing.T) {
 	h := newVectorWorktreeHarness(t)
+	waitForMonitor := watchVectorMonitorStart(t, h)
 	h.roots.focusBuildDelay = time.Hour
 	tree := h.addManagedWorktree(t, "reindex-idle", "reindex-idle")
 	if err := h.roots.ApplyFocus(context.Background(), tree); err != nil {
@@ -478,4 +512,5 @@ func TestReindexVectorIndex_IdleRootWaitsForItsInit(t *testing.T) {
 	if h.roots.LiveManager(tree) == nil {
 		t.Fatal("the reindex left no live manager for the focus root")
 	}
+	waitForMonitor()
 }

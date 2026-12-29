@@ -48,6 +48,7 @@ const { apiMocks, sendMock } = vi.hoisted(() => ({
       reportDroppedEvent: vi.fn(),
     },
     attachments: { pasteFromClipboard: vi.fn(), isImagePath: vi.fn(), attachFiles: vi.fn() },
+    scheduled: { createScheduledTask: vi.fn(), updateScheduledTask: vi.fn() },
   },
   sendMock: vi.fn(),
 }))
@@ -63,6 +64,10 @@ vi.mock('@/api/mcp', () => apiMocks.mcp)
 vi.mock('@/api/capabilities', () => apiMocks.capabilities)
 vi.mock('@/api/runtime', () => apiMocks.runtime)
 vi.mock('@/api/attachments', () => apiMocks.attachments)
+vi.mock('@/api/scheduled', () => apiMocks.scheduled)
+vi.mock('@/api/workdirs', () => ({ listSessionWorkDirectories: vi.fn(async () => []) }))
+import { listSessionWorkDirectories } from '@/api/workdirs'
+import { useSessionWorkspaceStore } from '@/stores/sessionWorkspaceStore'
 // The send RPC flow is useMessageSender's own tested concern; here we need a
 // send() whose rejection we control, to drive the controller's catch path.
 vi.mock('@/hooks/useMessageSender', () => ({
@@ -153,9 +158,12 @@ beforeEach(() => {
   useAttachmentsStore.setState({ attachmentsBySession: {}, uploadsBySession: {}, namesById: {}, imageErrorBySession: {} })
   useSessionStore.setState({ sessions: [], activeSessionId: 'sess-a' })
   useProjectStore.setState({ activeProjectId: 'proj-1' })
+  useSessionWorkspaceStore.setState({ choices: {} })
   useChatStore.setState({ messages: {}, messageOrder: {}, taskActive: {}, paused: {}, pausing: {}, compacting: {} })
   useInputModeStore.setState({ mode: 'chat', pendingInsertion: null, selectedModel: null })
   useThemeStore.setState({ themeId: 'default-dark', themeCss: '', customThemes: [] })
+  useScheduleDraftStore.setState({ armed: null, dialogOpen: false, pending: null })
+  useScheduledStore.setState({ projectId: null, tasks: [], taskById: {}, runsByTaskId: {}, runsLoadingByTaskId: {}, activeScheduledTaskId: null, isLoading: false, error: null })
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -1473,5 +1481,318 @@ describe('prompt-suggestions: placeholder hint + arrow navigation', () => {
     expect(suggestionState().selectedIndex).toBe(-1)
     expect(editorText()).toBe('')
     expect(sendMock).not.toHaveBeenCalled()
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Scheduled-task save (the toolbar's morphed Send→Clock button)
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { useScheduleDraftStore } from '@/stores/scheduleDraftStore'
+import { useScheduledStore } from '@/stores/scheduledStore'
+import { defaultScheduleDraft } from '@/lib/scheduleDraft'
+import type { ScheduledTaskInput, ScheduledTaskInfo } from '@/types/models'
+
+describe('handleScheduleSave', () => {
+  /** Arm a new schedule for the active session through the production flow
+   *  (dialog confirm → armed). */
+  function armNew(schedule = defaultScheduleDraft(new Date(Date.now() + 3600_000))): void {
+    act(() => {
+      const st = useScheduleDraftStore.getState()
+      st.openForNew('sess-a')
+      st.confirm(schedule)
+    })
+  }
+
+  function saveResult(failures: Array<{ path: string; error: string }> = []): { task: ScheduledTaskInfo; failed_attachments: Array<{ path: string; error: string }> } {
+    return {
+      task: {
+        id: 't-new',
+        project_id: 'proj-1',
+        name: 'Suggested',
+        message_text: 'x',
+        single_session: false,
+        pinned: false,
+        created_at: new Date().toISOString(),
+        runs: { total: 0, dispatched: 0, failed: 0, skipped: 0 },
+        params: { active_skills: [], active_agents: [], active_mcp_servers: [], model_override: '', reasoning_effort: '', workdirs: [], attachments: [] },
+      },
+      failed_attachments: failures,
+    }
+  }
+
+  /** The create payload of the (asserted-present) first call. */
+  function createdInput(): ScheduledTaskInput {
+    const call = apiMocks.scheduled.createScheduledTask.mock.calls[0]
+    expect(call).toBeDefined()
+    return call![0] as ScheduledTaskInput
+  }
+
+  /** The (taskId, payload) pair of the (asserted-present) first update call. */
+  function updatedCall(): [string, ScheduledTaskInput] {
+    const call = apiMocks.scheduled.updateScheduledTask.mock.calls[0]
+    expect(call).toBeDefined()
+    return call as [string, ScheduledTaskInput]
+  }
+
+  it('creates the task from the draft, freezes the send bundle and clears the input', async () => {
+    render()
+    await type('Nightly build check')
+    vi.mocked(listSessionWorkDirectories).mockResolvedValueOnce([
+      { id: 'wd', path: '/tmp/lib', description: 'Library', created_at: '' },
+    ])
+    act(() => {
+      useSessionWorkspaceStore.getState().setChoice('sess-a', {
+        kind: 'branch', branch: 'feature', createBranch: true, startPoint: 'origin/feature',
+      })
+      useInputModeStore.setState({ selectedModel: 'claude-sonnet', selectedReasoning: 'high' })
+    })
+    armNew(defaultScheduleDraft(new Date(Date.now() + 3600_000)))
+    apiMocks.scheduled.createScheduledTask.mockResolvedValue(saveResult())
+
+    await act(async () => {
+      await controllerRef.current!.handleScheduleSave()
+    })
+
+    expect(apiMocks.scheduled.createScheduledTask).toHaveBeenCalledTimes(1)
+    const input = createdInput()
+    expect(input.project_id).toBe('proj-1')
+    expect(input.message_text).toBe('Nightly build check')
+    expect(listSessionWorkDirectories).toHaveBeenCalledWith('sess-a')
+    expect(input.workdirs).toEqual([{ path: '/tmp/lib', description: 'Library' }])
+    expect(input.workspace).toEqual({ branch: 'feature', create_branch: true, start_point: 'origin/feature' })
+    expect(input.name).toBe('')
+    expect(input.model_override).toBe('claude-sonnet')
+    expect(input.reasoning_effort).toBe('high')
+    expect(input.recurrence).toBeUndefined()
+    expect(input.single_session).toBe(false)
+    expect(input.origin_session_id).toBe('sess-a')
+    expect(input.next_run_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00Z$/)
+    // The input cleared and the arm dropped.
+    expect(editorText()).toBe('')
+    expect(useScheduleDraftStore.getState().armed).toBeNull()
+    expect(slice('sess-a')?.draft).toBe('')
+    expect(controllerRef.current!.scheduleSaving).toBe(false)
+  })
+
+  it('threads the recurrence and single-session from the armed schedule', async () => {
+    render()
+    await type('Weekly review')
+    armNew({
+      ...defaultScheduleDraft(new Date(Date.now() + 3600_000)),
+      recurrenceKind: 'weekly',
+      weekdays: [1, 3],
+      singleSession: true,
+    })
+    apiMocks.scheduled.createScheduledTask.mockResolvedValue(saveResult())
+
+    await act(async () => {
+      await controllerRef.current!.handleScheduleSave()
+    })
+
+    const input = createdInput()
+    expect(input.recurrence).toEqual({ kind: 'weekly', time: input.recurrence?.time, weekdays: [1, 3] })
+    expect(input.single_session).toBe(true)
+  })
+
+  it('partitions qualified /-mentions into the frozen send (no catalog fetch)', async () => {
+    render()
+    await type('Review this /agent: reviewer and /skill: coder')
+    armNew()
+    apiMocks.scheduled.createScheduledTask.mockResolvedValue(saveResult())
+
+    await act(async () => {
+      await controllerRef.current!.handleScheduleSave()
+    })
+
+    const input = createdInput()
+    expect(input.active_agents).toEqual(['reviewer'])
+    expect(input.active_skills).toEqual(['coder'])
+    expect(apiMocks.agents.listAgents).not.toHaveBeenCalled()
+  })
+
+  it('surfaces an error and KEEPS the arm when the draft is empty', async () => {
+    render()
+    armNew()
+    await act(async () => {
+      await controllerRef.current!.handleScheduleSave()
+    })
+    expect(apiMocks.scheduled.createScheduledTask).not.toHaveBeenCalled()
+    expect(slice('sess-a')?.sendError).toBe('Nothing to schedule — the draft is empty')
+    expect(useScheduleDraftStore.getState().armed).not.toBeNull()
+  })
+
+  it('waits for in-flight attachment uploads (mirrors the send lock)', async () => {
+    render()
+    await type('With attachment')
+    armNew()
+    act(() => {
+      useAttachmentsStore.setState({
+        uploadsBySession: { 'sess-a': [{ id: 'u1', fileName: 'big.png', path: '/tmp/big.png', isImage: true }] },
+      })
+    })
+    await act(async () => {
+      await controllerRef.current!.handleScheduleSave()
+    })
+    expect(apiMocks.scheduled.createScheduledTask).not.toHaveBeenCalled()
+    expect(slice('sess-a')?.sendError).toContain('Processing attachments')
+  })
+
+  it('refuses to save without a project', async () => {
+    render()
+    // Drop the project FIRST (a project switch would disarm on its own),
+    // then arm — the save guard itself must refuse.
+    act(() => {
+      useProjectStore.setState({ activeProjectId: null })
+    })
+    await type('No project')
+    armNew()
+    await act(async () => {
+      await controllerRef.current!.handleScheduleSave()
+    })
+    expect(apiMocks.scheduled.createScheduledTask).not.toHaveBeenCalled()
+    expect(slice('sess-a')?.sendError).toBe('Select or create a project before scheduling')
+  })
+
+  it('surfaces a failed save on the send-error line and keeps the arm (retry)', async () => {
+    render()
+    await type('Will fail')
+    armNew()
+    apiMocks.scheduled.createScheduledTask.mockRejectedValue(new Error('store unavailable'))
+
+    await act(async () => {
+      await controllerRef.current!.handleScheduleSave()
+    })
+
+    expect(slice('sess-a')?.sendError).toBe('store unavailable')
+    expect(useScheduleDraftStore.getState().armed).not.toBeNull()
+    // The draft is NOT consumed by a failed save.
+    expect(editorText()).toBe('Will fail')
+  })
+
+  it('surfaces per-file attachment-freeze failures (partial success)', async () => {
+    render()
+    await type('With files')
+    armNew()
+    apiMocks.scheduled.createScheduledTask.mockResolvedValue(
+      saveResult([{ path: 'big.pdf', error: 'too large' }]),
+    )
+    await act(async () => {
+      await controllerRef.current!.handleScheduleSave()
+    })
+    expect(slice('sess-a')?.sendError).toContain('big.pdf')
+    expect(slice('sess-a')?.sendError).toContain('too large')
+    // Partial success still disarms and clears.
+    expect(useScheduleDraftStore.getState().armed).toBeNull()
+    expect(editorText()).toBe('')
+  })
+
+  it('updates an armed EDIT through the task record round-trip (input untouched)', async () => {
+    act(() => {
+      useScheduledStore.setState({
+        projectId: 'proj-1',
+        taskById: {
+          t1: {
+            id: 't1',
+            project_id: 'proj-1',
+            name: 'Nightly review',
+            message_text: 'Frozen message',
+            next_run_at: new Date(Date.now() + 7200_000).toISOString(),
+            recurrence: { kind: 'daily', time: '09:00' },
+            single_session: false,
+            pinned: false,
+            created_at: '2026-12-01T00:00:00Z',
+            runs: { total: 0, dispatched: 0, failed: 0, skipped: 0 },
+            params: {
+              active_skills: ['coder'],
+              active_agents: ['reviewer'],
+              active_mcp_servers: ['search'],
+              model_override: 'gpt-5',
+              reasoning_effort: 'low',
+              workdirs: [{ path: '/tmp/x', description: 'scratch' }],
+              attachments: [{ id: 'att-1', original_name: 'spec.pdf', format: 'pdf', is_image: false, size_bytes: 10 }],
+            },
+          },
+        },
+      })
+    })
+    render()
+    await type('unrelated editor draft')
+    act(() => {
+      const st = useScheduleDraftStore.getState()
+      st.openForEdit('t1')
+      st.confirm({ ...defaultScheduleDraft(new Date(Date.now() + 3600_000)), recurrenceKind: 'daily' })
+    })
+    apiMocks.scheduled.updateScheduledTask.mockResolvedValue(saveResult())
+
+    await act(async () => {
+      await controllerRef.current!.handleScheduleSave()
+    })
+
+    expect(apiMocks.scheduled.updateScheduledTask).toHaveBeenCalledTimes(1)
+    const [taskId, input] = updatedCall()
+    expect(taskId).toBe('t1')
+    // The frozen send round-trips; only the schedule changes.
+    expect(input.message_text).toBe('Frozen message')
+    expect(input.project_id).toBe('proj-1')
+    expect(input.active_skills).toEqual(['coder'])
+    expect(input.active_agents).toEqual(['reviewer'])
+    expect(input.active_mcp_servers).toEqual(['search'])
+    expect(input.model_override).toBe('gpt-5')
+    expect(input.reasoning_effort).toBe('low')
+    expect(input.workdirs).toEqual([{ path: '/tmp/x', description: 'scratch' }])
+    expect(input.keep_attachment_ids).toEqual(['att-1'])
+    expect(input.recurrence?.kind).toBe('daily')
+    // The editor draft is NOT consumed by an edit save.
+    expect(editorText()).toBe('unrelated editor draft')
+    expect(useScheduleDraftStore.getState().armed).toBeNull()
+  })
+
+  it('refuses an edit save when the task is not loaded', async () => {
+    render()
+    act(() => {
+      const st = useScheduleDraftStore.getState()
+      st.openForEdit('missing')
+      st.confirm(defaultScheduleDraft(new Date(Date.now() + 3600_000)))
+    })
+    await act(async () => {
+      await controllerRef.current!.handleScheduleSave()
+    })
+    expect(apiMocks.scheduled.updateScheduledTask).not.toHaveBeenCalled()
+    expect(slice('sess-a')?.sendError).toContain('not loaded')
+  })
+})
+
+describe('schedule arming vs the send flow', () => {
+  it('routes editor submit to save without sending when armed', async () => {
+    render()
+    await type('send me now')
+    act(() => {
+      const st = useScheduleDraftStore.getState()
+      st.openForNew('sess-a')
+      st.confirm(defaultScheduleDraft(new Date(Date.now() + 3600_000)))
+    })
+    expect(useScheduleDraftStore.getState().armed).not.toBeNull()
+
+    apiMocks.scheduled.createScheduledTask.mockResolvedValue({ failed_attachments: [] })
+    await act(async () => {
+      await controllerRef.current!.handleSend()
+    })
+
+    expect(sendMock).not.toHaveBeenCalled()
+    expect(apiMocks.scheduled.createScheduledTask).toHaveBeenCalledTimes(1)
+    expect(useScheduleDraftStore.getState().armed).toBeNull()
+  })
+
+  it('a session switch disarms a new arm (the origin draft left the editor)', async () => {
+    render()
+    await type('origin draft')
+    act(() => {
+      const st = useScheduleDraftStore.getState()
+      st.openForNew('sess-a')
+      st.confirm(defaultScheduleDraft(new Date(Date.now() + 3600_000)))
+    })
+    await switchSession('sess-b')
+    expect(useScheduleDraftStore.getState().armed).toBeNull()
   })
 })

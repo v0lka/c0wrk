@@ -110,11 +110,18 @@ func TestAdvanceAutoLadderSession_WindowsRungDegradesToCPU(t *testing.T) {
 	createSess := func() (*onnxSession, error) {
 		return &onnxSession{}, nil
 	}
+	var warnings int
 	warn := func(msg, provider, cause string) {
-		t.Logf("warn: %s (%s): %s", msg, provider, cause)
+		warnings++
+		if msg != "hardware provider options failed, trying next rung" || provider != ExecutionProviderDirectML || !strings.Contains(cause, "does not support DirectML") {
+			t.Errorf("unexpected fallback warning: %s (%s): %s", msg, provider, cause)
+		}
 	}
 
 	sess, ok, _ := advanceAutoLadderSession(0, windowsLadder, buildOpts, install, createSess, warn, &reasons)
+	if warnings != 1 {
+		t.Errorf("got %d fallback warnings, want one", warnings)
+	}
 	if ok || sess != nil {
 		t.Fatalf("advanceAutoLadderSession(windows ladder) = (%v, %v), want no session and ok=false", sess, ok)
 	}

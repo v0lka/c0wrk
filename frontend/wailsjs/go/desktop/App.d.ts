@@ -43,6 +43,8 @@ export function CancelGoal(arg1:string,arg2:string):Promise<backend.GoalDecision
 
 export function CancelKimiSignIn(arg1:string):Promise<void>;
 
+export function CancelScheduledTaskTitle(arg1:string):Promise<void>;
+
 export function CancelSessionCompaction(arg1:string):Promise<void>;
 
 export function CancelTask(arg1:string):Promise<void>;
@@ -83,6 +85,8 @@ export function CreateModelProfile(arg1:string,arg2:string):Promise<string>;
 
 export function CreateProject(arg1:string,arg2:string):Promise<project.ProjectInfo>;
 
+export function CreateScheduledTask(arg1:backend.ScheduledTaskInput):Promise<backend.ScheduledTaskSaveResult>;
+
 export function CreateSession():Promise<session.SessionInfo>;
 
 export function CreateTag(arg1:string,arg2:string):Promise<void>;
@@ -106,6 +110,8 @@ export function DeleteRemoteTag(arg1:string,arg2:string):Promise<string>;
 export function DeleteResearch(arg1:string,arg2:string):Promise<backend.ResearchStatusDTO>;
 
 export function DeleteReviewComment(arg1:string):Promise<void>;
+
+export function DeleteScheduledTask(arg1:string):Promise<void>;
 
 export function DeleteSession(arg1:string):Promise<void>;
 
@@ -259,6 +265,8 @@ export function GetReview(arg1:string):Promise<review.Review>;
 
 export function GetReviewDiff():Promise<Array<workspace.ReviewFileDiff>>;
 
+export function GetScheduledTasks(arg1:string):Promise<Array<backend.ScheduledTaskDTO>>;
+
 export function GetSecuritySettings():Promise<backend.SecuritySettingsResponse>;
 
 export function GetSessionHistory(arg1:string):Promise<Array<session.ChatMessage>>;
@@ -333,6 +341,8 @@ export function ListProjects():Promise<Array<project.ProjectInfo>>;
 
 export function ListProviderModels(arg1:backend.ListProviderModelsRequest):Promise<backend.ProviderModelsResponse>;
 
+export function ListScheduledTaskRuns(arg1:string):Promise<Array<backend.ScheduledTaskRunDTO>>;
+
 export function ListSessionWorkDirectories(arg1:string):Promise<Array<project.WorkDirectoryRecord>>;
 
 export function ListSessions():Promise<Array<session.SessionInfo>>;
@@ -365,7 +375,11 @@ export function PickSessionArchive():Promise<string>;
 
 export function PickStudyDocument():Promise<string>;
 
+export function PinScheduledTask(arg1:string,arg2:boolean):Promise<void>;
+
 export function PinSession(arg1:string):Promise<void>;
+
+export function PrepareScheduledTaskDraft(arg1:string,arg2:string,arg3:Array<string>,arg4:Array<string>,arg5:Array<backend.ScheduledTaskWorkDirDTO>):Promise<session.SessionInfo>;
 
 export function PromoteSessionToProject(arg1:string,arg2:string):Promise<project.ProjectInfo>;
 
@@ -410,6 +424,8 @@ export function RenameBranch(arg1:string,arg2:string):Promise<void>;
 export function RenameEntry(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function RenameProject(arg1:string,arg2:string):Promise<void>;
+
+export function RenameScheduledTask(arg1:string,arg2:string):Promise<void>;
 
 export function RenameSession(arg1:string,arg2:string):Promise<void>;
 
@@ -553,6 +569,8 @@ export function StatPath(arg1:string):Promise<backend.PathStat>;
 
 export function StopTerminal(arg1:string):Promise<void>;
 
+export function SuggestScheduledTaskTitle(arg1:string,arg2:string):Promise<string>;
+
 export function SwitchProject(arg1:string):Promise<void>;
 
 export function TerminalInput(arg1:string,arg2:string):Promise<void>;
@@ -584,6 +602,8 @@ export function UpdateMCPServers(arg1:Record<string, config.MCPServerConfig>):Pr
 export function UpdateModelProfile(arg1:string,arg2:backend.ModelProfileUpdateRequest):Promise<void>;
 
 export function UpdateProxySettings(arg1:backend.ProxySettingsRequest):Promise<void>;
+
+export function UpdateScheduledTask(arg1:string,arg2:backend.ScheduledTaskInput):Promise<backend.ScheduledTaskSaveResult>;
 
 export function UpdateSearchSettings(arg1:backend.SearchSettingsRequest):Promise<void>;
 

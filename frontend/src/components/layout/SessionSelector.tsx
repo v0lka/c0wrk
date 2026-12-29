@@ -19,17 +19,31 @@ import {
   Trash2,
 } from "lucide-react";
 import { useSessionActions } from "@/hooks/useSessionActions";
+import { useScheduledTaskActions } from "@/hooks/useScheduledTaskActions";
 import { useCollapsibleSections } from "@/hooks/useCollapsibleSections";
 import { useProjectSwitchState } from "@/hooks/useProjectSwitchState";
 import { SessionItem, type SessionItemSummary } from "./SessionListItem";
+import { ScheduledTaskRow } from "./ScheduledTaskRow";
+import type { ScheduledTaskInfo } from "@/types/models";
 import { SessionActionConfirmDialog } from "./SessionActionConfirmDialog";
 import { SessionDeleteBlockedDialog } from "./SessionDeleteBlockedDialog";
 import { SessionGroupedList } from "./SessionGroupedList";
 import { BranchRow, PinGroupAction, branchActionItemClasses } from "./BranchRow";
 import { SessionSelectorToolbar } from "./SessionSelectorToolbar";
-import { ARCHIVED_SECTION_KEY, buildSessionGroups, freshestSession, sessionRegionId } from "@/lib/sessionGroups";
+import {
+  ARCHIVED_SECTION_KEY,
+  SCHEDULED_SECTION_KEY,
+  buildSessionGroups,
+  freshestSession,
+  sessionRegionId,
+} from "@/lib/sessionGroups";
 import { useProjectStore } from "@/stores/projectStore";
 import { useGroupPins, usePinnedGroupsStore } from "@/stores/pinnedGroupsStore";
+import {
+  useActiveScheduledTaskId,
+  useScheduledStore,
+  useScheduledTasks,
+} from "@/stores/scheduledStore";
 import { useExperimentalStore } from "@/stores/experimentalStore";
 import { SessionExportDialog } from "./SessionExportDialog";
 import { SessionImportDialog } from "./SessionImportDialog";
@@ -51,7 +65,10 @@ function archivedBranchKey(branch: string): string {
  * the Archived section as collapsible branch rows with their own action
  * overlay (Pin/Unpin, Unarchive all, Delete all) plus flat archived local
  * sessions; flat mode renders every session — active and archived — as a
- * plain row (no branch groups, per-session actions only).
+ * plain row (no branch groups, per-session actions only). The SCHEDULED
+ * section (the project's scheduled tasks, from `scheduledStore`) renders in
+ * BOTH display modes between the live list and the Archived section — it
+ * holds task rows, never session rows, so the display mode does not apply.
  */
 export function SessionSelector() {
   const sessions = useSessionStore((s) => s.sessions);
@@ -63,6 +80,15 @@ export function SessionSelector() {
 
   const actions = useSessionActions();
   const switchProjectWithState = useProjectSwitchState();
+  // --- Scheduled tasks (the SCHEDULED section above the archive) ---
+  // The active project's loaded task list. Selecting a task opens its
+  // detail view and deselects the active session (the store's mutual
+  // exclusion); Pin/Rename/Delete go through the RPC wrappers and refresh
+  // through the backend's `scheduled:changed` event — never a local echo.
+  const scheduledTasks = useScheduledTasks();
+  const activeScheduledTaskId = useActiveScheduledTaskId();
+  const selectScheduledTask = useScheduledStore((s) => s.selectScheduledTask);
+  const scheduledActions = useScheduledTaskActions();
   // The GROUP-level pin (persisted in pinnedGroupsStore, keyed by the active
   // project): a pinned branch group floats above the unpinned ones — in the
   // Worktrees section AND the Archived section (the same branch name is the
@@ -75,7 +101,9 @@ export function SessionSelector() {
   // Ephemeral collapse state for the sections and branch groups; keys are the
   // stable collapse keys from lib/sessionGroups (`archived` — and in grouped
   // mode `managed` / `local` / `branch:<name>`; archived branch groups use
-  // the local `archived:<name>` keys — the archived SECTION starts collapsed).
+  // the local `archived:<name>` keys — the archived SECTION starts collapsed,
+  // while the SCHEDULED section stays EXPANDED by default). An active search
+  // force-expands every section anyway.
   const { toggleSection, isSectionExpanded } = useCollapsibleSections([ARCHIVED_SECTION_KEY]);
 
   const activeSessionsList = useMemo(() => (sessions ?? []).filter((s) => !s.archived), [sessions]);
@@ -149,6 +177,35 @@ export function SessionSelector() {
   // model above, so branch groups appear only while the toggle is on.
   const archivedSessionsList = useMemo(() => (sessions ?? []).filter((s) => s.archived), [sessions]);
   const visibleArchived = archivedSessionsList.filter((s) => filterFn(s.name));
+
+  // Scheduled-task rows: the store's order (pinned → soonest firing), the
+  // same name filter as the sessions — the section header count and rows can
+  // never disagree, and the section hides whole when the count reaches 0.
+  const visibleScheduled = scheduledTasks.filter((t) => filterFn(t.name));
+  const scheduledCount = visibleScheduled.length;
+
+  const renderScheduledItem = (task: ScheduledTaskInfo) => (
+    <ScheduledTaskRow
+      key={task.id}
+      task={task}
+      isActive={task.id === activeScheduledTaskId}
+      onSelect={() => {
+        selectScheduledTask(task.id);
+        setDropdownOpen(false);
+      }}
+      onPin={() => void scheduledActions.handlePin(task.id, task.pinned)}
+      onRename={() => scheduledActions.startRename(task.id, task.name)}
+      onDelete={() => void scheduledActions.handleDelete(task.id)}
+      rename={{
+        isRenaming: scheduledActions.renamingTaskId === task.id,
+        renameValue: scheduledActions.renameValue,
+        onRenameChange: scheduledActions.setRenameValue,
+        onRenameCommit: scheduledActions.commitRename,
+        onRenameCancel: scheduledActions.cancelRename,
+        renameRef: scheduledActions.renameRef,
+      }}
+    />
+  );
 
   const activeSession = sessions?.find((s) => s.id === activeSessionId);
 
@@ -266,6 +323,25 @@ export function SessionSelector() {
               />
             ) : (
               visibleActive.map((s) => renderSessionItem(s))
+            )}
+
+            {scheduledCount > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <CollapsibleSectionHeader
+                  label="Scheduled"
+                  noun="tasks"
+                  count={scheduledCount}
+                  expanded={isSectionExpanded(SCHEDULED_SECTION_KEY, searchActive)}
+                  onToggle={() => toggleSection(SCHEDULED_SECTION_KEY)}
+                  controlsId={sessionRegionId(SCHEDULED_SECTION_KEY)}
+                />
+                {isSectionExpanded(SCHEDULED_SECTION_KEY, searchActive) && (
+                  <div id={sessionRegionId(SCHEDULED_SECTION_KEY)} role="presentation">
+                    {visibleScheduled.map(renderScheduledItem)}
+                  </div>
+                )}
+              </>
             )}
 
             {archivedCount > 0 && (

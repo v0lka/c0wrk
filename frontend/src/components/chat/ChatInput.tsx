@@ -2,7 +2,11 @@ import { ResizeHandle } from '@/components/ResizeHandle'
 import { useResize } from '@/hooks/useResize'
 import { useUIStore } from '@/stores/uiStore'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
-import { useChatInputController } from '@/hooks/useChatInputController'
+import { useActiveScheduledTask } from '@/stores/scheduledStore'
+import { useScheduledTaskController } from '@/hooks/useScheduledTaskController'
+import type { ScheduledTaskInfo } from '@/types/models'
+import { ScheduledTaskAttachmentChips } from './ScheduledTaskAttachmentChips'
+import { useChatInputController, type ChatInputController } from '@/hooks/useChatInputController'
 import { useFileDrop } from '@/hooks/useFileDrop'
 import { ChatInputToolbar } from '@/components/chat/ChatInputToolbar'
 import { ChatEditorPane } from '@/components/chat/ChatEditorPane'
@@ -22,14 +26,25 @@ import { cn } from '@/lib/utils'
  * presentational. (W-28 split)
  */
 export function ChatInput() {
+  const task = useActiveScheduledTask()
+  return task ? <TaskInput key={task.id} task={task} /> : <SessionInput />
+}
+
+function SessionInput() {
   const controller = useChatInputController()
+  const { dragActive } = useFileDrop(controller.activeSessionId)
+  return <InputShell controller={controller} dragActive={dragActive} />
+}
+
+function TaskInput({ task }: { task: ScheduledTaskInfo }) {
+  const controller = useScheduledTaskController(task)
+  return <InputShell controller={controller} dragActive={false} />
+}
+
+function InputShell({ controller, dragActive }: { controller: ChatInputController; dragActive: boolean }) {
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed)
   const viewerCollapsed = useFileViewerStore((s) => s.collapsed)
-  const { height, setHeight, activeSessionId } = controller
-
-  // Native OS drag-and-drop → attachment staging. Active only in chat mode;
-  // dragActive drives the full-window drop-zone highlight overlay.
-  const { dragActive } = useFileDrop(activeSessionId)
+  const { height, setHeight } = controller
 
   // Zoom-aware drag/keyboard resize (shared hook): pointer deltas arrive in
   // visual px under the UI-scale zoom and are converted to layout px before
@@ -61,9 +76,17 @@ export function ChatInput() {
           onMouseDown={resize.handleMouseDown}
           onKeyDown={resize.handleKeyDown}
         />
-        <AttachmentChips />
-        <ImageErrorBanner />
-        <PromptOptimizeErrorBanner />
+        {controller.taskEdit ? (
+          <div inert={controller.scheduleSaving} className="max-h-20 overflow-y-auto custom-scrollbar shrink-0">
+            <ScheduledTaskAttachmentChips />
+          </div>
+        ) : (
+          <>
+            <AttachmentChips />
+            <ImageErrorBanner />
+            <PromptOptimizeErrorBanner />
+          </>
+        )}
         <ChatEditorPane controller={controller} />
         <ChatInputToolbar controller={controller} />
       </div>

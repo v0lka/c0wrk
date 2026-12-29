@@ -1,3 +1,4 @@
+import { useScheduledTaskEditStore, useScheduledTaskEditTaskId, useScheduledTaskEditWorkspace } from '@/stores/scheduledTaskEditStore'
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import {
   GitBranch,
@@ -253,9 +254,13 @@ export function BranchPicker() {
   // belongs to it, and the selector only offers the entry on a fresh
   // session (a non-fresh session's choice could never be consumed).
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
-  const pending = useSessionWorkspaceStore((s) =>
+  const taskId = useScheduledTaskEditTaskId()
+  const taskWorkspace = useScheduledTaskEditWorkspace()
+  const sessionChoice = useSessionWorkspaceStore((s) =>
     activeSessionId !== null ? s.choices[activeSessionId] : undefined,
   )
+
+  const pending = taskId ? taskWorkspace : sessionChoice
 
   // In pick mode a branch can back the fresh session's managed worktree
   // unless the MAIN checkout holds it — git allows a branch in at most one
@@ -279,11 +284,14 @@ export function BranchPicker() {
 
   const recordChoice = useCallback(
     (workspace: PendingWorkspace) => {
-      if (activeSessionId === null) return
-      useSessionWorkspaceStore.getState().setChoice(activeSessionId, workspace)
+      if (taskId) {
+        useScheduledTaskEditStore.getState().setWorkspace(workspace)
+      } else if (activeSessionId !== null) {
+        useSessionWorkspaceStore.getState().setChoice(activeSessionId, workspace)
+      } else return
       closeBranchPicker()
     },
-    [activeSessionId, closeBranchPicker],
+    [activeSessionId, closeBranchPicker, taskId],
   )
 
   const handleDraftSelect = useCallback(

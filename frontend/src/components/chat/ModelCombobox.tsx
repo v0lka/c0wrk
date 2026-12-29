@@ -1,3 +1,4 @@
+import { useScheduledTaskEditStore } from '@/stores/scheduledTaskEditStore'
 import { useRef } from 'react'
 import { useInputModeStore } from '@/stores/inputModeStore'
 import { useConfigData, invalidateConfigCache } from '@/hooks/useConfigData'
@@ -26,8 +27,10 @@ import { ModelPickerMenu } from '@/components/ui/ModelPickerMenu'
  * that may itself be queued to fail. The config cache is invalidated on
  * settle regardless, so every consumer re-syncs with backend state.
  */
-export function ModelCombobox({ disabled = false }: { disabled?: boolean }) {
-  const selectedModel = useInputModeStore((s) => s.selectedModel)
+export function ModelCombobox({ disabled = false, editing = false }: { disabled?: boolean; editing?: boolean }) {
+  const chatModel = useInputModeStore((s) => s.selectedModel)
+  const taskModel = useScheduledTaskEditStore((s) => s.model)
+  const selectedModel = editing ? taskModel : chatModel
   const setSelectedModel = useInputModeStore((s) => s.setSelectedModel)
 
   const { allModels: modelInfos, defaultModel, loaded } = useConfigData()
@@ -46,6 +49,10 @@ export function ModelCombobox({ disabled = false }: { disabled?: boolean }) {
   const confirmedSelectedModelRef = useRef<string | null>(useInputModeStore.getState().selectedModel)
 
   const handleSelectModel = (id: string | null) => {
+    if (editing) {
+      useScheduledTaskEditStore.getState().setModel(id)
+      return
+    }
     if (id === null) {
       // "Default" is an immediately valid local choice (null = use the
       // persisted global default). Invalidate every queued override before

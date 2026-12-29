@@ -544,6 +544,12 @@ func (a *App) Startup(ctx context.Context) {
 
 	// ── Background: git auto-fetch ticker (see backend startAutoFetchBackground) ──
 	backend.StartAutoFetchBackground(a.frontendAPI())
+
+	// ── Background: scheduled-task trigger engine (see backend StartScheduledTasksBackground) ──
+	// Minute-granularity firing of the persisted scheduled tasks; the
+	// immediate first tick is the startup catch-up. Stopped by Shutdown's
+	// bounded join (JoinScheduledTasksBackground).
+	backend.StartScheduledTasksBackground(a.frontendAPI())
 }
 
 // Shutdown is called when the Wails app is shutting down.
@@ -611,6 +617,16 @@ func (a *App) Shutdown(ctx context.Context) {
 		backend.JoinGitBackground(fa, backend.GitShutdownJoinBudget)
 	}
 	shutdownStep("joinGitBackground")
+
+	// Stop the scheduled-task ticker and join the in-flight firing (see
+	// backend JoinScheduledTasksBackground) — before the pending-action
+	// drains and the backend teardown, so a dispatching firing never races
+	// the session-manager shutdown. Nil-guarded: a failed startup may never
+	// have started the engine.
+	if fa := a.frontendAPI(); fa != nil {
+		backend.JoinScheduledTasksBackground(fa, backend.ScheduledTasksShutdownJoinBudget)
+	}
+	shutdownStep("joinScheduledTasks")
 
 	// Drain all pending confirmation/ask-user/step-limit channels so that
 	// blocked goroutines can exit cleanly instead of leaking.

@@ -1,9 +1,11 @@
-import { useEffect } from 'react'
+import { ScheduledWorkspaceSelector } from './ScheduledWorkspaceSelector'
+import { useCallback, useEffect, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { Play, Pause, Square, MessageSquare, Terminal, Search, Sparkles, Loader2, FolderPlus, Paperclip } from 'lucide-react'
+import { Play, Pause, Square, MessageSquare, Terminal, Search, Sparkles, Loader2, FolderPlus, Paperclip, CalendarClock, Clock } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { GOAL_BLOCKED_BY_MODEL_PROFILES_REASON } from '@/lib/goalGate'
+import { scheduleSummaryLabel } from '@/lib/scheduleDraft'
 import type { ChatInputController } from '@/hooks/useChatInputController'
 import { useModelProfilesGate } from '@/hooks/useModelProfilesGate'
 import { ModelCombobox } from './ModelCombobox'
@@ -12,9 +14,11 @@ import { SessionWorkspaceSelector } from './SessionWorkspaceSelector'
 import { GoalToggle } from './GoalToggle'
 import { E2SToggle } from './E2SToggle'
 import { BudgetCombobox } from './BudgetCombobox'
+import { ScheduleTaskDialog } from './ScheduleTaskDialog'
 import { useWorkDirsStore } from '@/stores/workDirsStore'
 import { useInputModeStore } from '@/stores/inputModeStore'
 import { useChatStore } from '@/stores/chatStore'
+import { useScheduleDraftStore } from '@/stores/scheduleDraftStore'
 import { computeModeTogglesLocked, modeToggleLockReason } from '@/lib/chatInputLock'
 import { useAttachmentsInput } from '@/hooks/useAttachmentsInput'
 import { useServiceCallTitle } from '@/hooks/useServiceCallTitle'
@@ -49,13 +53,17 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
     sendError,
     activeSessionId,
     attachmentsUploading,
+    scheduleSaving,
     handleSend,
     handleOptimize,
+    handleScheduleSave,
     handlePause,
     handleResume,
     cancel,
   } = controller
 
+  const { taskEdit } = controller
+  const editing = taskEdit !== undefined
   const { handleAttach } = useAttachmentsInput(activeSessionId)
 
   // Budget selector is only meaningful when goal mode is enabled.
@@ -107,8 +115,28 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
   // fresh). See lib/chatInputLock for the authoritative matrix.
   const unfinishedTaskStatus = useChatStore((s) => (activeSessionId ? s.unfinishedTaskStatus[activeSessionId] ?? '' : ''))
   const modeToggleLockInput = { taskActive, pausing, compacting, paused, unfinishedTaskStatus }
-  const modeTogglesLocked = computeModeTogglesLocked(modeToggleLockInput)
-  const modeToggleLockTitle = modeToggleLockReason(modeToggleLockInput)
+  const modeTogglesLocked = editing || computeModeTogglesLocked(modeToggleLockInput)
+  const modeToggleLockTitle = editing ? 'Unavailable for scheduled tasks' : modeToggleLockReason(modeToggleLockInput)
+
+  // --- Scheduled-task arming (the Outlook-style two-step) ---
+  // `armed` is the confirmed schedule (null = normal Send). Direct store
+  // reference — replaced only when the arm actually changes.
+  const scheduleArmed = useScheduleDraftStore((s) => s.armed)
+  const armedSummary = useMemo(
+    () => (scheduleArmed === null ? '' : scheduleSummaryLabel(scheduleArmed.schedule)),
+    [scheduleArmed],
+  )
+  // Opening the calendar: a fresh arm captures the CURRENT session as the
+  // origin; an already-armed schedule re-opens its own context for editing.
+  const handleScheduleClick = useCallback(() => {
+    const st = useScheduleDraftStore.getState()
+    if (taskEdit) return st.openForEdit(taskEdit.id)
+    if (st.armed?.kind === 'edit' && st.armed.taskId !== null) {
+      st.openForEdit(st.armed.taskId)
+      return
+    }
+    st.openForNew(activeSessionId)
+  }, [activeSessionId, taskEdit])
 
   const blockingMessage = isNoProject ? 'Select or create a project' : null
 
@@ -117,8 +145,8 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
       <Button
         variant="ghost"
         size="icon-xs"
-        onClick={handleAttach}
-        disabled={compacting}
+        onClick={taskEdit?.pickFiles ?? handleAttach}
+        disabled={compacting || scheduleSaving}
         title="Attach files"
         aria-label="Attach files"
         className="text-muted-foreground hover:text-foreground"
@@ -129,7 +157,7 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
         variant="ghost"
         size="icon-xs"
         onClick={() => useWorkDirsStore.getState().setOpen(true)}
-        disabled={compacting}
+        disabled={compacting || scheduleSaving}
         title="Add working directory"
         aria-label="Add working directory"
         className="text-muted-foreground hover:text-foreground"
@@ -160,13 +188,13 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
         ]}
         value={mode}
         onValueChange={setMode}
-        disabled={compacting}
+        disabled={compacting || editing}
         ariaLabel="Input mode"
       />
       {blockingMessage && mode === 'chat' && (
         <span className="text-xs italic text-muted-foreground">{blockingMessage}</span>
       )}
-      {goalBlocked && mode === 'chat' && (
+      {!editing && goalBlocked && mode === 'chat' && (
         // Inline reason for the disabled goal toggle (mirrors blockingMessage):
         // names both WHY goal mode is locked and HOW to re-enable it. Truncated
         // with the full text in the title so a long explanation cannot stretch
@@ -194,9 +222,9 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
                 pin branch takes over once the fresh window closes. Sessions
                 are created eagerly, so "no session yet" never happens.
                 Renders nothing in CHAT mode. */}
-            <SessionWorkspaceSelector disabled={selectorsLocked} />
-            <ModelCombobox disabled={selectorsLocked} />
-            <ReasoningCombobox disabled={selectorsLocked} />
+            {editing ? <ScheduledWorkspaceSelector /> : <SessionWorkspaceSelector disabled={selectorsLocked} />}
+            <ModelCombobox editing={editing} disabled={selectorsLocked || scheduleSaving} />
+            <ReasoningCombobox editing={editing} disabled={selectorsLocked || scheduleSaving} />
             <div className="w-px h-4 bg-border mx-1" />
             {/* Goal/E2S/budget use the WIDER mode-toggle lock (see the
                 computation above): unlike model/reasoning they do not unlock
@@ -206,7 +234,7 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
                 (see E2SToggle) — no extra gating here. */}
             <E2SToggle disabled={modeTogglesLocked} lockReason={modeToggleLockTitle} />
             <GoalToggle disabled={modeTogglesLocked} lockReason={modeToggleLockTitle} blocked={goalBlocked} />
-            {goalEnabled && <BudgetCombobox disabled={modeTogglesLocked} />}
+            {!editing && goalEnabled && <BudgetCombobox disabled={modeTogglesLocked} />}
           </div>
         </>
       )}
@@ -296,11 +324,23 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
               {sendError}
             </span>
           )}
+          {/* The armed schedule replaces the send affordance: a compact
+              summary of what the save-Clock will freeze (the full schedule
+              is one calendar-click away in the dialog). */}
+          {scheduleArmed !== null && (
+            <span
+              className="text-xs italic text-info mr-1 truncate max-w-[240px]"
+              title={armedSummary}
+              data-testid="schedule-armed-hint"
+            >
+              {armedSummary}
+            </span>
+          )}
           <Button
             variant="ghost"
             size="icon-xs"
             onClick={handleOptimize}
-            disabled={!hasContent || isOptimizing || isInputDisabled}
+            disabled={editing || !hasContent || isOptimizing || isInputDisabled}
             title={serviceCallTitle(isOptimizing, 'Optimizing…', 'Optimize prompt')}
             aria-label="Optimize prompt"
             className="text-muted-foreground hover:text-foreground"
@@ -310,16 +350,64 @@ export function ChatInputToolbar({ controller }: ChatInputToolbarProps) {
               : <Sparkles className="size-3.5" />}
           </Button>
           <Button
-            onClick={handleSend}
-            disabled={!hasContent || isInputDisabled || isOptimizing || attachmentsUploading}
-            className="shrink-0 h-8 w-8 rounded-md text-input bg-success hover:bg-success/90 active:bg-success/75 transition-colors"
-            title={attachmentsUploading ? 'Processing attachments — send unlocks when they finish' : 'Send message'}
-            aria-label="Send message"
+            variant="ghost"
+            size="icon-xs"
+            onClick={handleScheduleClick}
+            // A fresh arm needs a draft to schedule; an armed schedule
+            // (either kind) re-opens its dialog for adjusting regardless of
+            // the current draft.
+            disabled={scheduleSaving || (!editing && scheduleArmed === null && (!hasContent || isInputDisabled))}
+            title={!editing && scheduleArmed === null ? 'Schedule task' : 'Edit schedule'}
+            aria-label="Schedule task"
+            data-testid="schedule-task-button"
+            className={cn(
+              scheduleArmed === null
+                ? 'text-muted-foreground hover:text-foreground'
+                : 'text-info hover:text-info hover:bg-info/10 active:bg-info/20',
+            )}
           >
-            <Play className="h-3.5 w-3.5 fill-current" />
+            <CalendarClock className="size-3.5" />
           </Button>
+          {!editing && scheduleArmed === null ? (
+            <Button
+              onClick={handleSend}
+              disabled={!hasContent || isInputDisabled || isOptimizing || attachmentsUploading}
+              className="shrink-0 h-8 w-8 rounded-md text-input bg-success hover:bg-success/90 active:bg-success/75 transition-colors"
+              title={attachmentsUploading ? 'Processing attachments — send unlocks when they finish' : 'Send message'}
+              aria-label="Send message"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+            </Button>
+          ) : (
+            <Button
+              onClick={handleScheduleSave}
+              disabled={
+                scheduleSaving ||
+                isOptimizing ||
+                isInputDisabled ||
+                (editing && !hasContent) ||
+                (scheduleArmed?.kind === 'new' && (!hasContent || attachmentsUploading))
+              }
+              className="shrink-0 h-8 w-8 rounded-md text-input bg-info hover:bg-info/90 active:bg-info/75 transition-colors"
+              title={
+                scheduleArmed?.kind === 'new' && attachmentsUploading
+                  ? 'Processing attachments — save unlocks when they finish'
+                  : 'Save scheduled task'
+              }
+              aria-label="Save scheduled task"
+              data-testid="schedule-save-button"
+            >
+              {scheduleSaving
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                : <Clock className="h-3.5 w-3.5" />}
+            </Button>
+          )}
         </>
       ) : null}
+      {/* The schedule dialog (modal, portal-escaped). The store drives its
+          visibility: the calendar button above, the Scheduled list's edit
+          action, or any armForEdit caller can open it. */}
+      <ScheduleTaskDialog taskEdit={taskEdit} />
     </div>
   )
 }

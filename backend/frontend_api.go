@@ -17,6 +17,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/logger"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/review"
+	"github.com/v0lka/c0wrk/backend/scheduledtasks"
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
 	"github.com/v0lka/c0wrk/core/gittrust"
@@ -159,6 +160,17 @@ type FrontendAPI struct {
 	autoFetchLoopMu     sync.Mutex
 	autoFetchLoopCancel context.CancelFunc
 	autoFetchLoopDone   chan struct{}
+
+	// Scheduled-task trigger engine (see backend/scheduledtasks and the
+	// backend/scheduledtasks_bridge.go wiring). scheduledTasksMu guards the
+	// engine handle so StartScheduledTasksBackground starts at most one
+	// engine and the shutdown join (JoinScheduledTasksBackground) can stop
+	// it from any goroutine.
+	scheduledTasksMu sync.Mutex
+	scheduledTasks   *scheduledtasks.Manager
+
+	// Only the suggesting RPC removes its request ID, even during cancellation.
+	scheduledTitleCancels sync.Map // request ID -> context.CancelFunc
 
 	// autoFetchIntervalOverride, when > 0, replaces the configured
 	// git.auto_fetch_interval in autoFetchInterval. Test-only seam (0 in

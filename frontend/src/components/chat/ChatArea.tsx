@@ -20,6 +20,8 @@ import { ExecutionPanels } from './ExecutionPanels'
 import { BlackboardPanel } from './BlackboardPanel'
 import { BookmarksPanel } from './BookmarksPanel'
 import { ChatInput } from './ChatInput'
+import { ScheduledTaskPanel } from './ScheduledTaskPanel'
+import { useActiveScheduledTask } from '@/stores/scheduledStore'
 import { ArchivedBanner } from './ArchivedBanner'
 import { ArchivedProjectBanner } from './ArchivedProjectBanner'
 import { ChatAreaPlaceholder } from './ChatAreaPlaceholder'
@@ -181,6 +183,22 @@ export function ChatArea() {
   // final answer card reads its own row by answer id — a session's
   // continuations each own one.
   useAnswerPresentationsSync(activeSessionId)
+  const task = useActiveScheduledTask()
+
+  if (task) {
+    return (
+      <ScrollProvider>
+        <div key={task.id} className="relative flex flex-1 flex-col min-h-0 min-w-0 bg-background">
+          <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+            <ScheduledTaskPanel />
+          </div>
+          <ErrorBoundary fallback={<div className="text-xs text-destructive p-2">Input error</div>}>
+            {isProjectArchived ? <ArchivedProjectBanner /> : <ChatInput />}
+          </ErrorBoundary>
+        </div>
+      </ScrollProvider>
+    )
+  }
 
   if (!activeSessionId) {
     // The archived-project read-only gate must hold with NO session

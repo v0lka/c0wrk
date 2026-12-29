@@ -39,9 +39,34 @@ const { sessionMocks } = vi.hoisted(() => ({
     updateSession: vi.fn(),
   },
 }))
-vi.mock('@/stores/sessionStore', () => ({
-  useSessionStore: (selector: (s: typeof sessionMocks) => unknown) => selector(sessionMocks),
+vi.mock('@/stores/sessionStore', () => {
+  // `subscribe` is required by scheduledStore's module-level cross-store
+  // wiring: SessionListItem renders the scheduled-session glyph, whose
+  // import chain pulls scheduledStore (which subscribes to the session
+  // store) into this module graph. `getState` serves scheduledStore's
+  // selectScheduledTask (the mutual-exclusion session deselect).
+  const useSessionStore = Object.assign(
+    (selector: (s: typeof sessionMocks) => unknown) => selector(sessionMocks),
+    { subscribe: () => () => {} },
+  )
+  ;(useSessionStore as unknown as { getState: () => typeof sessionMocks }).getState = () => sessionMocks
+  return { useSessionStore }
+})
+
+// --- Mock the scheduled-task API (the SCHEDULED section's row actions) ---
+const { scheduledApiMocks } = vi.hoisted(() => ({
+  scheduledApiMocks: {
+    pinScheduledTask: vi.fn(),
+    renameScheduledTask: vi.fn(),
+    deleteScheduledTask: vi.fn(),
+  },
 }))
+vi.mock('@/api/scheduled', () => scheduledApiMocks)
+
+// The runtime_error toast transport (useScheduledTaskActions failure paths) —
+// jsdom has no Wails runtime, so the emit is mocked.
+const { runtimeMocks } = vi.hoisted(() => ({ runtimeMocks: { emit: vi.fn() } }))
+vi.mock('@/api/runtime', () => runtimeMocks)
 
 // The session item reads live task state via the chat store + status indicator.
 // Provide a no-op chat store so the indicator resolves to 'idle'. The creation
@@ -73,6 +98,9 @@ vi.mock('@/api/sessionTransfer', () => transferMocks)
 import { SessionList } from './SessionList'
 import { useExperimentalStore } from '@/stores/experimentalStore'
 import { useProjectStore } from '@/stores/projectStore'
+import { useScheduledStore } from '@/stores/scheduledStore'
+import { formatScheduledNextRun } from '@/lib/formatters'
+import type { ScheduledTaskInfo } from '@/types/models'
 
 function makeSession(overrides: Partial<SessionRow> = {}): SessionRow {
   return {
@@ -85,6 +113,40 @@ function makeSession(overrides: Partial<SessionRow> = {}): SessionRow {
     has_unfinished_task: false,
     ...overrides,
   }
+}
+
+/** A scheduled-task record for the SCHEDULED section (driven through the
+ *  REAL scheduledStore — the component consumes its hooks directly). */
+function makeTask(overrides: Partial<ScheduledTaskInfo> = {}): ScheduledTaskInfo {
+  return {
+    id: 't1',
+    project_id: '__no_project__',
+    name: 'Nightly review',
+    message_text: 'Review the diff and summarize',
+    next_run_at: new Date(Date.now() + 3600_000).toISOString(),
+    recurrence: undefined,
+    single_session: false,
+    pinned: false,
+    created_at: '2026-12-01T00:00:00Z',
+    runs: { total: 0, dispatched: 0, failed: 0, skipped: 0 },
+    params: {
+      active_skills: [],
+      active_agents: [],
+      active_mcp_servers: [],
+      model_override: '',
+      reasoning_effort: '',
+      workdirs: [],
+      attachments: [],
+    },
+    ...overrides,
+  }
+}
+
+/** Load the SCHEDULED section's data into the real scheduledStore. */
+function loadTasks(tasks: ScheduledTaskInfo[]): void {
+  act(() => {
+    useScheduledStore.getState().applyTasks('__no_project__', tasks)
+  })
 }
 
 function render(ui: React.ReactNode): { root: Root; container: HTMLElement } {
@@ -155,6 +217,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   sessionMocks.sessions = []
   sessionMocks.activeSessionId = null
+  // The SCHEDULED section reads the REAL scheduledStore — start every test
+  // from the empty store (a previous test's loaded list must not leak).
+  useScheduledStore.getState().reset()
   // The experimental gate defaults to off and the project store to its
   // initial (unloaded) shape — the same environment the pre-gate tests were
   // written against. Individual gate-on tests opt in via setState.
@@ -347,5 +412,213 @@ describe('SessionList export/import (experimental gate, ADR-143)', () => {
     // exactly the archive's manifest options.
     expect(transferMocks.importSessionArchive).toHaveBeenCalledWith('/tmp/a.zip', '__no_project__', INSPECT.options)
     expect(sessionMocks.selectSession).toHaveBeenCalledWith('imp-1', '__no_project__')
+  })
+})
+
+describe('SessionList — SCHEDULED section (CHAT)', () => {
+  function sectionButton(container: HTMLElement, label: string): HTMLButtonElement {
+    const button = Array.from(container.querySelectorAll('button')).find((b) =>
+      (b.textContent ?? '').startsWith(label),
+    )
+    expect(button, `section header "${label}"`).toBeTruthy()
+    return button as HTMLButtonElement
+  }
+
+  /** A scheduled-task row: the div[role=button] carrying the task name. */
+  function taskRow(container: HTMLElement, name: string): HTMLElement {
+    const row = Array.from(container.querySelectorAll('[role="button"]')).find((r) =>
+      (r.textContent ?? '').includes(name),
+    )
+    expect(row, `task row "${name}"`).toBeTruthy()
+    return row as HTMLElement
+  }
+
+  it('renders the SCHEDULED section (expanded by default) before the Archived section', () => {
+    sessionMocks.sessions = [
+      makeSession({ id: 's1', name: 'Alpha' }),
+      makeSession({ id: 's2', name: 'Old', archived: true }),
+    ]
+    const task = makeTask()
+    loadTasks([task])
+    const { container } = render(<SessionList />)
+
+    const scheduled = sectionButton(container, 'Scheduled (1)')
+    const archived = sectionButton(container, 'Archived (1)')
+    // SCHEDULED sits BEFORE Archived in DOM order.
+    expect(scheduled.compareDocumentPosition(archived) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // Expanded by default: the row (name + kind glyph + next firing) renders
+    // without touching the header.
+    const row = taskRow(container, 'Nightly review')
+    expect(row.querySelector('svg.lucide-clock')).not.toBeNull()
+    expect(container.textContent).toContain(formatScheduledNextRun(task.next_run_at))
+    // The archive still starts collapsed.
+    expect(container.textContent).not.toContain('Old')
+  })
+
+  it('hides the SCHEDULED section when the project has no tasks', () => {
+    sessionMocks.sessions = [makeSession({ id: 's1', name: 'Alpha' })]
+    const { container } = render(<SessionList />)
+
+    expect(Array.from(container.querySelectorAll('button')).find((b) =>
+      (b.textContent ?? '').startsWith('Scheduled'),
+    )).toBeUndefined()
+  })
+
+  it('renders the Repeat glyph and the pinned badge for a recurring pinned task', () => {
+    loadTasks([makeTask({ recurrence: { kind: 'daily', time: '09:00' }, pinned: true })])
+    const { container } = render(<SessionList />)
+
+    const row = taskRow(container, 'Nightly review')
+    expect(row.querySelector('svg.lucide-repeat')).not.toBeNull()
+    expect(row.querySelector('svg.lucide-clock')).toBeNull()
+    expect(row.querySelector('svg.lucide-pin')).not.toBeNull()
+  })
+
+  it('collapses and expands through the section header', async () => {
+    loadTasks([makeTask()])
+    const { container } = render(<SessionList />)
+
+    const header = sectionButton(container, 'Scheduled (1)')
+    expect(container.textContent).toContain('Nightly review')
+    await act(async () => {
+      header.click()
+    })
+    expect(container.textContent).not.toContain('Nightly review')
+    await act(async () => {
+      header.click()
+    })
+    expect(container.textContent).toContain('Nightly review')
+  })
+
+  it('clicking a task row selects the task (opens the detail view) and deselects the session', async () => {
+    sessionMocks.sessions = [makeSession({ id: 's1', name: 'Alpha' })]
+    sessionMocks.activeSessionId = 's1'
+    loadTasks([makeTask()])
+    const { container } = render(<SessionList />)
+
+    await act(async () => {
+      taskRow(container, 'Nightly review').click()
+    })
+    expect(useScheduledStore.getState().activeScheduledTaskId).toBe('t1')
+    // Mutual exclusion: opening a task's view deselects the active session
+    // (in memory — the persisted saved session survives).
+    expect(sessionMocks.setActiveSessionId).toHaveBeenCalledWith(null)
+  })
+
+  it('marks the row of the active task with aria-current', async () => {
+    loadTasks([makeTask()])
+    const { container } = render(<SessionList />)
+    await act(async () => {
+      useScheduledStore.getState().selectScheduledTask('t1')
+    })
+
+    const row = taskRow(container, 'Nightly review')
+    expect(row.getAttribute('aria-current')).toBe('true')
+  })
+
+  it('the Pin action calls the pin RPC with the target state', async () => {
+    loadTasks([makeTask()])
+    scheduledApiMocks.pinScheduledTask.mockResolvedValue(undefined)
+    const { container } = render(<SessionList />)
+
+    await act(async () => {
+      taskRow(container, 'Nightly review')
+        .querySelector<HTMLButtonElement>('button[title="Pin"]')!
+        .click()
+    })
+    expect(scheduledApiMocks.pinScheduledTask).toHaveBeenCalledWith('t1', true)
+    // No local echo — the list refresh rides the scheduled:changed event.
+    expect(useScheduledStore.getState().tasks[0]?.pinned).toBe(false)
+
+    // The refresh lands (the event-driven refetch the RPC triggers): the
+    // updated list re-renders the row — the pin badge shows and the action
+    // flips to Unpin.
+    loadTasks([makeTask({ pinned: true })])
+    const refreshed = taskRow(container, 'Nightly review')
+    expect(refreshed.querySelector('svg.lucide-pin')).not.toBeNull()
+    expect(refreshed.querySelector('button[title="Unpin"]')).not.toBeNull()
+  })
+
+  it('the Delete action calls the delete RPC', async () => {
+    loadTasks([makeTask()])
+    scheduledApiMocks.deleteScheduledTask.mockResolvedValue(undefined)
+    const { container } = render(<SessionList />)
+
+    await act(async () => {
+      taskRow(container, 'Nightly review')
+        .querySelector<HTMLButtonElement>('button[title="Delete"]')!
+        .click()
+    })
+    expect(scheduledApiMocks.deleteScheduledTask).toHaveBeenCalledWith('t1')
+  })
+
+  it('a failed action surfaces the runtime_error toast instead of a dead click', async () => {
+    loadTasks([makeTask()])
+    scheduledApiMocks.deleteScheduledTask.mockRejectedValue(new Error('boom'))
+    const { container } = render(<SessionList />)
+
+    await act(async () => {
+      taskRow(container, 'Nightly review')
+        .querySelector<HTMLButtonElement>('button[title="Delete"]')!
+        .click()
+    })
+    await settle()
+    expect(runtimeMocks.emit).toHaveBeenCalledWith('runtime_error', {
+      id: expect.any(String),
+      message: expect.stringContaining('Failed to delete "Nightly review": boom'),
+    })
+  })
+
+  it('Rename swaps the row for an editor and Enter commits the rename RPC', async () => {
+    loadTasks([makeTask()])
+    scheduledApiMocks.renameScheduledTask.mockResolvedValue(undefined)
+    const { container } = render(<SessionList />)
+
+    await act(async () => {
+      taskRow(container, 'Nightly review')
+        .querySelector<HTMLButtonElement>('button[title="Rename"]')!
+        .click()
+    })
+    const input = container.querySelector('input')
+    expect(input).not.toBeNull()
+    expect(container.textContent).not.toContain('Nightly review')
+
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+    await act(async () => {
+      setter!.call(input!, 'Morning brief')
+      input!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await settle()
+    expect(scheduledApiMocks.renameScheduledTask).toHaveBeenCalledWith('t1', 'Morning brief')
+    // The editor cleared — the row is back (with the old name: the refresh
+    // rides the event, never a local echo).
+    expect(container.querySelector('input')).toBeNull()
+    expect(container.textContent).toContain('Nightly review')
+  })
+
+  it('the section follows the search filter by task name', () => {
+    sessionMocks.sessions = Array.from({ length: 5 }, (_, i) =>
+      makeSession({ id: `s${i}`, name: `Session ${i}` }),
+    )
+    loadTasks([makeTask({ name: 'Nightly review' }), makeTask({ id: 't2', name: 'Weekly report' })])
+    const { container } = render(<SessionList />)
+
+    const search = container.querySelector<HTMLInputElement>('input[placeholder*="Search"]')!
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+    act(() => {
+      setter!.call(search, 'nightly')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    expect(sectionButton(container, 'Scheduled (1)')).toBeTruthy()
+    expect(container.textContent).toContain('Nightly review')
+    expect(container.textContent).not.toContain('Weekly report')
+    // The sessions all filtered out — but the matching task keeps the list
+    // from reading as a total miss.
+    expect(container.textContent).toContain('No matching sessions')
   })
 })

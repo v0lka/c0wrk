@@ -1,3 +1,4 @@
+import { useScheduledTaskEditStore, useScheduledTaskEditTaskId } from '@/stores/scheduledTaskEditStore'
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import {
   Dialog,
@@ -150,7 +151,12 @@ export function WorkDirsModal() {
   const open = useWorkDirsStore((s) => s.open)
   const setOpen = useWorkDirsStore((s) => s.setOpen)
   const projectDirs = useWorkDirsStore((s) => s.projectDirs)
-  const sessionDirs = useWorkDirsStore((s) => s.sessionDirs)
+  const chatDirs = useWorkDirsStore((s) => s.sessionDirs)
+  const taskId = useScheduledTaskEditTaskId()
+  const taskDirs = useScheduledTaskEditStore((s) => s.workdirs)
+  const sessionDirs = useMemo(() => taskId ? taskDirs.map((w) => ({
+    id: w.path, path: w.path, description: w.description ?? '', created_at: '',
+  })) : chatDirs, [chatDirs, taskDirs, taskId])
   const loading = useWorkDirsStore((s) => s.loading)
   const loadAll = useWorkDirsStore((s) => s.loadAll)
   const add = useWorkDirsStore((s) => s.add)
@@ -172,35 +178,45 @@ export function WorkDirsModal() {
   // require an ownerID scope-guard, matching the backend).
   const handleUpdate = useCallback(
     async (scope: WorkDirScope, id: string, description: string) => {
+      if (taskId) {
+        const edit = useScheduledTaskEditStore.getState()
+        if (edit.taskId === taskId) edit.setWorkdirs(edit.workdirs.map((w) => w.path === id ? { ...w, description } : w))
+        return
+      }
       const ownerID = scope === 'project' ? activeProjectId : activeSessionId
       if (!ownerID) return
       await update(scope, ownerID, id, description)
     },
-    [activeProjectId, activeSessionId, update],
+    [activeProjectId, activeSessionId, update, taskId],
   )
   const handleDelete = useCallback(
     async (scope: WorkDirScope, id: string) => {
+      if (taskId) {
+        const edit = useScheduledTaskEditStore.getState()
+        if (edit.taskId === taskId) edit.setWorkdirs(edit.workdirs.filter((w) => w.path !== id))
+        return
+      }
       const ownerID = scope === 'project' ? activeProjectId : activeSessionId
       if (!ownerID) return
       await remove(scope, ownerID, id)
     },
-    [activeProjectId, activeSessionId, remove],
+    [activeProjectId, activeSessionId, remove, taskId],
   )
 
   // Reload whenever the modal opens or the active project/session switches.
   useEffect(() => {
-    if (!open) return
+    if (!open || taskId) return
     void loadAll(projectIdForLoad, activeSessionId)
-  }, [open, projectIdForLoad, activeSessionId, loadAll])
+  }, [open, taskId, projectIdForLoad, activeSessionId, loadAll])
 
   // Refetch on backend mutation events while the modal is open.
   useEffect(() => {
-    if (!open) return
+    if (!open || taskId) return
     return onGlobalEvent('workdirs:changed', () => {
       const st = useWorkDirsStore.getState()
       void loadAll(st.loadedProjectId, st.loadedSessionId)
     })
-  }, [open, loadAll])
+  }, [open, taskId, loadAll])
 
   // Workspace path for the sensitivity/outside-workspace check (#2b).
   const workspacePath = useMemo(() => {
@@ -244,12 +260,25 @@ export function WorkDirsModal() {
   const handleConfirmAdd = useCallback(async () => {
     if (!pendingPath) return
     // Hard-block the filesystem root — it is never a valid work directory.
-    if (pendingPath.replace(/\/+$/, '') === '/') {
+    if (pendingPath.replace(/\/+$/, '') === '') {
       setAddError('The filesystem root cannot be added as a work directory.')
       return
     }
     if (!pendingDesc.trim()) {
       setAddError('Description is required')
+      return
+    }
+    if (taskId) {
+      const edit = useScheduledTaskEditStore.getState()
+      if (edit.taskId !== taskId) return
+      if (edit.workdirs.some((dir) => dir.path === pendingPath)) {
+        setAddError('Directory already added')
+        return
+      }
+      edit.setWorkdirs([...edit.workdirs, { path: pendingPath, description: pendingDesc.trim() }])
+      setPendingPath(null)
+      setPendingDesc('')
+      setAddError(null)
       return
     }
     const ownerID = pendingScope === 'project' ? activeProjectId : activeSessionId
@@ -268,7 +297,7 @@ export function WorkDirsModal() {
     } finally {
       setAdding(false)
     }
-  }, [pendingPath, pendingDesc, pendingScope, activeProjectId, activeSessionId, add])
+  }, [taskId, pendingPath, pendingDesc, pendingScope, activeProjectId, activeSessionId, add])
   const cancelAdd = useCallback(() => {
     setPendingPath(null)
     setPendingDesc('')
@@ -289,13 +318,13 @@ export function WorkDirsModal() {
         </DialogHeader>
 
         <div className="flex-1 overflow-y-auto min-h-0 py-2 custom-scrollbar">
-          {loading ? (
+          {loading && !taskId ? (
             <div className="flex items-center justify-center py-8 text-muted-foreground">
               <Loader2 className="size-4 animate-spin" />
             </div>
           ) : (
             <>
-              {!isNoProject && (
+              {!taskId && !isNoProject && (
                 <section className="mb-4">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
                     Project-scoped
@@ -318,10 +347,10 @@ export function WorkDirsModal() {
 
               <section className="mb-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
-                  Session-scoped
+                  {taskId ? 'Scheduled task' : 'Session-scoped'}
                 </h3>
                 {sessionDirs.length === 0 ? (
-                  <p className="text-xs text-muted-foreground/70 py-2">No session directories.</p>
+                  <p className="text-xs text-muted-foreground/70 py-2">{taskId ? 'No task directories.' : 'No session directories.'}</p>
                 ) : (
                   sessionDirs.map((rec) => (
                     <WorkDirRow
@@ -388,7 +417,7 @@ export function WorkDirsModal() {
                         className="h-8 flex-1 text-xs"
                         autoFocus
                       />
-                      {!isNoProject && (
+                      {!taskId && !isNoProject && (
                         <div className="flex items-center rounded-md border border-input overflow-hidden">
                           <button
                             type="button"

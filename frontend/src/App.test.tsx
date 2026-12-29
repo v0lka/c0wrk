@@ -126,6 +126,11 @@ vi.mock('@/hooks/useBackgroundSessionWatcher', () => ({ useBackgroundSessionWatc
 // api/chat → the wails bridge) into this audio-unlock-only suite.
 vi.mock('@/hooks/useShallowResync', () => ({ useShallowResync: () => {} }))
 vi.mock('@/stores/activeSessionsStore', () => ({ useActiveSessionsRefresh: () => {} }))
+// Mounted beside useActiveSessionsRefresh at the App root; its own behavior
+// is covered by stores/scheduledStore.test.ts. Stubbed here so the App mount
+// does not pull @/api/scheduled (→ getApp on the wails bridge, undefined in
+// the runtime mock below) into this audio-unlock-only suite.
+vi.mock('@/stores/scheduledStore', () => ({ useScheduledTasksSync: () => {} }))
 vi.mock('@/hooks/useAutonomyLoader', () => ({ useAutonomyLoader: () => {} }))
 vi.mock('@/hooks/useWebviewGpuLoader', () => ({ useWebviewGpuLoader: () => {} }))
 

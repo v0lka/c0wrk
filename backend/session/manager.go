@@ -64,13 +64,17 @@ func SessionIDFromContext(ctx context.Context) string {
 
 // Session represents a running agent session with its own orchestrator.
 type Session struct {
-	ID               string
-	ProjectID        string // immutable after creation (no lock needed for reads)
-	Name             string
-	CreatedAt        time.Time
-	LastActiveAt     time.Time
-	Archived         bool
-	Pinned           bool
+	ID           string
+	ProjectID    string // immutable after creation (no lock needed for reads)
+	Name         string
+	CreatedAt    time.Time
+	LastActiveAt time.Time
+	Archived     bool
+	Pinned       bool
+
+	scheduledTaskID        string
+	scheduledTaskRecurring bool
+
 	ProjectPath      string            // immutable owning project checkout
 	workspaceBinding *WorkspaceBinding // immutable, accessor returns copies
 	WorkspacePath    string            // immutable session execution workspace
@@ -981,12 +985,16 @@ func (m *Manager) getOrRestoreSession(id string) (*Session, error) {
 	}
 
 	sess := &Session{
-		ID:                  id,
-		ProjectID:           info.ProjectID,
-		Name:                info.Name,
-		CreatedAt:           createdAt,
-		Archived:            info.Archived,
-		Pinned:              info.Pinned,
+		ID:        id,
+		ProjectID: info.ProjectID,
+		Name:      info.Name,
+		CreatedAt: createdAt,
+		Archived:  info.Archived,
+		Pinned:    info.Pinned,
+
+		scheduledTaskID:        info.ScheduledTaskID,
+		scheduledTaskRecurring: info.ScheduledTaskRecurring,
+
 		ProjectPath:         projectPath,
 		workspaceBinding:    binding,
 		WorkspacePath:       workspacePath,
@@ -1141,10 +1149,47 @@ func (m *Manager) CreateSession(projectID, workspacePath string) (*SessionInfo, 
 	return m.CreateSessionFromDraft(NewSessionDraft(projectID, nil), workspacePath)
 }
 
+// CreateScheduledSession stamps the origin before the session becomes visible.
+func (m *Manager) CreateScheduledSession(projectID, repositoryPath, name, scheduledTaskID string, recurring bool) (*SessionInfo, error) {
+	info, err := m.createSessionFromDraft(NewSessionDraft(projectID, nil), repositoryPath, scheduledTaskID, recurring)
+	if err != nil {
+		return nil, fmt.Errorf("create scheduled session: %w", err)
+	}
+	if name != "" {
+		m.mu.RLock()
+		sess := m.sessions[info.ID]
+		m.mu.RUnlock()
+		if sess != nil {
+			sess.mu.Lock()
+			oldName := sess.Name
+			sess.Name = name
+			sess.mu.Unlock()
+			info.Name = name
+			// session_created went out under the default name (inside
+			// CreateSessionFromDraft); the correction rides the standard
+			// rename notification so the UI converges to the task name.
+			m.emitFunc(Event{
+				SessionID: info.ID,
+				Type:      "session_renamed",
+				Data: SessionRenamedData{
+					ID:      info.ID,
+					OldName: oldName,
+					NewName: name,
+				},
+			})
+		}
+	}
+	return info, nil
+}
+
 // CreateSessionFromDraft commits a prepared execution workspace into a runtime
 // session; managed Git provisioning is the caller's responsibility, and the
 // workspace/branch cannot change after creation.
 func (m *Manager) CreateSessionFromDraft(draft SessionDraft, repositoryPath string) (*SessionInfo, error) {
+	return m.createSessionFromDraft(draft, repositoryPath, "", false)
+}
+
+func (m *Manager) createSessionFromDraft(draft SessionDraft, repositoryPath, scheduledTaskID string, recurring bool) (*SessionInfo, error) {
 	projectID, id := draft.ProjectID, draft.ID
 	if id == "" || filepath.Base(id) != id || strings.ContainsAny(id, "\\/\x00") || id == "." || id == ".." {
 		return nil, fmt.Errorf("invalid session draft identity: %q", id)
@@ -1311,11 +1356,15 @@ func (m *Manager) CreateSessionFromDraft(draft SessionDraft, repositoryPath stri
 	}
 
 	session := &Session{
-		ID:               id,
-		ProjectID:        projectID,
-		Name:             "Session " + safeSessionPrefix(id), // Default name using first 8 chars of UUID
-		CreatedAt:        time.Now().UTC(),
-		Archived:         false,
+		ID:        id,
+		ProjectID: projectID,
+		Name:      "Session " + safeSessionPrefix(id), // Default name using first 8 chars of UUID
+		CreatedAt: time.Now().UTC(),
+		Archived:  false,
+
+		scheduledTaskID:        scheduledTaskID,
+		scheduledTaskRecurring: scheduledTaskID != "" && recurring,
+
 		ProjectPath:      repositoryPath,
 		workspaceBinding: binding,
 		WorkspacePath:    workspacePath,
@@ -1364,6 +1413,9 @@ func (m *Manager) CreateSessionFromDraft(draft SessionDraft, repositoryPath stri
 		Archived:         session.Archived,
 		Pinned:           session.Pinned,
 		Active:           false,
+
+		ScheduledTaskID:        session.scheduledTaskID,
+		ScheduledTaskRecurring: session.scheduledTaskRecurring,
 	}, nil
 }
 
@@ -1862,6 +1914,9 @@ func (m *Manager) ListSessions() []SessionInfo {
 			Archived:         s.Archived,
 			Pinned:           s.Pinned,
 			Active:           s.active,
+
+			ScheduledTaskID:        s.scheduledTaskID,
+			ScheduledTaskRecurring: s.scheduledTaskRecurring,
 		})
 		s.mu.Unlock()
 	}

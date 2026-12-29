@@ -275,6 +275,43 @@ func TestBuildTrayMenuModel(t *testing.T) {
 			t.Errorf("nil labeler row = %+v, want the bare session name", model.Rows)
 		}
 	})
+	t.Run("scheduled markers prefix the label with the kind glyph", func(t *testing.T) {
+		scheduled := func(id, taskID string, recurring bool) trayLiveRow {
+			s := trayTestSession(id, "proj-1", "2026-01-01T10:00:00Z")
+			s.ScheduledTaskID = taskID
+			s.ScheduledTaskRecurring = recurring
+			return trayLiveRow{Session: s}
+		}
+		rows := []trayLiveRow{
+			scheduled("s1", "task-recurring", true),
+			scheduled("s2", "task-oneshot", false),
+			scheduled("s3", "task-recurring", false),
+			{Session: trayTestSession("s4", "proj-1", "2026-01-01T07:00:00Z")},
+		}
+		model := buildTrayMenuModel(rows, map[string]string{"proj-1": "My Project"})
+		wantLabels := []string{
+			trayGlyphRecurring + " My Project • Session s1",
+			trayGlyphOneShot + " My Project • Session s2",
+			trayGlyphOneShot + " My Project • Session s3",
+			"My Project • Session s4",
+		}
+		if len(model.Rows) != len(wantLabels) {
+			t.Fatalf("built %d menu rows, want %d", len(model.Rows), len(wantLabels))
+		}
+		for i, want := range wantLabels {
+			if model.Rows[i].Label != want {
+				t.Errorf("row %d label = %q, want %q", i, model.Rows[i].Label, want)
+			}
+		}
+	})
+	t.Run("missing project label preserves the one-shot glyph", func(t *testing.T) {
+		s := trayTestSession("s1", "chat", "2026-01-01T10:00:00Z")
+		s.ScheduledTaskID = "task-gone"
+		model := buildTrayMenuModel([]trayLiveRow{{Session: s}}, nil)
+		if len(model.Rows) != 1 || model.Rows[0].Label != trayGlyphOneShot+" Session s1" {
+			t.Errorf("unlabelled row = %+v, want the one-shot glyph prefix", model.Rows)
+		}
+	})
 }
 
 // TestTrayMenuLabelConstants pins the fixed menu strings — the tray is a

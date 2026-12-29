@@ -3,10 +3,18 @@ import { cn } from "@/lib/utils";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useExperimentalStore } from "@/stores/experimentalStore";
+import {
+  useActiveScheduledTaskId,
+  useScheduledStore,
+  useScheduledTasks,
+} from "@/stores/scheduledStore";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronRight, FileUp, Plus, Search } from "lucide-react";
 import { useSessionActions } from "@/hooks/useSessionActions";
+import { useScheduledTaskActions } from "@/hooks/useScheduledTaskActions";
 import { SessionItem, type SessionItemSummary } from "./SessionListItem";
+import { ScheduledTaskRow } from "./ScheduledTaskRow";
+import type { ScheduledTaskInfo } from "@/types/models";
 import { SessionActionConfirmDialog } from "./SessionActionConfirmDialog";
 import { SessionDeleteBlockedDialog } from "./SessionDeleteBlockedDialog";
 import { SessionExportDialog } from "./SessionExportDialog";
@@ -20,7 +28,9 @@ import { PromoteSessionDialog } from "./PromoteSessionDialog";
  *   1. Header row: title + "New Session" button.
  *   2. Inline create error (when present).
  *   3. Search box (appears once total sessions ≥ 5).
- *   4. Scrollable region: active sessions, then the collapsible Archived group.
+ *   4. Scrollable region: active sessions, then the collapsible SCHEDULED
+ *      section (the project's scheduled tasks — expanded by default, above
+ *      the archive), then the collapsible Archived group.
  *
  * While `sessions === null` (the store's "not yet loaded" sentinel — initial
  * value and `resetForProjectSwitch`) the region renders skeleton rows instead
@@ -63,6 +73,10 @@ export function SessionList() {
   // Archived sessions are collapsed by default; the header shows the count and
   // expands on click.
   const [archivedCollapsed, setArchivedCollapsed] = useState(true);
+  // The SCHEDULED section starts EXPANDED (unlike the archive): the tasks
+  // are the actionable half of the list — a collapsed-by-default section
+  // would hide every next firing behind a click.
+  const [scheduledCollapsed, setScheduledCollapsed] = useState(false);
   // "Promote to project" target: the CHAT session being turned into a CODE
   // project. Keyed by session id in the dialog so the pre-filled name state
   // resets per target.
@@ -82,6 +96,17 @@ export function SessionList() {
   const activeSessionsList = useMemo(() => (sessions ?? []).filter((s) => !s.archived), [sessions]);
   const archivedList = useMemo(() => (sessions ?? []).filter((s) => s.archived), [sessions]);
 
+  // --- Scheduled tasks (the SCHEDULED section above the archive) ---
+  // The loaded list of the ACTIVE project — No Project included (CHAT tasks
+  // are authored like any other). Selecting a task opens its detail view and
+  // deselects the active session (the store's mutual exclusion); Pin/Rename/
+  // Delete go through the RPC wrappers and refresh through the backend's
+  // scheduled:changed event — never a local echo.
+  const scheduledTasks = useScheduledTasks();
+  const activeScheduledTaskId = useActiveScheduledTaskId();
+  const selectScheduledTask = useScheduledStore((s) => s.selectScheduledTask);
+  const scheduledActions = useScheduledTaskActions();
+
   const totalCount = activeSessionsList.length + archivedList.length;
   const showSearch = totalCount >= 5;
 
@@ -95,6 +120,28 @@ export function SessionList() {
 
   const visibleActive = activeSessionsList.filter((s) => filterFn(s.name));
   const visibleArchived = archivedList.filter((s) => filterFn(s.name));
+  const visibleScheduled = scheduledTasks.filter((t) => filterFn(t.name));
+
+  const renderScheduledItem = (task: ScheduledTaskInfo) => (
+    <ScheduledTaskRow
+      key={task.id}
+      variant="flat"
+      task={task}
+      isActive={task.id === activeScheduledTaskId}
+      onSelect={() => selectScheduledTask(task.id)}
+      onPin={() => void scheduledActions.handlePin(task.id, task.pinned)}
+      onRename={() => scheduledActions.startRename(task.id, task.name)}
+      onDelete={() => void scheduledActions.handleDelete(task.id)}
+      rename={{
+        isRenaming: scheduledActions.renamingTaskId === task.id,
+        renameValue: scheduledActions.renameValue,
+        onRenameChange: scheduledActions.setRenameValue,
+        onRenameCommit: scheduledActions.commitRename,
+        onRenameCancel: scheduledActions.cancelRename,
+        renameRef: scheduledActions.renameRef,
+      }}
+    />
+  );
 
   const renderItem = (session: SessionItemSummary) => {
     // Inline rename: the row is replaced by an input for the targeted session.
@@ -210,6 +257,23 @@ export function SessionList() {
           <p className="px-2 py-4 text-center text-xs text-muted-foreground/70">
             {search ? "No matching sessions" : "No sessions yet"}
           </p>
+        )}
+
+        {visibleScheduled.length > 0 && (
+          <div className="mt-1">
+            <button
+              type="button"
+              title={scheduledCollapsed ? 'Show scheduled tasks' : 'Hide scheduled tasks'}
+              className={cn(
+                "flex w-full items-center gap-1 rounded-sm px-2 py-1 text-xs text-muted-foreground hover:bg-muted/50",
+              )}
+              onClick={() => setScheduledCollapsed((c) => !c)}
+            >
+              {scheduledCollapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
+              Scheduled ({visibleScheduled.length})
+            </button>
+            {!scheduledCollapsed && visibleScheduled.map(renderScheduledItem)}
+          </div>
         )}
 
         {visibleArchived.length > 0 && (

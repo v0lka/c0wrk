@@ -503,6 +503,17 @@ func ProjectEmbeddingCachePath(agentDir, projectID string) string {
 	return filepath.Join(ProjectVectorIndexPath(agentDir, projectID), "embedding_cache")
 }
 
+// ProjectScheduledDir returns the per-scheduled-task directory that holds
+// the task's frozen image attachments — a task-owned durable copy under
+// <project>/scheduled/<taskID>, independent of any session's images
+// directory. The freeze (task save) writes the processed image bytes here;
+// the dispatch re-stages them into the target session's images dir from the
+// params blob's self-contained seeds. Project deletion removes the whole
+// project dir, frozen copies included.
+func ProjectScheduledDir(agentDir, projectID, taskID string) string {
+	return filepath.Join(ProjectDir(agentDir, projectID), "scheduled", taskID)
+}
+
 // --- Per-session paths (agentDir + projectID + sessionID) -------------------
 
 // SessionDir returns the per-session directory.

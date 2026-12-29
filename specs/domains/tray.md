@@ -7,7 +7,8 @@ The native menu-bar/taskbar tray icon: a window-close alternative ("minimize to 
 ## Key Files
 
 - `desktop/tray.go` — the controller seam (`trayController`), the production `systrayController` (gogpu, Linux/Windows) and the not-alive `failedTrayController`, the `trayManager` (flag state, refresh debounce, safety poll, click routing, the crash-loop self-heal), the `trayDeps` injection surface, the `traySurface`/`dispatch`/`trayAppearanceDarkFn` test seams (the gogpu surface, the main-thread dispatch and the darwin branch's bar-appearance read behind injectable seams, so the controller's icon/theme wiring is testable without a native tray), and the App seams (`InitTrayHost`, `initTrayRuntime`, `applyMinimizeToTray`, `stopTray`, `trayQuit`, `pendingHITLSessions`)
-- `desktop/tray_status.go` — the pure derivation: `deriveTraySessionStatus` / `isLiveTraySession` / `buildTrayLiveRows` / `sortTrayLiveRows` / `aggregateTrayBadgeFlags` / `trayBadgeDot` / `buildTrayMenuModel` — the Go double of `frontend/src/lib/activeSessions.ts`
+- `desktop/tray_status.go` — the pure derivation: `deriveTraySessionStatus` / `isLiveTraySession` / `buildTrayLiveRows` / `sortTrayLiveRows` / `aggregateTrayBadgeFlags` / `trayBadgeDot` / `buildTrayMenuModel` (with the ⏱/🔁 scheduled-kind label prefix) — the Go double of `frontend/src/lib/activeSessions.ts`
+- `backend/session/persistence.go` — `SessionInfo` supplies both historical fields for the [scheduled-session](scheduled-tasks.md) label prefix.
 - `desktop/tray_icon.go` — the icon composer: embedded monochrome glyphs + the runtime status fill painted over the icon's circle (`composeTrayIconPNG`), and the appearance→ink variant mapping (`trayVariantForAppearance`, the shared source for both darwin legs)
 - `build/tray-glyph.svg` — the tray glyph source: a monochrome echo of the app icon (its composition mapped 1:1 from `build/appicon.svg` — the triangle behind the square plate, the circle over the plate's corner — with the under figure cut by a transparent moat along the over figure's outline so each contour reads in one color), carrying exactly two placeholders the regeneration script swaps per variant: the single fill color and the ink group's opacity
 - `desktop/icon/tray-dark.png`, `desktop/icon/tray-light.png`, `desktop/icon/tray-template.png` — the 64×64 assets rasterized from `build/tray-glyph.svg`
@@ -80,7 +81,8 @@ type trayController interface {
 // (the cross-project DB snapshot), ActiveSessions (the session manager's
 // live-work set), PendingSessions (the desktop HITL pending-map sweep),
 // ProjectLabels (the project-id → display-name map, ONE list read per
-// refresh), ShowWindow, EmitNotificationClick, Quit, EmitRuntimeError.
+// refresh), ShowWindow,
+// EmitNotificationClick, Quit, EmitRuntimeError.
 
 // desktop/tray_icon.go — the icon variant + status fill.
 type trayIconVariant int // trayVariantDark | trayVariantLight | trayVariantTemplate
@@ -178,15 +180,16 @@ A composition failure (an unknown variant — impossible with the constants) deg
 │ Open c0wrk                  │  ── reveal + raise the window
 ├─────────────────────────────┤
 │ Project • Session           │  ── live session rows, urgent-first,
-│ Project • Session           │     then most recent activity;
-│ …                           │     click → reveal + navigate
-│ (No active sessions)        │  ── disabled placeholder when zero rows
+│ ⏱ Project • Session         │     then most recent activity;
+│ 🔁 Project • Session        │     a session a scheduled task's firing
+│ …                           │     spawned carries the kind glyph prefix;
+│ (No active sessions)        │     click → reveal + navigate
 ├─────────────────────────────┤
 │ Exit                        │  ── quit through the exit guard
 └─────────────────────────────┘
 ```
 
-The rows mirror the sidebar radar dropdown's rows: every live session (`isLiveTraySession` — the Go double of the frontend's `isLiveSession`), sorted urgent-first (pending/failed) then by recency, labeled `Project • Session` (the bare session name for CHAT/No-Project sessions, unknown projects, and lookup failures — fail-soft, like the radar's fallback). The empty label "No active sessions" is the radar's empty state verbatim.
+The rows mirror the sidebar radar dropdown's rows: every live session (`isLiveTraySession` — the Go double of the frontend's `isLiveSession`), sorted urgent-first (pending/failed) then by recency, labeled `Project • Session` (the bare session name for CHAT/No-Project sessions, unknown projects, and lookup failures — fail-soft, like the radar's fallback). `buildTrayMenuModel` reads the `SessionInfo` snapshot directly. With a nonempty `scheduled_task_id`, prefix the label with 🔁 when `scheduled_task_recurring` is true and ⏱ otherwise; ordinary sessions have no prefix. These fields describe the creating firing and survive task edits and deletion. Like the webview’s `ScheduledSessionGlyph`, the tray needs no task lookup. The empty label "No active sessions" is the radar's empty state verbatim.
 
 Every `Apply` rebuilds the whole menu (`SetMenu` with a fresh `*systray.Menu`) — the spike's strategy C: the row set is structural state, and a full rebuild avoids gogpu's "ghost item" trap (`Menu.Add` after `SetMenu` without a re-attach stays invisible until the next `SetMenu`). The hooks arrive fresh with every Apply (the rebuild re-binds them); nil hooks are tolerated (a click becomes a no-op) — the constructor's placeholder menu relies on it.
 

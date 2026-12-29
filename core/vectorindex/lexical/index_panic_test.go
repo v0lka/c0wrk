@@ -371,10 +371,7 @@ func TestIndex_DamagedSegmentQueryErrorsNotPanics(t *testing.T) {
 			continue
 		}
 		if qErr != nil {
-			t.Logf("corruption window at %.0f%% of the segment surfaced a %T error at QUERY time: %v", frac*100, qErr, qErr)
-			if !errors.Is(qErr, ErrSegmentDamaged) {
-				t.Logf("(a plain bleve error — equally acceptable: the contract under test is an error, not a panic)")
-			}
+			t.Logf("query rejected damaged segment at %.0f%% (ErrSegmentDamaged=%t)", frac*100, errors.Is(qErr, ErrSegmentDamaged))
 			surfaced = true
 			break
 		}

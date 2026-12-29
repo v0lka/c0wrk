@@ -127,6 +127,13 @@ const EventSessionsChanged = "sessions:changed"
 // (actual events: session:{id}:{type}).
 const EventSessionEvent = "session:event"
 
+// EventScheduledChanged is emitted after every mutation the scheduled-task
+// trigger engine completes — a firing's dispatch/skip/failure bookkeeping,
+// a one-shot's removal. No payload: consumers re-read via the
+// scheduled-task RPC surface. Emitted through the backend bridge
+// (emitScheduledChanged).
+const EventScheduledChanged = "scheduled:changed"
+
 // EventVectorIndexStatus is emitted when the vector index state or progress changes.
 const EventVectorIndexStatus = "vector_index:status"
 
