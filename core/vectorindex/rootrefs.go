@@ -289,20 +289,34 @@ func identityFromCollectionName(name string) (string, bool) {
 // markers and by SURVIVING branch references. Two detach rules run here:
 //
 //   - a ROOT marker whose workspace path is gone (a tree removed outside
-//     the app's lifecycle) is removed — the root detached, its reference
-//     goes with it;
+//     the app's lifecycle) is detached — and, when detachDeadRoots is set,
+//     its marker file is removed with it ("the root detached, its reference
+//     goes with it"). detachDeadRoots is the REACHABILITY sweep's contract
+//     (PruneMissingBranchData / PruneMissingBranchDataFS): it reclaims the
+//     dead root's overlay in the same pass, so dropping the marker strands
+//     nothing. The §3 store hygiene pass (hygieneStoreFS / runHygieneLocked)
+//     passes false: its victim set is the snapshot directories, never a
+//     root overlay, and the marker is the dead-worktree GC's ONLY name
+//     source for a current-layout tree (backend/vector_dead_worktrees.go,
+//     ADR-165). Removing it there would strand that overlay — the hygiene
+//     pass never reclaims one — and would race the dead-worktree sweep's
+//     enumeration of the very tree it is meant to collect. A dead root is
+//     still NOT kept (its snapshot is reclaimable exactly as before); only
+//     the marker file survives, for the pass that can reclaim the overlay
+//     together with it;
 //   - a BRANCH reference whose branch is absent from keepBranches (the
 //     branch was deleted while the app was not running) is removed the same
-//     way — the branch's own reference, not its data, is the detach. A
-//     marker keyed by EITHER branchRefKey derivation (the current hash key
-//     or the legacy sanitized key written by earlier builds) survives
-//     while its branch survives.
+//     way — the branch's own reference, not its data, is the detach, and
+//     both callers reclaim the branch's unreferenced snapshot. A marker
+//     keyed by EITHER branchRefKey derivation (the current hash key or the
+//     legacy sanitized key written by earlier builds) survives while its
+//     branch survives.
 //
 // The data itself is reclaimed by the caller's sweep only if nothing else
 // reaches it. Fail-soft: an unreadable refs dir — or a single unreadable
 // or foreign-format marker in it — reports no owners (ok=false), leaving
 // every shared artifact kept.
-func liveRootReferences(logger *slog.Logger, storageRoot string, keepBranches []string, extraProtectedSnapKeys map[string]struct{}) (keepIdentities map[string]struct{}) {
+func liveRootReferences(logger *slog.Logger, storageRoot string, keepBranches []string, extraProtectedSnapKeys map[string]struct{}, detachDeadRoots bool) (keepIdentities map[string]struct{}) {
 	refs, ok := readRootRefs(storageRoot)
 	if !ok {
 		return nil
@@ -334,10 +348,13 @@ func liveRootReferences(logger *slog.Logger, storageRoot string, keepBranches []
 		}
 		// Root marker: live while its workspace tree exists.
 		if r.Root == "" || !rootRefLive(r) {
-			if r.Root != "" {
-				// A well-formed marker whose tree is gone: the root
-				// detached outside the app's lifecycle — drop its
-				// reference now (the release path normally does).
+			// A well-formed marker whose tree is gone: the root detached
+			// outside the app's lifecycle. Whether its marker file goes with
+			// it depends on the caller's victim set — see detachDeadRoots:
+			// the reachability sweep reclaims the overlay in this pass, the
+			// store hygiene pass does not (the dead-worktree GC owns that
+			// overlay and finds it by this marker).
+			if r.Root != "" && detachDeadRoots {
 				if err := removeRootRef(storageRoot, key); err != nil {
 					logger.Debug("vector index: could not remove dead root reference",
 						"root", key, "error", err)

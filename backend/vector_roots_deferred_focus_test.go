@@ -101,6 +101,54 @@ func debugRegistryLogs(h *vectorWorktreeHarness) *lockedWriter {
 	return w
 }
 
+// observeFocusBuilds installs the registry's deferred-build observer and
+// returns the channel every fire's decision lands on (reason "" = the build
+// proceeded; otherwise the decision that declined it, the same reason the
+// Debug line carries). The channel is buffered, so a fire never blocks.
+func observeFocusBuilds(h *vectorWorktreeHarness) <-chan string {
+	decisions := make(chan string, 32)
+	h.roots.SetFocusBuildObserver(func(_ string, reason string) {
+		select {
+		case decisions <- reason:
+		default:
+		}
+	})
+	return decisions
+}
+
+// awaitFocusDecision parks until a deferred build reports want. The timeout is
+// a hang watchdog, never an elapsed-time expectation — decisions that are not
+// the awaited one (a re-arm while a slot is still busy) are skipped.
+func awaitFocusDecision(t *testing.T, decisions <-chan string, want string, timeout time.Duration) {
+	t.Helper()
+	watchdog := time.NewTimer(timeout)
+	defer watchdog.Stop()
+	for {
+		select {
+		case got := <-decisions:
+			if got == want {
+				return
+			}
+		case <-watchdog.C:
+			t.Fatalf("timed out waiting for the deferred focus build decision %q", want)
+		}
+	}
+}
+
+// takeFocusDecision reads the decision a synchronous fire already published
+// (the call returns only after the observer ran), failing when none is queued.
+func takeFocusDecision(t *testing.T, decisions <-chan string, want string) {
+	t.Helper()
+	select {
+	case got := <-decisions:
+		if got != want {
+			t.Fatalf("deferred focus build decision = %q, want %q", got, want)
+		}
+	default:
+		t.Fatalf("no deferred focus build decision was published; want %q", want)
+	}
+}
+
 // TestSwitchProject_BurstBuildsNoManager is the burst AC: fifteen
 // sequential project switches (alternating two real projects — the
 // already-active path skips the vector step by design) create ZERO managers
@@ -178,6 +226,7 @@ func TestSwitchProject_BurstBuildsNoManager(t *testing.T) {
 func TestApplyFocus_DeferredBuildAfterIdle(t *testing.T) {
 	h := newVectorWorktreeHarness(t)
 	h.roots.focusBuildDelay = 20 * time.Millisecond
+	decisions := observeFocusBuilds(h)
 	counts := wireCountingFactory(h, nil)
 
 	stream := make(chan VectorIndexStatus, 64)
@@ -204,14 +253,12 @@ func TestApplyFocus_DeferredBuildAfterIdle(t *testing.T) {
 		t.Fatalf("live roots right after the focus move = %d, want 0", got)
 	}
 
-	// The deferred build lands on its own.
-	select {
-	case <-counts.built:
-	case <-time.After(10 * time.Second):
-		t.Fatal("watchdog: the deferred focus build never fired")
+	// The deferred build lands on its own: the observer fires once the fire
+	// has built and registered the manager, so the read below is not a race.
+	awaitFocusDecision(t, decisions, "", 10*time.Second)
+	if h.roots.LiveManager(tree) == nil {
+		t.Fatal("the deferred build never registered the focus root's manager")
 	}
-	pollUntil(t, 10*time.Second, func() bool { return h.roots.LiveManager(tree) != nil },
-		"the deferred build never registered the focus root's manager")
 	mgr, err := h.roots.FocusManager(context.Background())
 	if err != nil {
 		t.Fatalf("FocusManager (must find the deferred build's manager): %v", err)
@@ -244,6 +291,7 @@ func TestApplyFocus_DeferredBuildWaitsForFreeSlot(t *testing.T) {
 	h := newVectorWorktreeHarness(t)
 	h.roots.focusBuildDelay = 20 * time.Millisecond
 	logs := debugRegistryLogs(h)
+	decisions := observeFocusBuilds(h)
 
 	buildStarted := make(chan struct{})
 	release := make(chan struct{})
@@ -290,17 +338,21 @@ func TestApplyFocus_DeferredBuildWaitsForFreeSlot(t *testing.T) {
 	if err := h.roots.ApplyFocus(ctx, wtA); err != nil {
 		t.Fatalf("ApplyFocus(A): %v", err)
 	}
-	pollUntil(t, 10*time.Second, func() bool {
-		return logs.count("deferred focus build deferred again") > 0
-	}, "the deferred build never declined while the corpus-build slot was busy")
+	awaitFocusDecision(t, decisions, "slot-busy", 10*time.Second)
+	// The decision line is written before the observer fires.
+	if logs.count("deferred focus build deferred again") == 0 {
+		t.Fatal("the declined deferred build logged no decision line")
+	}
 	if got := h.roots.LiveManager(wtA); got != nil {
 		t.Fatal("the focus root was built while another corpus build held the slot")
 	}
 
 	// The slot frees: the re-armed timer builds A on the next quiet pause.
 	close(release)
-	pollUntil(t, 30*time.Second, func() bool { return h.roots.LiveManager(wtA) != nil },
-		"the deferred build never ran once the corpus-build slot freed")
+	awaitFocusDecision(t, decisions, "", 30*time.Second)
+	if h.roots.LiveManager(wtA) == nil {
+		t.Fatal("the deferred build never ran once the corpus-build slot freed")
+	}
 	mgrA, err := h.roots.ManagerForRoot(ctx, wtA)
 	if err != nil {
 		t.Fatalf("ManagerForRoot(A): %v", err)
@@ -321,6 +373,7 @@ func TestApplyFocus_DeferredBuildWaitsForFreeSlot(t *testing.T) {
 func TestApplyFocus_DisabledBuildsNothing(t *testing.T) {
 	h := newVectorWorktreeHarness(t)
 	h.roots.focusBuildDelay = 20 * time.Millisecond
+	decisions := observeFocusBuilds(h)
 	counts := wireCountingFactory(h, nil)
 	tree := h.addManagedWorktree(t, "disabled-focus", "disabled-focus")
 
@@ -346,8 +399,10 @@ func TestApplyFocus_DisabledBuildsNothing(t *testing.T) {
 	// Re-enable (the restartable init lands a factory): the parked focus
 	// gets its deferred build without another focus move.
 	reenabled := wireCountingFactory(h, nil)
-	pollUntil(t, 10*time.Second, func() bool { return h.roots.LiveManager(tree) != nil },
-		"re-enabling the registry never re-armed the parked focus's deferred build")
+	awaitFocusDecision(t, decisions, "", 10*time.Second)
+	if h.roots.LiveManager(tree) == nil {
+		t.Fatal("re-enabling the registry never re-armed the parked focus's deferred build")
+	}
 	if got := reenabled.count(); got != 1 {
 		t.Fatalf("managers built after the re-enable = %d, want exactly 1 (the parked focus)", got)
 	}
@@ -364,6 +419,7 @@ func TestApplyFocus_NewFocusOwnsTheTimer(t *testing.T) {
 	h := newVectorWorktreeHarness(t)
 	h.roots.focusBuildDelay = 20 * time.Millisecond
 	logs := debugRegistryLogs(h)
+	decisions := observeFocusBuilds(h)
 	counts := wireCountingFactory(h, nil)
 
 	wtA := h.addManagedWorktree(t, "timer-a", "timer-a")
@@ -376,18 +432,22 @@ func TestApplyFocus_NewFocusOwnsTheTimer(t *testing.T) {
 		t.Fatalf("ApplyFocus(B): %v", err)
 	}
 
-	// A stale fire (the generation A's arm carried) is refused.
+	// A stale fire (the generation A's arm carried) is refused. focusBuildFired
+	// is synchronous, so the decision and its line are already published.
 	h.roots.focusBuildFired(staleGeneration)
-	pollUntil(t, 10*time.Second, func() bool {
-		return logs.count(`deferred focus build skipped`) > 0 && logs.count(`reason=stale-focus`) > 0
-	}, "a stale deferred-build fire was not refused with the stale-focus reason")
+	takeFocusDecision(t, decisions, "stale-focus")
+	if logs.count(`deferred focus build skipped`) == 0 || logs.count(`reason=stale-focus`) == 0 {
+		t.Fatal("a stale deferred-build fire was not refused with the stale-focus reason")
+	}
 	if got := counts.count(); got != 0 {
 		t.Fatalf("a stale fire built %d managers, want 0", got)
 	}
 
 	// Only B — the current focus — is built by the live arm.
-	pollUntil(t, 10*time.Second, func() bool { return h.roots.LiveManager(wtB) != nil },
-		"the current focus's deferred build never ran")
+	awaitFocusDecision(t, decisions, "", 10*time.Second)
+	if h.roots.LiveManager(wtB) == nil {
+		t.Fatal("the current focus's deferred build never ran")
+	}
 	if got := h.roots.LiveManager(wtA); got != nil {
 		t.Fatal("the previous focus root was built — the new focus did not own the one timer")
 	}

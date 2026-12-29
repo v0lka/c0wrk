@@ -150,6 +150,15 @@ type platformNotificationState struct {
 	// before publishing. teardownIfCurrent does not bump it — dialing again
 	// after a redial is legitimate.
 	gen uint64
+	// testSignalHandled and testDispatchDone are test-only hooks (nil in
+	// production): the pump calls testSignalHandled once it finished routing a
+	// signal (the handlers ran and any off-pump dispatch goroutine was
+	// started) and that goroutine calls testDispatchDone once the App callback
+	// returned. They let the Linux tests park on a channel instead of polling
+	// for a delivery — or sampling the ABSENCE of one for a wall-clock grace
+	// period (see specs/domains/testing.md).
+	testSignalHandled func()
+	testDispatchDone  func()
 }
 
 // linuxNotificationMeta is the per-notification bookkeeping needed to route a
@@ -371,13 +380,16 @@ func logActionsCapability(conn dbusDialer, log *slog.Logger) {
 // recovery, mirroring the Wails frontends' policy: the callback reaches the
 // X11 activation path, and an unrecovered panic would kill the whole process
 // on a banner click (specs/domains/frontend/system-notifications.md).
-func dispatchSafely(dispatch func(wailsRuntime.NotificationResult), result wailsRuntime.NotificationResult, log *slog.Logger) {
+func (s *platformNotificationState) dispatchSafely(dispatch func(wailsRuntime.NotificationResult), result wailsRuntime.NotificationResult, log *slog.Logger) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				log.Error("panic in notification click callback; recovered",
 					"panic", r,
 					"stack", string(debug.Stack()))
+			}
+			if hook := s.testDispatchDone; hook != nil {
+				hook()
 			}
 		}()
 		dispatch(result)
@@ -397,6 +409,9 @@ func (s *platformNotificationState) pumpSignals(ctx context.Context, ch <-chan *
 				return
 			}
 			s.handleSignal(sig, dispatch, log)
+			if hook := s.testSignalHandled; hook != nil {
+				hook()
+			}
 		}
 	}
 }
@@ -439,7 +454,7 @@ func (s *platformNotificationState) handleActionInvoked(sig *dbus.Signal, dispat
 	// window activation makes blocking X11 round trips, and a blocked pump
 	// means godbus silently discards every later ActionInvoked — one slow
 	// activation would permanently kill notification clicks.
-	dispatchSafely(dispatch, wailsRuntime.NotificationResult{
+	s.dispatchSafely(dispatch, wailsRuntime.NotificationResult{
 		Response: wailsRuntime.NotificationResponse{
 			ID:               meta.wailsID,
 			ActionIdentifier: notificationDefaultActionIdentifier,
@@ -472,7 +487,7 @@ func (s *platformNotificationState) handleNotificationClosed(sig *dbus.Signal, d
 	}
 	// Off the pump goroutine, with the same recovery policy — see
 	// handleActionInvoked and dispatchSafely.
-	dispatchSafely(dispatch, wailsRuntime.NotificationResult{
+	s.dispatchSafely(dispatch, wailsRuntime.NotificationResult{
 		Response: wailsRuntime.NotificationResponse{
 			ID:               meta.wailsID,
 			ActionIdentifier: notificationDefaultActionIdentifier,

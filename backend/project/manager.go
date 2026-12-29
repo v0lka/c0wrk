@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/v0lka/c0wrk/backend/config"
+	"github.com/v0lka/c0wrk/internal/fsutil"
 	"github.com/v0lka/fl1nt/pathutil"
 	"github.com/v0lka/fl1nt/safeio"
 )
@@ -224,9 +225,13 @@ func (m *Manager) DeleteProject(id string) error {
 		return fmt.Errorf("failed to delete project from store: %w", err)
 	}
 
+	// Both branches remove through fsutil.RemoveAll: a project dir that
+	// accumulated a Go-module-cache-shaped read-only tree (0555/0444) under
+	// some session's temp must not turn the project deletion into a
+	// "permission denied" failure.
 	if !proj.IsExternal {
 		projectDir := config.ProjectDir(m.agentDir, id)
-		if err := os.RemoveAll(projectDir); err != nil {
+		if err := fsutil.RemoveAll(projectDir); err != nil {
 			return fmt.Errorf("failed to remove internal project directory: %w", err)
 		}
 	} else {
@@ -234,7 +239,7 @@ func (m *Manager) DeleteProject(id string) error {
 		// NEVER touch the external workspace.
 		projectDir := config.ProjectDir(m.agentDir, id)
 		if _, err := os.Stat(projectDir); err == nil {
-			if err := os.RemoveAll(projectDir); err != nil {
+			if err := fsutil.RemoveAll(projectDir); err != nil {
 				return fmt.Errorf("failed to remove stale project directory: %w", err)
 			}
 		}

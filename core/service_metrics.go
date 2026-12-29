@@ -61,6 +61,19 @@ type ServiceKindMetrics struct {
 type ServiceMetrics struct {
 	mu    sync.Mutex
 	kinds map[ServiceKind]*ServiceKindMetrics
+	// now is the collector's time source for the per-call duration. Nil (the
+	// production value) reads the wall clock; a test pins a stepping clock so
+	// an off-clock latency assertion needs no sleep.
+	now func() time.Time
+}
+
+// clock returns the collector's time source: the injected seam when set, the
+// wall clock otherwise.
+func (m *ServiceMetrics) clock() func() time.Time {
+	if m != nil && m.now != nil {
+		return m.now
+	}
+	return time.Now
 }
 
 // newServiceMetrics creates an empty collector.

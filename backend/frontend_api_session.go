@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
+	"github.com/v0lka/c0wrk/internal/fsutil"
 )
 
 // sessionStoreOpTimeout bounds one session/project/review store round-trip
@@ -219,10 +219,12 @@ func (f *FrontendAPI) DeleteSessionWithOptions(id string, opts SessionDeleteOpti
 	}
 	f.stopSessionTerminal(id)
 	// Fallback: remove internal files for sessions the manager could not
-	// restore; restored/in-memory sessions were cleaned up above.
+	// restore; restored/in-memory sessions were cleaned up above. The same
+	// read-only-tolerant primitive as the manager's own teardown, so an
+	// unrestorable session's temp residue cannot outlive the deletion.
 	if unrestorableProjectID != "" {
 		sessionDir := config.SessionDir(f.agentDir, unrestorableProjectID, id)
-		if err := os.RemoveAll(sessionDir); err != nil {
+		if err := fsutil.RemoveAll(sessionDir); err != nil {
 			f.log().Warn("failed to remove session directory", "session_id", id, "dir", sessionDir, "error", err)
 		}
 	}

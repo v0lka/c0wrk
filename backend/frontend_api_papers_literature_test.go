@@ -11,6 +11,8 @@ import (
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/core/papers"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func TestLiteratureSeed(t *testing.T) {
@@ -237,16 +239,45 @@ func fakeBlockingManagedPython(t *testing.T, agentDir, marker, release string) {
 	}
 }
 
+// waitForFile blocks until the helper's start marker exists. The marker is
+// written by a shell script in another process, so the wait is the directory
+// watch's Create event (fsnotify), not a poll: the watcher is registered BEFORE
+// the existence check, so a creation in between is delivered rather than
+// missed. The timer is a hang watchdog; returning false reports it.
 func waitForFile(t *testing.T, path string) bool {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			return true
-		}
-		time.Sleep(10 * time.Millisecond)
+	dir, name := filepath.Split(path)
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatalf("fsnotify watcher: %v", err)
 	}
-	return false
+	defer func() { _ = watcher.Close() }()
+	if err := watcher.Add(dir); err != nil {
+		t.Fatalf("watch %s: %v", dir, err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		return true
+	}
+	watchdog := time.NewTimer(10 * time.Second)
+	defer watchdog.Stop()
+	for {
+		select {
+		case event, ok := <-watcher.Events:
+			if !ok {
+				return false
+			}
+			if filepath.Base(event.Name) == name && event.Op&(fsnotify.Create|fsnotify.Write) != 0 {
+				return true
+			}
+		case err, ok := <-watcher.Errors:
+			if !ok {
+				return false
+			}
+			t.Fatalf("watch %s: %v", dir, err)
+		case <-watchdog.C:
+			return false
+		}
+	}
 }
 
 // TestRunPaperLiterature_DoesNotHoldRowMutexDuringRun pins Issues 17+3: the

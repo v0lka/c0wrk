@@ -52,14 +52,30 @@ func runRawGitControl(t *testing.T, dir, stdin string, args ...string) {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	cmd.Env = append(os.Environ(),
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	_ = cmd.Run() // the control's exit status is irrelevant; only firing is
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "LC_ALL=C")
+	if args[0] == "fetch" || args[0] == "push" {
+		// The armed hook fires but does not speak the pack protocol.
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 128 || stdout.Len() != 0 {
+			t.Fatalf("raw git %v: got %v, stdout %q, stderr %q; want exit 128 and empty stdout", args, err, stdout.String(), stderr.String())
+		}
+		const failure = "fatal: Could not read from remote repository."
+		const advice = " Please make sure you have the correct access rights and the repository exists."
+		got := strings.Join(strings.Fields(stderr.String()), " ")
+		if got != failure && got != failure+advice {
+			t.Fatalf("raw git %v stderr = %q, want only %q with optional advice", args, stderr.String(), failure)
+		}
+		return
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("raw git %v: %v: %s", args, err, out)
+	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("raw git control %v: %s", args, out.String())
+			t.Logf("raw git %v: %s", args, out)
 		}
 	})
 }

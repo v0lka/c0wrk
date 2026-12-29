@@ -1,4 +1,4 @@
-# ADR-175: Persist scheduled sends independently of sessions
+# ADR-178: Persist scheduled sends independently of sessions
 
 ## Status
 

@@ -7,6 +7,7 @@ import { ModelPickerMenu } from './ModelPickerMenu'
 import { clipboardSetText } from '@/api/runtime'
 import { COPY_FLASH_MS } from '@/hooks/useCopyFlash'
 import type { ModelRef } from '@/lib/modelId'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // The row copy action must go through the native Wails runtime, NOT
 // navigator.clipboard (mirrors CopyIconButton.test). The boundary module is
@@ -59,10 +60,9 @@ function trigger(): HTMLButtonElement {
 
 /** Radix's DropdownMenuTrigger toggles on `pointerdown`, not `click`. */
 async function openMenu(): Promise<void> {
-  await act(async () => {
+  await withVirtualTimers(() => {
     trigger().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
 }
 
 function menu(): HTMLDivElement {

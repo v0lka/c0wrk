@@ -78,25 +78,19 @@ func TestManager_Write(t *testing.T) {
 		t.Fatalf("Write failed: %v", err)
 	}
 
-	// Poll for output with a retry loop instead of a fixed sleep.
+	// The PTY delivers the echo asynchronously on outputChan. Block on the
+	// channel until it arrives; the timer is a hang watchdog that fails the
+	// test, never an absence sample.
 	var output bytes.Buffer
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	watchdog := time.NewTimer(10 * time.Second)
+	defer watchdog.Stop()
+	for !bytes.Contains(output.Bytes(), []byte("hello_test")) {
 		select {
 		case data := <-outputChan:
 			output.Write(data)
-			if bytes.Contains(output.Bytes(), []byte("hello_test")) {
-				goto checkOutput
-			}
-		case <-time.After(100 * time.Millisecond):
-			if bytes.Contains(output.Bytes(), []byte("hello_test")) {
-				goto checkOutput
-			}
+		case <-watchdog.C:
+			t.Fatalf("expected output to contain 'hello_test', got: %s", output.String())
 		}
-	}
-checkOutput:
-	if !bytes.Contains(output.Bytes(), []byte("hello_test")) {
-		t.Errorf("expected output to contain 'hello_test', got: %s", output.String())
 	}
 }
 

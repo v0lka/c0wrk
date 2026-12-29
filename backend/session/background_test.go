@@ -141,18 +141,35 @@ func TestManager_Shutdown_JoinsTrackedBackgroundGoroutines(t *testing.T) {
 	}
 	<-started
 
+	// Join seam: stopBackground reports that it is about to join the tracked
+	// goroutines, so the "Shutdown has not returned" check below runs at a
+	// known point instead of after a wall-clock sample. Once the hook has
+	// fired, the only way Shutdown could already have returned is by not
+	// joining the live goroutine at all.
+	joining := make(chan struct{})
+	m.backgroundJoinHook = func() { close(joining) }
+
 	shutdownReturned := make(chan struct{})
 	go func() {
 		m.Shutdown()
 		close(shutdownReturned)
 	}()
+	joinWatchdog := time.NewTimer(5 * time.Second)
+	defer joinWatchdog.Stop()
+	select {
+	case <-joining:
+	case <-joinWatchdog.C:
+		close(release)
+		t.Fatal("hang: Shutdown never reached its background-join point")
+	}
 
 	// Shutdown must block on the tracked goroutine rather than return while it
 	// is still running.
 	select {
 	case <-shutdownReturned:
 		t.Fatal("Shutdown returned while a tracked goroutine was still running")
-	case <-time.After(200 * time.Millisecond):
+	default:
+		t.Log("Shutdown is parked on the tracked goroutine, as required")
 	}
 
 	close(release)

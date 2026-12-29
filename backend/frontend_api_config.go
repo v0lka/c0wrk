@@ -285,7 +285,17 @@ func (f *FrontendAPI) collectAllModels(reg *llm.ModelRegistry) []ModelInfo {
 // rebuilds run outside it (rebuilds under a shared RLock on a fresh snapshot —
 // readers never convoyed, concurrent writers never rolled back).
 // See specs/domains/llm-providers.md (Config Save Discipline).
+// noteConfigEnter reports to the test-only configEnterHook that a config RPC
+// reached its serialization point. Called before any lock is taken, so a test
+// can park on the hook instead of sampling the wall clock. No-op in production.
+func (f *FrontendAPI) noteConfigEnter(name string) {
+	if f.configEnterHook != nil {
+		f.configEnterHook(name)
+	}
+}
+
 func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
+	f.noteConfigEnter("UpdateLLMConfig")
 	f.seedAcquire()
 	f.saveMu.Lock()
 	defer f.saveMu.Unlock()
@@ -1185,6 +1195,7 @@ const proxyRebuildTimeout = 30 * time.Second
 // GetConfig. The bounded local write stays inside.
 // See specs/domains/llm-providers.md (Config Save Discipline).
 func (f *FrontendAPI) UpdateProxySettings(settings ProxySettingsRequest) error {
+	f.noteConfigEnter("UpdateProxySettings")
 	f.saveMu.Lock()
 	defer f.saveMu.Unlock()
 
@@ -2137,6 +2148,7 @@ func (f *FrontendAPI) DeleteModelProfile(id string) error {
 // config.yaml; the id must exist in the catalog; a failed write rolls the
 // in-memory state back. See specs/domains/model-profiles.md.
 func (f *FrontendAPI) SelectModelProfile(id string) error {
+	f.noteConfigEnter("SelectModelProfile")
 	f.configMu.Lock()
 	defer f.configMu.Unlock()
 

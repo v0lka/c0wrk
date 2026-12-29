@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -82,58 +81,18 @@ func rootRefsMentioning(t *testing.T, viRoot, needle string) int {
 	return n
 }
 
-// waitTreeGone pins the fixture's post-removal invariant: an externally
-// removed tree is really off the disk before the sweep runs. On Windows the
-// removal is lazy — git can report success while the directory is still
-// delete-pending, and os.Stat answers with something other than ErrNotExist
-// until the last handle closes; a sweep racing that window fail-closed keeps
-// the tree. The bounded retry synchronizes with those holders (the same
-// discipline removeWorktreeDir applies to its own removal); non-Windows legs
-// fail on the first mismatch, so a fixture bug never hides behind the retry.
-func waitTreeGone(t *testing.T, dir string) {
+// requireTreeGone pins the fixture's post-removal invariant: the externally
+// removed tree is really off the disk before the sweep runs. No retry loop
+// and no wall-clock deadline: the tree's manager was driven to its idle
+// barrier before the removal (waitAttached), so no in-process goroutine
+// holds a handle over the checkout, and `git worktree remove` is
+// synchronous — a tree still present here is a fixture bug, never a timing
+// window to absorb.
+func requireTreeGone(t *testing.T, dir string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		_, err := os.Stat(dir)
-		if os.IsNotExist(err) {
-			return
-		}
-		if runtime.GOOS != "windows" || !time.Now().Before(deadline) {
-			t.Fatalf("fixture: %s still on disk after the external removal (err=%v)", dir, err)
-		}
-		<-time.After(200 * time.Millisecond)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("fixture: %s still on disk after the external removal (err=%v)", dir, err)
 	}
-}
-
-// sweepUntilCollected runs the idempotent dead-worktree sweep until it
-// reports want removed trees, returning the last result — the caller keeps
-// the exact-count assertion. On Windows a first pass can legitimately
-// collect nothing on a loaded runner: the released manager's shutdown drain
-// can outlive its grace, deferring the lexical .zap Close to the zombie
-// closer, and Windows then cannot unlink the still-open overlay artifacts —
-// every DeleteRootOverlay victim removal sharing-violates, freed stays 0
-// and the sweep, counting only actual removals, reports none (the same
-// drain-vs-unlink exposure the harness's ShutdownGrace widening and
-// removeWorktreeDir already document). The sweep is idempotent and its
-// contract names the recovery — the artifact is disk garbage a later sweep
-// retries — so this retry IS that later sweep, bounded. POSIX unlinking
-// never sharing-violates, so the first pass collects there and any miss
-// fails immediately: a real sweep regression is never retried into a pass.
-func sweepUntilCollected(t *testing.T, h *vectorWorktreeHarness, want int) deadWorktreeGCResult {
-	t.Helper()
-	res := h.api.gcDeadWorktreeVectorIndexes(h.proj)
-	if res.trees >= want || runtime.GOOS != "windows" {
-		return res
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		<-time.After(200 * time.Millisecond)
-		res = h.api.gcDeadWorktreeVectorIndexes(h.proj)
-		if res.trees >= want {
-			return res
-		}
-	}
-	return res
 }
 
 // TestGCDeadWorktreeVectorIndexes_RemovesDeadTreeArtifacts pins the GC's
@@ -164,7 +123,7 @@ func TestGCDeadWorktreeVectorIndexes_RemovesDeadTreeArtifacts(t *testing.T) {
 	}
 	_, cache, legacy := fixtureDeadWorktreeArtifacts(t, h.agentDir, h.proj.ID, "s-gone", 128)
 	h.repo.Git(t, "worktree", "remove", "--force", tree)
-	waitTreeGone(t, tree)
+	requireTreeGone(t, tree)
 	if refsBefore := rootRefsMentioning(t, viRoot, tree); refsBefore != 1 {
 		t.Fatalf("fixture: ownership markers naming the tree = %d, want 1", refsBefore)
 	}
@@ -175,7 +134,7 @@ func TestGCDeadWorktreeVectorIndexes_RemovesDeadTreeArtifacts(t *testing.T) {
 	// A dead tree the app never routed this run: legacy artifacts only.
 	storage2, _, legacy2 := fixtureDeadWorktreeArtifacts(t, h.agentDir, h.proj.ID, "s-dead", 64)
 
-	res := sweepUntilCollected(t, h, 2)
+	res := h.api.gcDeadWorktreeVectorIndexes(h.proj)
 	if res.trees != 2 {
 		t.Fatalf("trees removed = %d, want 2", res.trees)
 	}
@@ -228,7 +187,7 @@ func TestGCDeadWorktreeVectorIndexes_KeepsLiveTrees(t *testing.T) {
 
 	storageDead, _, _ := fixtureDeadWorktreeArtifacts(t, h.agentDir, h.proj.ID, "s-dead", 32)
 
-	res := sweepUntilCollected(t, h, 1)
+	res := h.api.gcDeadWorktreeVectorIndexes(h.proj)
 	if res.trees != 1 {
 		t.Fatalf("trees removed = %d, want 1 (only the tree with no spelling on disk)", res.trees)
 	}
@@ -253,7 +212,7 @@ func TestGCDeadWorktreeVectorIndexes_Idempotent(t *testing.T) {
 	h := newVectorWorktreeHarness(t)
 	storage, _, _ := fixtureDeadWorktreeArtifacts(t, h.agentDir, h.proj.ID, "s-dead", 16)
 
-	first := sweepUntilCollected(t, h, 1)
+	first := h.api.gcDeadWorktreeVectorIndexes(h.proj)
 	if first.trees != 1 {
 		t.Fatalf("first sweep: trees = %d, want 1", first.trees)
 	}
@@ -396,9 +355,9 @@ func TestGCDeadWorktreeVectorIndexes_CollectsSharedStoreLayoutTree(t *testing.T)
 	// No legacy per-tree artifacts exist for a current-build tree; removing
 	// it externally leaves only the shared-store overlay + marker behind.
 	h.repo.Git(t, "worktree", "remove", "--force", tree)
-	waitTreeGone(t, tree)
+	requireTreeGone(t, tree)
 
-	res := sweepUntilCollected(t, h, 1)
+	res := h.api.gcDeadWorktreeVectorIndexes(h.proj)
 	if res.trees != 1 {
 		t.Fatalf("trees removed = %d, want 1 (the shared-store layout tree)", res.trees)
 	}

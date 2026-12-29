@@ -137,6 +137,9 @@ func TestCanonicalHardReasonCodes_ClassificationTable(t *testing.T) {
 		{sdktools.ReasonCodeUnresolvablePathToken, false},
 		{sdktools.ReasonCodeSymlinkSuspicious, false},
 		{sdktools.ReasonCodeOutsideSessionRoots, false},
+		// c0wrk's host-local soft scope question (a recursive search crossing
+		// macOS privacy-protected folders): non-canonical, judge-clearable.
+		{ReasonCodeMacOSPrivacyScope, false},
 		{"", false}, // unclassified hard reasons stay clearable-by-judge by design
 	}
 	for _, tt := range tests {

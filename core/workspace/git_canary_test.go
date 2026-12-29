@@ -201,13 +201,20 @@ func TestCanaryMergeDriverNeutered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GitCmdInRepo: %v", err)
 	}
-	var mergeOut bytes.Buffer
-	cmd.Stdout = &mergeOut
-	cmd.Stderr = &mergeOut
+	cmd.Env = pinGitEnv(cmd.Env, "LC_ALL", "C")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	mergeErr := cmd.Run()
 	var exitErr *exec.ExitError
-	if !errors.As(mergeErr, &exitErr) {
-		t.Fatalf("expected conflicting merge to exit non-zero, got %v (output: %s)", mergeErr, mergeOut.String())
+	if !errors.As(mergeErr, &exitErr) || exitErr.ExitCode() != 1 || stderr.Len() != 0 {
+		t.Fatalf("git merge other: got %v, stdout %q, stderr %q; want exit 1 and empty stderr", mergeErr, stdout.String(), stderr.String())
+	}
+	// Allow the progress line, but no other output alongside the conflict.
+	const conflict = "CONFLICT (add/add): Merge conflict in conflict.txt " +
+		"Automatic merge failed; fix conflicts and then commit the result."
+	got := strings.Join(strings.Fields(stdout.String()), " ")
+	if got != conflict && got != "Auto-merging conflict.txt "+conflict {
+		t.Fatalf("git merge other stdout = %q, want only the add/add conflict %q", stdout.String(), conflict)
 	}
 
 	status, err := GitStatus(f.ctx, f.repo.Root)

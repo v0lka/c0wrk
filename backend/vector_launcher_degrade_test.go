@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,6 +32,45 @@ var errSimulatedGPUFailure = errors.New("CUDA failure: ONNXRuntimeError: an erro
 // reached the (broken) embedder at all.
 type failingGPUEmbedder struct {
 	calls atomic.Int64
+	// reached is closed and replaced on every embedder call, so a test parks on
+	// the next pass instead of polling the counter.
+	mu      sync.Mutex
+	reached chan struct{}
+}
+
+// touch counts one call and wakes any awaiter.
+func (d *failingGPUEmbedder) touch() {
+	d.calls.Add(1)
+	d.mu.Lock()
+	if d.reached != nil {
+		close(d.reached)
+		d.reached = nil
+	}
+	d.mu.Unlock()
+}
+
+// awaitCalls blocks until the embedder has been called at least target times.
+// The timeout is a hang watchdog, never an elapsed-time expectation.
+func (d *failingGPUEmbedder) awaitCalls(t *testing.T, target int64, timeout time.Duration) {
+	t.Helper()
+	watchdog := time.NewTimer(timeout)
+	defer watchdog.Stop()
+	for {
+		if d.calls.Load() >= target {
+			return
+		}
+		d.mu.Lock()
+		if d.reached == nil {
+			d.reached = make(chan struct{})
+		}
+		reached := d.reached
+		d.mu.Unlock()
+		select {
+		case <-reached:
+		case <-watchdog.C:
+			t.Fatalf("timed out waiting for embedder call #%d; saw %d", target, d.calls.Load())
+		}
+	}
 }
 
 // cudaEmbedderFacts returns the pre-slide facts a launch records for an
@@ -282,7 +322,7 @@ func TestVectorLauncher_GPUErrorChain_HonestStatusThroughDegradeAndBackoff(t *te
 	double := &failingGPUEmbedder{}
 	mgr, err := vectorindex.NewManager(vectorindex.ManagerConfig{
 		EmbeddingFunc: func(ctx context.Context, text string) ([]float32, error) {
-			double.calls.Add(1)
+			double.touch()
 			return nil, errSimulatedGPUFailure
 		},
 		Debounce: 25 * time.Millisecond,
@@ -324,13 +364,24 @@ func TestVectorLauncher_GPUErrorChain_HonestStatusThroughDegradeAndBackoff(t *te
 	// NOT ride this pass; what it does do is start the failure backoff. (A
 	// fresh file is required: an unchanged workspace no-ops without
 	// embedding anything.)
+	// The init pass's own follow-up work can still be in flight; park until
+	// the manager is idle so the baseline below is sampled on a quiescent
+	// counter (an in-flight call would satisfy the wait immediately).
+	quiesce := func() {
+		t.Helper()
+		idleCtx, cancelIdle := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelIdle()
+		if err := mgr.WaitIndexingIdle(idleCtx); err != nil {
+			t.Fatalf("the manager never went idle: %v", err)
+		}
+	}
+	quiesce()
 	before := double.calls.Load()
 	if err := os.WriteFile(filepath.Join(root, "changed.go"), []byte("package main\n\nfunc changed() {}\n"), 0o644); err != nil {
 		t.Fatalf("write change file: %v", err)
 	}
 	mgr.NotifyFileChange()
-	pollUntil(t, 10*time.Second, func() bool { return double.calls.Load() > before },
-		"the debounced file-change pass never reached the failing embedder")
+	double.awaitCalls(t, before+1, 10*time.Second)
 	if mgr.GetIndexStatus().ErrorKind == vectorindex.IndexErrorKindSuspended {
 		t.Error("one failed pass must not trip the circuit breaker")
 	}
@@ -359,14 +410,14 @@ func TestVectorLauncher_GPUErrorChain_HonestStatusThroughDegradeAndBackoff(t *te
 	// window (floor-checked below), never at debounce speed. The exact
 	// 5s→10s→…→cap schedule and the breaker's suspension run on virtual
 	// time in core/vectorindex's ADR-124 tests.
+	quiesce()
 	quietBefore := double.calls.Load()
 	if err := os.WriteFile(filepath.Join(root, "backoff.go"), []byte("package main\n\nfunc backoff() {}\n"), 0o644); err != nil {
 		t.Fatalf("write backoff file: %v", err)
 	}
 	armedAt := time.Now()
 	mgr.NotifyFileChange()
-	pollUntil(t, 10*time.Second, func() bool { return double.calls.Load() > quietBefore },
-		"the backed-off arm never ran its pass")
+	double.awaitCalls(t, quietBefore+1, 10*time.Second)
 	if elapsed := time.Since(armedAt); elapsed < 4500*time.Millisecond {
 		t.Errorf("the arm after a failed pass ran after %s — the 5 s failure backoff did not engage (a plain debounce fires at ~25 ms)", elapsed)
 	}
@@ -388,9 +439,10 @@ func TestVectorLauncher_GPUErrorChain_HonestStatusThroughDegradeAndBackoff(t *te
 	// (single-pass-at-a-time is guaranteed by the manager, so the first
 	// ready after the bump IS this pass's terminal report; this exact race
 	// failed the macos CI leg while linux/windows passed).
-	pollUntil(t, 10*time.Second, func() bool {
-		return mgr.GetIndexStatus().State == vectorindex.IndexStateReady
-	}, "the backed-off pass never reported its terminal state")
+	// The pass is in flight once the counter bumped; WaitIndexingIdle parks
+	// until it returns, so the status read below is on a quiescent manager
+	// (the terminal report has landed) with no poll in between.
+	quiesce()
 	st = api.vectorIndexStatusFromManager(mgr)
 	api.applyEmbedderInfo(&st)
 	if st.State != string(vectorindex.IndexStateReady) {

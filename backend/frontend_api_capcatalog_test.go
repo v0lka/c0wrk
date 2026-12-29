@@ -141,3 +141,42 @@ func writeAgentMD(t *testing.T, dir, name, desc string, hidden bool) {
 		t.Fatalf("WriteFile AGENT.md: %v", err)
 	}
 }
+
+// The workspace watcher rejects external targets. A cold scan for project B
+// must not mask a change from project A's previously cached managers.
+func TestCapabilityCatalog_ExternalLinksAcrossProjects(t *testing.T) {
+	skills, agents, source := t.TempDir(), t.TempDir(), t.TempDir()
+	write := func(desc string) {
+		writeSkillMD(t, filepath.Join(source, "review"), "review", desc)
+		writeAgentMD(t, filepath.Join(source, "reviewer"), "reviewer", desc, false)
+	}
+	write("Original")
+	for root, name := range map[string]string{skills: "review", agents: "reviewer"} {
+		if err := os.Symlink(filepath.Join(source, name), filepath.Join(root, name)); err != nil {
+			t.Skipf("directory symlinks unavailable: %v", err)
+		}
+	}
+	f, cat, _ := catalogFrontend(t, true, []string{skills}, []string{agents})
+	check := func(ws, want string) {
+		t.Helper()
+		f.activeProjectPath = ws
+		if got := f.ListSkills(); len(got) != 1 || got[0].Description != want {
+			t.Errorf("ListSkills in %s = %v, want %q", ws, got, want)
+		}
+		if got := f.ListAgents(); len(got) != 1 || got[0].Description != want {
+			t.Errorf("ListAgents in %s = %v, want %q", ws, got, want)
+		}
+	}
+	a, b := t.TempDir(), t.TempDir()
+	check(a, "Original")
+	write("Updated outside the workspace")
+	check(b, "Updated outside the workspace")
+	check(a, "Updated outside the workspace")
+	check(b, "Updated outside the workspace")
+	check(a, "Updated outside the workspace")
+	for _, root := range []string{skills, agents} {
+		if n := cat.ScansFor(root); n != 3 {
+			t.Errorf("%s scanned %d times, want one initial scan per project and one refresh of A", root, n)
+		}
+	}
+}

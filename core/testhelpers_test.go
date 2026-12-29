@@ -20,6 +20,22 @@ import (
 //   - responses slice: returns responses in order, cycling through callIdx
 //   - callFn: custom function for more complex behavior (takes precedence if set)
 //   - err: error to return from all calls (if set and callFn is nil)
+//
+// steppingClock returns a time source that advances by step on every read, so a
+// measured call duration reads exactly step without any sleep. It is the
+// injectable clock seam of ServiceMetrics (see core/service_metrics.go): the
+// latency assertions in the service-call telemetry tests pin it instead of
+// making the mock occupy wall-clock time (which rounds to 0 on Windows' coarse
+// monotonic clock).
+func steppingClock(step time.Duration) func() time.Time {
+	now := time.Unix(1_700_000_000, 0)
+	return func() time.Time {
+		cur := now
+		now = now.Add(step)
+		return cur
+	}
+}
+
 type mockLLMCaller struct {
 	mu sync.Mutex
 
@@ -35,29 +51,13 @@ type mockLLMCaller struct {
 
 	// optional error to return
 	err error
-
-	// delay is optional wall-clock latency the Call occupies before answering.
-	// A mock measured by the wall clock (serviceCall telemetry, the budget
-	// fallback path) must spend measurable time: an instant reply rounds down
-	// to 0 on Windows, whose monotonic clock ticks in system-timer steps
-	// (~1ms under the runtime's timeBeginPeriod(1), up to 15.6ms when the
-	// runtime relaxes it), so any "duration > 0" assertion reads a flat 0.
-	// See TestBudgetIngestCallerSkipsFailureAndFallsBack for the precedent.
-	delay time.Duration
 }
 
 func (m *mockLLMCaller) Call(ctx context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
 	// Record the call
 	m.mu.Lock()
 	m.calls = append(m.calls, req)
-	delay := m.delay
 	m.mu.Unlock()
-
-	// Occupy measurable time before answering (see the delay field comment).
-	// Slept outside the mutex so concurrent callers don't serialize on it.
-	if delay > 0 {
-		time.Sleep(delay)
-	}
 
 	// If callFn is set, use it
 	if m.callFn != nil {

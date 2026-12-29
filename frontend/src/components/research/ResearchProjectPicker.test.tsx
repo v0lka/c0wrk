@@ -18,6 +18,7 @@ import type {
   ResearchNextStep as ResearchNextStepDTO,
   ResearchProject,
 } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const { sendSpy } = vi.hoisted(() => ({ sendSpy: vi.fn() }))
 
@@ -121,10 +122,9 @@ function pickerTrigger(container: HTMLElement): HTMLButtonElement {
 
 async function openMenu(container: HTMLElement): Promise<HTMLElement> {
   const trigger = pickerTrigger(container)
-  await act(async () => {
+  await withVirtualTimers(() => {
     trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
   const menu = document.body.querySelector('[role="menu"]')
   expect(menu).not.toBeNull()
   return menu as HTMLElement
@@ -136,7 +136,7 @@ function rowActions(item: HTMLElement): HTMLButtonElement[] {
   return Array.from(item.querySelectorAll('button'))
 }
 
-const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+const flush = () => withVirtualTimers(() => {})
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -469,9 +469,8 @@ describe('ResearchProjectPicker — research-init plus button', () => {
       '[data-testid="research-project-init"]',
     )!
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       plus.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(useResearchStore.getState().error).toContain('research-init')

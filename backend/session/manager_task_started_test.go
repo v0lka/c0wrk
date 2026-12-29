@@ -40,6 +40,18 @@ func TestSendMessage_TaskStartedEmittedOncePerTask(t *testing.T) {
 		t.Fatalf("SendMessage failed: %v", err)
 	}
 
+	// The task goroutine's join handle (session.done) is installed
+	// synchronously inside SendMessage before it returns, so reading it here
+	// cannot miss a task that is still running. A nil handle means the
+	// goroutine already released it — the epilogue is done.
+	sess, ok := mgr.GetSession(info.ID)
+	if !ok || sess == nil {
+		t.Fatal("session not found after SendMessage")
+	}
+	sess.mu.Lock()
+	taskDone := sess.done
+	sess.mu.Unlock()
+
 	// Consume the run's events, counting the lifecycle emissions until the
 	// terminal task_complete arrives. task_started is emitted synchronously
 	// inside SendMessage BEFORE the task goroutine launches, so every copy
@@ -60,15 +72,23 @@ func TestSendMessage_TaskStartedEmittedOncePerTask(t *testing.T) {
 		}
 	}
 
-	// Bounded join on the epilogue tail (agent_metrics and friends still land
-	// after task_complete): no further lifecycle emission may arrive behind
-	// the terminal event. A duplicate here would double the global
-	// sessions:changed push for a single transition. The join itself is
-	// deadline-bounded: a stream firing more often than the 200 ms quiet
-	// window would otherwise spin forever instead of failing the test.
-	quiesced := false
-	quiesceDeadline := time.After(2 * time.Second)
-	for !quiesced {
+	// Join the task goroutine: its epilogue (agent_metrics and friends) runs
+	// AFTER task_complete, and the emit func hands every event to eventChan
+	// synchronously before the goroutine exits — so once doneCh closes, the
+	// complete event stream is buffered and a non-blocking drain is exact.
+	// No quiet window: the goroutine's own exit is the quiescence proof.
+	if taskDone != nil {
+		select {
+		case <-taskDone:
+		case <-time.After(10 * time.Second):
+			t.Fatal("task goroutine did not finish after task_complete")
+		}
+	}
+
+	// No further lifecycle emission may arrive behind the terminal event: a
+	// duplicate here would double the global sessions:changed push for a
+	// single transition.
+	for drained := true; drained; {
 		select {
 		case e := <-eventChan:
 			switch e.Type {
@@ -77,11 +97,8 @@ func TestSendMessage_TaskStartedEmittedOncePerTask(t *testing.T) {
 			case "task_complete", "task_cancelled", "task_resumed", "session_resumed":
 				t.Errorf("unexpected lifecycle event after terminal task_complete: %s", e.Type)
 			}
-		case <-time.After(200 * time.Millisecond):
-			// Join window elapsed with no further event: the epilogue is done.
-			quiesced = true
-		case <-quiesceDeadline:
-			t.Fatal("epilogue tail did not quiesce within 2s (events arriving faster than the quiet window)")
+		default:
+			drained = false
 		}
 	}
 

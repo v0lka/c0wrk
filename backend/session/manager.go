@@ -24,6 +24,7 @@ import (
 	"github.com/v0lka/c0wrk/core/conductor"
 	"github.com/v0lka/c0wrk/core/markitdown"
 	"github.com/v0lka/c0wrk/core/toolmanager"
+	"github.com/v0lka/c0wrk/internal/fsutil"
 	"github.com/v0lka/fl1nt/appendcodec"
 	"github.com/v0lka/fl1nt/ignore"
 	"github.com/v0lka/fl1nt/llm"
@@ -202,8 +203,15 @@ type Manager struct {
 	envInfoDone          chan struct{}     // closed when the background env-info collection finishes (WriteOnce)
 	envInfoOnce          sync.Once         // guards StartEnvInfoCollection against double-launch
 	stopTimeout          time.Duration     // how long to wait for goroutine on cancel/delete
-	maxSummaryLen        int               // character limit for auto-generated step summaries
-	serviceLLMTimeout    time.Duration     // timeout for one-shot service LLM requests (session title); default 10m
+
+	// backgroundJoinHook, when non-nil, is called by stopBackground right
+	// BEFORE it joins the tracked background goroutines. A test asserts
+	// "Shutdown has not returned while a tracked goroutine still runs" at that
+	// known point instead of sampling the wall clock. Test-only seam (nil in
+	// production).
+	backgroundJoinHook func()
+	maxSummaryLen      int           // character limit for auto-generated step summaries
+	serviceLLMTimeout  time.Duration // timeout for one-shot service LLM requests (session title); default 10m
 	// promoteRename is the fault-injection seam for MoveSessionStorage's
 	// renames; in-package tests assign it directly. nil = os.Rename.
 	promoteRename   func(oldpath, newpath string) error
@@ -402,6 +410,9 @@ func (m *Manager) restoreBlackboardTracked(taskID, sessionID string, store core.
 func (m *Manager) stopBackground() {
 	deadline := time.Now().Add(m.stopTimeout)
 	bgStart := time.Now()
+	if m.backgroundJoinHook != nil {
+		m.backgroundJoinHook()
+	}
 	if !m.bg.closeAndWait(m.stopTimeout) {
 		// Every tracked goroutine is cancellation-driven, so reaching here means
 		// a cancellation path is broken; name the survivors and dump stacks.
@@ -1738,11 +1749,13 @@ func (m *Manager) teardownSession(id string, purge sessionDiskPurge) error {
 	// workspace; regular projects share a project-scoped workspace removed
 	// only with the project. Archival keeps the workspace and removes the
 	// artifact entries around it (config.RemoveSessionArtifactsExceptWorkspace,
-	// ADR-169 D6).
+	// ADR-169 D6). Both legs remove through fsutil.RemoveAll so a temp tree
+	// left in the Go module cache's read-only shape (0555/0444) does not
+	// survive as a "permission denied" residue.
 	sessionDir := config.SessionDir(m.agentDir, session.ProjectID, id)
 	switch purge {
 	case purgeSessionDir:
-		if err := os.RemoveAll(sessionDir); err != nil {
+		if err := fsutil.RemoveAll(sessionDir); err != nil {
 			m.log().Warn("failed to remove session directory", "session_id", id, "dir", sessionDir, "error", err)
 		}
 	case purgeSessionArtifacts:

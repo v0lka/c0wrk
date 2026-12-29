@@ -10,6 +10,31 @@ import (
 
 const noProjectIDForTest = "__no_project__"
 
+// awaitNoProjectLanding blocks until the No Project state has landed — the
+// reset installed by the background applier or by the in-flight open's
+// deferred apply — and fails the test if it never does. The wait is
+// event-driven (the Service closes the broadcast channel it returns on every
+// landing); the timer is a hang watchdog, never an absence sample.
+func awaitNoProjectLanding(t *testing.T, svc *Service) {
+	t.Helper()
+	watchdog := time.NewTimer(10 * time.Second)
+	defer watchdog.Stop()
+	for {
+		landed := svc.noProjectAppliedCh()
+		svc.mu.RLock()
+		currentID := svc.current.projectID
+		svc.mu.RUnlock()
+		if currentID == noProjectIDForTest {
+			return
+		}
+		select {
+		case <-landed:
+		case <-watchdog.C:
+			t.Fatalf("queued No Project reset never landed; current project = %q", currentID)
+		}
+	}
+}
+
 // TestResetForNoProject_DoesNotBlockOnInFlightOpen pins the fix for the
 // "CHAT/CODE toggle does nothing for minutes" failure.
 //
@@ -77,22 +102,8 @@ func TestResetForNoProject_DoesNotBlockOnInFlightOpen(t *testing.T) {
 
 	// The reset is delivered by the background applier (kickNoProjectResetApplier)
 	// once the lock holder releases — no longer "by the open as its last act",
-	// because ADR-064 moved the open out of SetProject. Poll for it so the
-	// assertion is not racy.
-	deadline := time.Now().Add(3 * time.Second)
-	var currentID string
-	for {
-		svc.mu.RLock()
-		currentID = svc.current.projectID
-		svc.mu.RUnlock()
-		if currentID == noProjectIDForTest {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("current project = %q after the queued reset, want %q", currentID, noProjectIDForTest)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	// because ADR-064 moved the open out of SetProject. Await the landing.
+	awaitNoProjectLanding(t, svc)
 	if svc.pendingNoProjectReset.Load() != nil {
 		t.Fatal("the queued reset must be consumed")
 	}
@@ -162,20 +173,8 @@ func TestResetForNoProject_QueuedBehindNonOpenHolderEventuallyLands(t *testing.T
 	}
 	svc.ReleaseWriteLock()
 
-	// The background applier must land the reset shortly after the release.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		svc.mu.RLock()
-		currentID := svc.current.projectID
-		svc.mu.RUnlock()
-		if currentID == noProjectIDForTest {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("queued No Project reset never landed after the non-open holder released the lock")
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	// The background applier must land the reset once the holder releases.
+	awaitNoProjectLanding(t, svc)
 	if svc.pendingNoProjectReset.Load() != nil {
 		t.Fatal("the queued reset must be consumed once it lands")
 	}
@@ -200,19 +199,7 @@ func TestResetForNoProject_QueuedBehindReadHolderEventuallyLands(t *testing.T) {
 	svc.ResetForNoProject(noProjectIDForTest)
 	svc.mu.RUnlock()
 
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		svc.mu.RLock()
-		currentID := svc.current.projectID
-		svc.mu.RUnlock()
-		if currentID == noProjectIDForTest {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("queued No Project reset never landed after the read holder released the lock")
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	awaitNoProjectLanding(t, svc)
 }
 
 // TestResetForNoProject_QueuedResetDoesNotWipeSubsequentlyOpenedProject pins
@@ -248,11 +235,11 @@ func TestResetForNoProject_QueuedResetDoesNotWipeSubsequentlyOpenedProject(t *te
 		t.Fatalf("SetProject(proj-b): %v", err)
 	}
 
-	// Give the background applier every opportunity to (incorrectly) apply
-	// the superseded request before asserting.
-	deadline := time.Now().Add(10 * time.Second)
-	for svc.pendingNoProjectReset.Load() != nil && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Millisecond)
+	// The open voids the queue in its critical section, so the superseded
+	// request is gone the moment SetProject returns — a direct assertion, not
+	// an absent-after-a-wait sample.
+	if svc.pendingNoProjectReset.Load() != nil {
+		t.Fatal("SetProject must void the queued reset it supersedes")
 	}
 
 	svc.mu.RLock()
@@ -308,17 +295,25 @@ func TestResetForNoProject_QueuedDuringOpenWindowLands(t *testing.T) {
 	// A non-open write holder (e.g. an indexing pass) owns the lock;
 	// project B's open stamps its generation and then blocks on the lock.
 	svc.AcquireWriteLock()
-	genBefore := svc.openGen.Load()
+	stamped := make(chan int64, 1)
+	svc.openStamped = func(gen int64) {
+		select {
+		case stamped <- gen:
+		default:
+		}
+	}
 	openErr := make(chan error, 1)
 	go func() { openErr <- svc.SetProject("proj-b", t.TempDir()) }()
-	deadline := time.Now().Add(10 * time.Second)
-	for svc.openGen.Load() == genBefore {
-		if time.Now().After(deadline) {
-			svc.ReleaseWriteLock()
-			t.Fatal("SetProject(proj-b) never stamped its generation")
-		}
-		time.Sleep(time.Millisecond)
+	// The open announces the generation it stamped and then parks on the lock
+	// we hold: the queued reset below is therefore stamped with B's own
+	// generation, deterministically ordered.
+	select {
+	case <-stamped:
+	case <-time.After(10 * time.Second):
+		svc.ReleaseWriteLock()
+		t.Fatal("SetProject(proj-b) never stamped its generation")
 	}
+	svc.openStamped = nil
 
 	// The user toggles CHAT while B's open is still waiting for the lock:
 	// the queued request is stamped with B's own generation.
@@ -337,19 +332,7 @@ func TestResetForNoProject_QueuedDuringOpenWindowLands(t *testing.T) {
 		t.Fatalf("SetProject(proj-b): %v", err)
 	}
 
-	deadline = time.Now().Add(10 * time.Second)
-	for {
-		svc.mu.RLock()
-		currentID := svc.current.projectID
-		svc.mu.RUnlock()
-		if currentID == noProjectIDForTest {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("current project = %q after a reset queued during proj-b's open window; want %q (the last user action was the CHAT toggle)", currentID, noProjectIDForTest)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	awaitNoProjectLanding(t, svc)
 	if svc.pendingNoProjectReset.Load() != nil {
 		t.Fatal("the queued reset must be consumed once it lands")
 	}

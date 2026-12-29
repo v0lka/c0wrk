@@ -43,7 +43,7 @@ func TestEventEmitterLastActivity_TracksLifecycleLabels(t *testing.T) {
 		t.Errorf("after Retry: activity = %q, want %q", got, "Retrying (attempt 2/3)...")
 	}
 
-	emitter.Reflection(&conductor.Reflection{Summary: "recovered"}, 1, 3)
+	emitCheckedReflection(t, emitter, &conductor.Reflection{Summary: "recovered"})
 	if got := emitter.LastActivity(); got != "Reflecting on results..." {
 		t.Errorf("after Reflection: activity = %q, want %q", got, "Reflecting on results...")
 	}

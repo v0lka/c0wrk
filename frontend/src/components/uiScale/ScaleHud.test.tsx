@@ -120,6 +120,9 @@ const runtimeEvents = vi.hoisted(() => {
   }
 })
 vi.mock('@/api/runtime', () => ({
+  getApp: () => ({
+    GetLegacyArchiveMigrationStatus: async () => ({ candidates: 0 }),
+  }),
   subscribe: vi.fn(runtimeEvents.subscribe),
   onGlobalEvent: vi.fn(() => () => {}),
   isWailsReady: vi.fn(() => false),

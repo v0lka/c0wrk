@@ -1115,10 +1115,29 @@ export namespace backend {
 		    return a;
 		}
 	}
+	export class LegacyArchiveMigrationFailure {
+	    session_id: string;
+	    name: string;
+	    path: string;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LegacyArchiveMigrationFailure(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.session_id = source["session_id"];
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.error = source["error"];
+	    }
+	}
 	export class LegacyArchiveMigrationResult {
 	    migrated: number;
 	    blocked: number;
 	    failed: number;
+	    failures: LegacyArchiveMigrationFailure[];
 	
 	    static createFrom(source: any = {}) {
 	        return new LegacyArchiveMigrationResult(source);
@@ -1129,7 +1148,26 @@ export namespace backend {
 	        this.migrated = source["migrated"];
 	        this.blocked = source["blocked"];
 	        this.failed = source["failed"];
+	        this.failures = this.convertValues(source["failures"], LegacyArchiveMigrationFailure);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class LegacyArchiveMigrationStatus {
 	    candidates: number;

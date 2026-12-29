@@ -310,15 +310,23 @@ func TestIndex_DamagedSegmentQueryErrorsNotPanics(t *testing.T) {
 		prev := log.Writer()
 		var captured bytes.Buffer
 		log.SetOutput(&captured)
-		t.Cleanup(func() { log.SetOutput(prev) })
+		defer func() {
+			log.SetOutput(prev)
+			assertBleveFailSoftStdlog(t, &captured)
+		}()
 
 		damaged, err := Open(dir)
 		if err != nil {
-			assertBleveFailSoftStdlog(t, &captured)
-			t.Logf("window at %s: Open refused the damaged copy (an error, not a panic): %v", dir, err)
+			if !strings.HasPrefix(err.Error(), "opening lexical index at "+dir+": ") || errors.Unwrap(err) == nil {
+				t.Fatalf("Open(%q) = %v, want a wrapped index open error", dir, err)
+			}
 			return false, 0, nil
 		}
-		t.Cleanup(func() { _ = damaged.Close() })
+		defer func() {
+			if err := damaged.Close(); err != nil {
+				t.Errorf("Close(%q) = %v, want nil", dir, err)
+			}
+		}()
 
 		rec := &panicRecHandler{}
 		di, ok := damaged.(*bleveIndex)
@@ -328,17 +336,19 @@ func TestIndex_DamagedSegmentQueryErrorsNotPanics(t *testing.T) {
 		di.log = slog.New(rec)
 		returned, qErr := damaged.Query(ctx, "alphabravo", 5)
 
-		assertBleveFailSoftStdlog(t, &captured)
-		for _, r := range rec.snapshot() {
-			if r.level != slog.LevelError {
-				t.Errorf("guard log level = %v, want Error", r.level)
+		records := rec.snapshot()
+		if errors.Is(qErr, ErrSegmentDamaged) {
+			if len(records) != 1 {
+				t.Fatalf("Query(%q) = %v, want one recovery record, got %+v", dir, qErr, records)
 			}
-			if r.attrs["op"] != "query" {
-				t.Errorf("guard log op = %q, want query", r.attrs["op"])
+			r := records[0]
+			if r.level != slog.LevelError || r.msg != "lexical index panic recovered" ||
+				r.attrs["op"] != "query" || r.attrs["dir"] != dir || r.attrs["panic"] == "" ||
+				!strings.Contains(qErr.Error(), r.attrs["panic"]) {
+				t.Errorf("Query(%q) = %v, want matching Error recovery record, got %+v", dir, qErr, r)
 			}
-		}
-		if qErr == nil {
-			t.Logf("window at %s: query returned cleanly with %d hits (window missed the postings or the damage degraded to a graceful term miss)", dir, len(returned))
+		} else if len(records) != 0 {
+			t.Errorf("Query(%q) = %v, want no recovery records, got %+v", dir, qErr, records)
 		}
 		return true, len(returned), qErr
 	}
@@ -371,7 +381,10 @@ func TestIndex_DamagedSegmentQueryErrorsNotPanics(t *testing.T) {
 			continue
 		}
 		if qErr != nil {
-			t.Logf("query rejected damaged segment at %.0f%% (ErrSegmentDamaged=%t)", frac*100, errors.Is(qErr, ErrSegmentDamaged))
+			if !errors.Is(qErr, ErrSegmentDamaged) &&
+				(!strings.HasPrefix(qErr.Error(), "lexical search: ") || errors.Unwrap(qErr) == nil) {
+				t.Fatalf("Query at %.0f%% corruption window = %v, want ErrSegmentDamaged or a wrapped Bleve search error", frac*100, qErr)
+			}
 			surfaced = true
 			break
 		}

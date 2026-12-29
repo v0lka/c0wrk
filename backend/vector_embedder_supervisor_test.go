@@ -344,6 +344,46 @@ func closeOnce(ch chan struct{}) {
 	}
 }
 
+type hintedSupEmbedder struct {
+	*fakeSupEmbedder
+	hint func() int
+}
+
+func (f *hintedSupEmbedder) PreferredBatchMultiple() int { return f.hint() }
+
+func TestEmbedderSupervisor_PreferredBatchMultiple(t *testing.T) {
+	h := newSupHarness(t, nil)
+	h.setInstance(&fakeSupEmbedder{provider: testProviderRequested})
+	if got := h.sup.PreferredBatchMultiple(); got != 0 {
+		t.Errorf("PreferredBatchMultiple() without hint = %d, want 0", got)
+	}
+
+	h.setBuild(func(provider string) (liveEmbedder, error) {
+		return &hintedSupEmbedder{
+			fakeSupEmbedder: &fakeSupEmbedder{provider: provider},
+			hint: func() int {
+				if !h.sup.mu.TryLock() {
+					t.Error("PreferredBatchMultiple() called with supervisor mutex held")
+				} else {
+					h.sup.mu.Unlock()
+				}
+				return 16
+			},
+		}, nil
+	})
+	h.sup.tryRestart()
+	if got := h.sup.PreferredBatchMultiple(); got != 16 {
+		t.Errorf("PreferredBatchMultiple() after restart = %d, want 16", got)
+	}
+
+	if err := h.sup.close(); err != nil {
+		t.Fatalf("close() = %v, want nil", err)
+	}
+	if got := h.sup.PreferredBatchMultiple(); got != 0 {
+		t.Errorf("PreferredBatchMultiple() after close = %d, want 0", got)
+	}
+}
+
 // TestEmbedderSupervisor_SuccessPassesThrough pins the fast path: a call that
 // finishes inside the deadline delivers the embedder's result untouched, and
 // neither a restart nor a timeout diagnostic happens.

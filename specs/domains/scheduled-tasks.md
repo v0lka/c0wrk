@@ -137,7 +137,7 @@ The schedule lives on the task. `config.yaml` has no scheduler-specific keys. Th
 
 ## Related Specs
 
-- [ADR-175](../decisions/175-scheduled-tasks.md) - persistence, snapshot and dispatch trade-offs.
+- [ADR-178](../decisions/178-scheduled-tasks.md) - persistence, snapshot and dispatch trade-offs.
 - [Desktop and frontend](../contracts/desktop-frontend.md#scheduled-tasks) - Scheduled Tasks RPC inputs, outputs and editor behavior.
 - [Global events](../contracts/event-catalog.md#global-events) - `scheduled:changed` invalidation.
 - [Session lifecycle](session-lifecycle.md) - ordinary sends and unfinished work.

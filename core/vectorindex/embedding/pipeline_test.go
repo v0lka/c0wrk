@@ -5,15 +5,15 @@ import (
 	"errors"
 	"reflect"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestOneAheadPipeline_DepthAndOrder(t *testing.T) {
-	var started atomic.Int64
+	// The producer announces each start on its own channel, so the depth-1
+	// bound is observed through the producer's events instead of a timer.
+	started := make(chan int, 8)
 	pipeline := startOneAheadPipeline(context.Background(), 4, func(_ context.Context, i int) (int, error) {
-		started.Add(1)
+		started <- i
 		return i, nil
 	})
 
@@ -21,10 +21,18 @@ func TestOneAheadPipeline_DepthAndOrder(t *testing.T) {
 	if first.value != 0 {
 		t.Fatalf("first item = %d, want 0", first.value)
 	}
-	waitForAtomic(t, &started, 2)
-	time.Sleep(10 * time.Millisecond)
-	if got := started.Load(); got != 2 {
-		t.Fatalf("producer started %d items while item 1 awaited handoff, want 2", got)
+	// One ahead: with item 0 taken, the producer has started item 1 and is
+	// parked in the unbuffered handoff. Item 2 is unreachable until the
+	// consumer takes item 1.
+	for want := 0; want <= 1; want++ {
+		if got := <-started; got != want {
+			t.Fatalf("producer start event = %d, want %d", got, want)
+		}
+	}
+	select {
+	case i := <-started:
+		t.Fatalf("producer started item %d while item 1 awaited its handoff, want the depth-1 bound", i)
+	default:
 	}
 
 	got := []int{first.value}
@@ -159,22 +167,13 @@ func TestEmbedder_BatchPipelineParityAndOrder(t *testing.T) {
 	assertEmbeddingParity(t, pipelined, serial, 0)
 }
 
-func waitForAtomic(t *testing.T, value *atomic.Int64, want int64) {
-	t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for value.Load() < want && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if got := value.Load(); got < want {
-		t.Fatalf("counter = %d, want at least %d", got, want)
-	}
-}
-
 func waitForPipelineProduction[T any](t *testing.T, pipeline *oneAheadPipeline[T]) {
 	t.Helper()
+	// Non-blocking check: the producer must still be parked in the handoff.
+	// A timer would be an absence sample; the block below is the assertion.
 	select {
 	case err := <-pipeline.done:
 		t.Fatalf("producer exited before cancellation while handoff was blocked (err=%v)", err)
-	case <-time.After(10 * time.Millisecond):
+	default:
 	}
 }

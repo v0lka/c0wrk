@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 vi.mock('@/api/papers', () => ({
   getPapers: vi.fn(),
@@ -193,10 +194,7 @@ function click(selector: string): void {
 
 /** Let the (real) artifact loader's mocked workspace RPCs settle. */
 async function flushArtifacts(): Promise<void> {
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 0))
-    await new Promise((r) => setTimeout(r, 0))
-  })
+  await withVirtualTimers(() => {})
 }
 
 const activeSection = (): string | null | undefined =>

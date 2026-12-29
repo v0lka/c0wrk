@@ -443,6 +443,8 @@ export function ResumeTask(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function RevealInFileManager(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function RevealLegacyArchiveSessionDir(arg1:string):Promise<void>;
+
 export function RunBackgroundUpdateCheck():Promise<void>;
 
 export function RunLegacyArchiveMigration():Promise<backend.LegacyArchiveMigrationResult>;

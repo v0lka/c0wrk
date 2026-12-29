@@ -1045,8 +1045,12 @@ type prepUnit struct {
 // The stream closes after every path has been prepared, skipped, or dropped:
 // every send and the feeder select on ctx.Done(), so a consumer that returns
 // early never deadlocks the pool — the feeder stops feeding, workers abandon
-// in-flight sends, all goroutines exit.
-func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, root, skipLogLabel string, budget *readSkipBudget, wd *passWatchdog) <-chan prepUnit {
+// in-flight sends, all goroutines exit. The returned join waits for every
+// prep worker to return: the consumer calls it after an early return so a
+// worker that already logged its skip Warn (or is about to) has finished
+// before the pass reports its terminal error — the pass's diagnostic surface
+// is complete when indexPrepared returns.
+func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, root, skipLogLabel string, budget *readSkipBudget, wd *passWatchdog) (stream <-chan prepUnit, join func()) {
 	in := make(chan string)
 	out := make(chan prepUnit)
 
@@ -1108,7 +1112,7 @@ func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, roo
 		}
 	}()
 
-	return out
+	return out, wg.Wait
 }
 
 // indexPass is one full/incremental pass's staged-acquisition guard (ADR-123):
@@ -1257,8 +1261,8 @@ type pendingFile struct {
 // documentAccumulator decouples ONNX inference batches from chromem commit
 // windows (embedding optimization policy: see
 // specs/decisions/036-vector-index-embedding-optimization-policy.md).
-// pendingInference stays below one configured inference batch between Add
-// calls, pendingCommit below one bounded commit window between drains.
+// A positive missLimit aligns unique misses across files, bounded by one
+// commit window of waiting documents. See specs/domains/workspace.md.
 type documentAccumulator struct {
 	service   *Service
 	telemetry *Telemetry
@@ -1268,12 +1272,22 @@ type documentAccumulator struct {
 	// commits and sidecar publishes take identity-checked windows.
 	pass             *indexPass
 	cache            *embeddingCache
+	missLimit        int
+	plan             *embeddingPlan
 	pendingInference []pendingDocument
 	pendingCommit    []pendingDocument
 }
 
 func newDocumentAccumulator(service *Service, telemetry *Telemetry, pass *indexPass) *documentAccumulator {
+	var limit int
+	if pref, ok := service.batchEmbedder.(interface{ PreferredBatchMultiple() int }); ok {
+		capacity := min(service.embeddingBatchSize, embeddingCommitWindowSize)
+		if n := pref.PreferredBatchMultiple(); n > 1 && n <= capacity {
+			limit = capacity - capacity%n
+		}
+	}
 	return &documentAccumulator{
+		missLimit:        limit,
 		service:          service,
 		telemetry:        telemetry,
 		pass:             pass,
@@ -1299,13 +1313,25 @@ func (a *documentAccumulator) addFile(ctx context.Context, vecDocs []chromem.Doc
 			return fmt.Errorf("vector/lexical document ID mismatch at offset %d: %q != %q", i, vecDocs[i].ID, lexDocs[i].ID)
 		}
 		a.pendingInference = append(a.pendingInference, pendingDocument{vec: vecDocs[i], lex: lexDocs[i], file: file})
-		if len(a.pendingInference) == a.service.embeddingBatchSize {
+		if a.batchReady(vecDocs[i]) {
 			if err := a.embedPending(ctx); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// batchReady counts actual inference work for providers with a group size.
+func (a *documentAccumulator) batchReady(doc chromem.Document) bool {
+	if a.missLimit == 0 {
+		return len(a.pendingInference) == a.service.embeddingBatchSize
+	}
+	if a.plan == nil {
+		a.plan = newEmbeddingPlan(a.cache, a.missLimit)
+	}
+	a.plan.addDocument(doc, a.service.telemetry)
+	return len(a.plan.misses) == a.missLimit || len(a.pendingInference) == embeddingCommitWindowSize
 }
 
 func (a *documentAccumulator) finish(ctx context.Context) error {
@@ -1327,14 +1353,25 @@ func (a *documentAccumulator) embedPending(ctx context.Context) error {
 	for i := range a.pendingInference {
 		docs[i] = a.pendingInference[i].vec
 	}
-	a.telemetry.observeBatch(len(docs), a.service.embeddingBatchSize)
+	if a.plan == nil {
+		a.telemetry.observeBatch(len(docs), a.service.embeddingBatchSize)
+	} else if len(a.plan.misses) != 0 {
+		a.telemetry.observeBatch(len(a.plan.misses), a.missLimit)
+	}
 	a.pass.wd.heartbeat(StageEmbedding, "")
 	embedStarted := time.Now()
 	// Inference runs OUTSIDE the service write window (ADR-123) through the
 	// cache captured with the pass's working-store identity; a displacement
 	// renders the work moot (wasted inference, never corruption) and the
 	// commit window aborts the pass.
-	kept, dropped, err := a.service.embedSubBatchFrom(ctx, docs, a.cache)
+	plan := a.plan
+	if plan == nil {
+		plan = newEmbeddingPlan(a.cache, len(docs))
+		for i := range docs {
+			plan.addDocument(docs[i], a.service.telemetry)
+		}
+	}
+	kept, dropped, err := a.service.embedPlanned(ctx, docs, plan)
 	a.telemetry.observe(StageEmbedding, len(docs), time.Since(embedStarted))
 	if err != nil {
 		return err
@@ -1366,6 +1403,8 @@ func (a *documentAccumulator) embedPending(ctx context.Context) error {
 			}
 		}
 	}
+	a.plan = nil
+	clear(a.pendingInference)
 	a.pendingInference = a.pendingInference[:0]
 	// Files whose LAST chunk poison-dropped completed during inference: their
 	// sidecar publish (publish-after-commit — every committed chunk of such a
@@ -1432,9 +1471,8 @@ func (a *documentAccumulator) publishFileIfComplete(file *pendingFile) {
 
 // indexPrepared runs one indexing pass over paths: a bounded pool of
 // idx.prepWorkers goroutines prepares files (read/hash/chunk) while this
-// single consumer streams their documents through one configured-capacity
-// inference accumulator and a separate bounded chromem commit window; the
-// inference tail flushes once, at pass end. Embedding stays single-threaded.
+// single consumer streams documents through a bounded inference accumulator
+// and a separate chromem commit window. Embedding stays single-threaded.
 //
 // Staged acquisition (ADR-123): preparation touches no shared state and
 // inference runs through the embedding cache captured with the pass's
@@ -1461,7 +1499,7 @@ func (idx *Indexer) indexPrepared(ctx context.Context, paths []string, o indexPi
 	defer cancel()
 
 	budget := newReadSkipBudget(fileReadTimeoutSkipBudget)
-	units := idx.streamPreparedFiles(poolCtx, paths, o.root, o.skipLogLabel, budget, pass.wd)
+	units, joinPrep := idx.streamPreparedFiles(poolCtx, paths, o.root, o.skipLogLabel, budget, pass.wd)
 
 	progress := o.progressStart
 	var vecBatch []chromem.Document
@@ -1482,8 +1520,15 @@ func (idx *Indexer) indexPrepared(ctx context.Context, paths []string, o indexPi
 		// The read-timeout skip budget refusal: the pass's one explicit
 		// per-file failure. Returning cancels the pool, so already-fed
 		// paths are dropped without reads instead of stranding further
-		// reader goroutines.
+		// reader goroutines. The cancel is issued before joining: a worker
+		// that already spent an allowance logs its skip Warn after
+		// processFile returns, so the join waits for the diagnostic surface
+		// to be complete before the refusal is reported to the caller. The
+		// join is bounded by the per-file read watchdog (every in-flight
+		// read times out at its deadline and returns).
 		if unit.fatalErr != nil {
+			cancel()
+			joinPrep()
 			return progress, unit.fatalErr
 		}
 		if unit.skipped && !o.countSkipped {
@@ -1529,9 +1574,7 @@ func (idx *Indexer) indexPrepared(ctx context.Context, paths []string, o indexPi
 		return progress, fmt.Errorf("%s: %w", o.cancelMsg, err)
 	}
 
-	// Flush remaining documents. The batch path carries inference tails across
-	// file boundaries and commit windows, so only the final pass drain may be
-	// underfilled. The legacy path retains its historical 50-document flush.
+	// Drain the final inference tail before committing the remaining documents.
 	if accumulator != nil {
 		if finishErr := accumulator.finish(ctx); finishErr != nil {
 			return progress, fmt.Errorf("flushing accumulated documents: %w", finishErr)

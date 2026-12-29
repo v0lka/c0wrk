@@ -42,6 +42,7 @@ vi.hoisted(() => {
 import { playSound, initSoundUnlock, __resetSoundModule } from '@/lib/sound'
 import { useSoundStore } from '@/stores/soundStore'
 import { logger } from '@/lib/logger'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 interface MockOscillator {
   type: string
@@ -151,7 +152,7 @@ function createdCtx(): MockAudioContext {
   return ctx
 }
 
-const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+const flush = (): Promise<void> => withVirtualTimers(() => {})
 
 // The recovery paths under test deliberately fail resume() and wedge
 // contexts, and sound.ts surfaces those anomalies via logger.warn

@@ -2068,8 +2068,10 @@ func TestPreExecuteHook_BlocksUntilReleased(t *testing.T) {
 	registry.Register(tool)
 
 	gate := make(chan struct{})
+	entered := make(chan struct{})
 	registry.SetPreExecuteHook(func(ctx context.Context, toolName, source string) error {
-		<-gate // block until released
+		close(entered) // the hook is parked: the test knows Execute is mid-call
+		<-gate         // block until released
 		return nil
 	})
 
@@ -2084,12 +2086,13 @@ func TestPreExecuteHook_BlocksUntilReleased(t *testing.T) {
 		close(done)
 	}()
 
-	// Verify it hasn't completed yet
+	// The hook has been entered, so Execute is parked inside it: it must not
+	// have returned yet (asserted without a timer).
+	<-entered
 	select {
 	case <-done:
 		t.Fatal("Execute returned before hook was released")
-	case <-time.After(50 * time.Millisecond):
-		// expected: still blocked
+	default:
 	}
 
 	// Release the gate

@@ -3,10 +3,11 @@ package backend
 // RPC-surface tests for the legacy archive cleanup's opt-in halves
 // (frontend_api_archive_migration.go, ADR-170): the status scan is PURE
 // (counts the rows the run would settle, touches nothing on disk), the run
-// RPC is the sweep's only trigger, and both refuse cleanly on an unseeded
-// store. The sweep's own behavior is pinned by
-// session_archive_migration_test.go; these tests pin the surface contract
-// around it.
+// RPC is the sweep's only trigger, the per-row reveal rebuilds an archived
+// row's SessionDir server-side and refuses a live/missing row or dir, and
+// all three refuse cleanly on an unseeded store. The sweep's own behavior
+// is pinned by session_archive_migration_test.go; these tests pin the
+// surface contract around it.
 
 import (
 	"bytes"
@@ -166,5 +167,86 @@ func TestLegacyArchiveRPC_UnseededStoreRefuses(t *testing.T) {
 	}
 	if _, err := api.RunLegacyArchiveMigration(); err == nil || !strings.Contains(err.Error(), "session store not initialized") {
 		t.Fatalf("the cleanup run must refuse without a store, got err=%v", err)
+	}
+	if err := api.RevealLegacyArchiveSessionDir("sess-1"); err == nil || !strings.Contains(err.Error(), "session store not initialized") {
+		t.Fatalf("the reveal must refuse without a store, got err=%v", err)
+	}
+}
+
+// TestLegacyArchiveReveal_ArchivedSessionDir pins the per-row reveal: the
+// directory is rebuilt from the STORED row through config.SessionDir and
+// handed to the shared launcher seam (DefaultRevealOpener in production)
+// without a selection — exactly the path the result's `failures` row
+// carries, so "show in Finder" lands on the directory the cleanup could not
+// purge.
+func TestLegacyArchiveReveal_ArchivedSessionDir(t *testing.T) {
+	h := newWTHarness(t, wtFactory())
+	chat, _ := legacyArchivedChatSession(t, h)
+	rec := &recordingReveal{}
+	h.api.revealOpener = rec.open
+
+	if err := h.api.RevealLegacyArchiveSessionDir(chat.ID); err != nil {
+		t.Fatalf("reveal: %v", err)
+	}
+	if got := rec.count(); got != 1 {
+		t.Fatalf("launcher calls = %d, want 1", got)
+	}
+	want := config.SessionDir(h.agentDir, project.NoProjectID, chat.ID)
+	if call := rec.last(); call.revealDir != want || call.selectPath != "" {
+		t.Fatalf("launcher call = %+v, want dir %q without selection", call, want)
+	}
+}
+
+// TestLegacyArchiveReveal_RefusesNonArchivedAndMissing pins the explicit
+// refusals: a LIVE row (this is the cleanup dialog's affordance, never a
+// general reveal), a row that does not exist, an archived row whose dir is
+// gone, a regular file squatting on the dir path, and an empty id all
+// refuse — and the launcher is never touched, so the file manager never
+// opens somewhere else.
+func TestLegacyArchiveReveal_RefusesNonArchivedAndMissing(t *testing.T) {
+	h := newWTHarness(t, wtFactory())
+	live := newFreshLocalSession(t, h)
+	chat, _ := legacyArchivedChatSession(t, h)
+	if err := os.RemoveAll(config.SessionDir(h.agentDir, project.NoProjectID, chat.ID)); err != nil {
+		t.Fatalf("remove chat dir: %v", err)
+	}
+	// An archived row with a regular FILE where its SessionDir must be.
+	squatter := session.SessionInfo{
+		ID:        uuid.NewString(),
+		ProjectID: h.project.ID,
+		Name:      "Squatter",
+		CreatedAt: time.Now().Format(time.RFC3339),
+		Archived:  true,
+	}
+	if err := h.store.SaveSession(context.Background(), squatter); err != nil {
+		t.Fatalf("save squatter session: %v", err)
+	}
+	squatterPath := config.SessionDir(h.agentDir, h.project.ID, squatter.ID)
+	if err := os.MkdirAll(filepath.Dir(squatterPath), 0o750); err != nil {
+		t.Fatalf("mkdir squatter parent: %v", err)
+	}
+	if err := os.WriteFile(squatterPath, []byte("in the way"), 0o640); err != nil {
+		t.Fatalf("write squatter file: %v", err)
+	}
+	rec := &recordingReveal{}
+	h.api.revealOpener = rec.open
+
+	cases := []struct {
+		name, id, want string
+	}{
+		{"live row", live.ID, "is not archived"},
+		{"missing row", uuid.NewString(), "not found"},
+		{"missing dir", chat.ID, "session dir"},
+		{"squatter file", squatter.ID, "not a directory"},
+		{"empty id", "", "a session id is required"},
+	}
+	for _, tc := range cases {
+		err := h.api.RevealLegacyArchiveSessionDir(tc.id)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: want a refusal containing %q, got err=%v", tc.name, tc.want, err)
+		}
+	}
+	if got := rec.count(); got != 0 {
+		t.Fatalf("a refused reveal must never launch the file manager, got %d calls", got)
 	}
 }

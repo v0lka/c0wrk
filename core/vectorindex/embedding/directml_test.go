@@ -97,10 +97,11 @@ func TestAdvanceAutoLadderSession_WindowsRungDegradesToCPU(t *testing.T) {
 		t.Fatalf("providerLadder(windows) = %v, want [%s]", windowsLadder, ExecutionProviderDirectML)
 	}
 
+	optsErr := fmt.Errorf("%s: appending DirectML execution provider: Your platform or onnxruntime library does not support DirectML", ExecutionProviderDirectML)
 	var didInstall, reasons []string
 	buildOpts := func(rung string) (*ort.SessionOptions, error) {
 		if rung == ExecutionProviderDirectML {
-			return nil, fmt.Errorf("%s: appending DirectML execution provider: Your platform or onnxruntime library does not support DirectML", rung)
+			return nil, optsErr
 		}
 		return &ort.SessionOptions{}, nil
 	}
@@ -110,29 +111,29 @@ func TestAdvanceAutoLadderSession_WindowsRungDegradesToCPU(t *testing.T) {
 	createSess := func() (*onnxSession, error) {
 		return &onnxSession{}, nil
 	}
-	var warnings int
+	warnings := 0
 	warn := func(msg, provider, cause string) {
 		warnings++
-		if msg != "hardware provider options failed, trying next rung" || provider != ExecutionProviderDirectML || !strings.Contains(cause, "does not support DirectML") {
-			t.Errorf("unexpected fallback warning: %s (%s): %s", msg, provider, cause)
+		if msg != "hardware provider options failed, trying next rung" || provider != ExecutionProviderDirectML || cause != optsErr.Error() {
+			t.Errorf("unexpected DirectML fallback warning: msg=%q provider=%q cause=%q", msg, provider, cause)
 		}
 	}
 
 	sess, ok, _ := advanceAutoLadderSession(0, windowsLadder, buildOpts, install, createSess, warn, &reasons)
-	if warnings != 1 {
-		t.Errorf("got %d fallback warnings, want one", warnings)
-	}
 	if ok || sess != nil {
 		t.Fatalf("advanceAutoLadderSession(windows ladder) = (%v, %v), want no session and ok=false", sess, ok)
 	}
 	if len(didInstall) != 0 {
 		t.Errorf("installed rungs = %v, want none (options never built)", didInstall)
 	}
+	if warnings != 1 {
+		t.Errorf("DirectML fallback warnings = %d, want 1", warnings)
+	}
 	if len(reasons) != 1 {
 		t.Fatalf("reasons = %v, want exactly the failed DirectML attempt recorded", reasons)
 	}
-	if !strings.Contains(reasons[0], ExecutionProviderDirectML) || !strings.Contains(reasons[0], "DirectML") {
-		t.Errorf("reasons[0] = %q, want the verbatim DirectML failure reason", reasons[0])
+	if want := ExecutionProviderDirectML + ": " + optsErr.Error(); reasons[0] != want {
+		t.Errorf("reasons[0] = %q, want %q", reasons[0], want)
 	}
 }
 

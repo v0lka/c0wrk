@@ -1,6 +1,9 @@
 package session
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -460,6 +463,29 @@ func TestEventEmitterSubAgentComplete_WithError(t *testing.T) {
 	}
 }
 
+func emitCheckedReflection(t *testing.T, emitter *EventEmitter, reflection *conductor.Reflection) {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := emitter.logger
+	emitter.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	emitter.Reflection(reflection, 1, 3)
+	emitter.logger = previous
+
+	// Unmarshal the whole buffer: a missing or extra record must fail too.
+	var record struct {
+		Level, Msg, SessionID, Summary string
+		Attempt                        int
+		MaxAttempts                    int `json:"max_attempts"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
+		t.Fatalf("Reflection: want one log record, got %q: %v", logs.String(), err)
+	}
+	if record.Level != "INFO" || record.Msg != "emitter: reflection completed" || record.SessionID != emitter.sessionID ||
+		record.Summary != reflection.Summary || record.Attempt != 1 || record.MaxAttempts != 3 {
+		t.Errorf("Reflection(%q): unexpected record %+v", reflection.Summary, record)
+	}
+}
+
 // TestEventEmitterReflection verifies Reflection emits correct event.
 func TestEventEmitterReflection(t *testing.T) {
 	var received Event
@@ -468,7 +494,7 @@ func TestEventEmitterReflection(t *testing.T) {
 	}
 
 	emitter := NewEventEmitter("test-session", emit)
-	emitter.Reflection(&conductor.Reflection{Summary: "Test failed due to missing dependency", Hypotheses: []string{"Missing import"}}, 1, 3)
+	emitCheckedReflection(t, emitter, &conductor.Reflection{Summary: "Test failed due to missing dependency", Hypotheses: []string{"Missing import"}})
 
 	if received.Type != "reflection" {
 		t.Errorf("expected type 'reflection', got %q", received.Type)
@@ -967,7 +993,7 @@ func TestEventEmitterAllMethods(t *testing.T) {
 	emitter.StepComplete(1, time.Second)
 	emitter.SubAgentLaunch("step_1", "Do something", "")
 	emitter.SubAgentComplete("step_1", true, time.Second, "")
-	emitter.Reflection(&conductor.Reflection{Summary: "Something went wrong", Hypotheses: []string{"Issue found"}}, 1, 3)
+	emitCheckedReflection(t, emitter, &conductor.Reflection{Summary: "Something went wrong", Hypotheses: []string{"Issue found"}})
 	emitter.Retry(2, 3)
 	emitter.ContextFill(75.5, 75500, 100000, "compact", "step_1")
 

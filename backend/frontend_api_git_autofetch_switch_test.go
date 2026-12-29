@@ -19,7 +19,7 @@ import (
 // step "switch" owns: the SwitchProject hook contract, the fetch runner's
 // env pinning (trusted and untrusted paths), the busy-remoteOpMu instant
 // skip, and the quiet network-failure path. Helpers (newAutoFetchAPI,
-// setupAutoFetchRepo, advanceRemote, pollUntil) are shared with
+// setupAutoFetchRepo, advanceRemote, gitEventRecorder) are shared with
 // frontend_api_git_autofetch_test.go.
 
 // statusPayloadRecorder captures git:status_changed payloads (and a total
@@ -29,6 +29,9 @@ type statusPayloadRecorder struct {
 	mu        sync.Mutex
 	payloads  []string
 	anyEvents int
+	// changed is closed and replaced on every recorded event, so an awaiter
+	// parks on the emission instead of polling for it.
+	changed chan struct{}
 }
 
 func (r *statusPayloadRecorder) record(event string, args ...any) {
@@ -38,6 +41,34 @@ func (r *statusPayloadRecorder) record(event string, args ...any) {
 	if event == EventGitStatusChanged && len(args) >= 1 {
 		if p, ok := args[0].(string); ok {
 			r.payloads = append(r.payloads, p)
+		}
+	}
+	if r.changed != nil {
+		close(r.changed)
+		r.changed = nil
+	}
+}
+
+// awaitPayloads blocks until n git:status_changed payloads have been recorded.
+// The timeout is a hang watchdog, not an elapsed-time expectation.
+func (r *statusPayloadRecorder) awaitPayloads(t *testing.T, n int, timeout time.Duration) {
+	t.Helper()
+	watchdog := time.NewTimer(timeout)
+	defer watchdog.Stop()
+	for {
+		if len(r.statusPayloads()) >= n {
+			return
+		}
+		r.mu.Lock()
+		if r.changed == nil {
+			r.changed = make(chan struct{})
+		}
+		changed := r.changed
+		r.mu.Unlock()
+		select {
+		case <-changed:
+		case <-watchdog.C:
+			t.Fatalf("timed out waiting for %d git:status_changed payload(s); saw %d", n, len(r.statusPayloads()))
 		}
 	}
 }
@@ -250,13 +281,22 @@ func TestSwitchProject_HookFiresOnRealSwitch(t *testing.T) {
 	rec := &statusPayloadRecorder{}
 	h.api.emitEvent = rec.record
 
+	// Launch seam: the switch path announces a funnel launch SYNCHRONOUSLY,
+	// before the fire-and-forget goroutine starts, so "the early return
+	// launched nothing" is observed exactly instead of after a quiet window.
+	launches := make(chan string, 4)
+	h.api.autoFetchLaunchHook = func(trigger string) {
+		select {
+		case launches <- trigger:
+		default:
+		}
+	}
+
 	// Real switch: the hook must fire in the background.
 	if err := h.api.SwitchProject(h.projectID); err != nil {
 		t.Fatalf("SwitchProject: %v", err)
 	}
-	pollUntil(t, 10*time.Second, func() bool {
-		return len(rec.statusPayloads()) == 1
-	}, "project switch did not trigger a background fetch (git:status_changed)")
+	rec.awaitPayloads(t, 1, 10*time.Second)
 
 	payloads := rec.statusPayloads()
 	if payloads[0] != h.workspace {
@@ -276,10 +316,20 @@ func TestSwitchProject_HookFiresOnRealSwitch(t *testing.T) {
 	// taken before any git subprocess, so an untouched stamp proves the
 	// funnel never even started, with no timing flakiness.
 	resetAutoFetchStamp(h.api)
+	// Drain the first switch's launch announcement.
+	for len(launches) > 0 {
+		<-launches
+	}
 	if err := h.api.SwitchProject(h.projectID); err != nil {
 		t.Fatalf("SwitchProject (already active): %v", err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	// The launch hook is called synchronously inside SwitchProject, so this
+	// read is exact: a wrongly fired funnel would have announced itself.
+	select {
+	case trigger := <-launches:
+		t.Errorf("already-active SwitchProject launched the auto-fetch funnel (trigger=%q); want no fetch on the early-return path", trigger)
+	default:
+	}
 	h.api.autoFetchMu.Lock()
 	stamp := h.api.lastAutoFetchAt
 	h.api.autoFetchMu.Unlock()

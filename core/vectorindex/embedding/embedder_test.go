@@ -1579,67 +1579,67 @@ func TestEmbedder_BatchEmbedDocuments_LazyInitAndDefaultBatchSize(t *testing.T) 
 	}
 }
 
-// TestEmbedder_BatchEmbedDocuments_PaddedChunk verifies that a batch smaller
-// than the session capacity performs exactly one inference, returns exactly n
-// results, and matches per-item embeddings — proving zero-padded rows never
-// leak into results.
-func TestEmbedder_BatchEmbedDocuments_PaddedChunk(t *testing.T) {
-	libPath := testLibraryPath(t)
-	tokPath := testTokenizerPath(t)
-	modelPath := testModelPath(t)
-
+func TestEmbedder_BatchEmbedDocuments_ExactRows(t *testing.T) {
 	const capacity = 4
 	emb, err := NewEmbedder(EmbedderConfig{
-		ModelPath:     modelPath,
-		TokenizerPath: tokPath,
-		LibraryPath:   libPath,
-		BatchSize:     capacity,
+		ModelPath: testModelPath(t), TokenizerPath: testTokenizerPath(t), LibraryPath: testLibraryPath(t),
+		BatchSize: capacity,
 	})
 	if err != nil {
 		t.Fatalf("NewEmbedder() error = %v", err)
 	}
-	defer closeSessionOnly(emb)
-
-	texts := batchTestTexts(2) // n=2 < capacity=4 → rows 2..3 zero-padded
-	ctx := context.Background()
-
+	t.Cleanup(func() { closeSessionOnly(emb) })
+	texts := batchTestTexts(capacity + 1)
 	refs := embedBatchRefs(t, emb, texts)
-
-	beforeRuns := onnxInferenceRuns.Load()
 	beforeSessions := onnxSessionsCreated.Load()
-	got, err := emb.EmbedDocuments(ctx, texts)
-	if err != nil {
-		t.Fatalf("EmbedDocuments() error = %v", err)
-	}
-
-	// n <= capacity → exactly one inference and one lazy session creation.
-	if d := onnxInferenceRuns.Load() - beforeRuns; d != 1 {
-		t.Errorf("n<=capacity performed %d inferences, want 1", d)
-	}
-	if d := onnxSessionsCreated.Load() - beforeSessions; d != 1 {
-		t.Errorf("first batch call created %d sessions, want 1 (lazy init)", d)
-	}
-
-	// Padded rows never leak: exactly n unit-norm results, each matching its
-	// per-item reference. A leaked padded row would be an all-zero vector or
-	// change the result count.
-	if len(got) != len(texts) {
-		t.Fatalf("len(got) = %d, want %d (padded rows must not leak)", len(got), len(texts))
-	}
-	for i := range texts {
-		if len(got[i]) != DefaultHiddenDim {
-			t.Errorf("got[%d] dim = %d, want %d", i, len(got[i]), DefaultHiddenDim)
-		}
-		if c := cosineSimilarity(got[i], refs[i]); c < 0.999 {
-			t.Errorf("cosine(got[%d], ref[%d]) = %f, want >= 0.999", i, i, c)
-		}
-		var sqNorm float64
-		for _, v := range got[i] {
-			sqNorm += float64(v) * float64(v)
-		}
-		if diff := math.Abs(math.Sqrt(sqNorm) - 1.0); diff > 1e-5 {
-			t.Errorf("got[%d] norm = %f, want 1.0", i, math.Sqrt(sqNorm))
-		}
+	var buffer *float32
+	for _, tc := range []struct {
+		name                  string
+		count, lastRows, runs int
+	}{
+		{"partial", 2, 2, 1}, {"full", 4, 4, 1}, {"singleton tail", 5, 1, 2}, {"grow", 3, 3, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeRuns := onnxInferenceRuns.Load()
+			got, err := emb.EmbedDocuments(t.Context(), texts[:tc.count])
+			if err != nil {
+				t.Fatalf("EmbedDocuments(%d) error = %v", tc.count, err)
+			}
+			if d := onnxInferenceRuns.Load() - beforeRuns; int(d) != tc.runs {
+				t.Errorf("EmbedDocuments(%d) inferences = %d, want %d", tc.count, d, tc.runs)
+			}
+			if d := onnxSessionsCreated.Load() - beforeSessions; d != 1 {
+				t.Errorf("EmbedDocuments(%d) batch sessions = %d, want 1", tc.count, d)
+			}
+			s := emb.batchSess
+			want := tc.lastRows * s.seqLen
+			if len(s.inputIDs.GetData()) != want || len(s.attMask.GetData()) != want || len(s.tokenTypes.GetData()) != want || len(s.output.GetData()) != want*s.hiddenDim {
+				t.Errorf("EmbedDocuments(%d) tensor lengths = (%d,%d,%d,%d), want (%d,%d,%d,%d)", tc.count, len(s.inputIDs.GetData()), len(s.attMask.GetData()), len(s.tokenTypes.GetData()), len(s.output.GetData()), want, want, want, want*s.hiddenDim)
+			}
+			if buffer == nil {
+				buffer = &s.output.GetData()[0]
+			} else if buffer != &s.output.GetData()[0] {
+				t.Errorf("EmbedDocuments(%d) allocated a new output buffer, want reuse", tc.count)
+			}
+			if len(got) != tc.count {
+				t.Fatalf("EmbedDocuments(%d) returned %d vectors, want %d", tc.count, len(got), tc.count)
+			}
+			for i, vector := range got {
+				if len(vector) != DefaultHiddenDim {
+					t.Fatalf("EmbedDocuments(%d)[%d] dim = %d, want %d", tc.count, i, len(vector), DefaultHiddenDim)
+				}
+				if c := cosineSimilarity(vector, refs[i]); !(c >= 0.999) {
+					t.Errorf("EmbedDocuments(%d)[%d] cosine vs single = %f, want >= 0.999", tc.count, i, c)
+				}
+				var sqNorm float64
+				for _, v := range vector {
+					sqNorm += float64(v) * float64(v)
+				}
+				if norm := math.Sqrt(sqNorm); !(math.Abs(norm-1) <= 1e-5) {
+					t.Errorf("EmbedDocuments(%d)[%d] norm = %f, want 1", tc.count, i, norm)
+				}
+			}
+		})
 	}
 }
 

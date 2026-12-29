@@ -18,6 +18,7 @@ import {
 } from '@/components/papers/paperActions'
 import { useResearchStore } from '@/stores/researchStore'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const { sendMock } = vi.hoisted(() => ({ sendMock: vi.fn() }))
 vi.mock('@/hooks/useMessageSender', () => ({
@@ -68,9 +69,8 @@ describe('PriorArtRow — Deep read', () => {
   it('dispatches study-paper at the forced deep-read mode', async () => {
     const container = await render(<PriorArtRow path={PATH} count={3} />)
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="research-prior-art-deep-read"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendMock).toHaveBeenCalledTimes(1)
@@ -92,11 +92,10 @@ describe('PriorArtRow — Deep read', () => {
   it('Shift+Deep read dispatches into a new session', async () => {
     const container = await render(<PriorArtRow path={PATH} count={3} />)
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="research-prior-art-deep-read"]')!
         .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendMock).toHaveBeenCalledWith(
@@ -113,9 +112,8 @@ describe('PriorArtRow — Deep read', () => {
     sendMock.mockRejectedValue(new Error('runtime not ready'))
     const container = await render(<PriorArtRow path={PATH} count={3} />)
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="research-prior-art-deep-read"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(useResearchStore.getState().error).toContain('Failed to dispatch')
@@ -127,9 +125,8 @@ describe('PriorArtRow — Open', () => {
   it('opens the raw catalog in the file viewer and uncollapses it', async () => {
     const container = await render(<PriorArtRow path={PATH} count={3} />)
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="research-prior-art-open"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     const viewer = useFileViewerStore.getState()
