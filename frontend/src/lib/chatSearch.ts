@@ -26,7 +26,7 @@
 
 import type { DisplayItem } from '@/types/messages'
 import { getAskUserResolution, getMCPInputResolution, isResolved, parseAskUserQuestions } from '@/types/messages'
-import { isAutonomyDecisionData } from '@/types/events'
+import { isAutonomyDecisionData, isInvalidCallError } from '@/types/events'
 import { autonomyDecisionVerdictLine } from '@/lib/autonomyDecision'
 import { goalPhaseLabel } from '@/lib/goalTransition'
 import { capUntrustedText } from '@/lib/mcpInputSchema'
@@ -500,8 +500,11 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // overriding every per-body args gate below: bash/file/search/listing/
       // fetch bodies, MCP cards and the compact no-body cards all display
       // the projection on an invalid_call, so their args are no longer
-      // never-rendered.
-      const showRequestArgs = item.status === 'error' && item.errorKind === 'invalid_call'
+      // never-rendered. The gate is the shared isInvalidCallError predicate
+      // (types/events) — the same single-sourced condition behind the card's
+      // exclamation glyph and its Request spoiler, so the three consumers
+      // cannot drift.
+      const showRequestArgs = isInvalidCallError(item.status, item.errorKind)
       // COMPACT no-body cards (delegate, declare_plan, …) render ONLY that
       // header title — headerTitle still enters the corpus for them, while
       // their never-rendered args/result stay out entirely (counting those

@@ -83,7 +83,9 @@ describe('RequestBlock', () => {
 
   it('caps long content at 20 lines with the Show all affordance', () => {
     // 40 distinct keys project to 40 `- key: value` LINES (formatGenericArgs
-    // is one line per key) — enough rows for TruncatedContent's 20-line cap.
+    // is one line per key) — enough rows for TruncatedContent's 20-line cap,
+    // yet well under the REQUEST_MAX_CHARS char cap, so only the line fold
+    // shows its button here.
     const args = JSON.stringify(Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, `v${i}`])))
     render({ args })
     click(button()!)
@@ -96,6 +98,62 @@ describe('RequestBlock', () => {
       showAll!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
     expect(container.textContent).toContain('k30')
+  })
+
+  // The char cap (the GenericBody corpus-vs-display bound): a single
+  // `- key: value` line can carry an entire write_file content, so the
+  // default view bounds the mount by characters too; the corpus still counts
+  // the full projection and the reveal paths mount it in full.
+  const overCapArgs = (() => {
+    const value = 'A'.repeat(4096) + 'NEEDLE' + 'B'.repeat(200)
+    return JSON.stringify({ content: value })
+  })()
+
+  it('caps an over-long single-line projection by characters with a truncation marker', () => {
+    // One key, one line — TruncatedContent's 20-line cap never fires, so
+    // the slice + marker and the char-fold button are all RequestBlock's.
+    render({ args: overCapArgs })
+    click(button()!)
+    const text = container.textContent ?? ''
+    expect(text).toContain('- content: AAAA')
+    expect(text).toContain('...')
+    // The needle and the tail sit past the 4096-char slice — not mounted.
+    expect(text).not.toContain('NEEDLE')
+    expect(text).not.toContain('BBBB')
+    // The char-fold affordance exists; the line fold does not (the slice is
+    // one line — no "Show all (N lines)" button from TruncatedContent).
+    expect(container.querySelector('[data-testid="tool-request-expand"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('Show all (')
+  })
+
+  it('Show all reveals the full projection and Show less restores the cap', () => {
+    render({ args: overCapArgs })
+    click(button()!)
+    const expand = container.querySelector<HTMLButtonElement>('[data-testid="tool-request-expand"]')!
+    act(() => {
+      expand.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    // The full text mounts (the corpus counts it; a deliberate reveal shows it).
+    const full = container.textContent ?? ''
+    expect(full).toContain('NEEDLE')
+    expect(full).toContain('BBBB')
+    // ...and the explicit collapse returns to the bounded default view.
+    const collapse = container.querySelector<HTMLButtonElement>('[data-testid="tool-request-expand"]')!
+    expect(collapse.textContent).toContain('Show less')
+    act(() => {
+      collapse.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(container.textContent).not.toContain('NEEDLE')
+    expect(container.textContent).toContain('...')
+  })
+
+  it('a search landing reveals the full projection past the cap (the match must mount)', () => {
+    // The corpus counts the FULL projection, so the active match may sit
+    // beyond the char cap — the latch opens the spoiler AND reveals the
+    // full text in one step (GenericBody's latch = the expanded state).
+    render({ args: overCapArgs, searchActive: true })
+    expect(container.textContent).toContain('NEEDLE')
+    expect(button()!.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('stops the header click from bubbling into the owning card collapsible', () => {

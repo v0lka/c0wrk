@@ -71,6 +71,20 @@ export type ToolErrorKind = 'invalid_call' | 'execution'
  *  X) — derived from ToolErrorKind so the two can never drift apart. */
 export type InvalidCallErrorKind = Extract<ToolErrorKind, 'invalid_call'>
 
+/** The shared invalid-call gate (ADR-137): true exactly when a settled tool
+ *  item is an invalid_call error. The ONE condition behind the exclamation
+ *  glyph, the Request spoiler (ToolCard) and the chat-search corpus's 'args'
+ *  push (lib/chatSearch) — single-sourced here so the three consumers can
+ *  never drift: a new error class or a renamed discriminant updates this
+ *  predicate, not three copies of the inline conjunction (a missed copy
+ *  would either count text the card never mounts or hide text the corpus
+ *  promised). `status` is typed wide on purpose — the gate only cares about
+ *  the two literal values, and the callers pass DisplayItem unions this
+ *  module must not import. */
+export function isInvalidCallError(status: string, errorKind: ToolErrorKind | undefined): boolean {
+  return status === 'error' && errorKind === 'invalid_call'
+}
+
 export interface ThoughtData { step_num: number; content: string; reasoning?: string; plan_step_id?: string }
 export interface StepData { step_num: number }
 /** Payload of the session-scoped `error` event (backend ErrorData,

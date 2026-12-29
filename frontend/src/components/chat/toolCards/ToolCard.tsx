@@ -13,6 +13,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { interruptWait } from '@/api/chat'
 import { Button } from '@/components/ui/button'
 import { resolveSkillResourcePath } from '@/api/skills'
+import { isInvalidCallError } from '@/types/events'
 import { resolveCardConfig } from './toolCardRegistry'
 import { baseToolName } from '@/lib/toolCardTitles'
 import { shellCommandMarkdown } from './shared/shellCommand'
@@ -36,8 +37,10 @@ function StatusIcon({ status, errorKind }: { status: ToolItem['status']; errorKi
   // (`error_kind: invalid_call` — schema/argument contract, gated tool) is a
   // fix-the-arguments problem, so it renders an exclamation circle instead of
   // the red X that means "the tool ran and failed". Same destructive tint,
-  // same header, same body — only the glyph and its label differ.
-  if (status === 'error' && errorKind === 'invalid_call') {
+  // same header, same body — only the glyph and its label differ. The gate is
+  // the shared isInvalidCallError predicate (types/events) — the same
+  // condition ToolCard's Request spoiler and the chat-search corpus key on.
+  if (isInvalidCallError(status, errorKind)) {
     return <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive" role="img" aria-label="Invalid tool call — fix the arguments" />
   }
   if (status === 'error') return <X className="h-3.5 w-3.5 shrink-0 text-destructive" role="img" aria-label="Tool call failed" />
@@ -352,7 +355,7 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
   // execution failures keep the zero kind and render without the block.
   // Every tool kind gets the block uniformly — the body-less compact cards'
   // single-line rendering otherwise carries no trace of the request at all.
-  const showRequest = item.status === 'error' && item.errorKind === 'invalid_call'
+  const showRequest = isInvalidCallError(item.status, item.errorKind)
 
   // Body-less cards: single-line flat display (plus the request spoiler on
   // an invalid_call — the row alone would not carry it).
