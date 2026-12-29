@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -391,8 +390,16 @@ func TestFreezeScheduledTaskAttachments_NewImageConverts(t *testing.T) {
 func TestFreezeScheduledTaskAttachments_NewPathFailures(t *testing.T) {
 	mgr, _, _ := testManager(t)
 
+	dir := runtimeTempDir(t)
+	missing := filepath.Join(dir, "missing.png")
+	// The OS supplies the missing-file message, which varies by platform and locale.
+	_, readErr := os.ReadFile(missing)
+	if !os.IsNotExist(readErr) {
+		t.Fatalf("os.ReadFile(%q) error = %v, want file not found", missing, readErr)
+	}
+
 	frozen, failures := mgr.FreezeScheduledTaskAttachments(t.Context(), FrozenAttachments{}, "",
-		[]string{filepath.Join(runtimeTempDir(t), "doc.xyz"), filepath.Join(runtimeTempDir(t), "missing.png")})
+		[]string{filepath.Join(dir, "doc.xyz"), missing})
 	if len(frozen.Docs) != 0 || len(frozen.Images) != 0 {
 		t.Fatalf("frozen = %+v, want nothing from failed picks", frozen)
 	}
@@ -402,8 +409,8 @@ func TestFreezeScheduledTaskAttachments_NewPathFailures(t *testing.T) {
 	if failures[0].Error != "unsupported file format" {
 		t.Errorf("doc failure = %q, want the unsupported-format message", failures[0].Error)
 	}
-	if !strings.Contains(failures[1].Error, "no such file or directory") {
-		t.Errorf("image failure = %q, want the missing-file read error", failures[1].Error)
+	if got, want := failures[1].Error, "read image: "+readErr.Error(); got != want {
+		t.Errorf("FreezeScheduledTaskAttachments(%q) image error = %q, want %q", missing, got, want)
 	}
 }
 
